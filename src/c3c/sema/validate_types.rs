@@ -552,9 +552,32 @@ impl Analyzer {
         owner_attrs: &[Attribute],
         owner_span: Span,
     ) -> bool {
+        self.measure_member_list_layout(members, is_union, packed, owner_attrs, Some(owner_span))
+            .2
+    }
+
+    fn measure_sub_member_list(
+        &mut self,
+        members: &[StructMember],
+        is_union: bool,
+        packed: bool,
+    ) -> (u64, u64) {
+        let (sz, al, _) = self.measure_member_list_layout(members, is_union, packed, &[], None);
+        (sz, al)
+    }
+
+    fn measure_member_list_layout(
+        &mut self,
+        members: &[StructMember],
+        is_union: bool,
+        packed: bool,
+        owner_attrs: &[Attribute],
+        owner_span: Option<Span>,
+    ) -> (u64, u64, bool) {
         let mut cur_off = 0u64;
         let mut max_size = 0u64;
         let mut max_align = 1u64;
+        let mut has_pad = false;
         for m in members {
             match m {
                 StructMember::Field {
@@ -582,9 +605,9 @@ impl Analyzer {
                         } else {
                             let aligned = align_up(cur_off, fal);
                             if aligned > cur_off {
-                                return true;
+                                has_pad = true;
                             }
-                            cur_off = aligned + fsz;
+                            cur_off = aligned.saturating_add(fsz);
                             max_size = max_size.max(cur_off);
                         }
                     }
@@ -599,138 +622,24 @@ impl Analyzer {
                     if !self.attrs_enabled(attrs) {
                         continue;
                     }
-                    if self.member_list_has_direct_padding(sub_m, *sub_u, packed, attrs, *span) {
-                        return true;
+                    let (ssz, sal, sub_pad) =
+                        self.measure_member_list_layout(sub_m, *sub_u, packed, attrs, Some(*span));
+                    if sub_pad {
+                        has_pad = true;
                     }
-                    let (ssz, sal) = self.measure_sub_member_list(sub_m, *sub_u, packed);
-                    let al = if packed { 1 } else { sal };
-                    max_align = max_align.max(al);
-                    let sub_final = align_up(ssz, al);
-                    if !is_union {
-                        let aligned = align_up(cur_off, al);
-                        if aligned > cur_off {
-                            return true;
-                        }
-                        cur_off = aligned + sub_final;
-                        max_size = max_size.max(cur_off);
-                    } else {
-                        max_size = max_size.max(sub_final);
-                    }
-                }
-                StructMember::BitstructInline {
-                    backing,
-                    attrs,
-                    span,
-                    ..
-                } => {
-                    if !self.attrs_enabled(attrs) {
-                        continue;
-                    }
-                    let err_mark = self.errors.len();
-                    let bty = self.resolve_type(backing);
-                    let ea = self.eval_align_attr(attrs, *span);
-                    self.errors.truncate(err_mark);
-                    let bsz = self.types.size_of(bty);
-                    let bal = if packed {
-                        1
-                    } else {
-                        ea.unwrap_or_else(|| self.types.align_of(bty))
-                    };
-                    max_align = max_align.max(bal);
-                    if !is_union {
-                        let aligned = align_up(cur_off, bal);
-                        if aligned > cur_off {
-                            return true;
-                        }
-                        cur_off = aligned + bsz;
-                        max_size = max_size.max(cur_off);
-                    } else {
-                        max_size = max_size.max(bsz);
-                    }
-                }
-            }
-        }
-        let err_mark = self.errors.len();
-        let explicit_align = self.eval_align_attr(owner_attrs, owner_span);
-        self.errors.truncate(err_mark);
-        if let Some(ea) = explicit_align {
-            max_align = max_align.max(ea);
-        }
-        if !is_union {
-            let final_size = if packed && explicit_align.is_none() {
-                max_size
-            } else {
-                align_up(max_size, max_align)
-            };
-            if final_size > cur_off {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn measure_sub_member_list(
-        &mut self,
-        members: &[StructMember],
-        is_union: bool,
-        packed: bool,
-    ) -> (u64, u64) {
-        let mut cur_off = 0u64;
-        let mut max_size = 0u64;
-        let mut max_align = 1u64;
-        for m in members {
-            match m {
-                StructMember::Field {
-                    ty,
-                    names,
-                    attrs,
-                    span,
-                    ..
-                } => {
-                    if !self.attrs_enabled(attrs) {
-                        continue;
-                    }
-                    let err_mark = self.errors.len();
-                    let fty = self.resolve_type(ty);
-                    let mut fal = if packed { 1 } else { self.types.align_of(fty) };
-                    if let Some(ea) = self.eval_align_attr(attrs, *span) {
-                        fal = fal.max(ea);
-                    }
-                    self.errors.truncate(err_mark);
-                    let fsz = self.types.size_of(fty);
-                    max_align = max_align.max(fal);
-                    for _ in names {
-                        let off = if is_union {
-                            0
-                        } else {
-                            let aligned = align_up(cur_off, fal);
-                            cur_off = aligned + fsz;
-                            aligned
-                        };
-                        max_size = max_size.max(off + fsz);
-                    }
-                }
-                StructMember::AnonSub {
-                    is_union: sub_u,
-                    members: sub_m,
-                    attrs,
-                    ..
-                } => {
-                    if !self.attrs_enabled(attrs) {
-                        continue;
-                    }
-                    let (ssz, sal) = self.measure_sub_member_list(sub_m, *sub_u, packed);
                     let al = if packed { 1 } else { sal };
                     max_align = max_align.max(al);
                     let sfinal = align_up(ssz, al);
-                    let off = if is_union {
-                        0
+                    if is_union {
+                        max_size = max_size.max(sfinal);
                     } else {
                         let aligned = align_up(cur_off, al);
-                        cur_off = aligned + sfinal;
-                        aligned
-                    };
-                    max_size = max_size.max(off + sfinal);
+                        if aligned > cur_off {
+                            has_pad = true;
+                        }
+                        cur_off = aligned.saturating_add(sfinal);
+                        max_size = max_size.max(cur_off);
+                    }
                 }
                 StructMember::BitstructInline {
                     backing,
@@ -752,18 +661,38 @@ impl Analyzer {
                         ea.unwrap_or_else(|| self.types.align_of(bty))
                     };
                     max_align = max_align.max(bal);
-                    let off = if is_union {
-                        0
+                    if is_union {
+                        max_size = max_size.max(bsz);
                     } else {
                         let aligned = align_up(cur_off, bal);
-                        cur_off = aligned + bsz;
-                        aligned
-                    };
-                    max_size = max_size.max(off + bsz);
+                        if aligned > cur_off {
+                            has_pad = true;
+                        }
+                        cur_off = aligned.saturating_add(bsz);
+                        max_size = max_size.max(cur_off);
+                    }
                 }
             }
         }
-        (max_size, max_align)
+        if let Some(osp) = owner_span {
+            let err_mark = self.errors.len();
+            let explicit_align = self.eval_align_attr(owner_attrs, osp);
+            self.errors.truncate(err_mark);
+            if let Some(ea) = explicit_align {
+                max_align = max_align.max(ea);
+            }
+            if !is_union {
+                let final_size = if packed && explicit_align.is_none() {
+                    max_size
+                } else {
+                    align_up(max_size, max_align)
+                };
+                if final_size > cur_off {
+                    has_pad = true;
+                }
+            }
+        }
+        (max_size, max_align, has_pad)
     }
 
     fn validate_one_struct_decl(&mut self, tid: TypeId, decl: &StructDecl) {
@@ -1011,7 +940,7 @@ impl Analyzer {
                                     format!("{pad} bytes of padding would be added to align this member."),
                                 );
                             }
-                            cur_off = aligned + fsz;
+                            cur_off = aligned.saturating_add(fsz);
                             max_size = max_size.max(cur_off);
                         }
                     }
@@ -1043,7 +972,7 @@ impl Analyzer {
                                 ),
                             );
                         }
-                        cur_off = aligned + sfinal;
+                        cur_off = aligned.saturating_add(sfinal);
                         max_size = max_size.max(cur_off);
                     } else {
                         max_size = max_size.max(sfinal);
@@ -1100,7 +1029,7 @@ impl Analyzer {
                                 ),
                             );
                         }
-                        cur_off = aligned + bsz;
+                        cur_off = aligned.saturating_add(bsz);
                         max_size = max_size.max(cur_off);
                     } else {
                         max_size = max_size.max(bsz);
@@ -1130,17 +1059,18 @@ impl Analyzer {
         }
     }
 
-    fn type_contains_fam_struct_array(&self, mut tid: TypeId) -> bool {
-        for _ in 0..8 {
-            tid = self.types.unwrap_distinct(tid);
-            if let TypeKind::Array { elem, len } = self.types.get(tid).kind
-                && len > 0
-            {
-                return self.type_contains_fam_struct(elem);
-            }
-            return false;
+    fn type_contains_fam_struct_array(&self, tid: TypeId) -> bool {
+        let tid = self.types.unwrap_distinct(tid);
+        if let TypeKind::Array { elem, len } = self.types.get(tid).kind
+            && len > 0
+        {
+            return self.type_contains_fam_struct(elem);
         }
         false
+    }
+
+    pub(crate) fn type_has_value_cycle(&self, root: TypeId) -> bool {
+        self.struct_has_value_cycle(root)
     }
 
     fn struct_has_value_cycle(&self, root: TypeId) -> bool {
@@ -1185,22 +1115,19 @@ impl Analyzer {
         }
     }
 
-    fn push_fnptr_arg_deps(&self, mut tid: TypeId, out: &mut Vec<TypeId>) {
-        for _ in 0..8 {
-            tid = self.types.unwrap_distinct(self.types.unwrap_optional(tid));
-            if let TypeKind::FnPtr { ret, params, .. } = &self.types.get(tid).kind {
-                let r = self.types.unwrap_optional(*ret);
-                if !self.types.is_ptr(r) && !self.types.is_slice(r) {
-                    out.push(r);
-                }
-                for &p in params {
-                    let pu = self.types.unwrap_optional(p);
-                    if !self.types.is_ptr(pu) && !self.types.is_slice(pu) {
-                        out.push(pu);
-                    }
+    fn push_fnptr_arg_deps(&self, tid: TypeId, out: &mut Vec<TypeId>) {
+        let tid = self.types.unwrap_distinct(self.types.unwrap_optional(tid));
+        if let TypeKind::FnPtr { ret, params, .. } = &self.types.get(tid).kind {
+            let r = self.types.unwrap_optional(*ret);
+            if !self.types.is_ptr(r) && !self.types.is_slice(r) {
+                out.push(r);
+            }
+            for &p in params {
+                let pu = self.types.unwrap_optional(p);
+                if !self.types.is_ptr(pu) && !self.types.is_slice(pu) {
+                    out.push(pu);
                 }
             }
-            break;
         }
     }
 

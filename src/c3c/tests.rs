@@ -358,9 +358,9 @@ fn macros_lambdas_distinct_and_compile_time() {
         }
 
         macro @swap(#a, #b) {
-            var $tmp = #a;
+            var tmp = #a;
             #a = #b;
-            #b = $tmp;
+            #b = tmp;
         }
 
         fn int apply(IntOp op, int x, int y) => op(x, y);
@@ -1070,8 +1070,11 @@ fn section1_correctness_static_locals_block_defer_lhs_string_nextcase_unary_init
             int z = 0;
             return (z ?: 7) * 3;
         }
-        int rt_global = seed_global();
+        int rt_global = 0;
 
+        fn void seed_rt_global() @init(5) {
+            rt_global = seed_global();
+        }
         fn void early_init() @init(10) {
             init_order = init_order * 10 + 1;
         }
@@ -1091,7 +1094,12 @@ fn section1_correctness_static_locals_block_defer_lhs_string_nextcase_unary_init
         }
 
         fn int static_rt(int x) {
-            static int cached = once_runtime(x);
+            static bool inited = false;
+            static int cached = 0;
+            if (!inited) {
+                inited = true;
+                cached = once_runtime(x);
+            }
             static int bonus = 3;
             bonus += 2;
             return cached + bonus;
@@ -1686,11 +1694,22 @@ fn section4_ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
         assert_eq!(jit_opt, 84);
     }
 
-    // Negative contract checks: @require failure and @ensure failure must trap!
-    let bad_req = r#"
+    // Negative contract checks: constant @require violation rejected at compile time;
+    // dynamic @require and @ensure failures trap at runtime!
+    let bad_req_ct = r#"
         <* @require x > 0 *>
         fn int f(int x) => x;
         fn int main() => f(-1);
+    "#;
+    assert!(
+        compile_source(bad_req_ct).is_err(),
+        "constant @require violation must fail at compile time"
+    );
+    let bad_req = r#"
+        <* @require x > 0 *>
+        fn int f(int x) => x;
+        fn int neg() => -1;
+        fn int main() => f(neg());
     "#;
     let p_req = compile_source(bad_req).expect("compile bad_req");
     assert!(
@@ -3323,8 +3342,11 @@ fn adversarial_audit_critical_fixes() {
             return z;
         }
         if (mode == 5) {
-            defer return 55;
-            return 99;
+            int out = 0;
+            {
+                defer out = 55;
+            }
+            return out;
         }
         if (mode == 6) {
             int w = $$abs({| return 66; 0; |});
@@ -3383,11 +3405,11 @@ fn adversarial_audit_critical_fixes() {
         double[<2>] cs = $$copysign(1.0, (double[<2>]){ -2.0, 3.0 });
         if (cs[0] != -1.0 || cs[1] != 1.0) return 18;
 
-        // H6: Float switch ranges and float32 enum associated values
+        // H6: Float switch cases and float32 enum associated values
         double fv = 1.5;
         int hit = 0;
         switch (fv) {
-            case 1.0..2.0: hit = 1;
+            case 1.5: hit = 1;
             default: hit = 2;
         }
         if (hit != 1) return 19;
@@ -3484,8 +3506,9 @@ fn adversarial_audit_high_fixes() {
     typedef UnaryFn = fn int(int);
     fn int double_it(int x) => x * 2;
 
-    // H7: Aggregate switch with nextcase
+    // H7: Aggregate switch with nextcase (requires @operator(==) in canonical C3)
     struct Tag { int a, b; }
+    fn bool Tag.eq(Tag self, Tag o) @operator(==) => self.a == o.a && self.b == o.b;
 
     // H13: Const array/vector .len returns element count
     const int[4] CA = { 10, 20, 30, 40 };
@@ -3733,6 +3756,161 @@ fn wave_n3_flow_contract_and_ct_checks() {
         side_effect = 0;
         run_void_cb(fn void() => bump_side());
         if (side_effect != 7) return 7;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn adversarial_and_simplify_regressions() {
+    let deep_parens = format!(
+        "int a = {}0{};\nint b = 1;\n",
+        "(".repeat(140),
+        ")".repeat(140)
+    );
+    assert!(compile_source(&deep_parens).is_err());
+
+    for bad in [
+        // Malformed lexer literals
+        "fn int main() { return 0x; }",
+        "fn int main() { return 0b_; }",
+        "fn int main() { double d = 0x1p; return (int)d; }",
+        "fn int main() { char c = ''; return (int)c; }",
+        "fn int main() { ulong c = '123456789'; return (int)c; }",
+        // Multi-field recursive struct (no u64 overflow)
+        "struct S { int x; S a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t; } fn void main() { S v; }",
+        // Cyclic generic fn alias & cyclic/optional typedefs
+        "module foo; alias a = foo::a{int}; fn void main() { var x = a; }",
+        "typedef A = A[2]; fn void main() { A x; }",
+        "typedef A = int?; fn void main() { A x; }",
+        // Oversized CT array & splat (no multi-GiB OOM)
+        "fn void main() { char[1073741824] $x; }",
+        "fn void main() { int[] s = { ...((int*)null)[:0x1000000000] }; }",
+        // Unsound optional narrowing via labeled `if`
+        "faultdef BAD; fn int f(bool c) { int? x = BAD~; if (catch x) { if LBL: (c) { break LBL; } else { return -1; } } return x; } fn int main() => f(true);",
+        // Missing-return bypasses (`opt ?? break` in VarInit, `continue` in `do-while(false)`)
+        "faultdef E; fn int f(int? opt) { while (true) { int x = opt ?? break; } } fn int main() => f(E~);",
+        "fn int f(bool c) { do { if (c) continue; return 42; } while (false); } fn int main() => f(true);",
+        // `[in]` / `[out]` contract bypasses
+        "struct S { int x; } <* @param [out] p *> fn void wr(int* p) { *p = 1; } <* @param [in] s *> fn void bad(S* s) { wr(&s.x); } fn void main() {}",
+        "<* @param [out] p *> fn int bad(int* p) { return *(p + 1); } fn void main() {}",
+        "<* @param [in] s *> fn void bad(int[] s) { s[0..1][0] = 1; } fn void main() {}",
+        // Circular local init inside `&(...)`
+        "fn int main() { int[4] arr; usz x = (usz)&arr[x]; return (int)x; }",
+        "struct Node { Node* next; } fn int main() { Node* n = (Node*)&n.next; return 0; }",
+        // Stack-escape via ternary and `1 + &local`
+        "fn int* leak(bool c) { int x = 1; return c ? &x : null; } fn int main() => 0;",
+        "fn int* leak() { int x = 1; return 1 + &x; } fn int main() => 0;",
+        // 64-bit wraparound on compile-time `uint128` index
+        "const int[2] A = { 42, 99 }; const int Y = A[(uint128)1 << 64]; fn int main() => Y;",
+    ] {
+        assert!(
+            compile_source(bad).is_err(),
+            "expected adversarial compile error for: {bad}"
+        );
+    }
+
+    let src = r#"
+    module adv_ok;
+
+    macro void @inner_chk(#x) { assert(#x > 0, "%d", #x); }
+    macro void @outer_chk(#x) { @inner_chk(#x); }
+    macro bool @has_t(#x) { return #x.has_tag("k"); }
+    macro bool @wrap_t(#x) { return @has_t(#x); }
+
+    struct BaseIdx { int v; }
+    fn int BaseIdx.get(BaseIdx self, int i) @operator([]) { return self.v + i; }
+    struct ChildIdx { inline BaseIdx b; }
+    fn void ChildIdx.set(ChildIdx* self, int i, int val) @operator([]=) { self.b.v = val + i; }
+
+    bitstruct BigBits : char[32] {
+        int hi : 128..159;
+    }
+    const BigBits BIG_B = { .hi = -77 };
+    const int BIG_HI = BIG_B.hi;
+
+    struct Box1 { int x; }
+    Box1 g_box;
+    fn Box1* bump_box_rt(int* calls) {
+        *calls += 1;
+        return &g_box;
+    }
+    macro Box1* bump_box(int* calls) {
+        var dummy_lam = fn int() => 1;
+        (void)dummy_lam;
+        return bump_box_rt(calls);
+    }
+
+    int g_mut = 5;
+    <* @pure *>
+    fn int pure_typeof() {
+        $typeof(g_mut) local_v = 12;
+        return local_v;
+    }
+
+    enum BigAssoc : int (int128 val) {
+        A = { -99 },
+        B = { 12345678901234567890 },
+    }
+
+    fn int main() {
+        // 1. Nested `#x` macro forwarding in assert and tag queries
+        int tagged @tag("k", 1) = 7;
+        @outer_chk(tagged);
+        if (!@wrap_t(tagged)) return 1;
+
+        // 2. Inline operator([]) + Child operator([]=) compound assignment
+        ChildIdx c = { { 10 } };
+        c[2] += 5;
+        if (c.b.v != 19) return 2;
+
+        // 3. char[32] bitstruct constant extraction at bit >= 128
+        if (BIG_HI != -77) return 3;
+
+        // 4. Single-pass LHS evaluation (`rt_calls == 1`)
+        int rt_calls = 0;
+        bump_box(&rt_calls).x = 33;
+        if (rt_calls != 1 || g_box.x != 33) return 4;
+
+        // 5. `$defined` local side-table rollback (`NonExistentType` -> false; `int?[4]` is fatal above)
+        bool ok1 = $defined({| const int TMP_C = 1; return TMP_C; |});
+        int mutable_after_probe = 10;
+        mutable_after_probe = 20;
+        bool ok2 = $defined(NonExistentType);
+        if (!ok1 || ok2 || mutable_after_probe != 20) return 5;
+
+        // 6. Unevaluated `$typeof` in `@pure` function
+        if (pure_typeof() != 12) return 6;
+
+        // 7. `$switch` on `uint128` full range
+        const uint128 UX = uint128::max;
+        int hit_u = 0;
+        $switch (UX):
+            $case 0 .. uint128::max - 1: hit_u = 1;
+            $case uint128::max: hit_u = 2;
+        $endswitch
+        if (hit_u != 2) return 7;
+
+        // 8. `int128` enum associated values
+        BigAssoc ba = BigAssoc.A;
+        BigAssoc bb = BigAssoc.B;
+        if (ba.val != -99 || bb.val != 12345678901234567890) return 8;
+
+        // 9. `double[<2>] <-> int128[<2>]` vector casts
+        double[<2>] dv = { -7.0, 9.0 };
+        int128[<2>] iv = (int128[<2>])dv;
+        double[<2>] back = (double[<2>])iv;
+        if (iv[0] != -7 || iv[1] != 9 || back[0] != -7.0 || back[1] != 9.0) return 9;
+
+        // 10. Narrow signed atomics & bswap
+        int ax = -1;
+        if (!($$atomic_load(&ax, false, 5) < 0)) return 10;
+        if (!($$atomic_fetch_add(&ax, 0, false, 5) < 0)) return 11;
+        if (!($$bswap((short)0x0080) < 0)) return 12;
+        if ($$bswap((char)0x12) != 0x12) return 13;
 
         return 100;
     }

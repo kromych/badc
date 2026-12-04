@@ -1133,33 +1133,32 @@ impl Parser {
                 }
             }
             TokenKind::Fn => self.parse_lambda(tok.span),
-            TokenKind::Lengthof => {
-                self.bump();
+            TokenKind::Lengthof
+            | TokenKind::CtSizeof
+            | TokenKind::CtAlignof
+            | TokenKind::CtStringify
+            | TokenKind::CtNameof
+            | TokenKind::CtQnameof
+            | TokenKind::CtExtNameof
+            | TokenKind::CtEval
+            | TokenKind::CtEmbed => {
+                let kw = self.bump().kind;
                 self.expect(&TokenKind::LParen, "`(`");
-                let e = self.parse_expr();
+                let e = Box::new(self.parse_expr());
                 let end = self.expect(&TokenKind::RParen, "`)`");
+                let kind = match kw {
+                    TokenKind::Lengthof => ExprKind::Lengthof(e),
+                    TokenKind::CtSizeof => ExprKind::CtSizeof(e),
+                    TokenKind::CtAlignof => ExprKind::CtAlignof(e),
+                    TokenKind::CtStringify => ExprKind::CtStringify(e),
+                    TokenKind::CtNameof | TokenKind::CtQnameof => ExprKind::CtNameof(e),
+                    TokenKind::CtExtNameof => ExprKind::CtExtNameof(e),
+                    TokenKind::CtEval => ExprKind::CtEval(e),
+                    TokenKind::CtEmbed => ExprKind::CtEmbed(e),
+                    _ => unreachable!(),
+                };
                 Expr {
-                    kind: ExprKind::Lengthof(Box::new(e)),
-                    span: tok.span.merge(end),
-                }
-            }
-            TokenKind::CtSizeof => {
-                self.bump();
-                self.expect(&TokenKind::LParen, "`(`");
-                let e = self.parse_expr();
-                let end = self.expect(&TokenKind::RParen, "`)`");
-                Expr {
-                    kind: ExprKind::CtSizeof(Box::new(e)),
-                    span: tok.span.merge(end),
-                }
-            }
-            TokenKind::CtAlignof => {
-                self.bump();
-                self.expect(&TokenKind::LParen, "`(`");
-                let e = self.parse_expr();
-                let end = self.expect(&TokenKind::RParen, "`)`");
-                Expr {
-                    kind: ExprKind::CtAlignof(Box::new(e)),
+                    kind,
                     span: tok.span.merge(end),
                 }
             }
@@ -1167,7 +1166,10 @@ impl Parser {
                 self.bump();
                 self.expect(&TokenKind::LParen, "`(`");
                 let mut exprs = Vec::new();
-                while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                while !self.at_eof()
+                    && !self.depth_exceeded
+                    && *self.peek_kind() != TokenKind::RParen
+                {
                     if self.looks_like_typed_var_bind() {
                         let ty = self.parse_type();
                         let (vname, vsp) = self.expect_any_ident("variable name");
@@ -1211,46 +1213,6 @@ impl Parser {
                     span: tok.span.merge(end),
                 }
             }
-            TokenKind::CtStringify => {
-                self.bump();
-                self.expect(&TokenKind::LParen, "`(`");
-                let e = self.parse_expr();
-                let end = self.expect(&TokenKind::RParen, "`)`");
-                Expr {
-                    kind: ExprKind::CtStringify(Box::new(e)),
-                    span: tok.span.merge(end),
-                }
-            }
-            TokenKind::CtNameof | TokenKind::CtQnameof => {
-                self.bump();
-                self.expect(&TokenKind::LParen, "`(`");
-                let e = self.parse_expr();
-                let end = self.expect(&TokenKind::RParen, "`)`");
-                Expr {
-                    kind: ExprKind::CtNameof(Box::new(e)),
-                    span: tok.span.merge(end),
-                }
-            }
-            TokenKind::CtExtNameof => {
-                self.bump();
-                self.expect(&TokenKind::LParen, "`(`");
-                let e = self.parse_expr();
-                let end = self.expect(&TokenKind::RParen, "`)`");
-                Expr {
-                    kind: ExprKind::CtExtNameof(Box::new(e)),
-                    span: tok.span.merge(end),
-                }
-            }
-            TokenKind::CtEval => {
-                self.bump();
-                self.expect(&TokenKind::LParen, "`(`");
-                let e = self.parse_expr();
-                let end = self.expect(&TokenKind::RParen, "`)`");
-                Expr {
-                    kind: ExprKind::CtEval(Box::new(e)),
-                    span: tok.span.merge(end),
-                }
-            }
             TokenKind::CtFeature => {
                 self.bump();
                 self.expect(&TokenKind::LParen, "`(`");
@@ -1270,16 +1232,6 @@ impl Parser {
                 let end = self.expect(&TokenKind::RParen, "`)`");
                 Expr {
                     kind: ExprKind::CtFeature(Box::new(feat_e)),
-                    span: tok.span.merge(end),
-                }
-            }
-            TokenKind::CtEmbed => {
-                self.bump();
-                self.expect(&TokenKind::LParen, "`(`");
-                let e = self.parse_expr();
-                let end = self.expect(&TokenKind::RParen, "`)`");
-                Expr {
-                    kind: ExprKind::CtEmbed(Box::new(e)),
                     span: tok.span.merge(end),
                 }
             }

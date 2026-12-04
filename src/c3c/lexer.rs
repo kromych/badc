@@ -413,6 +413,15 @@ impl<'a> Lexer<'a> {
             if self.src[dig_start..frac_end].contains("__") {
                 self.err(start, "consecutive underscores are not allowed in numbers");
             }
+            if !self.src[dig_start..frac_end]
+                .bytes()
+                .any(|b| b.is_ascii_hexdigit())
+            {
+                self.err(
+                    start,
+                    "hexadecimal float literal requires at least one digit",
+                );
+            }
             let mut exp: i32 = 0;
             if matches!(self.peek(), b'p' | b'P') {
                 self.pos += 1;
@@ -436,6 +445,12 @@ impl<'a> Lexer<'a> {
                     .chars()
                     .filter(|&c| c != '_')
                     .collect();
+                if exp_clean.is_empty() {
+                    self.err(
+                        start,
+                        "Hex floating point exponent requires at least one digit",
+                    );
+                }
                 exp = match exp_clean.parse::<i32>() {
                     Ok(v) => sign.saturating_mul(v),
                     Err(_) if !exp_clean.is_empty() => {
@@ -716,6 +731,11 @@ impl<'a> Lexer<'a> {
             self.err(start, "unterminated character literal");
         } else {
             self.pos += 1;
+        }
+        if raw_byte_count == 0 && unicode_cp.is_none() {
+            self.err(start, "character literal cannot be empty");
+        } else if bytes.len() > 8 {
+            self.err(start, "character literal exceeds 8 bytes");
         }
         if had_unicode && raw_byte_count > 1 {
             self.err(
@@ -1123,14 +1143,16 @@ fn hex_digit(b: u8) -> Option<u32> {
 
 fn parse_radix_u128(s: &str, radix: u32) -> Option<u128> {
     let mut acc: u128 = 0;
+    let mut saw_digit = false;
     for b in s.bytes() {
         if b == b'_' {
             continue;
         }
+        saw_digit = true;
         let d = hex_digit(b)? as u128;
         acc = acc.checked_mul(u128::from(radix))?.checked_add(d)?;
     }
-    Some(acc)
+    saw_digit.then_some(acc)
 }
 
 fn parse_hex_float(mant: &str, exp2: i32) -> f64 {

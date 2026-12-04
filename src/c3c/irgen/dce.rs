@@ -22,33 +22,34 @@ pub(crate) struct ReachableSet {
     pub globals: BTreeSet<GlobalId>,
 }
 
+struct DceCtx<'a> {
+    typed: &'a TypedProgram,
+    extern_fn_ids: BTreeSet<FnId>,
+    reachable: ReachableSet,
+    fn_queue: VecDeque<FnId>,
+    glob_queue: VecDeque<GlobalId>,
+    live_iface_hashes: BTreeSet<u64>,
+}
+
 impl ReachableSet {
     pub(crate) fn compute(typed: &TypedProgram, test_mode: bool) -> Self {
         let fn_by_id: BTreeMap<FnId, &TypedFn> = typed.fns.iter().map(|f| (f.id, f)).collect();
-        let mut reachable = Self {
-            fns: BTreeSet::new(),
-            extern_fns: BTreeSet::new(),
-            globals: BTreeSet::new(),
+        let mut ctx = DceCtx {
+            typed,
+            extern_fn_ids: typed.extern_fns.iter().map(|e| e.id).collect(),
+            reachable: Self {
+                fns: BTreeSet::new(),
+                extern_fns: BTreeSet::new(),
+                globals: BTreeSet::new(),
+            },
+            fn_queue: VecDeque::new(),
+            glob_queue: VecDeque::new(),
+            live_iface_hashes: BTreeSet::new(),
         };
-        let mut fn_queue: VecDeque<FnId> = VecDeque::new();
-        let mut glob_queue: VecDeque<GlobalId> = VecDeque::new();
-        let mut live_iface_hashes: BTreeSet<u64> = BTreeSet::new();
-
-        let enqueue_fn = |fid: FnId, fns: &mut BTreeSet<FnId>, q: &mut VecDeque<FnId>| {
-            if fns.insert(fid) {
-                q.push_back(fid);
-            }
-        };
-        let enqueue_glob =
-            |gid: GlobalId, globs: &mut BTreeSet<GlobalId>, q: &mut VecDeque<GlobalId>| {
-                if globs.insert(gid) {
-                    q.push_back(gid);
-                }
-            };
 
         // 1. Seed root functions.
         if let Some(entry) = typed.entry_fn {
-            enqueue_fn(entry, &mut reachable.fns, &mut fn_queue);
+            ctx.enqueue_fn(entry);
         }
         for f in &typed.fns {
             let is_root = !f.is_stdlib
@@ -57,63 +58,44 @@ impl ReachableSet {
                 || f.is_finalizer
                 || (test_mode && f.is_test);
             if is_root {
-                enqueue_fn(f.id, &mut reachable.fns, &mut fn_queue);
+                ctx.enqueue_fn(f.id);
             }
         }
         // 2. Seed root globals (all non-stdlib globals and exported globals).
         for g in &typed.globals {
             if !g.is_stdlib || g.is_exported {
-                enqueue_glob(g.id, &mut reachable.globals, &mut glob_queue);
+                ctx.enqueue_glob(g.id);
             }
         }
 
         // 3. Transitive closure over functions, globals, and dynamic interface targets.
         loop {
             let mut progressed = false;
-            while let Some(fid) = fn_queue.pop_front() {
+            while let Some(fid) = ctx.fn_queue.pop_front() {
                 progressed = true;
                 if let Some(tf) = fn_by_id.get(&fid) {
                     for s in &tf.body {
-                        walk_stmt(
-                            typed,
-                            s,
-                            &mut reachable,
-                            &mut fn_queue,
-                            &mut glob_queue,
-                            &mut live_iface_hashes,
-                        );
+                        ctx.walk_stmt(s);
                     }
                 }
             }
-            while let Some(gid) = glob_queue.pop_front() {
+            while let Some(gid) = ctx.glob_queue.pop_front() {
                 progressed = true;
                 if let Some(g) = typed.globals.get(gid.0 as usize) {
                     match &g.init {
-                        Some(GlobalInit::RuntimeExpr { expr, .. }) => {
-                            walk_expr(
-                                typed,
-                                expr,
-                                &mut reachable,
-                                &mut fn_queue,
-                                &mut glob_queue,
-                                &mut live_iface_hashes,
-                            );
-                        }
+                        Some(GlobalInit::RuntimeExpr { expr, .. }) => ctx.walk_expr(expr),
                         Some(GlobalInit::GlobalAddr { target, .. })
-                        | Some(GlobalInit::AnyGlobal { target, .. }) => {
-                            enqueue_glob(*target, &mut reachable.globals, &mut glob_queue);
-                        }
+                        | Some(GlobalInit::AnyGlobal { target, .. }) => ctx.enqueue_glob(*target),
                         _ => {}
                     }
                 }
             }
-            // Pull in interface implementations for any reachable dynamic interface call.
-            if !live_iface_hashes.is_empty() {
+            if !ctx.live_iface_hashes.is_empty() {
                 for entry in &typed.iface_impls {
-                    if live_iface_hashes.contains(&entry.method_hash)
-                        && reachable.fns.insert(entry.fn_id)
+                    if ctx.live_iface_hashes.contains(&entry.method_hash)
+                        && ctx.reachable.fns.insert(entry.fn_id)
                     {
-                        fn_queue.push_back(entry.fn_id);
+                        ctx.fn_queue.push_back(entry.fn_id);
                         progressed = true;
                     }
                 }
@@ -123,557 +105,308 @@ impl ReachableSet {
             }
         }
 
-        reachable
+        ctx.reachable
     }
 }
 
-fn walk_const_val(
-    cv: &ConstVal,
-    reachable: &mut ReachableSet,
-    fn_queue: &mut VecDeque<FnId>,
-    glob_queue: &mut VecDeque<GlobalId>,
-) {
-    match cv {
-        ConstVal::GlobalAddr { gid, .. }
-        | ConstVal::GlobalSlice { gid, .. }
-        | ConstVal::GlobalValue(gid) => {
-            if *gid != u32::MAX {
-                let id = GlobalId(*gid);
-                if reachable.globals.insert(id) {
-                    glob_queue.push_back(id);
+impl DceCtx<'_> {
+    fn enqueue_fn(&mut self, fid: FnId) {
+        if self.extern_fn_ids.contains(&fid) {
+            self.reachable.extern_fns.insert(fid);
+        } else if self.reachable.fns.insert(fid) {
+            self.fn_queue.push_back(fid);
+        }
+    }
+
+    fn enqueue_glob(&mut self, gid: GlobalId) {
+        if self.reachable.globals.insert(gid) {
+            self.glob_queue.push_back(gid);
+        }
+    }
+
+    fn walk_const_val(&mut self, cv: &ConstVal) {
+        match cv {
+            ConstVal::GlobalAddr { gid, .. }
+            | ConstVal::GlobalSlice { gid, .. }
+            | ConstVal::GlobalValue(gid) => {
+                if *gid != u32::MAX {
+                    self.enqueue_glob(GlobalId(*gid));
                 }
             }
-        }
-        ConstVal::Fn(fid) => {
-            let id = FnId(*fid);
-            if reachable.fns.insert(id) {
-                fn_queue.push_back(id);
+            ConstVal::Fn(fid) => self.enqueue_fn(FnId(*fid)),
+            ConstVal::List(items) => {
+                for it in items {
+                    self.walk_const_val(it);
+                }
             }
+            ConstVal::Int(_)
+            | ConstVal::Uint(_)
+            | ConstVal::Float(_)
+            | ConstVal::Bool(_)
+            | ConstVal::String(_)
+            | ConstVal::Bytes(_)
+            | ConstVal::Null
+            | ConstVal::Fault(_)
+            | ConstVal::Typeid(_)
+            | ConstVal::Member { .. } => {}
         }
-        ConstVal::List(items) => {
-            for it in items {
-                walk_const_val(it, reachable, fn_queue, glob_queue);
-            }
-        }
-        ConstVal::Int(_)
-        | ConstVal::Uint(_)
-        | ConstVal::Float(_)
-        | ConstVal::Bool(_)
-        | ConstVal::String(_)
-        | ConstVal::Bytes(_)
-        | ConstVal::Null
-        | ConstVal::Fault(_)
-        | ConstVal::Typeid(_)
-        | ConstVal::Member { .. } => {}
     }
-}
 
-fn walk_stmt(
-    typed: &TypedProgram,
-    stmt: &TypedStmt,
-    reachable: &mut ReachableSet,
-    fn_queue: &mut VecDeque<FnId>,
-    glob_queue: &mut VecDeque<GlobalId>,
-    live_iface_hashes: &mut BTreeSet<u64>,
-) {
-    match &stmt.kind {
-        TypedStmtKind::Nop
-        | TypedStmtKind::Break(_)
-        | TypedStmtKind::BreakCatch(_)
-        | TypedStmtKind::Continue(_)
-        | TypedStmtKind::Trap => {}
-        TypedStmtKind::Block(stmts) | TypedStmtKind::FlatBlock(stmts) => {
-            for s in stmts {
-                walk_stmt(typed, s, reachable, fn_queue, glob_queue, live_iface_hashes);
+    fn mark_eq_overload(&mut self, ty: TypeId, visited: &mut BTreeSet<TypeId>) {
+        if !visited.insert(ty) {
+            return;
+        }
+        if let Some(&fid) = self.typed.eq_overloads.get(&ty) {
+            self.enqueue_fn(fid);
+        }
+        let unw = self.typed.types.unwrap_distinct(ty);
+        if let Some(&fid) = self.typed.eq_overloads.get(&unw) {
+            self.enqueue_fn(fid);
+        }
+        match &self.typed.types.get(unw).kind {
+            TypeKind::Slice(elem)
+            | TypeKind::Optional(elem)
+            | TypeKind::Array { elem, .. }
+            | TypeKind::Vector { elem, .. } => {
+                self.mark_eq_overload(*elem, visited);
             }
-        }
-        TypedStmtKind::VarInit { init, .. } => {
-            if let Some(e) = init {
-                walk_expr(typed, e, reachable, fn_queue, glob_queue, live_iface_hashes);
+            TypeKind::Enum(el) => {
+                self.mark_eq_overload(el.backing, visited);
             }
-        }
-        TypedStmtKind::Expr(e) | TypedStmtKind::Assert { cond: e, .. } => {
-            walk_expr(typed, e, reachable, fn_queue, glob_queue, live_iface_hashes);
-        }
-        TypedStmtKind::Return(opt_e) => {
-            if let Some(e) = opt_e {
-                walk_expr(typed, e, reachable, fn_queue, glob_queue, live_iface_hashes);
+            TypeKind::Bitstruct(bl) => {
+                self.mark_eq_overload(bl.backing, visited);
             }
+            TypeKind::Struct(s) => {
+                for f in &s.fields {
+                    self.mark_eq_overload(f.ty, visited);
+                }
+            }
+            _ => {}
         }
-        TypedStmtKind::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            walk_expr(
-                typed,
+    }
+
+    fn walk_stmt(&mut self, stmt: &TypedStmt) {
+        match &stmt.kind {
+            TypedStmtKind::Nop
+            | TypedStmtKind::Break(_)
+            | TypedStmtKind::BreakCatch(_)
+            | TypedStmtKind::Continue(_)
+            | TypedStmtKind::Trap => {}
+            TypedStmtKind::Block(stmts) | TypedStmtKind::FlatBlock(stmts) => {
+                for s in stmts {
+                    self.walk_stmt(s);
+                }
+            }
+            TypedStmtKind::VarInit { init: Some(e), .. }
+            | TypedStmtKind::Expr(e)
+            | TypedStmtKind::Assert { cond: e, .. }
+            | TypedStmtKind::Return(Some(e))
+            | TypedStmtKind::Nextcase {
+                target_expr: Some(e),
+                ..
+            } => self.walk_expr(e),
+            TypedStmtKind::VarInit { init: None, .. }
+            | TypedStmtKind::Return(None)
+            | TypedStmtKind::Nextcase {
+                target_expr: None, ..
+            } => {}
+            TypedStmtKind::If {
                 cond,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            walk_stmt(
-                typed,
                 then_br,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            if let Some(eb) = else_br {
-                walk_stmt(
-                    typed,
-                    eb,
-                    reachable,
-                    fn_queue,
-                    glob_queue,
-                    live_iface_hashes,
-                );
+                else_br,
+                ..
+            } => {
+                self.walk_expr(cond);
+                self.walk_stmt(then_br);
+                if let Some(eb) = else_br {
+                    self.walk_stmt(eb);
+                }
             }
-        }
-        TypedStmtKind::Loop {
-            cond, step, body, ..
-        } => {
-            if let Some(c) = cond {
-                walk_expr(typed, c, reachable, fn_queue, glob_queue, live_iface_hashes);
+            TypedStmtKind::Loop {
+                cond, step, body, ..
+            } => {
+                if let Some(c) = cond {
+                    self.walk_expr(c);
+                }
+                if let Some(st) = step {
+                    self.walk_expr(st);
+                }
+                self.walk_stmt(body);
             }
-            if let Some(st) = step {
-                walk_expr(
-                    typed,
-                    st,
-                    reachable,
-                    fn_queue,
-                    glob_queue,
-                    live_iface_hashes,
-                );
+            TypedStmtKind::DoWhile { body, cond, .. } => {
+                self.walk_stmt(body);
+                if let Some(c) = cond {
+                    self.walk_expr(c);
+                }
             }
-            walk_stmt(
-                typed,
-                body,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedStmtKind::DoWhile { body, cond, .. } => {
-            walk_stmt(
-                typed,
-                body,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            if let Some(c) = cond {
-                walk_expr(typed, c, reachable, fn_queue, glob_queue, live_iface_hashes);
-            }
-        }
-        TypedStmtKind::Switch { expr, cases, .. } => {
-            if let Some(e) = expr {
-                let mut seen_eq = BTreeSet::new();
-                mark_eq_overload(typed, e.ty, reachable, fn_queue, &mut seen_eq);
-                walk_expr(typed, e, reachable, fn_queue, glob_queue, live_iface_hashes);
-            }
-            for c in cases {
-                for p in &c.patterns {
-                    match p {
-                        TypedCasePattern::Value(e) => {
-                            walk_expr(typed, e, reachable, fn_queue, glob_queue, live_iface_hashes);
-                        }
-                        TypedCasePattern::Range(lo, hi) => {
-                            walk_expr(
-                                typed,
-                                lo,
-                                reachable,
-                                fn_queue,
-                                glob_queue,
-                                live_iface_hashes,
-                            );
-                            walk_expr(
-                                typed,
-                                hi,
-                                reachable,
-                                fn_queue,
-                                glob_queue,
-                                live_iface_hashes,
-                            );
+            TypedStmtKind::Switch { expr, cases, .. } => {
+                if let Some(e) = expr {
+                    let mut seen_eq = BTreeSet::new();
+                    self.mark_eq_overload(e.ty, &mut seen_eq);
+                    self.walk_expr(e);
+                }
+                for c in cases {
+                    for p in &c.patterns {
+                        match p {
+                            TypedCasePattern::Value(e) => self.walk_expr(e),
+                            TypedCasePattern::Range(lo, hi) => {
+                                self.walk_expr(lo);
+                                self.walk_expr(hi);
+                            }
                         }
                     }
+                    for s in &c.stmts {
+                        self.walk_stmt(s);
+                    }
                 }
-                for s in &c.stmts {
-                    walk_stmt(typed, s, reachable, fn_queue, glob_queue, live_iface_hashes);
+            }
+            TypedStmtKind::Defer { body, .. } => self.walk_stmt(body),
+            TypedStmtKind::InlineAsm {
+                outputs, inputs, ..
+            } => {
+                for (_, e) in outputs {
+                    self.walk_expr(e);
+                }
+                for (_, e) in inputs {
+                    self.walk_expr(e);
                 }
             }
         }
-        TypedStmtKind::Nextcase { target_expr, .. } => {
-            if let Some(e) = target_expr {
-                walk_expr(typed, e, reachable, fn_queue, glob_queue, live_iface_hashes);
-            }
-        }
-        TypedStmtKind::Defer { body, .. } => {
-            walk_stmt(
-                typed,
-                body,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedStmtKind::InlineAsm {
-            outputs, inputs, ..
-        } => {
-            for (_, e) in outputs {
-                walk_expr(typed, e, reachable, fn_queue, glob_queue, live_iface_hashes);
-            }
-            for (_, e) in inputs {
-                walk_expr(typed, e, reachable, fn_queue, glob_queue, live_iface_hashes);
-            }
-        }
     }
-}
 
-fn mark_eq_overload(
-    typed: &TypedProgram,
-    ty: TypeId,
-    reachable: &mut ReachableSet,
-    fn_queue: &mut VecDeque<FnId>,
-    visited: &mut BTreeSet<TypeId>,
-) {
-    if !visited.insert(ty) {
-        return;
-    }
-    if let Some(&fid) = typed.eq_overloads.get(&ty)
-        && reachable.fns.insert(fid)
-    {
-        fn_queue.push_back(fid);
-    }
-    let unw = typed.types.unwrap_distinct(ty);
-    if let Some(&fid) = typed.eq_overloads.get(&unw)
-        && reachable.fns.insert(fid)
-    {
-        fn_queue.push_back(fid);
-    }
-    match &typed.types.get(unw).kind {
-        TypeKind::Slice(elem) | TypeKind::Optional(elem) => {
-            mark_eq_overload(typed, *elem, reachable, fn_queue, visited);
-        }
-        TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } => {
-            mark_eq_overload(typed, *elem, reachable, fn_queue, visited);
-        }
-        TypeKind::Struct(s) => {
-            for f in &s.fields {
-                mark_eq_overload(typed, f.ty, reachable, fn_queue, visited);
+    fn walk_expr(&mut self, expr: &TypedExpr) {
+        match &expr.kind {
+            TypedExprKind::Const(cv) => self.walk_const_val(cv),
+            TypedExprKind::StringLit(_)
+            | TypedExprKind::CStringLit(_)
+            | TypedExprKind::BytesLit(_)
+            | TypedExprKind::Local(_) => {}
+            TypedExprKind::Global(gid) => self.enqueue_glob(*gid),
+            TypedExprKind::FnRef(fid) => self.enqueue_fn(*fid),
+            TypedExprKind::ExternFnRef(fid) => {
+                self.reachable.extern_fns.insert(*fid);
             }
-        }
-        _ => {}
-    }
-}
-
-fn walk_expr(
-    typed: &TypedProgram,
-    expr: &TypedExpr,
-    reachable: &mut ReachableSet,
-    fn_queue: &mut VecDeque<FnId>,
-    glob_queue: &mut VecDeque<GlobalId>,
-    live_iface_hashes: &mut BTreeSet<u64>,
-) {
-    match &expr.kind {
-        TypedExprKind::Const(cv) => walk_const_val(cv, reachable, fn_queue, glob_queue),
-        TypedExprKind::StringLit(_)
-        | TypedExprKind::CStringLit(_)
-        | TypedExprKind::BytesLit(_)
-        | TypedExprKind::Local(_) => {}
-        TypedExprKind::Global(gid) => {
-            if reachable.globals.insert(*gid) {
-                glob_queue.push_back(*gid);
+            TypedExprKind::Deref(sub)
+            | TypedExprKind::AddrOf(sub)
+            | TypedExprKind::Field { base: sub, .. }
+            | TypedExprKind::SlicePtr(sub)
+            | TypedExprKind::SliceLen(sub)
+            | TypedExprKind::AnyPtr(sub)
+            | TypedExprKind::AnyTypeid(sub)
+            | TypedExprKind::Unary { expr: sub, .. }
+            | TypedExprKind::Cast { expr: sub, .. }
+            | TypedExprKind::Bitcast(sub)
+            | TypedExprKind::IncDec { target: sub, .. }
+            | TypedExprKind::VectorSplat(sub)
+            | TypedExprKind::VectorSwizzle { base: sub, .. }
+            | TypedExprKind::OptionalOk(sub)
+            | TypedExprKind::OptionalErr(sub)
+            | TypedExprKind::OptionalVal(sub)
+            | TypedExprKind::OptionalFault(sub)
+            | TypedExprKind::Rethrow(sub)
+            | TypedExprKind::ForceUnwrap(sub)
+            | TypedExprKind::TryBind { expr: sub, .. }
+            | TypedExprKind::CatchBind { expr: sub, .. } => self.walk_expr(sub),
+            TypedExprKind::Index {
+                base: a, index: b, ..
             }
-        }
-        TypedExprKind::FnRef(fid) => {
-            if reachable.fns.insert(*fid) {
-                fn_queue.push_back(*fid);
+            | TypedExprKind::SliceMake { ptr: a, len: b }
+            | TypedExprKind::AnyMake { ptr: a, typeid: b }
+            | TypedExprKind::Assign { lhs: a, rhs: b }
+            | TypedExprKind::OptionalOr { lhs: a, rhs: b }
+            | TypedExprKind::VectorSwizzleAssign {
+                base: a, rhs: b, ..
+            } => {
+                self.walk_expr(a);
+                self.walk_expr(b);
             }
-        }
-        TypedExprKind::ExternFnRef(fid) => {
-            reachable.extern_fns.insert(*fid);
-        }
-        TypedExprKind::Deref(sub)
-        | TypedExprKind::AddrOf(sub)
-        | TypedExprKind::Field { base: sub, .. }
-        | TypedExprKind::SlicePtr(sub)
-        | TypedExprKind::SliceLen(sub)
-        | TypedExprKind::AnyPtr(sub)
-        | TypedExprKind::AnyTypeid(sub)
-        | TypedExprKind::Unary { expr: sub, .. }
-        | TypedExprKind::Cast { expr: sub, .. }
-        | TypedExprKind::Bitcast(sub)
-        | TypedExprKind::IncDec { target: sub, .. }
-        | TypedExprKind::VectorSplat(sub)
-        | TypedExprKind::VectorSwizzle { base: sub, .. }
-        | TypedExprKind::OptionalOk(sub)
-        | TypedExprKind::OptionalErr(sub)
-        | TypedExprKind::OptionalVal(sub)
-        | TypedExprKind::OptionalFault(sub)
-        | TypedExprKind::Rethrow(sub)
-        | TypedExprKind::ForceUnwrap(sub)
-        | TypedExprKind::TryBind { expr: sub, .. }
-        | TypedExprKind::CatchBind { expr: sub, .. } => {
-            walk_expr(
-                typed,
-                sub,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedExprKind::Index { base, index, .. } => {
-            walk_expr(
-                typed,
-                base,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            walk_expr(
-                typed,
-                index,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedExprKind::SliceMake { ptr, len } => {
-            walk_expr(
-                typed,
-                ptr,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            walk_expr(
-                typed,
-                len,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedExprKind::AnyMake { ptr, typeid } => {
-            walk_expr(
-                typed,
-                ptr,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            walk_expr(
-                typed,
-                typeid,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedExprKind::Binary { op, lhs, rhs } => {
-            if matches!(
-                op,
-                super::super::ast::BinaryOp::Eq | super::super::ast::BinaryOp::Ne
-            ) {
-                let mut seen_eq = BTreeSet::new();
-                mark_eq_overload(typed, lhs.ty, reachable, fn_queue, &mut seen_eq);
-                mark_eq_overload(typed, rhs.ty, reachable, fn_queue, &mut seen_eq);
+            TypedExprKind::Binary { op, lhs, rhs } => {
+                if matches!(
+                    op,
+                    super::super::ast::BinaryOp::Eq | super::super::ast::BinaryOp::Ne
+                ) {
+                    let mut seen_eq = BTreeSet::new();
+                    self.mark_eq_overload(lhs.ty, &mut seen_eq);
+                    self.mark_eq_overload(rhs.ty, &mut seen_eq);
+                }
+                self.walk_expr(lhs);
+                self.walk_expr(rhs);
             }
-            walk_expr(
-                typed,
-                lhs,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            walk_expr(
-                typed,
-                rhs,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedExprKind::Assign { lhs, rhs } | TypedExprKind::OptionalOr { lhs, rhs } => {
-            walk_expr(
-                typed,
-                lhs,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            walk_expr(
-                typed,
-                rhs,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedExprKind::VectorSwizzleAssign { base, rhs, .. } => {
-            walk_expr(
-                typed,
-                base,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            walk_expr(
-                typed,
-                rhs,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedExprKind::Ternary {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            walk_expr(
-                typed,
+            TypedExprKind::Ternary {
                 cond,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            walk_expr(
-                typed,
                 then_expr,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            walk_expr(
-                typed,
                 else_expr,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedExprKind::Call { callee, args } => {
-            match callee {
-                Callee::Direct(fid) => {
-                    if reachable.fns.insert(*fid) {
-                        fn_queue.push_back(*fid);
+            } => {
+                self.walk_expr(cond);
+                self.walk_expr(then_expr);
+                self.walk_expr(else_expr);
+            }
+            TypedExprKind::Call { callee, args } => {
+                match callee {
+                    Callee::Direct(fid) => self.enqueue_fn(*fid),
+                    Callee::Extern(fid) => {
+                        self.reachable.extern_fns.insert(*fid);
                     }
+                    Callee::Indirect(e) => self.walk_expr(e),
                 }
-                Callee::Extern(fid) => {
-                    reachable.extern_fns.insert(*fid);
-                }
-                Callee::Indirect(e) => {
-                    walk_expr(typed, e, reachable, fn_queue, glob_queue, live_iface_hashes);
+                for a in args {
+                    self.walk_expr(a);
                 }
             }
-            for a in args {
-                walk_expr(typed, a, reachable, fn_queue, glob_queue, live_iface_hashes);
-            }
-        }
-        TypedExprKind::InterfaceCall {
-            receiver,
-            args,
-            method_hash,
-            targets,
-            on_miss,
-            ..
-        } => {
-            live_iface_hashes.insert(*method_hash);
-            for &(_, fid, _) in targets {
-                if reachable.fns.insert(fid) {
-                    fn_queue.push_back(fid);
-                }
-            }
-            if let Some(miss_stmt) = on_miss {
-                walk_stmt(
-                    typed,
-                    miss_stmt,
-                    reachable,
-                    fn_queue,
-                    glob_queue,
-                    live_iface_hashes,
-                );
-            }
-            walk_expr(
-                typed,
+            TypedExprKind::InterfaceCall {
                 receiver,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-            for a in args {
-                walk_expr(typed, a, reachable, fn_queue, glob_queue, live_iface_hashes);
-            }
-        }
-        TypedExprKind::StructLit { fields } => {
-            for (_, _, fe) in fields {
-                walk_expr(
-                    typed,
-                    fe,
-                    reachable,
-                    fn_queue,
-                    glob_queue,
-                    live_iface_hashes,
-                );
-            }
-        }
-        TypedExprKind::ArrayLit(elems) | TypedExprKind::Builtin { args: elems, .. } => {
-            for e in elems {
-                walk_expr(typed, e, reachable, fn_queue, glob_queue, live_iface_hashes);
-            }
-        }
-        TypedExprKind::EnumAssoc {
-            enum_ty, expr: sub, ..
-        } => {
-            if let TypeKind::Enum(ref el) =
-                typed.types.get(typed.types.unwrap_distinct(*enum_ty)).kind
-            {
-                for v in &el.variants {
-                    for av in &v.assoc_values {
-                        walk_const_val(av, reachable, fn_queue, glob_queue);
-                    }
+                args,
+                method_hash,
+                targets,
+                on_miss,
+                ..
+            } => {
+                self.live_iface_hashes.insert(*method_hash);
+                for &(_, fid, _) in targets {
+                    self.enqueue_fn(fid);
+                }
+                if let Some(miss_stmt) = on_miss {
+                    self.walk_stmt(miss_stmt);
+                }
+                self.walk_expr(receiver);
+                for a in args {
+                    self.walk_expr(a);
                 }
             }
-            walk_expr(
-                typed,
-                sub,
-                reachable,
-                fn_queue,
-                glob_queue,
-                live_iface_hashes,
-            );
-        }
-        TypedExprKind::BlockExpr { stmts, value } => {
-            for s in stmts {
-                walk_stmt(typed, s, reachable, fn_queue, glob_queue, live_iface_hashes);
+            TypedExprKind::StructLit { fields } => {
+                for (_, _, fe) in fields {
+                    self.walk_expr(fe);
+                }
             }
-            if let Some(v) = value {
-                walk_expr(typed, v, reachable, fn_queue, glob_queue, live_iface_hashes);
+            TypedExprKind::ArrayLit(elems) | TypedExprKind::Builtin { args: elems, .. } => {
+                for e in elems {
+                    self.walk_expr(e);
+                }
+            }
+            TypedExprKind::EnumAssoc {
+                enum_ty, expr: sub, ..
+            } => {
+                if let TypeKind::Enum(ref el) = self
+                    .typed
+                    .types
+                    .get(self.typed.types.unwrap_distinct(*enum_ty))
+                    .kind
+                {
+                    for v in &el.variants {
+                        for av in &v.assoc_values {
+                            self.walk_const_val(av);
+                        }
+                    }
+                }
+                self.walk_expr(sub);
+            }
+            TypedExprKind::BlockExpr { stmts, value } => {
+                for s in stmts {
+                    self.walk_stmt(s);
+                }
+                if let Some(v) = value {
+                    self.walk_expr(v);
+                }
             }
         }
     }

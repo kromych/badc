@@ -380,9 +380,54 @@ impl<'a> ModuleIrGen<'a> {
         info
     }
 
+    fn register_defined_global_symbol(
+        &mut self,
+        g_idx: usize,
+        off: i64,
+        sz: usize,
+        al: usize,
+        is_tls: bool,
+    ) {
+        let g = &self.typed.globals[g_idx];
+        let sym_idx = self.symbols.len() as u32;
+        let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);
+        sym.class = Token::Glo as i64;
+        let (g_tag, arr_sz, inner_sz, dims) = self.dwarf.field_type_info(&self.typed.types, g.ty);
+        sym.type_ = g_tag;
+        sym.array_size = arr_sz;
+        sym.inner_array_size = inner_sz;
+        sym.array_dims = dims;
+        sym.val = off;
+        sym.data_byte_size = sz as i64;
+        sym.data_align = al as i64;
+        sym.defined_here = true;
+        sym.has_initializer = true;
+        sym.is_thread_local = is_tls;
+        sym.linkage = if g.is_exported || g.is_external_linkage {
+            Linkage::External
+        } else {
+            Linkage::Internal
+        };
+        let exported = if g.is_exported {
+            Some(g.link_name.clone())
+        } else {
+            None
+        };
+        self.symbols.push(sym);
+        self.global_sym_indices[g_idx] = Some(sym_idx);
+        if let Some(name) = exported {
+            self.exported_objects.push(name);
+        }
+    }
+
     fn layout_globals(&mut self) {
         let mut pending_relocs: Vec<(bool, i64, GlobalId, i64)> = Vec::new();
-        for g in &self.typed.globals {
+        let mut tls_init_indices: Vec<usize> = Vec::new();
+        let mut tls_zero_indices: Vec<usize> = Vec::new();
+        let mut max_tbss_align = 1usize;
+
+        for idx in 0..self.typed.globals.len() {
+            let g = &self.typed.globals[idx];
             if !self.reachable.globals.contains(&g.id) {
                 continue;
             }
@@ -400,97 +445,42 @@ impl<'a> ModuleIrGen<'a> {
                 self.global_is_tls[i] = g.is_tlocal;
                 continue;
             }
-            let sz = self.typed.types.size_of(g.ty).max(1) as usize;
-            let al = self.typed.types.align_of(g.ty).max(1) as usize;
             if g.is_tlocal {
-                self.tls_align = self.tls_align.max(al);
-                let cur = self.tls_data.len();
-                let aligned = cur.next_multiple_of(al);
-                self.tls_data.resize(aligned, 0);
-                let off = self.tls_data.len() as i64;
-                match &g.init {
-                    Some(GlobalInit::Bytes(b)) => {
-                        let mut init_bytes = alloc::vec![0u8; sz];
-                        let n = b.len().min(sz);
-                        init_bytes[..n].copy_from_slice(&b[..n]);
-                        self.tls_data.extend_from_slice(&init_bytes);
-                        self.tls_init_size = self.tls_data.len();
-                    }
-                    Some(GlobalInit::StringSlice(sbytes)) => {
-                        let str_off = self.intern_bytes(sbytes, true);
-                        let mut buf = alloc::vec![0u8; 16];
-                        buf[0..8].copy_from_slice(&(str_off as u64).to_le_bytes());
-                        buf[8..16].copy_from_slice(&(sbytes.len() as u64).to_le_bytes());
-                        self.tls_data.extend_from_slice(&buf);
-                        self.tls_init_size = self.tls_data.len();
-                        self.tls_data_relocs.push(DataReloc {
-                            data_offset: off as u64,
-                            target_offset: str_off as u64,
-                            target_anchor: str_off as u64,
-                            target_sym: None,
-                        });
-                    }
-                    Some(GlobalInit::GlobalAddr { target, offset }) => {
-                        let init_bytes = alloc::vec![0u8; sz.max(8)];
-                        self.tls_data.extend_from_slice(&init_bytes);
-                        self.tls_init_size = self.tls_data.len();
-                        pending_relocs.push((true, off, *target, *offset));
-                    }
-                    Some(GlobalInit::AnyGlobal { target, typeid }) => {
-                        let mut buf = alloc::vec![0u8; sz.max(16)];
-                        buf[8..16].copy_from_slice(&typeid.to_le_bytes());
-                        self.tls_data.extend_from_slice(&buf);
-                        self.tls_init_size = self.tls_data.len();
-                        pending_relocs.push((true, off, *target, 0));
-                    }
-                    _ => {
-                        let init_bytes = alloc::vec![0u8; sz];
-                        self.tls_data.extend_from_slice(&init_bytes);
-                    }
-                }
-                self.global_offsets[i] = Some(off);
-                self.global_is_tls[i] = true;
-                let sym_idx = self.symbols.len() as u32;
-                let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);
-                sym.class = Token::Glo as i64;
-                let (g_tag, arr_sz, inner_sz, dims) =
-                    self.dwarf.field_type_info(&self.typed.types, g.ty);
-                sym.type_ = g_tag;
-                sym.array_size = arr_sz;
-                sym.inner_array_size = inner_sz;
-                sym.array_dims = dims;
-                sym.val = off;
-                sym.data_byte_size = sz as i64;
-                sym.data_align = al as i64;
-                sym.defined_here = true;
-                sym.has_initializer = true;
-                sym.is_thread_local = true;
-                sym.linkage = if g.is_exported || g.is_external_linkage {
-                    Linkage::External
+                let has_static_init = matches!(
+                    &g.init,
+                    Some(
+                        GlobalInit::Bytes(_)
+                            | GlobalInit::StringSlice(_)
+                            | GlobalInit::GlobalAddr { .. }
+                            | GlobalInit::AnyGlobal { .. }
+                    )
+                );
+                if has_static_init {
+                    tls_init_indices.push(idx);
                 } else {
-                    Linkage::Internal
-                };
-                self.symbols.push(sym);
-                self.global_sym_indices[i] = Some(sym_idx);
-                if g.is_exported {
-                    self.exported_objects.push(g.link_name.clone());
+                    max_tbss_align =
+                        max_tbss_align.max(self.typed.types.align_of(g.ty).max(1) as usize);
+                    tls_zero_indices.push(idx);
                 }
                 continue;
             }
 
-            let off = match &g.init {
+            let sz = self.typed.types.size_of(g.ty).max(1) as usize;
+            let al = self.typed.types.align_of(g.ty).max(1) as usize;
+            let is_const = g.is_const;
+            let off = match g.init.clone() {
                 Some(GlobalInit::Bytes(b)) => {
                     let mut buf = alloc::vec![0u8; sz];
                     let n = b.len().min(sz);
                     buf[..n].copy_from_slice(&b[..n]);
-                    self.alloc_data(&buf, al, g.is_const)
+                    self.alloc_data(&buf, al, is_const)
                 }
                 Some(GlobalInit::StringSlice(sbytes)) => {
-                    let str_off = self.intern_bytes(sbytes, true);
-                    let mut buf = alloc::vec![0u8; 16];
+                    let str_off = self.intern_bytes(&sbytes, true);
+                    let mut buf = alloc::vec![0u8; sz.max(16)];
                     buf[0..8].copy_from_slice(&(str_off as u64).to_le_bytes());
                     buf[8..16].copy_from_slice(&(sbytes.len() as u64).to_le_bytes());
-                    let slice_off = self.alloc_data(&buf, 8, g.is_const);
+                    let slice_off = self.alloc_data(&buf, al.max(8), is_const);
                     self.data_relocs.push(DataReloc {
                         data_offset: slice_off as u64,
                         target_offset: str_off as u64,
@@ -501,15 +491,15 @@ impl<'a> ModuleIrGen<'a> {
                 }
                 Some(GlobalInit::GlobalAddr { target, offset }) => {
                     let buf = alloc::vec![0u8; sz.max(8)];
-                    let slot = self.alloc_data(&buf, al.max(8), g.is_const);
-                    pending_relocs.push((false, slot, *target, *offset));
+                    let slot = self.alloc_data(&buf, al.max(8), is_const);
+                    pending_relocs.push((false, slot, target, offset));
                     slot
                 }
                 Some(GlobalInit::AnyGlobal { target, typeid }) => {
                     let mut buf = alloc::vec![0u8; sz.max(16)];
                     buf[8..16].copy_from_slice(&typeid.to_le_bytes());
-                    let slot = self.alloc_data(&buf, al.max(8), g.is_const);
-                    pending_relocs.push((false, slot, *target, 0));
+                    let slot = self.alloc_data(&buf, al.max(8), is_const);
+                    pending_relocs.push((false, slot, target, 0));
                     slot
                 }
                 _ => {
@@ -518,30 +508,76 @@ impl<'a> ModuleIrGen<'a> {
                 }
             };
             self.global_offsets[i] = Some(off);
-            let sym_idx = self.symbols.len() as u32;
-            let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);
-            sym.class = Token::Glo as i64;
-            let (g_tag, arr_sz, inner_sz, dims) =
-                self.dwarf.field_type_info(&self.typed.types, g.ty);
-            sym.type_ = g_tag;
-            sym.array_size = arr_sz;
-            sym.inner_array_size = inner_sz;
-            sym.array_dims = dims;
-            sym.val = off;
-            sym.data_byte_size = sz as i64;
-            sym.data_align = al as i64;
-            sym.defined_here = true;
-            sym.has_initializer = true;
-            sym.linkage = if g.is_exported || g.is_external_linkage {
-                Linkage::External
-            } else {
-                Linkage::Internal
-            };
-            self.symbols.push(sym);
-            self.global_sym_indices[i] = Some(sym_idx);
-            if g.is_exported {
-                self.exported_objects.push(g.link_name.clone());
+            self.register_defined_global_symbol(idx, off, sz, al, false);
+        }
+
+        // Emit initialized TLS globals (`.tdata`) before zero/runtime TLS globals (`.tbss`)
+        // so `off - tls_init_size` preserves alignment for every `.tbss` symbol.
+        for idx in tls_init_indices {
+            let g = &self.typed.globals[idx];
+            let i = g.id.0 as usize;
+            let sz = self.typed.types.size_of(g.ty).max(1) as usize;
+            let al = self.typed.types.align_of(g.ty).max(1) as usize;
+            self.tls_align = self.tls_align.max(al);
+            let aligned = self.tls_data.len().next_multiple_of(al);
+            self.tls_data.resize(aligned, 0);
+            let off = self.tls_data.len() as i64;
+            match g.init.clone() {
+                Some(GlobalInit::Bytes(b)) => {
+                    let mut buf = alloc::vec![0u8; sz];
+                    let n = b.len().min(sz);
+                    buf[..n].copy_from_slice(&b[..n]);
+                    self.tls_data.extend_from_slice(&buf);
+                }
+                Some(GlobalInit::StringSlice(sbytes)) => {
+                    let str_off = self.intern_bytes(&sbytes, true);
+                    let mut buf = alloc::vec![0u8; sz.max(16)];
+                    buf[0..8].copy_from_slice(&(str_off as u64).to_le_bytes());
+                    buf[8..16].copy_from_slice(&(sbytes.len() as u64).to_le_bytes());
+                    self.tls_data.extend_from_slice(&buf);
+                    self.tls_data_relocs.push(DataReloc {
+                        data_offset: off as u64,
+                        target_offset: str_off as u64,
+                        target_anchor: str_off as u64,
+                        target_sym: None,
+                    });
+                }
+                Some(GlobalInit::GlobalAddr { target, offset }) => {
+                    self.tls_data.resize(self.tls_data.len() + sz.max(8), 0);
+                    pending_relocs.push((true, off, target, offset));
+                }
+                Some(GlobalInit::AnyGlobal { target, typeid }) => {
+                    let mut buf = alloc::vec![0u8; sz.max(16)];
+                    buf[8..16].copy_from_slice(&typeid.to_le_bytes());
+                    self.tls_data.extend_from_slice(&buf);
+                    pending_relocs.push((true, off, target, 0));
+                }
+                _ => unreachable!(),
             }
+            self.tls_init_size = self.tls_data.len();
+            self.global_offsets[i] = Some(off);
+            self.global_is_tls[i] = true;
+            self.register_defined_global_symbol(idx, off, sz, al, true);
+        }
+
+        if !tls_zero_indices.is_empty() && self.tls_init_size > 0 {
+            let aligned = self.tls_data.len().next_multiple_of(max_tbss_align);
+            self.tls_data.resize(aligned, 0);
+            self.tls_init_size = self.tls_data.len();
+        }
+        for idx in tls_zero_indices {
+            let g = &self.typed.globals[idx];
+            let i = g.id.0 as usize;
+            let sz = self.typed.types.size_of(g.ty).max(1) as usize;
+            let al = self.typed.types.align_of(g.ty).max(1) as usize;
+            self.tls_align = self.tls_align.max(al);
+            let aligned = self.tls_data.len().next_multiple_of(al);
+            self.tls_data.resize(aligned, 0);
+            let off = self.tls_data.len() as i64;
+            self.tls_data.resize(self.tls_data.len() + sz, 0);
+            self.global_offsets[i] = Some(off);
+            self.global_is_tls[i] = true;
+            self.register_defined_global_symbol(idx, off, sz, al, true);
         }
 
         for (is_tls, slot_off, target, addend) in pending_relocs {

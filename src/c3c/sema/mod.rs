@@ -293,6 +293,18 @@ pub fn analyze_units_with_config(
     }
 }
 
+pub(crate) type MethodVisEntry = (String, Visibility, usize);
+pub(crate) type MacroMethodEntry = (String, usize, MacroDecl);
+pub(crate) type PendingCtExpand = (
+    String,
+    usize,
+    Vec<super::ast::ImportDecl>,
+    Vec<Attribute>,
+    super::ast::Expr,
+    Span,
+);
+pub(crate) type FnCallMeta = (String, Vec<Option<String>>, Vec<Option<super::ast::Expr>>);
+
 pub(crate) struct Analyzer {
     pub(crate) target: Target,
     pub(crate) types: TypeTable,
@@ -311,8 +323,8 @@ pub(crate) struct Analyzer {
     pub(crate) fn_sigs: Vec<FnSig>,
     pub(crate) extern_fns: Vec<ExternFnInfo>,
     pub(crate) methods: CowBox<BTreeMap<(TypeId, String), FnId>>,
-    pub(crate) method_vis: CowBox<BTreeMap<(TypeId, String), (String, Visibility, usize)>>,
-    pub(crate) macro_methods: CowBox<BTreeMap<(TypeId, String), (String, usize, MacroDecl)>>,
+    pub(crate) method_vis: CowBox<BTreeMap<(TypeId, String), MethodVisEntry>>,
+    pub(crate) macro_methods: CowBox<BTreeMap<(TypeId, String), MacroMethodEntry>>,
     pub(crate) macro_units: BTreeMap<(String, String), usize>,
     /// Declaration-order method names per receiver `TypeId` (used by `T::methods`).
     pub(crate) method_order: CowBox<BTreeMap<TypeId, Vec<String>>>,
@@ -354,14 +366,7 @@ pub(crate) struct Analyzer {
     pub(crate) struct_interfaces: Vec<(String, TypeId, Vec<TypeExpr>, Span)>,
     pub(crate) used_iface_impls: BTreeSet<(TypeId, TypeId)>,
     pub(crate) pending_ct_echos: Vec<(String, usize, super::ast::Expr, Span)>,
-    pub(crate) pending_ct_expands: Vec<(
-        String,
-        usize,
-        Vec<super::ast::ImportDecl>,
-        Vec<Attribute>,
-        super::ast::Expr,
-        Span,
-    )>,
+    pub(crate) pending_ct_expands: Vec<PendingCtExpand>,
     pub(crate) global_tags: BTreeMap<GlobalId, Vec<Attribute>>,
     pub(crate) local_tags: BTreeMap<super::hir::LocalId, Vec<Attribute>>,
     pub(crate) type_tags: BTreeMap<TypeId, Vec<Attribute>>,
@@ -494,13 +499,13 @@ pub(crate) struct Analyzer {
     pub(crate) macro_bound_frames: Vec<BTreeSet<String>>,
     pub(crate) in_addr_of_operand: u32,
     pub(crate) in_write_lhs: u32,
-    pub(crate) fn_type_call_meta:
-        BTreeMap<TypeId, (String, Vec<Option<String>>, Vec<Option<super::ast::Expr>>)>,
+    pub(crate) fn_type_call_meta: BTreeMap<TypeId, FnCallMeta>,
     pub(crate) fn_raw_opt_returns: BTreeMap<FnId, (String, Vec<super::ast::Expr>)>,
     pub(crate) fn_format_attrs: BTreeMap<FnId, Vec<super::ast::Attribute>>,
     pub(crate) alias_opt_returns: BTreeMap<(String, String), Vec<super::ast::Expr>>,
     pub(crate) switch_nextcases: Vec<(u32, Vec<(TypedExpr, Span)>)>,
     pub(crate) lifted_opt_call_spans: BTreeSet<Span>,
+    pub(crate) in_unevaluated_context: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -769,6 +774,7 @@ impl Analyzer {
             alias_opt_returns: BTreeMap::new(),
             switch_nextcases: Vec::new(),
             lifted_opt_call_spans: BTreeSet::new(),
+            in_unevaluated_context: false,
         };
         a.seed_target_features(target);
         a.seed_builtin_aliases();
@@ -3209,27 +3215,22 @@ impl Analyzer {
                     .push((mname.clone(), tid, td.interfaces, td.span));
             }
         }
-        // Detect and break cyclic `typedef` definitions (`typedef A = B; typedef B = A;`).
+        // Detect and break cyclic or optional `typedef` definitions (`typedef A = A[2];`, `typedef A = int?;`).
         for (tid, span, name, is_inline, is_constinit, explicit_align) in resolved_typedefs {
-            let mut cur = tid;
-            let mut cyclic = false;
-            for _ in 0..64 {
-                if let super::types::TypeKind::Distinct { inner, .. } = self.types.get(cur).kind {
-                    if inner == tid {
-                        cyclic = true;
-                        break;
-                    }
-                    cur = inner;
-                } else {
-                    break;
-                }
-            }
-            if cyclic
-                || matches!(
-                    self.types.get(cur).kind,
-                    super::types::TypeKind::Distinct { .. }
-                )
+            if let super::types::TypeKind::Distinct { inner, .. } = self.types.get(tid).kind
+                && self.types.is_optional(inner)
             {
+                self.err(span, "An optional type cannot be used as a typedef target.");
+                self.types.finish_distinct(
+                    tid,
+                    self.types.unwrap_optional(inner),
+                    is_inline,
+                    is_constinit,
+                    explicit_align,
+                );
+                continue;
+            }
+            if self.type_has_value_cycle(tid) {
                 self.err(span, format!("cyclic typedef `{name}`"));
                 self.types.finish_distinct(
                     tid,
@@ -3240,6 +3241,168 @@ impl Analyzer {
                 );
             }
         }
+    }
+
+    /// Run `f` speculatively and roll back all `Analyzer` side-tables, queues, and diagnostics,
+    /// returning `(result, had_no_new_errors)`.
+    pub(crate) fn with_speculative_probe<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> (R, bool) {
+        let err_mark = self.errors.len();
+        let fatal_mark = self.fatal_errors.len();
+        let loc_mark = self.cur_locals.len();
+        let scopes_saved = self.scopes.clone();
+        let lconst_saved = self.local_const_vals.clone();
+        let ltags_saved = self.local_tags.clone();
+        let linout_saved = self.local_inout.clone();
+        let cloc_saved = self.const_locals.clone();
+        let tstack_saved = self.temp_stack_locals.clone();
+        let unwrap_saved = self.unwrapped_opt_locals.clone();
+        let lifted_saved = self.lifted_opt_call_spans.clone();
+        let modules_saved = self.modules.clone();
+        let gen_inst_saved = self.generic_instances.clone();
+        let gen_mods_saved = self.generic_inst_mods.clone();
+        let gen_item_saved = self.generic_item_instances.clone();
+        let gen_orig_saved = self.generic_inst_origin.clone();
+        let gen_args_saved = self.generic_inst_args.clone();
+        let methods_saved = self.methods.clone();
+        let morder_saved = self.method_order.clone();
+        let fntags_saved = self.fn_tags.clone();
+        let mvis_saved = self.method_vis.clone();
+        let mac_methods_saved = self.macro_methods.clone();
+        let ops_saved = self.operators.clone();
+        let sym_ops_saved = self.symmetric_ops.clone();
+        let used_ifaces_saved = self.used_iface_impls.clone();
+        let fn_typeof_saved = self.fn_typeof_cache.clone();
+        let fn_orig_saved = self.fn_type_origin.clone();
+        let fn_pnames_saved = self.fn_type_param_names.clone();
+        let fn_cmeta_saved = self.fn_type_call_meta.clone();
+        let pstruct_saved = self.param_struct_cache.clone();
+        let glob_mark = self.globals.len();
+        let ginit_mark = self.global_inits.len();
+        let pglob_mark = self.pending_globals.len();
+        let pbody_mark = self.pending_fn_bodies.len();
+        let pdoc_mark = self.pending_generic_doc_contracts.len();
+        let parr_mark = self.pending_array_elem_checks.len();
+        let pvec_mark = self.pending_vector_elem_checks.len();
+        let tfn_mark = self.typed_fns.len();
+        let fsig_mark = self.fn_sigs.len();
+        let ext_mark = self.extern_fns.len();
+        let fault_mark = self.faults.len();
+        let sif_mark = self.struct_interfaces.len();
+        let next_lbl = self.next_label_id;
+        let next_lam = self.next_lambda_id;
+        let cback_saved = self.const_backing_globals.clone();
+        let lam_cache_saved = self.lambda_cache.clone();
+        let lam_envs_saved = self.lambda_ct_envs.clone();
+        let ct_var_saved = self.ct_var_env.clone();
+        let ct_var_ty_saved = self.ct_var_types.clone();
+        let ct_untyped_saved = self.ct_untyped_vars.clone();
+        let ct_type_saved = self.ct_type_env.clone();
+        let ct_uiv_saved = self.ct_uninit_vars.clone();
+        let ct_uit_saved = self.ct_uninit_types.clone();
+        let saved_global_init = self.in_global_init;
+
+        let out = f(self);
+        let ok = self.errors.len() == err_mark && self.fatal_errors.len() == fatal_mark;
+        let allocated_fns = self.fn_sigs.len() > fsig_mark;
+
+        self.errors.truncate(err_mark);
+        self.cur_locals.truncate(loc_mark);
+        self.scopes = scopes_saved;
+        self.local_const_vals = lconst_saved;
+        self.local_tags = ltags_saved;
+        self.local_inout = linout_saved;
+        self.const_locals = cloc_saved;
+        self.temp_stack_locals = tstack_saved;
+        self.unwrapped_opt_locals = unwrap_saved;
+        self.lifted_opt_call_spans = lifted_saved;
+        self.modules = modules_saved;
+        self.generic_instances = gen_inst_saved;
+        self.generic_inst_mods = gen_mods_saved;
+        self.generic_item_instances = gen_item_saved;
+        self.generic_inst_origin = gen_orig_saved;
+        self.generic_inst_args = gen_args_saved;
+        self.methods = methods_saved;
+        self.method_order = morder_saved;
+        self.fn_tags = fntags_saved;
+        self.method_vis = mvis_saved;
+        self.macro_methods = mac_methods_saved;
+        self.operators = ops_saved;
+        self.symmetric_ops = sym_ops_saved;
+        self.used_iface_impls = used_ifaces_saved;
+        self.fn_typeof_cache = fn_typeof_saved;
+        self.fn_type_origin = fn_orig_saved;
+        self.fn_type_param_names = fn_pnames_saved;
+        self.fn_type_call_meta = fn_cmeta_saved;
+        self.param_struct_cache = pstruct_saved;
+        if allocated_fns {
+            let fbound = fsig_mark as u32;
+            self.fn_raw_opt_returns.retain(|fid, _| fid.0 < fbound);
+            self.fn_format_attrs.retain(|fid, _| fid.0 < fbound);
+            self.param_tags.retain(|(fid, _), _| fid.0 < fbound);
+            self.pure_fns.retain(|fid| fid.0 < fbound);
+        }
+        self.globals.truncate(glob_mark);
+        self.global_inits.truncate(ginit_mark);
+        self.pending_globals.truncate(pglob_mark);
+        self.pending_fn_bodies.truncate(pbody_mark);
+        self.pending_generic_doc_contracts.truncate(pdoc_mark);
+        self.pending_array_elem_checks.truncate(parr_mark);
+        self.pending_vector_elem_checks.truncate(pvec_mark);
+        self.typed_fns.truncate(tfn_mark);
+        self.fn_sigs.truncate(fsig_mark);
+        self.extern_fns.truncate(ext_mark);
+        self.faults.truncate(fault_mark);
+        self.struct_interfaces.truncate(sif_mark);
+        self.next_label_id = next_lbl;
+        self.next_lambda_id = next_lam;
+        self.const_backing_globals = cback_saved;
+        self.lambda_cache = lam_cache_saved;
+        self.lambda_ct_envs = lam_envs_saved;
+        self.ct_var_env = ct_var_saved;
+        self.ct_var_types = ct_var_ty_saved;
+        self.ct_untyped_vars = ct_untyped_saved;
+        self.ct_type_env = ct_type_saved;
+        self.ct_uninit_vars = ct_uiv_saved;
+        self.ct_uninit_types = ct_uit_saved;
+        self.in_global_init = saved_global_init;
+
+        (out, ok)
+    }
+
+    /// Type-check an unevaluated expression (`$typeof`, `$sizeof`, `$alignof`), keeping legitimate
+    /// type errors and resolved generic instantiations while rolling back runtime locals.
+    pub(crate) fn with_unevaluated_expr<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let loc_mark = self.cur_locals.len();
+        let scopes_saved = self.scopes.clone();
+        let lconst_saved = self.local_const_vals.clone();
+        let ltags_saved = self.local_tags.clone();
+        let linout_saved = self.local_inout.clone();
+        let cloc_saved = self.const_locals.clone();
+        let tstack_saved = self.temp_stack_locals.clone();
+        let unwrap_saved = self.unwrapped_opt_locals.clone();
+        let lifted_saved = self.lifted_opt_call_spans.clone();
+        let next_lbl = self.next_label_id;
+        let saved_uneval = core::mem::replace(&mut self.in_unevaluated_context, true);
+        let saved_ginit = core::mem::replace(&mut self.in_global_init, false);
+
+        let out = f(self);
+
+        self.in_global_init = saved_ginit;
+        self.in_unevaluated_context = saved_uneval;
+        self.cur_locals.truncate(loc_mark);
+        self.scopes = scopes_saved;
+        self.local_const_vals = lconst_saved;
+        self.local_tags = ltags_saved;
+        self.local_inout = linout_saved;
+        self.const_locals = cloc_saved;
+        self.temp_stack_locals = tstack_saved;
+        self.unwrapped_opt_locals = unwrap_saved;
+        self.lifted_opt_call_spans = lifted_saved;
+        self.next_label_id = next_lbl;
+        out
     }
 
     fn resolve_pending_structs_fixpoint(&mut self) {

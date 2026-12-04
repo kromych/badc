@@ -39,6 +39,7 @@ impl Parser {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn validate_fn_params(
         &mut self,
         params: &[Param],

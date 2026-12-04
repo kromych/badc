@@ -870,10 +870,10 @@ impl Analyzer {
                             0
                         } else {
                             let aligned = align_up(cur_off, fal);
-                            cur_off = aligned + fsz;
+                            cur_off = aligned.saturating_add(fsz);
                             aligned
                         };
-                        max_size = max_size.max(off + fsz);
+                        max_size = max_size.max(off.saturating_add(fsz));
                         fields.push(FieldLayout {
                             name: fname.clone(),
                             ty: fty,
@@ -923,10 +923,10 @@ impl Analyzer {
                         0
                     } else {
                         let aligned = align_up(cur_off, al);
-                        cur_off = aligned + ssz;
+                        cur_off = aligned.saturating_add(ssz);
                         aligned
                     };
-                    max_size = max_size.max(base_off + ssz);
+                    max_size = max_size.max(base_off.saturating_add(ssz));
                     let sub_tid =
                         self.types
                             .alloc_struct_placeholder(sub_qname.clone(), *sub_u, packed);
@@ -968,7 +968,7 @@ impl Analyzer {
                         field_tags_out.push(sub_member_tags);
                     } else {
                         for (mut sf, st) in sub_fields.into_iter().zip(sub_tags) {
-                            sf.offset += base_off;
+                            sf.offset = sf.offset.saturating_add(base_off);
                             fields.push(sf);
                             field_tags_out.push(st);
                         }
@@ -998,10 +998,10 @@ impl Analyzer {
                         0
                     } else {
                         let aligned = align_up(cur_off, bal);
-                        cur_off = aligned + bsz;
+                        cur_off = aligned.saturating_add(bsz);
                         aligned
                     };
-                    max_size = max_size.max(base_off + bsz);
+                    max_size = max_size.max(base_off.saturating_add(bsz));
                     let sub_idx = direct_out.len();
                     let sub_qname = match name {
                         Some(bn) => format!("{parent_qname}.{bn}"),
@@ -2591,9 +2591,7 @@ impl Analyzer {
         {
             return self.wrap_fn_typeof_tid(fid);
         }
-        self.in_write_lhs += 1;
-        let typed = self.check_expr(e, None);
-        self.in_write_lhs -= 1;
+        let typed = self.with_unevaluated_expr(|this| this.check_expr(e, None));
         if matches!(
             &typed.kind,
             TypedExprKind::ForceUnwrap(sub) | TypedExprKind::Rethrow(sub)

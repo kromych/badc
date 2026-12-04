@@ -727,11 +727,11 @@ fn c3_stdlib_file_and_end_to_end_corpus() {
         import std::collections::map;
 
         interface Scorer {
-            fn int score(&self);
+            fn int score();
         }
 
         struct Bonus (Scorer) { int base; }
-        fn int Bonus.score(&self) => self.base * 2;
+        fn int Bonus.score(&self) @dynamic => self.base * 2;
 
         struct Vec2 { int x; int y; }
         fn Vec2 Vec2.add(self, Vec2 o) @operator(+) => { self.x + o.x, self.y + o.y };
@@ -857,8 +857,8 @@ fn c3_cross_tu_interfaces_typeid_faultdef_init_and_mixed_archive() {
             int radius;
             int id;
         }
-        fn int Circle.area(&self) => self.radius * self.radius;
-        fn int Circle.tag(self) => self.id;
+        fn int Circle.area(&self) @dynamic => self.radius * self.radius;
+        fn int Circle.tag(&self) @dynamic => self.id;
 
         Circle g_circle = { 4, 7 };
         fn Shape get_circle_shape() @export("get_circle_shape") => &g_circle;
@@ -875,22 +875,22 @@ fn c3_cross_tu_interfaces_typeid_faultdef_init_and_mixed_archive() {
 
         fn int main() {
             // Cross-TU open-world interface dispatch (area=16, tag=7 via by-val trampoline, bias=10 => 33)
-            Shape s = get_circle_shape();
-            int v = eval_shape(s);
+            Shape s = circle_impl::get_circle_shape();
+            int v = shape_api::eval_shape(s);
             if (v != 33) return 1;
 
             // Cross-TU `typeid` stability
             if (s.type != Circle.typeid) return 2;
-            if (Circle.typeid != remote_circle_typeid()) return 3;
+            if (Circle.typeid != circle_impl::remote_circle_typeid()) return 3;
 
             // Cross-TU `faultdef` equality
-            int? bad = check_dim(-5);
+            int? bad = shape_api::check_dim(-5);
             if (catch err = bad) {
-                if (err != BAD_DIM) return 4;
+                if (err != shape_api::BAD_DIM) return 4;
             } else {
                 return 5;
             }
-            if ((check_dim(6) ?? 0) != 12) return 6;
+            if ((shape_api::check_dim(6) ?? 0) != 12) return 6;
             return 0;
         }
         "#,
@@ -943,7 +943,10 @@ fn c3_cross_tu_interfaces_typeid_faultdef_init_and_mixed_archive() {
         r#"
         module c3_init;
         fn int compute_seed() => 20;
-        int init_state @export("init_state") = compute_seed();
+        int init_state @export("init_state") = 0;
+        fn void seed_on_load() @init(10) {
+            init_state = compute_seed();
+        }
         fn void bump_on_load() @init(50) {
             init_state += 12;
         }

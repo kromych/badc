@@ -1300,6 +1300,12 @@ impl Analyzer {
         if name == "mask_to_int" && args.len() == 1 {
             let m = self.check_expr(&args[0], None);
             let (_, len) = self.types.vector_info(m.ty)?;
+            if len > 128 {
+                self.err(
+                    span,
+                    "Masks must be 128 or fewer bits to convert them to an integer.",
+                );
+            }
             let mty = m.ty;
             let mlid = self.alloc_local(String::from("__m2i"), mty, false);
             let out_ty = if len <= 8 {
@@ -1387,7 +1393,20 @@ impl Analyzer {
         }
         if name == "int_to_mask" && args.len() == 2 {
             let val = self.check_expr(&args[0], None);
-            let len = self.eval_const_int(&args[1]).unwrap_or(1).max(1) as u64;
+            let raw_len = self.eval_const_int(&args[1]);
+            let unw = self.types.unwrap_distinct(val.ty);
+            if let Some((bits, _)) = self.types.int_info(unw)
+                && let Some(rlen) = raw_len
+                && rlen > i128::from(bits)
+            {
+                self.err(
+                    span,
+                    format!(
+                        "The vector length ({rlen}) cannot be greater than the bit width of the integer ({bits})."
+                    ),
+                );
+            }
+            let len = raw_len.unwrap_or(1).clamp(1, 128) as u64;
             let vty = val.ty;
             let vlid = self.alloc_local(String::from("__i2m"), vty, false);
             let vref = TypedExpr {

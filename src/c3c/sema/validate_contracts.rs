@@ -452,7 +452,7 @@ impl Analyzer {
             TypedExprKind::AddrOf(inner) => match &inner.kind {
                 TypedExprKind::Deref(ptr) => self.expr_is_in_param_ref(ptr),
                 TypedExprKind::Index { base, .. } => match &base.kind {
-                    TypedExprKind::SlicePtr(sl) => self.expr_is_in_param_ref(sl),
+                    TypedExprKind::SlicePtr(sl) => self.slice_expr_is_direct_in_param(sl),
                     TypedExprKind::Local(lid) if self.types.is_ptr(base.ty) => {
                         self.local_inout.get(lid) == Some(&ParamInOutMode::In)
                     }
@@ -467,6 +467,36 @@ impl Analyzer {
         }
     }
 
+    fn slice_expr_is_direct_in_param(&self, sl: &TypedExpr) -> bool {
+        match &sl.kind {
+            TypedExprKind::Local(lid) => self.local_inout.get(lid) == Some(&ParamInOutMode::In),
+            TypedExprKind::SliceMake { ptr, .. } => self.ptr_from_direct_in_slice(ptr),
+            TypedExprKind::Cast { expr: sub, .. } => self.slice_expr_is_direct_in_param(sub),
+            TypedExprKind::BlockExpr {
+                value: Some(val), ..
+            } => self.slice_expr_is_direct_in_param(val),
+            _ => false,
+        }
+    }
+
+    fn ptr_from_direct_in_slice(&self, ptr: &TypedExpr) -> bool {
+        match &ptr.kind {
+            TypedExprKind::SlicePtr(sl) => self.slice_expr_is_direct_in_param(sl),
+            TypedExprKind::Binary {
+                op: BinaryOp::Add | BinaryOp::Sub,
+                lhs,
+                ..
+            } => self.ptr_from_direct_in_slice(lhs),
+            TypedExprKind::Cast { expr: sub, .. } | TypedExprKind::Bitcast(sub) => {
+                self.ptr_from_direct_in_slice(sub)
+            }
+            TypedExprKind::BlockExpr {
+                value: Some(val), ..
+            } => self.ptr_from_direct_in_slice(val),
+            _ => false,
+        }
+    }
+
     pub(crate) fn expr_is_out_param_ref(&self, expr: &TypedExpr) -> bool {
         match &expr.kind {
             TypedExprKind::Local(lid) => self.local_inout.get(lid) == Some(&ParamInOutMode::Out),
@@ -474,6 +504,7 @@ impl Analyzer {
                 self.expr_is_out_param_ref(sub)
             }
             TypedExprKind::SliceMake { ptr, .. } => self.expr_is_out_param_ref(ptr),
+            TypedExprKind::SlicePtr(sl) => self.expr_is_out_param_ref(sl),
             TypedExprKind::Binary {
                 op: BinaryOp::Add | BinaryOp::Sub,
                 lhs,
@@ -493,10 +524,7 @@ impl Analyzer {
             TypedExprKind::Field { base, .. } => self.is_in_param_write_target(base),
             TypedExprKind::Index { base, .. } => {
                 if let TypedExprKind::SlicePtr(ref sl) = base.kind {
-                    if let TypedExprKind::Local(lid) = sl.kind {
-                        return self.local_inout.get(&lid) == Some(&ParamInOutMode::In);
-                    }
-                    return false;
+                    return self.slice_expr_is_direct_in_param(sl);
                 }
                 if self.types.is_ptr(base.ty) {
                     // `p[0] = 1` where `p: int*` (`[in] p`): forbidden when `p` is directly `[in]`
@@ -522,18 +550,14 @@ impl Analyzer {
 
     pub(crate) fn lvalue_is_out_param(&self, expr: &TypedExpr) -> bool {
         match &expr.kind {
-            TypedExprKind::Deref(ptr) => {
-                matches!(ptr.kind, TypedExprKind::Local(lid) if self.local_inout.get(&lid) == Some(&ParamInOutMode::Out))
-            }
+            TypedExprKind::Deref(ptr) => self.expr_is_out_param_ref(ptr),
             TypedExprKind::Field { base, .. } => self.lvalue_is_out_param(base),
             TypedExprKind::Index { base, .. } => {
                 if let TypedExprKind::SlicePtr(ref sl) = base.kind {
-                    return matches!(sl.kind, TypedExprKind::Local(lid) if self.local_inout.get(&lid) == Some(&ParamInOutMode::Out))
-                        || self.lvalue_is_out_param(sl);
+                    return self.expr_is_out_param_ref(sl) || self.lvalue_is_out_param(sl);
                 }
                 if self.types.is_ptr(base.ty) {
-                    return matches!(base.kind, TypedExprKind::Local(lid) if self.local_inout.get(&lid) == Some(&ParamInOutMode::Out))
-                        || self.expr_is_out_param_ref(base);
+                    return self.expr_is_out_param_ref(base);
                 }
                 self.lvalue_is_out_param(base)
             }
@@ -546,7 +570,7 @@ impl Analyzer {
     }
 
     pub(crate) fn check_out_param_read(&mut self, expr: &TypedExpr, span: Span) {
-        if self.in_defined_probe || self.in_write_lhs > 0 {
+        if self.in_defined_probe || self.in_unevaluated_context || self.in_write_lhs > 0 {
             return;
         }
         if self.lvalue_is_out_param(expr) {
@@ -660,34 +684,6 @@ impl Analyzer {
         }
     }
 
-    pub(crate) fn check_optional_mutation_lhs(&mut self, raw_lhs: &Expr, span: Span) -> bool {
-        match &raw_lhs.kind {
-            ExprKind::Unary {
-                op: UnaryOp::Deref,
-                expr: sub,
-            } => {
-                let em = self.errors.len();
-                let pe = self.check_expr(sub, None);
-                self.errors.truncate(em);
-                if self.types.is_optional(pe.ty) {
-                    self.err(span, "You cannot assign to a dereferenced optional.");
-                    return true;
-                }
-            }
-            ExprKind::Field { base, .. } | ExprKind::FieldEval { base, .. } => {
-                let em = self.errors.len();
-                let be = self.check_expr(base, None);
-                self.errors.truncate(em);
-                if self.types.is_optional(be.ty) {
-                    self.err(span, "You cannot assign to an optional value.");
-                    return true;
-                }
-            }
-            _ => {}
-        }
-        false
-    }
-
     pub(crate) fn check_discarded_stmt_expr(&mut self, raw_e: &Expr, checked: &TypedExpr) {
         if matches!(
             &raw_e.kind,
@@ -796,21 +792,14 @@ impl Analyzer {
                     let rty = if let Some(tid) = self.try_resolve_expr_as_type_id(base) {
                         tid
                     } else {
-                        let loc_mark = self.cur_locals.len();
-                        let scopes_saved = self.scopes.clone();
-                        let pend_mark = self.pending_fn_bodies.len();
-                        let em = self.errors.len();
-                        let saved_ct = self.ct_var_env.clone();
-                        let saved_in_def = self.in_defined_probe;
-                        self.in_defined_probe = true;
-                        let be = self.check_expr(base, None);
-                        self.in_defined_probe = saved_in_def;
-                        self.errors.truncate(em);
-                        self.cur_locals.truncate(loc_mark);
-                        self.scopes = scopes_saved;
-                        self.pending_fn_bodies.truncate(pend_mark);
-                        self.ct_var_env = saved_ct;
-                        self.types.unwrap_optional(be.ty)
+                        let (be_ty, _) = self.with_speculative_probe(|this| {
+                            let saved_in_def = this.in_defined_probe;
+                            this.in_defined_probe = true;
+                            let be = this.check_expr(base, None);
+                            this.in_defined_probe = saved_in_def;
+                            be.ty
+                        });
+                        self.types.unwrap_optional(be_ty)
                     };
                     if let Some(flags) = self.lookup_method_discard_flags(rty, name) {
                         return Some(flags);
@@ -1059,7 +1048,7 @@ impl Analyzer {
         }
     }
 
-    pub(crate) fn validate_builtin_call_rules(&mut self, name: &str, args: &[Expr], span: Span) {
+    pub(crate) fn validate_builtin_call_rules(&mut self, name: &str, args: &[Expr], _span: Span) {
         match name {
             "unaligned_load" if args.len() >= 2 => {
                 self.check_builtin_align_arg(&args[1], false);
@@ -1073,36 +1062,6 @@ impl Analyzer {
             }
             "memset" | "memset_inline" if args.len() >= 5 => {
                 self.check_builtin_align_arg(&args[4], true);
-            }
-            "int_to_mask" if args.len() == 2 => {
-                let em = self.errors.len();
-                let val = self.check_expr(&args[0], None);
-                self.errors.truncate(em);
-                let unw = self.types.unwrap_distinct(val.ty);
-                if let Some((bits, _)) = self.types.int_info(unw)
-                    && let Some(len) = self.eval_const_int(&args[1])
-                    && len > i128::from(bits)
-                {
-                    self.err(
-                        span,
-                        format!(
-                            "The vector length ({len}) cannot be greater than the bit width of the integer ({bits})."
-                        ),
-                    );
-                }
-            }
-            "mask_to_int" if args.len() == 1 => {
-                let em = self.errors.len();
-                let m = self.check_expr(&args[0], None);
-                self.errors.truncate(em);
-                if let Some((_, len)) = self.types.vector_info(m.ty)
-                    && len > 128
-                {
-                    self.err(
-                        span,
-                        "Masks must be 128 or fewer bits to convert them to an integer.",
-                    );
-                }
             }
             _ => {}
         }

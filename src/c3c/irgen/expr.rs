@@ -63,24 +63,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let addr = self.emit_global_addr(*gid);
                 self.emit_load_scalar(addr, ty)
             }
-            TypedExprKind::FnRef(fid) => {
-                let pc = self.m.fn_ent_pcs[fid];
-                self.b.imm_code(pc)
-            }
-            TypedExprKind::ExternFnRef(fid) => {
-                if let Some(&placeholder_pc) = self.m.extern_fn_pcs.get(fid) {
-                    self.b.imm_code(placeholder_pc)
-                } else {
-                    let ef = self
-                        .m
-                        .typed
-                        .extern_fns
-                        .iter()
-                        .find(|e| e.id == *fid)
-                        .expect("extern fn");
-                    let bidx = self.m.binding_map[&ef.link_name];
-                    self.b.imm_ext_code(bidx)
-                }
+            TypedExprKind::FnRef(fid) | TypedExprKind::ExternFnRef(fid) => {
+                self.emit_any_fn_ref(*fid)
             }
             TypedExprKind::Deref(ptr) => {
                 let p = self.emit_scalar_expr(ptr);
@@ -319,26 +303,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let al = self.m.typed.types.align_of(ty).max(1) as i64;
                 let slot = self.b.alloc_synthetic_struct(sz, al);
                 let dst = self.b.local_addr(slot);
-                self.b.mzero(dst, sz, al as u32);
-                for (off, bf, fexpr) in fields {
-                    if self.terminated {
-                        return 0;
-                    }
-                    let faddr = if *off == 0 {
-                        dst
-                    } else {
-                        self.b.binop_imm(BinOp::Add, dst, *off as i64)
-                    };
-                    if let Some(bfi) = bf {
-                        let v = self.emit_scalar_expr(fexpr);
-                        if self.terminated {
-                            return 0;
-                        }
-                        self.emit_bitfield_store(faddr, *bfi, v);
-                    } else {
-                        self.emit_store_expr_to_addr(fexpr, faddr, fexpr.ty);
-                    }
-                }
+                self.emit_struct_lit_to_addr(fields, dst, sz, al as u32);
                 if self.terminated {
                     return 0;
                 }
@@ -375,6 +340,144 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
+    fn emit_any_fn_ref(&mut self, fid: FnId) -> ValueId {
+        if let Some(&pc) = self.m.fn_ent_pcs.get(&fid) {
+            self.b.imm_code(pc)
+        } else if let Some(&placeholder_pc) = self.m.extern_fn_pcs.get(&fid) {
+            self.b.imm_code(placeholder_pc)
+        } else if let Some(ef) = self.m.typed.extern_fns.iter().find(|e| e.id == fid)
+            && let Some(&bidx) = self.m.binding_map.get(&ef.link_name)
+        {
+            self.b.imm_ext_code(bidx)
+        } else {
+            self.b.imm(0)
+        }
+    }
+
+    fn emit_struct_lit_to_addr(
+        &mut self,
+        fields: &[(u64, Option<BitFieldInfo>, TypedExpr)],
+        dst: ValueId,
+        sz: i64,
+        al: u32,
+    ) {
+        if sz > 0 {
+            self.b.mzero(dst, sz, al);
+        }
+        for (off, bf, fexpr) in fields {
+            if self.terminated {
+                return;
+            }
+            let faddr = if *off == 0 {
+                dst
+            } else {
+                self.b.binop_imm(BinOp::Add, dst, *off as i64)
+            };
+            if let Some(bfi) = bf {
+                if self.m.typed.types.is_int128(fexpr.ty) {
+                    let vaddr = self.emit_aggregate_addr(fexpr);
+                    if self.terminated {
+                        return;
+                    }
+                    self.emit_i128_bitfield_store(faddr, *bfi, vaddr);
+                } else {
+                    let v = self.emit_scalar_expr(fexpr);
+                    if self.terminated {
+                        return;
+                    }
+                    self.emit_bitfield_store(faddr, *bfi, v);
+                }
+            } else {
+                self.emit_store_expr_to_addr(fexpr, faddr, fexpr.ty);
+            }
+        }
+    }
+
+    fn emit_store_bytes_to_addr(
+        &mut self,
+        bytes: &[u8],
+        dst: ValueId,
+        ty: TypeId,
+        sz: i64,
+        al: u32,
+    ) {
+        if let Some(elem_ty) = self.m.typed.types.slice_elem(ty) {
+            let esz = self.m.typed.types.size_of(elem_ty).max(1) as usize;
+            let elem_al = self.m.typed.types.align_of(elem_ty).max(1) as usize;
+            let off = self.m.alloc_data(bytes, elem_al, true);
+            let ptr = self.b.imm_data(off);
+            let len = self.b.imm((bytes.len() / esz) as i64);
+            self.b.store(dst, ptr, StoreKind::I64);
+            let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
+            self.b.store(laddr, len, StoreKind::I64);
+            return;
+        }
+        let off = self.m.intern_bytes(bytes, false);
+        let src = self.b.imm_data(off);
+        let copy_len = (bytes.len() as i64).min(sz);
+        if copy_len < sz && sz > 0 {
+            self.b.mzero(dst, sz, al);
+        }
+        if copy_len > 0 {
+            self.b.mcpy(dst, src, copy_len, 1);
+        }
+    }
+
+    fn emit_store_const_to_addr(
+        &mut self,
+        cv: &ConstVal,
+        dst: ValueId,
+        ty: TypeId,
+        sz: i64,
+        al: u32,
+    ) {
+        match cv {
+            ConstVal::Int(n) if self.m.typed.types.is_int128(ty) => {
+                let lo = self.b.imm(*n as u64 as i64);
+                let hi = self.b.imm((*n >> 64) as u64 as i64);
+                self.store_i128(dst, lo, hi);
+            }
+            ConstVal::Uint(n) if self.m.typed.types.is_int128(ty) => {
+                let lo = self.b.imm(*n as u64 as i64);
+                let hi = self.b.imm((*n >> 64) as u64 as i64);
+                self.store_i128(dst, lo, hi);
+            }
+            ConstVal::String(bytes) if self.m.typed.types.is_slice(ty) => {
+                let off = self.m.intern_bytes(bytes, true);
+                let ptr = self.b.imm_data(off);
+                let len = self.b.imm(bytes.len() as i64);
+                self.b.store(dst, ptr, StoreKind::I64);
+                let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
+                self.b.store(laddr, len, StoreKind::I64);
+            }
+            ConstVal::Bytes(bytes) | ConstVal::String(bytes) => {
+                self.emit_store_bytes_to_addr(bytes, dst, ty, sz, al);
+            }
+            ConstVal::GlobalSlice { gid, len } => {
+                let ptr = if *gid == u32::MAX {
+                    self.b.imm(0)
+                } else {
+                    self.emit_global_addr(crate::c3c::hir::GlobalId(*gid))
+                };
+                let lv = self.b.imm(*len as i64);
+                self.b.store(dst, ptr, StoreKind::I64);
+                let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
+                self.b.store(laddr, lv, StoreKind::I64);
+            }
+            ConstVal::GlobalValue(gid) => {
+                let src = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
+                if sz > 0 {
+                    self.b.mcpy(dst, src, sz, al);
+                }
+            }
+            _ => {
+                if sz > 0 {
+                    self.b.mzero(dst, sz, al);
+                }
+            }
+        }
+    }
+
     pub(crate) fn emit_store_expr_to_addr(&mut self, expr: &TypedExpr, dst: ValueId, ty: TypeId) {
         if self.terminated {
             return;
@@ -391,20 +494,6 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let sz = self.m.typed.types.size_of(ty) as i64;
         let al = self.m.typed.types.align_of(ty).max(1) as u32;
         match &expr.kind {
-            TypedExprKind::Const(ConstVal::Int(n)) if self.m.typed.types.is_int128(ty) => {
-                let lo = self.b.imm(*n as u64 as i64);
-                let hi = self.b.imm((*n >> 64) as u64 as i64);
-                self.b.store(dst, lo, StoreKind::I64);
-                let hi_addr = self.b.binop_imm(BinOp::Add, dst, 8);
-                self.b.store(hi_addr, hi, StoreKind::I64);
-            }
-            TypedExprKind::Const(ConstVal::Uint(n)) if self.m.typed.types.is_int128(ty) => {
-                let lo = self.b.imm(*n as u64 as i64);
-                let hi = self.b.imm((*n >> 64) as u64 as i64);
-                self.b.store(dst, lo, StoreKind::I64);
-                let hi_addr = self.b.binop_imm(BinOp::Add, dst, 8);
-                self.b.store(hi_addr, hi, StoreKind::I64);
-            }
             TypedExprKind::StringLit(bytes) if self.m.typed.types.is_slice(ty) => {
                 let off = self.m.intern_bytes(bytes, true);
                 let ptr = self.b.imm_data(off);
@@ -413,51 +502,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
                 self.b.store(laddr, len, StoreKind::I64);
             }
-            TypedExprKind::Const(ConstVal::Bytes(bytes))
-            | TypedExprKind::BytesLit(bytes)
-            | TypedExprKind::StringLit(bytes) => {
-                if let Some(elem_ty) = self.m.typed.types.slice_elem(ty) {
-                    let esz = self.m.typed.types.size_of(elem_ty).max(1) as usize;
-                    let elem_al = self.m.typed.types.align_of(elem_ty).max(1) as usize;
-                    let off = self.m.alloc_data(bytes, elem_al, true);
-                    let ptr = self.b.imm_data(off);
-                    let len = self.b.imm((bytes.len() / esz) as i64);
-                    self.b.store(dst, ptr, StoreKind::I64);
-                    let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
-                    self.b.store(laddr, len, StoreKind::I64);
-                    return;
-                }
-                let off = self.m.intern_bytes(bytes, false);
-                let src = self.b.imm_data(off);
-                let copy_len = (bytes.len() as i64).min(sz);
-                if copy_len < sz {
-                    self.b.mzero(dst, sz, al);
-                }
-                if copy_len > 0 {
-                    self.b.mcpy(dst, src, copy_len, 1);
-                }
+            TypedExprKind::BytesLit(bytes) | TypedExprKind::StringLit(bytes) => {
+                self.emit_store_bytes_to_addr(bytes, dst, ty, sz, al);
             }
-            TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }) => {
-                let ptr = if *gid == u32::MAX {
-                    self.b.imm(0)
-                } else {
-                    self.emit_global_addr(crate::c3c::hir::GlobalId(*gid))
-                };
-                let lv = self.b.imm(*len as i64);
-                self.b.store(dst, ptr, StoreKind::I64);
-                let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
-                self.b.store(laddr, lv, StoreKind::I64);
-            }
-            TypedExprKind::Const(ConstVal::GlobalValue(gid)) => {
-                let src = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
-                if sz > 0 {
-                    self.b.mcpy(dst, src, sz, al);
-                }
-            }
-            TypedExprKind::Const(_) => {
-                if sz > 0 {
-                    self.b.mzero(dst, sz, al);
-                }
+            TypedExprKind::Const(cv) => {
+                self.emit_store_const_to_addr(cv, dst, ty, sz, al);
             }
             TypedExprKind::SliceMake { ptr, len } => {
                 let pv = self.emit_scalar_expr(ptr);
@@ -480,34 +529,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.store(taddr, tv, StoreKind::I64);
             }
             TypedExprKind::StructLit { fields } => {
-                self.b.mzero(dst, sz, al);
-                for (off, bf, fexpr) in fields {
-                    if self.terminated {
-                        return;
-                    }
-                    let faddr = if *off == 0 {
-                        dst
-                    } else {
-                        self.b.binop_imm(BinOp::Add, dst, *off as i64)
-                    };
-                    if let Some(bfi) = bf {
-                        if self.m.typed.types.is_int128(fexpr.ty) {
-                            let vaddr = self.emit_aggregate_addr(fexpr);
-                            if self.terminated {
-                                return;
-                            }
-                            self.emit_i128_bitfield_store(faddr, *bfi, vaddr);
-                        } else {
-                            let v = self.emit_scalar_expr(fexpr);
-                            if self.terminated {
-                                return;
-                            }
-                            self.emit_bitfield_store(faddr, *bfi, v);
-                        }
-                    } else {
-                        self.emit_store_expr_to_addr(fexpr, faddr, fexpr.ty);
-                    }
-                }
+                self.emit_struct_lit_to_addr(fields, dst, sz, al);
             }
             TypedExprKind::ArrayLit(elems) => {
                 self.b.mzero(dst, sz, al);
@@ -1171,13 +1193,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.imm_data(off)
                 }
             }
-            ConstVal::Fn(fid) => {
-                if let Some(&pc) = self.m.fn_ent_pcs.get(&FnId(*fid)) {
-                    self.b.imm_code(pc)
-                } else {
-                    self.b.imm(0)
-                }
-            }
+            ConstVal::Fn(fid) => self.emit_any_fn_ref(FnId(*fid)),
             ConstVal::Member { .. } => self.b.imm(0),
         }
     }
@@ -2174,6 +2190,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             } else {
                 let _ = self.emit_scalar_expr(sub);
             }
+            if self.terminated {
+                return 0;
+            }
             return self.b.imm(0);
         }
         let uf_raw = self.m.typed.types.underlying_repr(from);
@@ -2317,8 +2336,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             (None, Some(tf)) => {
                 let unsigned = self.m.typed.types.int_info(uf).is_some_and(|(_, s)| !s)
                     || self.m.typed.types.is_bool(uf);
+                let v_ext = self.truncate_to_type(v, uf);
                 if tf != FloatKind::F64 {
-                    let v_ext = self.truncate_to_type(v, uf);
                     return self.emit_int64_to_fp_exact(v_ext, !unsigned, tf);
                 }
                 let kind = if unsigned {
@@ -2326,7 +2345,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 } else {
                     FpCastKind::IntToFp
                 };
-                return self.b.fp_cast(kind, v);
+                return self.b.fp_cast(kind, v_ext);
             }
             _ => {}
         }
@@ -3470,68 +3489,23 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             _ => return,
         };
         let sz = self.m.typed.types.size_of(res_ty) as i64;
-        let al = self.m.typed.types.align_of(res_ty).max(1) as usize;
+        let al = self.m.typed.types.align_of(res_ty).max(1) as u32;
+        if sz > 0 {
+            self.b.mzero(dst, sz, al);
+        }
         let done_bb = self.b.new_block();
         for v in &variants {
-            match v.assoc_values.get(assoc_idx) {
-                Some(ConstVal::String(bytes)) => {
-                    let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
-                    let hit = self.b.new_block();
-                    let next = self.b.new_block();
-                    self.b.branch_nonzero(cmp, hit, next);
-                    self.b.switch_to(hit);
-                    let off = self.m.intern_bytes(bytes, true);
-                    let ptr = self.b.imm_data(off);
-                    let len = self.b.imm(bytes.len() as i64);
-                    self.b.store(dst, ptr, StoreKind::I64);
-                    let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
-                    self.b.store(laddr, len, StoreKind::I64);
-                    self.b.jmp(done_bb);
-                    self.b.switch_to(next);
-                }
-                Some(ConstVal::Bytes(bytes)) => {
-                    let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
-                    let hit = self.b.new_block();
-                    let next = self.b.new_block();
-                    self.b.branch_nonzero(cmp, hit, next);
-                    self.b.switch_to(hit);
-                    let off = self.m.alloc_data(bytes, al, true);
-                    let ptr = self.b.imm_data(off);
-                    self.b.mcpy(dst, ptr, sz, al as u32);
-                    self.b.jmp(done_bb);
-                    self.b.switch_to(next);
-                }
-                Some(ConstVal::GlobalSlice { gid, len }) => {
-                    let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
-                    let hit = self.b.new_block();
-                    let next = self.b.new_block();
-                    self.b.branch_nonzero(cmp, hit, next);
-                    self.b.switch_to(hit);
-                    let ptr = if *gid == u32::MAX {
-                        self.b.imm(0)
-                    } else {
-                        self.emit_global_addr(crate::c3c::hir::GlobalId(*gid))
-                    };
-                    let lv = self.b.imm(*len as i64);
-                    self.b.store(dst, ptr, StoreKind::I64);
-                    let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
-                    self.b.store(laddr, lv, StoreKind::I64);
-                    self.b.jmp(done_bb);
-                    self.b.switch_to(next);
-                }
-                Some(ConstVal::GlobalValue(gid)) => {
-                    let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
-                    let hit = self.b.new_block();
-                    let next = self.b.new_block();
-                    self.b.branch_nonzero(cmp, hit, next);
-                    self.b.switch_to(hit);
-                    let ptr = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
-                    self.b.mcpy(dst, ptr, sz, al as u32);
-                    self.b.jmp(done_bb);
-                    self.b.switch_to(next);
-                }
-                _ => {}
-            }
+            let Some(cv) = v.assoc_values.get(assoc_idx) else {
+                continue;
+            };
+            let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
+            let hit = self.b.new_block();
+            let next = self.b.new_block();
+            self.b.branch_nonzero(cmp, hit, next);
+            self.b.switch_to(hit);
+            self.emit_store_const_to_addr(cv, dst, res_ty, sz, al);
+            self.b.jmp(done_bb);
+            self.b.switch_to(next);
         }
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);

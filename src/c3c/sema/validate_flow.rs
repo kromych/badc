@@ -19,7 +19,7 @@ pub(crate) const DEFAULT_STACK_OBJECT_SIZE: u64 = 64 * 1024;
 
 impl Analyzer {
     pub(crate) fn check_stack_object_size(&mut self, ty: TypeId, is_local_var: bool, span: Span) {
-        if self.in_global_init || self.cur_fn_id.is_none() {
+        if self.in_global_init || self.in_unevaluated_context || self.cur_fn_id.is_none() {
             return;
         }
         let sz = self.types.size_of(ty);
@@ -72,7 +72,11 @@ impl Analyzer {
     }
 
     pub(crate) fn check_naked_param_access(&mut self, lid: LocalId, span: Span) {
-        if self.cur_fn_is_naked && !self.in_inline_asm && self.cur_fn_param_locals.contains(&lid) {
+        if !self.in_unevaluated_context
+            && self.cur_fn_is_naked
+            && !self.in_inline_asm
+            && self.cur_fn_param_locals.contains(&lid)
+        {
             self.err(
                 span,
                 "Parameters may not be directly accessed in '@naked' functions.",
@@ -199,6 +203,7 @@ impl Analyzer {
             || matches!(self.types.get(unw).kind, TypeKind::Enum(_))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn validate_switch_stmt(
         &mut self,
         scrut_ty: Option<TypeId>,
@@ -570,7 +575,12 @@ impl Analyzer {
         let unw_sty = self.types.unwrap_distinct(sty);
         let is_int_or_enum =
             self.types.is_int(unw_sty) || matches!(self.types.get(unw_sty).kind, TypeKind::Enum(_));
+        let is_unsigned_int = self
+            .types
+            .int_info(self.types.underlying_repr(unw_sty))
+            .is_some_and(|(_, signed)| !signed);
         let mut int_ranges: Vec<(i128, i128)> = Vec::new();
+        let mut uint_ranges: Vec<(u128, u128)> = Vec::new();
         let mut seen_strs: BTreeSet<Vec<u8>> = BTreeSet::new();
         let mut seen_bools: BTreeSet<bool> = BTreeSet::new();
         let mut seen_floats: BTreeSet<u64> = BTreeSet::new();
@@ -604,18 +614,36 @@ impl Analyzer {
                             );
                             continue;
                         }
-                        let (Some(a), Some(b)) = (const_to_i128(&lv), const_to_i128(&hv)) else {
-                            continue;
-                        };
-                        if a > b {
-                            self.err(lo.span.merge(hi.span), "Invalid '$case' range.");
-                        } else if int_ranges.iter().any(|&(x, y)| a <= y && b >= x) {
-                            self.err(
-                                lo.span.merge(hi.span),
-                                format!("'{a}' appears more than once in '$switch'."),
-                            );
+                        if is_unsigned_int {
+                            let (Some(a), Some(b)) = (const_to_u128(&lv), const_to_u128(&hv))
+                            else {
+                                continue;
+                            };
+                            if a > b {
+                                self.err(lo.span.merge(hi.span), "Invalid '$case' range.");
+                            } else if uint_ranges.iter().any(|&(x, y)| a <= y && b >= x) {
+                                self.err(
+                                    lo.span.merge(hi.span),
+                                    format!("'{a}' appears more than once in '$switch'."),
+                                );
+                            } else {
+                                uint_ranges.push((a, b));
+                            }
                         } else {
-                            int_ranges.push((a, b));
+                            let (Some(a), Some(b)) = (const_to_i128(&lv), const_to_i128(&hv))
+                            else {
+                                continue;
+                            };
+                            if a > b {
+                                self.err(lo.span.merge(hi.span), "Invalid '$case' range.");
+                            } else if int_ranges.iter().any(|&(x, y)| a <= y && b >= x) {
+                                self.err(
+                                    lo.span.merge(hi.span),
+                                    format!("'{a}' appears more than once in '$switch'."),
+                                );
+                            } else {
+                                int_ranges.push((a, b));
+                            }
                         }
                     }
                     CasePattern::Single(ce) => {
@@ -632,7 +660,20 @@ impl Analyzer {
                                 continue;
                             }
                             if is_int_or_enum {
-                                if let Some(v) = const_to_i128(&cv) {
+                                if is_unsigned_int {
+                                    if let Some(v) = const_to_u128(&cv) {
+                                        if uint_ranges.iter().any(|&(x, y)| v >= x && v <= y) {
+                                            self.err(
+                                                ce.span,
+                                                format!(
+                                                    "'{v}' appears more than once in '$switch'."
+                                                ),
+                                            );
+                                        } else {
+                                            uint_ranges.push((v, v));
+                                        }
+                                    }
+                                } else if let Some(v) = const_to_i128(&cv) {
                                     if int_ranges.iter().any(|&(x, y)| v >= x && v <= y) {
                                         self.err(
                                             ce.span,
@@ -823,25 +864,30 @@ impl Analyzer {
     }
 
     pub(crate) fn stmts_always_exit_fn(&self, stmts: &[TypedStmt]) -> bool {
+        let mut enclosed = BTreeSet::new();
+        self.stmts_always_exit_fn_with(stmts, &mut enclosed)
+    }
+
+    fn stmts_always_exit_fn_with(&self, stmts: &[TypedStmt], enclosed: &mut BTreeSet<u32>) -> bool {
         for s in stmts {
-            if stmt_contains_top_break_or_continue(s) {
+            if stmt_has_unescaped_jump(s, enclosed) {
                 return false;
             }
-            if self.stmt_always_exits_fn(s) {
+            if self.stmt_always_exits_fn_with(s, enclosed) {
                 return true;
             }
         }
         false
     }
 
-    fn stmt_always_exits_fn(&self, stmt: &TypedStmt) -> bool {
+    fn stmt_always_exits_fn_with(&self, stmt: &TypedStmt, enclosed: &mut BTreeSet<u32>) -> bool {
         match &stmt.kind {
             TypedStmtKind::Return(_) | TypedStmtKind::Trap => true,
             TypedStmtKind::Expr(e) | TypedStmtKind::VarInit { init: Some(e), .. } => {
-                self.expr_always_exits_fn(e)
+                !expr_has_unescaped_jump(e, enclosed) && self.expr_always_exits_fn(e)
             }
             TypedStmtKind::Block(ss) | TypedStmtKind::FlatBlock(ss) => {
-                self.stmts_always_exit_fn(ss)
+                self.stmts_always_exit_fn_with(ss, enclosed)
             }
             TypedStmtKind::If {
                 label_id,
@@ -857,17 +903,23 @@ impl Analyzer {
                 {
                     return false;
                 }
-                if self.is_const_truthy_cond(cond) {
-                    return self.stmt_always_exits_fn(then_br);
-                }
-                if self.is_const_falsy_cond(cond) {
-                    return else_br
+                let inserted = label_id.is_some_and(|lid| enclosed.insert(lid));
+                let out = if self.is_const_truthy_cond(cond) {
+                    self.stmt_always_exits_fn_with(then_br, enclosed)
+                } else if self.is_const_falsy_cond(cond) {
+                    else_br
                         .as_deref()
-                        .is_some_and(|eb| self.stmt_always_exits_fn(eb));
+                        .is_some_and(|eb| self.stmt_always_exits_fn_with(eb, enclosed))
+                } else {
+                    else_br.as_deref().is_some_and(|eb| {
+                        self.stmt_always_exits_fn_with(then_br, enclosed)
+                            && self.stmt_always_exits_fn_with(eb, enclosed)
+                    })
+                };
+                if inserted && let Some(lid) = label_id {
+                    enclosed.remove(lid);
                 }
-                else_br.as_deref().is_some_and(|eb| {
-                    self.stmt_always_exits_fn(then_br) && self.stmt_always_exits_fn(eb)
-                })
+                out
             }
             TypedStmtKind::Loop {
                 label_id,
@@ -887,7 +939,15 @@ impl Analyzer {
                 if always_true && !stmt_has_break_to(body, *label_id) {
                     return true;
                 }
-                !stmt_has_break_to(body, *label_id) && self.stmt_always_exits_fn(body)
+                if stmt_has_break_to(body, *label_id) || stmt_has_continue_to(body, *label_id) {
+                    return false;
+                }
+                let inserted = enclosed.insert(*label_id);
+                let out = self.stmt_always_exits_fn_with(body, enclosed);
+                if inserted {
+                    enclosed.remove(label_id);
+                }
+                out
             }
             TypedStmtKind::Switch {
                 label_id,
@@ -895,28 +955,34 @@ impl Analyzer {
                 cases,
                 default_idx,
             } => {
-                if !self.is_switch_exhaustive(expr.as_ref(), cases, *default_idx) {
+                if !self.is_switch_exhaustive(expr.as_ref(), cases, *default_idx)
+                    || cases.is_empty()
+                {
                     return false;
                 }
-                if cases.is_empty() {
-                    return false;
-                }
+                let inserted = enclosed.insert(*label_id);
+                let mut all_exit = true;
                 for (i, c) in cases.iter().enumerate() {
                     if c.stmts.is_empty() && i + 1 < cases.len() {
                         continue;
                     }
                     if stmt_list_has_break_to(&c.stmts, *label_id) {
-                        return false;
+                        all_exit = false;
+                        break;
                     }
                     let ends_nextcase = c
                         .stmts
                         .last()
                         .is_some_and(|ls| matches!(ls.kind, TypedStmtKind::Nextcase { .. }));
-                    if !ends_nextcase && !self.stmts_always_exit_fn(&c.stmts) {
-                        return false;
+                    if !ends_nextcase && !self.stmts_always_exit_fn_with(&c.stmts, enclosed) {
+                        all_exit = false;
+                        break;
                     }
                 }
-                true
+                if inserted {
+                    enclosed.remove(label_id);
+                }
+                all_exit
             }
             _ => false,
         }
@@ -1144,11 +1210,22 @@ impl Analyzer {
             TypedExprKind::BlockExpr {
                 value: Some(val), ..
             } => self.expr_escapes_stack_local(val),
-            TypedExprKind::Binary {
-                op: BinaryOp::Add | BinaryOp::Sub,
-                lhs,
+            TypedExprKind::Ternary {
+                then_expr,
+                else_expr,
                 ..
-            } if self.types.is_ptr(expr.ty) => self.expr_escapes_stack_local(lhs),
+            } => self
+                .expr_escapes_stack_local(then_expr)
+                .or_else(|| self.expr_escapes_stack_local(else_expr)),
+            TypedExprKind::Binary {
+                op: bop @ (BinaryOp::Add | BinaryOp::Sub),
+                lhs,
+                rhs,
+            } if self.types.is_ptr(expr.ty) => self.expr_escapes_stack_local(lhs).or_else(|| {
+                (*bop == BinaryOp::Add)
+                    .then(|| self.expr_escapes_stack_local(rhs))
+                    .flatten()
+            }),
             TypedExprKind::AddrOf(inner) => self.lvalue_rooted_at_stack_local(inner),
             _ => None,
         }
@@ -1203,14 +1280,102 @@ fn const_to_i128(cv: &ConstVal) -> Option<i128> {
     }
 }
 
-fn stmt_contains_top_break_or_continue(stmt: &TypedStmt) -> bool {
-    matches!(
-        stmt.kind,
-        TypedStmtKind::Break(_)
-            | TypedStmtKind::BreakCatch(_)
-            | TypedStmtKind::Continue(_)
-            | TypedStmtKind::Nextcase { .. }
-    )
+fn const_to_u128(cv: &ConstVal) -> Option<u128> {
+    match cv {
+        ConstVal::Uint(u) => Some(*u),
+        ConstVal::Int(v) if *v >= 0 => Some(*v as u128),
+        _ => None,
+    }
+}
+
+fn stmt_has_unescaped_jump(stmt: &TypedStmt, enclosed: &mut BTreeSet<u32>) -> bool {
+    match &stmt.kind {
+        TypedStmtKind::Break(l) | TypedStmtKind::BreakCatch(l) | TypedStmtKind::Continue(l) => {
+            !enclosed.contains(l)
+        }
+        TypedStmtKind::Nextcase { .. } => enclosed.is_empty(),
+        TypedStmtKind::Block(ss) | TypedStmtKind::FlatBlock(ss) => {
+            ss.iter().any(|s| stmt_has_unescaped_jump(s, enclosed))
+        }
+        TypedStmtKind::If {
+            label_id,
+            cond,
+            then_br,
+            else_br,
+        } => {
+            let c_has = expr_has_unescaped_jump(cond, enclosed);
+            let inserted = label_id.is_some_and(|lid| enclosed.insert(lid));
+            let br_has = stmt_has_unescaped_jump(then_br, enclosed)
+                || else_br
+                    .as_deref()
+                    .is_some_and(|eb| stmt_has_unescaped_jump(eb, enclosed));
+            if inserted && let Some(lid) = label_id {
+                enclosed.remove(lid);
+            }
+            c_has || br_has
+        }
+        TypedStmtKind::Loop {
+            label_id,
+            cond,
+            step,
+            body,
+        } => {
+            let inserted = enclosed.insert(*label_id);
+            let has = cond
+                .as_ref()
+                .is_some_and(|c| expr_has_unescaped_jump(c, enclosed))
+                || step
+                    .as_ref()
+                    .is_some_and(|s| expr_has_unescaped_jump(s, enclosed))
+                || stmt_has_unescaped_jump(body, enclosed);
+            if inserted {
+                enclosed.remove(label_id);
+            }
+            has
+        }
+        TypedStmtKind::DoWhile {
+            label_id,
+            body,
+            cond,
+        } => {
+            let inserted = enclosed.insert(*label_id);
+            let has = stmt_has_unescaped_jump(body, enclosed)
+                || cond
+                    .as_ref()
+                    .is_some_and(|c| expr_has_unescaped_jump(c, enclosed));
+            if inserted {
+                enclosed.remove(label_id);
+            }
+            has
+        }
+        TypedStmtKind::Switch {
+            label_id,
+            expr,
+            cases,
+            ..
+        } => {
+            let e_has = expr
+                .as_ref()
+                .is_some_and(|e| expr_has_unescaped_jump(e, enclosed));
+            let inserted = enclosed.insert(*label_id);
+            let c_has = cases
+                .iter()
+                .any(|c| c.stmts.iter().any(|s| stmt_has_unescaped_jump(s, enclosed)));
+            if inserted {
+                enclosed.remove(label_id);
+            }
+            e_has || c_has
+        }
+        TypedStmtKind::Expr(e)
+        | TypedStmtKind::VarInit { init: Some(e), .. }
+        | TypedStmtKind::Return(Some(e))
+        | TypedStmtKind::Assert { cond: e, .. } => expr_has_unescaped_jump(e, enclosed),
+        _ => false,
+    }
+}
+
+fn expr_has_unescaped_jump(expr: &TypedExpr, enclosed: &mut BTreeSet<u32>) -> bool {
+    expr_any_jump(expr, |stmt| stmt_has_unescaped_jump(stmt, enclosed))
 }
 
 fn stmt_list_has_break_to(stmts: &[TypedStmt], target: u32) -> bool {
@@ -1218,38 +1383,130 @@ fn stmt_list_has_break_to(stmts: &[TypedStmt], target: u32) -> bool {
 }
 
 fn stmt_has_break_to(stmt: &TypedStmt, target: u32) -> bool {
+    stmt_any_jump_to(stmt, target, false)
+}
+
+fn stmt_has_continue_to(stmt: &TypedStmt, target: u32) -> bool {
+    stmt_any_jump_to(stmt, target, true)
+}
+
+fn stmt_any_jump_to(stmt: &TypedStmt, target: u32, is_continue: bool) -> bool {
     match &stmt.kind {
-        TypedStmtKind::Break(l) | TypedStmtKind::BreakCatch(l) => *l == target,
+        TypedStmtKind::Break(l) | TypedStmtKind::BreakCatch(l) if !is_continue => *l == target,
+        TypedStmtKind::Continue(l) if is_continue => *l == target,
         TypedStmtKind::Block(ss) | TypedStmtKind::FlatBlock(ss) => {
-            stmt_list_has_break_to(ss, target)
+            ss.iter().any(|s| stmt_any_jump_to(s, target, is_continue))
         }
         TypedStmtKind::If {
-            then_br, else_br, ..
+            cond,
+            then_br,
+            else_br,
+            ..
         } => {
-            stmt_has_break_to(then_br, target)
+            expr_any_jump_to(cond, target, is_continue)
+                || stmt_any_jump_to(then_br, target, is_continue)
                 || else_br
                     .as_deref()
-                    .is_some_and(|eb| stmt_has_break_to(eb, target))
+                    .is_some_and(|eb| stmt_any_jump_to(eb, target, is_continue))
         }
-        TypedStmtKind::Loop { body, .. } | TypedStmtKind::DoWhile { body, .. } => {
-            stmt_has_break_to(body, target)
+        TypedStmtKind::Loop {
+            cond, step, body, ..
+        } => {
+            cond.as_ref()
+                .is_some_and(|c| expr_any_jump_to(c, target, is_continue))
+                || step
+                    .as_ref()
+                    .is_some_and(|s| expr_any_jump_to(s, target, is_continue))
+                || stmt_any_jump_to(body, target, is_continue)
         }
-        TypedStmtKind::Switch { cases, .. } => cases
-            .iter()
-            .any(|c| stmt_list_has_break_to(&c.stmts, target)),
-        TypedStmtKind::Expr(e) => expr_has_break_to(e, target),
+        TypedStmtKind::DoWhile { body, cond, .. } => {
+            stmt_any_jump_to(body, target, is_continue)
+                || cond
+                    .as_ref()
+                    .is_some_and(|c| expr_any_jump_to(c, target, is_continue))
+        }
+        TypedStmtKind::Switch { expr, cases, .. } => {
+            expr.as_ref()
+                .is_some_and(|e| expr_any_jump_to(e, target, is_continue))
+                || cases.iter().any(|c| {
+                    c.stmts
+                        .iter()
+                        .any(|s| stmt_any_jump_to(s, target, is_continue))
+                })
+        }
+        TypedStmtKind::Expr(e)
+        | TypedStmtKind::VarInit { init: Some(e), .. }
+        | TypedStmtKind::Return(Some(e))
+        | TypedStmtKind::Assert { cond: e, .. } => expr_any_jump_to(e, target, is_continue),
+        TypedStmtKind::Defer { body, .. } => stmt_any_jump_to(body, target, is_continue),
         _ => false,
     }
 }
 
-fn expr_has_break_to(expr: &TypedExpr, target: u32) -> bool {
-    match &expr.kind {
-        TypedExprKind::BlockExpr { stmts, value } => {
-            stmt_list_has_break_to(stmts, target)
-                || value
-                    .as_deref()
-                    .is_some_and(|v| expr_has_break_to(v, target))
+fn expr_any_jump_to(expr: &TypedExpr, target: u32, is_continue: bool) -> bool {
+    expr_any_jump(expr, |stmt| stmt_any_jump_to(stmt, target, is_continue))
+}
+
+fn expr_any_jump(expr: &TypedExpr, mut on_stmt: impl FnMut(&TypedStmt) -> bool) -> bool {
+    fn rec(expr: &TypedExpr, on_stmt: &mut impl FnMut(&TypedStmt) -> bool) -> bool {
+        match &expr.kind {
+            TypedExprKind::BlockExpr { stmts, value } => {
+                stmts.iter().any(&mut *on_stmt) || value.as_deref().is_some_and(|v| rec(v, on_stmt))
+            }
+            TypedExprKind::OptionalOk(sub)
+            | TypedExprKind::OptionalErr(sub)
+            | TypedExprKind::OptionalVal(sub)
+            | TypedExprKind::OptionalFault(sub)
+            | TypedExprKind::Rethrow(sub)
+            | TypedExprKind::ForceUnwrap(sub)
+            | TypedExprKind::Cast { expr: sub, .. }
+            | TypedExprKind::Bitcast(sub)
+            | TypedExprKind::VectorSplat(sub)
+            | TypedExprKind::VectorSwizzle { base: sub, .. }
+            | TypedExprKind::SliceLen(sub)
+            | TypedExprKind::SlicePtr(sub)
+            | TypedExprKind::AnyPtr(sub)
+            | TypedExprKind::AnyTypeid(sub)
+            | TypedExprKind::AddrOf(sub)
+            | TypedExprKind::Deref(sub)
+            | TypedExprKind::Unary { expr: sub, .. }
+            | TypedExprKind::IncDec { target: sub, .. }
+            | TypedExprKind::Field { base: sub, .. }
+            | TypedExprKind::TryBind { expr: sub, .. }
+            | TypedExprKind::CatchBind { expr: sub, .. }
+            | TypedExprKind::EnumAssoc { expr: sub, .. } => rec(sub, on_stmt),
+            TypedExprKind::Binary { lhs: a, rhs: b, .. }
+            | TypedExprKind::Assign { lhs: a, rhs: b }
+            | TypedExprKind::OptionalOr { lhs: a, rhs: b }
+            | TypedExprKind::SliceMake { ptr: a, len: b }
+            | TypedExprKind::AnyMake { ptr: a, typeid: b }
+            | TypedExprKind::Index {
+                base: a, index: b, ..
+            }
+            | TypedExprKind::VectorSwizzleAssign {
+                base: a, rhs: b, ..
+            } => rec(a, on_stmt) || rec(b, on_stmt),
+            TypedExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => rec(cond, on_stmt) || rec(then_expr, on_stmt) || rec(else_expr, on_stmt),
+            TypedExprKind::Call { callee, args } => {
+                (if let Callee::Indirect(e) = callee {
+                    rec(e, on_stmt)
+                } else {
+                    false
+                }) || args.iter().any(|a| rec(a, on_stmt))
+            }
+            TypedExprKind::InterfaceCall { receiver, args, .. } => {
+                rec(receiver, on_stmt) || args.iter().any(|a| rec(a, on_stmt))
+            }
+            TypedExprKind::StructLit { fields } => fields.iter().any(|(_, _, fe)| rec(fe, on_stmt)),
+            TypedExprKind::ArrayLit(es) | TypedExprKind::Builtin { args: es, .. } => {
+                es.iter().any(|e| rec(e, on_stmt))
+            }
+            _ => false,
         }
-        _ => false,
     }
+    rec(expr, &mut on_stmt)
 }

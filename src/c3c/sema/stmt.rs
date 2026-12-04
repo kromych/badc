@@ -177,7 +177,12 @@ impl Analyzer {
             let mut cur = e;
             loop {
                 match &cur.kind {
-                    TypedExprKind::Cast { expr: sub, .. } => cur = sub,
+                    TypedExprKind::Cast { expr: sub, to, .. }
+                        if self.types.size_of(*to) == 8
+                            && (self.types.is_ptr(*to) || self.types.is_int(*to)) =>
+                    {
+                        cur = sub;
+                    }
                     TypedExprKind::AddrOf(inner) => match &inner.kind {
                         TypedExprKind::Global(tgid) => {
                             let g = &self.globals[tgid.0 as usize];
@@ -554,14 +559,23 @@ impl Analyzer {
         stmt: &TypedStmt,
         ignore_break_label: Option<u32>,
     ) -> bool {
+        let mut enclosed = alloc::collections::BTreeSet::new();
+        if let Some(lbl) = ignore_break_label {
+            enclosed.insert(lbl);
+        }
+        self.stmt_always_exits_enclosed(stmt, &mut enclosed)
+    }
+
+    fn stmt_always_exits_enclosed(
+        &self,
+        stmt: &TypedStmt,
+        enclosed: &mut alloc::collections::BTreeSet<u32>,
+    ) -> bool {
         match &stmt.kind {
-            TypedStmtKind::Return(_)
-            | TypedStmtKind::Continue(_)
-            | TypedStmtKind::Nextcase { .. }
-            | TypedStmtKind::Trap => true,
-            TypedStmtKind::Break(lbl) | TypedStmtKind::BreakCatch(lbl) => {
-                ignore_break_label != Some(*lbl)
-            }
+            TypedStmtKind::Return(_) | TypedStmtKind::Nextcase { .. } | TypedStmtKind::Trap => true,
+            TypedStmtKind::Break(lbl)
+            | TypedStmtKind::BreakCatch(lbl)
+            | TypedStmtKind::Continue(lbl) => !enclosed.contains(lbl),
             TypedStmtKind::Expr(e) => match &e.kind {
                 TypedExprKind::Builtin {
                     kind: crate::c3c::hir::C3Builtin::Trap,
@@ -575,19 +589,25 @@ impl Analyzer {
                 } => self.fn_sigs[fid.0 as usize].is_noreturn,
                 TypedExprKind::BlockExpr { stmts, .. } => stmts
                     .iter()
-                    .any(|s| self.stmt_always_exits(s, ignore_break_label)),
+                    .any(|s| self.stmt_always_exits_enclosed(s, enclosed)),
                 _ => false,
             },
             TypedStmtKind::Block(stmts) | TypedStmtKind::FlatBlock(stmts) => stmts
                 .iter()
-                .any(|s| self.stmt_always_exits(s, ignore_break_label)),
+                .any(|s| self.stmt_always_exits_enclosed(s, enclosed)),
             TypedStmtKind::If {
+                label_id,
                 then_br,
                 else_br: Some(eb),
                 ..
             } => {
-                self.stmt_always_exits(then_br, ignore_break_label)
-                    && self.stmt_always_exits(eb, ignore_break_label)
+                let inserted = label_id.is_some_and(|lid| enclosed.insert(lid));
+                let out = self.stmt_always_exits_enclosed(then_br, enclosed)
+                    && self.stmt_always_exits_enclosed(eb, enclosed);
+                if inserted && let Some(lid) = label_id {
+                    enclosed.remove(lid);
+                }
+                out
             }
             _ => false,
         }
@@ -1268,6 +1288,7 @@ impl Analyzer {
                 && elems
                     .iter()
                     .all(|el| el.designator.is_none() && !el.is_splat)
+                && arr_len <= 65_536
             {
                 let mut items = Vec::with_capacity(arr_len as usize);
                 let mut ok = true;
@@ -1388,8 +1409,16 @@ impl Analyzer {
                 .array_info(dt)
                 .or_else(|| self.types.vector_info(dt))
             {
-                let zero = self.ct_zero_elem(elem_ty);
-                ConstVal::List(alloc::vec![zero; arr_len as usize])
+                if arr_len > 65_536 {
+                    self.err(
+                        vd.span,
+                        "Compile-time array exceeds maximum compile-time element limit.",
+                    );
+                    ConstVal::List(Vec::new())
+                } else {
+                    let zero = self.ct_zero_elem(elem_ty);
+                    ConstVal::List(alloc::vec![zero; arr_len as usize])
+                }
             } else if self
                 .types
                 .slice_elem(self.types.unwrap_distinct(dt))
@@ -3506,6 +3535,13 @@ impl Analyzer {
         let saved_unwrapped = self.unwrapped_opt_locals.clone();
         let saved_loops = self.loop_stack.clone();
         let saved_eval_loc = self.evaluating_local_init;
+        let saved_eval_glob = self.evaluating_global.take();
+        let saved_ginit = core::mem::replace(&mut self.in_global_init, false);
+        let saved_wlhs = core::mem::replace(&mut self.in_write_lhs, 0);
+        let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
+        let saved_aod = core::mem::replace(&mut self.in_addr_of_deref, false);
+        let saved_iasm = core::mem::replace(&mut self.in_inline_asm, false);
+        let saved_uneval = core::mem::replace(&mut self.in_unevaluated_context, false);
         let saved_unbound = self.macro_unbound_ellipsis_params.clone();
         let saved_unbound_frames = core::mem::take(&mut self.macro_unbound_frames);
         let saved_bound_frames = core::mem::take(&mut self.macro_bound_frames);
@@ -3563,6 +3599,13 @@ impl Analyzer {
         self.unwrapped_opt_locals = saved_unwrapped;
         self.loop_stack = saved_loops;
         self.evaluating_local_init = saved_eval_loc;
+        self.evaluating_global = saved_eval_glob;
+        self.in_global_init = saved_ginit;
+        self.in_write_lhs = saved_wlhs;
+        self.in_addr_of_operand = saved_ao;
+        self.in_addr_of_deref = saved_aod;
+        self.in_inline_asm = saved_iasm;
+        self.in_unevaluated_context = saved_uneval;
         self.macro_unbound_ellipsis_params = saved_unbound;
         self.macro_unbound_frames = saved_unbound_frames;
         self.macro_bound_frames = saved_bound_frames;

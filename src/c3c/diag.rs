@@ -58,7 +58,10 @@ impl C3Error {
             out.push_str(snippet);
             out.push('\n');
             out.push_str("  ");
-            let pad = (lc.col.saturating_sub(1) as usize).min(snippet.len());
+            let mut pad = (lc.col.saturating_sub(1) as usize).min(snippet.len());
+            while pad > 0 && !snippet.is_char_boundary(pad) {
+                pad -= 1;
+            }
             for ch in snippet[..pad].chars() {
                 out.push(if ch == '\t' { '\t' } else { ' ' });
             }

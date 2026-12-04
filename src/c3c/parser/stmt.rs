@@ -523,10 +523,14 @@ impl Parser {
         }
     }
 
-    fn parse_for_stmt(&mut self, start: Span, label: Option<String>) -> Stmt {
-        self.bump(); // `for`
-        let label = self.parse_optional_inline_label(label);
-        self.expect(&TokenKind::LParen, "`(`");
+    fn parse_for_clauses(
+        &mut self,
+        has_paren: bool,
+    ) -> (
+        Option<Box<Stmt>>,
+        Option<crate::c3c::ast::Expr>,
+        Option<crate::c3c::ast::Expr>,
+    ) {
         let init = if self.eat(&TokenKind::Semi) {
             None
         } else {
@@ -585,7 +589,7 @@ impl Parser {
             }
             let iend = self.expect(&TokenKind::Semi, "`;`");
             if init_stmts.len() == 1 {
-                Some(Box::new(init_stmts.pop().unwrap()))
+                init_stmts.pop().map(Box::new)
             } else {
                 Some(Box::new(Stmt {
                     kind: StmtKind::Block(init_stmts),
@@ -595,45 +599,13 @@ impl Parser {
         };
         let cond = if self.eat(&TokenKind::Semi) {
             None
-        } else if self.eat(&TokenKind::Var) {
-            let vstart = self.prev_span();
-            let (name, nsp) = self.expect_any_ident("variable name");
-            self.expect(&TokenKind::Eq, "`=`");
-            let val = self.parse_expr();
-            let vend = val.span;
-            self.expect(&TokenKind::Semi, "`;`");
-            let vdecl = Stmt {
-                kind: StmtKind::VarDecl(VarDecl {
-                    ty: None,
-                    name: name.clone(),
-                    is_static: false,
-                    is_tlocal: false,
-                    is_extern: false,
-                    is_const: false,
-                    no_init: false,
-                    attrs: Vec::new(),
-                    init: Some(val),
-                    span: vstart.merge(vend),
-                }),
-                span: vstart.merge(vend),
-            };
-            let ident_e = crate::c3c::ast::Expr {
-                kind: crate::c3c::ast::ExprKind::Ident(name),
-                span: nsp,
-            };
-            Some(crate::c3c::ast::Expr {
-                kind: crate::c3c::ast::ExprKind::StmtExpr(alloc::vec![
-                    vdecl,
-                    Stmt {
-                        kind: StmtKind::Expr(ident_e),
-                        span: nsp,
-                    },
-                ]),
-                span: vstart.merge(vend),
-            })
-        } else if self.looks_like_typed_var_bind() {
+        } else if *self.peek_kind() == TokenKind::Var || self.looks_like_typed_var_bind() {
             let vstart = self.peek().span;
-            let ty = self.parse_type();
+            let ty = if self.eat(&TokenKind::Var) {
+                None
+            } else {
+                Some(self.parse_type())
+            };
             let (name, nsp) = self.expect_any_ident("variable name");
             self.expect(&TokenKind::Eq, "`=`");
             let val = self.parse_expr();
@@ -641,7 +613,7 @@ impl Parser {
             self.expect(&TokenKind::Semi, "`;`");
             let vdecl = Stmt {
                 kind: StmtKind::VarDecl(VarDecl {
-                    ty: Some(ty),
+                    ty,
                     name: name.clone(),
                     is_static: false,
                     is_tlocal: false,
@@ -673,11 +645,21 @@ impl Parser {
             self.expect(&TokenKind::Semi, "`;`");
             Some(c)
         };
-        let step = if *self.peek_kind() == TokenKind::RParen {
+        let step = if (has_paren && *self.peek_kind() == TokenKind::RParen)
+            || (!has_paren && *self.peek_kind() == TokenKind::Colon)
+        {
             None
         } else {
             Some(self.parse_comma_expr())
         };
+        (init, cond, step)
+    }
+
+    fn parse_for_stmt(&mut self, start: Span, label: Option<String>) -> Stmt {
+        self.bump(); // `for`
+        let label = self.parse_optional_inline_label(label);
+        self.expect(&TokenKind::LParen, "`(`");
+        let (init, cond, step) = self.parse_for_clauses(true);
         let rp = self.expect(&TokenKind::RParen, "`)`");
         let body_tok_sp = self.peek().span;
         let body = Box::new(self.parse_stmt());
@@ -1369,165 +1351,13 @@ impl Parser {
     fn parse_ct_for_stmt(&mut self, start: Span) -> Stmt {
         self.bump(); // `$for`
         let has_paren = self.eat(&TokenKind::LParen);
-        let init = if self.eat(&TokenKind::Semi) {
-            None
-        } else {
-            let mut init_stmts = Vec::new();
-            let istart = self.peek().span;
-            loop {
-                if *self.peek_kind() == TokenKind::Var || self.looks_like_var_decl() {
-                    let vstart = self.peek().span;
-                    let ty = if self.eat(&TokenKind::Var) {
-                        None
-                    } else {
-                        Some(self.parse_type())
-                    };
-                    let is_ct = matches!(
-                        self.peek_kind(),
-                        TokenKind::CtIdent(_)
-                            | TokenKind::CtConstIdent(_)
-                            | TokenKind::CtTypeIdent(_)
-                    );
-                    let (raw, _) = self.expect_any_ident("variable name");
-                    let name = if is_ct { format!("${raw}") } else { raw };
-                    let attrs = self.parse_attributes();
-                    let no_init = attrs.iter().any(|a| a.name == "noinit");
-                    let init_e = if self.eat(&TokenKind::Eq) {
-                        Some(self.parse_expr())
-                    } else {
-                        None
-                    };
-                    let vend = self.prev_span();
-                    init_stmts.push(Stmt {
-                        kind: StmtKind::VarDecl(VarDecl {
-                            ty,
-                            name,
-                            is_static: false,
-                            is_tlocal: false,
-                            is_extern: false,
-                            is_const: false,
-                            no_init,
-                            attrs,
-                            init: init_e,
-                            span: vstart.merge(vend),
-                        }),
-                        span: vstart.merge(vend),
-                    });
-                } else {
-                    let e = self.parse_expr();
-                    let sp = e.span;
-                    init_stmts.push(Stmt {
-                        kind: StmtKind::Expr(e),
-                        span: sp,
-                    });
-                }
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
-            let iend = self.expect(&TokenKind::Semi, "`;`");
-            if init_stmts.len() == 1 {
-                Some(Box::new(init_stmts.pop().unwrap()))
-            } else {
-                Some(Box::new(Stmt {
-                    kind: StmtKind::Block(init_stmts),
-                    span: istart.merge(iend),
-                }))
-            }
-        };
-        let cond = if self.eat(&TokenKind::Semi) {
-            None
-        } else if self.eat(&TokenKind::Var) {
-            let vstart = self.prev_span();
-            let (name, nsp) = self.expect_any_ident("variable name");
-            self.expect(&TokenKind::Eq, "`=`");
-            let val = self.parse_expr();
-            let vend = val.span;
-            self.expect(&TokenKind::Semi, "`;`");
-            let vdecl = Stmt {
-                kind: StmtKind::VarDecl(VarDecl {
-                    ty: None,
-                    name: name.clone(),
-                    is_static: false,
-                    is_tlocal: false,
-                    is_extern: false,
-                    is_const: false,
-                    no_init: false,
-                    attrs: Vec::new(),
-                    init: Some(val),
-                    span: vstart.merge(vend),
-                }),
-                span: vstart.merge(vend),
-            };
-            let ident_e = crate::c3c::ast::Expr {
-                kind: crate::c3c::ast::ExprKind::Ident(name),
-                span: nsp,
-            };
-            Some(crate::c3c::ast::Expr {
-                kind: crate::c3c::ast::ExprKind::StmtExpr(alloc::vec![
-                    vdecl,
-                    Stmt {
-                        kind: StmtKind::Expr(ident_e),
-                        span: nsp,
-                    },
-                ]),
-                span: vstart.merge(vend),
-            })
-        } else if self.looks_like_typed_var_bind() {
-            let vstart = self.peek().span;
-            let ty = self.parse_type();
-            let (name, nsp) = self.expect_any_ident("variable name");
-            self.expect(&TokenKind::Eq, "`=`");
-            let val = self.parse_expr();
-            let vend = val.span;
-            self.expect(&TokenKind::Semi, "`;`");
-            let vdecl = Stmt {
-                kind: StmtKind::VarDecl(VarDecl {
-                    ty: Some(ty),
-                    name: name.clone(),
-                    is_static: false,
-                    is_tlocal: false,
-                    is_extern: false,
-                    is_const: false,
-                    no_init: false,
-                    attrs: Vec::new(),
-                    init: Some(val),
-                    span: vstart.merge(vend),
-                }),
-                span: vstart.merge(vend),
-            };
-            let ident_e = crate::c3c::ast::Expr {
-                kind: crate::c3c::ast::ExprKind::Ident(name),
-                span: nsp,
-            };
-            Some(crate::c3c::ast::Expr {
-                kind: crate::c3c::ast::ExprKind::StmtExpr(alloc::vec![
-                    vdecl,
-                    Stmt {
-                        kind: StmtKind::Expr(ident_e),
-                        span: nsp,
-                    },
-                ]),
-                span: vstart.merge(vend),
-            })
-        } else {
-            let c = self.parse_comma_expr();
-            self.expect(&TokenKind::Semi, "`;`");
-            Some(c)
-        };
-        let step = if (has_paren && *self.peek_kind() == TokenKind::RParen)
-            || (!has_paren && *self.peek_kind() == TokenKind::Colon)
-        {
-            None
-        } else {
-            Some(self.parse_comma_expr())
-        };
+        let (init, cond, step) = self.parse_for_clauses(has_paren);
         if has_paren {
             self.expect(&TokenKind::RParen, "`)`");
         }
         self.eat(&TokenKind::Colon);
         let mut body = Vec::new();
-        while !self.at_eof() && *self.peek_kind() != TokenKind::CtEndfor {
+        while !self.at_eof() && !self.depth_exceeded && *self.peek_kind() != TokenKind::CtEndfor {
             let before = self.pos;
             body.push(self.parse_stmt());
             if self.pos == before {
@@ -1596,8 +1426,16 @@ impl Parser {
         }
     }
 
-    fn parse_ct_switch_stmt(&mut self, start: Span) -> Stmt {
-        self.bump(); // `$switch`
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn parse_ct_switch_branches<T: Clone>(
+        &mut self,
+        mut parse_item: impl FnMut(&mut Self, &mut Vec<T>),
+    ) -> (
+        Option<crate::c3c::ast::Expr>,
+        Vec<(Vec<CasePattern>, Vec<T>)>,
+        Vec<T>,
+        Span,
+    ) {
         let expr = if *self.peek_kind() == TokenKind::Colon {
             None
         } else {
@@ -1608,7 +1446,8 @@ impl Parser {
         let mut default = Vec::new();
         let mut fallthrough_to_default: Vec<Vec<CasePattern>> = Vec::new();
         let mut saw_default: Option<Span> = None;
-        while !self.at_eof() && *self.peek_kind() != TokenKind::CtEndswitch {
+        while !self.at_eof() && !self.depth_exceeded && *self.peek_kind() != TokenKind::CtEndswitch
+        {
             if self.eat(&TokenKind::CtCase) {
                 if let Some(dsp) = saw_default {
                     self.err(dsp, "$default must be last in a $switch.");
@@ -1632,23 +1471,20 @@ impl Parser {
                         break;
                     }
                 }
-                let mut stmts = Vec::new();
+                let mut items = Vec::new();
                 while !self.at_eof()
+                    && !self.depth_exceeded
                     && !matches!(
                         self.peek_kind(),
                         TokenKind::CtCase | TokenKind::CtDefault | TokenKind::CtEndswitch
                     )
                 {
-                    let before = self.pos;
-                    stmts.push(self.parse_stmt());
-                    if self.pos == before {
-                        self.bump();
-                    }
+                    parse_item(self, &mut items);
                 }
-                if stmts.is_empty() && *self.peek_kind() == TokenKind::CtDefault {
+                if items.is_empty() && *self.peek_kind() == TokenKind::CtDefault {
                     fallthrough_to_default.push(pats);
                 } else {
-                    cases.push((pats, stmts));
+                    cases.push((pats, items));
                 }
             } else if self.eat(&TokenKind::CtDefault) {
                 let cur_dsp = self.prev_span();
@@ -1658,28 +1494,37 @@ impl Parser {
                     saw_default = Some(cur_dsp);
                 }
                 self.eat(&TokenKind::Colon);
-                let mut def_stmts = Vec::new();
+                let mut def_items = Vec::new();
                 while !self.at_eof()
+                    && !self.depth_exceeded
                     && !matches!(
                         self.peek_kind(),
                         TokenKind::CtCase | TokenKind::CtDefault | TokenKind::CtEndswitch
                     )
                 {
-                    let before = self.pos;
-                    def_stmts.push(self.parse_stmt());
-                    if self.pos == before {
-                        self.bump();
-                    }
+                    parse_item(self, &mut def_items);
                 }
                 for fpats in fallthrough_to_default.drain(..) {
-                    cases.push((fpats, def_stmts.clone()));
+                    cases.push((fpats, def_items.clone()));
                 }
-                default.extend(def_stmts);
+                default.extend(def_items);
             } else {
                 self.bump();
             }
         }
         let end = self.expect(&TokenKind::CtEndswitch, "`$endswitch`");
+        (expr, cases, default, end)
+    }
+
+    fn parse_ct_switch_stmt(&mut self, start: Span) -> Stmt {
+        self.bump(); // `$switch`
+        let (expr, cases, default, end) = self.parse_ct_switch_branches(|p, out| {
+            let before = p.pos;
+            out.push(p.parse_stmt());
+            if p.pos == before {
+                p.bump();
+            }
+        });
         Stmt {
             kind: StmtKind::CtSwitch {
                 expr,
@@ -1929,6 +1774,10 @@ impl Parser {
                     });
                     let mut sub_p = Parser::new(sub);
                     let e = sub_p.parse_expr();
+                    if !sub_p.at_eof() {
+                        sub_p.err(sub_p.peek().span, "unexpected token in asm expression");
+                    }
+                    self.errors.extend(sub_p.errors);
                     let idx = extra_inputs.len();
                     extra_inputs.push((String::from("r"), e));
                     cur.push(Piece::ExprIn(idx));
@@ -2230,10 +2079,11 @@ fn is_hw_asm_reg(r: &str) -> bool {
             .or_else(|| rest.strip_suffix('w'))
             .or_else(|| rest.strip_suffix('b'))
             .unwrap_or(rest);
-        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-            if let Ok(n) = digits.parse::<u32>() {
-                return n <= 31;
-            }
+        if !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(n) = digits.parse::<u32>()
+        {
+            return n <= 31;
         }
     }
     false

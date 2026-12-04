@@ -37,9 +37,10 @@ pub(crate) fn parse_top_decls_snippet(
     let tokens = lex(source)?;
     let mut parser = Parser::new_with_src(tokens, source);
     let mut decls = Vec::new();
-    while !parser.at_eof() {
+    while !parser.at_eof() && !parser.depth_exceeded {
         let before = parser.pos;
-        if !parser.parse_top_decls(&mut decls) && parser.pos == before {
+        let _ = parser.parse_top_decls(&mut decls);
+        if parser.pos == before {
             parser.bump();
         }
     }
@@ -567,19 +568,20 @@ impl Parser {
 
         let mut imports = Vec::new();
         let mut decls = Vec::new();
-        while !self.at_eof() && *self.peek_kind() != TokenKind::Module {
+        while !self.at_eof() && !self.depth_exceeded && *self.peek_kind() != TokenKind::Module {
             if self.eat(&TokenKind::Import) {
                 self.parse_import_list(&mut imports);
             } else {
                 let before = self.pos;
-                if self.parse_top_decls(&mut decls) {
-                    // parsed one or more declarations
-                } else if self.pos == before {
-                    let sp = self.peek().span;
-                    self.err(
-                        sp,
-                        format!("unexpected token at top level: `{:?}`", self.peek_kind()),
-                    );
+                let parsed = self.parse_top_decls(&mut decls);
+                if self.pos == before {
+                    if !parsed {
+                        let sp = self.peek().span;
+                        self.err(
+                            sp,
+                            format!("unexpected token at top level: `{:?}`", self.peek_kind()),
+                        );
+                    }
                     self.bump();
                     self.synchronize_top();
                 }

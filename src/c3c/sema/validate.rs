@@ -579,6 +579,7 @@ impl Analyzer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn check_fn_decl_validation(
         &mut self,
         mname: &str,
@@ -939,16 +940,17 @@ impl Analyzer {
         }
         let is_weak = has_attr(&al.attrs, "weak") || has_attr(sec_attrs, "weak");
         let vis = visibility_of(&al.attrs, sec_attrs);
-        if !is_weak && vis != Visibility::Local && !self.generic_inst_mods.contains(mname) {
-            if !self
+        if !is_weak
+            && vis != Visibility::Local
+            && !self.generic_inst_mods.contains(mname)
+            && !self
                 .declared_mod_types
                 .insert((String::from(mname), al.name.clone()))
-            {
-                self.err(
-                    al.span,
-                    format!("'{}' would shadow a previous declaration.", al.name),
-                );
-            }
+        {
+            self.err(
+                al.span,
+                format!("'{}' would shadow a previous declaration.", al.name),
+            );
         }
         let is_type_name = is_type_ident_name(&al.name);
         let is_const_name = !al.name.starts_with('@') && is_valid_const_name(&al.name);
@@ -1159,6 +1161,7 @@ impl Analyzer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_declared_mod_type(
         &mut self,
         mname: &str,
@@ -1338,6 +1341,9 @@ impl Analyzer {
     }
 
     pub(crate) fn check_pure_call(&mut self, fid: Option<FnId>, is_pure_call: bool, span: Span) {
+        if self.in_unevaluated_context {
+            return;
+        }
         if self.cur_fn_is_pure
             && !is_pure_call
             && self.macro_depth == 0
@@ -1351,8 +1357,61 @@ impl Analyzer {
     }
 
     pub(crate) fn check_pure_global(&mut self, gid: crate::c3c::hir::GlobalId, span: Span) {
+        if self.in_unevaluated_context {
+            return;
+        }
         if self.cur_fn_is_pure && !self.globals[gid.0 as usize].is_const {
             self.err(span, "'@pure' functions may not access globals.");
+        }
+    }
+
+    fn record_weak_or_strong_item<T: Copy + PartialEq>(
+        table: &mut alloc::collections::BTreeMap<(String, String), (T, Span, u32, bool)>,
+        errors: &mut Vec<crate::c3c::diag::C3Error>,
+        key: (String, String),
+        val: T,
+        is_weak: bool,
+        span: Span,
+        mismatch_msg: impl FnOnce(T) -> String,
+    ) -> bool {
+        if is_weak {
+            if let Some(&(prev_val, prev_sp, prev_cnt, replaced)) = table.get(&key) {
+                if prev_val != val {
+                    errors.push(crate::c3c::diag::C3Error::new(
+                        crate::c3c::diag::Phase::Sema,
+                        span,
+                        mismatch_msg(prev_val),
+                    ));
+                } else if !replaced {
+                    table.insert(key, (prev_val, prev_sp, prev_cnt.saturating_add(1), false));
+                }
+                return false;
+            }
+            table.insert(key, (val, span, 1, false));
+            true
+        } else {
+            if let Some(&(prev_val, prev_sp, prev_cnt, replaced)) = table.get(&key) {
+                if replaced {
+                    let name = key.1.clone();
+                    errors.push(crate::c3c::diag::C3Error::new(
+                        crate::c3c::diag::Phase::Sema,
+                        span,
+                        format!("Duplicate definition of `{name}`."),
+                    ));
+                } else {
+                    if prev_val != val {
+                        errors.push(crate::c3c::diag::C3Error::new(
+                            crate::c3c::diag::Phase::Sema,
+                            span,
+                            mismatch_msg(prev_val),
+                        ));
+                    }
+                    table.insert(key, (val, prev_sp, prev_cnt, true));
+                    return true;
+                }
+            }
+            table.insert(key, (val, span, 0, true));
+            true
         }
     }
 
@@ -1378,48 +1437,20 @@ impl Analyzer {
         let is_weak = has_attr(&c_attrs, "weak") || has_attr(sec_attrs, "weak");
         let is_typed = c.ty.is_some();
         let key = (String::from(mname), c.name.clone());
-        if is_weak {
-            if let Some(&(prev_typed, prev_sp, prev_cnt, replaced)) = self.weak_consts.get(&key) {
-                if prev_typed != is_typed {
-                    self.err(
-                        c.span,
-                        format!(
-                            "The definition for '{}' doesn't match the replaced definition, mixing untyped and typed definitions.",
-                            c.name
-                        ),
-                    );
-                } else if !replaced {
-                    self.weak_consts.insert(
-                        key,
-                        (prev_typed, prev_sp, prev_cnt.saturating_add(1), false),
-                    );
-                }
-                return false;
-            }
-            self.weak_consts.insert(key, (is_typed, c.span, 1, false));
-            true
-        } else {
-            if let Some(&(prev_typed, prev_sp, prev_cnt, replaced)) = self.weak_consts.get(&key) {
-                if replaced {
-                    self.err(c.span, format!("Duplicate definition of `{}`.", c.name));
-                } else {
-                    if prev_typed != is_typed {
-                        self.err(
-                            c.span,
-                            format!(
-                                "The definition for '{}' doesn't match the replaced definition, mixing untyped and typed definitions.",
-                                c.name
-                            ),
-                        );
-                    }
-                    self.weak_consts
-                        .insert(key, (is_typed, prev_sp, prev_cnt, true));
-                    return true;
-                }
-            }
-            self.weak_consts.insert(key, (is_typed, c.span, 0, true));
-            true
-        }
+        let cname = c.name.as_str();
+        Self::record_weak_or_strong_item(
+            &mut self.weak_consts,
+            &mut self.errors,
+            key,
+            is_typed,
+            is_weak,
+            c.span,
+            |_| {
+                format!(
+                    "The definition for '{cname}' doesn't match the replaced definition, mixing untyped and typed definitions."
+                )
+            },
+        )
     }
 
     pub(crate) fn check_global_var_validation(
@@ -1452,49 +1483,23 @@ impl Analyzer {
         }
         let is_weak = has_attr(gv_attrs, "weak") || has_attr(sec_attrs, "weak");
         let key = (String::from(mname), gv.name.clone());
-        if is_weak {
-            if let Some(&(prev_ty, prev_sp, prev_cnt, replaced)) = self.weak_globals.get(&key) {
-                if prev_ty != ty {
-                    self.err(
-                        gv.span,
-                        format!(
-                            "The definition for '{}' doesn't match the replaced definition, type mismatch between '{}' and '{}'.",
-                            gv.name,
-                            self.types.type_name(ty),
-                            self.types.type_name(prev_ty)
-                        ),
-                    );
-                } else if !replaced {
-                    self.weak_globals
-                        .insert(key, (prev_ty, prev_sp, prev_cnt.saturating_add(1), false));
-                }
-                return false;
-            }
-            self.weak_globals.insert(key, (ty, gv.span, 1, false));
-            true
-        } else {
-            if let Some(&(prev_ty, prev_sp, prev_cnt, replaced)) = self.weak_globals.get(&key) {
-                if replaced {
-                    self.err(gv.span, format!("Duplicate definition of `{}`.", gv.name));
-                } else {
-                    if prev_ty != ty {
-                        self.err(
-                            gv.span,
-                            format!(
-                                "The definition for '{}' doesn't match the replaced definition, type mismatch between '{}' and '{}'.",
-                                gv.name,
-                                self.types.type_name(ty),
-                                self.types.type_name(prev_ty)
-                            ),
-                        );
-                    }
-                    self.weak_globals.insert(key, (ty, prev_sp, prev_cnt, true));
-                    return true;
-                }
-            }
-            self.weak_globals.insert(key, (ty, gv.span, 0, true));
-            true
-        }
+        let gname = gv.name.as_str();
+        let types = &self.types;
+        Self::record_weak_or_strong_item(
+            &mut self.weak_globals,
+            &mut self.errors,
+            key,
+            ty,
+            is_weak,
+            gv.span,
+            |prev_ty| {
+                format!(
+                    "The definition for '{gname}' doesn't match the replaced definition, type mismatch between '{}' and '{}'.",
+                    types.type_name(ty),
+                    types.type_name(prev_ty)
+                )
+            },
+        )
     }
 
     pub(crate) fn validate_post_pass4(&mut self) {
@@ -1592,10 +1597,8 @@ fn stmts_contain_bare_return(stmts: &[crate::c3c::ast::Stmt]) -> bool {
                 then_stmts,
                 else_stmts,
                 ..
-            } => {
-                if stmts_contain_bare_return(then_stmts) || stmts_contain_bare_return(else_stmts) {
-                    return true;
-                }
+            } if stmts_contain_bare_return(then_stmts) || stmts_contain_bare_return(else_stmts) => {
+                return true;
             }
             _ => {}
         }

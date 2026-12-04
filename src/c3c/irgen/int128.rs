@@ -59,6 +59,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         to: TypeId,
     ) -> ValueId {
         let (lo, hi) = self.load_i128(sub);
+        if self.terminated {
+            return 0;
+        }
+        self.emit_i128_pair_to_fp(lo, hi, from, to)
+    }
+
+    pub(crate) fn emit_i128_pair_to_fp(
+        &mut self,
+        lo: ValueId,
+        hi: ValueId,
+        from: TypeId,
+        to: TypeId,
+    ) -> ValueId {
         let unsigned = self.m.typed.types.int_info(from).is_some_and(|(_, s)| !s);
         let dst_fk = self
             .m
@@ -95,6 +108,53 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.emit_u128_mag_to_fp_exact(mlo, mhi, is_neg, dst_fk)
     }
 
+    pub(crate) fn emit_fp_scalar_to_i128_pair(
+        &mut self,
+        mut v: ValueId,
+        fk: crate::c3c::float16::FloatKind,
+        to: TypeId,
+    ) -> (ValueId, ValueId) {
+        if fk.is_half() {
+            let f32_v = self.emit_half_to_f32(v, fk.is_bfloat());
+            v = self.b.fp_widen_to_f64(f32_v);
+        } else if fk == crate::c3c::float16::FloatKind::F32 {
+            v = self.b.fp_widen_to_f64(v);
+        }
+        let target_signed = self.m.typed.types.int_info(to).is_some_and(|(_, s)| s);
+        if target_signed {
+            let lo_slot = self.b.alloc_synthetic_local();
+            let hi_slot = self.b.alloc_synthetic_local();
+            let zero_f = self.emit_f64_const(0);
+            let is_neg = self.b.binop(BinOp::Flt, v, zero_f);
+            let neg_bb = self.b.new_block();
+            let pos_bb = self.b.new_block();
+            let done_bb = self.b.new_block();
+            self.b.branch_nonzero(is_neg, neg_bb, pos_bb);
+
+            self.b.switch_to(neg_bb);
+            let abs_v = self.b.fneg(v);
+            let (ulo, uhi) = self.emit_f64_to_u128_pair(abs_v);
+            let (nlo, nhi) = self.emit_i128_neg_pair(ulo, uhi);
+            self.b.store_local(lo_slot, nlo, StoreKind::I64);
+            self.b.store_local(hi_slot, nhi, StoreKind::I64);
+            self.b.jmp(done_bb);
+
+            self.b.switch_to(pos_bb);
+            let (plo, phi) = self.emit_f64_to_u128_pair(v);
+            self.b.store_local(lo_slot, plo, StoreKind::I64);
+            self.b.store_local(hi_slot, phi, StoreKind::I64);
+            self.b.jmp(done_bb);
+
+            self.b.switch_to(done_bb);
+            (
+                self.b.load_local(lo_slot, LoadKind::I64),
+                self.b.load_local(hi_slot, LoadKind::I64),
+            )
+        } else {
+            self.emit_f64_to_u128_pair(v)
+        }
+    }
+
     pub(crate) fn emit_cast_to_i128(
         &mut self,
         sub: &TypedExpr,
@@ -104,46 +164,25 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     ) {
         if self.m.typed.types.is_int128(from) {
             let (lo, hi) = self.load_i128(sub);
+            if self.terminated {
+                return;
+            }
             self.store_i128(dst, lo, hi);
             return;
         }
         if let Some(fk) = self.m.typed.types.float_kind(from) {
-            let mut v = self.emit_scalar_expr(sub);
-            if fk.is_half() {
-                let f32_v = self.emit_half_to_f32(v, fk.is_bfloat());
-                v = self.b.fp_widen_to_f64(f32_v);
-            } else if fk == crate::c3c::float16::FloatKind::F32 {
-                v = self.b.fp_widen_to_f64(v);
+            let v = self.emit_scalar_expr(sub);
+            if self.terminated {
+                return;
             }
-            let target_signed = self.m.typed.types.int_info(to).is_some_and(|(_, s)| s);
-            if target_signed {
-                let zero_f = self.emit_f64_const(0);
-                let is_neg = self.b.binop(BinOp::Flt, v, zero_f);
-                let neg_bb = self.b.new_block();
-                let pos_bb = self.b.new_block();
-                let done_bb = self.b.new_block();
-                self.b.branch_nonzero(is_neg, neg_bb, pos_bb);
-
-                self.b.switch_to(neg_bb);
-                let abs_v = self.b.fneg(v);
-                let (ulo, uhi) = self.emit_f64_to_u128_pair(abs_v);
-                let (nlo, nhi) = self.emit_i128_neg_pair(ulo, uhi);
-                self.store_i128(dst, nlo, nhi);
-                self.b.jmp(done_bb);
-
-                self.b.switch_to(pos_bb);
-                let (plo, phi) = self.emit_f64_to_u128_pair(v);
-                self.store_i128(dst, plo, phi);
-                self.b.jmp(done_bb);
-
-                self.b.switch_to(done_bb);
-            } else {
-                let (lo, hi) = self.emit_f64_to_u128_pair(v);
-                self.store_i128(dst, lo, hi);
-            }
+            let (lo, hi) = self.emit_fp_scalar_to_i128_pair(v, fk, to);
+            self.store_i128(dst, lo, hi);
             return;
         }
         let v = self.emit_scalar_expr(sub);
+        if self.terminated {
+            return;
+        }
         let signed = self.m.typed.types.int_info(from).is_some_and(|(_, s)| s);
         let hi = if signed {
             self.b.binop_imm(BinOp::Shr, v, 63)
@@ -257,15 +296,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             return;
         }
         let (blo, bhi) = if self.m.typed.types.is_int128(rhs.ty) {
-            self.load_i128(rhs)
+            let p = self.load_i128(rhs);
+            if self.terminated {
+                return;
+            }
+            p
         } else {
             let rv = self.emit_scalar_expr(rhs);
+            if self.terminated {
+                return;
+            }
             let zero = self.b.imm(0);
             (rv, zero)
         };
-        if self.terminated {
-            return;
-        }
         let (rlo, rhi) = self.emit_i128_binop_pair(op, alo, ahi, blo, bhi, ty);
         self.store_i128(dst, rlo, rhi);
     }
@@ -558,7 +601,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         rhs: &TypedExpr,
     ) -> ValueId {
         let (alo, ahi) = self.load_i128(lhs);
+        if self.terminated {
+            return 0;
+        }
         let (blo, bhi) = self.load_i128(rhs);
+        if self.terminated {
+            return 0;
+        }
         let unsigned = self.m.typed.types.int_info(lhs.ty).is_some_and(|(_, s)| !s);
         self.emit_i128_cmp_pairs(op, alo, ahi, blo, bhi, unsigned)
     }
@@ -629,6 +678,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         dst: ValueId,
     ) {
         let addr = self.emit_lvalue_addr(target);
+        if self.terminated {
+            return;
+        }
         let olo = self.b.load(addr, LoadKind::I64);
         let hi_addr = self.b.binop_imm(BinOp::Add, addr, 8);
         let ohi = self.b.load(hi_addr, LoadKind::I64);

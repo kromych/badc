@@ -72,12 +72,19 @@ impl LineMap {
         if idx >= self.starts.len() {
             return "";
         }
-        let start = self.starts[idx] as usize;
-        let end = self
+        let mut start = (self.starts[idx] as usize).min(source.len());
+        while start > 0 && !source.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut end = self
             .starts
             .get(idx + 1)
             .map(|&n| n as usize)
-            .unwrap_or(source.len());
+            .unwrap_or(source.len())
+            .min(source.len());
+        while end > start && !source.is_char_boundary(end) {
+            end -= 1;
+        }
         source[start..end].trim_end_matches(['\r', '\n'])
     }
 }

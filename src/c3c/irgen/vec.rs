@@ -462,6 +462,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let sa = self.lane_addr(base_ptr, i as i64, fesz);
                 let (lo, hi) = if from_is_i128 {
                     self.load_i128_addr(sa)
+                } else if let Some(fk) = self.m.typed.types.float_kind(from_elem) {
+                    let lv = self.emit_load_scalar(sa, from_elem);
+                    self.emit_fp_scalar_to_i128_pair(lv, fk, to_elem)
                 } else if from_is_bool {
                     let bv = self.emit_load_scalar(sa, from_elem);
                     let zero = self.b.imm(0);
@@ -492,7 +495,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             let sa = self.lane_addr(base_ptr, i as i64, fesz);
             let converted = if from_is_i128 {
                 let (lo, hi) = self.load_i128_addr(sa);
-                if matches!(
+                if self.m.typed.types.is_float(to_elem) {
+                    self.emit_i128_pair_to_fp(lo, hi, from_elem, to_elem)
+                } else if matches!(
                     self.m
                         .typed
                         .types

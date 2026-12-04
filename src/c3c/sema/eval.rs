@@ -131,9 +131,7 @@ impl Analyzer {
     }
 
     fn check_expr_recording_fn_params(&mut self, expr: &Expr) -> TypeId {
-        self.in_write_lhs += 1;
-        let te = self.check_expr(expr, None);
-        self.in_write_lhs -= 1;
+        let te = self.with_unevaluated_expr(|this| this.check_expr(expr, None));
         if let crate::c3c::hir::TypedExprKind::FnRef(fid) = te.kind {
             let pnames: Vec<String> = self.fn_sigs[fid.0 as usize]
                 .params
@@ -420,7 +418,8 @@ impl Analyzer {
                 Some(ConstVal::Int(n))
             }
             ExprKind::CtVaarg(idx_e) => {
-                let idx = self.eval_const_int(idx_e)? as usize;
+                let raw_idx = self.eval_const_int(idx_e)?;
+                let idx = usize::try_from(raw_idx).ok()?;
                 let frame = self.macro_va_frames.pop()?;
                 let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
                 let res = frame
@@ -571,12 +570,12 @@ impl Analyzer {
                 {
                     let ety = self.resolve_type(ete);
                     let mut len = self.infer_init_array_len(sub);
-                    if len == 0 && !matches!(sub.kind, ExprKind::InitList(_)) {
-                        if let Some((sty, _)) = self.eval_const_typed(sub)
-                            && let Some((_, n)) = self.types.array_info(sty)
-                        {
-                            len = n;
-                        }
+                    if len == 0
+                        && !matches!(sub.kind, ExprKind::InitList(_))
+                        && let Some((sty, _)) = self.eval_const_typed(sub)
+                        && let Some((_, n)) = self.types.array_info(sty)
+                    {
+                        len = n;
                     }
                     let checked = self.check_inferred_seq_len(len, false, ty.span);
                     self.types.make_array(ety, checked)
@@ -609,10 +608,7 @@ impl Analyzer {
             } => {
                 let (base_ty, bv) = self.eval_const_typed(base)?;
                 let idx = self.eval_const_int(index)?;
-                if idx < 0 {
-                    return None;
-                }
-                let idx = idx as usize;
+                let idx = usize::try_from(idx).ok()?;
                 match bv {
                     ConstVal::List(items) => {
                         let i = if *from_end {
@@ -1003,7 +999,9 @@ impl Analyzer {
                 );
                 return None;
             }
-            if let Some(v) = el.variants.get(ord as usize) {
+            if let Ok(ord_idx) = usize::try_from(ord)
+                && let Some(v) = el.variants.get(ord_idx)
+            {
                 return Some(ConstVal::Int(v.value));
             }
             let max_ord = el.variants.len().saturating_sub(1);
@@ -1229,13 +1227,12 @@ impl Analyzer {
                 MacroParamKind::CtType => {
                     let tid = if let Some(a) = bound_arg {
                         self.resolve_type_or_expr_type(&a.value)
-                    } else if let Some(ref def) = mp.default {
+                    } else {
+                        let def = mp.default.as_ref()?;
                         let saved_m = core::mem::replace(&mut self.cur_mod, String::from(mmod));
                         let t = self.resolve_type_or_expr_type(def);
                         self.cur_mod = saved_m;
                         t
-                    } else {
-                        return None;
                     };
                     new_types.push((mp.name.clone(), tid));
                 }
@@ -1688,6 +1685,7 @@ impl Analyzer {
                 && elems
                     .iter()
                     .all(|el| el.designator.is_none() && !el.is_splat)
+                && arr_len <= 65_536
             {
                 let mut items = Vec::with_capacity(arr_len as usize);
                 let mut ok = true;
@@ -1747,15 +1745,23 @@ impl Analyzer {
                 .array_info(u)
                 .or_else(|| self.types.vector_info(u))
             {
-                let eu = self.types.underlying_repr(elem_ty);
-                let ezero = match self.types.get(eu).kind {
-                    TypeKind::Bool => ConstVal::Bool(false),
-                    TypeKind::Float { .. } => ConstVal::Float(0.0),
-                    TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
-                    TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => ConstVal::Null,
-                    _ => ConstVal::Int(0),
-                };
-                ConstVal::List(alloc::vec![ezero; arr_len as usize])
+                if arr_len > 65_536 {
+                    self.err(
+                        vd.span,
+                        "Compile-time array exceeds maximum compile-time element limit.",
+                    );
+                    ConstVal::List(Vec::new())
+                } else {
+                    let eu = self.types.underlying_repr(elem_ty);
+                    let ezero = match self.types.get(eu).kind {
+                        TypeKind::Bool => ConstVal::Bool(false),
+                        TypeKind::Float { .. } => ConstVal::Float(0.0),
+                        TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
+                        TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => ConstVal::Null,
+                        _ => ConstVal::Int(0),
+                    };
+                    ConstVal::List(alloc::vec![ezero; arr_len as usize])
+                }
             } else if let Some(se) = self.types.slice_elem(u) {
                 if se == TypeId::CHAR {
                     ConstVal::String(Vec::new())
@@ -1763,7 +1769,16 @@ impl Analyzer {
                     ConstVal::List(Vec::new())
                 }
             } else if self.types.is_aggregate(u) && !self.types.is_int128(u) {
-                ConstVal::Bytes(alloc::vec![0u8; self.types.size_of(u) as usize])
+                let sz = self.types.size_of(u);
+                if sz > 1_048_576 {
+                    self.err(
+                        vd.span,
+                        "Compile-time aggregate exceeds maximum compile-time byte size.",
+                    );
+                    ConstVal::Bytes(Vec::new())
+                } else {
+                    ConstVal::Bytes(alloc::vec![0u8; sz as usize])
+                }
             } else {
                 match self.types.get(u).kind {
                     TypeKind::Bool => ConstVal::Bool(false),
@@ -2091,34 +2106,40 @@ impl Analyzer {
                 let fty = *fty;
                 let lo = *lo;
                 let width = *width;
-                let raw_bits: u128 = match bv {
-                    ConstVal::Int(n) => *n as u128,
-                    ConstVal::Uint(n) => *n,
+                let (raw_bits, bit_sh): (u128, u32) = match bv {
+                    ConstVal::Int(n) => (*n as u128, lo),
+                    ConstVal::Uint(n) => (*n, lo),
                     ConstVal::Bytes(b) => {
+                        let byte_off = (lo / 8) as usize;
                         let mut acc = 0u128;
-                        for (i, &byte) in b.iter().take(16).enumerate() {
-                            acc |= u128::from(byte) << (i * 8);
+                        if byte_off < b.len() {
+                            for (i, &byte) in b[byte_off..].iter().take(16).enumerate() {
+                                acc |= u128::from(byte) << (i * 8);
+                            }
                         }
-                        acc
+                        (acc, lo % 8)
                     }
                     _ => return None,
                 };
                 let mask = if width >= 128 {
                     u128::MAX
+                } else if width == 0 {
+                    0
                 } else {
                     (1u128 << width) - 1
                 };
-                let field_u = (raw_bits >> lo) & mask;
+                let shifted = if bit_sh >= 128 { 0 } else { raw_bits >> bit_sh };
+                let field_u = shifted & mask;
                 let uf = self.types.underlying_repr(fty);
                 let cv = if uf == TypeId::BOOL {
                     ConstVal::Bool(field_u != 0)
                 } else if self.types.int_info(uf).is_some_and(|(_, signed)| signed) {
-                    let sign_bit = 1u128 << width.saturating_sub(1);
-                    let signed_v = if width > 0 && (field_u & sign_bit) != 0 {
-                        (field_u | !mask) as i128
-                    } else {
-                        field_u as i128
-                    };
+                    let signed_v =
+                        if width > 0 && width < 128 && (field_u & (1u128 << (width - 1))) != 0 {
+                            (field_u | !mask) as i128
+                        } else {
+                            field_u as i128
+                        };
                     ConstVal::Int(signed_v)
                 } else {
                     ConstVal::Uint(field_u)
@@ -2424,13 +2445,14 @@ impl Analyzer {
             && n.starts_with('#')
             && let Some(binding) = self
                 .macro_expr_frames
-                .iter()
-                .rev()
-                .find_map(|f| f.get(n))
+                .last()
+                .and_then(|f| f.get(n))
                 .and_then(|o| o.as_ref())
                 .cloned()
         {
-            return self.eval_expr_tag_query(&binding.expr, method_name, key_expr);
+            return self.with_macro_binding_context(&binding, |this| {
+                this.eval_expr_tag_query(&binding.expr, method_name, key_expr)
+            });
         }
         match &base.kind {
             ExprKind::Ident(n) => {
@@ -3065,89 +3087,16 @@ impl Analyzer {
             }
         }
         // Speculative semantic check with full state rollback so `$defined(...)`
-        // cannot poison generic caches, method/operator tables, globals, or CT bindings.
-        let err_mark = self.errors.len();
-        let loc_mark = self.cur_locals.len();
-        let scopes_saved = self.scopes.clone();
-        let lconst_saved = self.local_const_vals.clone();
-        let unwrap_saved = self.unwrapped_opt_locals.clone();
-        let glob_mark = self.globals.len();
-        let ginit_mark = self.global_inits.len();
-        let pglob_mark = self.pending_globals.len();
-        let pbody_mark = self.pending_fn_bodies.len();
-        let tfn_mark = self.typed_fns.len();
-        let fsig_mark = self.fn_sigs.len();
-        let ext_mark = self.extern_fns.len();
-        let fault_mark = self.faults.len();
-        let sif_mark = self.struct_interfaces.len();
-        let next_lbl = self.next_label_id;
-        let next_lam = self.next_lambda_id;
-        let modules_saved = self.modules.clone();
-        let gen_inst_saved = self.generic_instances.clone();
-        let gen_mods_saved = self.generic_inst_mods.clone();
-        let gen_item_saved = self.generic_item_instances.clone();
-        let gen_orig_saved = self.generic_inst_origin.clone();
-        let methods_saved = self.methods.clone();
-        let morder_saved = self.method_order.clone();
-        let fntags_saved = self.fn_tags.clone();
-        let mvis_saved = self.method_vis.clone();
-        let mac_methods_saved = self.macro_methods.clone();
-        let ops_saved = self.operators.clone();
-        let sym_ops_saved = self.symmetric_ops.clone();
-        let used_ifaces_saved = self.used_iface_impls.clone();
-        let ct_var_saved = self.ct_var_env.clone();
-        let ct_var_ty_saved = self.ct_var_types.clone();
-        let ct_untyped_saved = self.ct_untyped_vars.clone();
-        let ct_type_saved = self.ct_type_env.clone();
-        let lam_envs_saved = self.lambda_ct_envs.clone();
-        let lam_cache_saved = self.lambda_cache.clone();
-        let cback_saved = self.const_backing_globals.clone();
-
-        if self.scopes.is_empty() {
-            self.scopes.push(alloc::collections::BTreeMap::new());
-        }
-        let prev_defined = self.in_defined_probe;
-        self.in_defined_probe = true;
-        let _ = self.check_expr(expr, None);
-        self.in_defined_probe = prev_defined;
-        let ok = self.errors.len() == err_mark;
-
-        self.errors.truncate(err_mark);
-        self.cur_locals.truncate(loc_mark);
-        self.scopes = scopes_saved;
-        self.local_const_vals = lconst_saved;
-        self.unwrapped_opt_locals = unwrap_saved;
-        self.globals.truncate(glob_mark);
-        self.global_inits.truncate(ginit_mark);
-        self.pending_globals.truncate(pglob_mark);
-        self.pending_fn_bodies.truncate(pbody_mark);
-        self.typed_fns.truncate(tfn_mark);
-        self.fn_sigs.truncate(fsig_mark);
-        self.extern_fns.truncate(ext_mark);
-        self.faults.truncate(fault_mark);
-        self.struct_interfaces.truncate(sif_mark);
-        self.next_label_id = next_lbl;
-        self.next_lambda_id = next_lam;
-        self.modules = modules_saved;
-        self.generic_instances = gen_inst_saved;
-        self.generic_inst_mods = gen_mods_saved;
-        self.generic_item_instances = gen_item_saved;
-        self.generic_inst_origin = gen_orig_saved;
-        self.methods = methods_saved;
-        self.method_order = morder_saved;
-        self.fn_tags = fntags_saved;
-        self.method_vis = mvis_saved;
-        self.macro_methods = mac_methods_saved;
-        self.operators = ops_saved;
-        self.symmetric_ops = sym_ops_saved;
-        self.used_iface_impls = used_ifaces_saved;
-        self.ct_var_env = ct_var_saved;
-        self.ct_var_types = ct_var_ty_saved;
-        self.ct_untyped_vars = ct_untyped_saved;
-        self.ct_type_env = ct_type_saved;
-        self.lambda_ct_envs = lam_envs_saved;
-        self.lambda_cache = lam_cache_saved;
-        self.const_backing_globals = cback_saved;
+        // cannot poison generic caches, method/operator tables, globals, locals, or CT bindings.
+        let ((), ok) = self.with_speculative_probe(|this| {
+            if this.scopes.is_empty() {
+                this.scopes.push(alloc::collections::BTreeMap::new());
+            }
+            let prev_defined = this.in_defined_probe;
+            this.in_defined_probe = true;
+            let _ = this.check_expr(expr, None);
+            this.in_defined_probe = prev_defined;
+        });
         ok
     }
 
@@ -5978,9 +5927,7 @@ impl Analyzer {
                         && !matches!(rv, ConstVal::List(_))
                         && self.can_implicitly_convert(rty, le)) =>
             {
-                let conv = self
-                    .cast_const_val(rv, le)
-                    .unwrap_or_else(|| ConstVal::Int(0));
+                let conv = self.cast_const_val(rv, le).unwrap_or(ConstVal::Int(0));
                 li.push(conv);
                 (Some(le), li, self.types.is_slice(lu))
             }
@@ -5990,21 +5937,18 @@ impl Analyzer {
                         && !matches!(lv, ConstVal::List(_))
                         && self.can_implicitly_convert(lty, re)) =>
             {
-                let conv = self
-                    .cast_const_val(lv, re)
-                    .unwrap_or_else(|| ConstVal::Int(0));
+                let conv = self.cast_const_val(lv, re).unwrap_or(ConstVal::Int(0));
                 ri.insert(0, conv);
                 (Some(re), ri, self.types.is_slice(ru))
             }
             (Some((le, mut li)), Some((re, ri))) => {
                 let target_elem = match (le, re) {
                     (Some(a), Some(b)) => {
-                        if self.types.unwrap_distinct(a) == self.types.unwrap_distinct(b) {
-                            Some(a)
-                        } else if self.types.size_of(a) == 1
-                            && self.types.size_of(b) == 1
-                            && self.types.is_int(self.types.underlying_repr(a))
-                            && self.types.is_int(self.types.underlying_repr(b))
+                        if self.types.unwrap_distinct(a) == self.types.unwrap_distinct(b)
+                            || (self.types.size_of(a) == 1
+                                && self.types.size_of(b) == 1
+                                && self.types.is_int(self.types.underlying_repr(a))
+                                && self.types.is_int(self.types.underlying_repr(b)))
                         {
                             Some(a)
                         } else {

@@ -197,8 +197,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
             }
             C3Builtin::Bswap => {
-                let width = self.m.typed.types.size_of(res_ty).clamp(2, 8) as u8;
-                self.b.bswap(vals[0], width)
+                let sz = self.m.typed.types.size_of(res_ty);
+                if sz <= 1 {
+                    self.truncate_to_type(vals[0], res_ty)
+                } else {
+                    let swapped = self.b.bswap(vals[0], sz.clamp(2, 8) as u8);
+                    self.truncate_to_type(swapped, res_ty)
+                }
             }
             C3Builtin::Bitreverse => self.emit_bitreverse(vals[0], res_ty),
             C3Builtin::Fshl | C3Builtin::Fshr => {
@@ -319,7 +324,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     C3Builtin::AtomicFetchXor => AtomicRmwOp::Xor,
                     _ => AtomicRmwOp::Xchg,
                 };
-                self.b.atomic_rmw(op, ptr, val, width, MemOrder::SeqCst)
+                let raw = self.b.atomic_rmw(op, ptr, val, width, MemOrder::SeqCst);
+                self.truncate_to_type(raw, res_ty)
             }
             C3Builtin::AtomicCas => {
                 let exp_bits = self.scalar_to_bits_if_fp(vals[1], res_ty);
@@ -1044,7 +1050,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.load_local(slot, LoadKind::F64)
             }
         } else {
-            bits
+            self.truncate_to_type(bits, ty)
         }
     }
 

@@ -13,7 +13,6 @@ use crate::c3c::ast::{
     MacroParam, MacroParamKind, Param, StructDecl, StructMember, TopDecl, TypeExpr, TypeExprKind,
     TypedefDecl, VarDecl,
 };
-use crate::c3c::span::Span;
 use crate::c3c::token::TokenKind;
 
 pub(crate) fn is_valid_const_name(s: &str) -> bool {
@@ -1573,28 +1572,29 @@ impl Parser {
         let cond = self.parse_expr();
         self.expect(&TokenKind::Colon, "`:`");
         let mut then_decls = Vec::new();
-        while !self.at_eof() && !matches!(self.peek_kind(), TokenKind::CtElse | TokenKind::CtEndif)
+        while !self.at_eof()
+            && !self.depth_exceeded
+            && !matches!(self.peek_kind(), TokenKind::CtElse | TokenKind::CtEndif)
         {
             let before = self.pos;
-            if !self.parse_top_decls(&mut then_decls) && self.pos == before {
+            let _ = self.parse_top_decls(&mut then_decls);
+            if self.pos == before {
                 self.bump();
             }
         }
         let mut else_decls = Vec::new();
         if self.eat(&TokenKind::CtElse) {
             self.eat(&TokenKind::Colon);
-            while !self.at_eof() && *self.peek_kind() != TokenKind::CtEndif {
+            while !self.at_eof() && !self.depth_exceeded && *self.peek_kind() != TokenKind::CtEndif
+            {
                 let before = self.pos;
-                if !self.parse_top_decls(&mut else_decls) && self.pos == before {
+                let _ = self.parse_top_decls(&mut else_decls);
+                if self.pos == before {
                     self.bump();
                 }
             }
         }
         let end = self.expect(&TokenKind::CtEndif, "`$endif`");
-        let _ = TypeExpr {
-            kind: TypeExprKind::Prim(crate::c3c::ast::PrimType::Void),
-            span: Span::DUMMY,
-        };
         CtIfTop {
             cond,
             then_decls,
@@ -1605,86 +1605,13 @@ impl Parser {
 
     fn parse_ct_switch_top(&mut self) -> TopDecl {
         let start = self.expect(&TokenKind::CtSwitch, "`$switch`");
-        let expr = if *self.peek_kind() == TokenKind::Colon {
-            None
-        } else {
-            Some(self.parse_expr())
-        };
-        self.eat(&TokenKind::Colon);
-        let mut cases = Vec::new();
-        let mut default = Vec::new();
-        let mut fallthrough_to_default: Vec<Vec<crate::c3c::ast::CasePattern>> = Vec::new();
-        let mut saw_default: Option<Span> = None;
-        while !self.at_eof() && *self.peek_kind() != TokenKind::CtEndswitch {
-            if self.eat(&TokenKind::CtCase) {
-                if let Some(dsp) = saw_default {
-                    self.err(dsp, "$default must be last in a $switch.");
-                }
-                let mut pats = Vec::new();
-                loop {
-                    loop {
-                        let e1 = self.parse_expr();
-                        if self.eat(&TokenKind::DotDot) {
-                            let e2 = self.parse_expr();
-                            pats.push(crate::c3c::ast::CasePattern::Range(e1, e2));
-                        } else {
-                            pats.push(crate::c3c::ast::CasePattern::Single(e1));
-                        }
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
-                    }
-                    self.eat(&TokenKind::Colon);
-                    if !self.eat(&TokenKind::CtCase) {
-                        break;
-                    }
-                }
-                let mut decls = Vec::new();
-                while !self.at_eof()
-                    && !matches!(
-                        self.peek_kind(),
-                        TokenKind::CtCase | TokenKind::CtDefault | TokenKind::CtEndswitch
-                    )
-                {
-                    let before = self.pos;
-                    if !self.parse_top_decls(&mut decls) && self.pos == before {
-                        self.bump();
-                    }
-                }
-                if decls.is_empty() && *self.peek_kind() == TokenKind::CtDefault {
-                    fallthrough_to_default.push(pats);
-                } else {
-                    cases.push((pats, decls));
-                }
-            } else if self.eat(&TokenKind::CtDefault) {
-                let cur_dsp = self.prev_span();
-                if let Some(dsp) = saw_default {
-                    self.err(dsp, "$default must be last in a $switch.");
-                } else {
-                    saw_default = Some(cur_dsp);
-                }
-                self.eat(&TokenKind::Colon);
-                let mut def_decls = Vec::new();
-                while !self.at_eof()
-                    && !matches!(
-                        self.peek_kind(),
-                        TokenKind::CtCase | TokenKind::CtDefault | TokenKind::CtEndswitch
-                    )
-                {
-                    let before = self.pos;
-                    if !self.parse_top_decls(&mut def_decls) && self.pos == before {
-                        self.bump();
-                    }
-                }
-                for fpats in fallthrough_to_default.drain(..) {
-                    cases.push((fpats, def_decls.clone()));
-                }
-                default.extend(def_decls);
-            } else {
-                self.bump();
+        let (expr, cases, default, end) = self.parse_ct_switch_branches(|p, out| {
+            let before = p.pos;
+            let _ = p.parse_top_decls(out);
+            if p.pos == before {
+                p.bump();
             }
-        }
-        let end = self.expect(&TokenKind::CtEndswitch, "`$endswitch`");
+        });
         TopDecl::CtSwitch {
             expr,
             cases,
@@ -1785,7 +1712,21 @@ pub(crate) fn rewrite_contract_return(src: &str) -> String {
     let mut chars = src.char_indices().peekable();
     let mut in_str = false;
     let mut in_char = false;
+    let mut in_raw = false;
     while let Some((i, ch)) = chars.next() {
+        if in_raw {
+            out.push(ch);
+            if ch == '`' {
+                if chars.peek().is_some_and(|&(_, next)| next == '`') {
+                    if let Some((_, esc)) = chars.next() {
+                        out.push(esc);
+                    }
+                } else {
+                    in_raw = false;
+                }
+            }
+            continue;
+        }
         if in_str {
             out.push(ch);
             if ch == '\\' {
@@ -1815,6 +1756,11 @@ pub(crate) fn rewrite_contract_return(src: &str) -> String {
         }
         if ch == '\'' {
             in_char = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == '`' {
+            in_raw = true;
             out.push(ch);
             continue;
         }

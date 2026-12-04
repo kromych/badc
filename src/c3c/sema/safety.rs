@@ -290,24 +290,7 @@ impl Analyzer {
         });
         let mut targs = Vec::with_capacity(args.len());
         for a in args {
-            let mut raw_a = a;
-            let mut rebound: Option<Expr>;
-            while let ExprKind::Ident(ref hn) = raw_a.kind {
-                if !hn.starts_with('#') {
-                    break;
-                }
-                let Some(b) = self
-                    .macro_expr_frames
-                    .iter()
-                    .rev()
-                    .find_map(|f| f.get(hn))
-                    .and_then(|o| o.as_ref())
-                else {
-                    break;
-                };
-                rebound = Some(b.expr.clone());
-                raw_a = rebound.as_ref().unwrap();
-            }
+            let raw_a = self.resolve_macro_expr_kind(a);
             if matches!(raw_a.kind, ExprKind::InitList(_)) {
                 self.err(
                     a.span,

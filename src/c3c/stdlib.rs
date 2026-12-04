@@ -1445,6 +1445,20 @@ fn collect_decl_embeds(decl: &super::ast::TopDecl, out: &mut Vec<String>) {
                 .iter()
                 .for_each(|d| collect_decl_embeds(d, out));
         }
+        TopDecl::CtSwitch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            if let Some(e) = expr {
+                collect_expr_embeds(e, out);
+            }
+            for (_, decls) in cases {
+                decls.iter().for_each(|d| collect_decl_embeds(d, out));
+            }
+            default.iter().for_each(|d| collect_decl_embeds(d, out));
+        }
         _ => {}
     }
 }
@@ -1567,10 +1581,21 @@ fn collect_stmt_embeds(stmt: &super::ast::Stmt, out: &mut Vec<String>) {
             then_stmts.iter().for_each(|s| collect_stmt_embeds(s, out));
             else_stmts.iter().for_each(|s| collect_stmt_embeds(s, out));
         }
-        StmtKind::CtFor { body, .. } | StmtKind::CtForeach { body, .. } => {
+        StmtKind::CtFor { body, .. } => {
             body.iter().for_each(|s| collect_stmt_embeds(s, out));
         }
-        StmtKind::CtSwitch { cases, default, .. } => {
+        StmtKind::CtForeach { iterable, body, .. } => {
+            collect_expr_embeds(iterable, out);
+            body.iter().for_each(|s| collect_stmt_embeds(s, out));
+        }
+        StmtKind::CtSwitch {
+            expr,
+            cases,
+            default,
+        } => {
+            if let Some(e) = expr {
+                collect_expr_embeds(e, out);
+            }
             for (_, stmts) in cases {
                 stmts.iter().for_each(|s| collect_stmt_embeds(s, out));
             }
@@ -1657,9 +1682,15 @@ fn collect_expr_embeds(expr: &super::ast::Expr, out: &mut Vec<String>) {
                 .iter()
                 .for_each(|e| collect_expr_embeds(&e.value, out));
         }
-        ExprKind::VectorLit(es) | ExprKind::BuiltinCall { args: es, .. } => {
+        ExprKind::VectorLit(es) | ExprKind::Comma(es) | ExprKind::BuiltinCall { args: es, .. } => {
             es.iter().for_each(|e| collect_expr_embeds(e, out));
         }
+        ExprKind::Lambda { body, .. } => match body.as_ref() {
+            super::ast::FnBody::Block(stmts, _) => {
+                stmts.iter().for_each(|s| collect_stmt_embeds(s, out))
+            }
+            super::ast::FnBody::Expr(e) => collect_expr_embeds(e, out),
+        },
         ExprKind::StmtExpr(stmts) => stmts.iter().for_each(|s| collect_stmt_embeds(s, out)),
         _ => {}
     }

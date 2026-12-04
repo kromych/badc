@@ -1201,6 +1201,15 @@ fn section_value_quoted_symbol_name() {
             addend: alloc::string::String::new(),
         }
     );
+    // An escaped quote is part of the name and does not end the quoted run.
+    assert_eq!(
+        parse_section_value("\"a\\\"+b\" + 8").unwrap(),
+        AsmSectionValue::Ref {
+            name: alloc::string::String::from("a\"+b"),
+            pcrel: false,
+            addend: alloc::string::String::from("0 + 8"),
+        }
+    );
     // An unterminated quote is not a value.
     assert!(parse_section_value("\"sym").is_err());
 }
@@ -3001,4 +3010,107 @@ fn an_expansion_takes_the_body_line_and_its_invocations() {
     };
     assert_eq!(at("nop"), (3, alloc::vec![6, 8]));
     assert_eq!(at("ret"), (13, alloc::vec![]));
+}
+
+/// A symbol name in double quotes holds characters a bare name cannot,
+/// unescapes `\"` and `\\`, and is read in expressions, labels and the
+/// symbol directives.
+#[test]
+fn quoted_symbol_names_parse_in_expressions_labels_and_directives() {
+    assert_eq!(
+        scan_quoted_symbol("\".Lfp0\" + 4"),
+        Some((alloc::string::String::from(".Lfp0"), 7))
+    );
+    assert_eq!(
+        scan_quoted_symbol(r#""a\"b\\c""#),
+        Some((alloc::string::String::from("a\"b\\c"), 9))
+    );
+    assert_eq!(scan_quoted_symbol("\"\""), None);
+    assert_eq!(scan_quoted_symbol("\"unterminated"), None);
+    assert_eq!(scan_quoted_symbol("\"a\nb\""), None);
+    assert_eq!(
+        parse_asm_symbol("\"a-b\""),
+        Some(alloc::string::String::from("a-b"))
+    );
+    assert_eq!(parse_asm_symbol("\"a\"b"), None);
+
+    // A quoted symbol in an expression resolves to its unquoted name, even
+    // when it spells `.` or digits or contains operator characters.
+    let ctx = AsmExprCtx {
+        resolve: &|_| None,
+        const_of: &|_| None,
+        lax_div: false,
+    };
+    for (expr, want_name, want_add) in [
+        ("\".Lfp0\"", ".Lfp0", 0i64),
+        ("\"a-b\" + 8", "a-b", 8),
+        ("\".\"", ".", 0),
+        ("\"123\" - 4", "123", -4),
+    ] {
+        let v = eval_asm_value(expr, &ctx).expect(expr);
+        assert_eq!(v.add, want_add, "{expr}");
+        assert_eq!(
+            v.pos.as_ref().map(|t| &t.target),
+            Some(&AsmSectionTarget::Symbol(alloc::string::String::from(
+                want_name
+            ))),
+            "{expr}"
+        );
+    }
+
+    // Labels and directives strip quotes on entry into the section model.
+    assert_eq!(peel_leading_label("\"a-b\": nop"), Some(("\"a-b\"", "nop")));
+    let AsmExtract { mut blocks, .. } = extract_asm_sections(
+        ".section .custom,\"ax\"\n.globl \"a-b\"\n.type \"a-b\", @function\n\"a-b\":\n.size \"a-b\", . - \"a-b\"\n",
+        false,
+    )
+    .expect("extract")
+    .expect("sections");
+    let items: Vec<_> = blocks
+        .pop()
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.item)
+        .collect();
+    assert_eq!(
+        items,
+        alloc::vec![
+            AsmSectionItem::Global(alloc::string::String::from("a-b")),
+            AsmSectionItem::Type {
+                name: alloc::string::String::from("a-b"),
+                sym_type: AsmSymType::Func,
+            },
+            AsmSectionItem::Label(alloc::string::String::from("a-b")),
+            AsmSectionItem::Size {
+                name: alloc::string::String::from("a-b"),
+                expr: alloc::string::String::from(". - \"a-b\""),
+            },
+        ]
+    );
+
+    // Escaped quotes inside quoted symbols containing `;` stay intact across
+    // statement splitting, and malformed UTF-8 quoted symbols never panic.
+    let lines = split_asm_statement_lines("\"a\\\";b\": nop; ret");
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].1, "\"a\\\";b\": nop");
+    assert!(eval_asm_value("\"aaaaaaaaaa\u{00e9}", &ctx).is_err());
+
+    // The directive expander keeps an exported quoted `.set` whose name holds
+    // a comma, and reads its value in `.if`.
+    let prep = prepare_file_asm_text(
+        ".globl \"foo,bar\"\n.set \"foo,bar\", 42\n.if \"foo,bar\" == 42\nnop\n.endif\n",
+        AsmComments::X86,
+    );
+    assert!(prep.errors.is_empty(), "errors: {:?}", prep.errors);
+    assert!(
+        prep.text.contains(".set \"foo,bar\", 42"),
+        "expected exported quoted .set preserved, got:\n{}",
+        prep.text
+    );
+    assert!(
+        prep.text.contains("nop"),
+        "expected .if on quoted .set to evaluate true, got:\n{}",
+        prep.text
+    );
 }

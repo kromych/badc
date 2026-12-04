@@ -972,13 +972,24 @@ fn parse_int(s: &str) -> Option<i64> {
     crate::c5::asm::eval_const_expr(s.trim())
 }
 
-/// Split an operand list on commas, but not commas inside `[...]` (a memory
-/// operand carries its own comma, as in `[x1, #8]`).
+/// Split an operand list on commas, but not commas inside `[...]` / `{...}`
+/// or double-quoted symbol names.
 fn split_operands(rest: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
+    let (mut quoted, mut esc) = (false, false);
     for (i, c) in rest.char_indices() {
+        if quoted {
+            match c {
+                _ if esc => esc = false,
+                '\\' => esc = true,
+                '"' => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
         match c {
+            '"' => quoted = true,
             '[' | '{' => depth += 1,
             ']' | '}' => depth -= 1,
             ',' if depth == 0 => {
@@ -1217,7 +1228,8 @@ fn sve_count_operand(tok: &str) -> Result<Option<AsmOpndA64>, String> {
 /// `sym@PAGEOFF` (its offset in the page, the `:lo12:` field), with an addend
 /// on either side of the specifier (`sym+16@PAGE`, `sym@PAGEOFF+16`).
 fn apple_page_operand(tok: &str) -> Option<(String, SymSpec)> {
-    let (sym, rest) = tok.split_once('@')?;
+    let at = crate::c5::asm::find_unquoted_byte(tok, b'@')?;
+    let (sym, rest) = (&tok[..at], &tok[at + 1..]);
     let (spec, addend) = match rest.get(..7) {
         Some(p) if p.eq_ignore_ascii_case("PAGEOFF") => (SymSpec::Lo12, &rest[7..]),
         _ => match rest.get(..4) {
@@ -1688,14 +1700,18 @@ fn strip_outer_parens(s: &str) -> &str {
 /// tail is not `+`/`-` an expression the assembler's grammar accepts.
 pub(super) fn split_sym_addend(s: &str) -> Option<&str> {
     let s = strip_outer_parens(s);
-    let end = s
-        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
-        .unwrap_or(s.len());
-    let (name, rest) = s.split_at(end);
-    if name.is_empty() || name.as_bytes()[0].is_ascii_digit() {
-        return None;
-    }
-    let rest = rest.trim();
+    let end = if s.starts_with('"') {
+        crate::c5::asm::scan_quoted_symbol(s)?.1
+    } else {
+        let e = s
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+            .unwrap_or(s.len());
+        if e == 0 || s.as_bytes()[0].is_ascii_digit() {
+            return None;
+        }
+        e
+    };
+    let rest = s[end..].trim();
     if rest.is_empty() {
         return Some(s);
     }
@@ -2172,7 +2188,8 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         if matches!(mnem, "bl" | "b") {
             let is_symbol_target = !rest.is_empty()
                 && label_num(rest).is_none()
-                && crate::c5::asm::is_asm_symbol_template(rest);
+                && (crate::c5::asm::is_asm_symbol_template(rest)
+                    || (rest.starts_with('"') && crate::c5::asm::parse_asm_symbol(rest).is_some()));
             if is_symbol_target {
                 insns.push(AsmInsnA64 {
                     mnemonic: String::from(mnem),

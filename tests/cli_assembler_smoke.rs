@@ -4856,3 +4856,68 @@ fn aarch64_got_accesses_name_their_symbol() {
         );
     }
 }
+
+/// A symbol name in double quotes (the GNU as manual, "Symbol Names") is read
+/// in instruction operands, label definitions and directives on x86-64 and
+/// AArch64.
+#[test]
+fn quoted_symbol_operands_and_labels_assemble_on_both_arches() {
+    let d = dir("quoted-sym");
+    write(
+        &d,
+        "x64.s",
+        ".text\n.globl f, \"a-b\"\n.type f, @function\nf:\n\
+         \taddsd \".Lfp0\"(%rip), %xmm0\n\
+         \tmovq \"ext-val\"(%rip), %rax\n\
+         \tcall \"a-b\"\n\
+         \tret\n\
+         .size f, . - f\n\
+         \"a-b\":\n\tret\n\
+         .size \"a-b\", . - \"a-b\"\n\
+         .section .rodata\n.p2align 3\n.Lfp0:\n\t.quad 4609434218613702656\n",
+    );
+    run_ok(
+        &d,
+        &["-q", "--target=linux-x64", "-c", "x64.s", "-o", "x64.o"],
+    );
+    let x64 = std::fs::read(d.join("x64.o")).unwrap();
+    let (pc32, plt32) = (2, 4);
+    assert_eq!(
+        relocs_by_symbol(&x64, ".rela.text"),
+        [
+            (pc32, String::from(".rodata"), -4),
+            (pc32, String::from("ext-val"), -4),
+            (plt32, String::from("a-b"), -4),
+        ]
+    );
+
+    write(
+        &d,
+        "a64.s",
+        ".text\n.globl f, \"a-b\"\n.type f, @function\nf:\n\
+         \tadrp x0, \".Lfp0\"\n\
+         \tadd x0, x0, #:lo12:\".Lfp0\"\n\
+         \tadrp x1, \"ext-val\"\n\
+         \tldr x1, [x1, #:lo12:\"ext-val\"]\n\
+         \tbl \"a-b\"\n\
+         \tret\n\
+         \"a-b\":\n\tret\n\
+         .section .rodata\n.p2align 3\n.Lfp0:\n\t.quad 4609434218613702656\n",
+    );
+    run_ok(
+        &d,
+        &["-q", "--target=linux-aarch64", "-c", "a64.s", "-o", "a64.o"],
+    );
+    let a64 = std::fs::read(d.join("a64.o")).unwrap();
+    let (adrp, add_lo12, ldst64_lo12, call26) = (275, 277, 286, 283);
+    assert_eq!(
+        relocs_by_symbol(&a64, ".rela.text"),
+        [
+            (adrp, String::from(".rodata"), 0),
+            (add_lo12, String::from(".rodata"), 0),
+            (adrp, String::from("ext-val"), 0),
+            (ldst64_lo12, String::from("ext-val"), 0),
+            (call26, String::from("a-b"), 0),
+        ]
+    );
+}

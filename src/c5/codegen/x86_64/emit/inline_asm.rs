@@ -441,10 +441,9 @@ fn e3_branch_prefix(
 /// section and `.set` maps; an expression over them (`jmp sym + 4`) is valued
 /// where the section materializes.
 fn branch_section_target(text: &str) -> crate::c5::asm::AsmSectionTarget {
-    use crate::c5::asm::AsmSectionTarget;
-    use crate::c5::asm::is_asm_symbol_name;
-    if is_asm_symbol_name(text) {
-        AsmSectionTarget::Symbol(alloc::string::String::from(text))
+    use crate::c5::asm::{AsmSectionTarget, parse_asm_symbol};
+    if let Some(sym) = parse_asm_symbol(text) {
+        AsmSectionTarget::Symbol(sym)
     } else {
         AsmSectionTarget::Expr(alloc::string::String::from(text))
     }
@@ -3125,11 +3124,11 @@ impl AsmPass<'_> {
             };
             // The code stream's branch channels name a symbol with no addend.
             // TODO carry an addend on the call site and the fixup.
-            if !crate::c5::asm::is_asm_symbol_name(&name) {
+            let Some(name) = crate::c5::asm::parse_asm_symbol(&name) else {
                 return Some(fail(
                     "inline asm: a branch to a symbol expression is only supported in a section",
                 ));
-            }
+            };
             // `native_offset` is the opcode byte; the fixup pass patches the
             // rel32 at +1 against the 5-byte end.
             let native_offset = code.len();

@@ -194,7 +194,8 @@ impl ExpandState {
     /// linkage or one an earlier statement already referenced.
     fn keep_exported_set(&self, name: &str, value: i64, out: &mut alloc::string::String) {
         if self.keep_sets || self.exported.contains(name) || self.forward_set.contains(name) {
-            out.push_str(&alloc::format!(".set {name}, {value}\n"));
+            let formatted = format_asm_symbol(name);
+            out.push_str(&alloc::format!(".set {formatted}, {value}\n"));
         }
     }
 }
@@ -209,22 +210,41 @@ fn forward_set_names(
     stmts: &[alloc::string::String],
 ) -> alloc::collections::BTreeSet<alloc::string::String> {
     let ident = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$');
-    let mut used: alloc::collections::BTreeSet<&str> = alloc::collections::BTreeSet::new();
-    let mut assigned: alloc::collections::BTreeSet<&str> = alloc::collections::BTreeSet::new();
+    let mut used: alloc::collections::BTreeSet<alloc::string::String> =
+        alloc::collections::BTreeSet::new();
+    let mut assigned: alloc::collections::BTreeSet<alloc::string::String> =
+        alloc::collections::BTreeSet::new();
     let mut out = alloc::collections::BTreeSet::new();
     for s in stmts {
         let (_, body) = split_leading_labels(s);
         let (tok, rest) = split_first_token(body);
         if matches!(tok, ".equ" | ".set" | ".equiv")
-            && let Some((sym, _)) = rest.split_once(',')
+            && let Some((raw_sym, _)) = split_sym_comma(rest)
+            && let Some(sym) = parse_asm_symbol(raw_sym)
         {
-            let sym = sym.trim();
-            if used.contains(sym) && !assigned.contains(sym) {
-                out.insert(alloc::string::String::from(sym));
+            if used.contains(&sym) && !assigned.contains(&sym) {
+                out.insert(sym.clone());
             }
             assigned.insert(sym);
         }
-        used.extend(body.split(|c: char| !ident(c)).filter(|t| !t.is_empty()));
+        // The names `body` reads, bare and double-quoted.
+        let mut i = 0usize;
+        let bytes = body.as_bytes();
+        while i < bytes.len() {
+            if bytes[i] == b'"'
+                && let Some((qsym, len)) = scan_quoted_symbol(&body[i..])
+            {
+                used.insert(qsym);
+                i += len;
+                continue;
+            }
+            i += 1;
+        }
+        used.extend(
+            body.split(|c: char| !ident(c))
+                .filter(|t| !t.is_empty())
+                .map(alloc::string::String::from),
+        );
     }
     out
 }
@@ -238,10 +258,9 @@ fn asm_exported_names(
         let (_, s) = split_leading_labels(s);
         let (tok, rest) = split_first_token(s);
         if matches!(tok, ".globl" | ".global" | ".weak") {
-            for name in rest.split(',') {
-                let name = name.trim();
-                if is_asm_symbol_name(name) {
-                    out.insert(alloc::string::String::from(name));
+            for name in split_unquoted_commas(rest) {
+                if let Some(name) = parse_asm_symbol(name.trim()) {
+                    out.insert(name);
                 }
             }
         }
@@ -305,8 +324,9 @@ fn expand_statements(
         let (labels, s) = split_leading_labels(s);
         if emitting(&cond) {
             for l in &labels {
-                st.defined
-                    .insert(alloc::string::String::from(l.trim_end_matches(':')));
+                let raw = l.trim_end_matches(':');
+                let key = parse_asm_symbol(raw).unwrap_or_else(|| alloc::string::String::from(raw));
+                st.defined.insert(key);
                 out.push_str(l);
                 out.push('\n');
             }
@@ -554,19 +574,21 @@ fn expand_statements(
             ".equ" | ".set" | ".equiv" => {
                 // A single-argument `.set` (`.set noreorder`) is not a symbol
                 // assignment; pass it through unchanged.
-                let Some((sym, expr)) = rest.split_once(',') else {
+                let Some((raw_sym, expr)) = split_sym_comma(rest) else {
                     out.push_str(s);
                     out.push('\n');
                     continue;
                 };
-                st.defined.insert(alloc::string::String::from(sym.trim()));
+                let key = parse_asm_symbol(raw_sym)
+                    .unwrap_or_else(|| alloc::string::String::from(raw_sym));
+                st.defined.insert(key.clone());
                 let table = &st.equ;
-                match eval_asm_expr_with_labels(expr.trim(), &|t| table.get(t).copied()) {
+                match eval_asm_expr_with_labels(expr, &|t| table.get(t).copied()) {
                     Some(v) => {
-                        st.equ.insert(alloc::string::String::from(sym.trim()), v);
-                        st.keep_exported_set(sym.trim(), v, out);
+                        st.equ.insert(key.clone(), v);
+                        st.keep_exported_set(&key, v, out);
                     }
-                    None if bind_register_equate(sym.trim(), expr.trim(), st) => {}
+                    None if bind_register_equate(&key, expr, st) => {}
                     // A value the expander cannot fold names a symbol or reads
                     // the location counter; neither is known before layout, so
                     // pass it through for the section parser.

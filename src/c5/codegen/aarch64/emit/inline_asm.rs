@@ -902,9 +902,12 @@ impl AsmOperands<'_> {
     /// A symbol name with its operand references substituted, which is what
     /// makes `helper_%c0` name `helper_4`.
     fn symbol_name(&self, name: &str) -> Result<alloc::string::String, alloc::string::String> {
-        crate::c5::asm::resolve_asm_symbol_target(name, &crate::c5::asm::A64_SYMBOL_SUBST, &|i| {
-            self.const_of(i)
-        })
+        let resolved = crate::c5::asm::resolve_asm_symbol_target(
+            name,
+            &crate::c5::asm::A64_SYMBOL_SUBST,
+            &|i| self.const_of(i),
+        )?;
+        Ok(crate::c5::asm::parse_asm_symbol(&resolved).unwrap_or(resolved))
     }
 }
 

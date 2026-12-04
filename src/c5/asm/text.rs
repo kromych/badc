@@ -15,9 +15,15 @@ pub(crate) fn split_leading_labels(s: &str) -> (alloc::vec::Vec<&str>, &str) {
     loop {
         let rest = s[end..].trim_start();
         let off = s.len() - rest.len();
-        let name = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'))
-            .unwrap_or(rest.len());
+        let name = if rest.starts_with('"') {
+            match scan_quoted_symbol(rest) {
+                Some((_, len)) => len,
+                None => break,
+            }
+        } else {
+            rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'))
+                .unwrap_or(rest.len())
+        };
         if name == 0 || !rest[name..].starts_with(':') {
             break;
         }
@@ -232,9 +238,19 @@ pub(crate) fn split_asm_statements(text: &str) -> alloc::vec::Vec<&str> {
 pub(crate) fn split_asm_statement_lines(text: &str) -> alloc::vec::Vec<(u32, &str)> {
     let b = text.as_bytes();
     let mut out = alloc::vec::Vec::new();
-    let (mut start, mut quoted, mut line) = (0usize, false, 1u32);
+    let (mut start, mut quoted, mut esc, mut line) = (0usize, false, false, 1u32);
     for (i, &c) in b.iter().enumerate() {
         match c {
+            _ if esc => {
+                esc = false;
+                if c == b'\n' {
+                    out.push((line, &text[start..i]));
+                    start = i + 1;
+                    quoted = false;
+                    line += 1;
+                }
+            }
+            b'\\' if quoted => esc = true,
             b'"' => quoted = !quoted,
             b'\n' => {
                 out.push((line, &text[start..i]));
@@ -269,6 +285,12 @@ pub(crate) fn split_first_token(s: &str) -> (&str, &str) {
 /// operand's `seg:` or a far branch's `$sel:$off`) leaves whitespace or a
 /// sigil in the preceding text, which is not a valid label name.
 pub(crate) fn peel_leading_label(stmt: &str) -> Option<(&str, &str)> {
+    if stmt.starts_with('"') {
+        let (_, len) = scan_quoted_symbol(stmt)?;
+        let after = stmt[len..].trim_start();
+        let rest = after.strip_prefix(':')?;
+        return Some((&stmt[..len], rest.trim_start()));
+    }
     let colon = stmt.find(':')?;
     // Whitespace may separate the label from its colon (`0 :`).
     let name = stmt[..colon].trim_end();
@@ -286,6 +308,123 @@ pub(crate) fn is_asm_symbol_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$'))
+}
+
+/// A symbol name in double quotes at the start of `s`, a quote in it spelled
+/// `\"`: the name with a backslash taking the character after it, and the
+/// byte length with both quotes. An empty name, or one running past the
+/// line, is not a name.
+pub(crate) fn scan_quoted_symbol(s: &str) -> Option<(alloc::string::String, usize)> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'"') {
+        return None;
+    }
+    let mut out = alloc::vec::Vec::new();
+    let mut i = 1usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                if out.is_empty() {
+                    return None;
+                }
+                let name = alloc::string::String::from_utf8(out).ok()?;
+                return Some((name, i + 1));
+            }
+            b'\n' => return None,
+            b'\\' => {
+                i += 1;
+                let c = *b.get(i)?;
+                if c == b'\n' {
+                    return None;
+                }
+                out.push(c);
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+/// A bare or double-quoted symbol name, without its quotes.
+pub(crate) fn parse_asm_symbol(s: &str) -> Option<alloc::string::String> {
+    if s.starts_with('"') {
+        let (name, len) = scan_quoted_symbol(s)?;
+        (len == s.len()).then_some(name)
+    } else if is_asm_symbol_name(s) {
+        Some(alloc::string::String::from(s))
+    } else {
+        None
+    }
+}
+
+/// A symbol name as the assembler reads it back: bare when it is a bare
+/// name, else in double quotes with `"` and `\\` escaped.
+pub(crate) fn format_asm_symbol(name: &str) -> alloc::string::String {
+    if is_asm_symbol_name(name) {
+        return alloc::string::String::from(name);
+    }
+    let mut out = alloc::string::String::with_capacity(name.len() + 2);
+    out.push('"');
+    for ch in name.chars() {
+        if matches!(ch, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+/// The first `needle` in `s` outside double quotes; `\\` escapes inside them.
+pub(crate) fn find_unquoted_byte(s: &str, needle: u8) -> Option<usize> {
+    let (mut quoted, mut esc) = (false, false);
+    for (i, &c) in s.as_bytes().iter().enumerate() {
+        match c {
+            _ if esc => esc = false,
+            b'\\' if quoted => esc = true,
+            b'"' => quoted = !quoted,
+            b if b == needle && !quoted => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `s` split on the commas outside double quotes.
+pub(crate) fn split_unquoted_commas(s: &str) -> alloc::vec::Vec<&str> {
+    let mut out = alloc::vec::Vec::new();
+    let (mut start, mut quoted, mut esc) = (0usize, false, false);
+    for (i, &c) in s.as_bytes().iter().enumerate() {
+        match c {
+            _ if esc => esc = false,
+            b'\\' if quoted => esc = true,
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// A `symbol, rest` directive argument split at the comma after the symbol,
+/// which in double quotes may hold commas of its own; both parts trimmed.
+pub(crate) fn split_sym_comma(s: &str) -> Option<(&str, &str)> {
+    let t = s.trim();
+    let sym_end = if t.starts_with('"') {
+        scan_quoted_symbol(t)?.1
+    } else {
+        t.find(',')?
+    };
+    let rest = t[sym_end..].trim_start().strip_prefix(',')?.trim();
+    Some((t[..sym_end].trim(), rest))
 }
 
 /// A `.set` value written as a symbol at a byte offset (`sym`, `sym + 8`,

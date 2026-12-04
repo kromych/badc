@@ -1769,6 +1769,53 @@ int main(void) { return 0; }
     );
 }
 
+/// A symbol name in double quotes may hold any character but NUL: file-scope
+/// asm defines `a-b` with `.globl`, `.type` and `.size` naming it so, a C
+/// function bound to it by an asm label calls it, and a function-body asm
+/// calls it and loads `ext.val`.
+#[test]
+fn a_quoted_symbol_name_is_defined_and_referenced_from_asm() {
+    use crate::c5::Target;
+    for (target, ret_size, body, clobber) in [
+        (
+            Target::LinuxX64,
+            1,
+            "call \\\"a-b\\\"\\n\\tmovq \\\"ext.val\\\"(%%rip), %%rax",
+            "rax",
+        ),
+        (
+            Target::LinuxAarch64,
+            4,
+            "bl \\\"a-b\\\"\\n\\tadrp x0, \\\"ext.val\\\"\\n\\t\
+             ldr x0, [x0, #:lo12:\\\"ext.val\\\"]",
+            "x0",
+        ),
+    ] {
+        let src = alloc::format!(
+            "__asm__(\".text\\n.globl \\\"a-b\\\"\\n.type \\\"a-b\\\", @function\\n\
+             \\\"a-b\\\":\\n\\tret\\n.size \\\"a-b\\\", . - \\\"a-b\\\"\\n\");\n\
+             int ab(void) __asm__(\"a-b\");\n\
+             int call_ab(void) {{ return ab(); }}\n\
+             void from_asm(void) {{ __asm__ volatile(\"{body}\" ::: \"{clobber}\", \"memory\"); }}\n"
+        );
+        let obj = reloc_tu(&src, target, false);
+        let syms = elf_symbols(&obj);
+        let (_, info, shndx, _, size) = syms
+            .iter()
+            .find(|(n, ..)| n == "a-b")
+            .unwrap_or_else(|| panic!("{target:?}: no `a-b` in {syms:?}"));
+        assert_eq!(info >> 4, 1, "{target:?}: `a-b` is global");
+        assert_eq!(info & 0xf, 2, "{target:?}: `a-b` is a function");
+        assert_ne!(*shndx, 0, "{target:?}: `a-b` is defined");
+        assert_eq!(*size, ret_size, "{target:?}: `.size` of `a-b`");
+        assert!(
+            syms.iter()
+                .any(|(n, _, ndx, ..)| n == "ext.val" && *ndx == 0),
+            "{target:?}: `ext.val` is an undefined reference in {syms:?}"
+        );
+    }
+}
+
 /// Two units each taking a libc function's address in a `const` table name the
 /// import itself on every target, and carry no forwarding body to merge.
 #[test]

@@ -44,6 +44,7 @@ mod tests;
 // re-exports that aren't reached from `main.rs` (only from tests, which
 // resolve through the inner module path) -- they are still part of the
 // intended public API.
+pub(crate) use ast::expr_depth_limit;
 pub use ast::fit_expr_depth_to_stack;
 pub use object::elf_class::ElfClass;
 #[cfg(feature = "native-emit")]

@@ -30,6 +30,58 @@ pub fn parse(source: &str) -> Result<ModuleFile, Vec<C3Error>> {
     }
 }
 
+/// Parse a C3 top-level declaration snippet produced by `$expand(...)`.
+pub(crate) fn parse_top_decls_snippet(
+    source: &str,
+) -> Result<Vec<super::ast::TopDecl>, Vec<C3Error>> {
+    let tokens = lex(source)?;
+    let mut parser = Parser::new_with_src(tokens, source);
+    let mut decls = Vec::new();
+    while !parser.at_eof() && !parser.depth_exceeded {
+        let before = parser.pos;
+        let _ = parser.parse_top_decls(&mut decls);
+        if parser.pos == before {
+            parser.bump();
+        }
+    }
+    if parser.errors.is_empty() {
+        Ok(decls)
+    } else {
+        Err(parser.errors)
+    }
+}
+
+/// Parse a C3 statement snippet produced by `$expand(...)`.
+pub(crate) fn parse_stmts_snippet(source: &str) -> Result<Vec<super::ast::Stmt>, Vec<C3Error>> {
+    let tokens = lex(source)?;
+    let mut parser = Parser::new_with_src(tokens, source);
+    let mut stmts = Vec::new();
+    while !parser.at_eof() {
+        let before = parser.pos;
+        stmts.push(parser.parse_stmt());
+        if parser.pos == before {
+            parser.bump();
+        }
+    }
+    if parser.errors.is_empty() {
+        Ok(stmts)
+    } else {
+        Err(parser.errors)
+    }
+}
+
+/// Parse a C3 expression snippet produced by `$expand(...)`.
+pub(crate) fn parse_expr_snippet(source: &str) -> Result<super::ast::Expr, Vec<C3Error>> {
+    let tokens = lex(source)?;
+    let mut parser = Parser::new_with_src(tokens, source);
+    let expr = parser.parse_expr();
+    if parser.errors.is_empty() {
+        Ok(expr)
+    } else {
+        Err(parser.errors)
+    }
+}
+
 #[cfg(debug_assertions)]
 const MAX_PARSE_DEPTH: u32 = 64;
 #[cfg(not(debug_assertions))]

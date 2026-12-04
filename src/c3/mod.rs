@@ -9,6 +9,7 @@ pub mod float16;
 pub mod hir;
 pub mod lexer;
 pub mod parser;
+pub mod sema;
 pub mod span;
 pub mod token;
 pub mod types;
@@ -16,6 +17,7 @@ pub mod types;
 pub use diag::{C3Error, Phase};
 pub use dump::dump_file;
 pub use parser::parse;
+pub use sema::{SemaConfig, SourceUnit, analyze_units, analyze_units_with_config};
 pub use span::{LineCol, LineMap, Span};
 
 #[cfg(test)]

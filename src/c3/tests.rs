@@ -3,6 +3,8 @@
 use super::*;
 use crate::c3::lexer::lex;
 use crate::c3::token::TokenKind;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 #[test]
 fn lexer_comments_literals_and_ident_classes() {
@@ -104,5 +106,71 @@ fn type_table_layouts_follow_the_c3_type_sizes() {
         let slice = t.make_slice(TypeId::DOUBLE);
         assert_eq!(t.size_of(slice), t.size_of(TypeId::STRING));
         assert_eq!(t.make_slice(TypeId::DOUBLE), slice);
+    }
+}
+
+/// Parse `src` as module `main` and analyze it for linux-x64.
+fn analyze(src: &str) -> Result<hir::TypedProgram, Vec<C3Error>> {
+    let unit = SourceUnit {
+        default_module: String::from("main"),
+        file_name: String::from("main.c3"),
+        external_only: false,
+        file: parse(src)?,
+    };
+    analyze_units(&[unit], crate::c5::codegen::Target::LinuxX64)
+}
+
+#[test]
+fn analysis_accepts_typed_programs_and_refuses_ill_typed_ones() {
+    analyze("fn int add(int a, int b) => a + b;\nfn int main() { return add(1, 2); }")
+        .expect("a well-typed program analyzes");
+    for bad in [
+        "fn int main() { return missing; }",
+        "fn void main() { int x = 1.5; }",
+        "fn int f() @nodiscard => 1;\nfn void main() { f(); }",
+        "fn int main() { return 1 }",
+    ] {
+        let errs = analyze(bad).expect_err(bad);
+        assert!(!errs.is_empty(), "{bad}");
+    }
+    let errs = analyze("fn int main() {\n  return missing;\n}").expect_err("undeclared name");
+    assert_eq!(errs[0].phase, Phase::Sema);
+    let at = LineMap::new("fn int main() {\n  return missing;\n}").line_col(errs[0].span.start);
+    assert_eq!(at.line, 2);
+}
+
+#[test]
+fn constant_pointer_arithmetic_counts_elements() {
+    // Pointer +- integer moves by whole elements and pointer - pointer is
+    // the distance in elements, in constant evaluation as at run time.
+    analyze(
+        "const sz G = (long*)0 - (long*)8;\n\
+         const long* P = (long*)8 + 2;\n\
+         fn int main() {\n\
+           $assert(G == -1);\n\
+           $assert((int*)16 - (int*)4 == 3);\n\
+           $assert((char*)1 - (char*)3 == -2);\n\
+           $assert((uptr)P == 24);\n\
+           return 0;\n\
+         }",
+    )
+    .expect("constant pointer arithmetic");
+}
+
+#[test]
+fn self_referencing_defaults_and_tags_are_refused() {
+    // A default value whose check calls back into the same default, and a
+    // type tag whose value queries the type's own tags, have no value: each
+    // is an error, not an unbounded recursion.
+    for bad in [
+        "fn int test(int a = test()) => a;\nfn int main() => test();",
+        "fn int f(int a = g()) => a;\nfn int g(int b = f()) => b;\nfn int main() => f();",
+        "struct Foo @tag(\"\", Foo::get_tag(\"\")) { int x; }\nfn int main() => 1;",
+    ] {
+        let errs = analyze(bad).expect_err(bad);
+        assert!(
+            errs.iter().any(|e| e.phase == Phase::Sema),
+            "{bad}: {errs:?}"
+        );
     }
 }

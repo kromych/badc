@@ -880,20 +880,9 @@ fn vector_identity(func: &FunctionSsa, i: usize) -> Option<ValueId> {
     }
 }
 
-fn forward_identities(func: &mut FunctionSsa) -> bool {
-    let n = func.insts.len();
-    let redirect: Vec<Option<ValueId>> = (0..n)
-        .map(|i| {
-            forwarded_operand(func, i)
-                .or_else(|| double_negate_operand(func, i))
-                .or_else(|| select_arm(func, i))
-                .or_else(|| vector_identity(func, i))
-        })
-        .collect();
-    let any = redirect.iter().any(Option::is_some);
-    if !any {
-        return false;
-    }
+/// Read each operand `v` as `redirect[v]`, following chains; whether any changed.
+fn apply_redirects(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) -> bool {
+    let n = redirect.len();
     let resolve = |mut v: ValueId| -> ValueId {
         let mut guard = 0usize;
         while v != NO_VALUE && (v as usize) < n {
@@ -911,6 +900,22 @@ fn forward_identities(func: &mut FunctionSsa) -> bool {
         v
     };
     func.map_operands(resolve)
+}
+
+fn forward_identities(func: &mut FunctionSsa) -> bool {
+    let n = func.insts.len();
+    let redirect: Vec<Option<ValueId>> = (0..n)
+        .map(|i| {
+            forwarded_operand(func, i)
+                .or_else(|| double_negate_operand(func, i))
+                .or_else(|| select_arm(func, i))
+                .or_else(|| vector_identity(func, i))
+        })
+        .collect();
+    if !redirect.iter().any(Option::is_some) {
+        return false;
+    }
+    apply_redirects(func, &redirect)
 }
 
 /// The constant the operation `v` computes from `l` and `r`: a comparison
@@ -1318,8 +1323,10 @@ pub(crate) fn fold_addr_compares(func: &mut FunctionSsa, facts: &AddrFacts) -> b
 /// objects, so an operand not resolved by now never is.
 pub(crate) fn resolve_constant_p(func: &mut FunctionSsa) -> bool {
     use crate::c5::op::Intrinsic;
+    let n = func.insts.len();
+    let mut redirect = alloc::vec![None; n];
     let mut changed = false;
-    for i in 0..func.insts.len() {
+    for i in 0..n {
         let answer = match &func.insts[i] {
             Inst::Intrinsic { kind, .. } if *kind == Intrinsic::ConstantP as i64 => Inst::Imm(0),
             Inst::Intrinsic { kind, args } if *kind == Intrinsic::ObjectSize as i64 => {
@@ -1327,20 +1334,25 @@ pub(crate) fn resolve_constant_p(func: &mut FunctionSsa) -> bool {
                 Inst::Imm(crate::c5::compiler::object_size_fallback(ty))
             }
             // A subobject bound no query is left to read is its pointer, and
-            // a builtin's argument no fold took is the argument.
+            // a builtin's argument no fold took is the argument itself;
+            // forwarding uses preserves every bank and width.
             Inst::Intrinsic { kind, args }
                 if *kind == Intrinsic::SubobjectBound as i64
                     || *kind == Intrinsic::BuiltinArg as i64 =>
             {
-                Inst::Copy {
-                    value: args[0],
-                    is_fp: false,
-                }
+                redirect[i] = Some(args[0]);
+                Inst::Imm(0)
             }
             _ => continue,
         };
         func.insts[i] = answer;
+        if let Some(f) = func.f32_values.get_mut(i) {
+            *f = false;
+        }
         changed = true;
+    }
+    if redirect.iter().any(Option::is_some) {
+        apply_redirects(func, &redirect);
     }
     changed
 }

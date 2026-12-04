@@ -4,8 +4,8 @@ Demos that pull a third-party library (`miniz`, `kissfft`,
 `bzip2`, `sqlite3`, `stb`, `chibicc`, `tinycc`, `tweetnacl`,
 `monocypher`, `bearssl`, `lua`, `curl`, `mbedtls`, `raylib`, `nasm`,
 `picocom`, `screen`, `vim`, `simplevisor`, `nuklear`, `openssl`,
-`symcrypt`, `systeminformer`, `coroutines`, `libdill`, `libmill`, and
-`csmith` for the fuzzer)
+`symcrypt`, `systeminformer`, `coroutines`, `libdill`, `libmill`,
+`gm2-suite`, `ack-m2`, and `csmith` for the fuzzer)
 fetch the upstream
 archive on first use. CI hitting the upstream hosts directly
 produced `RemoteDisconnected` failures from the GitHub release
@@ -62,6 +62,8 @@ project's identifier for the release:
 | openssl    | openssl release tarball                 | tarball-sha256  |
 | symcrypt   | github microsoft/SymCrypt tag archive   | tarball-sha256  |
 | systeminformer | github winsiderss/systeminformer tag archive | tarball-sha256 |
+| gm2-suite  | gcc release tarball; gm2 subset packed  | packed-sha256   |
+| ack-m2     | github davidgiven/ack tag; subset packed| packed-sha256   |
 | kconfig-*  | `/boot/config` of a pinned cloud image  | file-sha256     |
 
 The full sha is recorded in `manifest.json` and in each
@@ -160,6 +162,27 @@ git clone --depth 1 --branch edk2-stable202508 \
 git -C edk2 submodule update --init --depth 1 <each submodule the packer lists>
 python3 scripts/vendor_deps/build_edk2_tree.py --tree edk2 \
     --version 202508 --out /tmp/edk2
+```
+
+## Modula-2 sources (`gm2-suite`, `ack-m2`)
+
+`demos/modula2` runs gcc's gm2 testsuite and libraries and the
+Amsterdam Compiler Kit's Modula-2 library and programs through badc's
+Modula-2 front end, not the gcc and ACK trees. `build_m2_subset.py`
+packs each subset into a reproducible tarball: from a gcc release
+tarball, `gcc/testsuite/gm2`, `gcc/m2/gm2-libs`, `gcc/m2/gm2-libs-iso`
+and the licenses; from the GitHub archive of an ACK release tag,
+`lang/m2/libm2`, `lang/m2/test`, `examples/hilo.mod` and `Copyright`.
+The asset name carries the upstream version and the first 8 hex digits
+of the packed file's own sha256, which `demos/modula2/setup.py` pins:
+
+```sh
+curl -LO https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz
+python3 scripts/vendor_deps/build_m2_subset.py gm2 \
+    --archive gcc-14.2.0.tar.xz --version 14.2.0 --out /tmp/m2
+curl -L -o ack.tar.gz https://github.com/davidgiven/ack/archive/refs/tags/release-6-0-pre-5.tar.gz
+python3 scripts/vendor_deps/build_m2_subset.py ack \
+    --archive ack.tar.gz --version 6.0pre5 --out /tmp/m2
 ```
 
 ## x86 ROM set (`pc-bios-x86`)

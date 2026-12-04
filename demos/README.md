@@ -378,3 +378,15 @@ Launches user-mode NT-native programs (e.g. `nt_hello`) through a transacted
 `SEC_IMAGE` section and waits up to two seconds on a named event the child
 signals. Builds in both UNICODE (`wmain`, `__wgetmainargs`) and ANSI (`main`,
 `__getmainargs`) modes from the same source; `#define USE_UNICODE` selects.
+
+## modula2/
+
+Runs gcc 14.2.0's gm2 testsuite and its `gm2-libs` and `gm2-libs-iso`
+libraries, and the Amsterdam Compiler Kit 6.0pre5's Modula-2 library and test
+programs, through badc's opt-in Modula-2 front end (`--features modula2`):
+library implementation modules compiled with `-c` in the ISO, PIM and gm2
+dialects, the testsuite's programs checked with `-fsyntax-only`, its rejected
+programs refused, and its run programs run under `--jit`. Each of the 21
+counts has a floor the smoke fails below. See
+[`modula2/README.md`](./modula2/README.md).
+

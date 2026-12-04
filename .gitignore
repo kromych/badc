@@ -367,6 +367,14 @@ demos/linux/.cache/
 demos/linux/.work/
 .badc-provenance
 
+# modula2 -- gcc's gm2 testsuite and libraries and ACK's Modula-2 sources.
+# `setup.py` fetches the packed subsets from the vendor-deps mirror into
+# `src/`; only the runner scripts and README are committed.
+demos/modula2/*
+!demos/modula2/setup.py
+!demos/modula2/smoke.py
+!demos/modula2/README.md
+
 # csmith fuzzing -- the paths the CI job passes `scripts/csmith_fuzz.py` for
 # the offending sources and its report. `platform.info`, which csmith drops
 # into whatever directory it runs in, is deliberately not listed: nothing may

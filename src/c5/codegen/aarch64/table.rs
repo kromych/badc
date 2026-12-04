@@ -827,8 +827,15 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             return encode_catalog("orr", &[Opnd::VecReg { num: rd, size, q }, src, src]);
         }
         match *ops {
-            // The width is the destination's.
-            [Opnd::Reg { num: rd, is64, .. }, Opnd::Reg { num: rm, .. }] => {
+            [
+                Opnd::Reg { num: rd, is64, .. },
+                Opnd::Reg {
+                    num: rm, is64: m64, ..
+                },
+            ] => {
+                if is64 != m64 {
+                    return Err(String::from("inline asm: mov registers differ in width"));
+                }
                 let r = |num| Opnd::Reg {
                     num,
                     is64,

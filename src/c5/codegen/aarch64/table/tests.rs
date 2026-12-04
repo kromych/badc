@@ -4932,3 +4932,12 @@ fn the_move_aliases_encode_as_their_orr_forms() {
         }
     }
 }
+
+/// MOV (register) names two registers of one width (Arm ARM); a W and an X
+/// register are refused rather than encoded at the destination's width.
+#[test]
+fn a_register_move_of_two_widths_is_refused() {
+    for (dst, src) in [(w(0), x(1)), (x(0), w(1))] {
+        assert!(encode("mov", &[dst, src]).is_err(), "{dst:?} {src:?}");
+    }
+}

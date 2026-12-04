@@ -1,0 +1,856 @@
+//! Type checking, constant evaluation and typedef emission.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+
+use crate::Target;
+use crate::hare::parse::Parser;
+use crate::hare::{CheckOptions, parse_and_check};
+
+#[test]
+fn checks_core_hare_program_and_emits_typedefs() {
+    let src = r#"
+export type point = struct { x: int, y: int };
+export type color = enum u8 { RED = 1, GREEN, BLUE = 10 };
+export type err_bad = !void;
+export def LIMIT: size = 16;
+
+let counter: int = 0;
+
+export fn add(a: int, b: int = 1) int = a + b;
+
+fn maybe(x: int) (int | err_bad) = {
+    if (x < 0) return err_bad;
+    return x * 2;
+};
+
+export fn main() void = {
+    let p = point { x = 3, y = 4 };
+    let v = maybe(p.x)!;
+    assert(v == 6);
+    static assert(size(point) == 8);
+    static assert(LIMIT == 16);
+    let arr: [_]int = [1, 2, 3];
+    let s: []int = arr[1..];
+    for (let elem .. s) {
+        counter += elem;
+    };
+    let c = color::GREEN;
+    switch (c) {
+    case color::RED => void;
+    case color::GREEN, color::BLUE => void;
+    };
+};
+"#;
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    let (hir, td) = parse_and_check(&[("core.ha", src)], opts).expect("check");
+    assert!(hir.main_sym.is_some());
+    assert!(td.contains("export type point = struct"));
+    assert!(td.contains("export fn add(") || td.contains("fn add("));
+    assert!(td.contains("export def LIMIT: size = 16;"));
+}
+
+#[test]
+fn rejects_invalid_hare_programs() {
+    let bad_cases = [
+        ("dup_decl", "let a = 1; let a = 2;"),
+        ("type_mismatch", "fn f() int = \"nope\";"),
+        ("non_bool_if", "fn f() void = { if (1) void; };"),
+        ("bad_static_assert", "static assert(1 + 1 == 3);"),
+        (
+            "same_size_int_promote",
+            "fn f() void = { let a = 0z + 0u64; _ = a; };",
+        ),
+        (
+            "same_size_signed_promote",
+            "fn f() void = { let a = 0i + 0i32; _ = a; };",
+        ),
+        (
+            "non_error_propagate",
+            "fn f() (int | void) = 1; fn g() void = { f()!; };",
+        ),
+        ("deref_nullable", "fn f(p: nullable *int) int = *p;"),
+        ("circular_const", "def A: int = B; def B: int = A;"),
+        ("unterminated_str", "let s = \"unterminated;"),
+        ("exp_underscore_dec", "let x = 2e1_6;"),
+        ("exp_underscore_hex", "let x = 0x2p1_0;"),
+        ("layout_overflow", "type huge = [3000000000000000000]u64;"),
+        ("err_done", "type bad = !done;"),
+        ("err_never", "type bad = !never;"),
+        ("ptr_void", "type bad = *void;"),
+        ("slice_void", "type bad = []void;"),
+        ("array_void", "type bad = [2]void;"),
+        (
+            "ptr_alias_mismatch",
+            "type myint = int; fn f() void = { let x = 0; let p: *int = &x; let q: *myint = p; _ = q; };",
+        ),
+        (
+            "slice_alias_mismatch",
+            "type myint = int; fn f() void = { let a: []int = []; let b: []myint = a; _ = b; };",
+        ),
+        (
+            "unexported_type_in_export",
+            "type priv = int; export fn f(x: priv) void = { _ = x; };",
+        ),
+        ("hosted_main_ret", "export fn main() int = 0;"),
+        (
+            "hosted_main_params",
+            "export fn main(x: int) void = { _ = x; };",
+        ),
+        ("hosted_main_unexported", "fn main() void = void;"),
+        ("defer_return", "fn f() void = { defer return; };"),
+        (
+            "defer_break",
+            "fn f() void = { for (true) { defer break; }; };",
+        ),
+        (
+            "defer_propagate",
+            "type e = !void; fn g() (int | e) = 1; fn f() (void | e) = { defer g()?; };",
+        ),
+        (
+            "switch_non_exhaustive",
+            "fn f(b: bool) void = { switch (b) { case true => void; }; };",
+        ),
+        (
+            "switch_dup_case",
+            "fn f(x: int) void = { switch (x) { case 1 => void; case 1 => void; case => void; }; };",
+        ),
+        (
+            "iter_slice_append",
+            "fn f(xs: []int) void = { for (let x .. xs) { _ = x; append(xs, 1)!; }; };",
+        ),
+        (
+            "iter_slice_delete",
+            "fn f(xs: []int) void = { for (let x .. xs) { _ = x; delete(xs[0]); }; };",
+        ),
+        (
+            "iter_slice_free",
+            "fn f(xs: []int) void = { for (let x .. xs) { _ = x; free(xs); }; };",
+        ),
+        (
+            "unhandled_error_stmt",
+            "type e = !void; fn g() (void | e) = void; fn f() void = { g(); };",
+        ),
+        (
+            "struct_autofill_no_default",
+            "type s = struct { p: *int, x: int }; fn f() void = { let _ = s { x = 1, ... }; };",
+        ),
+        (
+            "struct_dup_field",
+            "type s = struct { x: int }; fn f() void = { let _ = s { x = 1, x = 2 }; };",
+        ),
+        (
+            "anon_struct_missing_type",
+            "fn f() void = { let _ = struct { x = 1 }; };",
+        ),
+        (
+            "eval_div_min_neg1",
+            "def X: i64 = -9223372036854775808i64 / -1;",
+        ),
+        (
+            "eval_ptr_eq",
+            "let a = 1; let b = 2; static assert(&a == &b);",
+        ),
+        (
+            "eval_narrow_tagged_cast",
+            "def X: (int | str) = 1; def Y: int = X: int;",
+        ),
+        (
+            "eval_ptr_is",
+            "let a: (int | void) = 1; static assert(&a is *int);",
+        ),
+    ];
+    for (name, src) in bad_cases {
+        let mut opts = CheckOptions::new(Target::LinuxX64);
+        opts.read_env_tds = false;
+        let res = parse_and_check(&[(name, src)], opts);
+        assert!(res.is_err(), "expected error for negative case '{name}'");
+    }
+}
+
+#[test]
+fn checks_ident_max_and_cli_define_rules() {
+    // Identifier exceeding IDENT_MAX (255) is rejected.
+    let long_name = "a".repeat(256);
+    let long_src = format!("let {long_name}: int = 1;");
+    assert!(Parser::new(&long_src, 0).parse_subunit(0).is_err());
+
+    // Incompatible -D type override and non-def collision are rejected.
+    let mut opts1 = CheckOptions::new(Target::LinuxX64);
+    opts1.read_env_tds = false;
+    opts1.defines = vec![String::from("X: str = \"bad\"")];
+    assert!(parse_and_check(&[("d1.ha", "def X: int = 1;")], opts1).is_err());
+
+    let mut opts2 = CheckOptions::new(Target::LinuxX64);
+    opts2.read_env_tds = false;
+    opts2.defines = vec![String::from("G: int = 2")];
+    assert!(parse_and_check(&[("d2.ha", "let G: int = 1;")], opts2).is_err());
+
+    // Distinct ABI FNV-1a hashes for core built-in types and structural composites.
+    let (hir, _) = parse_and_check(
+        &[("h.ha", "export type pair = struct { a: i32, b: u64 };")],
+        {
+            let mut o = CheckOptions::new(Target::LinuxX64);
+            o.read_env_tds = false;
+            o
+        },
+    )
+    .expect("check hashes");
+    assert_ne!(
+        hir.types.hash_of(crate::hare::types::TypeId::INT),
+        hir.types.hash_of(crate::hare::types::TypeId::I32)
+    );
+    assert_ne!(
+        hir.types.hash_of(crate::hare::types::TypeId::VOID),
+        hir.types.hash_of(crate::hare::types::TypeId::DONE)
+    );
+}
+
+#[test]
+fn enforces_strict_const_mutability_and_undefined_size_assign() {
+    let check_with = |src: &str, strict_const: bool| {
+        let mut opts = CheckOptions::new(Target::LinuxX64);
+        opts.read_env_tds = false;
+        opts.strict_const = strict_const;
+        parse_and_check(&[("const_test.ha", src)], opts)
+    };
+
+    // Undefined-size lvalue assignment is always rejected.
+    let undef_assign = r#"
+export fn f(p: *[*]int) void = {
+    *p = [1, 2];
+};
+"#;
+    assert!(check_with(undef_assign, false).is_err());
+
+    // Direct const mutations are rejected under `--strict-const`:
+    let cases = [
+        // const local reassignment
+        "export fn f() void = { const x = 1; x = 2; };",
+        // const local compound assignment
+        "export fn f() void = { const x = 1; x += 2; };",
+        // const global reassignment
+        "const g: int = 1; export fn f() void = { g = 2; };",
+        // const struct value field mutation
+        "type s = struct { a: int }; export fn f() void = { const x = s { a = 1 }; x.a = 2; };",
+        // const array value element mutation
+        "export fn f() void = { const a = [1, 2]; a[0] = 3; };",
+        // const array slice element mutation
+        "export fn f() void = { const a = [1, 2]; a[0..1] = [3]; };",
+        // mutable element pointer into const array
+        "export fn f() void = { const a = [1, 2]; for (let p &.. a) { *p = 0; }; };",
+        // append/insert/delete on const slice header
+        "export fn f() void = { const s: []int = []; _ = append(s, 1); };",
+        "export fn f() void = { const s: []int = []; _ = insert(s[0], 1); };",
+        "export fn f() void = { const s: []int = []; delete(s[0]); };",
+    ];
+    for src in cases {
+        assert!(
+            check_with(src, true).is_err(),
+            "expected strict_const rejection for: {src}"
+        );
+    }
+
+    // Mutating through a const pointer or const slice backing store IS allowed under strict_const.
+    let allowed = r#"
+type box = struct { v: int };
+export fn f(buf: []int) void = {
+    let b = box { v = 1 };
+    const p = &b;
+    p.v = 2;
+    const x = &b.v;
+    *x = 3;
+    const sl = buf;
+    sl[0] = 4;
+};
+"#;
+    assert!(
+        check_with(allowed, true).is_ok(),
+        "mutations through const pointer/slice indirection must succeed"
+    );
+
+    // Default mode permits const local reassignment for compatibility.
+    let compat_const = "export fn f() void = { const x = 1; x += 2; };";
+    assert!(check_with(compat_const, false).is_ok());
+}
+
+#[test]
+fn renders_caret_diagnostics_and_recovers_across_top_level_errors() {
+    let src = "static assert(false, \"first\");\nexport fn f1() int = {\n\treturn \"bad1\";\n};\nexport fn f2() int = {\n    let x: bool = 123;\n    return 0;\n};\n";
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    let err = parse_and_check(&[("multi.ha", src)], opts)
+        .err()
+        .expect("expected check errors");
+    assert_eq!(err.exit_code(), 4);
+    let all = err.all_errors();
+    assert_eq!(
+        all.len(),
+        3,
+        "expected 3 recovered errors (static assert + f1 + f2), got: {all:?}"
+    );
+    let rendered = err.render_with_sources(&[("multi.ha", src)]);
+    assert!(
+        rendered.contains(" 1 | static assert(false, \"first\");"),
+        "missing line 1 excerpt:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(" 3 | \treturn \"bad1\";"),
+        "missing line 3 excerpt:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(" 6 |     let x: bool = 123;"),
+        "missing line 6 excerpt:\n{rendered}"
+    );
+    assert!(
+        rendered.matches('^').count() >= 3,
+        "expected carets for all 3 errors:\n{rendered}"
+    );
+
+    // A reference to a top-level declaration that failed during recovery ends
+    // in a diagnostic, not a panic.
+    let bad_ref = "type priv_s = struct { x: int };\nexport fn bad(a: priv_s) void = { _ = a; };\nexport fn main() void = { bad(priv_s { x = 1 }); };\n";
+    let mut ropts = CheckOptions::new(Target::LinuxX64);
+    ropts.read_env_tds = false;
+    let rerr = parse_and_check(&[("bad_ref.ha", bad_ref)], ropts)
+        .err()
+        .expect("expected non-exported type error without panicking");
+    assert_eq!(rerr.exit_code(), 4);
+}
+
+#[test]
+fn invalid_inputs_are_refused_and_edge_cases_check() {
+    let check_src = |src: &str| {
+        let mut opts = CheckOptions::new(Target::LinuxX64);
+        opts.read_env_tds = false;
+        parse_and_check(&[("adv.ha", src)], opts)
+    };
+
+    // Each invalid input ends in a diagnostic, not a panic, exhausted memory or an
+    // endless loop.
+    let reject_cases = [
+        ("bad_int_suffix", "let x = 123is;"),
+        ("bad_hex_suffix", "let x = 0x10g;"),
+        ("u8_lit_overflow", "let x: u8 = 256;"),
+        ("i8_lit_overflow", "let x: i8 = 128;"),
+        ("i8_neg_overflow", "let x: i8 = -129;"),
+        ("u64_lit_overflow", "let x = 18446744073709551616u64;"),
+        ("unterminated_adj_str", "let s = \"ok\" \"bad;"),
+        ("unterminated_sym_str", "@symbol(\"a\" \"bad) fn f() void;"),
+        (
+            "ctfe_div_huge_zero",
+            "def X = 1u64 / ((1u64 << 32) * (1u64 << 32));",
+        ),
+        (
+            "ctfe_mod_huge_zero",
+            "def X = 1u64 % ((1u64 << 32) * (1u64 << 32));",
+        ),
+        ("ctfe_const_arr_oom", "def A: [1000000000]u8 = [0u8...];"),
+        (
+            "ctfe_tls_addr",
+            "@threadlocal let t: int = 1; const P: *int = &t;",
+        ),
+        (
+            "ctfe_nullable_is_null",
+            "let x = null: nullable *int is null;",
+        ),
+        (
+            "cyclic_ptr_autoderef",
+            "type P = *P; fn f(p: P) void = { _ = p.x; };",
+        ),
+        (
+            "cyclic_ptr_call",
+            "type P = *P; fn f(p: P) void = { p(); };",
+        ),
+        (
+            "cyclic_val_via_ptr",
+            "type A = *struct { b: B }; type B = struct { b: B };",
+        ),
+        ("fwd_ptr_to_void", "type P = *Z; type Z = void;"),
+        ("fwd_slice_to_void", "type S = []Z; type Z = void;"),
+        ("err_void_conflation", "fn f() (!void | int) = void;"),
+        ("u64_to_uintptr", "fn f(x: u64) uintptr = x;"),
+        (
+            "bad_type_test_narrow",
+            "fn f(x: (f64 | str)) bool = x is f32;",
+        ),
+        (
+            "bad_type_assert_arr",
+            "fn f(x: ([]int | str)) [2]int = x as [2]int;",
+        ),
+        (
+            "for_each_bad_bind_ty",
+            "fn f(xs: []str) void = { for (let x: int .. xs) _ = x; };",
+        ),
+        ("dup_enum_variant", "type E = enum int { A = 1, A = 2 };"),
+        ("invalid_rune_enum", "type E = enum rune { BAD = 0xD800 };"),
+        ("dup_fn_param", "fn f(a: int, a: int) void = { _ = a; };"),
+        (
+            "const_union_lit_two_fields",
+            "type U = union { a: int, b: f64 }; const u: U = U { a = 1, b = 2.0 };",
+        ),
+        (
+            "union_lit_empty",
+            "type U = union { a: int, b: f64 }; fn f() U = U {};",
+        ),
+        (
+            "anon_struct_embed_dup",
+            "type A = struct { x: int }; fn f() void = { let a = A { x = 1 }; let _ = struct { x: int = 2, a }; };",
+        ),
+        ("ptr_eq_mismatch", "fn f(a: *int, b: *str) bool = a == b;"),
+        ("non_nullable_eq_null", "fn f(a: *int) bool = a == null;"),
+        ("rune_add", "fn f(a: rune, b: rune) rune = a + b;"),
+        ("rune_lt", "fn f(a: rune, b: rune) bool = a < b;"),
+        ("alloc_void", "fn f() void = { _ = alloc(void); };"),
+        ("alloc_null_no_hint", "fn f() void = { _ = alloc(null); };"),
+        (
+            "append_temp_slice",
+            "fn mk() []int = []; fn f() void = { _ = append(mk(), 1); };",
+        ),
+        (
+            "delete_temp_slice",
+            "fn f(a: [4]int) void = { delete(a[0..2][0]); };",
+        ),
+        (
+            "match_dup_default",
+            "fn f(x: (int | void)) void = { match (x) { case => void; case => void; }; };",
+        ),
+        (
+            "match_bind_null",
+            "fn f(x: nullable *int) void = { match (x) { case let n: null => _ = n; case => void; }; };",
+        ),
+        (
+            "ptr_cross_alias",
+            "type A = int; type B = int; fn f(a: *A) *B = a;",
+        ),
+        (
+            "struct_sub_alias",
+            "type A = struct { x: int }; type B = struct { x: int }; type D = struct { B, y: int }; fn f(d: *D) *A = d;",
+        ),
+    ];
+    for (name, src) in reject_cases {
+        assert!(
+            check_src(src).is_err(),
+            "expected case '{name}' to be refused"
+        );
+    }
+
+    // An annotation's brackets are skipped without recursion, however deep.
+    let deep_ann = format!(
+        "#[a({}{})] fn f() void = void;",
+        "(".repeat(2000),
+        ")".repeat(2000)
+    );
+    assert!(Parser::new(&deep_ann, 0).parse_subunit(0).is_ok());
+
+    // Trailing `::` in `-D` define must be rejected.
+    let mut def_opts = CheckOptions::new(Target::LinuxX64);
+    def_opts.read_env_tds = false;
+    def_opts.defines = vec![String::from("foo:: = 1")];
+    assert!(parse_and_check(&[("d.ha", "export fn main() void = void;")], def_opts).is_err());
+
+    // Cyclic `.td` imports must return an error instead of recursing forever.
+    let mut cyc_opts = CheckOptions::new(Target::LinuxX64);
+    cyc_opts.read_env_tds = false;
+    cyc_opts.module_tds.insert(
+        String::from("a"),
+        String::from("use b;\nexport def X: int = 1;\n"),
+    );
+    cyc_opts.module_tds.insert(
+        String::from("b"),
+        String::from("use a;\nexport def Y: int = 2;\n"),
+    );
+    assert!(
+        parse_and_check(
+            &[("m.ha", "use a;\nexport fn main() void = void;")],
+            cyc_opts
+        )
+        .is_err()
+    );
+
+    // Valid edge cases: min signed literals, forward union/tagged layouts, typedef round-trip,
+    // `@defined` without triggering resolution, braceless `if (let ...) yield`, switch mixed yield/fallthrough,
+    // `-M` path boundary check, EOF trailing-newline error rendering.
+    let valid_src = r#"
+export type fwd_u = union { h: holder, x: u8 };
+export type fwd_t = (holder | i64);
+export type holder = struct { a: [12]u8 };
+export type json_obj = struct { buckets: [4][](str, json_val), count: size };
+export type json_val = (f64 | str | bool | []json_val | json_obj);
+export type ev_req = struct { file: nullable *ev_file, tag: int };
+export type ev_file = struct { sock: nullable *ev_sockreq };
+export type ev_sockreq = struct { ev_req, flags: u32 };
+type err_v = void;
+static assert(size(fwd_u) == 12);
+static assert(size(fwd_t) == 16);
+static assert(size(json_obj) == 4 * 24 + 8);
+
+export def MIN_I8: i8 = -128i8;
+export def MIN_I16: i16 = -32768i16;
+export def MIN_I32: i32 = -2147483648i32;
+export def MIN_I64: i64 = -9223372036854775808i64;
+export def BIG_U64: u64 = 18446744073709551615u64;
+export type big_e = enum u64 { TOP = 18446744073709551615u64 };
+export def BIG_F = 1.0e20;
+export def ESC_STR: str = "a\"b\\c\nd";
+export def SLICE_TAIL: []int = [10, 20, 30, 40][1..3];
+export type inner_s = struct { a: int, b: int };
+export type outer_s = struct { inner_s, c: int };
+def SVAL = outer_s { inner_s { a = 11, b = 22 }, c = 33 };
+static assert(SVAL.a == 11 && SVAL.b == 22 && SVAL.c == 33);
+static assert(@defined(MIN_I8) && !@defined(NO_SUCH_SYM));
+def BIG_DIV = 1 / ((1 << 32) * (1 << 32));
+def BIG_MOD = 1 % ((1 << 32) * (1 << 32));
+static assert(BIG_DIV == 0 && BIG_MOD == 1);
+
+export @symbol("pkg.custom_sym") fn custom_sym() void;
+
+fn switch_yield_or_void(x: int) (int | void) = switch (x) {
+case 1 => yield 42;
+case => void;
+};
+
+fn if_let_yield(u: (int | void)) int = {
+    let r: int = {
+        if (let n: int = u) yield n + 1;
+        yield 0;
+    };
+    return r;
+};
+
+export fn main() void = {
+    _ = switch_yield_or_void(1);
+    assert(if_let_yield(41) == 42);
+    assert(if_let_yield(void) == 0);
+    let adj_kw = if (true) 5else 10;
+    assert(adj_kw == 5);
+    let u32_sum: u32 = 0;
+    for (let x: u32 .. [1, 2, 3]) { u32_sum += x; };
+    assert(u32_sum == 6);
+    static assert(300u8 < 200u16 && 300u8: f64 == 44.0);
+    let ev: (void | !err_v) = err_v;
+    assert(ev is err_v && ev is !err_v);
+    let rt_u = fwd_u { x = 1, h = holder { a = [9...] } };
+    assert(rt_u.x == 9 && rt_u.h.a[11] == 9);
+};
+"#;
+    let (_, td) = check_src(valid_src).expect("valid edge cases");
+    assert!(td.contains("export def BIG_F = 1.0e20;"), "td={td}");
+    assert!(td.contains("[20, 30]"), "sliced inline const in td={td}");
+    assert!(
+        td.contains("TOP = 18446744073709551615,"),
+        "u64 enum in td={td}"
+    );
+    assert!(
+        td.contains("@symbol(\"pkg.custom_sym\")"),
+        "symbol in td={td}"
+    );
+    assert!(td.contains("\"a\\\"b\\\\c\\nd\""), "escaped str in td={td}");
+    // Re-parse emitted typedefs to verify round-trip validity.
+    Parser::new(&td, 0).parse_subunit(0).expect("re-parse td");
+
+    // `-M /repo` must NOT strip `/repo2/a.ha`.
+    let mut mp_opts = CheckOptions::new(Target::LinuxX64);
+    mp_opts.read_env_tds = false;
+    mp_opts.mod_path = Some(String::from("/repo"));
+    let (hir, _) = parse_and_check(&[("/repo2/a.ha", "export fn main() void = void;")], mp_opts)
+        .expect("mod_path boundary");
+    assert_eq!(hir.source_files, vec![String::from("/repo2/a.ha")]);
+
+    // An EOF diagnostic after a trailing newline renders its excerpt.
+    let eof_src = "let x = 1\n";
+    let err = Parser::new(eof_src, 0)
+        .parse_subunit(0)
+        .unwrap_err()
+        .with_file("eof.ha");
+    let rendered = err.render_with_sources(&[("eof.ha", eof_src)]);
+    assert!(
+        rendered.contains("eof.ha:2:1:") && rendered.contains(" 2 | ") && rendered.contains('^'),
+        "rendered={rendered}"
+    );
+}
+
+/// Binary, cast and postfix chains are built in loops, so the nesting limit
+/// does not bound their height: one with more operators than the Hare depth
+/// limit is refused with a diagnostic, and a short one is checked. Both are
+/// walked on a thread with the stack the CLI grants.
+#[cfg(feature = "std")]
+#[test]
+fn a_long_operator_chain_is_refused_not_walked() {
+    let most = crate::hare::parse::depth_limit() as usize;
+    let chains = [
+        ("fn f(x: int) int = x", " + x"),
+        ("fn f(x: int) int = x", ": int"),
+        ("type s = struct { x: *s };\nfn f(v: *s) *s = v", ".x"),
+    ];
+    for (head, link) in chains {
+        let long = format!("{head}{};\n", link.repeat(most + 2));
+        let short = format!("{head}{};\n", link.repeat(100));
+        let (msg, short_res) = std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let check = |src: &str| {
+                    parse_and_check(&[("c.ha", src)], CheckOptions::new(Target::LinuxX64))
+                        .map(|_| ())
+                        .map_err(|e| format!("{e}"))
+                };
+                let msg = match check(&long) {
+                    Ok(()) => String::from("the chain past the limit checked"),
+                    Err(e) => e,
+                };
+                (msg, check(&short))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(msg.contains("levels of operands"), "{link}: {msg}");
+        short_res.unwrap_or_else(|e| panic!("{link}: {e}"));
+    }
+}
+
+/// A chain of integer constants is typed in one walk, so the longest one the
+/// depth limit admits checks in linear time. The tree is walked on a thread
+/// with the stack the CLI grants.
+#[cfg(feature = "std")]
+#[test]
+fn a_long_constant_chain_checks_in_linear_time() {
+    let n = crate::hare::parse::depth_limit() as usize;
+    let sum = alloc::vec!["1"; n].join(" + ");
+    let src =
+        format!("def S = {sum};\nfn f() int = {{ static assert(S == {n}); return S + {sum}; }};\n");
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            parse_and_check(
+                &[("c.ha", src.as_str())],
+                CheckOptions::new(Target::LinuxX64),
+            )
+            .map(|_| ())
+            .map_err(|e| format!("{e}"))
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// `vastart` reads a C-style variadic function's `...`, so it is refused,
+/// at the call, in any other function.
+#[test]
+fn vastart_outside_a_c_variadic_function_is_refused() {
+    let src = "fn f(x: int) int = {\n\tlet ap = vastart();\n\tdefer vaend(ap);\n\treturn x;\n};\n";
+    let err = parse_and_check(&[("va.ha", src)], CheckOptions::new(Target::LinuxAarch64))
+        .map(|_| ())
+        .expect_err("vastart in a function without `...`");
+    let text = format!("{err}");
+    assert!(
+        text.contains("va.ha:2:11:")
+            && text.contains("vastart is only valid in a C-style variadic function"),
+        "{text}"
+    );
+    let ok =
+        "fn g(n: int, ...) int = {\n\tlet ap = vastart();\n\tdefer vaend(ap);\n\treturn n;\n};\n";
+    parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxAarch64))
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// An @init, @fini or @test function takes no parameters, returns void and
+/// is not exported, as the runtime calls it with nothing to pass or receive.
+#[test]
+fn init_fini_and_test_signatures_are_checked() {
+    for (src, msg) in [
+        (
+            "@init fn i(x: int) void = void;\n",
+            "@init, @fini, and @test functions take no parameters",
+        ),
+        (
+            "@fini fn f() int = 0;\n",
+            "@init, @fini, and @test functions must return void",
+        ),
+        (
+            "export @test fn t() void = void;\n",
+            "@init, @fini, and @test functions cannot be exported",
+        ),
+    ] {
+        let err = parse_and_check(&[("s.ha", src)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(src);
+        let text = format!("{err}");
+        assert!(text.contains(msg), "{src}: {text}");
+    }
+    let ok = "@init fn i() void = void;\n@fini fn f() void = void;\n@test fn t() void = void;\n";
+    parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// A hexadecimal float literal rounds once to the nearest double, ties to
+/// even, including below the normal range and past 53 significant bits.
+#[test]
+fn hex_float_literals_round_to_nearest_even() {
+    let src = "static assert(0x1.00000000000008000001p0 == 0x1.0000000000001p0);\n\
+               static assert(0x1.00000000000008p0 == 1.0);\n\
+               static assert(0x1.00000000000018p0 == 0x1.0000000000002p0);\n\
+               static assert(0x1p-1074 > 0.0);\n\
+               static assert(0x1p-1075 == 0.0);\n\
+               static assert(0x1.8p-1075 == 0x1p-1074);\n";
+    parse_and_check(&[("hf.ha", src)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// `never` has no size or alignment, so `size(never)` and `align(never)`
+/// are refused rather than evaluating to 0.
+#[test]
+fn size_and_align_of_never_are_refused() {
+    for src in [
+        "def S: size = size(never);\n",
+        "def A: size = align(never);\n",
+    ] {
+        let err = parse_and_check(&[("n.ha", src)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(src);
+        let text = format!("{err}");
+        assert!(
+            text.contains("n.ha:1:15:") && text.contains("cannot take"),
+            "{text}"
+        );
+    }
+}
+
+/// Nesting is bounded by the shared expression depth limit, each level
+/// charged `NESTING_COST` levels of it: 1,000 nested parentheses, blocks
+/// and embedded structs check, and nesting past the limit is refused with a
+/// diagnostic rather than overflowing the stack.
+#[cfg(feature = "std")]
+#[test]
+fn nesting_is_bounded_by_the_shared_depth_limit() {
+    let n = 1000;
+    let mut embedded = String::from("type s0 = struct { x: int };\n");
+    for i in 1..=n {
+        embedded.push_str(&format!(
+            "type s{i} = struct {{ s{}, y{i}: int }};\n",
+            i - 1
+        ));
+    }
+    embedded.push_str(&format!("fn g(v: s{n}) int = v.x;\n"));
+    let sources = [
+        format!("fn f() int = {}1{};\n", "(".repeat(n), ")".repeat(n)),
+        format!(
+            "fn f() int = {{\n{}yield 1;\n{}return 0;\n}};\n",
+            "if (true) {\n".repeat(n),
+            "};\n".repeat(n)
+        ),
+        embedded,
+    ];
+    let most = crate::hare::parse::depth_limit() as usize;
+    let deep = format!("fn f() int = {}1;\n", "(".repeat(most + 1));
+    // The walks recurse once a level: run them on the stack the CLI grants.
+    let msg = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            for src in &sources {
+                parse_and_check(
+                    &[("n.ha", src.as_str())],
+                    CheckOptions::new(Target::LinuxX64),
+                )
+                .unwrap_or_else(|e| panic!("{e}"));
+            }
+            match parse_and_check(
+                &[("n.ha", deep.as_str())],
+                CheckOptions::new(Target::LinuxX64),
+            ) {
+                Ok(_) => String::from("nesting past the limit checked"),
+                Err(e) => format!("{e}"),
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(
+        msg.contains(&format!("nesting too deep: more than {most} levels")),
+        "{msg}"
+    );
+}
+
+/// A position the parser takes before reading a token is where the token
+/// starts, past the whitespace and comments before it.
+#[test]
+fn parser_positions_point_at_the_token() {
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    let src = "use   // m\n  nosuchmod;\nexport fn main() void = void;\n";
+    let err = parse_and_check(&[("p.ha", src)], opts)
+        .map(|_| ())
+        .expect_err("unknown module");
+    let text = format!("{err}");
+    assert!(
+        text.contains(":2:3: error: could not open module 'nosuchmod'"),
+        "{text}"
+    );
+}
+
+/// A diagnostic names the source it lies in: the importing file for a
+/// module that cannot be opened, the typedef file for an error in it, and
+/// the `-D` definition for an error in that.
+#[test]
+fn diagnostics_name_typedef_files_and_definitions() {
+    let main = "use bad;\nexport fn main() void = { bad::f(); };\n";
+    let check = |opts: CheckOptions| {
+        let err = parse_and_check(&[("m.ha", main)], opts)
+            .map(|_| ())
+            .expect_err(main);
+        format!("{err}")
+    };
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    let text = check(opts.clone());
+    assert!(
+        text.starts_with("m.ha:1:5: error: could not open module 'bad'"),
+        "{text}"
+    );
+    opts.module_tds.insert(
+        String::from("bad"),
+        String::from("export fn f() int = 1 +;\n"),
+    );
+    let text = check(opts.clone());
+    assert!(text.starts_with("<td:bad>:1:24: syntax error"), "{text}");
+    opts.module_tds
+        .insert(String::from("bad"), String::from("export fn f() void;\n"));
+    opts.defines = alloc::vec![String::from("X: int = 1 +")];
+    let text = check(opts);
+    assert!(
+        text.starts_with("-D X: int = 1 +:1:13: syntax error"),
+        "{text}"
+    );
+}
+
+/// A constant array an expansion or a default fills keeps one stored
+/// element and its length: elements read back as written, the typedef
+/// file writes the expansion, and the object holds every element.
+#[test]
+fn a_filled_constant_array_stores_its_written_elements() {
+    let src = "export def A: [1000000]u64 = [1, 7...];\n\
+               static assert(A[0] == 1 && A[1] == 7 && A[999999] == 7);\n\
+               static assert(len(A) == 1000000);\n\
+               export let G: [1000]u32 = [3...];\n";
+    let (hir, td) = parse_and_check(&[("ca.ha", src)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let stored = |name: &str| {
+        hir.symbols
+            .iter()
+            .find(|s| s.ident.last() == name)
+            .and_then(|s| match &s.kind {
+                crate::hare::hir::SymKind::Const { val, .. } => Some(val.clone()),
+                crate::hare::hir::SymKind::Global { init, .. } => init.clone(),
+                _ => None,
+            })
+            .map(|v| match v {
+                crate::hare::hir::ConstVal::Array(arr) => (arr.elems.len(), arr.len),
+                other => panic!("{name}: {other:?}"),
+            })
+    };
+    assert_eq!(stored("A"), Some((2, 1_000_000)));
+    assert_eq!(stored("G"), Some((1, 1000)));
+    assert!(td.contains("[1, 7...]"), "{td}");
+}

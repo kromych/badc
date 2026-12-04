@@ -11,6 +11,7 @@ pub mod lexer;
 pub mod parser;
 pub mod sema;
 pub mod span;
+pub mod stdlib;
 pub mod token;
 pub mod types;
 
@@ -19,6 +20,9 @@ pub use dump::dump_file;
 pub use parser::parse;
 pub use sema::{SemaConfig, SourceUnit, analyze_units, analyze_units_with_config};
 pub use span::{LineCol, LineMap, Span};
+pub use stdlib::{
+    collect_unit_embeds, collect_unit_imports, is_stdlib_module, resolve_stdlib_units,
+};
 
 #[cfg(test)]
 mod tests;

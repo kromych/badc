@@ -174,3 +174,33 @@ fn self_referencing_defaults_and_tags_are_refused() {
         );
     }
 }
+
+#[test]
+fn imports_pull_the_bundled_standard_library_modules() {
+    let file = parse("import std::collections::list;\nfn int main() { return 0; }").unwrap();
+    assert!(
+        collect_unit_imports(&file)
+            .iter()
+            .any(|m| m == "std::collections::list")
+    );
+    let unit = SourceUnit {
+        default_module: String::from("main"),
+        file_name: String::from("main.c3"),
+        external_only: false,
+        file,
+    };
+    let std_units = resolve_stdlib_units(core::slice::from_ref(&unit));
+    let modules: Vec<&str> = std_units
+        .iter()
+        .map(|u| u.default_module.as_str())
+        .collect();
+    assert!(
+        modules.iter().any(|m| m.starts_with("std::collections")),
+        "{modules:?}"
+    );
+    assert!(is_stdlib_module("std::io"));
+    assert!(!is_stdlib_module("app::io"));
+    let mut all = std_units;
+    all.push(unit);
+    analyze_units(&all, crate::c5::codegen::Target::LinuxX64).expect("analyzes with std");
+}

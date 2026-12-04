@@ -1727,6 +1727,74 @@ impl Parser {
             }
         }
         let end = self.expect(&TokenKind::RBrace, "`}`");
+        let mut has_designated = false;
+        let mut has_unnamed = false;
+        let mut reported_dup = false;
+        for (i, el) in elems.iter().enumerate() {
+            if el.is_splat || matches!(el.value.kind, ExprKind::CtVasplat(_)) {
+                continue;
+            }
+            if let Some(ref des) = el.designator {
+                if has_unnamed {
+                    self.err(
+                        el.span,
+                        "Cannot mix named/indexed designators and unnamed values in the same initializer.",
+                    );
+                    break;
+                }
+                has_designated = true;
+                if !reported_dup
+                    && elems[..i].iter().any(|prev| {
+                        !prev.is_splat
+                            && prev
+                                .designator
+                                .as_ref()
+                                .is_some_and(|pd| designators_syntactic_match(des, pd))
+                    })
+                {
+                    self.err(
+                        el.span,
+                        "This element is assigned twice in the same initializer.",
+                    );
+                    reported_dup = true;
+                }
+            } else {
+                if has_designated {
+                    self.err(
+                        el.span,
+                        "Cannot mix named/indexed designators and unnamed values in the same initializer.",
+                    );
+                    break;
+                }
+                has_unnamed = true;
+            }
+        }
         (elems, end)
     }
+}
+
+fn designators_syntactic_match(a: &Designator, b: &Designator) -> bool {
+    let pa: &[Designator] = match a {
+        Designator::Nested(v) => v.as_slice(),
+        s => core::slice::from_ref(s),
+    };
+    let pb: &[Designator] = match b {
+        Designator::Nested(v) => v.as_slice(),
+        s => core::slice::from_ref(s),
+    };
+    if pa.len() != pb.len() {
+        return false;
+    }
+    pa.iter().zip(pb.iter()).all(|(x, y)| match (x, y) {
+        (Designator::Field(f1), Designator::Field(f2)) => f1 == f2,
+        (Designator::Index(e1), Designator::Index(e2)) => const_int_lit_eq(e1, e2),
+        (Designator::IndexRange(l1, h1), Designator::IndexRange(l2, h2)) => {
+            const_int_lit_eq(l1, l2) && const_int_lit_eq(h1, h2)
+        }
+        _ => false,
+    })
+}
+
+fn const_int_lit_eq(a: &Expr, b: &Expr) -> bool {
+    matches!((&a.kind, &b.kind), (ExprKind::IntLit(v1, _), ExprKind::IntLit(v2, _)) if v1 == v2)
 }

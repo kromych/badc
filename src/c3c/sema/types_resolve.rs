@@ -50,33 +50,157 @@ impl Analyzer {
             }
             TypeExprKind::Slice(inner) => {
                 let e = self.resolve_type(inner);
+                if self.has_unresolved_typedef(e) {
+                    if !self.in_defined_probe {
+                        self.pending_array_elem_checks
+                            .push((self.cur_unit_idx, e, te.span));
+                    }
+                } else if !self.is_valid_array_or_slice_elem(e) {
+                    self.fatal_err(
+                        te.span,
+                        format!(
+                            "You cannot form a slice with elements of type '{}'.",
+                            self.types.type_name(e)
+                        ),
+                    );
+                }
                 self.types.make_slice(e)
             }
             TypeExprKind::Array(inner, len_expr) => {
                 let e = self.resolve_type(inner);
-                let len = self
-                    .eval_const_int(len_expr)
-                    .map(|n| n.max(0) as u64)
-                    .unwrap_or_else(|| {
+                if self.has_unresolved_typedef(e) {
+                    if !self.in_defined_probe {
+                        self.pending_array_elem_checks
+                            .push((self.cur_unit_idx, e, te.span));
+                    }
+                } else if !self.is_valid_array_or_slice_elem(e) {
+                    self.fatal_err(
+                        te.span,
+                        format!(
+                            "You cannot form an array with elements of type '{}'.",
+                            self.types.type_name(e)
+                        ),
+                    );
+                } else if !self.in_defined_probe
+                    && !self
+                        .unit_external_only
+                        .get(self.cur_unit_idx)
+                        .copied()
+                        .unwrap_or(false)
+                {
+                    self.pending_array_elem_checks
+                        .push((self.cur_unit_idx, e, te.span));
+                }
+                let len = match self.eval_const_int(len_expr) {
+                    None => {
                         self.err(len_expr.span, "array length must be a constant integer");
-                        0
-                    });
+                        1
+                    }
+                    Some(n) if n < 0 => {
+                        self.err(len_expr.span, "An array may not have a negative length.");
+                        1
+                    }
+                    Some(0) => {
+                        self.err(len_expr.span, "An array may not have zero length.");
+                        1
+                    }
+                    Some(n) => {
+                        let esz = u128::from(self.types.size_of(e).max(1));
+                        if (n as u128).saturating_mul(esz)
+                            > super::validate_types::MAX_TYPE_BYTE_SIZE
+                        {
+                            self.err(te.span, "Type size exceeds maximum allowed size.");
+                            1
+                        } else {
+                            n as u64
+                        }
+                    }
+                };
                 self.types.make_array(e, len)
             }
             TypeExprKind::InferredArray(inner) => {
                 let e = self.resolve_type(inner);
+                if self.has_unresolved_typedef(e) {
+                    if !self.in_defined_probe {
+                        self.pending_array_elem_checks
+                            .push((self.cur_unit_idx, e, te.span));
+                    }
+                } else if !self.is_valid_array_or_slice_elem(e) {
+                    self.fatal_err(
+                        te.span,
+                        format!(
+                            "You cannot form an array with elements of type '{}'.",
+                            self.types.type_name(e)
+                        ),
+                    );
+                }
                 self.types.make_array(e, 0)
             }
             TypeExprKind::Vector(inner, len_expr) => {
                 let e = self.resolve_type(inner);
-                let len = self
-                    .eval_const_int(len_expr)
-                    .map(|n| n.max(1) as u64)
-                    .unwrap_or(1);
+                if self.has_unresolved_typedef(e) {
+                    if !self.pass4_complete {
+                        self.err(te.span, "unresolved typedef in vector type");
+                    }
+                    if !self.in_defined_probe {
+                        self.pending_vector_elem_checks
+                            .push((self.cur_unit_idx, e, te.span));
+                    }
+                } else if !self.is_valid_vector_elem(e) {
+                    self.fatal_err(
+                        te.span,
+                        format!(
+                            "'{}' is not of a vectorizable type.",
+                            self.types.type_name(e)
+                        ),
+                    );
+                }
+                let len = match self.eval_const_int(len_expr) {
+                    None => {
+                        self.err(len_expr.span, "vector width must be a constant integer");
+                        1
+                    }
+                    Some(n) if n < 0 => {
+                        self.err(len_expr.span, "A vector may not have a negative width.");
+                        1
+                    }
+                    Some(0) => {
+                        self.err(len_expr.span, "A vector may not have a zero width.");
+                        1
+                    }
+                    Some(n) => {
+                        let bits = (n as u128)
+                            .saturating_mul(u128::from(self.types.size_of(e).max(1)))
+                            .saturating_mul(8);
+                        if bits > 4096 || n > 4096 {
+                            self.err(te.span, "Vectors with bitsize over 4096 are not supported.");
+                            1
+                        } else {
+                            n as u64
+                        }
+                    }
+                };
                 self.types.make_vector(e, len)
             }
             TypeExprKind::InferredVector(inner) => {
                 let e = self.resolve_type(inner);
+                if self.has_unresolved_typedef(e) {
+                    if !self.pass4_complete {
+                        self.err(te.span, "unresolved typedef in vector type");
+                    }
+                    if !self.in_defined_probe {
+                        self.pending_vector_elem_checks
+                            .push((self.cur_unit_idx, e, te.span));
+                    }
+                } else if !self.is_valid_vector_elem(e) {
+                    self.fatal_err(
+                        te.span,
+                        format!(
+                            "'{}' is not of a vectorizable type.",
+                            self.types.type_name(e)
+                        ),
+                    );
+                }
                 self.types.make_vector(e, 0)
             }
             TypeExprKind::Optional(inner) => {
@@ -322,9 +446,10 @@ impl Analyzer {
                 if amod == "__prelude__" {
                     continue;
                 }
-                if self
+                if let Some(tmpl) = self
                     .generic_items
-                    .contains_key(&(amod.clone(), String::from(item_name)))
+                    .get(&(amod.clone(), String::from(item_name)))
+                    && self.check_generic_item_accessible(&amod, tmpl)
                 {
                     return Some((amod, String::from(item_name)));
                 }
@@ -349,7 +474,10 @@ impl Analyzer {
                         | crate::c3c::ast::TopDecl::Interface(_)
                         | crate::c3c::ast::TopDecl::Alias(_)
                 );
-                if is_type_decl && self.is_module_visible_from_current_unit(gmod, false) {
+                if is_type_decl
+                    && self.is_module_visible_from_current_unit(gmod, false)
+                    && self.check_generic_item_accessible(gmod, tmpl)
+                {
                     return Some((gmod.clone(), String::from(item_name)));
                 }
             }
@@ -367,18 +495,20 @@ impl Analyzer {
         }
         let aliased = self.resolve_module_alias_prefix(raw_prefix);
         let prefix = aliased.as_deref().unwrap_or(raw_prefix);
-        if self
+        if let Some(tmpl) = self
             .generic_items
-            .contains_key(&(String::from(prefix), String::from(item_name)))
+            .get(&(String::from(prefix), String::from(item_name)))
             && self.is_module_visible_from_current_unit(prefix, false)
+            && self.check_generic_item_accessible(prefix, tmpl)
         {
             return Some((String::from(prefix), String::from(item_name)));
         }
         let suffix = format!("::{prefix}");
-        for (mname, iname) in self.generic_items.keys() {
+        for ((mname, iname), tmpl) in &self.generic_items {
             if iname == item_name
                 && mname.ends_with(&suffix)
                 && self.is_module_visible_from_current_unit(mname, false)
+                && self.check_generic_item_accessible(mname, tmpl)
             {
                 return Some((mname.clone(), iname.clone()));
             }
@@ -417,8 +547,9 @@ impl Analyzer {
                     .iter()
                     .any(|imp| mname.as_str() == imp || mname.ends_with(&format!("::{imp}")))
                     || *mname == &self.cur_mod)
-                    && tmpl.sections.iter().any(|(_, sec)| {
+                    && tmpl.sections.iter().any(|(sec_uidx, sec)| {
                         sec.generic_params.len() == generic_args.len()
+                            && self.check_generic_section_accessible(mname, *sec_uidx, &sec.attrs)
                             && sec.decls.iter().any(|d| match d {
                                 crate::c3c::ast::TopDecl::Struct(s) => s.name == tname,
                                 crate::c3c::ast::TopDecl::Alias(a) => a.name == tname,
@@ -443,16 +574,27 @@ impl Analyzer {
     pub(crate) fn find_generic_template(&self, raw_prefix: &str) -> Option<String> {
         let aliased = self.resolve_module_alias_prefix(raw_prefix);
         let prefix = aliased.as_deref().unwrap_or(raw_prefix);
-        if self.generic_templates.contains_key(prefix)
+        if let Some(tmpl) = self.generic_templates.get(prefix)
             && self.is_module_visible_from_current_unit(prefix, false)
+            && tmpl
+                .sections
+                .iter()
+                .any(|(u, s)| self.check_generic_section_accessible(prefix, *u, &s.attrs))
         {
             return Some(String::from(prefix));
         }
         let suffix = format!("::{prefix}");
         self.generic_templates
-            .keys()
-            .find(|k| k.ends_with(&suffix) && self.is_module_visible_from_current_unit(k, false))
-            .cloned()
+            .iter()
+            .find(|(k, tmpl)| {
+                k.ends_with(&suffix)
+                    && self.is_module_visible_from_current_unit(k, false)
+                    && tmpl
+                        .sections
+                        .iter()
+                        .any(|(u, s)| self.check_generic_section_accessible(k, *u, &s.attrs))
+            })
+            .map(|(k, _)| k.clone())
     }
 
     pub(crate) fn lookup_type_in_scope(&self, name: &str) -> Option<TypeId> {
@@ -568,6 +710,21 @@ impl Analyzer {
     }
 
     pub(crate) fn finish_struct_layout(&mut self, mname: &str, tid: TypeId, decl: &StructDecl) {
+        if !self
+            .unit_external_only
+            .get(self.cur_unit_idx)
+            .copied()
+            .unwrap_or(false)
+            && !self.struct_generic_method_fields.contains_key(&tid)
+        {
+            for m in &decl.members {
+                if let StructMember::Field { ty, attrs, .. } = m
+                    && self.attrs_enabled(attrs)
+                {
+                    self.record_struct_generic_field_inst(tid, ty);
+                }
+            }
+        }
         let packed = has_attr(&decl.attrs, "packed");
         let explicit_align = self.eval_align_attr(&decl.attrs, decl.span);
         let qname = format!("{mname}::{}", decl.name);
@@ -897,6 +1054,7 @@ impl Analyzer {
             .as_ref()
             .map(|t| self.resolve_type(t))
             .unwrap_or(TypeId::INT);
+        self.validate_enum_decl_rules(tid, decl, backing);
         let assoc_fields: Vec<(String, TypeId)> = decl
             .assoc_params
             .iter()
@@ -1015,7 +1173,7 @@ impl Analyzer {
         };
     }
 
-    fn resolve_bitstruct_fields(
+    pub(crate) fn resolve_bitstruct_fields(
         &mut self,
         raw: &[crate::c3c::ast::BitstructField],
         backing: TypeId,
@@ -1078,8 +1236,21 @@ impl Analyzer {
     }
 
     pub(crate) fn finish_bitstruct_layout(&mut self, mname: &str, tid: TypeId, bs: &BitstructDecl) {
+        self.check_type_tag_self_ref(&bs.name, &bs.attrs);
         let backing = self.resolve_type(&bs.backing);
-        let fields = self.resolve_bitstruct_fields(&bs.fields, backing);
+        let backing_ok = self.validate_bitstruct_backing(backing, bs.backing.span);
+        let fields = if backing_ok {
+            let resolved = self.resolve_bitstruct_fields(&bs.fields, backing);
+            let exp_attrs = self.expand_attrs(&bs.attrs);
+            self.validate_bitstruct_fields_rules(
+                &bs.fields,
+                &resolved,
+                has_attr(&exp_attrs, "overlap"),
+            );
+            resolved
+        } else {
+            Vec::new()
+        };
         let btags = self.collect_tag_attrs(&bs.attrs);
         if !btags.is_empty() {
             self.type_tags.insert(tid, btags);
@@ -1282,84 +1453,41 @@ impl Analyzer {
             };
         }
 
-        // Vector <-> fixed-size Array of identical length & element representation, or `bool[<N>]` -> `Int[<N>]`.
+        // Vector <-> fixed-size Array of identical length & compatible element type, or `bool[<N>]` -> `Int[<N>]`.
         if let (Some((fe, fl)), Some((te, tl))) = (
             self.types.vector_info(expr.ty),
             self.types.array_info(target_ty),
         ) && fl == tl
-            && self.types.underlying_repr(fe) == self.types.underlying_repr(te)
+            && (fe == te || self.types.is_inline_distinct_subtype(fe, te))
         {
-            let from = expr.ty;
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(expr),
-                    from,
-                    to: target_ty,
-                },
-                ty: target_ty,
-                span,
-            };
+            return self.cast_internal(expr, target_ty);
         }
         if let (Some((fe, fl)), Some((te, tl))) = (
             self.types.array_info(expr.ty),
             self.types.vector_info(target_ty),
         ) && fl == tl
-            && (self.types.underlying_repr(fe) == self.types.underlying_repr(te)
-                || self.can_implicitly_convert(fe, te))
+            && (fe == te || self.can_implicitly_convert(fe, te))
         {
             if self.types.underlying_repr(fe) == self.types.underlying_repr(te) {
-                let from = expr.ty;
-                return TypedExpr {
-                    kind: TypedExprKind::Cast {
-                        expr: Box::new(expr),
-                        from,
-                        to: target_ty,
-                    },
-                    ty: target_ty,
-                    span,
-                };
+                return self.cast_internal(expr, target_ty);
             }
             let src_vec_ty = self.types.make_vector(fe, fl);
-            let as_vec = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: expr.ty,
-                    to: src_vec_ty,
-                    expr: Box::new(expr),
-                },
-                ty: src_vec_ty,
-                span,
-            };
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: src_vec_ty,
-                    to: target_ty,
-                    expr: Box::new(as_vec),
-                },
-                ty: target_ty,
-                span,
-            };
+            let as_vec = self.cast_internal(expr, src_vec_ty);
+            return self.cast_internal(as_vec, target_ty);
         }
-        if let (Some(fe), Some((te, _))) = (
+        if let (Some(fe), Some((te, tl))) = (
             self.types.slice_elem(expr.ty),
             self.types.vector_info(target_ty),
-        ) && (self.types.underlying_repr(fe) == self.types.underlying_repr(te)
-            || self.can_implicitly_convert(fe, te))
+        ) && self.const_slice_len(&expr) == Some(tl)
+            && (fe == te || self.can_implicitly_convert(fe, te))
         {
-            let from = expr.ty;
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(expr),
-                    from,
-                    to: target_ty,
-                },
-                ty: target_ty,
-                span,
-            };
+            return self.cast_internal(expr, target_ty);
         }
-        if let (Some(fe), Some((te, _))) = (
+        if let (Some(fe), Some((te, tl))) = (
             self.types.slice_elem(expr.ty),
             self.types.array_info(target_ty),
-        ) && self.types.underlying_repr(fe) == self.types.underlying_repr(te)
+        ) && self.const_slice_len(&expr) == Some(tl)
+            && (fe == te || self.types.is_inline_distinct_subtype(fe, te))
         {
             let arr_ptr_ty = self.types.make_ptr(target_ty);
             let elem_ptr_ty = self.types.make_ptr(fe);
@@ -1368,15 +1496,7 @@ impl Analyzer {
                 ty: elem_ptr_ty,
                 span,
             };
-            let cast_ptr = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(sptr),
-                    from: elem_ptr_ty,
-                    to: arr_ptr_ty,
-                },
-                ty: arr_ptr_ty,
-                span,
-            };
+            let cast_ptr = self.cast_internal(sptr, arr_ptr_ty);
             return TypedExpr {
                 kind: TypedExprKind::Deref(Box::new(cast_ptr)),
                 ty: target_ty,
@@ -1579,22 +1699,14 @@ impl Analyzer {
             };
         }
 
-        // Vector -> Vector element-wise conversion (same lane count)
-        if let (Some((_, l1)), Some((_, l2))) = (
+        // Vector -> Vector element-wise conversion (same lane count and implicitly convertible elements)
+        if let (Some((e1, l1)), Some((e2, l2))) = (
             self.types.vector_info(expr.ty),
             self.types.vector_info(target_ty),
         ) && l1 == l2
+            && self.can_implicitly_convert(e1, e2)
         {
-            let from = expr.ty;
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(expr),
-                    from,
-                    to: target_ty,
-                },
-                ty: target_ty,
-                span,
-            };
+            return self.cast_internal(expr, target_ty);
         }
 
         // Pointer to derived struct `Child*` -> `Parent*` via `inline` field upcast.
@@ -1605,18 +1717,23 @@ impl Analyzer {
             return self.coerce_ptr_inline_upcast(expr, target_ty, off, span);
         }
 
-        // Numeric / pointer / bool / inline-distinct conversions.
+        // Strict C3 numeric (`Int` / `Float`) implicit conversions (`rule_widen_narrow` + `rule_int_to_float`).
         let from = expr.ty;
+        let uf_num = super::validate_casts::unwrap_inline_numeric(&self.types, from);
+        if matches!(
+            self.types.get(uf_num).kind,
+            TypeKind::Int { .. } | TypeKind::Float { .. }
+        ) && matches!(
+            self.types.get(target_ty).kind,
+            TypeKind::Int { .. } | TypeKind::Float { .. }
+        ) {
+            self.check_implicit_numeric_cast(&expr, target_ty);
+            return self.cast_internal(expr, target_ty);
+        }
+
+        // Pointer / bool / inline-distinct conversions.
         if self.can_implicitly_convert(from, target_ty) {
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(expr),
-                    from,
-                    to: target_ty,
-                },
-                ty: target_ty,
-                span,
-            };
+            return self.cast_internal(expr, target_ty);
         }
         self.err(
             span,
@@ -1976,26 +2093,14 @@ impl Analyzer {
         if let (Some((fe, fl)), Some((te, tl))) =
             (self.types.vector_info(from), self.types.array_info(to))
             && fl == tl
-            && self.types.underlying_repr(fe) == self.types.underlying_repr(te)
+            && (fe == te || self.types.is_inline_distinct_subtype(fe, te))
         {
             return true;
         }
         if let (Some((fe, fl)), Some((te, tl))) =
             (self.types.array_info(from), self.types.vector_info(to))
             && fl == tl
-            && (self.types.underlying_repr(fe) == self.types.underlying_repr(te)
-                || self.can_implicitly_convert_rec(fe, te, depth + 1))
-        {
-            return true;
-        }
-        if let (Some(fe), Some((te, _))) = (self.types.slice_elem(from), self.types.vector_info(to))
-            && (self.types.underlying_repr(fe) == self.types.underlying_repr(te)
-                || self.can_implicitly_convert_rec(fe, te, depth + 1))
-        {
-            return true;
-        }
-        if let (Some(fe), Some((te, _))) = (self.types.slice_elem(from), self.types.array_info(to))
-            && self.types.underlying_repr(fe) == self.types.underlying_repr(te)
+            && (fe == te || self.can_implicitly_convert_rec(fe, te, depth + 1))
         {
             return true;
         }
@@ -2053,13 +2158,13 @@ impl Analyzer {
         if uf == ut {
             return true;
         }
-        // Enums / bitstructs only match themselves or their explicit cast target (or bool in conditions),
+        // Enums / bitstructs only match themselves or their explicit cast target,
         // except `constset : inline T` / `enum : inline T` which implicitly converts to its backing type.
         if let TypeKind::Enum(ref el) = self.types.get(uf).kind {
             if el.is_inline_backing && self.can_implicitly_convert_rec(el.backing, ut, depth + 1) {
                 return true;
             }
-            return self.types.is_bool(ut);
+            return false;
         }
         if matches!(self.types.get(uf).kind, TypeKind::Bitstruct(_))
             || matches!(
@@ -2067,16 +2172,13 @@ impl Analyzer {
                 TypeKind::Enum(_) | TypeKind::Bitstruct(_)
             )
         {
-            return self.types.is_bool(ut);
+            return false;
         }
-        // Integer <-> Integer, Integer -> Float, Integer/Float/Ptr/Fault/Typeid -> Bool.
-        if (self.types.is_int(uf) || self.types.is_bool(uf))
-            && (self.types.is_int(ut) || self.types.is_float(ut) || self.types.is_bool(ut))
+        // Strict C3 numeric widening (`may_convert_int_float`).
+        if (self.types.is_int(uf) || self.types.is_float(uf))
+            && (self.types.is_int(ut) || self.types.is_float(ut))
         {
-            return true;
-        }
-        if self.types.is_float(uf) && (self.types.is_float(ut) || self.types.is_bool(ut)) {
-            return true;
+            return super::validate_casts::may_convert_int_float(&self.types, uf, ut);
         }
         if let (
             TypeKind::FnPtr {
@@ -2093,11 +2195,6 @@ impl Analyzer {
             && *r1 == *r2
             && *p1 == *p2
             && *v1 == *v2
-        {
-            return true;
-        }
-        if matches!(self.types.get(uf).kind, TypeKind::Fault | TypeKind::Typeid)
-            && self.types.is_bool(ut)
         {
             return true;
         }
@@ -2168,14 +2265,6 @@ impl Analyzer {
         {
             return true;
         }
-        if self.types.is_ptr(uf) && self.types.is_bool(ut) {
-            return true;
-        }
-        if (self.types.is_slice(uf) || uf == TypeId::ANY || self.types.is_interface(uf))
-            && self.types.is_bool(ut)
-        {
-            return true;
-        }
         // Canonical C3: `T[] -> void*`, `T[] -> T*`, `T[] -> T[N]*`, `void[] <-> T[]`, `any -> void*`, `Interface -> void*`.
         if let Some(se) = self.types.slice_elem(uf)
             && let Some(pe) = self.types.ptr_elem(ut)
@@ -2212,7 +2301,7 @@ impl Analyzer {
             {
                 return r1 == r2 && p1 == p2 && v1 == v2;
             }
-            return ut == TypeId::VOID_PTR || self.types.is_bool(ut);
+            return ut == TypeId::VOID_PTR;
         }
         if let (TypeKind::Vector { elem: e1, len: l1 }, TypeKind::Vector { elem: e2, len: 0 }) =
             (&self.types.get(uf).kind, &self.types.get(ut).kind)

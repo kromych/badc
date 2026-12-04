@@ -50,14 +50,22 @@ impl Analyzer {
         let prev_ginit = self.in_global_init;
         self.in_global_init = true;
         let checked = self.check_expr(init_expr, if is_zero_inferred { None } else { Some(gty) });
-        if is_zero_inferred
-            && self
-                .types
-                .array_info(checked.ty)
-                .is_some_and(|(_, n)| n > 0)
-        {
-            gty = checked.ty;
-            self.globals[gid.0 as usize].ty = gty;
+        if is_zero_inferred {
+            if let Some((_, n)) = self.types.array_info(checked.ty)
+                && n > 0
+            {
+                gty = if self.types.is_vector(gty) {
+                    let elem = self.types.vector_info(gty).map_or(TypeId::INT, |(e, _)| e);
+                    self.types.make_vector(elem, n)
+                } else {
+                    let elem = self.types.array_info(gty).map_or(TypeId::INT, |(e, _)| e);
+                    self.types.make_array(elem, n)
+                };
+                self.globals[gid.0 as usize].ty = gty;
+            } else {
+                let is_vec = self.types.is_vector(gty);
+                let _ = self.check_inferred_seq_len(0, is_vec, decl.span);
+            }
         }
         let coerced = self.coerce_expr(checked, gty);
         self.in_global_init = prev_ginit;
@@ -670,18 +678,27 @@ impl Analyzer {
                     }
                 }
                 let mut out = Vec::new();
-                for _ in 0..65536 {
+                for iter in 0..=65536 {
                     if let Some(c) = cond {
+                        let err_c = self.errors.len();
                         let ok = self
                             .eval_const_expr(c)
                             .map(|v| const_is_truthy(&v))
                             .unwrap_or(false);
-                        if !ok {
+                        if self.errors.len() > err_c || !ok {
                             break;
                         }
                     }
+                    if iter == 65536 {
+                        self.err(span, "Too many iterations in '$for'.");
+                        break;
+                    }
+                    let err_before = self.errors.len();
                     for s in body {
                         out.push(self.check_stmt(s));
+                    }
+                    if self.errors.len() > err_before {
+                        break;
                     }
                     if let Some(st) = step {
                         self.exec_ct_step(st);
@@ -942,9 +959,19 @@ impl Analyzer {
                 }
             };
             if is_vec {
-                self.types.make_vector(elem_ty, len.max(1))
+                let checked_len = if init.is_some() {
+                    self.check_inferred_seq_len(len, true, te.span)
+                } else {
+                    len.max(1)
+                };
+                self.types.make_vector(elem_ty, checked_len)
             } else {
-                self.types.make_array(elem_ty, len)
+                let checked_len = if init.is_some() {
+                    self.check_inferred_seq_len(len, false, te.span)
+                } else {
+                    len
+                };
+                self.types.make_array(elem_ty, checked_len)
             }
         } else {
             self.resolve_type(te)
@@ -1373,6 +1400,7 @@ impl Analyzer {
         if let Some(target) = self.macro_ret_stack.last() {
             let exit_label = target.exit_label;
             let want_ty = target.expected_ty.or(target.result_ty);
+            let caller_hint = target.caller_hint;
             return match opt_e {
                 None => {
                     if let Some(t) = self.macro_ret_stack.last_mut() {
@@ -1409,8 +1437,17 @@ impl Analyzer {
                     }
                     let hint = if cur_expected.is_none() && pre_result == Some(void_opt) {
                         None
-                    } else {
+                    } else if want_ty.is_some() {
                         want_ty
+                    } else if matches!(
+                        e.kind,
+                        crate::c3c::ast::ExprKind::InitList(_)
+                            | crate::c3c::ast::ExprKind::OptionalFault(_)
+                            | crate::c3c::ast::ExprKind::Lambda { .. }
+                    ) {
+                        caller_hint
+                    } else {
+                        None
                     };
                     let checked = self.check_expr(e, hint);
                     let cur_result = self.macro_ret_stack.last().and_then(|t| t.result_ty);
@@ -1690,14 +1727,11 @@ impl Analyzer {
                     let ex_ce = self.check_expr(ex, Some(TypeId::BOOL));
                     self.coerce_to_bool(ex_ce)
                 } else {
-                    self.coerce_expr(
-                        TypedExpr {
-                            kind: TypedExprKind::Local(lid),
-                            ty: vty,
-                            span: expr.span,
-                        },
-                        TypeId::BOOL,
-                    )
+                    self.coerce_to_bool(TypedExpr {
+                        kind: TypedExprKind::Local(lid),
+                        ty: vty,
+                        span: expr.span,
+                    })
                 };
                 TypedExpr {
                     kind: TypedExprKind::BlockExpr {
@@ -1985,14 +2019,11 @@ impl Analyzer {
                     let ex_ce = self.check_expr(ex, Some(TypeId::BOOL));
                     self.coerce_to_bool(ex_ce)
                 } else {
-                    self.coerce_expr(
-                        TypedExpr {
-                            kind: TypedExprKind::Local(lid),
-                            ty: vty,
-                            span: expr.span,
-                        },
-                        TypeId::BOOL,
-                    )
+                    self.coerce_to_bool(TypedExpr {
+                        kind: TypedExprKind::Local(lid),
+                        ty: vty,
+                        span: expr.span,
+                    })
                 };
                 TypedExpr {
                     kind: TypedExprKind::BlockExpr {
@@ -2132,6 +2163,12 @@ impl Analyzer {
         };
         let coll = self.check_expr(collection, coll_expected);
         let coll_ty = coll.ty;
+        if self.is_fam_array_type(self.types.unwrap_distinct(coll_ty)) {
+            self.err(
+                collection.span,
+                "It is not possible to enumerate over a flexible array member.",
+            );
+        }
         // For fixed arrays / operator containers that are lvalues, store a pointer instead of
         // copying so `foreach (&x : arr)` mutates in place and `@operator(&[])` takes `&self`.
         let capture_by_ptr = (self.types.array_info(coll_ty).is_some()
@@ -2270,7 +2307,21 @@ impl Analyzer {
                 .as_ref()
                 .map(|t| self.resolve_type(t))
                 .or(op_idx_ty)
-                .unwrap_or(TypeId::USZ);
+                .unwrap_or(TypeId::ISZ);
+            if !self.types.is_int(ity)
+                && !matches!(
+                    self.types.get(self.types.unwrap_distinct(ity)).kind,
+                    crate::c3c::types::TypeKind::Enum(_)
+                )
+            {
+                self.err(
+                    span,
+                    format!(
+                        "Index variable must be an integer or enum type, not '{}'.",
+                        self.types.type_name(ity)
+                    ),
+                );
+            }
             let user_idx = self.alloc_local(idx_name.clone(), ity, false);
             self.bind_local(idx_name.clone(), user_idx);
             let raw_idx = TypedExpr {
@@ -2278,22 +2329,7 @@ impl Analyzer {
                 ty: TypeId::USZ,
                 span,
             };
-            let val = if matches!(
-                self.types.get(self.types.unwrap_distinct(ity)).kind,
-                crate::c3c::types::TypeKind::Enum(_)
-            ) {
-                TypedExpr {
-                    kind: TypedExprKind::Cast {
-                        expr: Box::new(raw_idx),
-                        from: TypeId::USZ,
-                        to: ity,
-                    },
-                    ty: ity,
-                    span,
-                }
-            } else {
-                self.coerce_expr(raw_idx, ity)
-            };
+            let val = self.cast_internal(raw_idx, ity);
             body_prefix.push(TypedStmt {
                 kind: TypedStmtKind::VarInit {
                     local: user_idx,
@@ -2524,18 +2560,22 @@ impl Analyzer {
             if let Some((is_ref_op, op_fid)) = chosen {
                 let len_call =
                     self.build_operator_call(len_fid, eff_expr.clone(), Vec::new(), span);
-                let len = self.coerce_expr(len_call, TypeId::USZ);
+                let len = self.cast_internal(len_call, TypeId::USZ);
                 let op_ret = self.fn_sigs[op_fid.0 as usize].ret;
-                let op_idx_ty = self.fn_sigs[op_fid.0 as usize]
-                    .params
-                    .get(1)
-                    .map(|p| p.ty)
-                    .filter(|&t| {
-                        matches!(
-                            self.types.get(self.types.unwrap_distinct(t)).kind,
-                            crate::c3c::types::TypeKind::Enum(_)
-                        )
-                    });
+                let raw_op_idx_ty = self.fn_sigs[op_fid.0 as usize].params.get(1).map(|p| p.ty);
+                if let Some(pt) = raw_op_idx_ty
+                    && !self.types.is_int(pt)
+                    && !matches!(
+                        self.types.get(self.types.unwrap_distinct(pt)).kind,
+                        crate::c3c::types::TypeKind::Enum(_)
+                    )
+                {
+                    self.err(
+                        span,
+                        "Only types indexed by integers or enums may be used with 'foreach'.",
+                    );
+                }
+                let op_idx_ty = raw_op_idx_ty;
                 let elem = if is_ref_op {
                     self.types.ptr_elem(op_ret).unwrap_or(op_ret)
                 } else {
@@ -2557,7 +2597,7 @@ impl Analyzer {
                 .lookup_field(eff_ty, "size")
                 .or_else(|| self.types.lookup_field(eff_ty, "len"))
         {
-            let len = self.coerce_expr(
+            let len = self.cast_internal(
                 TypedExpr {
                     kind: TypedExprKind::Field {
                         base: Box::new(eff_expr.clone()),

@@ -1275,7 +1275,7 @@ impl Analyzer {
             };
             for i in 0..len.min(64) {
                 let bit = self.vec_lane_expr((mlid, mty), TypeId::BOOL, len, i, span);
-                let bit_u = self.coerce_expr(bit, out_ty);
+                let bit_u = self.cast_internal(bit, out_ty);
                 let shifted = TypedExpr {
                     kind: TypedExprKind::Binary {
                         op: BinaryOp::Shl,
@@ -1299,17 +1299,44 @@ impl Analyzer {
                     span,
                 };
             }
+            let out_lid = self.alloc_local(String::from("__m2i_out"), out_ty, false);
+            let out_ref = TypedExpr {
+                kind: TypedExprKind::Local(out_lid),
+                ty: out_ty,
+                span,
+            };
             return Some(TypedExpr {
                 kind: TypedExprKind::BlockExpr {
-                    stmts: alloc::vec![TypedStmt {
-                        kind: TypedStmtKind::VarInit {
-                            local: mlid,
-                            init: Some(m),
-                            zero_init: false,
+                    stmts: alloc::vec![
+                        TypedStmt {
+                            kind: TypedStmtKind::VarInit {
+                                local: mlid,
+                                init: Some(m),
+                                zero_init: false,
+                            },
+                            span,
                         },
-                        span,
-                    }],
-                    value: Some(Box::new(acc)),
+                        TypedStmt {
+                            kind: TypedStmtKind::VarInit {
+                                local: out_lid,
+                                init: None,
+                                zero_init: true,
+                            },
+                            span,
+                        },
+                        TypedStmt {
+                            kind: TypedStmtKind::Expr(TypedExpr {
+                                kind: TypedExprKind::Assign {
+                                    lhs: Box::new(out_ref.clone()),
+                                    rhs: Box::new(acc),
+                                },
+                                ty: out_ty,
+                                span,
+                            }),
+                            span,
+                        },
+                    ],
+                    value: Some(Box::new(out_ref)),
                 },
                 ty: out_ty,
                 span,
@@ -1353,7 +1380,7 @@ impl Analyzer {
                     ty: vty,
                     span,
                 };
-                lanes.push(self.coerce_expr(bit, TypeId::BOOL));
+                lanes.push(self.coerce_to_bool(bit));
             }
             let out_ty = self.types.make_vector(TypeId::BOOL, len);
             return Some(TypedExpr {
@@ -1817,13 +1844,26 @@ impl Analyzer {
         if name == "neg" {
             let a0 = targs.remove(0);
             let ty = a0.ty;
-            return TypedExpr {
+            let raw = TypedExpr {
                 kind: TypedExprKind::Unary {
                     op: crate::c3c::hir::TypedUnaryOp::Neg,
                     expr: Box::new(a0),
                 },
                 ty,
                 span,
+            };
+            return if !self.types.is_aggregate(ty) {
+                TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        expr: Box::new(raw),
+                        from: ty,
+                        to: ty,
+                    },
+                    ty,
+                    span,
+                }
+            } else {
+                raw
             };
         }
         if matches!(name, "add" | "sub" | "mul" | "div")
@@ -1844,7 +1884,7 @@ impl Analyzer {
                 "div" => BinaryOp::Div,
                 _ => BinaryOp::Mod,
             };
-            return TypedExpr {
+            let raw = TypedExpr {
                 kind: TypedExprKind::Binary {
                     op,
                     lhs: Box::new(a0),
@@ -1852,6 +1892,19 @@ impl Analyzer {
                 },
                 ty,
                 span,
+            };
+            return if !self.types.is_aggregate(ty) {
+                TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        expr: Box::new(raw),
+                        from: ty,
+                        to: ty,
+                    },
+                    ty,
+                    span,
+                }
+            } else {
+                raw
             };
         }
 

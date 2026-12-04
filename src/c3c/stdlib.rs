@@ -409,7 +409,7 @@ macro uint? uint.overflow_mul(self, uint y) { uint o; if ($$overflow_mul(self, y
 macro long? long.overflow_mul(self, long y) { long o; if ($$overflow_mul(self, y, &o)) return OVERFLOW~; return o; }
 macro ulong? ulong.overflow_mul(self, ulong y) { ulong o; if ($$overflow_mul(self, y, &o)) return OVERFLOW~; return o; }
 
-macro int bool[<*>].mask_to_int(self) => $$mask_to_int(self);
+macro bool[<*>].mask_to_int(self) => $$mask_to_int(self);
 macro bool bool[<*>].and(self) => $$reduce_and(self);
 macro bool bool[<*>].or(self) => $$reduce_or(self);
 macro bool[<*>] bool[<*>].comp_eq(bool[<*>] x, bool[<*>] y) => $$veccompeq(x, y);

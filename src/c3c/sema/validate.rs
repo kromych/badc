@@ -873,16 +873,16 @@ impl Analyzer {
         }
         let is_weak = has_attr(&al.attrs, "weak") || has_attr(sec_attrs, "weak");
         let vis = visibility_of(&al.attrs, sec_attrs);
-        if !is_weak
-            && vis != Visibility::Local
-            && self
+        if !is_weak && vis != Visibility::Local && !self.generic_inst_mods.contains(mname) {
+            if !self
                 .declared_mod_types
-                .contains(&(String::from(mname), al.name.clone()))
-        {
-            self.err(
-                al.span,
-                format!("Alias `{}` would shadow a previous declaration.", al.name),
-            );
+                .insert((String::from(mname), al.name.clone()))
+            {
+                self.err(
+                    al.span,
+                    format!("'{}' would shadow a previous declaration.", al.name),
+                );
+            }
         }
         let is_type_name = is_type_ident_name(&al.name);
         let is_const_name = !al.name.starts_with('@') && is_valid_const_name(&al.name);

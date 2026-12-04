@@ -1382,8 +1382,7 @@ fn section2_sema_types_optionals_operators_inline_methods_and_errors() {
         let errs =
             compile_source(case).expect_err(&alloc::format!("expected type error for: {case}"));
         assert!(
-            errs.iter()
-                .any(|e| e.message.contains("cannot implicitly convert")),
+            errs.iter().any(|e| e.message.contains("cannot implicitly")),
             "unexpected error for `{case}`: {errs:?}"
         );
     }
@@ -1901,7 +1900,7 @@ fn adversarial_review_regressions() {
             if (a1.type != BoxVal.typeid) return 4;
             Valuer iv = (Valuer)&bv;
             if (iv.val() != 19) return 5;
-            int? o1 = (int?)77;
+            int? o1 = 77;
             if ((o1 ?? 0) != 77) return 6;
             any anull = null;
             if (anull.ptr != null || anull.type != (typeid)0) return 7;

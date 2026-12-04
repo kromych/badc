@@ -1137,8 +1137,8 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let emit_raw = |this: &mut Self, lv: TypedExpr, rv: TypedExpr| {
-            let lc = this.coerce_expr(lv, result_ty);
-            let rc = this.coerce_expr(rv, shift_ty);
+            let lc = this.cast_internal(lv, result_ty);
+            let rc = this.cast_internal(rv, shift_ty);
             TypedExpr {
                 kind: TypedExprKind::Binary {
                     op,
@@ -1220,9 +1220,32 @@ impl Analyzer {
         len: u64,
         span: Span,
     ) -> TypedExpr {
+        let coerce_shift_rhs = |this: &mut Self, rhs: TypedExpr| -> TypedExpr {
+            if rhs.ty == vty {
+                return rhs;
+            }
+            if this
+                .types
+                .vector_info(rhs.ty)
+                .is_some_and(|(_, rl)| rl == len)
+            {
+                return this.cast_internal(rhs, vty);
+            }
+            if let Some((ve, _)) = this.types.vector_info(vty)
+                && this.types.is_int(this.types.underlying_repr(rhs.ty))
+            {
+                let sc = this.cast_internal(rhs, ve);
+                return TypedExpr {
+                    kind: TypedExprKind::VectorSplat(Box::new(sc)),
+                    ty: vty,
+                    span,
+                };
+            }
+            this.coerce_expr(rhs, vty)
+        };
         if !self.safe_mode_panic_enabled() {
             let lv = self.coerce_expr(l, vty);
-            let rv = self.coerce_expr(r, vty);
+            let rv = coerce_shift_rhs(self, r);
             return TypedExpr {
                 kind: TypedExprKind::Binary {
                     op,
@@ -1297,7 +1320,7 @@ impl Analyzer {
             stmts.push(chk);
         }
         let lv = self.coerce_expr(lref, vty);
-        let rv = self.coerce_expr(rref, vty);
+        let rv = coerce_shift_rhs(self, rref);
         TypedExpr {
             kind: TypedExprKind::BlockExpr {
                 stmts,
@@ -1331,23 +1354,7 @@ impl Analyzer {
             _ => None,
         };
         let coerce_to_isz = |this: &mut Self, ix: TypedExpr| -> TypedExpr {
-            if matches!(
-                this.types.get(this.types.unwrap_distinct(ix.ty)).kind,
-                TypeKind::Enum(_)
-            ) {
-                let from = ix.ty;
-                TypedExpr {
-                    kind: TypedExprKind::Cast {
-                        expr: Box::new(ix),
-                        from,
-                        to: TypeId::ISZ,
-                    },
-                    ty: TypeId::ISZ,
-                    span,
-                }
-            } else {
-                this.coerce_expr(ix, TypeId::ISZ)
-            }
+            this.coerce_index_expr(ix, TypeId::ISZ, false)
         };
         // Fast path: compile-time in-bounds constant index on fixed-length array/vector.
         if let Some(n) = len_const {
@@ -1371,7 +1378,7 @@ impl Analyzer {
             }
         }
         let mut stmts = Vec::new();
-        let len_usz = self.coerce_expr(len_expr, TypeId::USZ);
+        let len_usz = self.cast_internal(len_expr, TypeId::USZ);
         let len_ref = if matches!(len_usz.kind, TypedExprKind::Const(_)) {
             len_usz
         } else {
@@ -1393,7 +1400,7 @@ impl Analyzer {
 
         if from_end {
             let idx_isz = coerce_to_isz(self, raw_idx);
-            let len_isz = self.coerce_expr(len_ref.clone(), TypeId::ISZ);
+            let len_isz = self.cast_internal(len_ref.clone(), TypeId::ISZ);
             let diff = TypedExpr {
                 kind: TypedExprKind::Binary {
                     op: BinaryOp::Sub,
@@ -1445,7 +1452,7 @@ impl Analyzer {
                 },
                 span,
             });
-            let fref_usz = self.coerce_expr(fref.clone(), TypeId::USZ);
+            let fref_usz = self.cast_internal(fref.clone(), TypeId::USZ);
             let is_oob = TypedExpr {
                 kind: TypedExprKind::Binary {
                     op: BinaryOp::Ge,
@@ -1519,22 +1526,7 @@ impl Analyzer {
                 span,
             });
         }
-        let iref_usz = if matches!(
-            self.types.get(self.types.unwrap_distinct(rty)).kind,
-            TypeKind::Enum(_)
-        ) {
-            TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(iref.clone()),
-                    from: rty,
-                    to: TypeId::USZ,
-                },
-                ty: TypeId::USZ,
-                span,
-            }
-        } else {
-            self.coerce_expr(iref.clone(), TypeId::USZ)
-        };
+        let iref_usz = self.cast_internal(iref.clone(), TypeId::USZ);
         let is_oob = TypedExpr {
             kind: TypedExprKind::Binary {
                 op: BinaryOp::Ge,
@@ -1575,8 +1567,8 @@ impl Analyzer {
         let rty = raw_start.ty;
         let is_signed = self.types.int_info(rty).is_some_and(|(_, s)| s);
         let lo_isz = if start_from_end {
-            let t_isz = self.coerce_expr(total_len.clone(), TypeId::ISZ);
-            let s_isz = self.coerce_expr(raw_start, TypeId::ISZ);
+            let t_isz = self.cast_internal(total_len.clone(), TypeId::ISZ);
+            let s_isz = self.coerce_index_expr(raw_start, TypeId::ISZ, false);
             TypedExpr {
                 kind: TypedExprKind::Binary {
                     op: BinaryOp::Sub,
@@ -1587,9 +1579,9 @@ impl Analyzer {
                 span,
             }
         } else if is_signed {
-            self.coerce_expr(raw_start, TypeId::ISZ)
+            self.coerce_index_expr(raw_start, TypeId::ISZ, false)
         } else {
-            let s_usz = self.coerce_expr(raw_start, TypeId::USZ);
+            let s_usz = self.coerce_index_expr(raw_start, TypeId::USZ, false);
             if has_known_len && self.safe_mode_panic_enabled() {
                 let slid = self.alloc_local(String::from("__sl_lo_u"), TypeId::USZ, false);
                 let sref = TypedExpr {
@@ -1676,7 +1668,7 @@ impl Analyzer {
                 },
                 span,
             });
-            let sref_usz = self.coerce_expr(sref.clone(), TypeId::USZ);
+            let sref_usz = self.cast_internal(sref.clone(), TypeId::USZ);
             let gt_len = TypedExpr {
                 kind: TypedExprKind::Binary {
                     op: BinaryOp::Gt,
@@ -1702,7 +1694,7 @@ impl Analyzer {
                 span,
             });
         }
-        let sref_usz = self.coerce_expr(sref, TypeId::USZ);
+        let sref_usz = self.cast_internal(sref, TypeId::USZ);
         (stmts, sref_usz)
     }
 
@@ -1722,8 +1714,8 @@ impl Analyzer {
         let is_signed = self.types.int_info(rty).is_some_and(|(_, s)| s);
         if is_len {
             let (eff_end, eff_ty, eff_signed) = if end_from_end {
-                let t_isz = self.coerce_expr(total_len.clone(), TypeId::ISZ);
-                let e_isz = self.coerce_expr(raw_end, TypeId::ISZ);
+                let t_isz = self.cast_internal(total_len.clone(), TypeId::ISZ);
+                let e_isz = self.coerce_index_expr(raw_end, TypeId::ISZ, true);
                 (
                     TypedExpr {
                         kind: TypedExprKind::Binary {
@@ -1738,6 +1730,7 @@ impl Analyzer {
                     true,
                 )
             } else {
+                let _ = self.coerce_index_expr(raw_end.clone(), TypeId::ISZ, true);
                 (raw_end, rty, is_signed)
             };
             let len_lid = self.alloc_local(String::from("__sl_len_v"), eff_ty, false);
@@ -1786,7 +1779,7 @@ impl Analyzer {
                     });
                 }
                 if has_known_len {
-                    let l_usz = self.coerce_expr(len_ref.clone(), TypeId::USZ);
+                    let l_usz = self.cast_internal(len_ref.clone(), TypeId::USZ);
                     let sum = TypedExpr {
                         kind: TypedExprKind::Binary {
                             op: BinaryOp::Add,
@@ -1837,14 +1830,14 @@ impl Analyzer {
                     });
                 }
             }
-            let out = self.coerce_expr(len_ref, TypeId::USZ);
+            let out = self.cast_internal(len_ref, TypeId::USZ);
             return (stmts, out);
         }
 
         // Range end `arr[lo..hi]` (inclusive `hi`).
         let hi_isz = if end_from_end {
-            let t_isz = self.coerce_expr(total_len.clone(), TypeId::ISZ);
-            let e_isz = self.coerce_expr(raw_end, TypeId::ISZ);
+            let t_isz = self.cast_internal(total_len.clone(), TypeId::ISZ);
+            let e_isz = self.coerce_index_expr(raw_end, TypeId::ISZ, false);
             TypedExpr {
                 kind: TypedExprKind::Binary {
                     op: BinaryOp::Sub,
@@ -1855,7 +1848,7 @@ impl Analyzer {
                 span,
             }
         } else {
-            self.coerce_expr(raw_end, TypeId::ISZ)
+            self.coerce_index_expr(raw_end, TypeId::ISZ, false)
         };
         let hlid = self.alloc_local(String::from("__sl_hi_s"), TypeId::ISZ, false);
         let href = TypedExpr {
@@ -1871,7 +1864,7 @@ impl Analyzer {
             },
             span,
         });
-        let lo_isz = self.coerce_expr(lo_usz.clone(), TypeId::ISZ);
+        let lo_isz = self.cast_internal(lo_usz.clone(), TypeId::ISZ);
         let hi_plus_1 = TypedExpr {
             kind: TypedExprKind::Binary {
                 op: BinaryOp::Add,
@@ -1910,7 +1903,7 @@ impl Analyzer {
                 },
                 span,
             });
-            let total_isz = self.coerce_expr(total_len.clone(), TypeId::ISZ);
+            let total_isz = self.cast_internal(total_len.clone(), TypeId::ISZ);
             let non_empty = TypedExpr {
                 kind: TypedExprKind::Binary {
                     op: BinaryOp::Gt,
@@ -1963,7 +1956,7 @@ impl Analyzer {
             ty: TypeId::ISZ,
             span,
         };
-        let len_usz = self.coerce_expr(len_isz, TypeId::USZ);
+        let len_usz = self.cast_internal(len_isz, TypeId::USZ);
         (stmts, len_usz)
     }
 

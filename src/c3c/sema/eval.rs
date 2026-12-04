@@ -367,11 +367,11 @@ impl Analyzer {
             }
             ExprKind::CtSizeof(inner) => {
                 let tid = self.resolve_type_or_expr_type(inner);
-                Some(ConstVal::Uint(u128::from(self.types.size_of(tid))))
+                Some(ConstVal::Int(i128::from(self.types.size_of(tid))))
             }
             ExprKind::CtAlignof(inner) => {
                 let tid = self.resolve_type_or_expr_type(inner);
-                Some(ConstVal::Uint(u128::from(self.types.align_of(tid))))
+                Some(ConstVal::Int(i128::from(self.types.align_of(tid))))
             }
             ExprKind::CtDefined(inner) => Some(ConstVal::Bool(
                 inner.iter().all(|e| self.eval_is_defined(e)),
@@ -504,8 +504,16 @@ impl Analyzer {
                 let target = if let crate::c3c::ast::TypeExprKind::InferredArray(ref ete) = ty.kind
                 {
                     let ety = self.resolve_type(ete);
-                    let len = self.infer_init_array_len(sub);
-                    self.types.make_array(ety, len)
+                    let mut len = self.infer_init_array_len(sub);
+                    if len == 0 && !matches!(sub.kind, ExprKind::InitList(_)) {
+                        if let Some((sty, _)) = self.eval_const_typed(sub)
+                            && let Some((_, n)) = self.types.array_info(sty)
+                        {
+                            len = n;
+                        }
+                    }
+                    let checked = self.check_inferred_seq_len(len, false, ty.span);
+                    self.types.make_array(ety, checked)
                 } else {
                     self.resolve_type(ty)
                 };
@@ -513,6 +521,9 @@ impl Analyzer {
                     return self.eval_const_for_type(sub, target);
                 }
                 let (src_ty, v) = self.eval_const_typed(sub)?;
+                if let ConstVal::List(ref items) = v {
+                    self.validate_ct_list_cast(items, target, expr.span);
+                }
                 self.cast_const_val_from(Some(src_ty), v, target)
             }
             ExprKind::InitList(elems) => {
@@ -895,11 +906,24 @@ impl Analyzer {
         if args.len() == 1
             && let Some(enum_ty) = self.resolve_enum_type_prop_callee(callee, "from_ordinal")
             && let Some(ord) = self.eval_const_int(&args[0].value)
-            && ord >= 0
-            && let TypeKind::Enum(ref el) = self.types.get(enum_ty).kind
-            && let Some(v) = el.variants.get(ord as usize)
+            && let TypeKind::Enum(ref el) = self.types.get(enum_ty).kind.clone()
         {
-            return Some(ConstVal::Int(v.value));
+            if ord < 0 {
+                self.err(
+                    args[0].span,
+                    "'from_ordinal' doesn't work on negative numbers.",
+                );
+                return None;
+            }
+            if let Some(v) = el.variants.get(ord as usize) {
+                return Some(ConstVal::Int(v.value));
+            }
+            let max_ord = el.variants.len().saturating_sub(1);
+            self.err(
+                args[0].span,
+                format!("The ordinal '{ord}' exceeds the max ordinal '{max_ord}'."),
+            );
+            return None;
         }
         if self.macro_depth < 32
             && let Some((mmod, mdecl)) = self.resolve_macro_callee(callee, span)
@@ -1476,6 +1500,21 @@ impl Analyzer {
     }
 
     fn eval_const_field(&mut self, base: &Expr, name: &str) -> Option<ConstVal> {
+        if let ExprKind::Cast { ty, .. } = &base.kind {
+            let err_mark = self.errors.len();
+            let cty = self.resolve_type(ty);
+            self.errors.truncate(err_mark);
+            if matches!(
+                self.types.get(self.types.unwrap_distinct(cty)).kind,
+                TypeKind::Bitstruct(_)
+            ) {
+                self.err(
+                    base.span,
+                    "This expression cannot be evaluated at compile time.",
+                );
+                return None;
+            }
+        }
         let resolved_ct_name: Option<String> = if name.starts_with('$') {
             match self.ct_var_env.get(name) {
                 Some(ConstVal::String(b) | ConstVal::Bytes(b)) => {
@@ -1802,6 +1841,9 @@ impl Analyzer {
         method_name: &str,
         key_expr: &Expr,
     ) -> Option<ConstVal> {
+        if self.in_top_level_ct_expand {
+            self.ct_expand_queried_types.insert(tid);
+        }
         let attrs = self
             .type_tags
             .get(&tid)
@@ -1980,8 +2022,8 @@ impl Analyzer {
     pub(crate) fn eval_type_prop_const(&mut self, tid: TypeId, prop: &str) -> Option<ConstVal> {
         let unw = self.types.unwrap_distinct(tid);
         match prop {
-            "sizeof" | "size" => Some(ConstVal::Uint(u128::from(self.types.size_of(tid)))),
-            "alignof" | "alignment" => Some(ConstVal::Uint(u128::from(self.types.align_of(tid)))),
+            "sizeof" | "size" => Some(ConstVal::Int(i128::from(self.types.size_of(tid)))),
+            "alignof" | "alignment" => Some(ConstVal::Int(i128::from(self.types.align_of(tid)))),
             "typeid" | "type" => Some(ConstVal::Typeid(self.types.stable_typeid(tid))),
             "param_struct" => {
                 let stid = self.get_or_build_param_struct_for_type(tid)?;
@@ -3097,6 +3139,16 @@ impl Analyzer {
                     && self.lookup_enum_variant_const(tid, prop).is_some()
                 {
                     tid
+                } else if matches!(prop.as_str(), "min" | "max" | "inf" | "nan") {
+                    match &self.types.get(tid).kind {
+                        TypeKind::Enum(e) if !e.is_constset => e.backing,
+                        _ => tid,
+                    }
+                } else if matches!(
+                    prop.as_str(),
+                    "sizeof" | "size" | "alignof" | "alignment" | "len" | "elements"
+                ) {
+                    TypeId::ISZ
                 } else {
                     self.const_default_type(&cv)
                 };
@@ -4262,6 +4314,14 @@ impl Analyzer {
         elems: &[crate::c3c::ast::InitElem],
         ty: TypeId,
     ) -> Option<Vec<u8>> {
+        if elems.iter().any(|e| e.designator.is_some()) {
+            let err_mark = self.errors.len();
+            self.validate_init_list_designators(elems, ty);
+            if self.errors.len() > err_mark {
+                self.errors.truncate(err_mark);
+                return None;
+            }
+        }
         let sz_u64 = self.types.size_of(ty);
         if sz_u64 > 16 * 1024 * 1024 {
             return None;
@@ -4386,6 +4446,13 @@ impl Analyzer {
                 Some(buf)
             }
             TypeKind::Array { elem: ety, len } | TypeKind::Vector { elem: ety, len } => {
+                if !elems.is_empty()
+                    && len > 0
+                    && elems.iter().all(|e| e.designator.is_none() && !e.is_splat)
+                    && (elems.len() as u64) != len
+                {
+                    return None;
+                }
                 let esz = self.types.size_of(ety) as usize;
                 let mut idx = 0usize;
                 for item in elems {
@@ -4490,6 +4557,16 @@ impl Analyzer {
                                     is_bigendian: b.is_bigendian,
                                 };
                                 next_states.push((cur_off, *fty, Some(bf)));
+                            }
+                        } else if let TypeKind::Vector { elem, len } = self.types.get(cur_ty).kind
+                            && let Some(lanes) =
+                                super::validate_types::parse_vector_init_swizzle(name)
+                        {
+                            let esz = self.types.size_of(elem);
+                            for l in lanes {
+                                if u64::from(l) < len {
+                                    next_states.push((cur_off + u64::from(l) * esz, elem, None));
+                                }
                             }
                         } else if let Some((off, fty, bf)) = self.types.lookup_field(cur_ty, name) {
                             next_states.push((cur_off + off, fty, bf));
@@ -4909,7 +4986,11 @@ impl Analyzer {
         self.eval_const_typed(expr)
     }
 
-    fn unpack_ct_seq(&self, ty: TypeId, v: &ConstVal) -> Option<(Option<TypeId>, Vec<ConstVal>)> {
+    pub(crate) fn unpack_ct_seq(
+        &self,
+        ty: TypeId,
+        v: &ConstVal,
+    ) -> Option<(Option<TypeId>, Vec<ConstVal>)> {
         let unw = self.types.unwrap_distinct(ty);
         if let TypeKind::Array { elem, len } | TypeKind::Vector { elem, len } =
             self.types.get(unw).kind
@@ -5094,7 +5175,8 @@ impl Analyzer {
                             None
                         }
                     }
-                    (Some(a), None) if li.is_empty() && !ri.is_empty() => Some(a),
+                    (Some(a), None) if li.is_empty() || ri.is_empty() => Some(a),
+                    (None, Some(b)) if li.is_empty() || ri.is_empty() => Some(b),
                     (None, _) | (_, None) => None,
                 };
                 if let Some(te) = target_elem {
@@ -5432,6 +5514,36 @@ fn pack_const_bitfield(
         let part = ((val >> in_val_sh) as u8) & seg_mask;
         let clear = !(seg_mask << in_byte_sh);
         buf[dst] = (buf[dst] & clear) | (part << in_byte_sh);
+    }
+}
+
+impl Analyzer {
+    pub(crate) fn validate_ct_list_cast(
+        &mut self,
+        items: &[ConstVal],
+        target: TypeId,
+        span: crate::c3c::span::Span,
+    ) {
+        let base = self.types.unwrap_distinct(target);
+        if let TypeKind::Array { elem, len } | TypeKind::Vector { elem, len } =
+            self.types.get(base).kind
+        {
+            if !items.is_empty() && (items.len() as u64) != len {
+                self.err(
+                    span,
+                    format!(
+                        "This untyped list contained {} element(s), expected {len}.",
+                        items.len()
+                    ),
+                );
+                return;
+            }
+            for item in items {
+                if let ConstVal::List(sub) = item {
+                    self.validate_ct_list_cast(sub, elem, span);
+                }
+            }
+        }
     }
 }
 

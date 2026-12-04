@@ -5937,3 +5937,73 @@ fn interp_runs_the_file_and_string_extension_fixtures() {
         }
     }
 }
+
+// `--jit` links object and archive inputs with its sources: the program
+// calls into both, the objects' constructors run first, and the arguments
+// after the inputs reach `main`.
+#[test]
+fn jit_links_object_and_archive_inputs() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-jit-link");
+    let write = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).expect("write source");
+        p
+    };
+    let obj_src = write(
+        "h.c",
+        "static int base;\n\
+         __attribute__((constructor)) static void init(void) { base = 40; }\n\
+         int helper(int x) { return base + x; }\n",
+    );
+    let lib_src = write("l.c", "int twice(int x) { return 2 * x; }\n");
+    let main_src = write(
+        "m.c",
+        "int helper(int);\nint twice(int);\n\
+         int main(int argc, char **argv) {\n\
+         \x20   return helper(twice(argc)) + (argv[1][0] == 'x');\n\
+         }\n",
+    );
+    let compile = |src: &std::path::Path, obj: &std::path::Path| {
+        let out = Command::new(badc)
+            .arg("-c")
+            .arg("-o")
+            .arg(obj)
+            .arg(src)
+            .output()
+            .expect("run badc -c");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let (obj, lib_obj, lib) = (dir.join("h.o"), dir.join("l.o"), dir.join("libl.a"));
+    compile(&obj_src, &obj);
+    compile(&lib_src, &lib_obj);
+    let ar = Command::new(badc)
+        .args(["--ar", "rcs"])
+        .arg(&lib)
+        .arg(&lib_obj)
+        .output()
+        .expect("run badc --ar");
+    assert!(
+        ar.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ar.stderr)
+    );
+    let out = Command::new(badc)
+        .arg("--jit")
+        .arg(&main_src)
+        .arg(&obj)
+        .arg(&lib)
+        .arg("x")
+        .output()
+        .expect("run badc --jit");
+    assert_eq!(
+        out.status.code(),
+        Some(45),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -374,6 +374,11 @@ fn dispatch(cli: Cli) {
     if cli.syntax_only && cli.mode != Mode::DumpPp {
         return check_syntax(&cli, &inputs, &stdin);
     }
+    let links =
+        !(inputs.objects.is_empty() && inputs.archives.is_empty() && inputs.shared_libs.is_empty());
+    if cli.mode == Mode::Jit && links {
+        super::jit_link::run_sources_linked(cli, inputs, &stdin);
+    }
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
         run_in_process(&cli, &inputs, &stdin);
     }

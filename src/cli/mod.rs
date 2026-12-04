@@ -26,6 +26,7 @@ mod diag;
 mod driver;
 mod dump;
 mod inputs;
+mod jit_link;
 mod native_link;
 mod objects;
 mod options;

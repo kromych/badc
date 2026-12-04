@@ -36,6 +36,18 @@ use super::stats::LinkStats;
 /// directory + `_tls_index`, the Mach-O TLV descriptors and code
 /// signature. `--jit` / `--interp` and `-c` / `--ar` take their own paths.
 pub(crate) fn link_image(cli: &Cli, inputs: Inputs, stdin: &StdinSource) {
+    link_image_with_prebuilt(cli, inputs, stdin, Vec::new(), None);
+}
+
+/// [`link_image`] with `prebuilt` objects linked ahead of the inputs, and
+/// `default_first_source` naming the image when no source does.
+pub(crate) fn link_image_with_prebuilt(
+    cli: &Cli,
+    inputs: Inputs,
+    stdin: &StdinSource,
+    prebuilt: Vec<badc::NativeObject>,
+    default_first_source: Option<&str>,
+) {
     let Inputs {
         sources,
         ordered,
@@ -146,8 +158,12 @@ pub(crate) fn link_image(cli: &Cli, inputs: Inputs, stdin: &StdinSource) {
     let entry_root = freestanding_entry
         .clone()
         .or_else(|| entry_override.clone());
-    // Link order: the startup runtime where crt1.o stands, then the inputs.
+    // Link order: the startup runtime where crt1.o stands, the prebuilt
+    // objects, then the inputs.
     let mut slots = vec![Slot::Fixed(Vec::new())];
+    if !prebuilt.is_empty() {
+        slots.push(Slot::Fixed(prebuilt));
+    }
     let mut source_slots = vec![0; sources.len()];
     // Compiled resource files, which link.exe takes for the image's `.rsrc`.
     let mut resources = Vec::new();
@@ -310,7 +326,9 @@ pub(crate) fn link_image(cli: &Cli, inputs: Inputs, stdin: &StdinSource) {
             inclusions: &archive_inclusions,
             entry: entry_override.as_deref(),
             subsystem: subsystem_override,
-            first_source: sources.first().map(|s| s.as_str()).unwrap_or("a"),
+            first_source: default_first_source
+                .or_else(|| sources.first().map(|s| s.as_str()))
+                .unwrap_or("a"),
             resources: &resources,
             library: def_image_name.as_deref(),
         },

@@ -832,6 +832,19 @@ fn selector(sel: &str, arg: &str) -> Result<Option<badc::diag::Selector>, ParseE
 /// Read the argument vector, which is the whole input. Every
 /// diagnostic is returned rather than printed, so the caller decides
 /// what to write and what to exit with.
+/// Whether `arg` names an object, archive or shared library by its
+/// extension.
+fn names_link_input(arg: &str) -> bool {
+    let ext = std::path::Path::new(arg)
+        .extension()
+        .and_then(|s| s.to_str());
+    !arg.starts_with('-')
+        && matches!(
+            ext,
+            Some("o" | "obj" | "a" | "lib" | "so" | "dylib" | "tbd" | "dll")
+        )
+}
+
 pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
     let mut p = Parser::default();
     let mut iter = argv.into_iter().peekable();
@@ -839,8 +852,11 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
     while let Some(arg) = iter.next() {
         // A `--jit` / `--interp` program takes everything after its input,
         // as `tcc -run` does, and `--` ends badc's arguments in any mode.
+        // Under `--jit` the object, archive and library files right after
+        // the input link with it, and the program's arguments follow them.
         let runs = matches!(p.mode, Some((Mode::Jit | Mode::Interp, _)));
-        if arg == "--" || (runs && p.positional.len() > 1) {
+        let links = matches!(p.mode, Some((Mode::Jit, _))) && names_link_input(&arg);
+        if arg == "--" || (runs && p.positional.len() > 1 && !links) {
             if arg != "--" {
                 p.program_args_from = Some(p.positional.len());
                 p.positional.push(arg);
@@ -3698,6 +3714,14 @@ mod tests {
         assert_eq!(cli.positional[1..], ["p.c", "-o", "x"]);
         assert_eq!(cli.program_args_from, Some(2));
         assert_eq!(parse(&["--interp", "p.c"]).program_args_from, None);
+        let cli = parse(&["--jit", "p.c", "h.o", "libl.a", "x.o.txt", "h.o"]);
+        assert_eq!(
+            cli.positional[1..],
+            ["p.c", "h.o", "libl.a", "x.o.txt", "h.o"]
+        );
+        assert_eq!(cli.program_args_from, Some(4));
+        let cli = parse(&["--interp", "p.c", "h.o"]);
+        assert_eq!(cli.program_args_from, Some(2));
         let (message, _) = reject(&["a.c", "--", "-x"]);
         assert!(message.contains("`--` passes arguments"), "{message}");
     }

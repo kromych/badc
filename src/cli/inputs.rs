@@ -349,6 +349,7 @@ fn ingest_linker_input(
         return Ok(());
     };
     inputs.shared_libs.push(lib);
+    inputs.shared_lib_paths.push(path.to_string());
     inputs
         .ordered
         .push(LinkInput::Shared(inputs.shared_libs.len() - 1));
@@ -456,6 +457,8 @@ pub(crate) struct Inputs {
     /// only `--jit` / `--interp` have one.
     pub(crate) prog_args_start: usize,
     pub(crate) shared_libs: Vec<badc::SharedLibrary>,
+    /// The path each of `shared_libs` was found at.
+    pub(crate) shared_lib_paths: Vec<String>,
     pub(crate) target_libc: Option<badc::TargetCLibrary>,
 }
 
@@ -530,7 +533,9 @@ impl Inputs {
                 // link.exe takes rc.exe's compiled resources and module-definition
                 // files among the objects.
                 "o" | "obj" | "res" | "def" => InputKind::Object,
-                "so" | "dylib" | "tbd" | "dll" if !takes_prog_args => InputKind::Shared,
+                "so" | "dylib" | "tbd" | "dll" if !takes_prog_args || cli.mode == Mode::Jit => {
+                    InputKind::Shared
+                }
                 "a" | "lib" => InputKind::Archive,
                 // In --jit / --interp the first unrecognized entry starts the
                 // program's argv (`badc --jit foo.c arg1 arg2`).
@@ -586,6 +591,7 @@ impl Inputs {
             named,
             prog_args_start,
             shared_libs: Vec::new(),
+            shared_lib_paths: Vec::new(),
             target_libc: None,
         }
     }

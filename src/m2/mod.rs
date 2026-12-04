@@ -1,5 +1,5 @@
-//! Modula-2 frontend: lexer, arena-backed AST, recursive-descent parser and
-//! semantic analyzer.
+//! Modula-2 frontend: lexer, arena-backed AST, recursive-descent parser,
+//! semantic analyzer and the bundled standard library.
 
 pub mod ast;
 pub mod diag;
@@ -9,6 +9,7 @@ pub mod lexer;
 pub mod parser;
 pub mod sema;
 pub mod span;
+pub mod stdlib;
 pub mod token;
 pub mod types;
 
@@ -33,5 +34,9 @@ pub use parser::{
 };
 pub use sema::{analyze_modules, analyze_modules_opt, analyze_modules_with_external, analyze_unit};
 pub use span::{LineCol, LineMap, Span};
+pub use stdlib::{
+    STDLIB_MODULE_NAMES, STDLIB_UNIT, is_stdlib_module, resolve_stdlib_modules,
+    resolve_stdlib_modules_opt,
+};
 pub use token::{Dialect, IntRadix, Pragma, QuoteKind, Token, TokenKind};
 pub use types::{IntWidth, M2Type, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, TypeTable};

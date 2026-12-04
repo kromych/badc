@@ -1545,3 +1545,17 @@ fn a_byte_order_mark_is_skipped() {
     let pos = src.find("y\n").unwrap() as u32;
     assert!(errs.iter().any(|e| e.span.start == pos), "{errs:?}");
 }
+
+/// Every bundled library module, with the modules it imports, parses and
+/// analyzes when a program imports it.
+#[test]
+fn every_bundled_module_analyzes() {
+    for &name in STDLIB_MODULE_NAMES {
+        let main = parse_ok(&format!("MODULE T; IMPORT {name}; END T."));
+        let (defs, impls) = resolve_stdlib_modules(&[], &[], &main)
+            .unwrap_or_else(|errs| panic!("{name}: {errs:?}"));
+        let defs: Vec<&CompilationUnit> = defs.iter().collect();
+        let impls: Vec<&CompilationUnit> = impls.iter().collect();
+        analyze_modules(&defs, &impls, &main).unwrap_or_else(|errs| panic!("{name}: {errs:?}"));
+    }
+}

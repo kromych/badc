@@ -9642,3 +9642,38 @@ fn the_interpreter_runs_the_crt_write_read_and_fileno() {
         assert_eq!(rc, 0, "{target:?}");
     }
 }
+
+/// `clock_gettime` under the interpreter reads each target's clock ids: two
+/// monotonic readings are ordered, the realtime clock is past 2023, a
+/// CPU-time clock answers, and an unknown id fails with `EINVAL`.
+#[test]
+fn clock_gettime_runs_under_the_interpreter_for_every_target() {
+    let src = r#"
+        #include <errno.h>
+        #include <time.h>
+        int main(void) {
+            struct timespec a, b, r;
+            if (clock_gettime(CLOCK_MONOTONIC, &a) || clock_gettime(CLOCK_MONOTONIC, &b))
+                return 1;
+            if (b.tv_sec < a.tv_sec || (b.tv_sec == a.tv_sec && b.tv_nsec < a.tv_nsec))
+                return 2;
+            if (a.tv_nsec < 0 || a.tv_nsec >= 1000000000L)
+                return 3;
+            if (clock_gettime(CLOCK_REALTIME, &r) || r.tv_sec < 1700000000)
+                return 4;
+            if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &a))
+                return 5;
+            errno = 0;
+            if (clock_gettime(99, &a) != -1 || errno != EINVAL)
+                return 6;
+            return 0;
+        }
+    "#;
+    for target in crate::Target::ALL {
+        let options = crate::CompileOptions::default();
+        let program = crate::Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .expect("compile");
+        assert_eq!(crate::Vm::new(program).run().expect("run"), 0, "{target:?}");
+    }
+}

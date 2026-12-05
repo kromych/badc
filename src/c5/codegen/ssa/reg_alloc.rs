@@ -7986,6 +7986,7 @@ mod tests {
                 f32_values: vec![false; n].into(),
                 blocks: vec![crate::c5::ir::Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..n as u32,
                     terminator: Terminator::Return(Some(n as u32 - 1)),
                 }]
@@ -8796,6 +8797,7 @@ int main(void) { return 0; }
             .into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..6,
                 terminator: Terminator::Return(Some(5)),
             }]
@@ -8856,6 +8858,7 @@ int main(void) { return 0; }
             .into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
                 terminator: Terminator::Return(Some(4)),
             }]
@@ -8903,6 +8906,7 @@ int main(void) { return 0; }
             insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(acc)),
             }]
@@ -9738,11 +9742,13 @@ int main(void) { return 0; }
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..2,
                 terminator: Terminator::Bz {
                     cond: 1,
@@ -9752,11 +9758,13 @@ int main(void) { return 0; }
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..4,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 4..4,
                 terminator: Terminator::Return(Some(1)),
             },
@@ -9936,6 +9944,7 @@ int main(void) { return 0; }
             insts: insts.into(),
             blocks: alloc::vec![crate::c5::ir::Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
                 terminator: Terminator::Return(None),
             }]
@@ -10104,6 +10113,7 @@ int main(void) { return 0; }
             vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..n,
                     terminator: Terminator::Bz {
                         cond,
@@ -10113,11 +10123,13 @@ int main(void) { return 0; }
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: n..n,
                     terminator: Terminator::Return(None),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: n..n,
                     terminator: Terminator::Return(None),
                 },
@@ -10200,11 +10212,13 @@ int main(void) { return 0; }
         let blocks = vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..6,
                 terminator: Terminator::Bz {
                     cond: 5,
@@ -10214,6 +10228,7 @@ int main(void) { return 0; }
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 6..6,
                 terminator: Terminator::Return(Some(3)),
             },
@@ -10300,6 +10315,7 @@ int main(void) { return 0; }
             insts,
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(ret)),
             }],

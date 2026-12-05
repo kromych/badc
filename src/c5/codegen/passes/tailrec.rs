@@ -736,6 +736,7 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
         }
         new_blocks.push(Block {
             start_pc: func.blocks[0].start_pc,
+            term_src: Default::default(),
             inst_range: start..tape.next(),
             terminator: Terminator::Jmp(header),
         });
@@ -818,6 +819,7 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
             }
             new_blocks.push(Block {
                 start_pc: blk.start_pc,
+                term_src: blk.term_src,
                 inst_range: start..tape.next(),
                 terminator,
             });
@@ -852,6 +854,7 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
         remap_terminator(&mut term, &remap);
         new_blocks.push(Block {
             start_pc: func.blocks[0].start_pc,
+            term_src: func.blocks[0].term_src,
             inst_range: start..tape.next(),
             terminator: term,
         });

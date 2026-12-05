@@ -132,6 +132,7 @@ fn seal(func: &mut FunctionSsa, ends: &Known) -> bool {
         let block = &mut func.blocks[b];
         let rest = Block {
             start_pc: block.start_pc,
+            term_src: block.term_src,
             inst_range: call + 1..range.end,
             terminator: block.terminator,
         };

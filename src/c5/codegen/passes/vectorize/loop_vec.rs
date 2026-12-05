@@ -3217,6 +3217,7 @@ impl<'a> Builder<'a> {
         self.func.push_block_in_scope_of(
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: pos..pos,
                 terminator: Terminator::Unreachable,
             },

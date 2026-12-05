@@ -817,6 +817,7 @@ mod tests {
         let [t, f] = arms;
         let block = |range: core::ops::Range<u32>, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
         };
@@ -903,6 +904,7 @@ mod tests {
             vec![Inst::Imm(0)],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -921,6 +923,7 @@ mod tests {
             vec![Inst::Imm(42)],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -939,6 +942,7 @@ mod tests {
             vec![Inst::Imm(0)],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bnz {
                     cond: 0,
@@ -957,6 +961,7 @@ mod tests {
             vec![Inst::Imm(1)],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bnz {
                     cond: 0,
@@ -984,11 +989,13 @@ mod tests {
             vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..1,
                     terminator: Terminator::Jmp(1),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 1..2,
                     terminator: Terminator::Bz {
                         cond: 1,
@@ -1020,6 +1027,7 @@ mod tests {
             vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..1,
                     terminator: Terminator::Bz {
                         cond: 0,
@@ -1029,16 +1037,19 @@ mod tests {
                 }, // b0
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 2..3,
                     terminator: Terminator::Return(Some(2)),
                 }, // b1
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 1..2,
                     terminator: Terminator::Return(Some(1)),
                 }, // b2
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 3..3,
                     terminator: Terminator::Jmp(1),
                 }, // b3 -> b1
@@ -1074,6 +1085,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Bz {
                     cond: 2,
@@ -1092,6 +1104,7 @@ mod tests {
             vec![Inst::LocalAddr(0)],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -1114,6 +1127,7 @@ mod tests {
             vec![Inst::Imm(0)],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: NO_VALUE as ValueId,
@@ -1130,16 +1144,19 @@ mod tests {
         vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: term,
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..2,
                 terminator: Terminator::Return(None),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..2,
                 terminator: Terminator::Return(None),
             },

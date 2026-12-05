@@ -970,6 +970,7 @@ mod tests {
     fn blk(range: core::ops::Range<u32>, term: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: term,
         }

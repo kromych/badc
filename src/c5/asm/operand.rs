@@ -694,6 +694,7 @@ mod tests {
             f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(n - 1)),
             }]

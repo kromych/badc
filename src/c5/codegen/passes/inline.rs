@@ -3164,6 +3164,7 @@ fn emit_callee_body(
         };
         new_blocks.push(Block {
             start_pc: 0,
+            term_src: cblock.term_src,
             inst_range: block_start..out.len(),
             terminator,
         });
@@ -3194,6 +3195,7 @@ fn emit_callee_body(
         );
         new_blocks.push(Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: phi_id..out.len(),
             terminator: Terminator::Jmp(p.postfix_id),
         });
@@ -3406,6 +3408,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
             }
             new_blocks.push(Block {
                 start_pc,
+                term_src: Default::default(),
                 inst_range: part_start..out.len(),
                 terminator: Terminator::Jmp(p.callee_base),
             });
@@ -3464,6 +3467,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         let terminator = map_term(block.terminator, &remap);
         new_blocks.push(Block {
             start_pc,
+            term_src: block.term_src,
             inst_range: part_start..out.len(),
             terminator,
         });
@@ -4300,6 +4304,7 @@ fn inline_caller(
             remap_terminator(&mut term, &remap);
             new_blocks.push(Block {
                 start_pc: block.start_pc,
+                term_src: block.term_src,
                 inst_range: start..end,
                 terminator: term,
             });
@@ -5235,6 +5240,7 @@ mod tests {
             f32_values: alloc::vec![false; insts.len()].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..insts.len() as u32,
                 terminator: Terminator::Return(Some(2)),
             }]
@@ -5274,11 +5280,13 @@ mod tests {
             blocks: alloc::vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..3,
                     terminator: Terminator::Jmp(1),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 3..4,
                     terminator: Terminator::Return(Some(3)),
                 },
@@ -5307,6 +5315,7 @@ mod tests {
             f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(n - 1)),
             }]
@@ -5336,6 +5345,7 @@ mod tests {
             f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(n - 1)),
             }]
@@ -5377,6 +5387,7 @@ mod tests {
             f32_values: alloc::vec![false].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Return(None),
             }]
@@ -5390,6 +5401,7 @@ mod tests {
             f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
             }]
@@ -5523,11 +5535,13 @@ mod tests {
             blocks: alloc::vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..4,
                     terminator: Terminator::Jmp(1),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 4..5,
                     terminator: Terminator::Return(Some(4)),
                 },
@@ -5565,6 +5579,7 @@ mod tests {
             f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
             }]
@@ -5595,6 +5610,7 @@ mod tests {
             f32_values: alloc::vec![false].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Return(Some(0)),
             }]
@@ -5942,6 +5958,7 @@ mod tests {
                 f32_values: alloc::vec![false].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..1,
                     terminator: Terminator::Return(Some(0)),
                 }]
@@ -6080,6 +6097,7 @@ mod tests {
             f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
             }]
@@ -6150,6 +6168,7 @@ mod tests {
             f32_values: alloc::vec![false; insts.len()].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(result)),
             }]
@@ -6245,6 +6264,7 @@ mod tests {
                     f32_values: alloc::vec![false; 1].into(),
                     blocks: alloc::vec![Block {
                         start_pc: 0,
+                        term_src: Default::default(),
                         inst_range: 0..1,
                         terminator: Terminator::Return(Some(0)),
                     }]
@@ -6286,6 +6306,7 @@ mod tests {
             f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
             }]
@@ -6321,6 +6342,7 @@ mod tests {
             f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
             }]
@@ -6365,6 +6387,7 @@ mod tests {
                 blocks: (0..n as u32)
                     .map(|i| Block {
                         start_pc: 0,
+                        term_src: Default::default(),
                         inst_range: i..i + 1,
                         terminator: if i as usize + 1 == n {
                             Terminator::Return(Some(i))
@@ -6404,6 +6427,7 @@ mod tests {
             f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
             }]
@@ -6444,6 +6468,7 @@ mod tests {
         callee.blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..split,
                 terminator: Terminator::Bz {
                     cond: 2,
@@ -6453,6 +6478,7 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: split..n + 1,
                 terminator: Terminator::Return(Some(n)),
             },
@@ -6470,6 +6496,7 @@ mod tests {
             f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
             }]
@@ -6522,6 +6549,7 @@ mod tests {
             blocks: alloc::vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..1,
                     terminator: Terminator::Bz {
                         cond: 0,
@@ -6531,11 +6559,13 @@ mod tests {
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 1..2,
                     terminator: Terminator::Return(Some(1)),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 2..3,
                     terminator: Terminator::Return(Some(2)),
                 },
@@ -6575,6 +6605,7 @@ mod tests {
             .into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Return(None),
             }]
@@ -6648,6 +6679,7 @@ mod tests {
                 f32_values: alloc::vec![false; insts.len()].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..insts.len() as u32,
                     terminator: Terminator::Return(Some(ret)),
                 }]
@@ -6668,6 +6700,7 @@ mod tests {
             f32_values: alloc::vec![false; insts.len()].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..insts.len() as u32,
                 terminator: Terminator::Return(Some(ret)),
             }]
@@ -6803,6 +6836,7 @@ mod tests {
                 f32_values: alloc::vec![false; n as usize].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..n,
                     terminator: Terminator::Return(Some(n - 1)),
                 }]
@@ -6861,6 +6895,7 @@ mod tests {
             f32_values: alloc::vec![false; 3].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
             }]
@@ -6912,6 +6947,7 @@ mod tests {
             f32_values: alloc::vec![false; 4].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..4,
                 terminator: Terminator::Return(Some(3)),
             }]
@@ -6957,6 +6993,7 @@ mod tests {
             f32_values: alloc::vec![false; 5].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..5,
                 terminator: Terminator::Return(Some(4)),
             }]
@@ -7014,6 +7051,7 @@ mod tests {
             f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
             }]
@@ -7046,6 +7084,7 @@ mod tests {
                 f32_values: alloc::vec![false].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..1,
                     terminator,
                 }]
@@ -7112,6 +7151,7 @@ mod tests {
                 }],
                 vec![Block {
                     start_pc: 5,
+                    term_src: Default::default(),
                     inst_range: 0..1,
                     terminator: Terminator::Return(None),
                 }],
@@ -7159,6 +7199,7 @@ mod tests {
             n_params: 1,
             blocks: vec![Block {
                 start_pc: 5,
+                term_src: Default::default(),
                 inst_range: 0..0,
                 terminator: Terminator::Return(None),
             }]
@@ -7212,6 +7253,7 @@ mod tests {
                 .into(),
                 blocks: vec![crate::c5::ir::Block {
                     start_pc: 5,
+                    term_src: Default::default(),
                     inst_range: 0..1,
                     terminator: crate::c5::ir::Terminator::Return(Some(0)),
                 }]
@@ -7287,6 +7329,7 @@ mod tests {
                 f32_values: alloc::vec![false; n as usize].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..n,
                     terminator: Terminator::Return(Some(3)),
                 }]
@@ -7457,6 +7500,7 @@ mod tests {
             f32_values: alloc::vec![false; 4].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..4,
                 terminator: Terminator::Return(Some(3)),
             }]
@@ -7505,6 +7549,7 @@ mod tests {
             f32_values: alloc::vec![false; 5].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..5,
                 terminator: Terminator::Return(Some(4)),
             }]
@@ -7562,6 +7607,7 @@ mod tests {
             f32_values: alloc::vec![false; 1].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Return(Some(0)),
             }]
@@ -7581,6 +7627,7 @@ mod tests {
             f32_values: alloc::vec![false; insts.len()].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
                 terminator: Terminator::Return(None),
             }]
@@ -7732,6 +7779,7 @@ mod tests {
             f32_values: alloc::vec![false; 3].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
             }]
@@ -7784,6 +7832,7 @@ mod tests {
                 f32_values: alloc::vec![false; n].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..n as u32,
                     terminator: Terminator::Return(Some(ret)),
                 }]
@@ -7850,6 +7899,7 @@ mod tests {
             f32_values: alloc::vec![false; n].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
                 terminator: Terminator::Return(Some(n as u32 - 1)),
             }]
@@ -7901,6 +7951,7 @@ mod tests {
             f32_values: alloc::vec![false].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Return(Some(0)),
             }]

@@ -244,6 +244,7 @@ mod tests {
             .into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
             }]

@@ -1262,6 +1262,7 @@ impl FunctionEmitter<'_, '_> {
     }
 
     fn emit_terminator(&mut self, block_idx: usize, block: &super::super::ir::Block) -> Emit {
+        super::ssa::emit_common::record_term_src(block, self.cx.code.len(), self.cx.ssa_line_rows);
         let FnCtx {
             func,
             alloc,

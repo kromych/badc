@@ -2010,8 +2010,16 @@ pub(crate) fn record_inst_src(
     code_len: usize,
     ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
 ) {
-    let idx = v as usize;
-    let src = func.inst_src.get(idx).copied().unwrap_or_default();
+    let src = func.inst_src.get(v as usize).copied().unwrap_or_default();
+    record_src(src, code_len, ssa_line_rows);
+}
+
+/// The row of `src` at `code_len`, as [`record_inst_src`] places one.
+fn record_src(
+    src: super::super::ir::InstSrc,
+    code_len: usize,
+    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+) {
     let (line, file_idx) = (src.line, src.file);
     if line == 0 {
         return;
@@ -2032,8 +2040,19 @@ pub(crate) fn record_inst_src(
     ssa_line_rows.push((code_len, line, file_idx));
 }
 
-/// The row of `block`'s test placed apart from it: the line of the value its
-/// branch reads.
+/// The row of `block`'s terminator at `code_len`: a `return`, a back edge
+/// or a branch maps to its own statement, though no instruction of the
+/// block does.
+pub(crate) fn record_term_src(
+    block: &super::super::ir::Block,
+    code_len: usize,
+    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+) {
+    record_src(block.term_src, code_len, ssa_line_rows);
+}
+
+/// The row of `block`'s test placed apart from it: the branch's own
+/// statement, or the line of the value it reads.
 pub(crate) fn record_test_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
@@ -2041,15 +2060,18 @@ pub(crate) fn record_test_src(
     ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
 ) {
     use super::super::ir::Terminator;
-    if let Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } =
-        func.blocks[block as usize].terminator
-    {
+    let b = &func.blocks[block as usize];
+    if b.term_src.line != 0 {
+        return record_src(b.term_src, code_len, ssa_line_rows);
+    }
+    if let Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } = b.terminator {
         record_inst_src(func, cond, code_len, ssa_line_rows);
     }
 }
 
 /// The row of code placed apart from `block` that computes what it does:
-/// the line of the block's first instruction that carries one.
+/// the line of the block's first instruction that carries one, or its
+/// terminator's.
 pub(crate) fn record_block_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
@@ -2057,8 +2079,9 @@ pub(crate) fn record_block_src(
     ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
 ) {
     let sourced = |&v: &u32| func.inst_src.get(v as usize).is_some_and(|s| s.line != 0);
-    if let Some(v) = func.blocks[block as usize].inst_range.clone().find(sourced) {
-        record_inst_src(func, v, code_len, ssa_line_rows);
+    match func.blocks[block as usize].inst_range.clone().find(sourced) {
+        Some(v) => record_inst_src(func, v, code_len, ssa_line_rows),
+        None => record_term_src(&func.blocks[block as usize], code_len, ssa_line_rows),
     }
 }
 
@@ -3850,6 +3873,7 @@ mod tests {
         let func = |ret| FunctionSsa {
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..insts.len() as u32,
                 terminator: Terminator::Return(Some(ret)),
             }]

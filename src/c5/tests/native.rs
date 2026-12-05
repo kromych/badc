@@ -1730,3 +1730,35 @@ fn the_listing_names_each_instructions_source_line() {
         }
     }
 }
+
+/// Under `-O` the blocks of `return y;` hold no instruction of their own:
+/// the value was computed before, and the return is the terminator. The
+/// terminator carries its statement's position, so the line program and
+/// the listing map the return's code to its line.
+#[cfg(feature = "listing")]
+#[test]
+fn a_return_keeps_its_line_under_optimization() {
+    let src = "int f(int x)\n{\n    int y = x * 3;\n    if (y > 10)\n        return 7;\n    \
+               for (int i = 0; i < x; i++)\n        y += i;\n    return y;\n}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let options = crate::CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true);
+        let program = Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            listing: true,
+            optimize: true,
+            ..NativeOptions::default()
+        };
+        let e = crate::emit_native_reporting(program, target, opts, None).expect("emit");
+        let lines: alloc::collections::BTreeSet<u32> =
+            e.listing_lines.iter().flatten().map(|&(_, l)| l).collect();
+        assert!(
+            lines.contains(&5) && lines.contains(&8),
+            "{target:?}: {lines:?}"
+        );
+    }
+}

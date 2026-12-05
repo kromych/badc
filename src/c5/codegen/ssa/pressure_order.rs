@@ -405,6 +405,7 @@ mod tests {
             insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..len,
                 terminator: Terminator::Return(None),
             }]

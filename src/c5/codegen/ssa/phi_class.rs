@@ -271,6 +271,7 @@ mod tests {
         let insts = vec![Inst::Imm(7), Inst::Imm(11)];
         let blocks = vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..2,
             terminator: Terminator::Return(Some(1)),
         }];
@@ -300,6 +301,7 @@ mod tests {
         let blocks = vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -309,16 +311,19 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..2,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..3,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..4,
                 terminator: Terminator::Return(Some(3)),
             },
@@ -352,6 +357,7 @@ mod tests {
         let blocks = vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -361,16 +367,19 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..2,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..3,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..4,
                 terminator: Terminator::Return(Some(3)),
             },
@@ -420,11 +429,13 @@ mod tests {
         let blocks = vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..4,
                 terminator: Terminator::Bz {
                     cond: 3,
@@ -434,6 +445,7 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 4..4,
                 terminator: Terminator::Return(Some(1)),
             },
@@ -488,11 +500,13 @@ mod tests {
         let blocks = vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..3,
                 terminator: Terminator::Bz {
                     cond: 2,
@@ -502,6 +516,7 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..5,
                 terminator: Terminator::Bz {
                     cond: 4,
@@ -511,6 +526,7 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 5..5,
                 terminator: Terminator::Return(Some(3)),
             },

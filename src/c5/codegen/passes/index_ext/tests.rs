@@ -12,6 +12,7 @@ fn ran(insts: Vec<Inst>) -> Vec<Inst> {
         insts: insts.into(),
         blocks: vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..n,
             terminator: Terminator::Return(Some(n - 1)),
         }]

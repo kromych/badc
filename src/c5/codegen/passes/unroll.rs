@@ -548,6 +548,7 @@ fn partial_unroll_chain(
             term.for_each_operand_mut(|v| *v = map_v(*v, &cur));
             new_blocks.push(Block {
                 start_pc: blk.start_pc,
+                term_src: blk.term_src,
                 inst_range: start..end,
                 terminator: term,
             });
@@ -1574,6 +1575,7 @@ fn emit_region(
         };
         new_blocks.push(Block {
             start_pc,
+            term_src: func.blocks[b as usize].term_src,
             inst_range: start..tape.next(),
             terminator,
         });
@@ -1635,6 +1637,7 @@ fn emit_outside(
     terminator.for_each_operand_mut(|v| *v = resolve(*v, ob, rebuilt, cur));
     new_blocks.push(Block {
         start_pc: old.start_pc,
+        term_src: old.term_src,
         inst_range: start..tape.next(),
         terminator,
     });
@@ -1674,6 +1677,7 @@ mod tests {
     fn block(range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
         }

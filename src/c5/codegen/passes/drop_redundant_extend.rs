@@ -1440,6 +1440,7 @@ mod tests {
                 ],
                 vec![Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..3,
                     terminator: Terminator::Return(Some(2)),
                 }],
@@ -1480,6 +1481,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
             }],
@@ -1517,6 +1519,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
             }],
@@ -1554,6 +1557,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
             }],
@@ -1589,6 +1593,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
             }],
@@ -1624,6 +1629,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
             }],
@@ -1657,6 +1663,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
             }],
@@ -1674,6 +1681,7 @@ mod tests {
             vec![Inst::Imm(0)],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Return(Some(0)),
             }],
@@ -1723,6 +1731,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..5,
                 terminator: Terminator::Return(None),
             }],
@@ -1763,6 +1772,7 @@ mod tests {
         let n = insts.len() as u32;
         let block = Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..n,
             terminator: Terminator::Return(None),
         };
@@ -1867,6 +1877,7 @@ mod tests {
             insts,
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
                 terminator: Terminator::Return(None),
             }],
@@ -2134,6 +2145,7 @@ mod tests {
             vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..3,
                     terminator: Terminator::Bz {
                         cond: 2,
@@ -2143,11 +2155,13 @@ mod tests {
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 3..5,
                     terminator: Terminator::Return(Some(4)),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 5..7,
                     terminator: Terminator::Return(Some(6)),
                 },
@@ -2216,6 +2230,7 @@ mod tests {
             vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..2,
                     terminator: Terminator::Bz {
                         cond: 1,
@@ -2225,11 +2240,13 @@ mod tests {
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 2..4,
                     terminator: Terminator::Return(Some(3)),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 4..6,
                     terminator: Terminator::Return(Some(5)),
                 },
@@ -2289,6 +2306,7 @@ mod tests {
             vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..3,
                     terminator: Terminator::Bz {
                         cond: 2,
@@ -2298,11 +2316,13 @@ mod tests {
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 3..5,
                     terminator: Terminator::Return(Some(4)),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 5..5,
                     terminator: Terminator::Return(Some(2)),
                 },
@@ -2358,6 +2378,7 @@ mod tests {
             }
             blocks.push(Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: start..insts.len() as u32,
                 terminator: *terminator,
             });
@@ -2437,6 +2458,7 @@ mod tests {
             }],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Return(Some(0)),
             }],
@@ -2480,6 +2502,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..4,
                 terminator: Terminator::Return(Some(3)),
             }],
@@ -2573,6 +2596,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..4,
                 terminator: Terminator::Return(Some(3)),
             }],
@@ -2623,6 +2647,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..5,
                 terminator: Terminator::Return(Some(4)),
             }],
@@ -2662,6 +2687,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..4,
                 terminator: Terminator::Return(Some(3)),
             }],
@@ -2697,6 +2723,7 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..4,
                 terminator: Terminator::Return(Some(3)),
             }],
@@ -2754,6 +2781,7 @@ mod tests {
     fn block(range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
         }
@@ -2912,6 +2940,7 @@ mod tests {
         ];
         let block = |inst_range, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range,
             terminator,
         };

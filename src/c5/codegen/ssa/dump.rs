@@ -703,6 +703,7 @@ mod tests {
             div32: alloc::vec![false, false, false, true].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..insts.len() as u32,
                 terminator: Terminator::Return(Some(0)),
             }]

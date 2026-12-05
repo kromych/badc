@@ -3217,6 +3217,7 @@ mod tests {
     fn empty_block(term: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..0,
             terminator: term,
         }
@@ -3547,6 +3548,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..5,
             terminator: Terminator::Return(Some(4)),
         }];
@@ -3679,6 +3681,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<ValueId>, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
         };
@@ -3934,11 +3937,13 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..3,
                 terminator: Terminator::Return(Some(2)),
             },
@@ -3983,11 +3988,13 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..end,
                 terminator: Terminator::Return(Some(ret)),
             },
@@ -4143,6 +4150,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..6,
             terminator: Terminator::Return(Some(5)),
         }];
@@ -4211,6 +4219,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..5,
             terminator: Terminator::Return(Some(4)),
         }];
@@ -4246,11 +4255,13 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..3,
                 terminator: Terminator::Return(Some(2)),
             },
@@ -4325,6 +4336,7 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Bz {
                     cond: 2,
@@ -4334,11 +4346,13 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(2),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 5..6,
                 terminator: Terminator::Return(Some(5)),
             },
@@ -4378,6 +4392,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..4,
             terminator: Terminator::Return(Some(3)),
         }];
@@ -4422,6 +4437,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..4,
             terminator: Terminator::Return(Some(3)),
         }];
@@ -4466,6 +4482,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..4,
             terminator: Terminator::Return(Some(3)),
         }];
@@ -4502,6 +4519,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..3,
             terminator: Terminator::Return(Some(2)),
         }];
@@ -4546,6 +4564,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..3,
             terminator: Terminator::Return(Some(2)),
         }];
@@ -4609,11 +4628,13 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..6,
                 terminator: Terminator::Return(Some(5)),
             },
@@ -4659,6 +4680,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..3,
             terminator: Terminator::Return(Some(2)),
         }];
@@ -4708,6 +4730,7 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -4717,16 +4740,19 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 5..6,
                 terminator: Terminator::Return(Some(5)),
             },
@@ -4782,6 +4808,7 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -4791,16 +4818,19 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 5..6,
                 terminator: Terminator::Return(Some(5)),
             },
@@ -4906,6 +4936,7 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -4915,16 +4946,19 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 5..7,
                 terminator: Terminator::Return(Some(6)),
             },
@@ -5003,6 +5037,7 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -5012,16 +5047,19 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 5..6,
                 terminator: Terminator::Return(Some(5)),
             },
@@ -5118,6 +5156,7 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -5127,11 +5166,13 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(2),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..4,
                 terminator: Terminator::Return(Some(3)),
             },
@@ -5237,6 +5278,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..3,
             terminator: Terminator::Return(Some(2)),
         }];
@@ -5367,11 +5409,13 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..3,
                 terminator: Terminator::Bz {
                     cond: 2,
@@ -5381,11 +5425,13 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..7,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 7..8,
                 terminator: Terminator::Return(Some(7)),
             },
@@ -5447,6 +5493,7 @@ mod tests {
                 let lead = if d == 0 { 0 } else { at };
                 blocks.push(Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: lead..at,
                     terminator: Terminator::Bz {
                         cond: 0,
@@ -5459,6 +5506,7 @@ mod tests {
                     let at = insts.len() as u32;
                     blocks.push(Block {
                         start_pc: 0,
+                        term_src: Default::default(),
                         inst_range: at - 1..at,
                         terminator: Terminator::Jmp(head + 3),
                     });
@@ -5473,6 +5521,7 @@ mod tests {
                 insts.push(load(-1));
                 blocks.push(Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: at..insts.len() as u32,
                     terminator: match last {
                         true => Terminator::Return(Some(at)),
@@ -5645,6 +5694,7 @@ mod tests {
         let mut blocks = alloc::vec![empty_block(Terminator::Jmp((N - 1) as BlockId))];
         blocks.push(Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..1,
             terminator: Terminator::Return(Some(0)),
         });
@@ -5703,6 +5753,7 @@ mod tests {
         ];
         let blocks = alloc::vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..6,
             terminator: Terminator::Return(Some(5)),
         }];
@@ -5763,11 +5814,13 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..4,
                 terminator: Terminator::Bnz {
                     cond: 2,
@@ -5777,6 +5830,7 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 4..4,
                 terminator: Terminator::Return(Some(2)),
             },
@@ -5862,6 +5916,7 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Bz {
                     cond: 0,
@@ -5871,16 +5926,19 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(3),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 5..9,
                 terminator: Terminator::Return(Some(8)),
             },
@@ -6012,6 +6070,7 @@ mod tests {
     fn block(range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
         }
@@ -6182,11 +6241,13 @@ mod tests {
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..6,
                 terminator: Terminator::Bnz {
                     cond: 5,
@@ -6196,6 +6257,7 @@ mod tests {
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 6..6,
                 terminator: Terminator::Return(Some(5)),
             },

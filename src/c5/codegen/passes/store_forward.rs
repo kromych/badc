@@ -1863,6 +1863,7 @@ mod tests {
             insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
                 terminator: term,
             }]
@@ -3636,6 +3637,7 @@ mod tests {
         let mut f = fresh(insts, Terminator::Return(Some(ret)));
         let block = |r: core::ops::Range<u32>, terminator| crate::c5::ir::Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: r,
             terminator,
         };
@@ -3734,6 +3736,7 @@ mod tests {
         let mut f = fresh(insts, Terminator::Return(Some(n - 1)));
         let block = |r: core::ops::Range<u32>, terminator| crate::c5::ir::Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: r,
             terminator,
         };

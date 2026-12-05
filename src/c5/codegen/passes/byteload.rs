@@ -836,6 +836,7 @@ mod tests {
             insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
                 terminator: term,
             }]

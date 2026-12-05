@@ -39,6 +39,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     let dispatch = func.blocks.len() as BlockId;
     func.blocks.push(Block {
         start_pc: 0,
+        term_src: Default::default(),
         inst_range: phi..phi + 1,
         terminator: Terminator::GotoIndirect { target: phi },
     });
@@ -63,6 +64,7 @@ mod tests {
     fn block(range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
         }

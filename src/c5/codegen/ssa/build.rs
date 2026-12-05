@@ -189,9 +189,10 @@ pub(crate) struct SsaBuilder {
     /// range `start..end` regardless of the surrounding control
     /// flow's allocation order.
     block_ends: Vec<u32>,
-    /// Per-block terminator. Mirrors [`Block::terminator`] until
-    /// [`Self::finish`] folds it into the final block list.
-    block_terminators: Vec<Option<Terminator>>,
+    /// Per-block terminator and the position of the statement that closed
+    /// the block. Mirrors [`Block::terminator`] and [`Block::term_src`]
+    /// until [`Self::finish`] folds them into the final block list.
+    block_terminators: Vec<Option<(Terminator, crate::c5::ir::InstSrc)>>,
     /// When set, a modulo with a register divisor is built as a
     /// divide plus `n - q*d` so a division over the same operands
     /// shares the quotient. See [`Self::binop`].
@@ -2227,7 +2228,7 @@ impl SsaBuilder {
             self.block_terminators[idx].is_none(),
             "SsaBuilder: block {idx} already terminated",
         );
-        self.block_terminators[idx] = Some(term);
+        self.block_terminators[idx] = Some((term, self.cur_src));
         self.block_ends[idx] = self.func.insts.len() as u32;
         self.current = None;
     }
@@ -2254,10 +2255,11 @@ impl SsaBuilder {
                 end >= start,
                 "SsaBuilder: block {i} has end {end} < start {start}",
             );
-            let terminator = self.block_terminators[i]
+            let (terminator, term_src) = self.block_terminators[i]
                 .unwrap_or_else(|| panic!("SsaBuilder: block {i} finished without a terminator"));
             blocks.push(Block {
                 start_pc: 0,
+                term_src,
                 inst_range: start..end,
                 terminator,
             });

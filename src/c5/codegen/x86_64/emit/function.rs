@@ -1302,6 +1302,11 @@ impl FnEmit<'_, '_> {
         block: &super::super::ir::Block,
         tail_call: Option<TailCall<'_>>,
     ) -> Emit {
+        super::ssa::emit_common::record_term_src(
+            block,
+            self.out.cx.code.len(),
+            self.out.cx.ssa_line_rows,
+        );
         let FnCtx { alloc, frame, .. } = self.fcx;
         let plan = alloc.scratch_sites.as_ref().and_then(|sites| {
             let masks = &sites.masks;

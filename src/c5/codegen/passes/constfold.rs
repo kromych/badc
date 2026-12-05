@@ -1962,6 +1962,7 @@ mod tests {
             insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
                 terminator: Terminator::Return(None),
             }]

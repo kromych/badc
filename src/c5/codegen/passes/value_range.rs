@@ -2248,6 +2248,7 @@ mod tests {
             insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(1)),
             }]
@@ -2291,6 +2292,7 @@ mod tests {
             insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
                 terminator: Terminator::Return(None),
             }]
@@ -2417,6 +2419,7 @@ mod tests {
             let n = insts.len() as u32;
             let block = |range: core::ops::Range<u32>, t: Terminator| Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: range,
                 terminator: t,
             };
@@ -2569,6 +2572,7 @@ mod tests {
         let n = insts.len() as u32;
         let block = |range: core::ops::Range<u32>, t: Terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: t,
         };
@@ -2650,6 +2654,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, t: Terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: t,
         };
@@ -2717,6 +2722,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, t: Terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: t,
         };
@@ -2767,6 +2773,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: Terminator::Jmp(1),
         };
@@ -2827,6 +2834,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: Terminator::Jmp(1),
         };
@@ -2881,6 +2889,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, t: Terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: t,
         };
@@ -3044,6 +3053,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
         };
@@ -3204,6 +3214,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
         };
@@ -3275,6 +3286,7 @@ mod tests {
             ];
             let block = |range: core::ops::Range<u32>, terminator| Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: range,
                 terminator,
             };
@@ -3540,6 +3552,7 @@ mod tests {
             ];
             let block = |range: core::ops::Range<u32>, t: Terminator| Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: range,
                 terminator: t,
             };
@@ -3607,6 +3620,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, t: Terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: t,
         };
@@ -3712,6 +3726,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
         };
@@ -3786,6 +3801,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
         };
@@ -3908,6 +3924,7 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: Terminator::Jmp(1),
         };

@@ -2501,6 +2501,10 @@ pub(crate) struct Block {
     /// order.
     pub inst_range: core::ops::Range<u32>,
     pub terminator: Terminator,
+    /// The source position of the statement the terminator came from -- a
+    /// `return`, a loop's back edge, a branch -- with `line` 0 for none. A
+    /// pass that rebuilds or copies the block carries it with the block.
+    pub term_src: InstSrc,
 }
 
 /// A `__try` region: an exception raised in a block of the region, or of a

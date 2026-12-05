@@ -136,6 +136,13 @@ pub(crate) enum AsmSectionItem {
     /// `.ascii` / `.asciz` / `.string` payload (NUL included when the
     /// directive appends one).
     Bytes(alloc::vec::Vec<u8>),
+    /// `.uleb128` / `.sleb128` whose values read labels: each value's
+    /// LEB128 encoding (DWARF 5, 7.6), at the length the layout measured.
+    /// Constant values are encoded to [`Self::Bytes`] when parsed.
+    Leb128 {
+        signed: bool,
+        values: alloc::vec::Vec<alloc::string::String>,
+    },
     /// `name:`: a label defining a symbol at the current section offset.
     Label(alloc::string::String),
     /// `.globl name` / `.global name`: give the named label external

@@ -329,6 +329,47 @@ fn zero_takes_the_fill_operand_skip_takes() {
     );
 }
 
+/// `.uleb128` / `.sleb128` lay each value's LEB128 encoding (DWARF 5, 7.6):
+/// constants as read, and a block length written as a difference of the
+/// labels that follow it once the layout has placed them. A lone label is a
+/// location the directive cannot encode.
+#[test]
+fn leb128_encodes_constants_and_label_differences() {
+    let text = ".pushsection .d,\"a\"\n.uleb128 300, 1\n.sleb128 -4, 63, -65, 64\n\
+                .uleb128 2f-1f\n1: .byte 0x74\n.sleb128 -129\n.byte 6\n2:\n\
+                .uleb128 5f-4f\n4: .byte 1, 2\n5:\n.uleb128 3f-.\n.byte 9\n3:\n.popsection\n";
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let mut sink = AsmSectionSink::default();
+    materialize_asm_sections(
+        &blocks,
+        &AsmOperandResolver::NONE,
+        &|_| None,
+        &|_| None,
+        false,
+        &mut sink,
+    )
+    .unwrap();
+    assert_eq!(
+        sink.section(0).bytes,
+        [
+            0xac, 0x02, 0x01, 0x7c, 0x3f, 0xbf, 0x7f, 0xc0, 0x00, 0x04, 0x74, 0xff, 0x7e, 0x06,
+            0x02, 0x01, 0x02, 0x02, 0x09
+        ]
+    );
+    let lone = ".pushsection .d,\"a\"\n1: .uleb128 1b\n.popsection\n";
+    let AsmExtract { blocks, .. } = extract_asm_sections(lone, false).unwrap().unwrap();
+    let err = materialize_asm_sections(
+        &blocks,
+        &AsmOperandResolver::NONE,
+        &|_| None,
+        &|_| None,
+        false,
+        &mut AsmSectionSink::default(),
+    )
+    .unwrap_err();
+    assert!(format!("{err:?}").contains("LEB128 value `1b`"), "{err:?}");
+}
+
 /// A constant expression is computed in 64 bits and wraps: each value
 /// below is the 8 bytes a `.quad` of the expression lays down. The negation
 /// of 2^63, the bit pattern its literal already holds, was refused as an

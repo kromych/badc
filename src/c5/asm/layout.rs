@@ -40,6 +40,9 @@ pub(crate) struct SectionLabelOffsets {
     /// stands, against the labels placed before it, and read back by the
     /// materializer so both walks lay the same gap.
     aligns: alloc::collections::BTreeMap<(usize, usize), u32>,
+    /// Encoded length of each value of a label-valued LEB128 directive, by
+    /// block and item index, so the materializer lays the bytes measured.
+    lebs: alloc::collections::BTreeMap<(usize, usize), alloc::vec::Vec<u8>>,
 }
 
 impl SectionLabelOffsets {
@@ -78,6 +81,10 @@ impl SectionLabelOffsets {
     /// directive.
     fn align_of(&self, site: (usize, usize)) -> Option<u32> {
         self.aligns.get(&site).copied()
+    }
+    /// The measured length of each value of a label-valued LEB128 directive.
+    fn leb_lens(&self, site: (usize, usize)) -> Option<&[u8]> {
+        self.lebs.get(&site).map(|l| l.as_slice())
     }
     /// The `.set name, symbol` target of a name, or `None` when the section
     /// defines the name itself -- a label or an assigned value wins over an
@@ -444,6 +451,52 @@ fn eval_org_target(
 
 /// Byte length of one item inside a `.rept` body. Only fixed-length,
 /// label-free items repeat; anything else is rejected.
+/// Append `v`'s LEB128 encoding (DWARF 5, 7.6), carried in continuation
+/// groups to `len` bytes where that is longer than the shortest form.
+pub(crate) fn push_leb128(out: &mut alloc::vec::Vec<u8>, signed: bool, v: i64, len: usize) {
+    let at = out.len();
+    match signed {
+        true => cfi::write_sleb128(out, v),
+        false => cfi::write_uleb128(out, v as u64),
+    }
+    let sign = if signed && v < 0 { 0x7f } else { 0 };
+    while out.len() - at < len {
+        *out.last_mut().expect("an encoding has a byte") |= 0x80;
+        out.push(sign);
+    }
+}
+
+fn leb128_len(signed: bool, v: i64) -> u8 {
+    let mut b = alloc::vec::Vec::new();
+    push_leb128(&mut b, signed, v, 0);
+    b.len() as u8
+}
+
+/// A LEB128 value at `here` in section `key`: a constant, or a difference of
+/// locations of one section, which is what the directive encodes without a
+/// relocation.
+fn leb128_value(
+    expr: &str,
+    key: &str,
+    here: i64,
+    resolve: &dyn Fn(&str) -> Option<AsmExprLeaf>,
+    const_of: &dyn Fn(u8) -> Option<i64>,
+) -> Option<i64> {
+    let leaf = |t: &str| match t {
+        "." => Some(AsmExprLeaf::Loc(AsmExprTerm {
+            space: Some((AsmSpace::Section(alloc::string::String::from(key)), here)),
+            target: AsmSectionTarget::OwnSection(here as u32),
+        })),
+        _ => resolve(t),
+    };
+    let ctx = AsmExprCtx {
+        resolve: &leaf,
+        const_of,
+        lax_div: false,
+    };
+    eval_asm_value(expr, &ctx).ok()?.to_abs()
+}
+
 /// An `.org` target as a location counter; one past `i64` is past any section.
 fn org_target(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -486,9 +539,10 @@ pub(crate) fn step_map_state(
         } => (*n > 1)
             .then_some(if exec { MapClass::Code } else { MapClass::Data })
             .or(cur),
-        AsmSectionItem::Data { .. } | AsmSectionItem::Fill { .. } | AsmSectionItem::Bytes(_) => {
-            Some(MapClass::Data)
-        }
+        AsmSectionItem::Data { .. }
+        | AsmSectionItem::Fill { .. }
+        | AsmSectionItem::Bytes(_)
+        | AsmSectionItem::Leb128 { .. } => Some(MapClass::Data),
         AsmSectionItem::Rept { items, .. } => items
             .iter()
             .fold(cur, |st, it| step_map_state(it, st, exec)),
@@ -740,6 +794,15 @@ impl AsmParseFold {
                 Some(n) => self.advance(n.max(0) * *unit as i64),
                 None => self.break_run(),
             },
+            AsmSectionItem::Leb128 { signed, values } => {
+                let lens: Option<i64> = (values.iter())
+                    .map(|v| Some(leb128_len(*signed, self.fold(v, const_of)?) as i64))
+                    .sum();
+                match lens {
+                    Some(n) => self.advance(n),
+                    None => self.break_run(),
+                }
+            }
             AsmSectionItem::CodeBytes {
                 bytes, short: None, ..
             } => self.advance(bytes.len() as i64),
@@ -861,6 +924,7 @@ pub(crate) fn measure_asm_section_offsets(
                     AsmSectionItem::Fill { count, .. } => {
                         eval_fill_count_with(count, 0, const_of, &|_| None).is_none()
                     }
+                    AsmSectionItem::Leb128 { .. } => true,
                     _ => false,
                 };
                 sized_by_place.then(|| ((bi, ii), key.clone()))
@@ -1169,6 +1233,8 @@ fn measure_round_inner(
         alloc::collections::BTreeMap::new();
     let mut aligns: alloc::collections::BTreeMap<(usize, usize), u32> =
         alloc::collections::BTreeMap::new();
+    let mut lebs: alloc::collections::BTreeMap<(usize, usize), alloc::vec::Vec<u8>> =
+        alloc::collections::BTreeMap::new();
     // The mapping state each section was left in, so the instruction padding
     // measured here matches what the materializer lays down.
     let mut states: alloc::collections::BTreeMap<alloc::string::String, Option<MapClass>> =
@@ -1301,6 +1367,49 @@ fn measure_round_inner(
                         at = at.saturating_add(n.max(0).saturating_mul(*unit as i64));
                     }
                     AsmSectionItem::Bytes(bs) => at += bs.len() as i64,
+                    // A value reading a later label resolves in round two, like a
+                    // fill count; round one measures it at one byte.
+                    AsmSectionItem::Leb128 { signed, values } => {
+                        let resolve = |t: &str| {
+                            let loc = |k: &str, off: i64| {
+                                AsmExprLeaf::Loc(AsmExprTerm {
+                                    space: Some((
+                                        AsmSpace::Section(alloc::string::String::from(k)),
+                                        off,
+                                    )),
+                                    target: AsmSectionTarget::Symbol(alloc::string::String::from(
+                                        t,
+                                    )),
+                                })
+                            };
+                            map.get(numeric_label_digits(t).unwrap_or(t))
+                                .map(|(k, off)| loc(k, *off))
+                                .or_else(|| {
+                                    let p = prev?;
+                                    Some(loc(p.section(t)?, p.offset(t)?))
+                                })
+                                .or_else(|| prev.and_then(|p| p.symbol(t).map(AsmExprLeaf::Abs)))
+                        };
+                        let mut lens = alloc::vec::Vec::with_capacity(values.len());
+                        for v in values {
+                            let len = match leb128_value(v, &key, at, &resolve, const_of) {
+                                Some(n) => leb128_len(*signed, n),
+                                None if prev.is_some() => {
+                                    return Err(alloc::format!(
+                                        "inline asm: LEB128 value `{v}` is not a constant or a \
+                                         difference of locations in one section"
+                                    ));
+                                }
+                                None => {
+                                    *unresolved_fill = true;
+                                    1
+                                }
+                            };
+                            at += len as i64;
+                            lens.push(len);
+                        }
+                        lebs.insert((bi, ii), lens);
+                    }
                     AsmSectionItem::CodeBytes { bytes, short, .. } => {
                         at += match short {
                             None => bytes.len() as i64,
@@ -1489,6 +1598,7 @@ fn measure_round_inner(
         places,
         aligns,
         aliases,
+        lebs,
     })
 }
 
@@ -2611,6 +2721,37 @@ pub(crate) fn materialize_asm_sections(
                         lay_rept(sec, (count, items), b, &names, (const_of, align_is_p2))?
                     }
                     AsmSectionItem::Bytes(bs) => sec.bytes.extend_from_slice(bs),
+                    AsmSectionItem::Leb128 { signed, values } => {
+                        let key = section_key(b);
+                        let lens = measured.leb_lens((bi, ii)).ok_or_else(|| {
+                            alloc::string::String::from(
+                                "inline asm: LEB128 values were not measured",
+                            )
+                        })?;
+                        for (v, &len) in values.iter().zip(lens) {
+                            let here = sec.bytes.len() as i64;
+                            let n = leb128_value(
+                                v,
+                                &key,
+                                here,
+                                &|t| names.leaf(t, &key, here),
+                                const_of,
+                            )
+                            .ok_or_else(|| {
+                                alloc::format!(
+                                    "inline asm: LEB128 value `{v}` is not a constant or a \
+                                         difference of locations in one section"
+                                )
+                            })?;
+                            if leb128_len(*signed, n) > len {
+                                return Err(alloc::format!(
+                                    "inline asm: LEB128 value `{v}` does not settle against the \
+                                     section layout"
+                                ));
+                            }
+                            push_leb128(&mut sec.bytes, *signed, n, len as usize);
+                        }
+                    }
                     AsmSectionItem::Fill { count, unit, value } => {
                         // The count may reference section labels; the measured
                         // offsets are final here.

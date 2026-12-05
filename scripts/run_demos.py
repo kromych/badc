@@ -47,9 +47,13 @@ def script(entry: str) -> str:
 
 
 def name(entry: str) -> str:
-    """`qemu` for demos/qemu/smoke.py, `qemu@O` for its `O` configuration."""
+    """`qemu` for demos/qemu/smoke.py, `qemu@O` for its `O` configuration,
+    `c3/frontend_smoke` for a demo's script other than its smoke."""
     path, _, config = entry.partition("@")
-    demo = pathlib.PurePosixPath(path).parent.name
+    script_path = pathlib.PurePosixPath(path)
+    demo = script_path.parent.name
+    if script_path.name != "smoke.py":
+        demo = f"{demo}/{script_path.stem}"
     return f"{demo}@{config}" if config else demo
 
 
@@ -96,7 +100,15 @@ QEMU_BOOT = {
 # tests, which the pool's load decides, and those tests alone once the pool
 # has drained.
 OPENSSL = "demos/openssl/smoke.py"
+# badc with the opt-in language frontends, which a lane builds into a target
+# directory of its own beside the `full` binary the other demos run.
+FRONTENDS_TARGET = "target/frontends"
+FRONTENDS_BADC = REPO_ROOT / FRONTENDS_TARGET / "release" / ("badc.exe" if os.name == "nt" else "badc")
+FRONTENDS = {"BADC": str(FRONTENDS_BADC)}
 DEMO_ENV = {
+    "demos/modula2/smoke.py": FRONTENDS,
+    "demos/hare/smoke.py": FRONTENDS,
+    "demos/c3/frontend_smoke.py": FRONTENDS,
     "demos/qemu/smoke.py": {**QEMU_BOOT, "BADC_QEMU_OPT": "0", "BADC_QEMU_VERIFY_SSA": "0"},
     "demos/qemu/smoke.py@O": {**QEMU_BOOT, "BADC_QEMU_OPT": "1", "BADC_QEMU_VERIFY_SSA": "1"},
     "demos/tcl/smoke.py@untimed": {"BADC_TCL_TESTS": "untimed"},

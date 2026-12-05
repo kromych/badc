@@ -44,6 +44,12 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     Each of these suites runs through `scripts/cargo_test.py`, which fails a test
     binary that ends without reporting every test it announced: cargo judges a
     binary by its exit status alone.
+  * the opt-in language frontends (`modula2`, `hare`, `c3`, outside `full`), as
+    CI's `frontends` job runs them: badc built with `full` and all three into
+    `target/frontends`, beside the `full` binary, and the frontends' unit tests
+    (`--lib -- m2:: hare:: c3::`) and CLI tests (`cli_modula2`,
+    `cli_hare_smoke`, `cli_c3`) against it, on every lane. The frontend demos
+    below run that binary through `run_demos.FRONTENDS`.
   * on the Linux and macOS lanes, `scripts/shape_fuzz.py --count 20`: 20 generated
     programs each of ten constructs csmith does not emit (designated initializers
     that override one another, structure layout, structures passed between badc
@@ -54,7 +60,10 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     or an object. On the Linux lanes 20 more go through the reference
     compiler's `-S` output, which badc assembles and links. It needs a C
     compiler on the lane.
-  * the gating demos, enumerated in `GATING_DEMOS` in the script -- openssl
+  * the gating demos, enumerated in `GATING_DEMOS` in the script -- the
+    frontends' demos (modula2 everywhere; hare on the Linux lanes; c3 and
+    `c3/frontend_smoke` on the POSIX lanes, since a C3 program importing C3's
+    standard library does not link on Windows yet), openssl
     (Linux lanes, one configuration per box per run, below), sqlite3, lua,
     miniz, monocypher, stb, tweetnacl, quickjs, raylib, curl, libmill, libdill,
     coroutines, nasm, qemu at -O0 and at -O (`qemu@O`), edk2, symcrypt

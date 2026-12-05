@@ -1067,6 +1067,64 @@ jobs:
       - name: cargo package --all-features
         run: cargo package --locked --all-features
 
+  # badc's Modula-2, Hare and C3 frontends, each an opt-in feature outside
+  # `full`: their lints and documentation links, their unit and CLI tests,
+  # and each frontend over its language's vendored suites. One runner per
+  # object format. Hare targets Linux; a C3 program importing C3's standard
+  # library does not link on Windows yet (the C3 driver adds no Windows
+  # system library), so C3's suites run on Linux and macOS.
+  frontends:
+    needs: verified
+    if: needs.verified.outputs.run == ''
+    name: frontends (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      FRONTENDS: full modula2 hare c3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: frontends-${{ matrix.os }}
+      - name: cargo clippy (frontends)
+        if: runner.os == 'Linux'
+        run: cargo clippy --all-targets --features "${{ env.FRONTENDS }}" -- -D warnings
+      - name: cargo doc (frontends' links)
+        if: runner.os == 'Linux'
+        run: cargo doc --no-deps --features "${{ env.FRONTENDS }}" --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
+      - name: badc with the frontends
+        run: cargo build --release --locked --features "${{ env.FRONTENDS }}"
+      - name: frontend unit tests
+        run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3::'
+      - name: frontend CLI tests
+        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3
+      - name: Modula-2 suites (gm2, ACK)
+        run: python demos/modula2/smoke.py
+      - name: Hare toolchain built with badc, and badc --hare over its tests
+        if: runner.os == 'Linux'
+        run: python demos/hare/smoke.py
+      - name: C3 compiler built with badc
+        if: runner.os != 'Windows'
+        run: python demos/c3/smoke.py
+      - name: C3 frontend over C3's suites
+        if: runner.os != 'Windows'
+        run: python demos/c3/frontend_smoke.py
+
   snapshots-clean:
     name: snapshots clean
     runs-on: ubuntu-latest

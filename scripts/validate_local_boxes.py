@@ -122,6 +122,18 @@ GATING_DEMOS = (
     ("demos/openssl/smoke.py@asm-untimed", LINUX),
     ("demos/openssl/smoke.py@timed", LINUX),
     ("demos/openssl/smoke.py@asm-timed", LINUX),
+    # badc's own Modula-2, Hare and C3 frontends, through the binary the
+    # lane builds with them (run_demos.FRONTENDS): gcc's gm2 testsuite and
+    # ACK's Modula-2 sources everywhere; the Hare toolchain built with badc
+    # and `badc --hare` over harec's tests and the standard library's on
+    # Linux, Hare's target; C3's compiler built from C, and the C3 frontend
+    # over C3's test suite, unit tests and standard library, where a program
+    # importing that library links (the C3 driver adds no Windows system
+    # library yet).
+    ("demos/modula2/smoke.py", ALL),
+    ("demos/hare/smoke.py", LINUX),
+    ("demos/c3/smoke.py", POSIX),
+    ("demos/c3/frontend_smoke.py", POSIX),
     # The only demo that drives ./configure + make and replays the
     # Makefile's own compile lines through badc, and the only one
     # running an upstream suite (tests/all.tcl) against a zero-failure
@@ -539,6 +551,23 @@ STEP_FN = (
 )
 
 
+FRONTEND_FEATURES = "full modula2 hare c3"
+
+
+def frontend_commands(python: str) -> list[str]:
+    """The opt-in language frontends, outside `full`: their badc, built into
+    a target directory of its own for the frontend demos, and their unit and
+    CLI tests, as CI's `frontends` job runs them."""
+    import run_demos
+
+    cargo = f'--release --locked --target-dir {run_demos.FRONTENDS_TARGET} --features "{FRONTEND_FEATURES}"'
+    return [
+        f"cargo build {cargo}",
+        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3::",
+        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3",
+    ]
+
+
 def kernel_steps(nested: bool = False) -> list[str]:
     """Compile, link and boot the pinned defconfig kernel with badc.
 
@@ -649,6 +678,7 @@ def posix_steps(
     steps += [
         "step cargo build --release --locked --features full",
         "step python3 scripts/cargo_test.py --release --features full",
+        *(f"step {cmd}" for cmd in frontend_commands("python3")),
         # CI's test jobs build debug on every platform, and a
         # `debug_assert!` holds only there: a violated invariant passes the
         # release run and fails CI (c13fed07f reached CI that way).
@@ -733,6 +763,7 @@ def windows_inner(box: Box, demos: bool, jobs: int) -> str:
         ("cargo build", "cargo build --release --locked --features full"),
         ("cargo test", "python scripts/cargo_test.py --release --features full"),
         ("cargo test (debug)", "python scripts/cargo_test.py --features full"),
+        *(("frontends", cmd) for cmd in frontend_commands("python")),
     ]
     if demos:
         named.append(("demo phase", demo_command(box, jobs, "python")))
@@ -878,6 +909,11 @@ def self_test() -> int:
             assert run_demos.command(e)[2:] == (["--asm"] if c else []), e
     for box in boxes[1:]:
         assert openssl not in demo_command(box, DEMO_JOBS, "python3"), box.kind
+    # A frontend demo runs the badc the lane builds with the frontends.
+    for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py"):
+        assert run_demos.DEMO_ENV[d] == run_demos.FRONTENDS, d
+    assert any("--target-dir target/frontends" in s for s in posix_steps(boxes[0], False, False, False, 1))
+    assert "--target-dir target/frontends" in windows_inner(boxes[1], True, DEMO_JOBS)
     # `run_demos.py --lane KIND` schedules this roster, `--openssl` one
     # configuration of it.
     for kind, keep in (("linux", "both"), ("linux", "asm"), ("linux", "c"), ("windows", "both"),

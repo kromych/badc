@@ -21,6 +21,7 @@ use super::fenv::{BINARY32, BINARY64, Format, FpEnv, Round};
 
 mod asm_a64;
 mod locale;
+mod math;
 mod printf;
 mod scan;
 mod sort;
@@ -3265,6 +3266,7 @@ fn cstring_arg(name: &str, args: &[i64], idx: usize, mem: &Memory) -> Result<Vec
 /// native link takes the one its C library offers.
 pub(super) fn interp_supplies(name: &str) -> bool {
     strtox::NAMES.contains(&name)
+        || math::NAMES.contains(&name)
         || string::NAMES.contains(&name)
         || printf::NAMES.contains(&name)
         || scan::NAMES.contains(&name)
@@ -3429,6 +3431,9 @@ fn dispatch_callext<H: Host>(
     host: &mut H,
 ) -> Result<i64, C5Error> {
     if let Some(r) = fenv_call(name, args, mem) {
+        return r;
+    }
+    if let Some(r) = math::call(name, args, mem) {
         return r;
     }
     if let Some(r) = strtox::call(name, args, mem) {

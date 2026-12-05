@@ -9677,3 +9677,51 @@ fn clock_gettime_runs_under_the_interpreter_for_every_target() {
         assert_eq!(crate::Vm::new(program).run().expect("run"), 0, "{target:?}");
     }
 }
+
+/// `<math.h>` under the interpreter on every target: the `libm` crate's
+/// values; under `MATH_ERREXCEPT`, a pole raising divide-by-zero, a domain
+/// error invalid, and an overflow overflow (C17 7.12.1); and the functions
+/// that return through a pointer.
+#[test]
+fn math_functions_run_under_the_interpreter_for_every_target() {
+    let src = format!(
+        r#"
+        #include <fenv.h>
+        #include <math.h>
+        #include <stdint.h>
+        #include <string.h>
+        static uint64_t b64(double v) {{ uint64_t b; memcpy(&b, &v, 8); return b; }}
+        static uint32_t b32(float v) {{ uint32_t b; memcpy(&b, &v, 4); return b; }}
+        int main(void) {{
+            volatile double h = 0.5, z = 0.0, m = -1.0, big = 1000.0;
+            volatile float hf = 0.5f;
+            if (b64(sin(h)) != {sin}ULL || b64(pow(h, 3.5)) != {pow}ULL) return 1;
+            if (b64(atan2(h, m)) != {atan2}ULL || b32(expf(hf)) != {expf}U) return 2;
+            feclearexcept(FE_ALL_EXCEPT);
+            if (!isinf(log(z)) || !fetestexcept(FE_DIVBYZERO)) return 3;
+            feclearexcept(FE_ALL_EXCEPT);
+            if (!isnan(log(m)) || !fetestexcept(FE_INVALID)) return 4;
+            feclearexcept(FE_ALL_EXCEPT);
+            if (!isinf(exp(big)) || !fetestexcept(FE_OVERFLOW)) return 5;
+            int e, q;
+            double ip;
+            if (frexp(48.0 * h * 2.0, &e) != 0.75 || e != 6) return 6;
+            if (modf(-2.5 * -m, &ip) != -0.5 || ip != -2.0) return 7;
+            if (remquo(7.0 * -m, 2.0, &q) != -1.0 || (q & 7) != 4) return 8;
+            if (ilogb(1024.0 * -m) != 10 || lround(-2.5 * -m) != -3) return 9;
+            return ldexp(-m, 10) == 1024.0 ? 0 : 10;
+        }}
+    "#,
+        sin = libm::sin(0.5).to_bits(),
+        pow = libm::pow(0.5, 3.5).to_bits(),
+        atan2 = libm::atan2(0.5, -1.0).to_bits(),
+        expf = libm::expf(0.5).to_bits(),
+    );
+    for target in crate::Target::ALL {
+        let options = crate::CompileOptions::default();
+        let program = crate::Compiler::with_options(src.clone(), target, options)
+            .compile()
+            .expect("compile");
+        assert_eq!(crate::Vm::new(program).run().expect("run"), 0, "{target:?}");
+    }
+}

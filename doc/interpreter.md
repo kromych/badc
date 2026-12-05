@@ -79,6 +79,13 @@ The interpreter has its own C library. It provides `malloc`, `calloc`,
 badc compiles to instructions, such as `sqrt`, `fabs`, `floor`, and `labs`,
 also work.
 
+`<math.h>`'s functions (C17 7.12) are computed with the `libm` crate, so a
+program's values are the same on every host; an `l` function is computed
+where `long double` is `double`. `sqrt` and `fma` round in the current
+direction, as `rint`, `nearbyint`, `lrint` and `llrint` do, and a domain
+error raises invalid, a pole divide-by-zero, and an overflow overflow, as
+`MATH_ERREXCEPT` asks.
+
 The `<string.h>` functions are there: `strlen`, `strnlen`, `strcmp`,
 `strncmp`, `strcoll`, `strxfrm`, `strcpy`, `strncpy`, `stpcpy`, `stpncpy`,
 `strcat`, `strncat`, `strchr`, `strrchr`, `strchrnul`, `memchr`, `memrchr`,
@@ -138,7 +145,9 @@ decides which of several equal elements it finds.
 generator, Apple's minimal standard generator, msvcrt's 15-bit linear
 congruential one, each from seed 1 until `srand`. `time` reads the host's
 calendar time, and `clock` the time since the run began in the target's
-`CLOCKS_PER_SEC`: 1000 on Windows, 1000000 elsewhere. `strerror` and `perror` give the
+`CLOCKS_PER_SEC`: 1000 on Windows, 1000000 elsewhere. `clock_gettime`
+gives the calendar time for a realtime clock and the time since the run
+began for a monotonic or CPU-time one, by the target's clock ids. `strerror` and `perror` give the
 library's messages.
 
 Any other library call stops the program when it is reached:

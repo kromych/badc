@@ -65,37 +65,37 @@ Disassembly of section .text:
                	incq	%rbx
                	cmpl	$0x2, %ebx
                	jl	<addr>
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	shlq	%rcx
-               	movzbq	(%rdi,%rcx), %rdx
-               	movzbq	(%rsi,%rcx), %r8
+               	xorl	%ecx, %ecx
+               	movq	%rcx, %rax
+               	shlq	%rax
+               	movzbq	(%rdi,%rax), %rdx
+               	movzbq	(%rsi,%rax), %r8
                	movsbq	%r8b, %r8
                	imulq	%r8, %rdx
-               	leaq	0x1(%rcx), %r8
-               	movzbq	(%rdi,%r8), %r9
-               	movzbq	(%rsi,%r8), %r10
-               	movsbq	%r10b, %r10
-               	imulq	%r10, %r9
-               	addq	%rdx, %r9
+               	movzbq	0x1(%rdi,%rax), %r8
+               	movzbq	0x1(%rsi,%rax), %r9
+               	movsbq	%r9b, %r9
+               	imulq	%r9, %r8
+               	addq	%rdx, %r8
                	movq	$-0x8000, %rdx          # imm = 0x8000
-               	movl	$0x7fff, %r10d          # imm = 0x7FFF
-               	cmpl	%edx, %r9d
+               	movl	$0x7fff, %r9d           # imm = 0x7FFF
+               	cmpl	%edx, %r8d
                	jge	<addr>
-               	movzbq	0x30(%rsp,%rcx), %r10
-               	movzbq	0x30(%rsp,%r8), %rcx
-               	shlq	$0x8, %rcx
-               	orq	%rcx, %r10
-               	movswq	%r10w, %rcx
-               	cmpl	%edx, %ecx
+               	movzbq	0x30(%rsp,%rax), %r9
+               	movzbq	0x31(%rsp,%rax), %rax
+               	shlq	$0x8, %rax
+               	orq	%rax, %r9
+               	movswq	%r9w, %rax
+               	nop
+               	cmpl	%edx, %eax
                	je	<addr>
                	jmp	<addr>
-               	cmpl	%r10d, %r9d
-               	movq	%r9, %rdx
-               	cmovgq	%r10, %rdx
+               	cmpl	%r9d, %r8d
+               	movq	%r8, %rdx
+               	cmovgq	%r9, %rdx
                	jmp	<addr>
-               	incq	%rax
-               	cmpl	$0x8, %eax
+               	incq	%rcx
+               	cmpl	$0x8, %ecx
                	jl	<addr>
                	xorl	%eax, %eax
                	popq	%rbx

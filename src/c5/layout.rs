@@ -329,7 +329,32 @@ pub(crate) struct ZeroRegion {
     pub marks: alloc::vec::Vec<(i64, i64)>,
 }
 
+/// Where a [`ZeroRegion`] stands, for [`ZeroRegion::rewind`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ZeroMark {
+    len: usize,
+    align: usize,
+    lists: [usize; 3],
+}
+
 impl ZeroRegion {
+    /// Where the region stands.
+    pub(crate) fn mark(&self) -> ZeroMark {
+        ZeroMark {
+            len: self.len,
+            align: self.align,
+            lists: [self.starts.len(), self.pads.len(), self.marks.len()],
+        }
+    }
+
+    /// Retire the objects placed since `m`.
+    pub(crate) fn rewind(&mut self, m: ZeroMark) {
+        (self.len, self.align) = (m.len, m.align);
+        self.starts.truncate(m.lists[0]);
+        self.pads.truncate(m.lists[1]);
+        self.marks.truncate(m.lists[2]);
+    }
+
     /// A provisional offset for `bytes` on `align`.
     pub(crate) fn reserve(&mut self, align: usize, bytes: usize) -> i64 {
         let at = self.len.next_multiple_of(align.max(1));
@@ -366,7 +391,7 @@ pub(crate) struct ZeroRegionPlacement {
 impl DataRemap for ZeroRegionPlacement {
     fn in_data(&self, off: i64) -> bool {
         (0..=self.data_len).contains(&off)
-            || (ZERO_REGION_BASE..=ZERO_REGION_BASE + self.len).contains(&off)
+            || (ZERO_REGION_BASE..=ZERO_REGION_BASE.saturating_add(self.len)).contains(&off)
     }
 
     fn remap(&self, off: i64, _anchor: i64) -> Option<i64> {
@@ -469,10 +494,11 @@ mod tests {
         let e = data_object_extent(&sym).expect("sized");
         assert_eq!((e.copy, e.extent), (12, 12));
 
-        // A symbol with no storage is not an object.
+        // A symbol with no storage is not an object, a struct value's type
+        // giving the size no fallback.
         sym.data_byte_size = 0;
         sym.reserved_data_bytes = 0;
-        sym.type_ = crate::c5::token::Ty::Int as i64 + 1000;
+        sym.type_ = crate::c5::compiler::types::struct_ty_for(0);
         assert!(data_object_extent(&sym).is_none());
     }
 

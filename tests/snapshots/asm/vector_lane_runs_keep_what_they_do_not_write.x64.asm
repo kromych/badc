@@ -312,11 +312,6 @@ Disassembly of section .text:
                	callq	<addr>
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	testq	%rax, %rax
-               	je	<addr>
-               	movl	$0x7, %eax
-               	addq	$0x58, %rsp
-               	retq
                	xorl	%eax, %eax
                	addq	$0x58, %rsp
                	retq

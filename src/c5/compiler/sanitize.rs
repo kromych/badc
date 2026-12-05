@@ -677,7 +677,7 @@ impl Compiler {
         let Some(hash) = self.function_type_hash(ret, f) else {
             return;
         };
-        let text = self.fn_type_text(super::types::add_ptr_level(ret), f, 1);
+        let text = self.fn_type_text(self.ptr_level(ret), f, 1);
         let name = alloc::format!("'{}'", clang_spelling(&text));
         let ty = self.type_descriptor((name, TK_UNKNOWN, 0));
         let data = self.ubsan_site_at(at, &[ty]);

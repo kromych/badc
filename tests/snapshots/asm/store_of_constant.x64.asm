@@ -81,19 +81,6 @@ Disassembly of section .text:
                	movq	%rax, (%rdi)
                	retq
 
-<touch>:
-               	addq	$0x1, (%rdi)
-               	retq
-
-<slot>:
-               	subq	$0x18, %rsp
-               	movq	$-0x5, 0x8(%rsp)
-               	leaq	0x8(%rsp), %rdi
-               	callq	<addr>
-               	movq	0x8(%rsp), %rax
-               	addq	$0x18, %rsp
-               	retq
-
 <read_then_clear>:
                	movsbq	(%rdi), %rcx
                	xorl	%eax, %eax
@@ -318,8 +305,6 @@ Disassembly of section .text:
                	leaq	0x10(%rsp), %rdi
                	leaq	0x18(%rsp), %rsi
                	callq	<addr>
-               	cmpq	$0x9, %rax
-               	jne	<addr>
                	movq	0x10(%rsp), %rax
                	cmpq	$0x9, %rax
                	jne	<addr>
@@ -327,12 +312,6 @@ Disassembly of section .text:
                	cmpq	$0x9, %rax
                	je	<addr>
                	movl	$0xe, %eax
-               	addq	$0xe8, %rsp
-               	retq
-               	callq	<addr>
-               	cmpq	$-0x4, %rax
-               	je	<addr>
-               	movl	$0xf, %eax
                	addq	$0xe8, %rsp
                	retq
                	movb	$0x5, 0x20(%rsp)

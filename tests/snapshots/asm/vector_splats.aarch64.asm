@@ -1106,14 +1106,6 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0xd0
                	ret
                	bl	<addr>
-               	mov	x17, #0x5df3            // =24051
-               	movk	x17, #0x15, lsl #16
-               	cmp	w0, w17
-               	b.eq	<addr>
-               	mov	x0, #0x22               // =34
-               	ldp	x29, x30, [sp, #0xc0]
-               	ldp	x20, x21, [sp], #0xd0
-               	ret
                	mov	x0, #0x0                // =0
                	ldp	x29, x30, [sp, #0xc0]
                	ldp	x20, x21, [sp], #0xd0

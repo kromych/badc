@@ -4,7 +4,7 @@
 //! [`parse_template`] turns a template into a sequence of [`AsmInsnA64`]s with
 //! symbolic operand references (`%N` / `%wN` / `%xN`), explicit registers
 //! (`x5`, `w5`, `sp`, `xzr`), and immediates (`#imm`). The emitter
-//! ([`super::emit`]) assigns a machine register to each register operand per
+//! ([`super::emit`](mod@super::emit)) assigns a machine register to each register operand per
 //! [`assign_operand_regs`], resolves each reference, and encodes the
 //! register-concrete instruction through the table encoder
 //! ([`super::table`]). Raw-byte pieces (a `.byte` directive or a hex-byte run)
@@ -12,8 +12,6 @@
 //!
 //! The VM does not interpret this path (its inline-asm evaluator is x86-only),
 //! so AArch64 mnemonic inline asm is native-only.
-
-#![allow(dead_code)]
 
 use alloc::format;
 use alloc::string::String;
@@ -119,6 +117,8 @@ pub(crate) enum AsmOpndA64 {
     FpImm(u8),
     /// A `lsl #n` shift modifier (move-wide).
     Lsl(u32),
+    /// A `msl #n` modifier of `movi` / `mvni`.
+    Msl(u32),
     /// A system register named in a `mrs` / `msr`, resolved to its 16-bit
     /// `op0:op1:CRn:CRm:op2` field.
     SysReg(u16),
@@ -441,7 +441,7 @@ fn prfop_code(name: &str) -> Option<u32> {
 }
 
 /// One instruction of a parsed template.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct AsmInsnA64 {
     /// Empty for a raw-byte piece (`bytes` carries the payload) and for a
     /// local-label definition (`label_def` carries the number); the whole
@@ -461,6 +461,26 @@ pub(crate) struct AsmInsnA64 {
     /// location counter rather than depositing an encoding. Carried in the
     /// section engine's form so both paths lay it down the same way.
     pub layout: Option<crate::c5::asm::AsmSectionItem>,
+}
+
+impl AsmInsnA64 {
+    /// An instruction the encoder builds from its mnemonic and operands.
+    fn op(mnemonic: &str, operands: Vec<AsmOpndA64>) -> Self {
+        Self {
+            mnemonic: String::from(mnemonic),
+            operands,
+            ..Self::default()
+        }
+    }
+
+    /// An instruction encoded here: its text and its word.
+    fn word(text: String, word: u32) -> Self {
+        Self {
+            mnemonic: text,
+            bytes: word.to_le_bytes().to_vec(),
+            ..Self::default()
+        }
+    }
 }
 
 /// A condition-code mnemonic to its 4-bit encoding.
@@ -629,6 +649,11 @@ fn parse_fp_imm(s: &str) -> Option<u8> {
         Some(r) => (true, r),
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
+    // A decimal exponent, which gcc writes on every one (`1.0e+0`).
+    let (s, exp10) = match s.split_once(['e', 'E']) {
+        Some((mantissa, exp)) => (mantissa, exp.parse::<i32>().ok()?),
+        None => (s, 0),
+    };
     let (int_part, frac_part) = s.split_once('.').unwrap_or((s, ""));
     if int_part.is_empty() && frac_part.is_empty() {
         return None;
@@ -646,6 +671,12 @@ fn parse_fp_imm(s: &str) -> Option<u8> {
     let mut den: i64 = 1;
     for _ in 0..frac_part.len() {
         den = den.checked_mul(10)?;
+    }
+    for _ in 0..exp10.unsigned_abs() {
+        match exp10 > 0 {
+            true => num = num.checked_mul(10)?,
+            false => den = den.checked_mul(10)?,
+        }
     }
     // value = num/den = (16+m) * 2^(e-4); for each e, num * 2^(4-e) must be a
     // multiple of den whose quotient is in 16..=31.
@@ -754,7 +785,11 @@ fn parse_vec_elem(tok: &str) -> Option<(u8, u8, u8)> {
         return None;
     }
     let (letter, idx_s) = rest.split_once('[')?;
-    let size = element_size(letter)?;
+    // A dot product's group of four bytes or two halfwords is a word element.
+    let size = match letter.to_ascii_lowercase().as_str() {
+        "4b" | "2h" => 2,
+        _ => element_size(letter)?,
+    };
     let index: u8 = idx_s.strip_suffix(']')?.trim().parse().ok()?;
     if index >= (16u8 >> size) {
         return None;
@@ -950,20 +985,31 @@ fn parse_sve_vector_address(parts: &[&str]) -> Option<Option<AsmOpndA64>> {
     }))
 }
 
-/// An assembler integer operand: a literal or a GNU as constant expression
+/// An assembler integer operand: a literal or an assembler constant expression
 /// (`(1 << 16)`, `4 * 0`). Operand references do not appear here, so the
 /// expression resolver yields None for them.
 fn parse_int(s: &str) -> Option<i64> {
     crate::c5::asm::eval_const_expr(s.trim())
 }
 
-/// Split an operand list on commas, but not commas inside `[...]` (a memory
-/// operand carries its own comma, as in `[x1, #8]`).
+/// Split an operand list on commas, but not commas inside `[...]` / `{...}`
+/// or double-quoted symbol names.
 fn split_operands(rest: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
+    let (mut quoted, mut esc) = (false, false);
     for (i, c) in rest.char_indices() {
+        if quoted {
+            match c {
+                _ if esc => esc = false,
+                '\\' => esc = true,
+                '"' => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
         match c {
+            '"' => quoted = true,
             '[' | '{' => depth += 1,
             ']' | '}' => depth -= 1,
             ',' if depth == 0 => {
@@ -1085,7 +1131,7 @@ fn parse_mem(inner: &str, pre: bool) -> Result<AsmOpndA64, String> {
         };
     }
     let off = if parts.len() == 2 {
-        // The offset is a GNU as constant expression, not just a literal
+        // The offset is an assembler constant expression, not just a literal
         // (`[xN, #4 * 0]` folds to 0), with the `#` optional. Operand
         // references do not appear in an offset, so the resolver yields None.
         let expr = parts[1].strip_prefix('#').unwrap_or(parts[1]).trim();
@@ -1128,8 +1174,7 @@ fn parse_extend(spec: &str, idx_is64: bool) -> Result<(u8, Option<u8>), String> 
     }
     let shift = match it.next() {
         Some(a) => Some(
-            a.strip_prefix('#')
-                .and_then(parse_int)
+            shift_amount(a)
                 .filter(|v| (0..=4).contains(v))
                 .ok_or_else(|| format!("inline asm: bad index shift `{a}`"))? as u8,
         ),
@@ -1203,7 +1248,8 @@ fn sve_count_operand(tok: &str) -> Result<Option<AsmOpndA64>, String> {
 /// `sym@PAGEOFF` (its offset in the page, the `:lo12:` field), with an addend
 /// on either side of the specifier (`sym+16@PAGE`, `sym@PAGEOFF+16`).
 fn apple_page_operand(tok: &str) -> Option<(String, SymSpec)> {
-    let (sym, rest) = tok.split_once('@')?;
+    let at = crate::c5::asm::find_unquoted_byte(tok, b'@')?;
+    let (sym, rest) = (&tok[..at], &tok[at + 1..]);
     let (spec, addend) = match rest.get(..7) {
         Some(p) if p.eq_ignore_ascii_case("PAGEOFF") => (SymSpec::Lo12, &rest[7..]),
         _ => match rest.get(..4) {
@@ -1391,6 +1437,10 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
         let amt = shift_amount(rest).ok_or_else(|| format!("inline asm: bad shift `{tok}`"))?;
         return Ok(AsmOpndA64::Lsl(amt as u32));
     }
+    if let Some(rest) = keyword_rest(tok, "msl") {
+        let amt = shift_amount(rest).ok_or_else(|| format!("inline asm: bad shift `{tok}`"))?;
+        return Ok(AsmOpndA64::Msl(amt as u32));
+    }
     // The remaining shifted-register kinds `<lsr|asr|ror> #n`.
     if let Some(kind) = ["lsr", "asr", "ror"]
         .iter()
@@ -1559,6 +1609,12 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
     if let Some(v) = parse_int(tok) {
         return Ok(AsmOpndA64::Imm(v));
     }
+    // A floating-point immediate without the `#` (`fmov d0, 1.0e+0`).
+    if tok.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '.'))
+        && let Some(fp) = parse_fp_imm(tok)
+    {
+        return Ok(AsmOpndA64::FpImm(fp));
+    }
     // `:lo12:sym` (with an optional `#`): a symbol's low 12 bits.
     let bare = tok.strip_prefix('#').unwrap_or(tok);
     for (op, spec) in [(":lo12:", SymSpec::Lo12), (":got:", SymSpec::Got)] {
@@ -1608,7 +1664,7 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
     Err(format!("inline asm: unsupported operand `{tok}`"))
 }
 
-/// Whether a token is a well-formed GNU as expression whose value only the
+/// Whether a token is a well-formed assembler expression whose value only the
 /// section layout knows. Leaves stand in as zero, so this checks the syntax
 /// alone; the constant folder has already run.
 fn is_layout_expr(tok: &str) -> bool {
@@ -1664,14 +1720,18 @@ fn strip_outer_parens(s: &str) -> &str {
 /// tail is not `+`/`-` an expression the assembler's grammar accepts.
 pub(super) fn split_sym_addend(s: &str) -> Option<&str> {
     let s = strip_outer_parens(s);
-    let end = s
-        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
-        .unwrap_or(s.len());
-    let (name, rest) = s.split_at(end);
-    if name.is_empty() || name.as_bytes()[0].is_ascii_digit() {
-        return None;
-    }
-    let rest = rest.trim();
+    let end = if s.starts_with('"') {
+        crate::c5::asm::scan_quoted_symbol(s)?.1
+    } else {
+        let e = s
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+            .unwrap_or(s.len());
+        if e == 0 || s.as_bytes()[0].is_ascii_digit() {
+            return None;
+        }
+        e
+    };
+    let rest = s[end..].trim();
     if rest.is_empty() {
         return Some(s);
     }
@@ -1687,30 +1747,23 @@ pub(super) fn split_sym_addend(s: &str) -> Option<&str> {
     Some(s)
 }
 
+/// The template's text with its comments stripped and each `%=` expanded
+/// to the instance's number.
+fn template_text(tmpl: &[u8]) -> Result<String, String> {
+    let text =
+        core::str::from_utf8(tmpl).map_err(|_| String::from("inline asm: non-UTF8 template"))?;
+    let text = crate::c5::asm::strip_asm_comments(text, crate::c5::asm::AsmComments::A64)
+        .unwrap_or_else(|| String::from(text));
+    Ok(crate::c5::asm::expand_template_uniq(&text).unwrap_or(text))
+}
+
 /// Parse an AArch64 inline-asm template into its instruction sequence.
 /// Instructions are separated by `;` or newlines; operands by commas. A piece
 /// that is all raw bytes (a `.byte`-family directive or a hex-byte run) becomes
 /// a raw-byte instruction.
 pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
-    let text =
-        core::str::from_utf8(tmpl).map_err(|_| String::from("inline asm: non-UTF8 template"))?;
-    let stripped;
-    let text = match crate::c5::asm::strip_asm_comments(text, crate::c5::asm::AsmComments::A64) {
-        Some(t) => {
-            stripped = t;
-            stripped.as_str()
-        }
-        None => text,
-    };
-    // `%=` expands to a per-instance number (shared helper).
-    let expanded;
-    let text = match crate::c5::asm::expand_template_uniq(text) {
-        Some(t) => {
-            expanded = t;
-            expanded.as_str()
-        }
-        None => text,
-    };
+    let text = template_text(tmpl)?;
+    let text = text.as_str();
     // Pre-scan the label definitions so an operand naming one resolves to a
     // template label rather than a symbol; named labels intern in definition
     // order.
@@ -1742,12 +1795,8 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
                 label_num(name).expect("the pre-scan interned every named definition")
             };
             insns.push(AsmInsnA64 {
-                mnemonic: String::new(),
-                operands: Vec::new(),
-                bytes: Vec::new(),
                 label_def: Some(num),
-                sym_target: None,
-                layout: None,
+                ..AsmInsnA64::default()
             });
             piece = rest.trim();
         }
@@ -1772,11 +1821,8 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         if let Some(item) = crate::c5::asm::parse_stream_layout_item(dir_tok, dir_rest, true) {
             insns.push(AsmInsnA64 {
                 mnemonic: String::from(dir_tok),
-                operands: Vec::new(),
-                bytes: Vec::new(),
-                label_def: None,
-                sym_target: None,
                 layout: Some(item?),
+                ..AsmInsnA64::default()
             });
             continue;
         }
@@ -1784,11 +1830,9 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         // operand reference (`.long %c0`) or an expression over template
         // labels (`.byte 662b-661b`) resolves its value at emit time; the
         // directive keyword rides the mnemonic field.
-        // `.word` always takes this path: its element is 4 bytes on AArch64,
-        // where the shared raw-byte reader lays down the 2-byte default.
         if let Some((tok, rest)) = piece.split_once(char::is_whitespace)
-            && crate::c5::asm::data_directive_width(tok).is_some()
-            && (tok == ".word" || crate::c5::asm::parse_raw_template(piece.as_bytes()).is_none())
+            && crate::c5::asm::data_directive_width(tok, true).is_some()
+            && crate::c5::asm::parse_raw_template(piece.as_bytes(), true).is_none()
         {
             let mut operands = Vec::new();
             for a in split_operands(rest) {
@@ -1798,32 +1842,22 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
                     None => parse_operand(a)?,
                 });
             }
-            insns.push(AsmInsnA64 {
-                mnemonic: String::from(tok),
-                operands,
-                bytes: Vec::new(),
-                label_def: None,
-                sym_target: None,
-                layout: None,
-            });
+            insns.push(AsmInsnA64::op(tok, operands));
             continue;
         }
         // Reuse the shared raw-byte recognizer for a single piece. A data
         // directive of constants keeps its keyword in the mnemonic field so
         // the emitter classifies its bytes as it does the operand-referencing
         // form; a bare machine-byte run carries no keyword.
-        if let Some(bytes) = crate::c5::asm::parse_raw_template(piece.as_bytes()) {
+        if let Some(bytes) = crate::c5::asm::parse_raw_template(piece.as_bytes(), true) {
             let tok = piece.split_whitespace().next().unwrap_or_default();
             insns.push(AsmInsnA64 {
-                mnemonic: match crate::c5::asm::data_directive_width(tok) {
+                mnemonic: match crate::c5::asm::data_directive_width(tok, true) {
                     Some(_) => String::from(tok),
                     None => String::new(),
                 },
-                operands: Vec::new(),
                 bytes,
-                label_def: None,
-                sym_target: None,
-                layout: None,
+                ..AsmInsnA64::default()
             });
             continue;
         }
@@ -1833,297 +1867,8 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         };
         // A mnemonic reads in either case.
         let mnem = &mnem.to_ascii_lowercase()[..];
-        // `mov Rd, sp` / `mov sp, Rn` is `add Rd, Rn, #0`, distinct from the
-        // register move `mov Rd, Rm` (`orr Rd, xzr, Rm`). Rewrite the
-        // stack-pointer forms here; a plain register / immediate `mov` stays and
-        // is encoded by the alias arm in `super::table::encode`.
-        if mnem == "mov" {
-            let toks: Vec<&str> = split_operands(rest);
-            let written_sp =
-                |t: &str| matches!(parse_operand(t), Ok(AsmOpndA64::Reg { sp: true, .. }));
-            if toks.len() == 2 && (written_sp(toks[0]) || written_sp(toks[1])) {
-                let dst = parse_operand(toks[0])?;
-                let src = parse_operand(toks[1])?;
-                insns.push(AsmInsnA64 {
-                    mnemonic: String::from("add"),
-                    operands: alloc::vec![dst, src, AsmOpndA64::Imm(0)],
-                    bytes: Vec::new(),
-                    label_def: None,
-                    sym_target: None,
-                    layout: None,
-                });
-                continue;
-            }
-        }
-        // `cinc`/`cinv`/`cneg Xd, Xn, cond` are aliases of `csinc`/`csinv`/
-        // `csneg Xd, Xn, Xn, invert(cond)` -- the same source twice, the
-        // condition inverted. al/nv have no inverse and are rejected, as in the
-        // reference assembler.
-        if let "cinc" | "cinv" | "cneg" = mnem {
-            let toks = split_operands(rest);
-            if toks.len() == 3
-                && let Some(c) = cond_code(toks[2])
-            {
-                if c >= 14 {
-                    return Err(format!("inline asm: `{mnem}` condition must not be al/nv"));
-                }
-                let dst = parse_operand(toks[0])?;
-                let src = parse_operand(toks[1])?;
-                let base = match mnem {
-                    "cinc" => "csinc",
-                    "cinv" => "csinv",
-                    _ => "csneg",
-                };
-                insns.push(AsmInsnA64 {
-                    mnemonic: String::from(base),
-                    operands: alloc::vec![dst, src.clone(), src, AsmOpndA64::Cond(c ^ 1)],
-                    bytes: Vec::new(),
-                    label_def: None,
-                    sym_target: None,
-                    layout: None,
-                });
-                continue;
-            }
-        }
-        // `msr <pstate>, #imm` sets a PSTATE field. The immediate is a 4-bit
-        // literal, never an operand reference, so the whole instruction is
-        // constant and encodes to bytes here. `msr <sysreg>, Rn` (a register
-        // move, e.g. `msr nzcv, %0`) names a system register, not a PSTATE
-        // field, so it falls through to the operand parse.
-        if mnem == "msr" {
-            let toks = split_operands(rest);
-            // A name that is both a PSTATE field and a system register (SPSel,
-            // PAN, ...) takes this path only for the immediate form.
-            if toks.len() == 2
-                && let Some((op1, op2)) = pstate_field(toks[0])
-                && let Ok(AsmOpndA64::Imm(v)) = parse_operand(toks[1])
-            {
-                if !(0..=15).contains(&v) {
-                    return Err(format!(
-                        "inline asm: `msr {}` immediate out of range",
-                        toks[0]
-                    ));
-                }
-                let word =
-                    0xD500_401F | ((op1 as u32) << 16) | ((v as u32) << 8) | ((op2 as u32) << 5);
-                insns.push(AsmInsnA64 {
-                    mnemonic: format!("msr {}, #{v:#x}", pstate_name(op1, op2)),
-                    operands: Vec::new(),
-                    bytes: word.to_le_bytes().to_vec(),
-                    label_def: None,
-                    sym_target: None,
-                    layout: None,
-                });
-                continue;
-            }
-        }
-        // Barriers: `dmb` / `dsb` take a domain option (default `sy`), `isb`
-        // takes only `sy`, `clrex` a numeric imm. All are constant and encode
-        // to their word here: `1101 0101 0000 0011 0011 CRm opc 11111` with
-        // opc 4 (dsb), 5 (dmb), 6 (isb), 2 (clrex).
-        if matches!(mnem, "dmb" | "dsb" | "isb" | "clrex") {
-            let toks = split_operands(rest);
-            if toks.len() > 1 {
-                return Err(format!("inline asm: `{mnem}` takes at most one option"));
-            }
-            let crm = match toks.first() {
-                None => 15,
-                Some(t) => match barrier_option(t) {
-                    Some(v) if matches!(mnem, "dmb" | "dsb") || (mnem == "isb" && v == 15) => v,
-                    _ => match t.strip_prefix('#').and_then(parse_int) {
-                        Some(v) if (0..=15).contains(&v) => v as u32,
-                        _ => return Err(format!("inline asm: bad `{mnem}` option `{t}`")),
-                    },
-                },
-            };
-            let opc = match mnem {
-                "dsb" => 4u32,
-                "dmb" => 5,
-                "isb" => 6,
-                _ => 2, // clrex
-            };
-            let word = 0xD503_301F | (crm << 8) | (opc << 5);
-            insns.push(AsmInsnA64 {
-                mnemonic: barrier_text(mnem, crm),
-                operands: Vec::new(),
-                bytes: word.to_le_bytes().to_vec(),
-                label_def: None,
-                sym_target: None,
-                layout: None,
-            });
-            continue;
-        }
-        // Branch target identification `bti [c|j|jc]` and `xpaclri`: hints
-        // whose operand is a keyword, `hint #32` + 2 * target and `hint #7`.
-        if matches!(mnem, "bti" | "xpaclri") {
-            let toks = split_operands(rest);
-            let op = match (mnem, toks.as_slice()) {
-                ("xpaclri", []) => 7u32,
-                ("bti", []) | ("bti", ["r"]) => 32,
-                ("bti", [t]) => match t.to_ascii_lowercase().as_str() {
-                    "c" => 34,
-                    "j" => 36,
-                    "jc" => 38,
-                    _ => return Err(format!("inline asm: bad `bti` target `{t}`")),
-                },
-                _ => return Err(format!("inline asm: bad `{mnem}` operands")),
-            };
-            let text = match op {
-                7 => "xpaclri",
-                34 => "bti c",
-                36 => "bti j",
-                38 => "bti jc",
-                _ => "bti r",
-            };
-            insns.push(AsmInsnA64 {
-                mnemonic: String::from(text),
-                operands: Vec::new(),
-                bytes: (0xD503_201F | (op << 5)).to_le_bytes().to_vec(),
-                label_def: None,
-                sym_target: None,
-                layout: None,
-            });
-            continue;
-        }
-        // `dc` / `ic` / `tlbi` name a system operation as the first token and
-        // take an optional address register. The op resolves to a base word; the
-        // register -- explicit, an operand reference, or absent (xzr) -- is
-        // folded in by the encoder. This is the general path; the frontend still
-        // pattern-matches the bare `dc cvau, %0` / `ic ivau, %0` forms to
-        // intrinsics before an inline-asm block reaches here.
-        if matches!(mnem, "dc" | "ic" | "tlbi") {
-            let toks = split_operands(rest);
-            if toks.is_empty() || toks.len() > 2 {
-                return Err(format!(
-                    "inline asm: `{mnem}` takes an op and an optional register"
-                ));
-            }
-            let Some(base) = sysop_base(mnem, toks[0]) else {
-                return Err(format!("inline asm: unknown `{mnem}` op `{}`", toks[0]));
-            };
-            let mut operands = alloc::vec![AsmOpndA64::SysOp(base)];
-            if let Some(reg) = toks.get(1) {
-                operands.push(parse_operand(reg)?);
-            }
-            insns.push(AsmInsnA64 {
-                mnemonic: String::from(mnem),
-                operands,
-                bytes: Vec::new(),
-                label_def: None,
-                sym_target: None,
-                layout: None,
-            });
-            continue;
-        }
-        // `at <op>, Xt` translates an address; Xt holds the input address.
-        // Encoded as a `sys` instruction, sharing the dc/ic/tlbi encode path.
-        if mnem == "at" {
-            let toks = split_operands(rest);
-            if toks.len() != 2 {
-                return Err(String::from("inline asm: `at` takes an op and a register"));
-            }
-            let Some(base) = sysop_base(mnem, toks[0]) else {
-                return Err(format!("inline asm: unknown `at` op `{}`", toks[0]));
-            };
-            insns.push(AsmInsnA64 {
-                mnemonic: String::from("at"),
-                operands: alloc::vec![AsmOpndA64::SysOp(base), parse_operand(toks[1])?],
-                bytes: Vec::new(),
-                label_def: None,
-                sym_target: None,
-                layout: None,
-            });
-            continue;
-        }
-        // `sys #op1, cN, cM, #op2{, Xt}` is the generic system instruction that
-        // dc/ic/tlbi/at alias. The op fields form a base word; Xt (or xzr) is
-        // folded in by the encoder.
-        if mnem == "sys" {
-            let toks = split_operands(rest);
-            if !(4..=5).contains(&toks.len()) {
-                return Err(String::from(
-                    "inline asm: `sys` takes #op1, cN, cM, #op2 and an optional register",
-                ));
-            }
-            let Some(base) = sys_op_base(toks[0], toks[1], toks[2], toks[3]) else {
-                return Err(String::from("inline asm: bad `sys` operands"));
-            };
-            let mut operands = alloc::vec![AsmOpndA64::SysOp(base)];
-            if let Some(reg) = toks.get(4) {
-                operands.push(parse_operand(reg)?);
-            }
-            insns.push(AsmInsnA64 {
-                mnemonic: String::from("sys"),
-                operands,
-                bytes: Vec::new(),
-                label_def: None,
-                sym_target: None,
-                layout: None,
-            });
-            continue;
-        }
-        // `prfm <prfop>, [Xn{, #off | , Rm}]` prefetches; the prfop name (or a
-        // raw #imm5) fills the Rt slot, and the memory operand is parsed as for
-        // a load. The encoder scales `prfm`'s immediate offset by 8; `prfum`
-        // takes the unscaled signed one.
-        if mnem == "prfm" || mnem == "prfum" {
-            let toks = split_operands(rest);
-            if toks.len() != 2 {
-                return Err(format!(
-                    "inline asm: `{mnem}` takes a prefetch op and a memory operand"
-                ));
-            }
-            let code = match prfop_code(toks[0]) {
-                Some(c) => c as i64,
-                None => match parse_operand(toks[0])? {
-                    AsmOpndA64::Imm(v) if (0..=31).contains(&v) => v,
-                    _ => return Err(format!("inline asm: bad prefetch op `{}`", toks[0])),
-                },
-            };
-            let mem = match parse_operand(toks[1])? {
-                // A bare `%N` reference names the base-register form `[xN]`,
-                // as `%aN` does: a `Q`/`m` operand holds the object's address
-                // in the register the emitter resolves the reference to.
-                AsmOpndA64::Ref { idx, .. } => AsmOpndA64::Mem {
-                    base: MemBase::Ref(idx),
-                    off: 0,
-                    pre: false,
-                },
-                m @ (AsmOpndA64::Mem { .. }
-                | AsmOpndA64::MemReg { .. }
-                | AsmOpndA64::MemExpr { .. }) => m,
-                _ => return Err(format!("inline asm: `{mnem}` needs a memory operand")),
-            };
-            insns.push(AsmInsnA64 {
-                mnemonic: String::from(mnem),
-                operands: alloc::vec![AsmOpndA64::Imm(code), mem],
-                bytes: Vec::new(),
-                label_def: None,
-                sym_target: None,
-                layout: None,
-            });
-            continue;
-        }
-        // The SVE element-count family (`cntb`, `incw`, `sqdecd`, ...) ends in
-        // an optional predicate-constraint pattern and an optional `mul #imm`,
-        // which only these mnemonics read, so their operands parse here and a
-        // label named like a pattern elsewhere stays a label.
-        if is_sve_count(mnem) {
-            let mut operands = Vec::new();
-            for tok in split_operands(rest) {
-                operands.push(match sve_count_operand(tok)? {
-                    Some(o) => o,
-                    None => parse_operand(tok)?,
-                });
-            }
-            insns.push(AsmInsnA64 {
-                mnemonic: String::from(mnem),
-                operands,
-                bytes: Vec::new(),
-                label_def: None,
-                sym_target: None,
-                layout: None,
-            });
+        if let Some(insn) = parse_own_grammar(mnem, rest)? {
+            insns.push(insn);
             continue;
         }
         // A direct `bl` / `b` to a symbol name is a call / tail-branch to a
@@ -2135,16 +1880,13 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         if matches!(mnem, "bl" | "b") {
             let is_symbol_target = !rest.is_empty()
                 && label_num(rest).is_none()
-                && crate::c5::asm::is_asm_symbol_template(rest)
-                && parse_reg(rest).is_none();
+                && (crate::c5::asm::is_asm_symbol_template(rest)
+                    || (rest.starts_with('"') && crate::c5::asm::parse_asm_symbol(rest).is_some()));
             if is_symbol_target {
                 insns.push(AsmInsnA64 {
                     mnemonic: String::from(mnem),
-                    operands: Vec::new(),
-                    bytes: Vec::new(),
-                    label_def: None,
                     sym_target: Some(String::from(rest)),
-                    layout: None,
+                    ..AsmInsnA64::default()
                 });
                 continue;
             }
@@ -2157,11 +1899,39 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         };
         let mut operands = Vec::new();
         if !rest.is_empty() {
-            for op in split_operands(rest) {
+            let label_at = label_operand(mnem);
+            for (k, op) in split_operands(rest).into_iter().enumerate() {
                 // A template label named as an operand is a branch / `adr`
                 // target this stream resolves; direction does not apply, a
                 // name has one definition. Register names stay registers.
                 let tok = op.trim();
+                // An immediate there is the target's byte offset from the
+                // instruction, as `.` plus that offset (`b #8`, `cbz x0, #-4`);
+                // `adrp` takes a page, which no offset from here names.
+                if label_at == Some(k)
+                    && mnem != "adrp"
+                    && let Some(off) = tok.strip_prefix('#').and_then(|v| parse_int(v.trim()))
+                {
+                    let off = i32::try_from(off).map_err(|_| {
+                        format!("inline asm: branch offset `{tok}` is out of range")
+                    })?;
+                    operands.push(AsmOpndA64::Here(off));
+                    continue;
+                }
+                if label_at == Some(k)
+                    && label_num(tok).is_none()
+                    && let Some(expr) = split_sym_addend(tok)
+                {
+                    // A register reading gives way to the name.
+                    operands.push(match parse_operand(op) {
+                        Ok(o @ (AsmOpndA64::Sym { .. } | AsmOpndA64::Here(_))) => o,
+                        _ => AsmOpndA64::Sym {
+                            expr: String::from(expr),
+                            spec: SymSpec::Addr,
+                        },
+                    });
+                    continue;
+                }
                 match label_num(tok).filter(|_| parse_reg(tok).is_none()) {
                     Some(num) => operands.push(AsmOpndA64::Label {
                         num,
@@ -2171,16 +1941,284 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
                 }
             }
         }
-        insns.push(AsmInsnA64 {
-            mnemonic: String::from(mnem),
-            operands,
-            bytes: Vec::new(),
-            label_def: None,
-            sym_target: None,
-            layout: None,
-        });
+        insns.push(AsmInsnA64::op(mnem, operands));
     }
     Ok(insns)
+}
+
+/// An instruction whose operands follow a grammar of their own: the
+/// stack-pointer `mov`, the conditional aliases, the PSTATE `msr`, barriers
+/// and hints encoded here, the system operations, `prfm` and the SVE
+/// element-count family. `None` for one the generic operand parse reads.
+fn parse_own_grammar(mnem: &str, rest: &str) -> Result<Option<AsmInsnA64>, String> {
+    // `mov Rd, sp` / `mov sp, Rn` is `add Rd, Rn, #0`, distinct from the
+    // register move `mov Rd, Rm` (`orr Rd, xzr, Rm`). Rewrite the
+    // stack-pointer forms here; a plain register / immediate `mov` stays and
+    // is encoded by the alias arm in `super::table::encode`.
+    if mnem == "mov" {
+        let toks: Vec<&str> = split_operands(rest);
+        let written_sp = |t: &str| matches!(parse_operand(t), Ok(AsmOpndA64::Reg { sp: true, .. }));
+        if toks.len() == 2 && (written_sp(toks[0]) || written_sp(toks[1])) {
+            let dst = parse_operand(toks[0])?;
+            let src = parse_operand(toks[1])?;
+            return Ok(Some(AsmInsnA64::op(
+                "add",
+                alloc::vec![dst, src, AsmOpndA64::Imm(0)],
+            )));
+        }
+    }
+    // `cinc`/`cinv`/`cneg Xd, Xn, cond` are aliases of `csinc`/`csinv`/
+    // `csneg Xd, Xn, Xn, invert(cond)` -- the same source twice, the
+    // condition inverted. al/nv have no inverse and are rejected: the Arm
+    // ARM defines the aliases for every condition but those two.
+    if let "cinc" | "cinv" | "cneg" = mnem {
+        let toks = split_operands(rest);
+        if toks.len() == 3
+            && let Some(c) = cond_code(toks[2])
+        {
+            if c >= 14 {
+                return Err(format!("inline asm: `{mnem}` condition must not be al/nv"));
+            }
+            let dst = parse_operand(toks[0])?;
+            let src = parse_operand(toks[1])?;
+            let base = match mnem {
+                "cinc" => "csinc",
+                "cinv" => "csinv",
+                _ => "csneg",
+            };
+            return Ok(Some(AsmInsnA64::op(
+                base,
+                alloc::vec![dst, src.clone(), src, AsmOpndA64::Cond(c ^ 1)],
+            )));
+        }
+    }
+    // `msr <pstate>, #imm` sets a PSTATE field. The immediate is a 4-bit
+    // literal, never an operand reference, so the whole instruction is
+    // constant and encodes to bytes here. `msr <sysreg>, Rn` (a register
+    // move, e.g. `msr nzcv, %0`) names a system register, not a PSTATE
+    // field, so it falls through to the operand parse.
+    if mnem == "msr" {
+        let toks = split_operands(rest);
+        // A name that is both a PSTATE field and a system register (SPSel,
+        // PAN, ...) takes this path only for the immediate form.
+        if toks.len() == 2
+            && let Some((op1, op2)) = pstate_field(toks[0])
+            && let Ok(AsmOpndA64::Imm(v)) = parse_operand(toks[1])
+        {
+            if !(0..=15).contains(&v) {
+                return Err(format!(
+                    "inline asm: `msr {}` immediate out of range",
+                    toks[0]
+                ));
+            }
+            let word = 0xD500_401F | ((op1 as u32) << 16) | ((v as u32) << 8) | ((op2 as u32) << 5);
+            return Ok(Some(AsmInsnA64::word(
+                format!("msr {}, #{v:#x}", pstate_name(op1, op2)),
+                word,
+            )));
+        }
+    }
+    // Barriers: `dmb` / `dsb` take a domain option (default `sy`), `isb`
+    // takes only `sy`, `clrex` a numeric imm. All are constant and encode
+    // to their word here: `1101 0101 0000 0011 0011 CRm opc 11111` with
+    // opc 4 (dsb), 5 (dmb), 6 (isb), 2 (clrex).
+    if matches!(mnem, "dmb" | "dsb" | "isb" | "clrex") {
+        let toks = split_operands(rest);
+        if toks.len() > 1 {
+            return Err(format!("inline asm: `{mnem}` takes at most one option"));
+        }
+        let crm = match toks.first() {
+            None => 15,
+            Some(t) => match barrier_option(t) {
+                Some(v) if matches!(mnem, "dmb" | "dsb") || (mnem == "isb" && v == 15) => v,
+                _ => match t.strip_prefix('#').and_then(parse_int) {
+                    Some(v) if (0..=15).contains(&v) => v as u32,
+                    _ => return Err(format!("inline asm: bad `{mnem}` option `{t}`")),
+                },
+            },
+        };
+        let opc = match mnem {
+            "dsb" => 4u32,
+            "dmb" => 5,
+            "isb" => 6,
+            _ => 2, // clrex
+        };
+        let word = 0xD503_301F | (crm << 8) | (opc << 5);
+        return Ok(Some(AsmInsnA64::word(barrier_text(mnem, crm), word)));
+    }
+    // Branch target identification `bti [c|j|jc]` and `xpaclri`: hints
+    // whose operand is a keyword, `hint #32` + 2 * target and `hint #7`.
+    if matches!(mnem, "bti" | "xpaclri") {
+        let toks = split_operands(rest);
+        let op = match (mnem, toks.as_slice()) {
+            ("xpaclri", []) => 7u32,
+            ("bti", []) | ("bti", ["r"]) => 32,
+            ("bti", [t]) => match t.to_ascii_lowercase().as_str() {
+                "c" => 34,
+                "j" => 36,
+                "jc" => 38,
+                _ => return Err(format!("inline asm: bad `bti` target `{t}`")),
+            },
+            _ => return Err(format!("inline asm: bad `{mnem}` operands")),
+        };
+        let text = match op {
+            7 => "xpaclri",
+            34 => "bti c",
+            36 => "bti j",
+            38 => "bti jc",
+            _ => "bti r",
+        };
+        return Ok(Some(AsmInsnA64::word(
+            String::from(text),
+            0xD503_201F | (op << 5),
+        )));
+    }
+    // `dc` / `ic` / `tlbi` name a system operation as the first token and
+    // take an optional address register. The op resolves to a base word; the
+    // register -- explicit, an operand reference, or absent (xzr) -- is
+    // folded in by the encoder. This is the general path; the frontend still
+    // pattern-matches the bare `dc cvau, %0` / `ic ivau, %0` forms to
+    // intrinsics before an inline-asm block reaches here.
+    if matches!(mnem, "dc" | "ic" | "tlbi") {
+        let toks = split_operands(rest);
+        if toks.is_empty() || toks.len() > 2 {
+            return Err(format!(
+                "inline asm: `{mnem}` takes an op and an optional register"
+            ));
+        }
+        let Some(base) = sysop_base(mnem, toks[0]) else {
+            return Err(format!("inline asm: unknown `{mnem}` op `{}`", toks[0]));
+        };
+        let mut operands = alloc::vec![AsmOpndA64::SysOp(base)];
+        if let Some(reg) = toks.get(1) {
+            operands.push(parse_operand(reg)?);
+        }
+        return Ok(Some(AsmInsnA64::op(mnem, operands)));
+    }
+    // `at <op>, Xt` translates an address; Xt holds the input address.
+    // Encoded as a `sys` instruction, sharing the dc/ic/tlbi encode path.
+    if mnem == "at" {
+        let toks = split_operands(rest);
+        if toks.len() != 2 {
+            return Err(String::from("inline asm: `at` takes an op and a register"));
+        }
+        let Some(base) = sysop_base(mnem, toks[0]) else {
+            return Err(format!("inline asm: unknown `at` op `{}`", toks[0]));
+        };
+        return Ok(Some(AsmInsnA64::op(
+            "at",
+            alloc::vec![AsmOpndA64::SysOp(base), parse_operand(toks[1])?],
+        )));
+    }
+    // `sys #op1, cN, cM, #op2{, Xt}` is the generic system instruction that
+    // dc/ic/tlbi/at alias. The op fields form a base word; Xt (or xzr) is
+    // folded in by the encoder.
+    if mnem == "sys" {
+        let toks = split_operands(rest);
+        if !(4..=5).contains(&toks.len()) {
+            return Err(String::from(
+                "inline asm: `sys` takes #op1, cN, cM, #op2 and an optional register",
+            ));
+        }
+        let Some(base) = sys_op_base(toks[0], toks[1], toks[2], toks[3]) else {
+            return Err(String::from("inline asm: bad `sys` operands"));
+        };
+        let mut operands = alloc::vec![AsmOpndA64::SysOp(base)];
+        if let Some(reg) = toks.get(4) {
+            operands.push(parse_operand(reg)?);
+        }
+        return Ok(Some(AsmInsnA64::op("sys", operands)));
+    }
+    // `prfm <prfop>, [Xn{, #off | , Rm}]` prefetches; the prfop name (or a
+    // raw #imm5) fills the Rt slot, and the memory operand is parsed as for
+    // a load. The encoder scales `prfm`'s immediate offset by 8; `prfum`
+    // takes the unscaled signed one.
+    if mnem == "prfm" || mnem == "prfum" {
+        let toks = split_operands(rest);
+        if toks.len() != 2 {
+            return Err(format!(
+                "inline asm: `{mnem}` takes a prefetch op and a memory operand"
+            ));
+        }
+        let code = match prfop_code(toks[0]) {
+            Some(c) => c as i64,
+            None => match parse_operand(toks[0])? {
+                AsmOpndA64::Imm(v) if (0..=31).contains(&v) => v,
+                _ => return Err(format!("inline asm: bad prefetch op `{}`", toks[0])),
+            },
+        };
+        let mem = match parse_operand(toks[1])? {
+            // A bare `%N` reference names the base-register form `[xN]`,
+            // as `%aN` does: a `Q`/`m` operand holds the object's address
+            // in the register the emitter resolves the reference to.
+            AsmOpndA64::Ref { idx, .. } => AsmOpndA64::Mem {
+                base: MemBase::Ref(idx),
+                off: 0,
+                pre: false,
+            },
+            m @ (AsmOpndA64::Mem { .. }
+            | AsmOpndA64::MemReg { .. }
+            | AsmOpndA64::MemExpr { .. }) => m,
+            // `prfm` also prefetches a PC-relative literal: a label, the
+            // location counter, an offset immediate or a symbol.
+            t @ (AsmOpndA64::Label { .. } | AsmOpndA64::Here(_) | AsmOpndA64::Sym { .. })
+                if mnem == "prfm" =>
+            {
+                t
+            }
+            _ if mnem == "prfm" && parse_reg(toks[1].trim()).is_none() => {
+                let tok = toks[1].trim();
+                if let Some(off) = tok.strip_prefix('#').and_then(|v| parse_int(v.trim())) {
+                    AsmOpndA64::Here(i32::try_from(off).map_err(|_| {
+                        format!("inline asm: branch offset `{tok}` is out of range")
+                    })?)
+                } else if let Some(expr) = split_sym_addend(tok) {
+                    AsmOpndA64::Sym {
+                        expr: String::from(expr),
+                        spec: SymSpec::Addr,
+                    }
+                } else {
+                    return Err(format!("inline asm: bad `{mnem}` target `{tok}`"));
+                }
+            }
+            _ => return Err(format!("inline asm: `{mnem}` needs a memory operand")),
+        };
+        return Ok(Some(AsmInsnA64::op(
+            mnem,
+            alloc::vec![AsmOpndA64::Imm(code), mem],
+        )));
+    }
+    // The SVE element-count family (`cntb`, `incw`, `sqdecd`, ...) ends in
+    // an optional predicate-constraint pattern and an optional `mul #imm`,
+    // which only these mnemonics read, so their operands parse here and a
+    // label named like a pattern elsewhere stays a label.
+    if is_sve_count(mnem) {
+        let mut operands = Vec::new();
+        for tok in split_operands(rest) {
+            operands.push(match sve_count_operand(tok)? {
+                Some(o) => o,
+                None => parse_operand(tok)?,
+            });
+        }
+        return Ok(Some(AsmInsnA64::op(mnem, operands)));
+    }
+    Ok(None)
+}
+
+/// The operand of `mnem` that is a label (Arm ARM C6.2). No register goes
+/// there, so a name in it is a symbol whatever it spells.
+fn label_operand(mnem: &str) -> Option<usize> {
+    let conditional = |m: &str| {
+        let cond = m.strip_prefix("b.").or_else(|| m.strip_prefix('b'));
+        cond.and_then(cond_code).is_some()
+    };
+    Some(match mnem {
+        "b" | "bl" => 0,
+        "cbz" | "cbnz" | "adr" | "adrp" | "ldr" | "ldrsw" | "prfm" => 1,
+        "tbz" | "tbnz" => 2,
+        m if conditional(m) => 0,
+        _ => return None,
+    })
 }
 
 /// Assign an AArch64 register number to each register operand of the statement,
@@ -2313,6 +2351,22 @@ mod tests {
         };
         assert_eq!(insns[0].operands[..2], [reg(29), reg(30)]);
         assert_eq!(insns[1].operands[..2], [reg(16), reg(17)]);
+    }
+
+    /// A dot product's element is written as its group, four bytes or two
+    /// halfwords, and is a word element.
+    #[test]
+    fn dot_product_group_elements_parse_as_words() {
+        let insns = parse_template(b"sdot v0.4s, v1.16b, v2.4b[1]\n\tbfdot v3.2s, v4.4h, v5.2h[3]")
+            .unwrap();
+        let elem = |num, index| AsmOpndA64::VecElem {
+            num,
+            size: 2,
+            index,
+        };
+        assert_eq!(insns[0].operands[2], elem(2, 1));
+        assert_eq!(insns[1].operands[2], elem(5, 3));
+        assert!(parse_template(b"sdot v0.4s, v1.16b, v2.4b[4]").is_err());
     }
 
     #[test]
@@ -2544,7 +2598,7 @@ mod tests {
 
     #[test]
     fn immediate_literal_radices() {
-        // GNU as radix rules: a leading `0` with more digits is octal, `0x`
+        // The radix rules: a leading `0` with more digits is octal, `0x`
         // hex, `0b` binary, and a `u`/`l` suffix is dropped.
         let insns =
             parse_template(b"brk #010; brk #10; brk #0x10; brk #0b101; brk #0; brk #10L").unwrap();
@@ -2700,8 +2754,8 @@ mod tests {
             })
         ));
         assert!(parse_template(b".balign 3").is_err());
-        // GNU as has no `.alignw` / `.alignl`, so neither is a layout
-        // directive and the encoder rejects the mnemonic.
+        // `.alignw` / `.alignl` are not AArch64 directives: neither parses
+        // as layout, and the encoder rejects the mnemonic.
         for tmpl in [b".alignl 8".as_slice(), b".alignw 8".as_slice()] {
             assert!(parse_template(tmpl).unwrap()[0].layout.is_none());
         }
@@ -3093,6 +3147,75 @@ mod tests {
         assert!(parse_template(b"prfm pldl1keep, x0").is_err());
     }
 
+    /// The `#` before an immediate is optional in A64 syntax, and gcc leaves
+    /// it out; a value `fmov` cannot hold stays refused.
+    #[test]
+    fn an_immediate_reads_without_its_hash() {
+        for (bare, hashed) in [
+            ("fmov d0, 1.0e+0", "fmov d0, #1.0"),
+            ("fmov s1, 2.5e-1", "fmov s1, #0.25"),
+            ("fmov d3, -1.25e+1", "fmov d3, #-12.5"),
+            ("fmov d4, 1.0e+1", "fmov d4, #10.0"),
+            ("fmov d2, #3.0e+0", "fmov d2, #3.0"),
+            ("ldr x0, [x1, x2, lsl 3]", "ldr x0, [x1, x2, lsl #3]"),
+            ("ldr w0, [x1, w2, sxtw 2]", "ldr w0, [x1, w2, sxtw #2]"),
+        ] {
+            let (bare, hashed) = (
+                parse_template(bare.as_bytes()).expect(bare),
+                parse_template(hashed.as_bytes()).expect(hashed),
+            );
+            assert_eq!(bare[0].operands, hashed[0].operands);
+        }
+        assert_eq!(parse_fp_imm("1.0e+0"), parse_fp_imm("1.0"));
+        assert_eq!(parse_fp_imm("3.1e+1"), parse_fp_imm("31.0"));
+        assert_eq!(parse_fp_imm("1.25e-1"), parse_fp_imm("0.125"));
+        for text in ["1.0e+2", "1.1", "1.0e", "e+1"] {
+            assert_eq!(parse_fp_imm(text), None, "{text}");
+        }
+    }
+
+    /// The operand a label goes in takes no register: a name there is a
+    /// symbol whatever it spells.
+    #[test]
+    fn a_name_in_a_label_operand_is_a_symbol_whatever_it_spells() {
+        let sym = |name: &str| AsmOpndA64::Sym {
+            expr: String::from(name),
+            spec: SymSpec::Addr,
+        };
+        for (text, at, name) in [
+            ("adrp x9, p3", 1, "p3"),
+            ("adr x0, d0", 1, "d0"),
+            ("cbz x1, v2", 1, "v2"),
+            ("cbnz w1, x2", 1, "x2"),
+            ("tbz w3, #1, x30", 2, "x30"),
+            ("b.eq s4", 0, "s4"),
+            ("bne sp", 0, "sp"),
+            ("ldr x2, z3", 1, "z3"),
+            ("adrp x9, s+12", 1, "s+12"),
+            ("adr x1, w0 - 4", 1, "w0 - 4"),
+        ] {
+            let insns = parse_template(text.as_bytes()).expect(text);
+            assert_eq!(insns[0].operands[at], sym(name), "{text}");
+            if at > 0 {
+                assert!(
+                    matches!(insns[0].operands[0], AsmOpndA64::Reg { .. }),
+                    "{text}"
+                );
+            }
+        }
+        for (text, name) in [("bl w1", "w1"), ("b x7", "x7")] {
+            let insns = parse_template(text.as_bytes()).expect(text);
+            assert_eq!(insns[0].sym_target.as_deref(), Some(name), "{text}");
+        }
+        let insns = parse_template(b"add x0, x1, x2\n\tblr x7").unwrap();
+        assert!(
+            insns
+                .iter()
+                .flat_map(|i| &i.operands)
+                .all(|o| matches!(o, AsmOpndA64::Reg { .. }))
+        );
+    }
+
     #[test]
     fn parse_fp_registers() {
         // `d0`..`d31` / `s0`..`s31` are SIMD/FP registers, distinct from the GP
@@ -3336,8 +3459,8 @@ mod tests {
 
     #[test]
     fn parse_msr_pstate_immediate() {
-        // `msr <pstate>, #imm` is a constant instruction; each word matches the
-        // reference assembler. A trailing `msr nzcv, %0` stays a register move.
+        // `msr <pstate>, #imm` is a constant instruction. A trailing `msr nzcv,
+        // %0` stays a register move.
         let insns =
             parse_template(b"msr daifset, #15; msr daifclr, #2; msr spsel, #1; msr nzcv, %0")
                 .unwrap();
@@ -3429,7 +3552,7 @@ mod tests {
     #[test]
     fn sysreg_and_sysop_tables_cover_the_architecture() {
         // Rows the generated tables add over the earlier hand-written set,
-        // each verified byte-identical to the reference assembler
+        // each at its encoding
         // (`mrs x0, NAME` = 0xD5200000 | field<<5, and a `sys` alias word =
         // 0xD5080000 | op1<<16 | CRn<<12 | CRm<<8 | op2<<5).
         for (name, field) in [
@@ -3502,7 +3625,7 @@ mod tests {
     }
 
     #[test]
-    fn shift_and_immediate_accept_gas_spellings() {
+    fn shift_and_immediate_accept_the_alternate_spellings() {
         // `#` is optional on a shift amount, and an immediate is a
         // constant expression, not just a literal.
         let insns = parse_template(b"add x0, x0, #0, lsl 12; add x1, x1, #(1 << 16)").unwrap();
@@ -3524,7 +3647,7 @@ mod tests {
     #[test]
     fn parse_at_and_sys_operands() {
         // `at <op>, Xt` and the generic `sys #op1, cN, cM, #op2{, Xt}` build the
-        // same base word the reference assembler emits (Rt folded by the encoder).
+        // same base word (Rt folded by the encoder).
         // `at s1e1r, x0` -> 0xD5087800; `sys #3, c7, c10, #1, x0` -> 0xD50B7A20.
         let insns = parse_template(
             b"at s1e1r, %0; at s1e3r, x1; sys #3, c7, c10, #1, %0; sys 0, c7, c6, 1",

@@ -72,6 +72,12 @@ PREEMPT_ATOMICS = ["BADC-PREEMPT: atomic counter ok",
 
 # (label, kernel source, extra badc flags, {arch: expected serial markers}).
 # An arch missing from the marker map is not built for that lane.
+# The kernels save no vector state across an interrupt or a context
+# switch, and the firmware enables SSE but not the AVX state badc's
+# x86-64-v3 baseline may use: their C code keeps to the general registers,
+# as a kernel's does.
+KERNEL_FLAGS = ["-mgeneral-regs-only"]
+
 KERNELS = [
     (
         "kernel",
@@ -228,7 +234,7 @@ def plan(only: str | None = None) -> list[Case]:
                 continue
             for opt, flags in (("O0", []), ("O", ["-O"])):
                 cases.append(Case(label, source, defines, target, arch, opt,
-                                  flags, markers[arch], qemu,
+                                  [*KERNEL_FLAGS, *flags], markers[arch], qemu,
                                   only is None or arch == only))
     return cases
 

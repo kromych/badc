@@ -8,6 +8,7 @@ pub(crate) enum Attr {
     Packed,
     Unused,
     Noreturn,
+    ReturnsTwice,
     ThreadLocal,
     Dllexport,
     Dllimport,
@@ -45,6 +46,9 @@ pub(crate) enum Attr {
     Nonnull,
     /// `returns_nonnull`, which `-fsanitize=returns-nonnull-attribute` checks.
     ReturnsNonnull,
+    /// `address_space(N)`: non-generic address space number for DWARF
+    /// `DW_AT_address_class`.
+    AddressSpace,
     /// Parsed with its operands and without effect on the code badc emits.
     Accepted,
 }
@@ -107,6 +111,7 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("sentinel", Accepted, Gnu),
     ("nonnull", Nonnull, Gnu),
     ("returns_nonnull", ReturnsNonnull, Gnu),
+    ("address_space", AddressSpace, Gnu),
     ("warn_unused_result", Accepted, Gnu),
     ("alloc_size", Accepted, Gnu),
     ("alloc_align", Accepted, Gnu),
@@ -116,7 +121,7 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("may_alias", Accepted, Gnu),
     ("fallthrough", Accepted, Gnu),
     ("nothrow", Accepted, Gnu),
-    ("returns_twice", Accepted, Gnu),
+    ("returns_twice", ReturnsTwice, Gnu),
     ("noclone", Accepted, Gnu),
     ("error", CallDiagnostic, Gnu),
     ("warning", CallDiagnostic, Gnu),

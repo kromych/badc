@@ -34,12 +34,6 @@ Disassembly of section .text:
                	mov	x0, #0x3                // =3
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	bl	<addr>
-               	cmp	w0, #0x58
-               	b.eq	<addr>
-               	mov	x0, #0xc                // =12
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0xc]
                	cmp	w0, #0x2c
@@ -86,7 +80,6 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	ldp	x29, x30, [sp], #0x10
                	ret
-		...
 
 <badc_real_sect>:
                	mov	x0, #0x58               // =88

@@ -60,7 +60,10 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
         Some(i) => Varargs::list(mem, arg(name, args, i)?)?,
         None => Varargs::values(args.get(at + 1..).unwrap_or_default()),
     };
-    let out = format_printf(&fmt, varargs, mem)?;
+    let Some(out) = format_printf(&fmt, varargs, mem)? else {
+        mem.set_errno(eoverflow(mem.target));
+        return Ok(-1);
+    };
     let len = out.len() as i64;
     match name {
         "printf" | "vprintf" => {
@@ -76,15 +79,15 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
         "sprintf" | "vsprintf" => {
             let mut text = out;
             text.push(0);
-            mem.write_checked(arg(name, args, 0)? as usize, &text)?;
+            mem.write_checked(super::host_index(arg(name, args, 0)?), &text)?;
         }
         // C99 7.19.6.5: at most n - 1 characters and a null character.
         "snprintf" | "vsnprintf" => {
-            let n = arg(name, args, 1)? as u64 as usize;
+            let n = super::host_index_u64(arg(name, args, 1)? as u64);
             if n > 0 {
                 let mut text = out[..out.len().min(n - 1)].to_vec();
                 text.push(0);
-                mem.write_checked(arg(name, args, 0)? as usize, &text)?;
+                mem.write_checked(super::host_index(arg(name, args, 0)?), &text)?;
             }
         }
         // msvcrt writes at most `n` characters, a null character only when
@@ -95,24 +98,49 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             if out.len() < n {
                 text.push(0);
             }
-            mem.write_checked(arg(name, args, 0)? as usize, &text)?;
+            mem.write_checked(super::host_index(arg(name, args, 0)?), &text)?;
             if out.len() > n {
                 return Ok(-1);
             }
         }
         "asprintf" | "vasprintf" => {
-            let strp = arg(name, args, 0)? as usize;
+            let strp = super::host_index(arg(name, args, 0)?);
             let buf = guest_alloc(mem, Some(out.len() as u64 + 1));
             if buf == 0 {
                 return Ok(-1);
             }
             let mut text = out;
             text.push(0);
-            mem.write_bytes(buf as usize, &text)?;
+            mem.write_bytes(super::host_index(buf), &text)?;
             mem.check_data_access(strp, 8, AccessKind::Write)?;
             mem.write_bytes(strp, &buf.to_le_bytes())?;
         }
         _ => {}
     }
     Ok(len)
+}
+
+/// `EOVERFLOW` as the target's `<errno.h>` defines it.
+fn eoverflow(target: crate::c5::codegen::Target) -> i32 {
+    match target {
+        crate::c5::codegen::Target::MacOSAarch64 => 84,
+        t if t.is_windows() => 132,
+        _ => 75,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::c5::codegen::Target;
+
+    /// `printf` fails with the target's `EOVERFLOW` (POSIX) where its count
+    /// is past `INT_MAX`.
+    #[test]
+    fn eoverflow_is_the_targets() {
+        assert_eq!(super::eoverflow(Target::LinuxX64), 75);
+        assert_eq!(super::eoverflow(Target::LinuxAarch64), 75);
+        assert_eq!(super::eoverflow(Target::MacOSAarch64), 84);
+        assert_eq!(super::eoverflow(Target::WindowsX64), 132);
+        assert_eq!(super::eoverflow(Target::WindowsAarch64), 132);
+    }
 }

@@ -15,6 +15,52 @@ Disassembly of section .text:
 
 <fill>:
                	mov	x3, #0x0                // =0
+               	cmp	x1, #0x20
+               	b.lo	<addr>
+               	and	x3, x1, #0xfffffffffffffff0
+               	mov	x4, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	mov	x5, #0x1                // =1
+               	mov	v0.b[1], w5
+               	mov	x5, #0x2                // =2
+               	mov	v0.b[2], w5
+               	mov	x5, #0x3                // =3
+               	mov	v0.b[3], w5
+               	mov	x5, #0x4                // =4
+               	mov	v0.b[4], w5
+               	mov	x5, #0x5                // =5
+               	mov	v0.b[5], w5
+               	mov	x5, #0x6                // =6
+               	mov	v0.b[6], w5
+               	mov	x5, #0x7                // =7
+               	mov	v0.b[7], w5
+               	mov	x5, #0x8                // =8
+               	mov	v0.b[8], w5
+               	mov	x5, #0x9                // =9
+               	mov	v0.b[9], w5
+               	mov	x5, #0xa                // =10
+               	mov	v0.b[10], w5
+               	mov	x5, #0xb                // =11
+               	mov	v0.b[11], w5
+               	mov	x5, #0xc                // =12
+               	mov	v0.b[12], w5
+               	mov	x5, #0xd                // =13
+               	mov	v0.b[13], w5
+               	mov	x5, #0xe                // =14
+               	mov	v0.b[14], w5
+               	mov	x5, #0xf                // =15
+               	mov	v0.b[15], w5
+               	movi	v1.16b, #0x10
+               	dup	v2.16b, w2
+               	movi	v3.2d, #0xffffffffffffffff
+               	add	v4.16b, v2.16b, v0.16b
+               	and	v4.16b, v4.16b, v3.16b
+               	add	x5, x0, x4
+               	str	q4, [x5]
+               	add	v0.16b, v0.16b, v1.16b
+               	add	x4, x4, #0x10
+               	cmp	x4, x3
+               	b.ne	<addr>
                	cmp	x3, x1
                	b.hs	<addr>
                	add	x4, x2, x3

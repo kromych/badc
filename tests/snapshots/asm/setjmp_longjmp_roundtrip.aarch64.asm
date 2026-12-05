@@ -16,47 +16,52 @@ Disassembly of section .text:
 <deep>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	adrp	x2, <page>
-               	ldrsw	x3, [x2, #0x158]
-               	add	x3, x3, #0x1
-               	str	w3, [x2, #0x158]
+               	adrp	x1, <page>
+               	ldrsw	x2, [x1, #0x158]
+               	add	x2, x2, #0x1
+               	str	w2, [x1, #0x158]
                	cmp	w0, #0x0
                	b.le	<addr>
                	sub	x0, x0, #0x1
-               	ldrsw	x3, [x2, #0x158]
-               	add	x3, x3, #0x1
-               	str	w3, [x2, #0x158]
+               	ldrsw	x2, [x1, #0x158]
+               	add	x2, x2, #0x1
+               	str	w2, [x1, #0x158]
                	cmp	w0, #0x0
                	b.le	<addr>
                	sub	x0, x0, #0x1
-               	ldrsw	x3, [x2, #0x158]
-               	add	x3, x3, #0x1
-               	str	w3, [x2, #0x158]
+               	ldrsw	x2, [x1, #0x158]
+               	add	x2, x2, #0x1
+               	str	w2, [x1, #0x158]
                	cmp	w0, #0x0
                	b.le	<addr>
                	sub	x0, x0, #0x1
-               	ldrsw	x3, [x2, #0x158]
-               	add	x3, x3, #0x1
-               	str	w3, [x2, #0x158]
+               	ldrsw	x2, [x1, #0x158]
+               	add	x2, x2, #0x1
+               	str	w2, [x1, #0x158]
                	cmp	w0, #0x0
                	b.le	<addr>
                	sub	x0, x0, #0x1
+               	mov	x1, #0x2a               // =42
                	ldp	x29, x30, [sp], #0x10
                	b	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
+               	mov	x1, #0x2a               // =42
                	bl	<addr>
                	brk	#0x1
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
+               	mov	x1, #0x2a               // =42
                	bl	<addr>
                	brk	#0x1
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
+               	mov	x1, #0x2a               // =42
                	bl	<addr>
                	brk	#0x1
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
+               	mov	x1, #0x2a               // =42
                	bl	<addr>
                	brk	#0x1
 

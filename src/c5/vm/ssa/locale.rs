@@ -29,7 +29,7 @@ fn block(mem: &mut Memory) -> Result<usize, C5Error> {
     }
     let windows = mem.target.is_windows();
     let size = if windows { 160 } else { POINTERS + CHARS };
-    let base = super::guest_alloc(mem, Some((LCONV + size) as u64)) as usize;
+    let base = super::host_index(super::guest_alloc(mem, Some((LCONV + size) as u64)));
     if base == 0 {
         return Err(C5Error::Runtime("vm_ssa: localeconv: out of memory".into()));
     }
@@ -75,7 +75,7 @@ pub(super) fn call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<
         if locale == 0 {
             return Ok((base + NAME) as i64);
         }
-        let requested = mem.c_string(locale as usize)?;
+        let requested = mem.c_string(super::host_index(locale))?;
         Ok(match requested.as_slice() {
             b"" | b"C" | b"POSIX" => (base + NAME) as i64,
             _ => 0,

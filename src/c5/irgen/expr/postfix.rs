@@ -1,7 +1,7 @@
 //! Postfix expressions: calls, member access, subscripting,
 //! postfix increment and compound literals (C99 6.5.2).
 
-use super::super::access::{load_kind_for, load_kind_width, load_place, seg_copy_bytes};
+use super::super::access::{load_kind_for, load_place, seg_copy_bytes};
 use super::super::atomic::{RmwOpen, RmwPlace};
 use super::super::types::{
     arg_value_ty, arg_width, extend_scalar_call_result, is_float_ty, is_floating_scalar,
@@ -82,6 +82,7 @@ impl<'a> Walker<'a> {
                 sym, class, val, ..
             } = self.ast.expr(callee)
             && (*class == Token::Fun as i64 || binding_defined_here(self.symbols, *sym, *class))
+            && bound_later(self.symbols, *sym, *class).is_none()
         {
             return self.call_direct_out_ptr(b, *sym, *val, args, callee_conv, ty);
         }
@@ -124,6 +125,9 @@ impl<'a> Walker<'a> {
         } = self.ast.expr(callee)
             && !through_slot
         {
+            if let Some(index) = bound_later(self.symbols, *sym, *class) {
+                return self.call_binding(b, *sym, index, call_args);
+            }
             if *class == Token::Fun as i64 || binding_defined_here(self.symbols, *sym, *class) {
                 return self.call_direct(b, *sym, *val, call_args);
             }
@@ -133,7 +137,7 @@ impl<'a> Walker<'a> {
         }
         if through_slot
             && let Expr::Ident { sym, .. } = self.ast.expr(callee)
-            && crate::c5::ir::returns_twice_fn_name(&self.symbols[*sym as usize].name)
+            && self.symbols[*sym as usize].is_returns_twice_callee()
         {
             b.mark_returns_twice();
         }
@@ -168,6 +172,9 @@ impl<'a> Walker<'a> {
         conv: crate::c5::codegen::CallConv,
         ty: i64,
     ) -> Result<ValueId, WalkError> {
+        if self.symbols[sym as usize].is_returns_twice_callee() {
+            b.mark_returns_twice();
+        }
         let (result_slot, out_arg) = self.out_ptr_arg(b, ty);
         let variadic = self.fun_is_variadic(sym);
         let hidden = self.hidden_result_ptr_is_host(conv);
@@ -252,7 +259,7 @@ impl<'a> Walker<'a> {
         // A returns-twice callee reached through a declaration of its own
         // rather than through the header binding (`call_binding`) marks
         // the caller just the same: the frame is re-entered either way.
-        if crate::c5::ir::returns_twice_fn_name(&self.symbols[sym as usize].name) {
+        if self.symbols[sym as usize].is_returns_twice_callee() {
             b.mark_returns_twice();
         }
         let callee_variadic = self.fun_is_variadic(sym);
@@ -364,11 +371,7 @@ impl<'a> Walker<'a> {
             if variadic
                 && is_struct_value_ty(ty_tag)
                 && self.struct_size(ty_tag) <= 8
-                && !self.agg_arg_in_regs(args.conv, ty_tag, |c| {
-                    c.is_empty()
-                        || c.iter()
-                            .any(|r| matches!(r, RegClass::Sse | RegClass::Vector))
-                })
+                && self.agg_arg_rides_as_integer(args.conv, ty_tag)
             {
                 let vol = is_volatile_ty(ty_tag) || self.expr_is_volatile(args.exprs[i]);
                 args.vals[i] = self.small_aggregate_bits(b, args.vals[i], ty_tag, vol);
@@ -454,25 +457,24 @@ impl<'a> Walker<'a> {
         true
     }
 
-    /// Whether a by-value aggregate argument of `ty` is passed in registers
-    /// on `conv`'s ABI whose classes satisfy `test`: an empty list is an
-    /// aggregate passed in nothing, an SSE or vector class the SIMD bank.
-    fn agg_arg_in_regs(
-        &self,
-        conv: crate::c5::codegen::CallConv,
-        ty: i64,
-        test: impl FnOnce(&[RegClass]) -> bool,
-    ) -> bool {
+    /// Whether a by-value aggregate argument of `ty`, at most an eightbyte,
+    /// is passed on `conv`'s ABI as its bytes in one general-purpose
+    /// register. Not one the ABI gives no register (an empty aggregate), the
+    /// SIMD bank, or memory: System V 3.2.3 sends an aggregate with an
+    /// unaligned field there whatever its size.
+    fn agg_arg_rides_as_integer(&self, conv: crate::c5::codegen::CallConv, ty: i64) -> bool {
+        use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
         let Some(desc) =
             crate::c5::compiler::host_abi_agg_desc_conv(self.structs, self.target, conv, ty)
         else {
-            return false;
+            return true;
         };
-        let abi = self.target.abi_for(conv);
-        matches!(
-            crate::c5::codegen::abi_classify::classify_aggregate(&desc, abi, false),
-            crate::c5::codegen::abi_classify::AggClass::Regs(ref c) if test(c)
-        )
+        match classify_aggregate(&desc, self.target.abi_for(conv), false) {
+            AggClass::Regs(c) => {
+                !c.is_empty() && !(c.iter()).any(|r| matches!(r, RegClass::Sse | RegClass::Vector))
+            }
+            _ => false,
+        }
     }
 
     /// Record argument `i`'s host-ABI aggregate layout in `aggs`, which
@@ -627,7 +629,7 @@ impl<'a> Walker<'a> {
     ) -> Result<ValueId, WalkError> {
         // A returns-twice callee (the setjmp family, vfork) disables
         // spill-slot sharing in this function.
-        if crate::c5::ir::returns_twice_fn_name(&self.symbols[sym as usize].name) {
+        if self.symbols[sym as usize].is_returns_twice_callee() {
             b.mark_returns_twice();
         }
         // A by-value struct argument to a libc binding is packed into
@@ -840,8 +842,8 @@ impl<'a> Walker<'a> {
             .map(|f| f.params.types.as_slice())
     }
 
-    /// Record `call`'s [`Inst::Call::low_word_args`] and
-    /// [`Inst::Call::arg_widths`]: `exprs` pass `named` of the parameters
+    /// Record `call`'s `low_word_args` and
+    /// `arg_widths` ([`Inst::Call`](crate::c5::ir::Inst::Call)): `exprs` pass `named` of the parameters
     /// `params`, the rest promoted, `shift` positions up past a hidden
     /// leading argument. With the prototype unknown the parse converted
     /// no argument, so each keeps its own type and its whole register.
@@ -930,7 +932,7 @@ impl<'a> Walker<'a> {
         let kind = load_kind_for(ty, self.target);
         let vol = self.expr_is_volatile(id);
         let seg = self.access_seg(id, ty)?;
-        let align = self.member_align(obj, field_off, load_kind_width(kind));
+        let align = self.member_align(obj, field_off, u32::from(kind.bytes()));
         Ok(load_place(b, addr, kind, seg, vol, align))
     }
 

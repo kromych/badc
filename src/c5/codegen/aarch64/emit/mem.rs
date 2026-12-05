@@ -771,28 +771,6 @@ pub(crate) fn borrow_regs<const N: usize>(
     Ok(out)
 }
 
-/// Byte width of an integer load kind, and whether it sign-extends.
-fn int_load_shape(kind: LoadKind) -> (u32, bool) {
-    match kind {
-        LoadKind::I64 => (8, false),
-        LoadKind::I32 => (4, true),
-        LoadKind::U32 => (4, false),
-        LoadKind::I16 => (2, true),
-        LoadKind::U16 => (2, false),
-        LoadKind::I8 => (1, true),
-        LoadKind::U8 => (1, false),
-        LoadKind::F32
-        | LoadKind::F64
-        | LoadKind::F80
-        | LoadKind::F128
-        | LoadKind::V128
-        | LoadKind::V256
-        | LoadKind::V512
-        | LoadKind::SveVector
-        | LoadKind::SvePredicate => (0, false),
-    }
-}
-
 /// Lower an integer load at `[rn + disp]` whose address is proven only
 /// `align`-aligned into accesses no wider than that, into `rd`. The
 /// pieces compose zero-extended; a signed kind is sign-extended after.
@@ -805,7 +783,7 @@ fn emit_narrow_load(
     align: u32,
     fixed: super::FixedRegs,
 ) -> Emit {
-    let (width, signed) = int_load_shape(kind);
+    let (width, signed) = kind.int_shape();
     let [acc, tmp] = borrow_regs::<2>(&[rn.0, rd.0], fixed, "a load split to its alignment")?;
     emit(code, enc_str_pre(acc, Reg(31), -16));
     emit(code, enc_str_pre(tmp, Reg(31), -16));
@@ -1261,10 +1239,17 @@ fn int_store_source(
     kind: StoreKind,
     value: u32,
     dst: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
 ) -> Option<(MemOp, Reg)> {
     let op = int_store_op_any_kind(kind)?;
-    if alloc.imm_store.get(v as usize).copied().unwrap_or(false) {
+    if alloc
+        .folded
+        .imm_store
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false)
+    {
         return Some((op, Reg(31)));
     }
     if dst != Place::None {
@@ -1272,7 +1257,7 @@ fn int_store_source(
     }
     match (kind, place_of(alloc, value)) {
         (StoreKind::F64, Place::IntReg(r)) => Some((op, Reg(r))),
-        (StoreKind::F32, Place::IntReg(r)) if alloc.is_f32(value) => Some((op, Reg(r))),
+        (StoreKind::F32, Place::IntReg(r)) if func.is_f32(value) => Some((op, Reg(r))),
         _ => None,
     }
 }
@@ -1424,7 +1409,7 @@ pub(super) fn page_only_data(
         _ => true,
     };
     for (v, inst) in func.insts.iter().enumerate() {
-        if super::ssa::emit_common::is_dead_pure(inst, v as u32, alloc) {
+        if super::ssa::emit_common::is_dead_pure(func, v as u32, alloc) {
             continue;
         }
         match inst {
@@ -1446,16 +1431,13 @@ pub(super) fn page_only_data(
                 folded[*addr as usize] = true;
                 whole[*value as usize] = true;
             }
-            _ => super::ssa::reg_alloc::for_each_operand(inst, |op| whole[op as usize] = true),
+            _ => super::ssa::operands::for_each_operand(inst, |op| whole[op as usize] = true),
         }
     }
     for block in &func.blocks {
         block
             .terminator
             .for_each_operand(|op| whole[op as usize] = true);
-        if let Some(slot) = whole.get_mut(block.exit_acc as usize) {
-            *slot = true;
-        }
     }
     (0..n)
         .map(|v| {
@@ -1549,12 +1531,12 @@ pub(super) fn emit_store_local(
     let loc = local_slot(off, func, frame).shifted(disp);
     let t = scratch.secondary;
     let value_place = place_of(alloc, value);
-    if let Some((op, rs)) = int_store_source(v, kind, value, dst, alloc) {
+    if let Some((op, rs)) = int_store_source(v, kind, value, dst, func, alloc) {
         emit_frame_mem(code, op, rs.0, loc, t);
         return propagate_int(code, frame, dst, rs);
     }
     if matches!(kind, StoreKind::F32) {
-        return emit_store_local_f32(code, dst, loc, value, value_place, alloc, frame, scratch);
+        return emit_store_local_f32(code, dst, loc, value, value_place, func, frame, scratch);
     }
     if matches!(kind, StoreKind::V128) {
         let Some(qn) = materialize_v128(
@@ -1619,12 +1601,12 @@ fn emit_store_local_f32(
     loc: FrameLoc,
     value: u32,
     value_place: Place,
-    alloc: &Allocation,
+    func: &super::super::ir::FunctionSsa,
     frame: Frame,
     scratch: &ScratchPool,
 ) -> Emit {
     let t = scratch.secondary;
-    if alloc.is_f32(value) {
+    if func.is_f32(value) {
         let Some(sn) = materialize_fp_f32(code, value_place, frame.fp_scratch[0], frame) else {
             return fail("StoreLocal F32: value not fp reg / spill");
         };
@@ -1802,6 +1784,7 @@ pub(super) fn emit_store_indexed(
     scale: u8,
     value: u32,
     kind: StoreKind,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     scratch: &ScratchPool,
@@ -1809,8 +1792,8 @@ pub(super) fn emit_store_indexed(
     // A floating zero the allocator left to the store (`Allocation::imm_store`)
     // comes out of xzr / wzr, the general store of its width writing it.
     let kind = match kind {
-        StoreKind::F64 if alloc.imm_store.get(v as usize) == Some(&true) => StoreKind::I64,
-        StoreKind::F32 if alloc.imm_store.get(v as usize) == Some(&true) => StoreKind::I32,
+        StoreKind::F64 if alloc.folded.imm_store.get(v as usize) == Some(&true) => StoreKind::I64,
+        StoreKind::F32 if alloc.folded.imm_store.get(v as usize) == Some(&true) => StoreKind::I32,
         kind => kind,
     };
     let base_place = place_of(alloc, base);
@@ -1826,7 +1809,7 @@ pub(super) fn emit_store_indexed(
             return fail("StoreIndexed: value not fp reg / spill / int reg");
         };
         let single = kind == StoreKind::F32;
-        let src = if single && !alloc.is_f32(value) {
+        let src = if single && !func.is_f32(value) {
             emit(code, super::encode::enc_fcvt_s_d(frame.fp_scratch[1], dn));
             frame.fp_scratch[1]
         } else {
@@ -1897,7 +1880,7 @@ pub(super) fn emit_store_indexed(
         addr_reg = Some(scratch.primary);
         vscratch = scratch.secondary;
     }
-    let rv = if let Some((_, rs)) = int_store_source(v, kind, value, dst, alloc) {
+    let rv = if let Some((_, rs)) = int_store_source(v, kind, value, dst, func, alloc) {
         rs
     } else if let StoreKind::I64 = kind
         && let Place::FpReg(dr) = value_place
@@ -1945,6 +1928,7 @@ pub(super) fn emit_store(
     disp: i32,
     value: u32,
     kind: StoreKind,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     scratch: &ScratchPool,
@@ -1958,7 +1942,7 @@ pub(super) fn emit_store(
     let Some(rn) = materialize_int(code, place_of(alloc, addr), scratch.primary, frame) else {
         return fail("Store: addr not int reg / spill");
     };
-    if let Some((op, rs)) = int_store_source(v, kind, value, dst, alloc) {
+    if let Some((op, rs)) = int_store_source(v, kind, value, dst, func, alloc) {
         emit_int_store(code, op, rs, rn, disp, bound, scratch, frame.fixed_regs)?;
         return propagate_int(code, frame, dst, rs);
     }
@@ -1977,7 +1961,7 @@ pub(super) fn emit_store(
         // A single-precision value stores as is (C99 6.3.1.8); a double (the
         // archive-reload boundary, or an un-narrowed `double` assigned to a
         // `float` lvalue) narrows through `fcvt Sd, Dn`.
-        if alloc.is_f32(value) {
+        if func.is_f32(value) {
             let Some(sn) = fp_value(code, true) else {
                 return fail("Store F32: value not fp reg / spill");
             };
@@ -2271,9 +2255,9 @@ pub(super) fn materialize_fp_for(
     place: Place,
     scratch_d: u8,
     frame: Frame,
-    alloc: &Allocation,
+    func: &super::super::ir::FunctionSsa,
 ) -> Option<u8> {
-    if alloc.is_f32(v) {
+    if func.is_f32(v) {
         materialize_fp_f32(code, place, scratch_d, frame)
     } else {
         materialize_fp(code, place, scratch_d, frame)

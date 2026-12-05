@@ -132,11 +132,9 @@ Disassembly of section .text:
                	subq	$0x40, %rsp
                	andq	$-0x20, %rsp
                	movl	$0x1, %edi
-               	vzeroupper
                	callq	<addr>
                	movups	%xmm0, -0x10(%rbp)
                	movl	$0x64, %edi
-               	vzeroupper
                	callq	<addr>
                	movups	-0x10(%rbp), %xmm15
                	vpsubb	%xmm15, %xmm0, %xmm0
@@ -144,7 +142,6 @@ Disassembly of section .text:
                	cmpl	$0x63, %eax
                	je	<addr>
                	movl	$0x1, %eax
-               	vzeroupper
                	leave
                	retq
                	vpextrb	$0x1, %xmm0, %eax
@@ -201,7 +198,6 @@ Disassembly of section .text:
                	cmpl	$0x27, %eax
                	je	<addr>
                	movl	$0x2, %eax
-               	vzeroupper
                	leave
                	retq
                	vpextrb	$0x1, %xmm0, %eax
@@ -230,7 +226,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rax
                	movups	(%rax), %xmm1
                	vaddps	%xmm1, %xmm0, %xmm0
-               	vpermilps	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0,0,0]
+               	vmovaps	%xmm0, %xmm1
                	ucomiss	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>
@@ -247,18 +243,15 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x3, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x2, %edi
-               	vzeroupper
                	callq	<addr>
                	vpaddb	%xmm0, %xmm0, %xmm0
                	vpextrb	$0x0, %xmm0, %eax
                	cmpq	$0x4, %rax
                	je	<addr>
                	movl	$0x4, %eax
-               	vzeroupper
                	leave
                	retq
                	vpextrb	$0x1, %xmm0, %eax
@@ -307,7 +300,6 @@ Disassembly of section .text:
                	cmpq	$0x22, %rax
                	jne	<addr>
                	movl	$0x1, %edi
-               	vzeroupper
                	callq	<addr>
                	vpaddb	%xmm0, %xmm0, %xmm1
                	vpaddb	%xmm0, %xmm1, %xmm1
@@ -325,15 +317,13 @@ Disassembly of section .text:
                	cmpl	%esi, %edx
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movl	$0x32, %edi
-               	vzeroupper
                	callq	<addr>
                	movups	%xmm0, -0x10(%rbp)
                	movl	$0xa, %edi
-               	vzeroupper
                	callq	<addr>
                	movups	-0x10(%rbp), %xmm14
                	vpextrb	$0x0, %xmm14, %eax
@@ -347,38 +337,81 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x6, %eax
-               	vzeroupper
                	leave
                	retq
+               	movl	$0x20, %ecx
+               	leaq	(%rsp), %rdx
+               	leaq	0x20(%rsp), %rsi
                	xorl	%eax, %eax
-               	leaq	0x1(%rax), %rcx
-               	movb	%cl, (%rsp,%rax)
-               	leaq	0x46(%rax), %rsi
-               	movb	%sil, 0x20(%rsp,%rax)
-               	movq	%rcx, %rax
-               	cmpl	$0x20, %eax
-               	jl	<addr>
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	movl	$0x1, %edi
+               	vpinsrb	$0x1, %edi, %xmm0, %xmm0
+               	movl	$0x2, %edi
+               	vpinsrb	$0x2, %edi, %xmm0, %xmm0
+               	movl	$0x3, %edi
+               	vpinsrb	$0x3, %edi, %xmm0, %xmm0
+               	movl	$0x4, %edi
+               	vpinsrb	$0x4, %edi, %xmm0, %xmm0
+               	movl	$0x5, %edi
+               	vpinsrb	$0x5, %edi, %xmm0, %xmm0
+               	movl	$0x6, %edi
+               	vpinsrb	$0x6, %edi, %xmm0, %xmm0
+               	movl	$0x7, %edi
+               	vpinsrb	$0x7, %edi, %xmm0, %xmm0
+               	movl	$0x8, %edi
+               	vpinsrb	$0x8, %edi, %xmm0, %xmm0
+               	movl	$0x9, %edi
+               	vpinsrb	$0x9, %edi, %xmm0, %xmm0
+               	movl	$0xa, %edi
+               	vpinsrb	$0xa, %edi, %xmm0, %xmm0
+               	movl	$0xb, %edi
+               	vpinsrb	$0xb, %edi, %xmm0, %xmm0
+               	movl	$0xc, %edi
+               	vpinsrb	$0xc, %edi, %xmm0, %xmm0
+               	movl	$0xd, %edi
+               	vpinsrb	$0xd, %edi, %xmm0, %xmm0
+               	movl	$0xe, %edi
+               	vpinsrb	$0xe, %edi, %xmm0, %xmm0
+               	movl	$0xf, %edi
+               	vpinsrb	$0xf, %edi, %xmm0, %xmm0
+               	movl	$0x10, %r11d
+               	vmovd	%r11d, %xmm1
+               	vpbroadcastb	%xmm1, %xmm1
+               	movl	$0x1, %r11d
+               	vmovd	%r11d, %xmm2
+               	vpbroadcastb	%xmm2, %xmm2
+               	movl	$0x46, %r11d
+               	vmovd	%r11d, %xmm3
+               	vpbroadcastb	%xmm3, %xmm3
+               	vpaddb	%xmm2, %xmm0, %xmm4
+               	leaq	(%rdx,%rax), %rdi
+               	movups	%xmm4, (%rdi)
+               	vpaddb	%xmm3, %xmm0, %xmm4
+               	leaq	(%rsi,%rax), %rdi
+               	movups	%xmm4, (%rdi)
+               	vpaddb	%xmm1, %xmm0, %xmm0
+               	addq	$0x10, %rax
+               	nop
+               	cmpq	%rcx, %rax
+               	jne	<addr>
                	vmovups	0x20(%rsp), %ymm0
                	vmovups	(%rsp), %ymm1
                	vpsubb	%ymm1, %ymm0, %ymm0
                	vmovups	%ymm0, 0x20(%rsp)
                	xorl	%eax, %eax
                	movzbq	0x20(%rsp,%rax), %rdx
-               	nopw	(%rax,%rax)
                	cmpl	$0x45, %edx
                	jne	<addr>
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x7, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x5, %eax
-               	vzeroupper
                	leave
                	retq

@@ -1,14 +1,14 @@
+use super::super::simd::SMnem;
 use super::*;
 
-/// The scalar SSE opcode of an FP arithmetic [`BinOp`]: 58 add, 5C sub,
-/// 59 mul, 5E div, shared by the legacy and VEX rows. `None` for any
-/// non-FP-arith op.
-fn fp_arith_opcode(op: BinOp) -> Option<u8> {
+/// The scalar operation of an FP arithmetic [`BinOp`]; `None` for any
+/// other op.
+fn fp_arith_op(op: BinOp) -> Option<ScalarOp> {
     Some(match op {
-        BinOp::Fadd => 0x58,
-        BinOp::Fsub => 0x5C,
-        BinOp::Fmul | BinOp::FmulContractible => 0x59,
-        BinOp::Fdiv => 0x5E,
+        BinOp::Fadd => ScalarOp::ADD,
+        BinOp::Fsub => ScalarOp::SUB,
+        BinOp::Fmul | BinOp::FmulContractible => ScalarOp::MUL,
+        BinOp::Fdiv => ScalarOp::DIV,
         _ => return None,
     })
 }
@@ -51,8 +51,8 @@ fn fp_compare_cc(op: BinOp) -> Option<(Cc, FpCmpNanFix)> {
 /// Operand size in bytes for comparison `v`: 4 when the narrowing
 /// analysis proved the answer is decided by the low words
 /// (`passes::narrow`), 8 otherwise.
-fn cmp_width(alloc: &Allocation, v: super::super::ir::ValueId) -> u8 {
-    if crate::c5::codegen::passes::narrow::is_cmp32(&alloc.cmp32, v) {
+fn cmp_width(func: &super::super::ir::FunctionSsa, v: super::super::ir::ValueId) -> u8 {
+    if crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, v) {
         4
     } else {
         8
@@ -94,6 +94,7 @@ pub(super) fn emit_select(
     use super::encode::{emit_cmovcc_rr, emit_movq_r_xmm, emit_movq_xmm_r};
     use super::inst::{FusedBranch, fused_branch_cc, invert_cc};
     let fused = alloc
+        .selection
         .branch_fused
         .get(cond as usize)
         .copied()
@@ -212,7 +213,13 @@ fn finish_int_cmp(
     rd: Reg,
     alloc: &Allocation,
 ) -> bool {
-    if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+    if alloc
+        .selection
+        .branch_fused
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false)
+    {
         return true;
     }
     emit_setcc_r8(code, cc, rd);
@@ -487,10 +494,11 @@ pub(super) fn emit_fma(
     c: u32,
     (neg_product, neg_addend): (bool, bool),
     mem: Option<Mem>,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit<Option<usize>> {
-    let is_f32 = alloc.is_f32(v);
+    let is_f32 = func.is_f32(v);
     // The form with the fewest moves: into `dd`, into an xmm for vvvv, out of a gpr for r/m.
     let dd = match dst {
         Place::FpReg(r) => Reg(r),
@@ -500,9 +508,7 @@ pub(super) fn emit_fma(
     // A load the instruction reads as its memory operand
     // (`Allocation::fp_mem_operand`) is the r/m operand; its register holds
     // nothing.
-    let folded = [a, b, c]
-        .iter()
-        .position(|x| alloc.fp_mem_operand.contains(x));
+    let folded = [a, b, c].iter().position(|x| alloc.fp_mem_operand(*x));
     let mut ops = [a, b, c].map(|x| place_of(alloc, x));
     if let Some(k) = folded {
         ops[k] = Place::None;
@@ -569,23 +575,23 @@ pub(super) fn emit_fma(
     let Some(rv) = materialize_fp(code, vvvv_place, Reg(frame.fp_scratch[0]), frame) else {
         return fail("Fma: vvvv operand not fp reg / spill / int reg");
     };
-    let opcode = [0x99u8, 0xA9, 0xB9][form] + (neg_product as u8) * 4 + (neg_addend as u8) * 2;
+    let opcode = super::encode::fma_scalar(form, neg_product, neg_addend, is_f32);
     if folded.is_some() {
         let Some(mem) = mem else {
             return fail("Fma: folded load without its memory operand");
         };
-        emit_vex_fma_mem(code, opcode, !is_f32, dd, rv, mem);
+        emit_vex_fma_mem(code, opcode, dd, rv, mem);
         let end = code.len();
         fp_spill_dst_to_slot(code, dst, dd, frame);
         return Ok(Some(end));
     }
     match rm_place {
-        Place::FpReg(r) => emit_vex_fma(code, opcode, !is_f32, dd, rv, Reg(r)),
+        Place::FpReg(r) => emit_vex_fma(code, opcode, dd, rv, Reg(r)),
         Place::Spill(slot) => {
             let (base, off) = spill_slot_addr(frame, slot);
             match code.holding(base.0, off, SpillWidth::Scalar) {
-                Some(r) => emit_vex_fma(code, opcode, !is_f32, dd, rv, Reg(r)),
-                None => emit_vex_fma_mem(code, opcode, !is_f32, dd, rv, Mem::at(base, off)),
+                Some(r) => emit_vex_fma(code, opcode, dd, rv, Reg(r)),
+                None => emit_vex_fma_mem(code, opcode, dd, rv, Mem::at(base, off)),
             }
         }
         // A spilled result forms in the second scratch, so an r/m operand
@@ -595,12 +601,12 @@ pub(super) fn emit_fma(
             Place::Spill(slot) => {
                 let (base, off) = spill_slot_addr(frame, slot);
                 emit_mr(code, Mnem::Mov, 8, base, off, Reg(r));
-                emit_vex_fma_mem(code, opcode, !is_f32, dd, rv, Mem::at(base, off));
+                emit_vex_fma_mem(code, opcode, dd, rv, Mem::at(base, off));
             }
             _ => {
                 let rm = Reg(frame.fp_scratch[1]);
                 emit_movq_xmm_r(code, rm, Reg(r));
-                emit_vex_fma(code, opcode, !is_f32, dd, rv, rm);
+                emit_vex_fma(code, opcode, dd, rv, rm);
             }
         },
         Place::None => return fail("Fma: r/m operand has no place"),
@@ -705,6 +711,7 @@ pub(super) fn emit_fp_sign(
     v: super::super::ir::ValueId,
     value: u32,
     clear: bool,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit<(usize, u64, u8)> {
@@ -715,13 +722,13 @@ pub(super) fn emit_fp_sign(
     let Some(dn) = materialize_fp(code, src_place, dd, frame) else {
         return fail("fp sign: value not fp reg / spill / int reg");
     };
-    let sign: u64 = if alloc.is_f32(v) { 1 << 31 } else { 1 << 63 };
-    let (opcode, mask) = if clear {
-        (0x54, (sign << 1).wrapping_sub(1) & !sign)
+    let sign: u64 = if func.is_f32(v) { 1 << 31 } else { 1 << 63 };
+    let (op, mask) = if clear {
+        (SMnem::Vandpd, (sign << 1).wrapping_sub(1) & !sign)
     } else {
-        (0x57, sign)
+        (SMnem::Vxorpd, sign)
     };
-    let field = super::encode::emit_vex_pd_logic_rip(code, opcode, dd, dn);
+    let field = super::encode::emit_vex_pd_logic_rip(code, op, dd, dn);
     fp_spill_dst_to_slot(code, dst, dd, frame);
     Ok((field, mask, 16))
 }
@@ -734,6 +741,7 @@ pub(super) fn emit_fp_unary(
     v: super::super::ir::ValueId,
     value: u32,
     kind: super::super::op::Intrinsic,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -746,12 +754,14 @@ pub(super) fn emit_fp_unary(
     let Some(dn) = materialize_fp(code, src_place, dd, frame) else {
         return fail("fp_unary: value not fp reg / spill / int reg");
     };
-    let is_f32 = alloc.is_f32(v);
+    let is_f32 = func.is_f32(v);
     match kind {
         // The SSE scalar forms merge into the destination's other lanes and
         // so read it; apart from the source, the VEX forms take those lanes
         // from the source instead, with no wait on the destination's writer.
-        I::Sqrt | I::Sqrtf if dd != dn => emit_vex_fp_arith(code, 0x51, is_f32, dd, dn, dn),
+        I::Sqrt | I::Sqrtf if dd != dn => {
+            emit_vex_fp_arith(code, ScalarOp::SQRT, is_f32, dd, dn, dn)
+        }
         I::Sqrt | I::Sqrtf => {
             if is_f32 {
                 emit_sqrtss(code, dd, dn);
@@ -793,6 +803,7 @@ pub(super) fn emit_fp_cast(
     v: super::super::ir::ValueId,
     kind: FpCastKind,
     value: u32,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -811,7 +822,7 @@ pub(super) fn emit_fp_cast(
             emit_xorps(code, dd, dd);
             // C99 6.3.1.4: a `float` result converts directly to single
             // precision (one rounding) rather than to double + narrow.
-            if alloc.is_f32(v) {
+            if func.is_f32(v) {
                 emit_cvtsi2ss(code, dd, rn);
             } else {
                 emit_cvtsi2sd(code, dd, rn);
@@ -834,7 +845,7 @@ pub(super) fn emit_fp_cast(
             let rn = scratch(code, S0);
             let t = scratch(code, S1);
             // C99 6.3.1.4: a `float` result converts in single precision.
-            let res_f32 = alloc.is_f32(v);
+            let res_f32 = func.is_f32(v);
             // Break the false dependency the converts carry on `dd`;
             // covers both branch targets since it precedes the test.
             emit_xorps(code, dd, dd);
@@ -877,7 +888,7 @@ pub(super) fn emit_fp_cast(
             // C99 6.3.1.4: a `float` source truncates directly to the
             // integer (`cvttss2si` reads the single in the low dword)
             // rather than widening to double first.
-            if alloc.is_f32(value) {
+            if func.is_f32(value) {
                 emit_cvttss2si(code, rd, dn);
             } else {
                 emit_cvttsd2si(code, rd, dn);
@@ -932,7 +943,7 @@ pub(super) fn emit_fp_cast(
                 return fail("FpCast F32ToF64: dst not fp reg / spill");
             };
             if dd != dn {
-                emit_vex_fp_arith(code, 0x5A, true, dd, dn, dn);
+                emit_vex_fp_arith(code, ScalarOp::CVT, true, dd, dn, dn);
             } else {
                 emit_cvtss2sd(code, dd, dn);
             }
@@ -969,7 +980,7 @@ pub(super) fn emit_fp_cast(
                 return fail("FpCast F64ToF32: dst not fp reg / spill");
             };
             if dd != dn {
-                emit_vex_fp_arith(code, 0x5A, false, dd, dn, dn);
+                emit_vex_fp_arith(code, ScalarOp::CVT, false, dd, dn, dn);
             } else {
                 emit_cvtsd2ss(code, dd, dn);
             }
@@ -1023,16 +1034,17 @@ pub(super) fn emit_binop(
     dst: Place,
     lhs: u32,
     rhs: u32,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
     let lhs_place = place_of(alloc, lhs);
     let rhs_place = place_of(alloc, rhs);
-    if let Some(opcode) = fp_arith_opcode(op) {
+    if let Some(opcode) = fp_arith_op(op) {
         return emit_fp_binop(
             code,
             opcode,
-            alloc.is_f32(v),
+            func.is_f32(v),
             dst,
             lhs_place,
             rhs_place,
@@ -1040,7 +1052,8 @@ pub(super) fn emit_binop(
         );
     }
     if let Some((cc, nan_fix)) = fp_compare_cc(op) {
-        return emit_fp_compare(code, op, v, dst, lhs, rhs, cc, nan_fix, alloc, frame).map(|_| ());
+        return emit_fp_compare(code, op, v, dst, lhs, rhs, cc, nan_fix, func, alloc, frame)
+            .map(|_| ());
     }
     let Some(rd) = int_or_spill_dst(code, dst) else {
         return fail("Binop: dst not int reg / spill");
@@ -1049,6 +1062,7 @@ pub(super) fn emit_binop(
     // Imm(K))`: the allocator marked this Shr and stashed K (32 / 48 / 56),
     // so one movsxd / movsx replaces the two shifts.
     let sxtw_source = alloc
+        .selection
         .sxtw_source
         .get(v as usize)
         .copied()
@@ -1058,7 +1072,7 @@ pub(super) fn emit_binop(
         let Some(src_reg) = int_operand_into_rd(code, src_place, rd, frame) else {
             return fail("Binop sxtw: src not int reg / spill");
         };
-        let k = alloc.sxtw_k.get(v as usize).copied().unwrap_or(0);
+        let k = alloc.selection.sxtw_k.get(v as usize).copied().unwrap_or(0);
         match k {
             32 => super::encode::emit_movsxd_r_r(code, rd, src_reg),
             48 => super::encode::emit_movsx_r_r16(code, rd, src_reg),
@@ -1069,18 +1083,21 @@ pub(super) fn emit_binop(
         return Ok(());
     }
     if let Place::Spill(rhs_slot) = rhs_place
-        && let Some(done) =
-            emit_binop_spilled_rhs(code, op, v, dst, rd, lhs_place, rhs_slot, alloc, frame)
+        && let Some(done) = emit_binop_spilled_rhs(
+            code, op, v, dst, rd, lhs_place, rhs_slot, func, alloc, frame,
+        )
     {
         return done;
     }
-    emit_int_binop(code, op, v, dst, rd, lhs_place, rhs_place, alloc, frame)
+    emit_int_binop(
+        code, op, v, dst, rd, lhs_place, rhs_place, func, alloc, frame,
+    )
 }
 
 /// Scalar FP arithmetic in xmm: the VEX row, or in place the SSE row where no longer.
 fn emit_fp_binop(
     code: &mut CodeBuf,
-    opcode: u8,
+    opcode: ScalarOp,
     is_f32: bool,
     dst: Place,
     lhs_place: Place,
@@ -1137,7 +1154,7 @@ pub(super) fn emit_fp_binop_mem(
     mem: Mem,
     frame: Frame,
 ) -> Emit<usize> {
-    let Some(opcode) = fp_arith_opcode(op) else {
+    let Some(opcode) = fp_arith_op(op) else {
         return fail("Fbinop: memory operand of a non-arithmetic op");
     };
     let Some(dd) = fp_or_spill_dst(dst, frame) else {
@@ -1162,13 +1179,14 @@ pub(super) fn emit_fp_compare_folded(
     dst: Place,
     lhs: u32,
     rhs: u32,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit<Option<usize>> {
     let Some((cc, nan_fix)) = fp_compare_cc(op) else {
         return fail("Fcmp: no condition for the operator");
     };
-    emit_fp_compare(code, op, v, dst, lhs, rhs, cc, nan_fix, alloc, frame)
+    emit_fp_compare(code, op, v, dst, lhs, rhs, cc, nan_fix, func, alloc, frame)
 }
 
 /// FP comparison: `ucomisd` / `ucomiss` sets ZF / CF / PF, PF=1 signaling
@@ -1187,6 +1205,7 @@ fn emit_fp_compare(
     rhs: u32,
     cc: Cc,
     nan_fix: FpCmpNanFix,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit<Option<usize>> {
@@ -1203,13 +1222,18 @@ fn emit_fp_compare(
     ) else {
         return fail("Fcmp: first operand not fp reg / spill / int reg");
     };
-    let fused = alloc.branch_fused.get(v as usize).copied().unwrap_or(false);
+    let fused = alloc
+        .selection
+        .branch_fused
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false);
     // The compare width follows the operands' precision (C99 6.3.1.8); a
     // relational operator signals on any NaN: `comisd` (C99 F.3).
-    let f32 = alloc.is_f32(lhs) || alloc.is_f32(rhs);
+    let f32 = func.is_f32(lhs) || func.is_f32(rhs);
     let signals = crate::c5::ir::fp_compare_signals(op);
     let mut literal = None;
-    if alloc.fp_mem_operand.contains(&second) {
+    if alloc.fp_mem_operand(second) {
         super::encode::emit_comis_rip(code, !f32, signals, dn);
         literal = Some(code.len());
     } else {
@@ -1271,6 +1295,7 @@ fn emit_binop_spilled_rhs(
     rd: Reg,
     lhs_place: Place,
     rhs_slot: u32,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Option<Emit> {
@@ -1287,7 +1312,7 @@ fn emit_binop_spilled_rhs(
         return Some(fail("Binop: lhs not int reg / spill"));
     };
     if let Some(cc) = cmp_cc {
-        emit_rm(code, Mnem::Cmp, cmp_width(alloc, v), rn, rhs_base, rhs_off);
+        emit_rm(code, Mnem::Cmp, cmp_width(func, v), rn, rhs_base, rhs_off);
         if finish_int_cmp(code, v, cc, rd, alloc) {
             return Some(Ok(()));
         }
@@ -1319,6 +1344,7 @@ fn emit_int_binop(
     rd: Reg,
     lhs_place: Place,
     rhs_place: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -1360,7 +1386,7 @@ fn emit_int_binop(
         } else {
             rhs_place
         };
-        return emit_binop_rdx_rax(code, op, v, dst, rd, rn, rhs_place, alloc, frame);
+        return emit_binop_rdx_rax(code, op, v, dst, rd, rn, rhs_place, func, alloc, frame);
     }
     // `OP rd, rm` mutates rd. When rhs already sits in rd, a commutative op
     // takes `OP rd, rn` as it stands; a non-commutative one stages rhs into
@@ -1439,7 +1465,7 @@ fn emit_int_binop(
     } else if let Some(cc) = int_cmp_cc(op) {
         // Write setcc into rd's own low byte rather than cl, so a live SSA
         // value parked in rcx survives.
-        emit_rr(code, Mnem::Cmp, cmp_width(alloc, v), rn, rm);
+        emit_rr(code, Mnem::Cmp, cmp_width(func, v), rn, rm);
         if finish_int_cmp(code, v, cc, rd, alloc) {
             return Ok(());
         }
@@ -1492,6 +1518,7 @@ fn emit_binop_rdx_rax(
     rd: Reg,
     rn: Reg,
     rhs_place: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -1499,7 +1526,7 @@ fn emit_binop_rdx_rax(
     // The high half of the product lands in rdx, as the remainder does.
     let want_rdx = is_mulh || matches!(op, BinOp::Mod | BinOp::Modu);
     let is_unsigned = matches!(op, BinOp::Divu | BinOp::Modu | BinOp::Mulhu);
-    let narrow32 = !is_mulh && crate::c5::codegen::passes::narrow::is_div32(&alloc.div32, v);
+    let narrow32 = !is_mulh && crate::c5::codegen::passes::narrow::is_div32(&func.div32, v);
 
     // rax receives the lhs and the quotient / low half, rdx the high half and
     // the remainder; a register rd overwrites anyway is not saved.
@@ -1777,6 +1804,7 @@ pub(super) fn emit_binop_imm(
     dst: Place,
     lhs: u32,
     rhs_imm: i64,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -1794,7 +1822,13 @@ pub(super) fn emit_binop_imm(
             op,
             BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor
         )
-        && !(op == BinOp::And && alloc.branch_fused.get(v as usize).copied().unwrap_or(false))
+        && !(op == BinOp::And
+            && alloc
+                .selection
+                .branch_fused
+                .get(v as usize)
+                .copied()
+                .unwrap_or(false))
     {
         super::encode::emit_mi(code, alu_mnem(op).unwrap(), 8, base, disp, imm);
         return Ok(());
@@ -1805,7 +1839,14 @@ pub(super) fn emit_binop_imm(
     // A mask the branch alone reads sets its flags with the narrowest
     // `test` that holds it, or `bt` for a bit above them
     // (`branch_mask_fuses`).
-    if op == BinOp::And && alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+    if op == BinOp::And
+        && alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    {
         let (mnem, width, imm) = match rhs_imm {
             _ if crate::c5::codegen::ssa::reg_alloc::x86_mask_takes_bt(rhs_imm) => {
                 (Mnem::Bt, 8, (rhs_imm as u64).trailing_zeros() as i32)
@@ -1819,6 +1860,7 @@ pub(super) fn emit_binop_imm(
     }
     // The sign-narrow pair folds to one movsxd / movsx, as in `emit_binop`.
     let sxtw_source = alloc
+        .selection
         .sxtw_source
         .get(v as usize)
         .copied()
@@ -1927,9 +1969,9 @@ pub(super) fn emit_binop_imm(
     // `test rn, rn`, whose ZF / SF / CF / OF match. A 32-bit compare reads
     // the immediate's low word alone.
     if let Some(cc) = int_cmp_cc(op)
-        && (imm_fits_i32 || cmp_width(alloc, v) == 4)
+        && (imm_fits_i32 || cmp_width(func, v) == 4)
     {
-        let w = cmp_width(alloc, v);
+        let w = cmp_width(func, v);
         if rhs_imm == 0 {
             super::encode::emit_rr(code, Mnem::Test, w, rn, rn);
         } else {
@@ -1980,7 +2022,7 @@ pub(super) fn emit_binop_imm(
     if let Some(m) = alu_mnem(op) {
         emit_rr(code, m, 8, rd, t);
     } else if let Some(cc) = int_cmp_cc(op) {
-        emit_rr(code, Mnem::Cmp, cmp_width(alloc, v), rn, t);
+        emit_rr(code, Mnem::Cmp, cmp_width(func, v), rn, t);
         if finish_int_cmp(code, v, cc, rd, alloc) {
             return Ok(());
         }
@@ -1993,95 +2035,29 @@ pub(super) fn emit_binop_imm(
     Ok(())
 }
 
-/// An add or subtract of an immediate whose flags the branch ending its
-/// block reads ([`flag_steps`]), and the comparison those flags answer.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FlagStep {
-    /// `add` / `sub`, of the low doublewords when `w32`.
-    Sets { w32: bool },
-    /// A comparison the step's flags answer with the condition: no code.
-    Answered(Cc),
+/// The x86-64 side of [`super::ssa::emit_common::flag_steps`]: `add` and
+/// `sub` set ZF, and CF on a borrow.
+pub(super) struct X86Steps;
+
+impl super::ssa::emit_common::FlagStepTarget for X86Steps {
+    type Cond = Cc;
+    const EQ: Cc = Cc::E;
+    const NE: Cc = Cc::Ne;
+    const BORROW: Cc = Cc::B;
+    const NO_BORROW: Cc = Cc::Ae;
+    const X86: bool = true;
+    fn takes_reg(place: Place) -> bool {
+        matches!(place, Place::IntReg(_))
+    }
+    fn encodes(k: i64) -> bool {
+        i32::try_from(k).is_ok() && k != i64::from(i32::MIN)
+    }
 }
 
-/// Steps `y = x + k` whose flags answer the branch ending their block: a
-/// zero test of `y` -- the branch condition itself or a fused `==` / `!=`
-/// with 0 -- reads ZF, and `y != -1` of `y = x - 1` reads CF, clear
-/// exactly when `x != 0`. Nothing is emitted between the step and its
-/// comparison, and nothing after the step sets the flags. A low-word test
-/// takes the 32-bit form, which only a step whose upper half nothing reads
-/// may.
+pub(super) type FlagStep = super::ssa::emit_common::FlagStep<Cc>;
+
 pub(super) fn flag_steps(func: &FunctionSsa, alloc: &Allocation) -> Vec<Option<FlagStep>> {
-    use super::super::ir::ValueId;
-    let mut out = alloc::vec![None; func.insts.len()];
-    let step = |y: ValueId| match func.insts[y as usize] {
-        Inst::BinopI {
-            op: BinOp::Add,
-            lhs,
-            rhs_imm,
-        } => Some((lhs, rhs_imm)),
-        Inst::BinopI {
-            op: BinOp::Sub,
-            lhs,
-            rhs_imm,
-        } => rhs_imm.checked_neg().map(|k| (lhs, k)),
-        _ => None,
-    };
-    let silent =
-        |u: ValueId| super::ssa::emit_common::inst_emits_nothing(&func.insts[u as usize], u, alloc);
-    let in_reg = |v: ValueId| matches!(place_of(alloc, v), Place::IntReg(_));
-    for (b, block) in func.blocks.iter().enumerate().skip(1) {
-        let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) = block.terminator else {
-            continue;
-        };
-        if !block.inst_range.contains(&cond) {
-            continue;
-        }
-        let (y, answer, w32) = if alloc.branch_fused.get(cond as usize) == Some(&true) {
-            let Inst::BinopI {
-                op: op @ (BinOp::Eq | BinOp::Ne),
-                lhs: y,
-                rhs_imm,
-            } = func.insts[cond as usize]
-            else {
-                continue;
-            };
-            if !block.inst_range.contains(&y) || y >= cond || !(y + 1..cond).all(silent) {
-                continue;
-            }
-            let decrement = step(y).is_some_and(|(_, k)| k == -1);
-            let cc = match (rhs_imm, op) {
-                (0, BinOp::Eq) => Cc::E,
-                (0, _) => Cc::Ne,
-                (-1, BinOp::Eq) if decrement => Cc::B,
-                (-1, _) if decrement => Cc::Ae,
-                _ => continue,
-            };
-            (y, Some(cc), cmp_width(alloc, cond) == 4)
-        } else {
-            let keeps = |u: ValueId| {
-                silent(u) || super::ssa::reg_alloc::flags_survive(&func.insts[u as usize], true)
-            };
-            if !(cond + 1..block.inst_range.end).all(keeps) {
-                continue;
-            }
-            let low_word = func.low_word_tests.get(b).copied().unwrap_or(false);
-            (cond, None, low_word)
-        };
-        let Some((x, k)) = step(y) else { continue };
-        if i32::try_from(k).is_err()
-            || k == i64::from(i32::MIN)
-            || !in_reg(y)
-            || !in_reg(x)
-            || (w32 && !alloc.high_dead(y))
-        {
-            continue;
-        }
-        out[y as usize] = Some(FlagStep::Sets { w32 });
-        if let Some(cc) = answer {
-            out[cond as usize] = Some(FlagStep::Answered(cc));
-        }
-    }
-    out
+    super::ssa::emit_common::flag_steps::<X86Steps>(func, alloc)
 }
 
 /// The step or comparison [`flag_steps`] marked; `None` for any other
@@ -2222,20 +2198,23 @@ pub(super) fn memory_destinations(
 ) -> Vec<Option<MemDest>> {
     use super::super::ir::ValueId;
     let mut out = alloc::vec![None; func.insts.len()];
-    let silent =
-        |u: ValueId| super::ssa::emit_common::inst_emits_nothing(&func.insts[u as usize], u, alloc);
+    let silent = |u: ValueId| super::ssa::emit_common::inst_emits_nothing(func, u, alloc);
     let single = |v: ValueId| alloc.use_counts.get(v as usize) == Some(&1);
     let in_reg = |v: ValueId| match place_of(alloc, v) {
         Place::IntReg(r) => Some(r),
         _ => None,
     };
     let sets_flags = |u: ValueId| {
-        alloc.branch_fused.get(u as usize) == Some(&true)
+        alloc.selection.branch_fused.get(u as usize) == Some(&true)
             || steps.get(u as usize).copied().flatten().is_some()
     };
     for block in &func.blocks {
         let range = block.inst_range.clone();
+        // How many instructions of the block ahead of `s` set flags.
+        let mut setters = 0usize;
         for s in range.clone() {
+            let setters_ahead = setters;
+            setters += usize::from(sets_flags(s));
             let Some((at, o, kind)) = stored_at(&func.insts[s as usize]) else {
                 continue;
             };
@@ -2261,7 +2240,7 @@ pub(super) fn memory_destinations(
                 || o >= s
                 || !(single(o) || tested)
                 || !(o + 1..s).all(silent)
-                || (range.start..s).any(|u| sets_flags(u) && !(u == o && tested))
+                || setters_ahead > usize::from(tested && sets_flags(o))
                 || !addressable
             {
                 continue;

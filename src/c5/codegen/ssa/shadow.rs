@@ -315,12 +315,15 @@ pub(crate) fn drop_unreachable_statics(
     reachable_owners: &alloc::collections::BTreeSet<usize>,
     force: bool,
 ) -> Option<LiveSets> {
-    let live = compute_live_sets(
+    // The prune removes bodies and changes none, so both solves share
+    // the use counts.
+    let mut counts = Default::default();
+    let live = compute_live_sets_counted(
         funcs,
         &Default::default(),
         graph,
-        true,
-        Some(reachable_owners),
+        (true, Some(reachable_owners)),
+        &mut counts,
     )
     .func_pcs;
     funcs.retain(|f| {
@@ -335,12 +338,12 @@ pub(crate) fn drop_unreachable_statics(
         }
         keep
     });
-    let sets = compute_live_sets(
+    let sets = compute_live_sets_counted(
         funcs,
         &Default::default(),
         graph,
-        false,
-        Some(reachable_owners),
+        (false, Some(reachable_owners)),
+        &mut counts,
     );
     (force || sets.data_live.iter().any(|&l| !l)).then_some(sets)
 }
@@ -375,6 +378,13 @@ pub(crate) fn produce_ssa_funcs(
     )
 }
 
+// The units whose ASTs this thread walked into SSA, for a test that a
+// lowering walks its unit once.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static SSA_BUILDS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 /// [`produce_ssa_funcs`] over the graph a lowering builds once.
 pub(crate) fn produce_ssa_funcs_on(
     graph: &ReachGraph,
@@ -382,6 +392,8 @@ pub(crate) fn produce_ssa_funcs_on(
     optimize: bool,
     jump_tables: bool,
 ) -> Result<Vec<FunctionSsa>, C5Error> {
+    #[cfg(test)]
+    SSA_BUILDS.with(|n| n.set(n.get() + 1));
     let program = graph.program;
     if !program.finished_functions.is_empty() {
         // The AST-level pass mirrors compute_live_sets and drops the
@@ -847,6 +859,20 @@ pub(crate) fn compute_live_sets(
     assume_data_live: bool,
     reachable_owners: Option<&alloc::collections::BTreeSet<usize>>,
 ) -> LiveSets {
+    let solve = (assume_data_live, reachable_owners);
+    compute_live_sets_counted(funcs, unwalked, graph, solve, &mut Default::default())
+}
+
+/// [`compute_live_sets`] reading each body's use counts from `counts`, by
+/// entry pc, and filling it with those it computes; every body it holds
+/// must be unchanged since.
+fn compute_live_sets_counted(
+    funcs: &[FunctionSsa],
+    unwalked: &alloc::collections::BTreeSet<usize>,
+    graph: &ReachGraph,
+    (assume_data_live, reachable_owners): (bool, Option<&alloc::collections::BTreeSet<usize>>),
+    counts: &mut alloc::collections::BTreeMap<usize, Vec<u32>>,
+) -> LiveSets {
     use crate::c5::ir::Inst;
     let by_ent: alloc::collections::BTreeMap<usize, &FunctionSsa> =
         funcs.iter().map(|f| (f.ent_pc, f)).collect();
@@ -860,7 +886,8 @@ pub(crate) fn compute_live_sets(
             }
             // An address keeps its referent only if emitted: the use counts
             // behind the emitters' dead-code skip.
-            let counts = super::reg_alloc::compute_use_counts(f);
+            let counts =
+                (counts.entry(pc)).or_insert_with(|| super::operands::compute_use_counts(f));
             for blk in &f.blocks {
                 for i in blk.inst_range.clone() {
                     match &f.insts[i as usize] {
@@ -1109,6 +1136,7 @@ pub(crate) fn data_dce_disabled() -> bool {
 }
 
 /// What [`compact_program_data`] produced.
+#[cfg(test)]
 pub(crate) struct Compaction {
     pub program: Program,
     /// Size of the zero-fill region the packed layout moved past the
@@ -1125,7 +1153,9 @@ pub(crate) struct Compaction {
 /// and `__func__` arrays that only those functions named. Live objects
 /// keep their 8-byte alignment (the maximum badc lays `.data` out at) by
 /// aligning each packed interval base. `tls_data` is a separate segment
-/// and is left unchanged.
+/// and is left unchanged. The lowerings compact from their own liveness
+/// probe; this entry serves the tests of the packing.
+#[cfg(test)]
 pub(crate) fn compact_program_data(
     program: &Program,
     target: Target,
@@ -1197,7 +1227,7 @@ fn image_bytes(data: &[u8], lo: usize, hi: usize) -> (&[u8], usize) {
 /// every offset surface -- symbol values, relocation slots, relocation
 /// targets and their anchors, AST data references, recorded padding and
 /// alignment marks, object starts -- onto the new layout. Split out of
-/// [`compact_program_data`] so a caller holding a later, sharper live set
+/// `compact_program_data` so a caller holding a later, sharper live set
 /// (post-inline reachability) applies it through the same code.
 ///
 /// The program is taken by value: this is a whole-program rewrite, and

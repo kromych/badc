@@ -15,8 +15,8 @@ use super::super::vm::eval::apply_binop;
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::types::{
-    LONG_DOUBLE_BIT, UNSIGNED_BIT, is_pointer_ty, plain_char_ty, pointer_to_const, void_ptr_ty,
-    void_ty,
+    is_long_double_ty, is_pointer_ty, long_double_ty, plain_char_ty, pointer_to_const, unsigned_ty,
+    void_ptr_ty, void_ty,
 };
 
 #[derive(Clone, Copy)]
@@ -47,6 +47,10 @@ pub(super) enum ValueBuiltin {
     Abs(Option<Ty>),
     /// `T (T)` over a real floating type: the operand with its sign clear.
     FAbs(i64),
+    /// `T (T)` over a real floating type: 10 raised to the operand, the
+    /// GNU `exp10` family, computed by `pow`, `powf` or `powl`, which every
+    /// target's C library has.
+    Exp10(i64),
 }
 
 impl ValueBuiltin {
@@ -59,7 +63,7 @@ impl ValueBuiltin {
             "__builtin_assume_aligned" => Self::AssumeAligned,
             "__builtin_inf" | "__builtin_huge_val" => Self::Inf(double),
             "__builtin_inff" | "__builtin_huge_valf" => Self::Inf(float),
-            "__builtin_infl" | "__builtin_huge_vall" => Self::Inf(double | LONG_DOUBLE_BIT),
+            "__builtin_infl" | "__builtin_huge_vall" => Self::Inf(long_double_ty()),
             "__builtin_nan" => Self::Nan(double),
             "__builtin_nanf" => Self::Nan(float),
             "__builtin_isdigit" => Self::IsDigit,
@@ -78,7 +82,10 @@ impl ValueBuiltin {
             "__builtin_imaxabs" => Self::Abs(None),
             "__builtin_fabs" => Self::FAbs(double),
             "__builtin_fabsf" => Self::FAbs(float),
-            "__builtin_fabsl" => Self::FAbs(double | LONG_DOUBLE_BIT),
+            "__builtin_fabsl" => Self::FAbs(long_double_ty()),
+            "__builtin_exp10" => Self::Exp10(double),
+            "__builtin_exp10f" => Self::Exp10(float),
+            "__builtin_exp10l" => Self::Exp10(long_double_ty()),
             _ => return None,
         })
     }
@@ -158,7 +165,7 @@ impl Compiler {
             // Each operand keeps its type until the pair's common type is known.
             ValueBuiltin::Compare(_) => (alloc::vec![Value(Ty::Double as i64); 2], 2),
             ValueBuiltin::Abs(ty) => (alloc::vec![Value(self.abs_operand_ty(ty))], 1),
-            ValueBuiltin::FAbs(ty) => (alloc::vec![Value(ty)], 1),
+            ValueBuiltin::FAbs(ty) | ValueBuiltin::Exp10(ty) => (alloc::vec![Value(ty)], 1),
         }
     }
 
@@ -314,7 +321,7 @@ impl Compiler {
             },
             (ValueBuiltin::IsDigit, &[Arg::Value(c)]) => {
                 // In a 64-bit unsigned type no wrap reaches the range.
-                let u64 = Ty::LongLong as i64 | UNSIGNED_BIT;
+                let u64 = unsigned_ty(Ty::LongLong as i64);
                 let c = self.ast_node(Expr::Cast {
                     child: c,
                     to_ty: u64,
@@ -346,6 +353,20 @@ impl Compiler {
                 (self.ast_int_abs(x, ty), ty)
             }
             (ValueBuiltin::FAbs(ty), &[Arg::Value(x)]) => (self.ast_fp_abs(x, ty), ty),
+            (ValueBuiltin::Exp10(ty), &[Arg::Value(x)]) => {
+                let ten = self.ast_node(Expr::FloatLit {
+                    bits: 10.0f64.to_bits(),
+                    ty,
+                });
+                let library = if ty == Ty::Float as i64 {
+                    "powf"
+                } else if is_long_double_ty(ty) {
+                    "powl"
+                } else {
+                    "pow"
+                };
+                return self.emit_builtin_libcall(library, &[ten, x], ty);
+            }
             _ => unreachable!("`{name}` operands follow its parameters"),
         };
         // The value is never an array, whatever an operand decayed from.
@@ -433,7 +454,7 @@ impl Compiler {
     /// m`, `m` the sign spread across the width, in the unsigned type so the
     /// most negative value wraps.
     fn ast_int_abs(&mut self, x: ExprId, ty: i64) -> ExprId {
-        let unsigned = ty | UNSIGNED_BIT;
+        let unsigned = unsigned_ty(ty);
         let (set, (sym, slot)) = self.bind_temp(x, ty);
         let width = self.size_of_type(ty) as i64 * 8;
         let mut sign = || {
@@ -588,6 +609,20 @@ impl Compiler {
             }
             ValueBuiltin::FAbs(ty) => match args[0] {
                 ConstVal::Float { val, .. } => ConstVal::Float { val: val.abs(), ty },
+                _ => {
+                    let text = format!("argument 1 of `{name}` is not an arithmetic constant");
+                    return Err(self.compile_err(Code::INVALID_ARGUMENTS, text));
+                }
+            },
+            ValueBuiltin::Exp10(ty) => match args[0] {
+                ConstVal::Float { val, .. } => {
+                    let out = if ty == Ty::Float as i64 {
+                        f64::from(libm::powf(10.0, val as f32))
+                    } else {
+                        libm::pow(10.0, val)
+                    };
+                    ConstVal::Float { val: out, ty }
+                }
                 _ => {
                     let text = format!("argument 1 of `{name}` is not an arithmetic constant");
                     return Err(self.compile_err(Code::INVALID_ARGUMENTS, text));

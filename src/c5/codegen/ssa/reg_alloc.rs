@@ -1,8 +1,8 @@
 //! Graph-coloring register allocator over the [`FunctionSsa`] output
 //! of [`super::ssa`]. Produces a per-`Inst` [`Place`] (a host
 //! register or a spill slot) that the per-arch SSA emit
-//! (`ssa_emit_aarch64.rs` / `ssa_emit_x86_64.rs`) consumes when
-//! emitting native instructions.
+//! (`aarch64/emit` / `x86_64/emit`) consumes when emitting native
+//! instructions.
 //!
 //! ## Algorithm
 //!
@@ -34,8 +34,8 @@
 //! is responsible for the actual code emission (load / store /
 //! reg-to-reg move / call-site marshalling).
 
-#![allow(dead_code)]
-
+use super::operands::{compute_use_counts, for_each_operand, operand_reads, operands_read};
+use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BinaryHeap};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -50,8 +50,7 @@ use super::{FixedRegs, Target};
 /// Where the allocator placed an SSA value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// Integer / pointer GPR. Index is into the per-arch GPR
-    /// table (see [`Allocation::int_pool`]).
+    /// Integer / pointer GPR, by its architectural number.
     IntReg(u8),
     /// Floating-point register (d-reg on aarch64, xmm on x86_64).
     FpReg(u8),
@@ -85,6 +84,7 @@ impl Place {
     }
 
     /// Spill-slot index when the place is `Spill`, else `None`.
+    #[cfg(test)]
     pub(crate) fn spill_slot(self) -> Option<u32> {
         if let Place::Spill(s) = self {
             Some(s)
@@ -99,9 +99,6 @@ impl Place {
 pub(crate) struct Allocation {
     /// Where each SSA value lives.
     pub places: Vec<Place>,
-    /// The function's `FunctionSsa::fenv_access`, for the emit's
-    /// dead-value skip ([`super::emit_common::is_dead_pure`]).
-    pub fenv_access: bool,
     /// Total spill slots reserved (in 8-byte units). The emit
     /// pass adds `vstack_slots * 8 + 8 * spill_count` bytes to
     /// the function's `locals_bytes` reservation.
@@ -120,71 +117,22 @@ pub(crate) struct Allocation {
     /// skip pure-with-no-uses insts (dead-code elimination). A value
     /// with zero uses and no side effects produces no machine code.
     pub use_counts: Vec<u32>,
+    /// [`block_weights`] of the function allocated, which prices a
+    /// placement's traffic per block.
+    pub block_weights: Vec<u64>,
     /// Highest PC index that names each value as an operand, raised
     /// across back edges by `extend_last_use_across_blocks`. A value
     /// defined at PC `i` is live throughout `[i, last_use[i]]`. The
     /// coalescing hints read it to avoid sending a value that outlives
     /// a call into a caller-saved register the call would clobber.
     pub last_use: Vec<u32>,
-    /// For `BinopI(Shr, X, K)` insts the allocator recognized as
-    /// the upper half of a sign-narrow `Shl K; Shr K` pair (K in
-    /// {32, 48, 56}), the original pre-narrow value (the Shl's
-    /// lhs). NO_VALUE for any other inst. The emit pass collapses
-    /// the pair into a single sxtw / sxth / sxtb (aarch64) or
-    /// movsxd / movsx (x86_64); the upstream Shl loses its only
-    /// consumer through the matching use_count decrement, so DCE
-    /// kills it.
-    pub sxtw_source: Vec<ValueId>,
-    /// Parallel to `sxtw_source`. When `sxtw_source[i] != NO_VALUE`
-    /// this holds the matching K (32 / 48 / 56) so the emit pass
-    /// can pick the right sign-extend width without re-walking the
-    /// inst's operands.
-    pub sxtw_k: Vec<i64>,
-    /// True for `Binop` / `BinopI` comparison insts (integer and FP),
-    /// and on x86-64 for integer loads ([`zero_testable_load`]),
-    /// that the allocator recognized as the source of a `Bz` / `Bnz`
-    /// terminator's cond, with cond consumed only by that terminator
-    /// and every instruction between the compare and the block's end
-    /// leaving the host flags untouched; also a comparison only selects
-    /// after it in its block read, under the same window. The emit pass
-    /// skips the `cset` / `setcc` materialization and the terminator
-    /// emits `b.cond` (aarch64) or `j.cond` (x86_64), a select `csel` or
-    /// `cmov`, directly off the flags the compare set. The compare's
-    /// value keeps its place: on x86_64 the destination register doubles
-    /// as the operand-staging scratch, so its color stays in the used sets.
-    pub branch_fused: Vec<bool>,
-    /// Per value: a mask in `branch_fused` that selects read, which sets
-    /// the flags with aarch64 `tst` where a branch's mask is its `tbz`.
-    pub mask_tests: Vec<bool>,
-    /// Per value: an aarch64 select one of whose arms is the other plus
-    /// one, which its `csinc` forms; that increment, read by nothing else,
-    /// is never materialized.
-    pub select_inc: Vec<bool>,
-    /// Per value: an `Imm` whose register already holds its constant
-    /// ([`imm_already_held`]), which emits nothing.
-    pub imm_held: Vec<bool>,
-    /// True for a store, or an x86-64 locked read-modify-write, that takes
-    /// its operand, an `Imm`, from its own encoding ([`store_immediate`]).
-    /// Every reader of that `Imm` is such an instruction, so its use count
-    /// is zero and it is never materialized; the instruction's own value
-    /// is unread.
-    pub imm_store: Vec<bool>,
-    /// The constants and local addresses the calls reading them set
-    /// ([`call_set_arguments`]). Such a value takes no place: the call's
-    /// marshaling sets it from its encoding, so it holds no register ahead
-    /// of the call.
-    pub call_set: alloc::collections::BTreeMap<ValueId, ArgSet>,
-    /// AArch64: the constants the integer selects reading them set as an
-    /// arm ([`select_set_arms`]), taking no place as `call_set` does.
-    pub select_set: alloc::collections::BTreeSet<ValueId>,
-    /// The frame loads ([`stack_arg_loads`]) the call's marshaling performs
-    /// itself, as `(slot, disp, kind)`, taking no place as `call_set` does.
-    pub stack_load: alloc::collections::BTreeMap<ValueId, (i64, i32, LoadKind)>,
+    /// What the emitter selects from the coloring rather than reads
+    /// off it.
+    pub selection: SelectionPlan,
+    /// The operands their readers take without a place: [`FoldedOperands`].
+    pub folded: FoldedOperands,
     /// Per value: an `Imm` placed in the FP file ([`fp_constants`]).
     pub fp_const: Vec<bool>,
-    /// x86-64: the floating loads the next instruction reads as its memory
-    /// operand ([`fp_memory_operands`]). Such a load emits nothing.
-    pub fp_mem_operand: alloc::collections::BTreeSet<ValueId>,
     /// Per instruction whose lowering writes registers besides its result,
     /// the mask of those holding a value live across it: the fixed registers
     /// of an x86-64 shift or division ([`x86_implicit_writes`]), a count
@@ -192,42 +140,20 @@ pub(crate) struct Allocation {
     /// register for a copy, which takes its temporaries among the free ones;
     /// a bound x86-64 asm statement's scratch candidates.
     pub implicit_live: Vec<u32>,
-    /// Per-value coalescing hint: the physical register the
-    /// allocator should prefer when one is set and free at the
-    /// pick site. The pick-reg path honors the hint only when it
-    /// satisfies the live-across-call constraint; unsatisfied
-    /// hints are ignored, so a hint never compromises correctness.
-    /// `None` for any value with no preference. Populated by the
-    /// coalescing pre-passes (copy / phi congruence / call-arg /
-    /// return) layered on in subsequent iterations.
+    /// The register each value would rather take, as the coalescing
+    /// pre-passes left it; the coloring reads its own copy.
+    #[cfg(test)]
     pub hints: Vec<Option<u8>>,
-    /// Per-value single-precision marker copied from
-    /// [`FunctionSsa::f32_values`]. `true` when the value's FP register
-    /// holds an `f32` pattern (C99 6.3.1.8). The per-arch emit consults
-    /// this to pick the single- vs double-precision FP encoder and to
-    /// reinterpret an f32-typed `Imm` through a 32-bit `fmov` / `movd`.
-    /// Empty (all-false) for SSA built outside the walker.
-    pub f32_values: Vec<bool>,
-    /// Per-value upper-bit observation (see
-    /// `drop_redundant_extend::compute_high_observed`). The emit
-    /// consults this to skip a `ParamRef` entry sign-extension when no
-    /// consumer reads the parameter's bits above bit 31. Empty or
-    /// out-of-range entries default to observed, keeping the extension.
-    pub high_observed: Vec<bool>,
+    /// What only emission reads, filled once by [`Allocation::prepare_emit`]
+    /// for the allocation that is emitted: a trial allocation, which LICM
+    /// and range splitting weigh by its places and saves, never computes it.
+    pub emit_only: core::cell::OnceCell<EmitOnly>,
     /// Per value: a clear high word by range; unknown values are not clear.
-    pub high_clear: Vec<bool>,
-    /// Per-value comparison operand width (see
-    /// `passes::narrow`). True marks an integer comparison the emit
-    /// issues in the 32-bit register form. Empty or out-of-range
-    /// entries default to the 64-bit form.
-    pub cmp32: Vec<bool>,
-    /// `FunctionSsa::div32`.
-    pub div32: Vec<bool>,
-    /// Per value: an `Inst::BitCount` whose operand cannot be zero in the
-    /// counted bytes, so the lowering's guard for the undefined zero case
-    /// is dead. Filled on x86-64, the only target whose count
-    /// instructions need one; empty entries read as false.
-    pub count_nonzero: Vec<bool>,
+    /// Filled when first asked for ([`Allocation::high_clear`]): one aarch64
+    /// lowering reads it, and only of the allocation that is emitted.
+    pub high_clear: core::cell::OnceCell<Vec<bool>>,
+    /// The wide merges' positions, filled by [`Allocation::incoming_at`].
+    pub merge_at: core::cell::OnceCell<super::mem2reg::MergeIndex>,
     /// Per value: its vector width ([`wide_values`]).
     pub wide: Vec<VecWidth>,
     /// Registers an `Inst::InlineAsm` statement must preserve around its
@@ -251,7 +177,7 @@ pub(crate) struct Allocation {
     pub scratch_sites: Option<ScratchSites>,
 }
 
-/// What a call's marshaling sets an argument from ([`Allocation::call_set`]).
+/// What a call's marshaling sets an argument from ([`FoldedOperands::call_set`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArgSet {
     /// A constant.
@@ -355,6 +281,23 @@ fn asm_output_places(
         .collect()
 }
 
+/// The analyses only emission reads ([`Allocation::emit_only`]).
+#[derive(Debug, Clone)]
+pub(crate) struct EmitOnly {
+    /// Per value: an `Imm` whose register already holds its constant
+    /// ([`imm_already_held`]), which emits nothing.
+    imm_held: Vec<bool>,
+    /// x86-64: the floating loads the next instruction reads as its memory
+    /// operand ([`fp_memory_operands`]). Such a load emits nothing.
+    fp_mem_operand: alloc::collections::BTreeSet<ValueId>,
+    /// Per-value upper-bit observation
+    /// (`drop_redundant_extend::compute_high_observed`): a value no reader
+    /// observes above bit 31 skips a sign extension. Unknown values count
+    /// as observed.
+    high_observed: Vec<bool>,
+    /// x86-64, per `Inst::BitCount`: its operand cannot be zero.
+    count_nonzero: Vec<bool>,
+}
 impl Allocation {
     /// [`asm_output_places`] under this allocation.
     pub(crate) fn asm_output_places(
@@ -365,16 +308,53 @@ impl Allocation {
         asm_output_places(func, site, &self.places, &self.use_counts)
     }
 
-    /// True when value `v` holds a single-precision `f32` pattern.
-    /// Out-of-range / unmarked values are double-precision.
-    pub(crate) fn is_f32(&self, v: ValueId) -> bool {
-        self.f32_values.get(v as usize).copied().unwrap_or(false)
-    }
-
     /// True when the `Inst::BitCount` at `v` reads an operand that cannot
     /// be zero, so the lowering may drop its zero guard.
     pub(crate) fn count_nonzero(&self, v: ValueId) -> bool {
-        self.count_nonzero.get(v as usize).copied().unwrap_or(false)
+        self.emitted()
+            .count_nonzero
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether the `Imm` at `v` finds its constant in its register already.
+    pub(crate) fn imm_held(&self, v: ValueId) -> bool {
+        self.emitted()
+            .imm_held
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// x86-64: whether the floating load at `v` is the next instruction's
+    /// memory operand.
+    pub(crate) fn fp_mem_operand(&self, v: ValueId) -> bool {
+        self.emitted().fp_mem_operand.contains(&v)
+    }
+
+    /// Compute what only emission reads, once, for `func`, which this
+    /// allocates for `target`.
+    pub(crate) fn prepare_emit(&self, func: &FunctionSsa, target: Target) {
+        use crate::c5::codegen::passes::{drop_redundant_extend, value_range};
+        self.emit_only.get_or_init(|| EmitOnly {
+            imm_held: imm_already_held(func, &self.places, &self.use_counts, target),
+            fp_mem_operand: if target.is_x86_64() {
+                fp_memory_operands(func, &self.use_counts, self.folded.fp_literals.clone())
+            } else {
+                alloc::collections::BTreeSet::new()
+            },
+            high_observed: drop_redundant_extend::compute_high_observed(func),
+            count_nonzero: if target.is_x86_64() {
+                value_range::counts_over_nonzero(func)
+            } else {
+                Vec::new()
+            },
+        });
+    }
+
+    fn emitted(&self) -> &EmitOnly {
+        (self.emit_only.get()).expect("an allocation is prepared for emission before it is emitted")
     }
 
     pub(crate) fn is_wide(&self, v: ValueId) -> bool {
@@ -390,15 +370,46 @@ impl Allocation {
         produces_fp_result(inst) || self.fp_const.get(v as usize).copied().unwrap_or(false)
     }
 
+    /// Whether `v` is a scalar where an instruction reads it as a vector
+    /// operand: its place holds 8 bytes, the low lane, and a scalar load of
+    /// it clears the lanes above. A 16-byte load of its slot reads another
+    /// value's cell.
+    pub(crate) fn scalar_as_vector(&self, v: ValueId) -> bool {
+        self.wide.get(v as usize) == Some(&VecWidth::Scalar)
+    }
+
     /// True when no consumer of `v` reads its bits above bit 31, so a
     /// 32-bit widening of it produces bits nothing observes. Unknown
     /// values count as observed.
     pub(crate) fn high_dead(&self, v: ValueId) -> bool {
-        !self.high_observed.get(v as usize).copied().unwrap_or(true)
+        !self
+            .emitted()
+            .high_observed
+            .get(v as usize)
+            .copied()
+            .unwrap_or(true)
     }
 
-    pub(crate) fn high_clear(&self, v: ValueId) -> bool {
-        self.high_clear.get(v as usize).copied().unwrap_or(false)
+    /// Whether `v`, a value of the `func` this allocates, has a clear high
+    /// word by range.
+    pub(crate) fn high_clear(&self, func: &FunctionSsa, v: ValueId) -> bool {
+        use crate::c5::codegen::passes::drop_redundant_extend::compute_high_clear;
+        let table = self.high_clear.get_or_init(|| compute_high_clear(func));
+        table.get(v as usize).copied().unwrap_or(false)
+    }
+
+    /// [`super::mem2reg::MergeIndex::position`] over `func`, which this
+    /// allocates.
+    pub(crate) fn incoming_at(
+        &self,
+        func: &FunctionSsa,
+        pred: crate::c5::ir::BlockId,
+        succ: crate::c5::ir::BlockId,
+    ) -> Option<usize> {
+        let index = self
+            .merge_at
+            .get_or_init(|| super::mem2reg::MergeIndex::new(func));
+        index.position(succ, pred)
     }
 
     /// True when no instruction and no terminator reads `v`. Unknown
@@ -473,7 +484,6 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
         | Inst::Call { .. }
         | Inst::CallIndirect { .. }
         | Inst::CallExt { .. }
-        | Inst::TailExt(_)
         | Inst::Mzero { .. }
         | Inst::Mcpy { .. }
         | Inst::AtomicRmw { .. }
@@ -562,11 +572,7 @@ fn store_immediate(func: &FunctionSsa, inst: &Inst, target: Target) -> Option<Va
     let Some(Inst::Imm(k)) = func.insts.get(value as usize) else {
         return None;
     };
-    let is_f32 = func
-        .f32_values
-        .get(value as usize)
-        .copied()
-        .unwrap_or(false);
+    let is_f32 = func.is_f32(value);
     // What the sub-word and the full-width forms reach on this target.
     let (narrow, wide) = if target.is_x86_64() {
         (true, i32::try_from(*k).is_ok())
@@ -609,7 +615,7 @@ pub(crate) fn fp_constants(func: &FunctionSsa, target: Target, reads: &[bool]) -
     let fp_return = func.ret_is_fp && func.ret_agg.is_none();
     for block in &func.blocks {
         match block.terminator {
-            Terminator::Return(v) if v != NO_VALUE => note(v, fp_return),
+            Terminator::Return(Some(v)) => note(v, fp_return),
             ref t => t.for_each_operand(|v| note(v, false)),
         }
     }
@@ -619,7 +625,7 @@ pub(crate) fn fp_constants(func: &FunctionSsa, target: Target, reads: &[bool]) -
 /// `f(v, fp)` per operand `v` of `inst`: `fp` when the lowering reads
 /// `v` in an FP register at `v`'s precision. Rebuilt phi incomes are skipped.
 fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bool)) {
-    let single = |v: ValueId| func.f32_values.get(v as usize).copied().unwrap_or(false);
+    let single = |v: ValueId| func.is_f32(v);
     // A float store takes either precision; a wider store a double.
     let fp_store = |kind: StoreKind, v: ValueId| match kind {
         StoreKind::F32 => true,
@@ -673,25 +679,22 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
         }
         Inst::StoreLocal { value, kind, .. } => f(*value, fp_store(*kind, *value)),
         Inst::Copy { value, is_fp } => f(*value, *is_fp),
-        Inst::Call {
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            ..
+        Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**call;
+            fp_args(args, fp_arg_mask, arg_aggs, f)
         }
-        | Inst::CallExt {
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            ..
-        } => fp_args(args, fp_arg_mask, arg_aggs, f),
-        Inst::CallIndirect {
-            target,
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            ..
-        } => {
+        Inst::CallIndirect { target, call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**call;
             f(*target, false);
             fp_args(args, fp_arg_mask, arg_aggs, f);
         }
@@ -709,7 +712,7 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
         }
         Inst::AggParts { parts, fp_mask, .. } => {
             for (k, &p) in parts.iter().enumerate() {
-                f(p, fp_mask.has(k));
+                f(p, fp_mask >> k & 1 != 0);
             }
         }
         Inst::Select { cond, a, b, kind } => {
@@ -718,6 +721,28 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
             f(*a, fp);
             f(*b, fp);
         }
+        Inst::VecSplat { value, kind, .. } => {
+            let fp = match *kind {
+                StoreKind::F32 => single(*value),
+                StoreKind::F64 => !single(*value),
+                _ => false,
+            };
+            f(*value, fp);
+        }
+        Inst::SimdVal { op, args, .. } => match crate::c5::simd::get(*op).sem {
+            crate::c5::simd::Sem::ByElement(
+                crate::c5::simd::Sem::Float(_, w, _) | crate::c5::simd::Sem::FloatFma(w, ..),
+                _,
+            ) if !args.is_empty() => {
+                let last = args.len() - 1;
+                for &a in &args[..last] {
+                    f(a, false);
+                }
+                let e = args[last];
+                f(e, if *w == 4 { single(e) } else { !single(e) });
+            }
+            _ => for_each_operand(inst, |v| f(v, false)),
+        },
         _ => for_each_operand(inst, |v| f(v, false)),
     }
 }
@@ -757,6 +782,40 @@ fn is_cl_shift_op(op: BinOp) -> bool {
     matches!(op, BinOp::Ror | BinOp::Ror32)
 }
 
+/// The accumulator operand of an accumulating SIMD instruction, if any.
+fn simd_accum_operand(inst: &Inst, target: Target) -> Option<ValueId> {
+    match inst {
+        Inst::SimdVal { op, args, .. } => {
+            let row = crate::c5::simd::get(*op);
+            let is_acc = match row.sem {
+                crate::c5::simd::Sem::Eor3 | crate::c5::simd::Sem::Bcax => false,
+                crate::c5::simd::Sem::BlendVar(_) if target.is_x86_64() => false,
+                crate::c5::simd::Sem::PairAddLongAcc(..) => true,
+                _ => matches!(
+                    row.form,
+                    crate::c5::simd::Form::Vvv | crate::c5::simd::Form::VvvI
+                ),
+            };
+            is_acc.then(|| args.first().copied()).flatten()
+        }
+        _ => None,
+    }
+}
+
+/// The vector operand of a lane-0 floating-point extract, which shares its
+/// register number when the vector dies at the extract.
+fn low_fp_extract_operand(inst: &Inst) -> Option<ValueId> {
+    match *inst {
+        Inst::VecExtract {
+            vec,
+            off: 0,
+            kind: LoadKind::F32 | LoadKind::F64,
+            ..
+        } => Some(vec),
+        _ => None,
+    }
+}
+
 /// The operands x86-64 may write the result of `inst` over, in its two-address
 /// forms; an `add` takes `lea`, a shift by a register BMI2's `shlx` family.
 fn x86_two_address(inst: &Inst) -> [Option<ValueId>; 3] {
@@ -768,15 +827,7 @@ fn x86_two_address(inst: &Inst) -> [Option<ValueId>; 3] {
         Inst::Select { a, b, kind, .. } if !matches!(kind, LoadKind::F32 | LoadKind::F64) => {
             return [Some(a), Some(b), None];
         }
-        // A three-source SIMD form accumulates into its first operand.
-        Inst::SimdVal { op, ref args, .. }
-            if matches!(
-                crate::c5::simd::get(op).form,
-                crate::c5::simd::Form::Vvv | crate::c5::simd::Form::VvvI
-            ) =>
-        {
-            return [args.first().copied(), None, None];
-        }
+        Inst::SimdVal { .. } => return [simd_accum_operand(inst, Target::LinuxX64), None, None],
         // The 132, 213 and 231 forms write any of the three operands.
         Inst::Fma { a, b, c, .. } => return [Some(c), Some(a), Some(b)],
         _ => return [None; 3],
@@ -849,6 +900,42 @@ fn atomic_apart(
         for o in [first, second] {
             let b = node_of[o as usize];
             if a != b && !apart[a as usize].contains(&b) {
+                apart[a as usize].push(b);
+                apart[b as usize].push(a);
+            }
+        }
+    }
+}
+
+/// Keep an accumulating SIMD instruction's result off its non-accumulator
+/// operands so neither backend bounces through a scratch vector register.
+fn simd_accum_apart(
+    func: &FunctionSsa,
+    target: Target,
+    node_of: &[ValueId],
+    apart: &mut Vec<Vec<ValueId>>,
+) {
+    let n = func.insts.len();
+    for (v, inst) in func.insts.iter().enumerate() {
+        let Inst::SimdVal { args, .. } = inst else {
+            continue;
+        };
+        let Some(acc) = simd_accum_operand(inst, target) else {
+            continue;
+        };
+        if (acc as usize) >= n || args.len() < 2 {
+            continue;
+        }
+        if apart.is_empty() {
+            apart.resize(n, Vec::new());
+        }
+        let (a, tied) = (node_of[v], node_of[acc as usize]);
+        for &arg in &args[1..] {
+            if (arg as usize) >= n {
+                continue;
+            }
+            let b = node_of[arg as usize];
+            if a != b && b != tied && !apart[a as usize].contains(&b) {
                 apart[a as usize].push(b);
                 apart[b as usize].push(a);
             }
@@ -1071,6 +1158,7 @@ fn x86_preferences(
     func: &FunctionSsa,
     liveness: &super::liveness::Liveness,
     node_of: &[ValueId],
+    depth: &[u32],
     hints: &mut [Option<u8>],
 ) -> (Vec<Vec<ValueId>>, Vec<u64>, Vec<u64>) {
     let n = func.insts.len();
@@ -1151,7 +1239,6 @@ fn x86_preferences(
         }
     }
     let writes = |inst: &Inst| x86_implicit_writes(inst) != 0;
-    let depth = crate::c5::codegen::passes::layout::loop_depths(func);
     let block_of = crate::c5::codegen::passes::constfold_branch::block_index(func);
     let mut in_loop: Vec<u64> = vec![0; n];
     for (site, live) in liveness.values_live_after(func, &writes) {
@@ -1456,7 +1543,7 @@ fn x86_scratch_starved(
         let v = v as ValueId;
         if matches!(inst, Inst::Phi { .. })
             || is_call_site(inst, tls)
-            || super::emit_common::is_dead_pure(inst, v, alloc)
+            || super::emit_common::is_dead_pure(func, v, alloc)
             || !starved(&X86_SCRATCH_ORDER, sites.masks.touched[v as usize])
         {
             continue;
@@ -1487,16 +1574,8 @@ fn x86_scratch_starved(
             staged |= super::super::x86_64::emit::moves_stage(&m.int)
                 || !m.fp_const.is_empty()
                 || !m.pred.is_empty();
-            for id in func.blocks[s as usize].inst_range.clone() {
-                let Inst::Phi { incoming, .. } = &func.insts[id as usize] else {
-                    break;
-                };
-                for &(p, src) in incoming {
-                    if p as usize == b {
-                        moved.extend([id, src]);
-                    }
-                }
-            }
+            let phis = super::emit_common::edge_phis(func, alloc, b as crate::c5::ir::BlockId, s);
+            moved.extend(phis.flat_map(|(id, src, _)| [id, src]));
         }
         let touched = moved.iter().fold(0, |m, &v| m | reg(v));
         if staged && starved(&X86_MOVE_ORDER, touched) {
@@ -1535,9 +1614,9 @@ fn x86_scratch_borrowed_in_loops(
     alloc: &Allocation,
     sites: &ScratchSites,
     broad: bool,
+    depth: &[u32],
 ) -> Vec<ValueId> {
     let tls = tls_addr_is_call(target, func);
-    let depth = crate::c5::codegen::passes::layout::loop_depths(func);
     let block_of = crate::c5::codegen::passes::constfold_branch::block_index(func);
     let spilled = |v: ValueId| matches!(alloc.places.get(v as usize), Some(Place::Spill(_)));
     let mut sites_in: Vec<(ValueId, u16)> = Vec::new();
@@ -1549,7 +1628,7 @@ fn x86_scratch_borrowed_in_loops(
         if !looped
             || matches!(inst, Inst::Phi { .. })
             || is_call_site(inst, tls)
-            || super::emit_common::is_dead_pure(inst, v as ValueId, alloc)
+            || super::emit_common::is_dead_pure(func, v as ValueId, alloc)
             || scratch_room(
                 &X86_SCRATCH_ORDER,
                 sites.writable,
@@ -1984,9 +2063,61 @@ pub(crate) fn free_fp_register(
 /// Allocate physical placements for every value in `func`. See
 /// the module docs for the algorithm.
 pub(crate) fn allocate(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allocation {
+    let alloc = allocate_rounds(func, target, fixed);
+    #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+    verify_scratch_sites(func, target, &alloc);
+    alloc
+}
+
+/// [`check_scratch_sites`] where [`verify_allocation`] checks.
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+fn verify_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
+    if cfg!(debug_assertions)
+        || ALLOCATION_CHECK.with(|c| c.get())
+        || std::env::var_os("BADC_VERIFY_ALLOC").is_some()
+    {
+        check_scratch_sites(func, target, alloc);
+    }
+}
+
+/// What [`allocate`] leaves true on x86-64: no value holds a register of
+/// [`X86_SCRATCH_PAIR`] at a site whose plan then has fewer than two
+/// scratch registers, so a site borrows the pair at worst.
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+fn check_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
+    let Some(sites) = alloc.scratch_sites.as_ref() else {
+        return;
+    };
+    if let Some(&v) = x86_scratch_starved(func, target, alloc, sites, false).first() {
+        let msg = alloc::format!(
+            "scratch: v{v} holds {:?} at a site left fewer than two scratch registers",
+            alloc.places[v as usize]
+        );
+        eprintln!(
+            "VERIFY-VIOLATION fn={} ent_pc={}: {msg}",
+            func.name, func.ent_pc
+        );
+        panic!("ICE: allocation check: `{}`: {msg}", func.name);
+    }
+}
+
+// The analyses and the colorings of this thread's allocations, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static ROUND_WORK: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((0, 0)) };
+}
+
+/// The rounds of [`allocate`]: `keeping` colors `func` with the values it
+/// is handed kept off [`X86_SCRATCH_PAIR`].
+fn scratch_rounds(
+    func: &FunctionSsa,
+    target: Target,
+    depths: &[u32],
+    keeping: impl Fn(&[bool]) -> Allocation,
+) -> Allocation {
     let mut pair_off: Vec<bool> = Vec::new();
     for round in 1..=SCRATCH_ROUNDS {
-        let alloc = allocate_keeping(func, target, fixed, &pair_off);
+        let alloc = keeping(&pair_off);
         let Some(sites) = alloc.scratch_sites.as_ref() else {
             return alloc;
         };
@@ -1999,7 +2130,7 @@ pub(crate) fn allocate(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> 
         let broad = round > PRECISE_SCRATCH_ROUNDS;
         let mut starved = x86_scratch_starved(func, target, &alloc, sites, broad);
         starved.extend(x86_scratch_borrowed_in_loops(
-            func, target, &alloc, sites, broad,
+            func, target, &alloc, sites, broad, depths,
         ));
         pair_off.resize(func.insts.len(), false);
         let mut fresh = false;
@@ -2013,7 +2144,7 @@ pub(crate) fn allocate(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> 
     // A site the rounds left starved has no register to borrow, as its own
     // values hold the rest: with every value off the pair, each site takes
     // it free.
-    allocate_keeping(func, target, fixed, &vec![true; func.insts.len()])
+    keeping(&vec![true; func.insts.len()])
 }
 
 /// x86-64 allocations that keep off [`X86_SCRATCH_PAIR`] only the values
@@ -2031,18 +2162,35 @@ const PRECISE_SCRATCH_ROUNDS: usize = 8;
 /// site is still starved: one more then keeps every value off the pair.
 const SCRATCH_ROUNDS: usize = PRECISE_SCRATCH_ROUNDS + 3;
 
-/// [`allocate`], keeping the values `pair_off` marks off
-/// [`X86_SCRATCH_PAIR`].
-fn allocate_keeping(
-    func: &FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
-    pair_off: &[bool],
-) -> Allocation {
+/// The allocations this process ran, the colorings over them, and the most
+/// colorings one took: at most [`SCRATCH_ROUNDS`] and the every-value one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AllocationStats {
+    pub allocations: usize,
+    pub rounds: usize,
+    pub most_rounds: usize,
+}
+
+static ALLOCATIONS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static ROUNDS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static MOST_ROUNDS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// [`AllocationStats`] so far.
+pub fn allocation_stats() -> AllocationStats {
+    use core::sync::atomic::Ordering::Relaxed;
+    AllocationStats {
+        allocations: ALLOCATIONS.load(Relaxed),
+        rounds: ROUNDS.load(Relaxed),
+        most_rounds: MOST_ROUNDS.load(Relaxed),
+    }
+}
+
+/// [`allocate`]: what no round changes, from liveness to each node's costs,
+/// is found once, and each round of [`scratch_rounds`] colors over it.
+fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allocation {
     let region_base = super::emit_common::region_base(func, target, fixed);
     let fixed = super::emit_common::fixed_for_function(func, target, fixed);
     let n_insts = func.insts.len();
-    let mut places: Vec<Place> = vec![Place::None; n_insts];
     let mut hints: Vec<Option<u8>> = vec![None; n_insts];
     // The definition's own convention decides where its arguments arrive
     // and what it must give back to its caller
@@ -2052,9 +2200,11 @@ fn allocate_keeping(
     // operand live and weighs on no spill decision.
     let mut use_counts = compute_use_counts(func);
     drop_unread_incomes(func, &mut use_counts);
+    let depths = crate::c5::codegen::passes::layout::loop_depths(func);
+    let weights = block_weights_at(func, &depths);
     // Unread, an argument its call sets is unemitted, and the liveness
     // reading only emitted values keeps it out of the coloring.
-    let call_set = call_set_arguments(func, target, &use_counts);
+    let call_set = call_set_arguments(func, target, &use_counts, &depths);
     let stack_load = stack_arg_loads(func, target, &use_counts);
     // Read off its literal by every reader, a floating constant is unemitted.
     let fp_literals = if target.is_x86_64() {
@@ -2062,7 +2212,7 @@ fn allocate_keeping(
     } else {
         alloc::collections::BTreeSet::new()
     };
-    let select_set = select_set_arms(func, target, &use_counts);
+    let select_set = select_set_arms(func, target, &use_counts, &depths);
     for &v in (call_set.keys().chain(stack_load.keys()))
         .chain(&fp_literals)
         .chain(&select_set)
@@ -2117,34 +2267,23 @@ fn allocate_keeping(
     };
     if n_insts == 0 {
         return Allocation {
-            places,
-            fenv_access: func.fenv_access,
+            places: Vec::new(),
             spill_count: 0,
             gpr_used: Vec::new(),
             fp_used: Vec::new(),
             fp_scratch: banks.fp_scratch,
             use_counts: Vec::new(),
+            block_weights: weights,
             last_use: Vec::new(),
-            sxtw_source: Vec::new(),
-            sxtw_k: Vec::new(),
-            branch_fused: Vec::new(),
-            mask_tests: Vec::new(),
-            select_inc: Vec::new(),
-            imm_held: Vec::new(),
-            imm_store: Vec::new(),
-            call_set: alloc::collections::BTreeMap::new(),
-            select_set: alloc::collections::BTreeSet::new(),
-            stack_load: alloc::collections::BTreeMap::new(),
-            fp_mem_operand: alloc::collections::BTreeSet::new(),
+            selection: SelectionPlan::unfolded(0),
+            folded: FoldedOperands::default(),
             fp_const,
             implicit_live: Vec::new(),
+            #[cfg(test)]
             hints,
-            f32_values: Vec::new(),
-            high_observed: Vec::new(),
-            high_clear: Vec::new(),
-            cmp32: Vec::new(),
-            div32: Vec::new(),
-            count_nonzero: Vec::new(),
+            emit_only: core::cell::OnceCell::new(),
+            high_clear: Vec::new().into(),
+            merge_at: Default::default(),
             wide: Vec::new(),
             asm_preserve: (u32::MAX, u32::MAX),
             call_saves: Vec::new(),
@@ -2163,6 +2302,8 @@ fn allocate_keeping(
     // last-use is the max over all members so a value stays live
     // until every member of its class is dead.
     let emitted = reads.clone();
+    #[cfg(test)]
+    ROUND_WORK.with(|c| c.set((c.get().0 + 1, c.get().1)));
     let liveness = super::emit_common::time_pass("ssa::liveness::Liveness::compute", || {
         super::liveness::Liveness::compute_reading(func, reads)
     });
@@ -2177,38 +2318,37 @@ fn allocate_keeping(
         .map(|v| if crowded[v as usize] { NO_VALUE } else { v })
         .collect();
     let value_interference = liveness.interference(func, &value_of);
-    // x86-64: a two-address result joins the class of an operand dying at
-    // it, the one the lowering writes the result over, when no member of
-    // one class interferes with the other: the chain shares one register
-    // and the copy ahead of each step goes.
-    let joined: Vec<(ValueId, ValueId)> = if target.is_x86_64() {
-        let dies = |o: ValueId, v: usize| {
-            last_use.get(o as usize) == Some(&(v as u32)) && use_counts[o as usize] > 0
-        };
-        // A fused multiply-add writes whichever operand its form names, so
-        // it joins only an accumulation: an addend that a fused
-        // multiply-add produced.
-        (func.insts.iter().enumerate())
-            .filter_map(|(v, inst)| {
-                let o = match *inst {
-                    Inst::Binop { .. } | Inst::BinopI { .. } => x86_two_address(inst)
+    // Two-address results join the class of an operand dying at them, the
+    // one the lowering writes the result over, when no member of one class
+    // interferes with the other: the chain shares one register and the copy
+    // ahead of each step goes. `Form::Vvv` / `Form::VvvI` SIMD rows
+    // accumulate into `args[0]` on both x86-64 and AArch64.
+    let dies = |o: ValueId, v: usize| {
+        last_use.get(o as usize) == Some(&(v as u32)) && use_counts[o as usize] > 0
+    };
+    let joined: Vec<(ValueId, ValueId)> = (func.insts.iter().enumerate())
+        .filter_map(|(v, inst)| {
+            let o = match *inst {
+                Inst::SimdVal { .. } => simd_accum_operand(inst, target).filter(|&o| dies(o, v))?,
+                Inst::Binop { .. } | Inst::BinopI { .. } if target.is_x86_64() => {
+                    x86_two_address(inst)
                         .into_iter()
                         .flatten()
-                        .find(|&o| dies(o, v))?,
-                    Inst::Fma { c, .. }
-                        if dies(c, v) && matches!(func.insts[c as usize], Inst::Fma { .. }) =>
-                    {
-                        c
-                    }
-                    _ => return None,
-                };
-                Some((v as ValueId, o))
-            })
-            .filter(|&(v, o)| !crowded[v as usize] && !crowded[o as usize])
-            .collect()
-    } else {
-        Vec::new()
-    };
+                        .find(|&o| dies(o, v))?
+                }
+                Inst::Fma { c, .. }
+                    if target.is_x86_64()
+                        && dies(c, v)
+                        && matches!(func.insts[c as usize], Inst::Fma { .. }) =>
+                {
+                    c
+                }
+                _ => return None,
+            };
+            Some((v as ValueId, o))
+        })
+        .filter(|&(v, o)| !crowded[v as usize] && !crowded[o as usize])
+        .collect();
     let mut calls_after_def =
         super::emit_common::time_pass("ssa::liveness::values_live_across_calls", || {
             compute_calls_after_def(func, &liveness, target)
@@ -2251,11 +2391,12 @@ fn allocate_keeping(
         .map(|v| classes.find(v))
         .collect();
     let (mut apart, avoid, loop_avoid) = if target.is_x86_64() {
-        x86_preferences(func, &liveness, &node_of, &mut hints)
+        x86_preferences(func, &liveness, &node_of, &depths, &mut hints)
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
     atomic_apart(func, target, &node_of, &mut apart);
+    simd_accum_apart(func, target, &node_of, &mut apart);
     if target.is_x86_64() {
         asm_rw_apart(func, target, fixed, &node_of, &mut apart);
     }
@@ -2270,7 +2411,7 @@ fn allocate_keeping(
     // Values live across an inline-asm block, and the registers each
     // block's lowering writes. A value kept out of that set survives the
     // block untouched, so the emit needs no save / restore pair for it.
-    let mut asm_live = asm_live_values(func, &liveness, target, fixed);
+    let asm_live = asm_live_values(func, &liveness, target, fixed);
     let asm_forbid = asm_forbid_masks(func, &asm_live, &node_of);
     let call_forbid = call_forbid_masks(func, &liveness, target, fixed, &node_of);
     let pair_forbid = x86_scratch_pair_forbid(func, &liveness, target);
@@ -2279,6 +2420,9 @@ fn allocate_keeping(
     let mut wide = wide_values(func);
     widen_vector_zeros(func, &mut wide);
     let mut node_cons: Vec<Option<NodeConstraints>> = vec![None; func.insts.len()];
+    let pair_mask = X86_SCRATCH_PAIR.iter().fold(0, |m, &r| m | 1 << r);
+    // The values that take a place.
+    let mut colored = vec![false; func.insts.len()];
     for (v, inst) in func.insts.iter().enumerate() {
         // An instruction the emitters skip writes no register and no slot.
         if !produces_value(inst) || produces_pred_result(inst) || !emitted[v] || crowded[v] {
@@ -2306,9 +2450,10 @@ fn allocate_keeping(
             entry.hint = hints[v];
         }
         entry.forbid |= param_incoming_forbid[v] | call_target_forbid[v];
-        if pair_forbid.get(v) == Some(&true) || pair_off.get(v) == Some(&true) {
-            entry.forbid |= X86_SCRATCH_PAIR.iter().fold(0, |m, &r| m | 1 << r);
+        if pair_forbid.get(v) == Some(&true) {
+            entry.forbid |= pair_mask;
         }
+        colored[v] = true;
         entry.avoid |= avoid.get(v).copied().unwrap_or(0);
         entry.loop_avoid |= loop_avoid.get(v).copied().unwrap_or(0);
         if let Some(&(gpr, fpr)) = asm_forbid.get(root) {
@@ -2323,10 +2468,10 @@ fn allocate_keeping(
     }
     // Every cost the coloring weighs is in these units: an instruction's
     // executions and its size.
-    let freqs = cost_weights(func);
+    let freqs = cost_weights(func, &depths, &weights);
     let save_costs = call_save_costs(func, &crossings, &node_of, &freqs);
     let spill_weights = use_weights(func, &node_of, &liveness, &freqs);
-    let level_weights = level_use_weights(func, &node_of, &liveness, &freqs);
+    let level_weights = level_use_weights(func, &node_of, &liveness, &freqs, &depths);
     let defs = def_weights(func, &node_of, &use_counts, &freqs);
     for (root, c) in node_cons.iter_mut().enumerate() {
         if let Some(c) = c {
@@ -2337,9 +2482,16 @@ fn allocate_keeping(
     }
     // A two-address result and an operand dying at it follow each other;
     // an unread operand, a constant read off its literal, holds no register.
-    if target.is_x86_64() {
+    if target.is_x86_64() || target.is_aarch64() {
         for (v, inst) in func.insts.iter().enumerate() {
-            for (k, operand) in x86_two_address(inst).into_iter().enumerate() {
+            let candidates = if let Some(vec) = low_fp_extract_operand(inst) {
+                [Some(vec), None, None]
+            } else if target.is_x86_64() {
+                x86_two_address(inst)
+            } else {
+                [simd_accum_operand(inst, target), None, None]
+            };
+            for (k, operand) in candidates.into_iter().enumerate() {
                 let Some(o) = operand.filter(|&o| {
                     last_use.get(o as usize) == Some(&(v as u32)) && use_counts[o as usize] > 0
                 }) else {
@@ -2360,184 +2512,623 @@ fn allocate_keeping(
     let (max_gpr, max_fpr) = pool_size_limits();
     let loops = (!func.has_returns_twice_call)
         .then(|| super::loop_saves::analyze(func, &liveness, &node_of, &freqs));
-    let color = |node_cons: &[Option<NodeConstraints>]| {
-        color_graph(
-            &value_interference,
-            &node_of,
-            node_cons,
-            &banks,
+    let folded = FoldedOperands {
+        imm_store,
+        call_set,
+        select_set,
+        stack_load,
+        fp_literals,
+    };
+    let input = RoundInput {
+        func,
+        target,
+        conv_target,
+        fixed,
+        region_base,
+        pair_mask,
+        max_gpr,
+        max_fpr,
+        #[cfg(test)]
+        hints: &hints,
+        use_counts: &use_counts,
+        weights: &weights,
+        folded: &folded,
+        fp_const: &fp_const,
+        banks: &banks,
+        liveness: &liveness,
+        last_use: &last_use,
+        crowded: &crowded,
+        value_interference: &value_interference,
+        calls_after_def: &calls_after_def,
+        classes: &classes,
+        node_of: &node_of,
+        apart: &apart,
+        asm_live: &asm_live,
+        crossings: &crossings,
+        wide: &wide,
+        node_cons: &node_cons,
+        colored: &colored,
+        freqs: &freqs,
+        spill_weights: &spill_weights,
+        loops: &loops,
+    };
+    let rounds = core::cell::Cell::new(0usize);
+    let alloc = scratch_rounds(func, target, &depths, |off: &[bool]| {
+        rounds.set(rounds.get() + 1);
+        input.keeping(off)
+    });
+    use core::sync::atomic::Ordering::Relaxed;
+    ALLOCATIONS.fetch_add(1, Relaxed);
+    ROUNDS.fetch_add(rounds.get(), Relaxed);
+    MOST_ROUNDS.fetch_max(rounds.get(), Relaxed);
+    alloc
+}
+
+/// What a round of [`allocate_rounds`] reads: the function's analysis,
+/// found once, from liveness to each node's constraints and costs.
+struct RoundInput<'a> {
+    func: &'a FunctionSsa,
+    target: Target,
+    conv_target: Target,
+    fixed: FixedRegs,
+    region_base: Option<u8>,
+    pair_mask: u64,
+    max_gpr: usize,
+    max_fpr: usize,
+    #[cfg(test)]
+    hints: &'a Vec<Option<u8>>,
+    use_counts: &'a Vec<u32>,
+    weights: &'a Vec<u64>,
+    folded: &'a FoldedOperands,
+    fp_const: &'a Vec<bool>,
+    banks: &'a RegBanks,
+    liveness: &'a super::liveness::Liveness,
+    last_use: &'a Vec<u32>,
+    crowded: &'a Vec<bool>,
+    value_interference: &'a super::liveness::Interference,
+    calls_after_def: &'a Vec<bool>,
+    classes: &'a super::phi_class::PhiClasses,
+    node_of: &'a Vec<u32>,
+    apart: &'a Vec<Vec<u32>>,
+    asm_live: &'a Vec<AsmSite>,
+    crossings: &'a Vec<(u32, Vec<u32>)>,
+    wide: &'a Vec<VecWidth>,
+    node_cons: &'a Vec<Option<NodeConstraints>>,
+    colored: &'a Vec<bool>,
+    freqs: &'a Vec<u64>,
+    spill_weights: &'a Vec<u64>,
+    loops: &'a Option<super::loop_saves::LoopSaves<'a>>,
+}
+
+impl RoundInput<'_> {
+    /// One round: the values `pair_off` marks kept off the scratch pair,
+    /// the graph colored, and the allocation built from the coloring.
+    fn keeping(&self, pair_off: &[bool]) -> Allocation {
+        let RoundInput {
+            func,
+            target,
+            conv_target,
+            fixed,
+            region_base,
+            pair_mask,
             max_gpr,
             max_fpr,
-            func.has_returns_twice_call,
-            &spill_weights,
-            &apart,
-            loops.as_ref(),
-        )
-    };
-    let mut coloring = color(&node_cons);
-    // A callee-saved register costs its save and its restore at every
-    // exit past the prologue, unless a call or an asm block saves it
-    // anyway; one whose holders would cost less in spill slots -- a store
-    // at each definition, a load at each use, by loop weight -- is
-    // withheld and the graph colored again. x86-64 only: AArch64 saves
-    // registers in pairs folded into the frame's own setup and teardown.
-    if banks.withholds {
-        let exits = (func.blocks.iter())
-            .filter(|b| matches!(b.terminator, Terminator::Return(_) | Terminator::TailExt(_)))
-            .count() as u64;
-        let early = super::early_exit::early_exit(func, &param_incoming_plan(func, target));
-        let exits = exits - u64::from(early.is_some());
-        let conv_banks = RegBanks::new(conv_target, fixed);
-        let (call_gpr, call_fpr) = call_saves(func, target, conv_target, fixed);
-        let (asm_gpr, asm_fpr) =
-            asm_callee_saved(func, &asm_live, &conv_banks, target, conv_target);
-        let base = region_base.map_or(0, |r| 1u32 << r);
-        let saved = [call_gpr | asm_gpr | base, call_fpr | asm_fpr].map(u64::from);
-        // A call runs the save and one restore, whichever exit it leaves
-        // by; each exit's restore lengthens the function.
-        let open = 2 * FREQ_ONE + (exits + 1) * STATIC_COST;
-        let mut withheld = [0u64; 2];
-        loop {
-            let mut held = [[0u64; 64]; 2];
-            for (node, c) in node_cons.iter().enumerate() {
-                let Some(c) = c else { continue };
-                let r = match coloring.places[node] {
-                    Place::IntReg(r) if !c.is_fp && banks.callee_gprs.contains(&r) => r,
-                    Place::FpReg(r) if c.is_fp && banks.callee_fprs.contains(&r) => r,
-                    _ => continue,
-                };
-                let cost = c.spill_cost;
-                let h = &mut held[usize::from(c.is_fp)][r as usize];
-                *h = h.saturating_add(cost);
+            use_counts,
+            weights,
+            folded,
+            fp_const,
+            banks,
+            liveness,
+            last_use,
+            crowded,
+            value_interference,
+            calls_after_def,
+            classes,
+            node_of,
+            apart,
+            asm_live,
+            crossings,
+            wide,
+            node_cons,
+            colored,
+            freqs,
+            spill_weights,
+            loops,
+            ..
+        } = *self;
+        #[cfg(test)]
+        ROUND_WORK.with(|c| c.set((c.get().0, c.get().1 + 1)));
+        let mut asm_live = asm_live.clone();
+        let mut classes = classes.clone();
+        let fp_const = fp_const.clone();
+        let last_use = last_use.clone();
+        let mut use_counts = use_counts.clone();
+        let wide = wide.clone();
+        let mut node_cons = node_cons.clone();
+        for (v, _) in pair_off
+            .iter()
+            .enumerate()
+            .filter(|&(v, &off)| off && colored[v])
+        {
+            if let Some(entry) = node_cons[node_of[v] as usize].as_mut() {
+                entry.forbid |= pair_mask;
             }
-            let mut more = false;
-            for (bank, regs) in held.iter().enumerate() {
-                for (r, &cost) in regs.iter().enumerate() {
-                    let free = (saved[bank] >> r) & 1 != 0 || (withheld[bank] >> r) & 1 != 0;
-                    if cost > 0 && cost < open && !free {
-                        withheld[bank] |= 1 << r;
-                        more = true;
+        }
+        let color = |node_cons: &[Option<NodeConstraints>]| {
+            color_graph(
+                value_interference,
+                node_of,
+                node_cons,
+                banks,
+                max_gpr,
+                max_fpr,
+                func.has_returns_twice_call,
+                spill_weights,
+                apart,
+                loops.as_ref(),
+            )
+        };
+        let mut coloring = color(&node_cons);
+        // A callee-saved register costs its save and its restore at every
+        // exit past the prologue, unless a call or an asm block saves it
+        // anyway; one whose holders would cost less in spill slots -- a store
+        // at each definition, a load at each use, by loop weight -- is
+        // withheld and the graph colored again. x86-64 only: AArch64 saves
+        // registers in pairs folded into the frame's own setup and teardown.
+        if banks.withholds {
+            let exits = (func.blocks.iter())
+                .filter(|b| matches!(b.terminator, Terminator::Return(_) | Terminator::TailExt(_)))
+                .count() as u64;
+            let early = super::early_exit::early_exit(func, &param_incoming_plan(func, target));
+            let exits = exits - u64::from(early.is_some());
+            let conv_banks = RegBanks::new(conv_target, fixed);
+            let (call_gpr, call_fpr) = call_saves(func, target, conv_target, fixed);
+            let (asm_gpr, asm_fpr) =
+                asm_callee_saved(func, &asm_live, &conv_banks, target, conv_target);
+            let base = region_base.map_or(0, |r| 1u32 << r);
+            let saved = [call_gpr | asm_gpr | base, call_fpr | asm_fpr].map(u64::from);
+            // A call runs the save and one restore, whichever exit it leaves
+            // by; each exit's restore lengthens the function.
+            let open = 2 * FREQ_ONE + (exits + 1) * STATIC_COST;
+            let mut withheld = [0u64; 2];
+            loop {
+                let mut held = [[0u64; 64]; 2];
+                for (node, c) in node_cons.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    let r = match coloring.places[node] {
+                        Place::IntReg(r) if !c.is_fp && banks.callee_gprs.contains(&r) => r,
+                        Place::FpReg(r) if c.is_fp && banks.callee_fprs.contains(&r) => r,
+                        _ => continue,
+                    };
+                    let cost = c.spill_cost;
+                    let h = &mut held[usize::from(c.is_fp)][r as usize];
+                    *h = h.saturating_add(cost);
+                }
+                let mut more = false;
+                for (bank, regs) in held.iter().enumerate() {
+                    for (r, &cost) in regs.iter().enumerate() {
+                        let free = (saved[bank] >> r) & 1 != 0 || (withheld[bank] >> r) & 1 != 0;
+                        if cost > 0 && cost < open && !free {
+                            withheld[bank] |= 1 << r;
+                            more = true;
+                        }
                     }
                 }
+                if !more {
+                    break;
+                }
+                for c in node_cons.iter_mut().flatten() {
+                    c.forbid |= withheld[usize::from(c.is_fp)];
+                }
+                coloring = color(&node_cons);
             }
-            if !more {
+        }
+        // A bound x86-64 statement short of scratch under this coloring reserves
+        // its whole need, which any coloring leaves free, and colors again.
+        while target.is_x86_64() {
+            let mut widened = false;
+            for s in asm_live.iter_mut() {
+                if !s.full
+                    && !asm_scratch_suffices(func, s, &coloring.places, &use_counts, fixed, target)
+                {
+                    *s = asm_site(
+                        func,
+                        s.site,
+                        core::mem::take(&mut s.live),
+                        target,
+                        fixed,
+                        true,
+                    );
+                    widened = true;
+                }
+            }
+            if !widened {
                 break;
             }
-            for c in node_cons.iter_mut().flatten() {
-                c.forbid |= withheld[usize::from(c.is_fp)];
+            for (root, &(gpr, fpr)) in asm_forbid_masks(func, &asm_live, node_of)
+                .iter()
+                .enumerate()
+            {
+                if let Some(entry) = node_cons[root].as_mut() {
+                    entry.forbid |= u64::from(if entry.is_fp { fpr } else { gpr });
+                }
             }
             coloring = color(&node_cons);
         }
-    }
-    // A bound x86-64 statement short of scratch under this coloring reserves
-    // its whole need, which any coloring leaves free, and colors again.
-    while target.is_x86_64() {
-        let mut widened = false;
-        for s in asm_live.iter_mut() {
-            if !s.full
-                && !asm_scratch_suffices(func, s, &coloring.places, &use_counts, fixed, target)
-            {
-                *s = asm_site(
-                    func,
-                    s.site,
-                    core::mem::take(&mut s.live),
-                    target,
-                    fixed,
-                    true,
-                );
-                widened = true;
-            }
-        }
-        if !widened {
-            break;
-        }
-        for (root, &(gpr, fpr)) in asm_forbid_masks(func, &asm_live, &node_of)
-            .iter()
-            .enumerate()
+        let mut places = coloring.places;
+        for &v in (folded.call_set.keys())
+            .chain(folded.stack_load.keys())
+            .chain(&folded.select_set)
         {
-            if let Some(entry) = node_cons[root].as_mut() {
-                entry.forbid |= u64::from(if entry.is_fp { fpr } else { gpr });
+            places[v as usize] = Place::None;
+        }
+        let mut spill_count = coloring.spill_count;
+        place_crowded(
+            func,
+            liveness,
+            crowded,
+            &wide,
+            &mut places,
+            &mut spill_count,
+        );
+        let store_in = save_store_blocks(func, (crossings, node_of), &coloring.saved, freqs);
+        let (saves_at, def_stores) = call_save_lists(
+            (crossings, node_of),
+            (&coloring.saved, &node_cons, &places),
+            (&store_in, &|b, v| liveness.block_liveness().live_out(b, v)),
+            &mut spill_count,
+        );
+        let mut loop_code = loop_save_code(
+            loops.as_ref(),
+            &coloring.loop_saved,
+            (&node_cons, &places),
+            &mut spill_count,
+        );
+        for (b, save) in def_stores {
+            match loop_code.stores.iter_mut().find(|(x, _)| *x == b) {
+                Some((_, saves)) => saves.push(save),
+                None => loop_code.stores.push((b, alloc::vec![save])),
             }
         }
-        coloring = color(&node_cons);
-    }
-    places = coloring.places;
-    for &v in call_set.keys().chain(stack_load.keys()).chain(&select_set) {
-        places[v as usize] = Place::None;
-    }
-    let mut spill_count = coloring.spill_count;
-    place_crowded(
-        func,
-        &liveness,
-        &crowded,
-        &wide,
-        &mut places,
-        &mut spill_count,
-    );
-    let store_in = save_store_blocks(func, (&crossings, &node_of), &coloring.saved, &freqs);
-    let (saves_at, def_stores) = call_save_lists(
-        (&crossings, &node_of),
-        (&coloring.saved, &node_cons, &places),
-        (&store_in, &|b, v| liveness.block_liveness().live_out(b, v)),
-        &mut spill_count,
-    );
-    let mut loop_code = loop_save_code(
-        loops.as_ref(),
-        &coloring.loop_saved,
-        (&node_cons, &places),
-        &mut spill_count,
-    );
-    for (b, save) in def_stores {
-        match loop_code.stores.iter_mut().find(|(x, _)| *x == b) {
-            Some((_, saves)) => saves.push(save),
-            None => loop_code.stores.push((b, alloc::vec![save])),
-        }
-    }
-    // A copy or an atomic read-modify-write may take any register as a
-    // temporary, so its record covers them all; the x86-64 shift and
-    // division records cover the registers they write.
-    let site_regs = |inst: &Inst| -> u32 {
-        if matches!(
-            inst,
-            Inst::Mcpy { .. }
-                | Inst::AtomicRmw { .. }
-                | Inst::AtomicCas { .. }
-                | Inst::AtomicCas16 { .. }
-        ) {
-            u32::MAX
-        } else if target.is_x86_64() {
-            u32::from(x86_implicit_writes(inst))
-        } else {
-            0
-        }
-    };
-    let mut implicit_live: Vec<u32> = vec![0; func.insts.len()];
-    let is_site = |inst: &Inst| site_regs(inst) != 0;
-    for (site, live) in liveness.values_live_after(func, &is_site) {
-        let inst = &func.insts[site as usize];
-        // A rotate reads its count in cl and leaves it there.
-        let kept = match *inst {
-            Inst::Binop { op, rhs, .. } if is_cl_shift_op(op) && target.is_x86_64() => rhs,
-            _ => NO_VALUE,
+        // A copy or an atomic read-modify-write may take any register as a
+        // temporary, so its record covers them all; the x86-64 shift and
+        // division records cover the registers they write.
+        let site_regs = |inst: &Inst| -> u32 {
+            if matches!(
+                inst,
+                Inst::Mcpy { .. }
+                    | Inst::AtomicRmw { .. }
+                    | Inst::AtomicCas { .. }
+                    | Inst::AtomicCas16 { .. }
+            ) {
+                u32::MAX
+            } else if target.is_x86_64() {
+                u32::from(x86_implicit_writes(inst))
+            } else {
+                0
+            }
         };
-        let regs = site_regs(inst);
-        for u in live.into_iter().filter(|&u| u != kept) {
-            if let Place::IntReg(r) = places[u as usize]
-                && (regs >> r) & 1 != 0
-            {
-                implicit_live[site as usize] |= 1u32 << r;
+        let mut implicit_live: Vec<u32> = vec![0; func.insts.len()];
+        let is_site = |inst: &Inst| site_regs(inst) != 0;
+        for (site, live) in liveness.values_live_after(func, &is_site) {
+            let inst = &func.insts[site as usize];
+            // A rotate reads its count in cl and leaves it there.
+            let kept = match *inst {
+                Inst::Binop { op, rhs, .. } if is_cl_shift_op(op) && target.is_x86_64() => rhs,
+                _ => NO_VALUE,
+            };
+            let regs = site_regs(inst);
+            for u in live.into_iter().filter(|&u| u != kept) {
+                if let Place::IntReg(r) = places[u as usize]
+                    && (regs >> r) & 1 != 0
+                {
+                    implicit_live[site as usize] |= 1u32 << r;
+                }
             }
         }
-    }
-    // A bound x86-64 statement's scratch: the candidates no live value holds.
-    for s in asm_live.iter().filter(|_| target.is_x86_64()) {
-        if let Inst::InlineAsm { asm, args } = &func.insts[s.site as usize]
-            && super::super::x86_64::emit::asm_binds_directly(func, asm, args, fixed, target)
-        {
-            implicit_live[s.site as usize] = asm_live_gprs(s, &places)
-                & super::super::x86_64::emit::bound_scratch_candidates(asm, fixed);
+        // A bound x86-64 statement's scratch: the candidates no live value holds.
+        for s in asm_live.iter().filter(|_| target.is_x86_64()) {
+            if let Inst::InlineAsm { asm, args } = &func.insts[s.site as usize]
+                && super::super::x86_64::emit::asm_binds_directly(func, asm, args, fixed, target)
+            {
+                implicit_live[s.site as usize] = asm_live_gprs(s, &places)
+                    & super::super::x86_64::emit::bound_scratch_candidates(asm, fixed);
+            }
+        }
+        let selection = plan_selection(func, target, &mut use_counts, &mut places);
+        // The used-register sets are collected per value from the final
+        // places and use counts, skipping the values the emit skips
+        // (`is_dead_pure`): a skipped value writes no register, so its
+        // color alone must not force a prologue save. A node shared by a
+        // live and a dead value still contributes through the live one.
+        // Runs after the folds above, which zero the counts of values they
+        // make dead. Registers written outside a value's place -- the
+        // writer's fixed scratch -- are covered by the aarch64 frame's x19
+        // decision and the Win64 xmm listing below, and phi-predecessor
+        // moves write the phi's own place, which is reached through the
+        // phi's row (a live phi is never dead-pure; a dead one holds no
+        // place). The spill region likewise ends after the last slot a live
+        // value holds.
+        let mut slots_end = 0u32;
+        let mut gpr_used: alloc::collections::BTreeSet<u8> = alloc::collections::BTreeSet::new();
+        let mut fp_used: alloc::collections::BTreeSet<u8> = alloc::collections::BTreeSet::new();
+        for (v, inst) in func.insts.iter().enumerate() {
+            if super::emit_common::is_dead_pure_counts(func, inst, v as ValueId, &use_counts) {
+                continue;
+            }
+            match places[v] {
+                Place::IntReg(r) => {
+                    gpr_used.insert(r);
+                }
+                Place::FpReg(r) => {
+                    fp_used.insert(r);
+                }
+                Place::Spill(s) => {
+                    // A crowded value makes no node: its own width sizes its slot.
+                    let width = match crowded[v] {
+                        true => wide[v],
+                        false => {
+                            node_cons[node_of[v] as usize].map_or(VecWidth::Scalar, |c| c.wide)
+                        }
+                    };
+                    slots_end = slots_end.max(s + width.units());
+                }
+                Place::None => {}
+            }
+        }
+        for save in (saves_at.iter().flat_map(|(_, saves)| saves)).chain(loop_code.all()) {
+            slots_end = slots_end.max(save.slot + save.wide.units());
+        }
+        let spill_count = spill_count.min(slots_end);
+        // Only callee-saved registers need prologue / epilogue
+        // save and restore. Caller-saved registers are preserved
+        // by the caller across the function's call sites (via the
+        // `must_be_callee` filter above the allocator only places
+        // live-across-call values into callee-saved registers, so a
+        // caller-saved register's value never needs to survive past
+        // the function's own emit). Filtering here keeps the
+        // prologue's `str xN, [sp, ...]` sequence to exactly the
+        // registers AAPCS64 / SysV / Win64 require the callee to
+        // preserve.
+        // The set is the definition's own convention's (`conv_target`).
+        let conv_banks = RegBanks::new(conv_target, fixed).with_free_rbp(func, fixed);
+        let mut gpr_used_callee: Vec<u8> = gpr_used
+            .into_iter()
+            .filter(|r| conv_banks.callee_gprs.contains(r))
+            .collect();
+        // The x86_64 writer's scratch is caller-saved or a register the
+        // prologue saves anyway. The aarch64 writer's callee-saved x19 is saved
+        // through `Frame::uses_x19`, not this list.
+        let mut fp_used_callee: Vec<u8> = fp_used
+            .into_iter()
+            .filter(|r| fp_callee_saved(conv_target, *r))
+            .collect();
+        let (call_gpr, call_fpr) = call_saves(func, target, conv_target, fixed);
+        for r in 0..u32::BITS as u8 {
+            if call_gpr & (1 << r) != 0 && !gpr_used_callee.contains(&r) {
+                gpr_used_callee.push(r);
+            }
+            if call_fpr & (1 << r) != 0 && !fp_used_callee.contains(&r) {
+                fp_used_callee.push(r);
+            }
+        }
+        // The FP scratch sits outside `callee_fprs` (never an allocator
+        // value), so the filter above drops it; a callee-saved scratch the
+        // body touches joins the list here so the prologue / epilogue's
+        // FP-save loop preserves it, mirroring the r13 GPR handling above.
+        let demand = fp_scratch_demand(func, target);
+        for (i, &r) in banks.fp_scratch.iter().enumerate() {
+            if demand[i]
+                && r != NO_FP_SCRATCH
+                && fp_callee_saved(conv_target, r)
+                && !fp_used_callee.contains(&r)
+            {
+                fp_used_callee.push(r);
+            }
+        }
+        // A callee-saved register an inline-asm block writes joins the save
+        // list, so the prologue preserves it and the epilogue restores it.
+        let (asm_gpr, asm_fpr) =
+            asm_callee_saved(func, &asm_live, &conv_banks, target, conv_target);
+        for r in 0..u32::BITS as u8 {
+            if asm_gpr & (1 << r) != 0 && !gpr_used_callee.contains(&r) {
+                gpr_used_callee.push(r);
+            }
+            if asm_fpr & (1 << r) != 0 && !fp_used_callee.contains(&r) {
+                fp_used_callee.push(r);
+            }
+        }
+        if let Some(r) = region_base.filter(|r| !gpr_used_callee.contains(r)) {
+            gpr_used_callee.push(r);
+        }
+        #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+        verify_allocation(
+            func,
+            &places,
+            (target, banks),
+            liveness,
+            &fp_const,
+            &use_counts,
+            (
+                &|a: ValueId, b: ValueId| {
+                    let Some(info) = loops.as_ref() else {
+                        return false;
+                    };
+                    let (na, nb) = (node_of[a as usize], node_of[b as usize]);
+                    let lies = |x: ValueId, saved: ValueId| {
+                        info.inside(x).is_some_and(|inner| {
+                            (coloring.loop_saved.iter())
+                                .any(|&(l, n)| n == saved && info.encloses(l, inner))
+                        })
+                    };
+                    lies(na, nb) || lies(nb, na)
+                },
+                &saves_at,
+            ),
+        );
+
+        let (mut saves_at, mut loop_code, mut spill_count) = (saves_at, loop_code, spill_count);
+        let sve = super::sve_alloc::place(
+            func,
+            super::sve_alloc::Colored {
+                places: &mut places,
+                call_saves: &mut saves_at,
+                loop_saves: &mut loop_code,
+                spill_count: &mut spill_count,
+            },
+            super::sve_alloc::Facts {
+                interference: value_interference,
+                classes: &mut classes,
+                crosses_call: calls_after_def,
+                width: &|v| {
+                    node_cons[node_of[v as usize] as usize].map_or(VecWidth::Scalar, |c| c.wide)
+                },
+                emitted: &|v| {
+                    !super::emit_common::is_dead_pure_counts(
+                        func,
+                        &func.insts[v as usize],
+                        v,
+                        &use_counts,
+                    )
+                },
+            },
+        );
+        let asm_preserve = asm_preserve_masks(func, target, region_base);
+        let pair_held = target.is_x86_64()
+            && places
+                .iter()
+                .any(|p| matches!(p, Place::IntReg(r) if X86_SCRATCH_PAIR.contains(r)));
+        let scratch_sites = pair_held.then(|| {
+            let reg = |v: ValueId| match places[v as usize] {
+                Place::IntReg(r) => Some(r),
+                _ => None,
+            };
+            let bits = |regs: &[u8]| regs.iter().fold(0u16, |m, &r| m | 1 << r);
+            ScratchSites {
+                masks: scratch_site_masks(func, liveness, (&use_counts, &folded.fp_literals), &reg),
+                borrow_slot: spill_count,
+                writable: bits(&conv_banks.caller_gprs) | bits(&gpr_used_callee),
+            }
+        });
+        Allocation {
+            places,
+            spill_count,
+            fp_scratch: banks.fp_scratch,
+            gpr_used: gpr_used_callee,
+            fp_used: fp_used_callee,
+            use_counts,
+            block_weights: weights.clone(),
+            last_use,
+            selection,
+            folded: folded.clone(),
+            fp_const,
+            implicit_live,
+            #[cfg(test)]
+            hints: self.hints.clone(),
+            emit_only: core::cell::OnceCell::new(),
+            high_clear: core::cell::OnceCell::new(),
+            merge_at: core::cell::OnceCell::new(),
+            wide,
+            asm_preserve,
+            call_saves: saves_at,
+            loop_saves: loop_code,
+            sve,
+            scratch_sites,
         }
     }
+}
+
+/// What the emitter selects from a coloring rather than reads off it: the
+/// sign-narrowing shifts it folds, the increments an aarch64 select alone
+/// reads, the comparisons fused into their branch, and the mask tests.
+#[derive(Debug, Clone)]
+pub(crate) struct SelectionPlan {
+    /// For `BinopI(Shr, X, K)` insts the allocator recognized as
+    /// the upper half of a sign-narrow `Shl K; Shr K` pair (K in
+    /// {32, 48, 56}), the original pre-narrow value (the Shl's
+    /// lhs). NO_VALUE for any other inst. The emit pass collapses
+    /// the pair into a single sxtw / sxth / sxtb (aarch64) or
+    /// movsxd / movsx (x86_64); the upstream Shl loses its only
+    /// consumer through the matching use_count decrement, so DCE
+    /// kills it.
+    pub sxtw_source: Vec<ValueId>,
+    /// Parallel to `sxtw_source`. When `sxtw_source[i] != NO_VALUE`
+    /// this holds the matching K (32 / 48 / 56) so the emit pass
+    /// can pick the right sign-extend width without re-walking the
+    /// inst's operands.
+    pub sxtw_k: Vec<i64>,
+    /// True for `Binop` / `BinopI` comparison insts (integer and FP),
+    /// and on x86-64 for integer loads ([`zero_testable_load`]),
+    /// that the allocator recognized as the source of a `Bz` / `Bnz`
+    /// terminator's cond, with cond consumed only by that terminator
+    /// and every instruction between the compare and the block's end
+    /// leaving the host flags untouched; also a comparison only selects
+    /// after it in its block read, under the same window. The emit pass
+    /// skips the `cset` / `setcc` materialization and the terminator
+    /// emits `b.cond` (aarch64) or `j.cond` (x86_64), a select `csel` or
+    /// `cmov`, directly off the flags the compare set. The compare's
+    /// value keeps its place: on x86_64 the destination register doubles
+    /// as the operand-staging scratch, so its color stays in the used sets.
+    pub branch_fused: Vec<bool>,
+    /// Per value: a mask in `branch_fused` that selects read, which sets
+    /// the flags with aarch64 `tst` where a branch's mask is its `tbz`.
+    pub mask_tests: Vec<bool>,
+    /// Per value: an aarch64 select one of whose arms is the other plus
+    /// one, which its `csinc` forms; that increment, read by nothing else,
+    /// is never materialized.
+    pub select_inc: Vec<bool>,
+}
+
+impl SelectionPlan {
+    /// Nothing folded or fused, for `n` values.
+    pub(crate) fn unfolded(n: usize) -> Self {
+        SelectionPlan {
+            sxtw_source: alloc::vec![NO_VALUE; n],
+            sxtw_k: alloc::vec![0; n],
+            branch_fused: alloc::vec![false; n],
+            mask_tests: alloc::vec![false; n],
+            select_inc: alloc::vec![false; n],
+        }
+    }
+}
+
+/// The operands their readers take without a place: from the instruction's
+/// own encoding, from memory, or set by a call's or a select's marshaling.
+/// They are decided before coloring, so the values they cover take no
+/// register.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FoldedOperands {
+    /// True for a store, or an x86-64 locked read-modify-write, that takes
+    /// its operand, an `Imm`, from its own encoding ([`store_immediate`]).
+    /// Every reader of that `Imm` is such an instruction, so its use count
+    /// is zero and it is never materialized; the instruction's own value
+    /// is unread.
+    pub imm_store: Vec<bool>,
+    /// The constants and local addresses the calls reading them set
+    /// ([`call_set_arguments`]). Such a value takes no place: the call's
+    /// marshaling sets it from its encoding, so it holds no register ahead
+    /// of the call.
+    pub call_set: alloc::collections::BTreeMap<ValueId, ArgSet>,
+    /// AArch64: the constants the integer selects reading them set as an
+    /// arm ([`select_set_arms`]), taking no place as `call_set` does.
+    pub select_set: alloc::collections::BTreeSet<ValueId>,
+    /// The frame loads ([`stack_arg_loads`]) the call's marshaling performs
+    /// itself, as `(slot, disp, kind)`, taking no place as `call_set` does.
+    pub stack_load: alloc::collections::BTreeMap<ValueId, (i64, i32, LoadKind)>,
+    /// x86-64: the floating constants every reader takes from memory
+    /// ([`fp_literal_operands`]).
+    pub fp_literals: alloc::collections::BTreeSet<ValueId>,
+}
+
+/// [`SelectionPlan`] of a round's coloring. A folded shift or a fused
+/// comparison no longer reads its operands, so their use counts and places
+/// change with it.
+fn plan_selection(
+    func: &FunctionSsa,
+    target: Target,
+    use_counts: &mut [u32],
+    places: &mut [Place],
+) -> SelectionPlan {
     // Recognize the c5 sign-narrow shape:
     //   Shl(X, K) ; Shr(_, K)   with K in {32, 48, 56}
     // The shift's rhs may arrive either as a `BinopI` (with the
@@ -2636,7 +3227,6 @@ fn allocate_keeping(
             | Inst::Call { .. }
             | Inst::CallIndirect { .. }
             | Inst::CallExt { .. }
-            | Inst::TailExt(_)
             | Inst::Mzero { .. }
             | Inst::Mcpy { .. }
             | Inst::AtomicRmw { .. }
@@ -2735,7 +3325,7 @@ fn allocate_keeping(
         for (inc, x) in [(a, b), (b, a)] {
             if use_counts[inc as usize] == 1
                 && matches!(func.insts[inc as usize],
-                    Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
+                Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
             {
                 use_counts[inc as usize] = 0;
                 use_counts[x as usize] -= 1;
@@ -2978,224 +3568,12 @@ fn allocate_keeping(
             places[v] = Place::None;
         }
     }
-    // The used-register sets are collected per value from the final
-    // places and use counts, skipping the values the emit skips
-    // (`is_dead_pure`): a skipped value writes no register, so its
-    // color alone must not force a prologue save. A node shared by a
-    // live and a dead value still contributes through the live one.
-    // Runs after the folds above, which zero the counts of values they
-    // make dead. Registers written outside a value's place -- the
-    // writer's fixed scratch -- are covered by the aarch64 frame's x19
-    // decision and the Win64 xmm listing below, and phi-predecessor
-    // moves write the phi's own place, which is reached through the
-    // phi's row (a live phi is never dead-pure; a dead one holds no
-    // place). The spill region likewise ends after the last slot a live
-    // value holds.
-    let mut slots_end = 0u32;
-    let mut gpr_used: alloc::collections::BTreeSet<u8> = alloc::collections::BTreeSet::new();
-    let mut fp_used: alloc::collections::BTreeSet<u8> = alloc::collections::BTreeSet::new();
-    for (v, inst) in func.insts.iter().enumerate() {
-        if super::emit_common::is_dead_pure_counts(func, inst, v as ValueId, &use_counts) {
-            continue;
-        }
-        match places[v] {
-            Place::IntReg(r) => {
-                gpr_used.insert(r);
-            }
-            Place::FpReg(r) => {
-                fp_used.insert(r);
-            }
-            Place::Spill(s) => {
-                // A crowded value makes no node: its own width sizes its slot.
-                let width = match crowded[v] {
-                    true => wide[v],
-                    false => node_cons[node_of[v] as usize].map_or(VecWidth::Scalar, |c| c.wide),
-                };
-                slots_end = slots_end.max(s + width.units());
-            }
-            Place::None => {}
-        }
-    }
-    for save in (saves_at.iter().flat_map(|(_, saves)| saves)).chain(loop_code.all()) {
-        slots_end = slots_end.max(save.slot + save.wide.units());
-    }
-    let spill_count = spill_count.min(slots_end);
-    // Only callee-saved registers need prologue / epilogue
-    // save and restore. Caller-saved registers are preserved
-    // by the caller across the function's call sites (via the
-    // `must_be_callee` filter above the allocator only places
-    // live-across-call values into callee-saved registers, so a
-    // caller-saved register's value never needs to survive past
-    // the function's own emit). Filtering here keeps the
-    // prologue's `str xN, [sp, ...]` sequence to exactly the
-    // registers AAPCS64 / SysV / Win64 require the callee to
-    // preserve.
-    // The set is the definition's own convention's (`conv_target`).
-    let conv_banks = RegBanks::new(conv_target, fixed).with_free_rbp(func, fixed);
-    let mut gpr_used_callee: Vec<u8> = gpr_used
-        .into_iter()
-        .filter(|r| conv_banks.callee_gprs.contains(r))
-        .collect();
-    // The x86_64 writer's scratch is caller-saved or a register the
-    // prologue saves anyway. The aarch64 writer's callee-saved x19 is saved
-    // through `Frame::uses_x19`, not this list.
-    let mut fp_used_callee: Vec<u8> = fp_used
-        .into_iter()
-        .filter(|r| fp_callee_saved(conv_target, *r))
-        .collect();
-    let (call_gpr, call_fpr) = call_saves(func, target, conv_target, fixed);
-    for r in 0..u32::BITS as u8 {
-        if call_gpr & (1 << r) != 0 && !gpr_used_callee.contains(&r) {
-            gpr_used_callee.push(r);
-        }
-        if call_fpr & (1 << r) != 0 && !fp_used_callee.contains(&r) {
-            fp_used_callee.push(r);
-        }
-    }
-    // The FP scratch sits outside `callee_fprs` (never an allocator
-    // value), so the filter above drops it; a callee-saved scratch the
-    // body touches joins the list here so the prologue / epilogue's
-    // FP-save loop preserves it, mirroring the r13 GPR handling above.
-    let demand = fp_scratch_demand(func, target);
-    for (i, &r) in banks.fp_scratch.iter().enumerate() {
-        if demand[i]
-            && r != NO_FP_SCRATCH
-            && fp_callee_saved(conv_target, r)
-            && !fp_used_callee.contains(&r)
-        {
-            fp_used_callee.push(r);
-        }
-    }
-    // A callee-saved register an inline-asm block writes joins the save
-    // list, so the prologue preserves it and the epilogue restores it.
-    let (asm_gpr, asm_fpr) = asm_callee_saved(func, &asm_live, &conv_banks, target, conv_target);
-    for r in 0..u32::BITS as u8 {
-        if asm_gpr & (1 << r) != 0 && !gpr_used_callee.contains(&r) {
-            gpr_used_callee.push(r);
-        }
-        if asm_fpr & (1 << r) != 0 && !fp_used_callee.contains(&r) {
-            fp_used_callee.push(r);
-        }
-    }
-    if let Some(r) = region_base.filter(|r| !gpr_used_callee.contains(r)) {
-        gpr_used_callee.push(r);
-    }
-    #[cfg(feature = "codegen_test")]
-    verify_allocation(
-        func,
-        &places,
-        (target, &banks),
-        &liveness,
-        &fp_const,
-        &use_counts,
-        (
-            &|a: ValueId, b: ValueId| {
-                let Some(info) = loops.as_ref() else {
-                    return false;
-                };
-                let (na, nb) = (node_of[a as usize], node_of[b as usize]);
-                let lies = |x: ValueId, saved: ValueId| {
-                    info.inside(x).is_some_and(|inner| {
-                        (coloring.loop_saved.iter())
-                            .any(|&(l, n)| n == saved && info.encloses(l, inner))
-                    })
-                };
-                lies(na, nb) || lies(nb, na)
-            },
-            &saves_at,
-        ),
-    );
-
-    let (mut saves_at, mut loop_code, mut spill_count) = (saves_at, loop_code, spill_count);
-    let sve = super::sve_alloc::place(
-        func,
-        super::sve_alloc::Colored {
-            places: &mut places,
-            call_saves: &mut saves_at,
-            loop_saves: &mut loop_code,
-            spill_count: &mut spill_count,
-        },
-        super::sve_alloc::Facts {
-            interference: &value_interference,
-            classes: &mut classes,
-            crosses_call: &calls_after_def,
-            width: &|v| {
-                node_cons[node_of[v as usize] as usize].map_or(VecWidth::Scalar, |c| c.wide)
-            },
-            emitted: &|v| {
-                !super::emit_common::is_dead_pure_counts(
-                    func,
-                    &func.insts[v as usize],
-                    v,
-                    &use_counts,
-                )
-            },
-        },
-    );
-    let asm_preserve = asm_preserve_masks(func, target, region_base);
-    let pair_held = target.is_x86_64()
-        && places
-            .iter()
-            .any(|p| matches!(p, Place::IntReg(r) if X86_SCRATCH_PAIR.contains(r)));
-    let scratch_sites = pair_held.then(|| {
-        let reg = |v: ValueId| match places[v as usize] {
-            Place::IntReg(r) => Some(r),
-            _ => None,
-        };
-        let bits = |regs: &[u8]| regs.iter().fold(0u16, |m, &r| m | 1 << r);
-        ScratchSites {
-            masks: liveness.register_masks(func, &reg),
-            borrow_slot: spill_count,
-            writable: bits(&conv_banks.caller_gprs) | bits(&gpr_used_callee),
-        }
-    });
-    let imm_held = imm_already_held(func, &places, &use_counts, target);
-    let fp_mem_operand = if target.is_x86_64() {
-        fp_memory_operands(func, &use_counts, fp_literals)
-    } else {
-        alloc::collections::BTreeSet::new()
-    };
-    Allocation {
-        places,
-        fenv_access: func.fenv_access,
-        spill_count,
-        fp_scratch: banks.fp_scratch,
-        gpr_used: gpr_used_callee,
-        fp_used: fp_used_callee,
-        use_counts,
-        last_use,
+    SelectionPlan {
         sxtw_source,
         sxtw_k,
+        select_inc,
         branch_fused,
         mask_tests,
-        select_inc,
-        imm_held,
-        imm_store,
-        call_set,
-        select_set,
-        stack_load,
-        fp_mem_operand,
-        fp_const,
-        implicit_live,
-        hints,
-        f32_values: func.f32_values.clone(),
-        high_observed: crate::c5::codegen::passes::drop_redundant_extend::compute_high_observed(
-            func,
-        ),
-        high_clear: crate::c5::codegen::passes::drop_redundant_extend::compute_high_clear(func),
-        cmp32: func.cmp32.clone(),
-        div32: func.div32.clone(),
-        count_nonzero: if target.is_x86_64() {
-            crate::c5::codegen::passes::value_range::counts_over_nonzero(func)
-        } else {
-            Vec::new()
-        },
-        wide,
-        asm_preserve,
-        call_saves: saves_at,
-        loop_saves: loop_code,
-        sve,
-        scratch_sites,
     }
 }
 
@@ -3548,6 +3926,7 @@ fn late_read_args(asm: &crate::c5::ir::AsmBlock, args: &[u32], values: &mut Vec<
 /// One inline-asm site: the values live across it, the registers its
 /// lowering writes, and each value kept out of some of them with its masks:
 /// all for those live across it, the target's choice for bound operands.
+#[derive(Clone)]
 struct AsmSite {
     site: ValueId,
     live: Vec<ValueId>,
@@ -3677,10 +4056,18 @@ fn asm_preserve_masks(func: &FunctionSsa, target: Target, region_base: Option<u8
     )
 }
 
-/// [`check_allocation`], under the `codegen_test` feature and only when
-/// `BADC_VERIFY_ALLOC` is set, so it never runs in a production or
-/// normal test build.
-#[cfg(feature = "codegen_test")]
+/// What [`check_allocation`] reads of the saves: whether two values share
+/// a register, and the saves around each call.
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+type SavesRead<'a> = (
+    &'a dyn Fn(ValueId, ValueId) -> bool,
+    &'a [(ValueId, Vec<CallSave>)],
+);
+
+/// [`check_allocation`] of every allocation in a debug build, and in a
+/// `codegen_test` build of those `BADC_VERIFY_ALLOC` or the thread asks
+/// for.
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
 fn verify_allocation(
     func: &FunctionSsa,
     places: &[Place],
@@ -3688,12 +4075,12 @@ fn verify_allocation(
     liveness: &super::liveness::Liveness,
     fp_const: &[bool],
     use_counts: &[u32],
-    saves: (
-        &dyn Fn(ValueId, ValueId) -> bool,
-        &[(ValueId, Vec<CallSave>)],
-    ),
+    saves: SavesRead<'_>,
 ) {
-    if std::env::var("BADC_VERIFY_ALLOC").is_ok() || ALLOCATION_CHECK.with(|c| c.get()) {
+    if cfg!(debug_assertions)
+        || ALLOCATION_CHECK.with(|c| c.get())
+        || std::env::var_os("BADC_VERIFY_ALLOC").is_some()
+    {
         check_allocation(
             func,
             places,
@@ -3727,6 +4114,10 @@ fn verify_allocation(
 /// * Block coverage: no instruction or terminator inside a block reads a
 ///   value covered by no block's `inst_range`.
 /// * Asm outputs: an `AsmOut` follows its statement in its block.
+/// * Scratch pair: on x86-64, no value a call, an inline-asm statement or
+///   a jump through a register reads, and none living across the statement
+///   or out of that block, holds a register of [`X86_SCRATCH_PAIR`]: those
+///   lowerings take the pair unasked.
 ///
 /// The placement invariants are checked over the covered values only --
 /// the tape the emit walks. `prune_unreachable` leaves a deleted block's
@@ -3736,7 +4127,7 @@ fn verify_allocation(
 /// Two values `shares` names may hold one register while both are live: one
 /// lies in a loop the other's register is saved around. A register a call
 /// saves around itself (`call_saves`) holds a value across it.
-#[cfg(feature = "codegen_test")]
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
 fn check_allocation(
     func: &FunctionSsa,
     places: &[Place],
@@ -3744,10 +4135,7 @@ fn check_allocation(
     liveness: &super::liveness::Liveness,
     fp_const: &[bool],
     use_counts: &[u32],
-    (shares, call_saves): (
-        &dyn Fn(ValueId, ValueId) -> bool,
-        &[(ValueId, Vec<CallSave>)],
-    ),
+    (shares, call_saves): SavesRead<'_>,
 ) {
     let first = core::cell::RefCell::new(None::<alloc::string::String>);
     let report = |msg: alloc::string::String| {
@@ -3758,6 +4146,10 @@ fn check_allocation(
         first.borrow_mut().get_or_insert(msg);
     };
     let covered = |v: usize| liveness.in_cfg(v as ValueId);
+    // An instruction the emit skips writes no register.
+    let skipped = |v: usize| {
+        super::emit_common::is_dead_pure_counts(func, &func.insts[v], v as ValueId, use_counts)
+    };
 
     // Block coverage: a value no block's `inst_range` covers must have no
     // reader inside one.
@@ -3778,46 +4170,12 @@ fn check_allocation(
         blk.terminator.for_each_operand(|v| read(&term, v));
     }
 
-    // Cross-call discipline: caller-saved registers do not survive a call.
-    for (c, inst) in func.insts.iter().enumerate() {
-        if !covered(c) || inst.call_conv().is_none() {
-            continue;
-        }
-        let (gpr, fpr) = call_clobbers(inst, target, target, FixedRegs::NONE);
-        let cid = c as ValueId;
-        // A register the call saves and restores around itself.
-        let kept = (call_saves.iter())
-            .find(|(site, _)| *site == cid)
-            .map_or(&[][..], |(_, s)| s.as_slice());
-        let kept = |r: u8, fp: bool| kept.iter().any(|s| s.reg == r && s.is_fp == fp);
-        for v in 0..func.insts.len() {
-            let vid = v as ValueId;
-            if vid == cid || !covered(v) || !liveness.live_after(func, vid, cid) {
-                continue;
-            }
-            match places.get(v).copied().unwrap_or(Place::None) {
-                Place::IntReg(r) if kept(r, false) => {}
-                Place::FpReg(r) if kept(r, true) => {}
-                Place::IntReg(r) if banks.caller_gprs.contains(&r) || gpr & (1 << r) != 0 => {
-                    report(alloc::format!(
-                        "cross-call: v{v} in int reg {r}, which the call at v{c} may change, \
-                         is live across it"
-                    ))
-                }
-                Place::FpReg(r) if banks.caller_fprs.contains(&r) || fpr & (1 << r) != 0 => {
-                    report(alloc::format!(
-                        "cross-call: v{v} in fp reg {r}, which the call at v{c} may change, \
-                         is live across it"
-                    ))
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // Register class: a value's place must match its register file.
+    // Register class: a value's place must match its register file. A value
+    // the emit does not issue -- a constant its readers take as an immediate
+    // -- leaves its place unread, and the coloring sets it no class.
+    let emitted = operands_read(func, use_counts);
     for (v, inst) in func.insts.iter().enumerate() {
-        if !covered(v) || !produces_value(inst) {
+        if !covered(v) || !produces_value(inst) || !emitted[v] {
             continue;
         }
         let is_fp = produces_fp_result(inst) || fp_const[v];
@@ -3867,8 +4225,11 @@ fn check_allocation(
         }
     }
 
-    // Distinct location: interfering values must hold distinct physical
-    // locations. Group by place and check interference only within a group.
+    // Cross-call discipline and distinct location, from the values live
+    // just after each call and each definition: a caller-saved register
+    // does not survive a call, and a value's place holds no other value
+    // live where it is written. One sweep, so the check costs what the
+    // interference graph does and not the square of a place's values.
     let key = |p: Place| -> Option<(u8, u32)> {
         match p {
             Place::IntReg(r) => Some((0, r as u32)),
@@ -3877,25 +4238,110 @@ fn check_allocation(
             Place::None => None,
         }
     };
-    let mut by_place: alloc::collections::BTreeMap<(u8, u32), Vec<usize>> =
-        alloc::collections::BTreeMap::new();
-    for (v, p) in places.iter().enumerate() {
-        if let (true, Some(k)) = (covered(v), key(*p)) {
-            by_place.entry(k).or_default().push(v);
+    let key_of = |v: ValueId| key(places.get(v as usize).copied().unwrap_or(Place::None));
+    let mut shared: Vec<(ValueId, ValueId)> = Vec::new();
+    // Scratch pair: the x86-64 lowering of a call, of an inline-asm
+    // statement and of a jump through a register takes the pair without
+    // asking who holds it, so no value such a site reads, and none living
+    // across an asm statement or out of such a block, holds it.
+    let in_pair = |v: ValueId| match places.get(v as usize) {
+        Some(&Place::IntReg(r)) if target.is_x86_64() && covered(v as usize) => {
+            X86_SCRATCH_PAIR.contains(&r).then_some(r)
         }
-    }
-    for (k, vs) in &by_place {
-        for i in 0..vs.len() {
-            for j in (i + 1)..vs.len() {
-                let (a, b) = (vs[i] as ValueId, vs[j] as ValueId);
-                if liveness.interfere(func, a, b) && !(k.0 < 2 && shares(a, b)) {
-                    report(alloc::format!(
-                        "interference: v{} and v{} share place {k:?} yet interfere",
-                        vs[i],
-                        vs[j]
-                    ));
+        _ => None,
+    };
+    let pair_free = |v: ValueId, held: &str| {
+        if let Some(r) = in_pair(v) {
+            report(alloc::format!(
+                "scratch: v{v} holds r{r} of the scratch pair, {held}"
+            ));
+        }
+    };
+    let tls = tls_addr_is_call(target, func);
+    liveness.for_each_point(func, |at, live| {
+        let inst = &func.insts[at as usize];
+        let asm = matches!(inst, Inst::InlineAsm { .. });
+        if asm || is_call_site(inst, tls) {
+            let held = alloc::format!("which the lowering of v{at} takes: it reads the value");
+            for_each_operand(inst, |op| {
+                pair_free(op, &held);
+                if let Some(parts @ Inst::AggParts { .. }) = func.insts.get(op as usize) {
+                    for_each_operand(parts, |p| pair_free(p, &held));
                 }
+            });
+        }
+        if asm {
+            let held = alloc::format!("which the asm statement v{at} takes: it lives across it");
+            live.for_each(|w| {
+                if w != at {
+                    pair_free(w, &held);
+                }
+            });
+        }
+        if matches!(inst, Inst::AsmOut { .. }) {
+            pair_free(at, "which its asm statement takes");
+        }
+        if inst.call_conv().is_some() {
+            let (gpr, fpr) = call_clobbers(inst, target, target, FixedRegs::NONE);
+            // A register the call saves and restores around itself.
+            let kept = (call_saves.iter())
+                .find(|(site, _)| *site == at)
+                .map_or(&[][..], |(_, s)| s.as_slice());
+            let kept = |r: u8, fp: bool| kept.iter().any(|s| s.reg == r && s.is_fp == fp);
+            live.for_each(|v| {
+                if v == at || !covered(v as usize) {
+                    return;
+                }
+                match places.get(v as usize).copied().unwrap_or(Place::None) {
+                    Place::IntReg(r) if kept(r, false) => {}
+                    Place::FpReg(r) if kept(r, true) => {}
+                    Place::IntReg(r) if banks.caller_gprs.contains(&r) || gpr & (1 << r) != 0 => {
+                        report(alloc::format!(
+                            "cross-call: v{v} in int reg {r}, which the call at v{at} may \
+                             change, is live across it"
+                        ))
+                    }
+                    Place::FpReg(r) if banks.caller_fprs.contains(&r) || fpr & (1 << r) != 0 => {
+                        report(alloc::format!(
+                            "cross-call: v{v} in fp reg {r}, which the call at v{at} may \
+                             change, is live across it"
+                        ))
+                    }
+                    _ => {}
+                }
+            });
+        }
+        let Some(k) = key_of(at) else {
+            return;
+        };
+        live.for_each(|w| {
+            let pair = (at.min(w), at.max(w));
+            if w == at
+                || !covered(w as usize)
+                || key_of(w) != Some(k)
+                || (k.0 < 2 && shares(pair.0, pair.1))
+                || shared.contains(&pair)
+            {
+                return;
             }
+            shared.push(pair);
+            report(alloc::format!(
+                "interference: v{} and v{} share place {k:?} yet interfere",
+                pair.0,
+                pair.1
+            ));
+        });
+    });
+
+    for (b, blk) in func.blocks.iter().enumerate() {
+        if matches!(
+            blk.terminator,
+            Terminator::JumpTable { .. } | Terminator::GotoIndirect { .. }
+        ) {
+            let held = alloc::format!("which b{b}'s jump through a register takes");
+            (liveness.block_liveness())
+                .for_each_live_out(b as crate::c5::ir::BlockId, |v| pair_free(v, &held));
+            blk.terminator.for_each_operand(|v| pair_free(v, &held));
         }
     }
 
@@ -3926,22 +4372,11 @@ fn check_allocation(
             });
         }
         for block in &func.blocks {
-            match &block.terminator {
-                Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => {
-                    if (*cond as usize) < used.len() {
-                        used[*cond as usize] = true;
-                    }
+            block.terminator.for_each_operand(|op| {
+                if (op as usize) < used.len() {
+                    used[op as usize] = true;
                 }
-                Terminator::Return(v) if (*v as usize) < used.len() => {
-                    used[*v as usize] = true;
-                }
-                Terminator::GotoIndirect { target } | Terminator::JumpTable { idx: target, .. }
-                    if (*target as usize) < used.len() =>
-                {
-                    used[*target as usize] = true;
-                }
-                _ => {}
-            }
+            });
         }
         let plan = param_incoming_plan(func, target);
         // (value index, home, incoming register) for each used integer
@@ -3972,7 +4407,8 @@ fn check_allocation(
             if batched && run.contains(&vid) {
                 continue;
             }
-            for v in (0..vid).filter(|&v| covered(v) && produces_value(&func.insts[v])) {
+            let writes = |v: &usize| covered(*v) && produces_value(&func.insts[*v]) && !skipped(*v);
+            for v in (0..vid).filter(writes) {
                 let home = places.get(v).copied().unwrap_or(Place::None);
                 if matches!(home, Place::IntReg(r) if r == incoming) {
                     report(alloc::format!(
@@ -4009,7 +4445,7 @@ fn check_allocation(
                 };
                 let implicit =
                     target.is_x86_64() && !fp && x86_implicit_writes(inst) >> reg & 1 != 0;
-                if (held && produces_value(inst)) || implicit {
+                if ((held && produces_value(inst)) || implicit) && !skipped(u as usize) {
                     report(alloc::format!(
                         "ret-part-clobber: v{u} writes the result register RetPart v{v} reads"
                     ));
@@ -4128,7 +4564,7 @@ pub(crate) struct Coloring {
     pub loop_saved: Vec<(u32, ValueId)>,
 }
 
-#[cfg(feature = "codegen_test")]
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
 thread_local! {
     /// Per-thread request for the allocation check `BADC_VERIFY_ALLOC`
     /// enables, set by [`with_allocation_check`].
@@ -4137,7 +4573,7 @@ thread_local! {
 
 /// Run `f` with every allocation on this thread checked, as under
 /// `BADC_VERIFY_ALLOC`: a violation panics.
-#[cfg(feature = "codegen_test")]
+#[cfg(all(test, feature = "codegen_test"))]
 pub(crate) fn with_allocation_check<R>(f: impl FnOnce() -> R) -> R {
     let prior = ALLOCATION_CHECK.with(|c| c.replace(true));
     struct Restore(bool);
@@ -4161,10 +4597,17 @@ thread_local! {
         const { core::cell::Cell::new(None) };
 }
 
+/// Run `f` on the whole register file in its default order, which the
+/// pressure caps and `BADC_X86_SCRATCH_FIRST` change otherwise: for a test
+/// that asserts on the registers or bytes an allocation gives.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn with_default_registers<R>(f: impl FnOnce() -> R) -> R {
+    with_pool_size_override(usize::MAX, usize::MAX, f)
+}
+
 /// Run `f` with the per-thread register-pressure caps set to
 /// `(max_gpr, max_fpr)`, restoring the prior value on return or unwind.
-#[cfg(feature = "std")]
-#[allow(dead_code)]
+#[cfg(all(test, feature = "std"))]
 pub(crate) fn with_pool_size_override<R>(
     max_gpr: usize,
     max_fpr: usize,
@@ -4183,14 +4626,14 @@ pub(crate) fn with_pool_size_override<R>(
 
 /// Per-bank register count caps. Both default to `usize::MAX` (no cap),
 /// so a production build allocates over the full register file. The
-/// per-thread override (set by [`with_pool_size_override`]) always
+/// per-thread override (set by `with_pool_size_override`) always
 /// takes precedence. Under the `codegen_test` feature the
 /// `BADC_MAX_GPR` / `BADC_MAX_FPR` environment variables truncate the
 /// integer / FP banks; without the feature they are ignored.
 /// Whether the codegen-test environment asks for the x86-64 scratch pair
 /// at the front of the caller-saved bank (`BADC_X86_SCRATCH_FIRST`), so
 /// every lowering that takes scratch meets a register a value holds. A
-/// test that sets the bank sizes ([`with_pool_size_override`]) keeps the
+/// test that sets the bank sizes (`with_pool_size_override`) keeps the
 /// order.
 fn scratch_pair_first() -> bool {
     #[cfg(feature = "codegen_test")]
@@ -4631,8 +5074,13 @@ const LOOP_DEPTH_CAP: u32 = 6;
 /// Shared by the spill-cost ordering and the split's traffic metric so
 /// both rank blocks the same way.
 pub(crate) fn block_weights(func: &FunctionSsa) -> Vec<u64> {
+    block_weights_at(func, &crate::c5::codegen::passes::layout::loop_depths(func))
+}
+
+/// [`block_weights`] over the blocks' loop depths.
+fn block_weights_at(func: &FunctionSsa, depths: &[u32]) -> Vec<u64> {
     let cold = crate::c5::codegen::passes::layout::cold_blocks(func);
-    crate::c5::codegen::passes::layout::loop_depths(func)
+    depths
         .iter()
         .zip(cold)
         .map(|(&d, cold)| {
@@ -4649,10 +5097,17 @@ pub(crate) const FREQ_ONE: u64 = 1 << 8;
 /// often still lengthens the function.
 const STATIC_COST: u64 = FREQ_ONE / 4;
 
+/// [`block_frequencies`] of `func` as it stands.
+#[cfg(test)]
+pub(crate) fn frequencies_of(func: &FunctionSsa) -> Vec<u64> {
+    let depths = crate::c5::codegen::passes::layout::loop_depths(func);
+    block_frequencies(func, &depths, &block_weights_at(func, &depths))
+}
+
 /// Per block, what an instruction placed there costs: its frequency and
 /// its size ([`STATIC_COST`]).
-pub(crate) fn cost_weights(func: &FunctionSsa) -> Vec<u64> {
-    block_frequencies(func)
+pub(crate) fn cost_weights(func: &FunctionSsa, depths: &[u32], weights: &[u64]) -> Vec<u64> {
+    block_frequencies(func, depths, weights)
         .into_iter()
         .map(|f| f + STATIC_COST)
         .collect()
@@ -4665,24 +5120,15 @@ pub(crate) fn cost_weights(func: &FunctionSsa) -> Vec<u64> {
 /// arm of a branch runs on part of the paths through the branch. A block
 /// that reaches no exit is not halved, nor one in the loop of a dominator
 /// that leaves it: the loop's iterations take that arm.
-pub(crate) fn block_frequencies(func: &FunctionSsa) -> Vec<u64> {
-    use super::mem2reg::{dominators, post_dominators, successors};
+pub(crate) fn block_frequencies(func: &FunctionSsa, depths: &[u32], weights: &[u64]) -> Vec<u64> {
+    use super::mem2reg::{SuccGraph, dominators, post_dominators_of};
     use crate::c5::ir::BlockId;
-    let weights = block_weights(func);
-    let depths = crate::c5::codegen::passes::layout::loop_depths(func);
-    let leaves_loop: Vec<bool> = (func.blocks.iter().enumerate())
-        .map(|(b, block)| {
-            successors(
-                &block.terminator,
-                &func.computed_goto_targets,
-                &func.jump_tables,
-            )
-            .iter()
-            .any(|&s| depths[s as usize] < depths[b])
-        })
+    let graph = SuccGraph::current(func);
+    let leaves_loop: Vec<bool> = (0..func.blocks.len())
+        .map(|b| (graph.of(b as BlockId).iter()).any(|&s| depths[s as usize] < depths[b]))
         .collect();
     let idom = dominators(func);
-    let ipdom = post_dominators(func);
+    let ipdom = post_dominators_of(&graph);
     let n = func.blocks.len();
     // The post-dominator forest by DFS intervals: `a` post-dominates `b`
     // when it is a proper ancestor of `b`, or when `b`'s root reaches no
@@ -4768,7 +5214,14 @@ fn compute_spill_weights(
     node_of: &[ValueId],
     liveness: &super::liveness::Liveness,
 ) -> Vec<u64> {
-    use_weights(func, node_of, liveness, &cost_weights(func))
+    let depths = crate::c5::codegen::passes::layout::loop_depths(func);
+    let weights = block_weights_at(func, &depths);
+    use_weights(
+        func,
+        node_of,
+        liveness,
+        &cost_weights(func, &depths, &weights),
+    )
 }
 
 /// What spilling each interference node costs its uses, by the per-block
@@ -4801,14 +5254,7 @@ fn use_weights(
                 w[root] = w[root].saturating_add(wb);
             }
         };
-        match block.terminator {
-            Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => bump_term(cond),
-            Terminator::Return(v) => bump_term(v),
-            Terminator::GotoIndirect { target } | Terminator::JumpTable { idx: target, .. } => {
-                bump_term(target)
-            }
-            _ => {}
-        }
+        block.terminator.for_each_operand(&mut bump_term);
     }
     w
 }
@@ -4822,9 +5268,9 @@ fn level_use_weights(
     node_of: &[ValueId],
     liveness: &super::liveness::Liveness,
     block_weight: &[u64],
+    depths: &[u32],
 ) -> Vec<u64> {
     let n = func.insts.len();
-    let depths = crate::c5::codegen::passes::layout::loop_depths(func);
     let mut depth_of = vec![u32::MAX; n];
     for (b, block) in func.blocks.iter().enumerate() {
         for v in block.inst_range.clone() {
@@ -4845,14 +5291,7 @@ fn level_use_weights(
                 for_each_operand(&func.insts[i as usize], &mut bump);
             }
         }
-        match block.terminator {
-            Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => bump(cond),
-            Terminator::Return(v) => bump(v),
-            Terminator::GotoIndirect { target } | Terminator::JumpTable { idx: target, .. } => {
-                bump(target)
-            }
-            _ => {}
-        }
+        block.terminator.for_each_operand(&mut bump);
     }
     w
 }
@@ -4880,115 +5319,6 @@ fn def_weights(
     w
 }
 
-/// Count consumers for every SSA value, then iterate to fixed point
-/// so transitively-dead pure insts and phis also drop to
-/// use_count == 0. A phi nothing reads keeps its incoming values
-/// alive no more: its predecessor-exit moves are dropped, so its
-/// reads stop counting. Phis reading only one another form cycles,
-/// so the live phis grow backward from those some instruction or
-/// terminator reads, and the rest die. Drives the emit pass's
-/// dead-code skip, and the static DCE's address edges: both must
-/// agree on which materializations lower.
-pub(crate) fn compute_use_counts(func: &FunctionSsa) -> Vec<u32> {
-    let n = func.insts.len();
-    let mut counts = operand_reads(func);
-    let decrement = |counts: &mut Vec<u32>, v: ValueId| {
-        if v != NO_VALUE && (v as usize) < n && counts[v as usize] > 0 {
-            counts[v as usize] -= 1;
-        }
-    };
-    // A pure inst with zero uses is dead, and so is a phi nothing reads.
-    // The pure ones die through a worklist: a death decrements its
-    // operands once, and an operand reaching zero joins the list. Phi
-    // deaths feed the list too, so a round follows only a round in which
-    // a phi died, and a function with no phis takes none.
-    let mut killed: Vec<bool> = vec![false; n];
-    let phis: Vec<usize> = (0..n)
-        .filter(|&i| matches!(func.insts[i], Inst::Phi { .. }))
-        .collect();
-    let mut dying: Vec<usize> = (0..n).filter(|&i| counts[i] == 0).collect();
-    loop {
-        while let Some(i) = dying.pop() {
-            let inst = &func.insts[i];
-            if killed[i] || counts[i] != 0 || !func.is_pure(inst) {
-                continue;
-            }
-            killed[i] = true;
-            for_each_operand(inst, |op| {
-                decrement(&mut counts, op);
-                if op != NO_VALUE && (op as usize) < n && counts[op as usize] == 0 {
-                    dying.push(op as usize);
-                }
-            });
-        }
-        if phis.is_empty() {
-            break;
-        }
-        // Phi liveness: a phi read by a non-phi instruction or a
-        // terminator that still emits is live, and liveness flows
-        // backward along the phi edges, so a phi read only by dead
-        // phis dies -- a cycle of phis reading only one another dies
-        // as a whole.
-        let mut live: Vec<bool> = vec![false; n];
-        let mut work: Vec<usize> = Vec::new();
-        let seed = |live: &mut Vec<bool>, work: &mut Vec<usize>, v: ValueId| {
-            if v != NO_VALUE
-                && (v as usize) < n
-                && !killed[v as usize]
-                && matches!(func.insts[v as usize], Inst::Phi { .. })
-                && !live[v as usize]
-            {
-                live[v as usize] = true;
-                work.push(v as usize);
-            }
-        };
-        for (i, inst) in func.insts.iter().enumerate() {
-            if killed[i] || matches!(inst, Inst::Phi { .. }) {
-                continue;
-            }
-            for_each_operand(inst, |op| seed(&mut live, &mut work, op));
-        }
-        for block in &func.blocks {
-            block
-                .terminator
-                .for_each_operand(|v| seed(&mut live, &mut work, v));
-        }
-        while let Some(p) = work.pop() {
-            let Inst::Phi { incoming, .. } = &func.insts[p] else {
-                continue;
-            };
-            for &(_, s) in incoming {
-                seed(&mut live, &mut work, s);
-            }
-        }
-        let mut phi_died = false;
-        for &i in &phis {
-            let Inst::Phi { incoming, kind } = &func.insts[i] else {
-                continue;
-            };
-            if killed[i] || live[i] {
-                continue;
-            }
-            killed[i] = true;
-            phi_died = true;
-            // Decrement the incomes whose edge move read a place;
-            // `drop_unread_incomes` removes the no-place ones.
-            for &(_, s) in incoming {
-                if !super::emit_common::phi_income_reads_no_place(func, *kind, s) {
-                    decrement(&mut counts, s);
-                    if s != NO_VALUE && (s as usize) < n && counts[s as usize] == 0 {
-                        dying.push(s as usize);
-                    }
-                }
-            }
-        }
-        if !phi_died {
-            break;
-        }
-    }
-    counts
-}
-
 /// Whether a branch on `x & imm`, the mask read by that branch alone,
 /// tests the bits in place: x86-64 with a `test` whose immediate holds
 /// the mask (a byte, a zero-extended word, or a sign-extended word) or
@@ -5008,25 +5338,6 @@ pub(crate) fn x86_mask_takes_bt(imm: i64) -> bool {
     !(0..=u32::MAX as i64).contains(&imm) && i32::try_from(imm).is_err()
 }
 
-/// Per instruction: whether its lowering reads its operands. A dead pure
-/// value ([`super::emit_common::is_dead_pure_counts`]) lowers to nothing,
-/// and so does a phi nothing reads, whose predecessor-exit moves are
-/// dropped, so the liveness and pressure walks skip its reads; the
-/// instruction itself stays as it is, since a site that folds it reads
-/// its contents.
-pub(crate) fn operands_read(func: &FunctionSsa, use_counts: &[u32]) -> Vec<bool> {
-    func.insts
-        .iter()
-        .enumerate()
-        .map(|(v, inst)| {
-            let dead_phi =
-                matches!(inst, Inst::Phi { .. }) && use_counts.get(v).copied().unwrap_or(0) == 0;
-            !dead_phi
-                && !super::emit_common::is_dead_pure_counts(func, inst, v as ValueId, use_counts)
-        })
-        .collect()
-}
-
 /// Whether `inst` is the inline setjmp intrinsic. A longjmp back to
 /// the setjmp site restores only the jmp_buf register set (x19-x28,
 /// x29, sp, d8-d15), so for allocation the site clobbers the
@@ -5037,6 +5348,7 @@ pub(crate) fn is_setjmp_barrier(inst: &Inst) -> bool {
         inst,
         Inst::Intrinsic { kind, .. }
             if *kind == crate::c5::op::Intrinsic::SetjmpAArch64 as i64
+                || *kind == crate::c5::op::Intrinsic::CoroSwitch as i64
     )
 }
 
@@ -5050,79 +5362,6 @@ pub(crate) fn is_call_site(inst: &Inst, tls_addr_is_call: bool) -> bool {
         Inst::Call { .. } | Inst::CallIndirect { .. } | Inst::CallExt { .. }
     ) || (tls_addr_is_call && matches!(inst, Inst::TlsAddr(_)))
         || is_setjmp_barrier(inst)
-}
-
-/// How many times each value is read by an instruction's operands and
-/// the blocks' terminators, over the walk [`for_each_operand`] defines.
-pub(crate) fn operand_reads(func: &FunctionSsa) -> Vec<u32> {
-    let mut counts: Vec<u32> = vec![0; func.insts.len()];
-    let mut bump = |v: ValueId| {
-        if let Some(c) = counts.get_mut(v as usize) {
-            *c += 1;
-        }
-    };
-    for inst in &func.insts {
-        for_each_operand(inst, &mut bump);
-    }
-    for block in &func.blocks {
-        block.terminator.for_each_operand(&mut bump);
-    }
-    counts
-}
-
-/// [`operand_reads`] with each block's exit accumulator read too: the
-/// counts a pass asks whether a value has a reader besides one.
-pub(crate) fn value_reads(func: &FunctionSsa) -> Vec<u32> {
-    let mut counts = operand_reads(func);
-    for block in &func.blocks {
-        if let Some(c) = counts.get_mut(block.exit_acc as usize) {
-            *c += 1;
-        }
-    }
-    counts
-}
-
-/// Invoke `f` for each operand `ValueId` referenced by `inst`, for the
-/// allocator's use counting.
-///
-/// The traversal itself is `Inst::for_each_operand`, with these deviations:
-/// the `VaArg` intrinsic's second operand, a compile-time packed type
-/// descriptor (`VaArgDesc`) the per-target emit reads straight off the
-/// constant `Inst::Imm`, the base of an indexed access carrying it as its
-/// displacement (`abs_base`), and the address an access forms PC-relative
-/// (`pc_rel`). None is a runtime value, so counting one would force it
-/// into a register instead of letting it stay dead.
-pub(crate) fn for_each_operand(inst: &Inst, mut f: impl FnMut(ValueId)) {
-    match inst {
-        Inst::Intrinsic { kind, args } if *kind == crate::c5::op::Intrinsic::VaArg as i64 => {
-            for (i, &a) in args.iter().enumerate() {
-                if i != 1 {
-                    f(a);
-                }
-            }
-        }
-        Inst::LoadIndexed {
-            index,
-            abs_base: true,
-            ..
-        } => f(*index),
-        Inst::StoreIndexed {
-            index,
-            value,
-            abs_base: true,
-            ..
-        } => {
-            f(*index);
-            f(*value);
-        }
-        Inst::Load { pc_rel: true, .. } => {}
-        Inst::Store {
-            value,
-            pc_rel: true,
-            ..
-        } => f(*value),
-        _ => inst.for_each_operand(f),
-    }
 }
 
 /// Whether an instruction defines an int / FP value or none at all.
@@ -5475,21 +5714,22 @@ fn result_kind(inst: &Inst) -> ResultKind {
         // delivers its value in the FP return register (xmm0 / d0),
         // so the call's result is FP-classed. `fp_return` is set by
         // the walker from the callee's return type.
-        Call { fp_return, .. } | CallIndirect { fp_return, .. } => {
+        Call { call, .. } | CallIndirect { call, .. } => {
+            let CallOperands { fp_return, .. } = &**call;
             if *fp_return {
                 ResultKind::Fp
             } else {
                 ResultKind::Int
             }
         }
-        CallExt { fp_return, .. } => {
+        CallExt { call, .. } => {
+            let CallOperands { fp_return, .. } = &**call;
             if *fp_return {
                 ResultKind::Fp
             } else {
                 ResultKind::Int
             }
         }
-        TailExt(_) => ResultKind::None,
         Mcpy { .. } => ResultKind::Int,
         Mzero { .. } => ResultKind::None,
         // C11 7.17.7: the prior value (RMW) / boolean success (CAS) is
@@ -5508,7 +5748,13 @@ fn result_kind(inst: &Inst) -> ResultKind {
                 Some(i) => match i.sve_result() {
                     Some(LoadKind::SveVector) => ResultKind::Fp,
                     Some(_) => ResultKind::Pred,
-                    None if i == I::SveStoreZ || i == I::SveStoreP => ResultKind::None,
+                    None if matches!(
+                        i,
+                        I::SveStoreZ | I::SveStoreP | I::CoroInit | I::CoroSwitch
+                    ) =>
+                    {
+                        ResultKind::None
+                    }
                     None if i.sve_lanes().is_some() => ResultKind::None,
                     None => ResultKind::Int,
                 },
@@ -5538,23 +5784,30 @@ fn call_plan<'f>(
     crate::c5::codegen::CallPlan,
 )> {
     let (args, fixed, fp_arg_mask, arg_aggs, widths) = match inst {
-        Inst::Call {
-            args,
-            fixed_args,
-            fp_arg_mask,
-            arg_aggs,
-            arg_widths,
-            ..
-        } => (args, *fixed_args, fp_arg_mask, arg_aggs, *arg_widths),
+        Inst::Call { call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                fixed_args,
+                fp_arg_mask,
+                ..
+            } = &**call;
+            (args, *fixed_args, fp_arg_mask, arg_aggs, *arg_widths)
+        }
         Inst::CallIndirect {
-            args,
             callee_variadic,
-            fixed_args,
-            fp_arg_mask,
-            arg_aggs,
-            arg_widths,
+            call,
             ..
         } => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                fixed_args,
+                fp_arg_mask,
+                ..
+            } = &**call;
             let fixed = if *callee_variadic {
                 *fixed_args
             } else {
@@ -5562,13 +5815,16 @@ fn call_plan<'f>(
             };
             (args, fixed, fp_arg_mask, arg_aggs, *arg_widths)
         }
-        Inst::CallExt {
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            arg_widths,
-            ..
-        } => (args, args.len(), fp_arg_mask, arg_aggs, *arg_widths),
+        Inst::CallExt { call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**call;
+            (args, args.len(), fp_arg_mask, arg_aggs, *arg_widths)
+        }
         _ => return None,
     };
     let abi = target.abi_for(inst.call_conv()?);
@@ -5592,47 +5848,114 @@ fn call_plan<'f>(
 /// the point is four times the width of the largest register file.
 const CROWD_BOUND: usize = 128;
 
+// The phis and phi incomes this thread took out of the graph, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static PHIS_CROWDED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// The values live at once past which a phi or a phi's income leaves the
+/// graph too. In it they share a place, so they stay until the graph is
+/// eight times its usual width; a loop carrying thousands has no other.
+const PHI_CROWD_BOUND: usize = 8 * CROWD_BOUND;
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static CROWD_OVERRIDE: core::cell::Cell<Option<(usize, usize)>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// Run `f` with this thread's crowd bounds set, as
+/// [`with_pool_size_override`] sets the register caps.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn with_crowd_bounds<R>(bounds: (usize, usize), f: impl FnOnce() -> R) -> R {
+    let prior = CROWD_OVERRIDE.with(|cell| cell.replace(Some(bounds)));
+    struct Restore(Option<(usize, usize)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CROWD_OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(prior);
+    f()
+}
+
+/// [`CROWD_BOUND`] and [`PHI_CROWD_BOUND`], or a thread's override, or
+/// under `codegen_test` the `<n>,<m>` of `BADC_CROWD_BOUNDS`.
+fn crowd_bounds() -> (usize, usize) {
+    #[cfg(feature = "std")]
+    if let Some(bounds) = CROWD_OVERRIDE.with(|cell| cell.get()) {
+        return bounds;
+    }
+    #[cfg(feature = "codegen_test")]
+    if let Ok(v) = std::env::var("BADC_CROWD_BOUNDS")
+        && let Some((n, m)) = v.split_once(',')
+        && let (Ok(n), Ok(m)) = (n.parse(), m.parse())
+    {
+        return (n, m);
+    }
+    (CROWD_BOUND, PHI_CROWD_BOUND)
+}
+
 /// The values spilled ahead of the coloring: where more than
 /// [`CROWD_BOUND`] values are live, the first-defined of them
 /// ([`super::liveness::Liveness::crowded`]). Taken out of the graph, they
-/// bound its width; phis and their incomes, which share a place with one
-/// another, scalable vectors and predicates stay in it.
+/// bound its width; phis and their incomes stay in it up to
+/// [`PHI_CROWD_BOUND`], scalable vectors and predicates always.
 fn crowded_values(
     func: &FunctionSsa,
     liveness: &super::liveness::Liveness,
     emitted: &[bool],
 ) -> Vec<bool> {
     let n = func.insts.len();
+    // Per phi-side value, the first-defined of its web, which leaves whole.
+    let mut web: Vec<ValueId> = (0..n as ValueId).collect();
     let mut phi_side = alloc::vec![false; n];
+    fn first(web: &mut [ValueId], mut v: ValueId) -> ValueId {
+        while web[v as usize] != v {
+            web[v as usize] = web[web[v as usize] as usize];
+            v = web[v as usize];
+        }
+        v
+    }
     for (v, inst) in func.insts.iter().enumerate() {
         if let Inst::Phi { incoming, .. } = inst {
             phi_side[v] = true;
-            for &(_, u) in incoming {
-                if let Some(p) = phi_side.get_mut(u as usize) {
-                    *p = true;
-                }
+            for &(_, u) in incoming.iter().filter(|&&(_, u)| (u as usize) < n) {
+                phi_side[u as usize] = true;
+                let (a, b) = (first(&mut web, v as ValueId), first(&mut web, u));
+                web[a.max(b) as usize] = a.min(b);
             }
         }
     }
-    let eligible = |v: ValueId| {
+    let web: Vec<ValueId> = (0..n as ValueId).map(|v| first(&mut web, v)).collect();
+    let placed_alone = |v: ValueId| {
         let (i, inst) = (v as usize, &func.insts[v as usize]);
         emitted[i]
-            && !phi_side[i]
             && produces_value(inst)
             && !produces_pred_result(inst)
             && func.value_sve_kind(v).is_none()
             && !matches!(inst, Inst::AsmOut { .. } | Inst::InlineAsm { .. })
     };
-    liveness.crowded(func, CROWD_BOUND, &eligible)
+    let eligible = |v: ValueId| !phi_side[v as usize] && placed_alone(v);
+    let last = |v: ValueId| (phi_side[v as usize] && placed_alone(v)).then(|| web[v as usize]);
+    let (bound, wide) = crowd_bounds();
+    let out = liveness.crowded(func, bound, &eligible, (wide, &last));
+    #[cfg(test)]
+    PHIS_CROWDED.with(|c| {
+        let phis = out.iter().zip(&phi_side).filter(|&(o, p)| *o && *p).count();
+        c.set(c.get() + phis as u64);
+    });
+    out
 }
 
 /// Slots past `spill_count` for the [`crowded_values`]. A value's span is
 /// the stretch of the tape from its first to its last point: its
 /// definition, its reads, and the ends of the blocks it is live across. A
-/// value takes the slot of one whose span ended before its own begins, so
-/// the frame grows with the crowded values live at once rather than with
-/// their count; a caller of a returns-twice function shares no slot, as
-/// in [`color_graph`].
+/// phi and an income whose spans keep clear are one unit with one slot. A
+/// unit takes the slot of one whose span ended before its own begins, so
+/// the frame grows with the crowded values live at once; a caller of a
+/// returns-twice function shares no slot, as in [`color_graph`].
 fn place_crowded(
     func: &FunctionSsa,
     liveness: &super::liveness::Liveness,
@@ -5643,11 +5966,13 @@ fn place_crowded(
 ) {
     let n = func.insts.len();
     let mut span = vec![(u32::MAX, 0u32); n];
+    // Per crowded value and block, its last read there.
+    let mut last_read: BTreeMap<(ValueId, u32), u32> = BTreeMap::new();
     let block_of = crate::c5::codegen::passes::constfold_branch::block_index(func);
     for (b, blk) in func.blocks.iter().enumerate() {
         let (start, end) = (blk.inst_range.start, blk.inst_range.end);
         // A value defined elsewhere is live from the block's start.
-        let mut cover = |v: ValueId, at: u32| {
+        let mut cover = |v: ValueId, at: u32, read: bool| {
             if (v as usize) < n && crowded[v as usize] {
                 let s = &mut span[v as usize];
                 let from = if block_of[v as usize] as usize == b {
@@ -5656,30 +5981,93 @@ fn place_crowded(
                     start
                 };
                 *s = (s.0.min(from), s.1.max(at));
+                if read {
+                    last_read.insert((v, b as u32), at);
+                }
             }
         };
         for idx in blk.inst_range.clone() {
-            cover(idx, idx);
-            for_each_operand(&func.insts[idx as usize], |op| cover(op, idx));
+            cover(idx, idx, false);
+            let inst = &func.insts[idx as usize];
+            if !matches!(inst, Inst::Phi { .. }) {
+                for_each_operand(inst, |op| cover(op, idx, liveness.reads(idx)));
+            }
         }
-        blk.terminator.for_each_operand(|op| cover(op, end));
-        cover(blk.exit_acc, end);
+        blk.terminator.for_each_operand(|op| cover(op, end, true));
         liveness
             .block_liveness()
-            .for_each_live_out(b as crate::c5::ir::BlockId, |v| cover(v, end));
+            .for_each_live_out(b as crate::c5::ir::BlockId, |v| cover(v, end, false));
     }
-    let mut order: Vec<usize> = (0..n).filter(|&v| crowded[v]).collect();
-    order.sort_by_key(|&v| (span[v].0, v));
+    // Each crowded value's unit and its members, at most `UNIT_MAX`.
+    const UNIT_MAX: usize = 8;
+    let mut unit: Vec<u32> = (0..n as u32).collect();
+    let mut members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    // Whether `x` is live just past the definition of `y`: a phi's is its
+    // block's entry. Two values interfere when either is, of the other.
+    let blocks = liveness.block_liveness();
+    let is_phi = |v: u32| matches!(func.insts[v as usize], Inst::Phi { .. });
+    let live_past = |x: u32, y: u32| {
+        let (bx, by) = (block_of[x as usize], block_of[y as usize]);
+        if bx == by {
+            if is_phi(x) && is_phi(y) {
+                return true;
+            }
+            if x > y {
+                return false;
+            }
+        } else if !blocks.live_in(by, x) {
+            return false;
+        }
+        blocks.live_out(by, x) || last_read.get(&(x, by)).is_some_and(|&at| at > y)
+    };
+    let clear = |a: u32, b: u32| {
+        let apart = !live_past(a, b) && !live_past(b, a);
+        #[cfg(test)]
+        assert_eq!(apart, !liveness.interfere(func, a, b), "v{a} and v{b}");
+        apart
+    };
+    for (v, inst) in func.insts.iter().enumerate() {
+        let Inst::Phi { incoming, .. } = inst else {
+            continue;
+        };
+        for &(_, src) in incoming.iter().filter(|_| crowded[v]) {
+            let s = src as usize;
+            let (a, b) = match crowded.get(s) {
+                Some(true) if wide[s] == wide[v] => (unit[v], unit[s]),
+                _ => continue,
+            };
+            let of = |u: u32| members.get(&u).map_or(alloc::vec![u], Vec::clone);
+            let (ma, mb) = (of(a), of(b));
+            let apart = || ma.iter().all(|&x| mb.iter().all(|&y| clear(x, y)));
+            let fits = a != b && ma.len() + mb.len() <= UNIT_MAX;
+            if fits && !func.has_returns_twice_call && apart() {
+                mb.iter().for_each(|&y| unit[y as usize] = a);
+                members.remove(&b);
+                members.insert(a, [ma, mb].concat());
+            }
+        }
+    }
+    let hull = |u: u32| {
+        let of = members.get(&u).map_or(&[u][..], Vec::as_slice).to_vec();
+        let spans = of.iter().map(|&m| span[m as usize]);
+        spans.fold((u32::MAX, 0), |h, s| (h.0.min(s.0), h.1.max(s.1)))
+    };
+    let mut order: Vec<(u32, u32, u32)> = (0..n as u32)
+        .filter(|&v| crowded[v as usize] && unit[v as usize] == v)
+        .map(|u| (hull(u).0, u, hull(u).1))
+        .collect();
+    order.sort_unstable();
     let mut active: BinaryHeap<Reverse<(u32, u32, u32)>> = BinaryHeap::new();
     let mut free: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for v in order {
-        while let Some(&Reverse((last, slot, units))) = active.peek()
-            && last < span[v].0
+    let mut slot_of: BTreeMap<u32, u32> = BTreeMap::new();
+    for (first, u, last) in order {
+        while let Some(&Reverse((ended, slot, units))) = active.peek()
+            && ended < first
         {
             active.pop();
             free.entry(units).or_default().push(slot);
         }
-        let units = wide[v].units();
+        let units = wide[u as usize].units();
         let reused = (!func.has_returns_twice_call)
             .then(|| free.get_mut(&units).and_then(Vec::pop))
             .flatten();
@@ -5687,14 +6075,17 @@ fn place_crowded(
             *spill_count += units;
             *spill_count - units
         });
-        places[v] = Place::Spill(slot);
-        active.push(Reverse((span[v].1, slot, units)));
+        slot_of.insert(u, slot);
+        active.push(Reverse((last, slot, units)));
+    }
+    for v in (0..n).filter(|&v| crowded[v]) {
+        places[v] = Place::Spill(slot_of[&unit[v]]);
     }
 }
 
 /// The constants and the local, data and code addresses every reader of
 /// which is an integer argument of a call that sets it
-/// ([`Allocation::call_set`]): a constant the call places on the stack; a
+/// ([`FoldedOperands::call_set`]): a constant the call places on the stack; a
 /// value the call sets in one instruction, the move a register holding it
 /// would take; a value whose reading calls lie in its own block, which
 /// sets it as often; or a value one call reads once, in a block of no
@@ -5703,6 +6094,7 @@ fn call_set_arguments(
     func: &FunctionSsa,
     target: Target,
     use_counts: &[u32],
+    depths: &[u32],
 ) -> alloc::collections::BTreeMap<ValueId, ArgSet> {
     use crate::c5::codegen::ArgPlacement;
     // Another unit's object or function may be reached through its GOT
@@ -5759,17 +6151,14 @@ fn call_set_arguments(
                     (Some(_), ArgPlacement::IntReg(_) | ArgPlacement::Stack(_)) => false,
                     _ => continue,
                 };
-                if !fp.has(i) && !func.f32_values.get(v as usize).copied().unwrap_or(false) {
+                if !fp.has(i) && !func.is_f32(v) {
                     let r = readers.entry(v).or_insert((0, true, b));
                     *r = (r.0 + 1, r.1 && cheap, b);
                 }
             }
         }
     }
-    let mut depths = None;
-    let mut as_often = |v: ValueId, reader: usize| {
-        let depths =
-            depths.get_or_insert_with(|| crate::c5::codegen::passes::layout::loop_depths(func));
+    let as_often = |v: ValueId, reader: usize| {
         let def = func
             .blocks
             .iter()
@@ -5792,7 +6181,7 @@ fn call_set_arguments(
 }
 
 /// AArch64: the constants every reader of which is an integer select's
-/// arm, which the select sets ([`Allocation::select_set`]): zero, which it
+/// arm, which the select sets ([`FoldedOperands::select_set`]): zero, which it
 /// reads as `xzr`, and a constant one instruction sets that one select
 /// reads in a block of no deeper loop, set there instead of at its
 /// definition.
@@ -5800,6 +6189,7 @@ fn select_set_arms(
     func: &FunctionSsa,
     target: Target,
     use_counts: &[u32],
+    depths: &[u32],
 ) -> alloc::collections::BTreeSet<ValueId> {
     let mut readers: alloc::collections::BTreeMap<ValueId, (u32, usize)> =
         alloc::collections::BTreeMap::new();
@@ -5825,10 +6215,7 @@ fn select_set_arms(
             }
         }
     }
-    let mut depths = None;
-    let mut as_often = |v: ValueId, reader: usize| {
-        let depths =
-            depths.get_or_insert_with(|| crate::c5::codegen::passes::layout::loop_depths(func));
+    let as_often = |v: ValueId, reader: usize| {
         let def = (func.blocks.iter()).position(|blk| blk.inst_range.contains(&v));
         def.is_some_and(|d| depths[reader] <= depths[d])
     };
@@ -5854,14 +6241,28 @@ fn select_set_arms(
 /// fused multiply-add. The reader takes the load as its memory operand and
 /// the load emits nothing. The address holds at the reader: only floating
 /// values are defined at the load and at the reader, and a spilled result
-/// is stored after the read.
+/// is stored after the read. With the literals, which no register holds.
 fn fp_memory_operands(
     func: &FunctionSsa,
     use_counts: &[u32],
     literals: alloc::collections::BTreeSet<ValueId>,
 ) -> alloc::collections::BTreeSet<ValueId> {
-    let f32 = |v: usize| func.f32_values.get(v).copied().unwrap_or(false);
-    let mut out = alloc::collections::BTreeSet::new();
+    let mut out: alloc::collections::BTreeSet<ValueId> =
+        fp_memory_loads(func, use_counts, &literals)
+            .map(|(load, _)| load)
+            .collect();
+    out.extend(literals);
+    out
+}
+
+/// The loads [`fp_memory_operands`] folds, each with its reader.
+fn fp_memory_loads<'a>(
+    func: &'a FunctionSsa,
+    use_counts: &'a [u32],
+    literals: &'a alloc::collections::BTreeSet<ValueId>,
+) -> impl Iterator<Item = (ValueId, ValueId)> + 'a {
+    let f32 = |v: usize| func.is_f32(v as ValueId);
+    let mut out = Vec::new();
     for block in &func.blocks {
         for v in block.inst_range.start..block.inst_range.end.saturating_sub(1) {
             let v = v as usize;
@@ -5915,12 +6316,27 @@ fn fp_memory_operands(
                 _ => false,
             };
             if reads && f32(r) == single && use_counts.get(r).is_some_and(|&n| n > 0) {
-                out.insert(v);
+                out.push((v, r as ValueId));
             }
         }
     }
-    out.extend(literals);
-    out
+    out.into_iter()
+}
+
+/// The general registers each x86-64 site reads, writes and holds across
+/// ([`ScratchSites::masks`]). A reader that takes a load as its memory
+/// operand addresses it there, so its site reads the load's operands.
+fn scratch_site_masks(
+    func: &FunctionSsa,
+    liveness: &super::liveness::Liveness,
+    (use_counts, literals): (&[u32], &alloc::collections::BTreeSet<ValueId>),
+    reg: &dyn Fn(ValueId) -> Option<u8>,
+) -> super::liveness::RegisterMasks {
+    let mut masks = liveness.register_masks(func, reg);
+    for (load, reader) in fp_memory_loads(func, use_counts, literals) {
+        masks.touched[reader as usize] |= masks.touched[load as usize];
+    }
+    masks
 }
 
 fn fp_commutes(op: BinOp) -> bool {
@@ -5938,7 +6354,7 @@ fn fp_literal_operands(
     func: &FunctionSsa,
     use_counts: &[u32],
 ) -> alloc::collections::BTreeSet<ValueId> {
-    let f32 = |v: ValueId| func.f32_values.get(v as usize).copied().unwrap_or(false);
+    let f32 = |v: ValueId| func.is_f32(v);
     let literal = |v: ValueId| {
         matches!(func.insts.get(v as usize), Some(Inst::Imm(bits)) if *bits != 0)
             && use_counts.get(v as usize).is_some_and(|&n| n > 0)
@@ -6294,10 +6710,10 @@ fn populate_return_hints(
     }
 
     for block in &func.blocks {
-        let Terminator::Return(v) = block.terminator else {
+        let Terminator::Return(Some(v)) = block.terminator else {
             continue;
         };
-        if v == NO_VALUE || (v as usize) >= func.insts.len() {
+        if (v as usize) >= func.insts.len() {
             continue;
         }
         // Single-block branch: require the value's def to live in this
@@ -6310,7 +6726,7 @@ fn populate_return_hints(
         };
         // A return in registers takes each part in its class's register.
         if let Inst::AggParts { parts, fp_mask, .. } = &func.insts[v as usize] {
-            let regs = agg_part_regs(fp_mask, parts.len(), agg_return_regs(target));
+            let regs = agg_part_regs(*fp_mask, parts.len(), agg_return_regs(target));
             for (&p, &(_, r)) in parts.iter().zip(&regs) {
                 if hintable(p) {
                     try_set(hints, p, r);
@@ -6339,9 +6755,10 @@ fn populate_return_hints(
 /// reaches. Zero for anything that is not a call.
 fn fp_arg_count(inst: &Inst) -> usize {
     match inst {
-        Inst::Call { fp_arg_mask, .. }
-        | Inst::CallIndirect { fp_arg_mask, .. }
-        | Inst::CallExt { fp_arg_mask, .. } => fp_arg_mask.count(),
+        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
+            let CallOperands { fp_arg_mask, .. } = &**call;
+            fp_arg_mask.count()
+        }
         _ => 0,
     }
 }
@@ -6416,14 +6833,14 @@ pub(crate) fn agg_return_regs(target: Target) -> (&'static [u8], &'static [u8]) 
 /// Per part of an `AggParts` of `n` parts, `(is_fp, reg)` over the
 /// integer and floating-point return registers ([`agg_return_regs`]).
 pub(crate) fn agg_part_regs(
-    fp_mask: &super::super::ir::FpMask,
+    fp_mask: u64,
     n: usize,
     (ints, fps): (&[u8], &[u8]),
 ) -> Vec<(bool, u8)> {
     let (mut int_i, mut fp_i) = (0usize, 0usize);
     (0..n)
         .map(|k| {
-            if fp_mask.has(k) {
+            if fp_mask >> k & 1 != 0 {
                 fp_i += 1;
                 (true, fps[(fp_i - 1).min(fps.len() - 1)])
             } else {
@@ -6457,30 +6874,7 @@ fn compute_param_incoming_forbid(
     let mut forbid = alloc::vec![0u64; func.insts.len()];
     // Only protect parameters that are read: an unused `ParamRef` is not
     // materialized, so its incoming register need not survive.
-    let mut used = alloc::vec![false; func.insts.len()];
-    for inst in &func.insts {
-        for_each_operand(inst, |op| {
-            if (op as usize) < used.len() {
-                used[op as usize] = true;
-            }
-        });
-    }
-    for block in &func.blocks {
-        match &block.terminator {
-            Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => {
-                if (*cond as usize) < used.len() {
-                    used[*cond as usize] = true;
-                }
-            }
-            Terminator::Return(v) if (*v as usize) < used.len() => used[*v as usize] = true,
-            Terminator::GotoIndirect { target } | Terminator::JumpTable { idx: target, .. }
-                if (*target as usize) < used.len() =>
-            {
-                used[*target as usize] = true;
-            }
-            _ => {}
-        }
-    }
+    let used: Vec<bool> = operand_reads(func).iter().map(|&n| n > 0).collect();
     // A `RetPart` reads its call's result register, which stays live from
     // the call to the part: a value defined between them stays off it.
     let tls_call = tls_addr_is_call(target, func);
@@ -6541,18 +6935,22 @@ fn compute_call_target_forbid(func: &FunctionSsa, target: Target) -> Vec<u64> {
     for inst in &func.insts {
         let Inst::CallIndirect {
             target: t,
-            args,
             callee_variadic,
-            fixed_args,
-            fp_arg_mask,
-            arg_widths,
-            callee_conv,
-            arg_aggs,
+            call,
             ..
         } = inst
         else {
             continue;
         };
+        let CallOperands {
+            arg_aggs,
+            arg_widths,
+            args,
+            callee_conv,
+            fixed_args,
+            fp_arg_mask,
+            ..
+        } = &**call;
         let abi = target.abi_for(*callee_conv);
         if (*t as usize) >= forbid.len() {
             continue;
@@ -7165,10 +7563,126 @@ mod tests {
         }
     }
 
+    /// The sweep the allocation check walks gives, at each definition, the
+    /// values the pairwise reference says are live there: over the functions
+    /// of five fixtures with loops, switches, computed gotos, and calls, the
+    /// pairs it finds are the pairs [`Liveness::interfere`] answers.
+    #[test]
+    fn the_point_sweep_finds_the_pairs_the_reference_answers() {
+        use super::super::liveness::Liveness;
+        let mut pairs_checked = 0usize;
+        for path in [
+            "tests/fixtures/c/quicksort.c",
+            "tests/fixtures/c/computed_goto_dispatch_phis.c",
+            "tests/fixtures/c/values_saved_around_branch_arms.c",
+            "tests/fixtures/c/scope_exit_storage.c",
+            "tests/fixtures/c/c4.c",
+        ] {
+            for func in lift(path) {
+                let n = func.insts.len() as ValueId;
+                if n > 700 {
+                    continue;
+                }
+                let live = Liveness::compute(&func);
+                let value = |v: ValueId| produces_value(&func.insts[v as usize]);
+                let mut swept = alloc::collections::BTreeSet::new();
+                live.for_each_point(&func, |at, set| {
+                    if value(at) {
+                        set.for_each(|w| {
+                            if w != at {
+                                swept.insert((at.min(w), at.max(w)));
+                            }
+                        });
+                    }
+                });
+                let mut answered = alloc::collections::BTreeSet::new();
+                for a in (0..n).filter(|&a| value(a)) {
+                    for b in ((a + 1)..n).filter(|&b| value(b)) {
+                        if live.interfere(&func, a, b) {
+                            answered.insert((a, b));
+                        }
+                    }
+                }
+                let only_swept: Vec<_> = swept.difference(&answered).take(4).collect();
+                let only_answered: Vec<_> = answered.difference(&swept).take(4).collect();
+                assert!(
+                    only_swept.is_empty() && only_answered.is_empty(),
+                    "{path} `{}`: swept only {only_swept:?}, answered only {only_answered:?}",
+                    func.name
+                );
+                pairs_checked += answered.len();
+            }
+        }
+        assert!(pairs_checked > 2_000, "{pairs_checked} pairs compared");
+    }
+
+    /// A constant the emit does not issue, its readers taking it as an
+    /// immediate, leaves its place unread: the class check passes it in
+    /// whatever register its node took, and still reports an issued FP
+    /// value in an integer register.
+    #[cfg(any(feature = "codegen_test", debug_assertions))]
+    #[test]
+    fn the_class_check_reads_only_what_the_emit_issues() {
+        let target = Target::LinuxX64;
+        let src = "double f(double *p, double d) { p[0] = 0.0; return d * 2.0; }\n\
+                   int main(void) { double x; return (int)f(&x, 2.0); }\n";
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &Compiler::with_target(src.into(), target)
+                .compile()
+                .expect("compile"),
+            target,
+            false,
+            true,
+        )
+        .expect("produce_ssa_funcs");
+        let func = funcs.iter().find(|f| f.name == "f").expect("f");
+        let alloc = super::allocate(func, target, FixedRegs::NONE);
+        let reads = operands_read(func, &alloc.use_counts);
+        let fp_const = fp_constants(func, target, &reads);
+        let liveness = super::super::liveness::Liveness::compute_reading(func, reads.clone());
+        let banks = RegBanks::new(target, FixedRegs::NONE);
+        let check = |places: &[Place]| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check_allocation(
+                    func,
+                    places,
+                    (target, &banks),
+                    &liveness,
+                    &fp_const,
+                    &alloc.use_counts,
+                    (&|_, _| false, &alloc.call_saves),
+                )
+            }))
+        };
+        let folded = (0..func.insts.len())
+            .find(|&v| matches!(func.insts[v], Inst::Imm(_)) && fp_const[v] && !reads[v])
+            .expect("a constant read only as an immediate");
+        // A register no other value holds, so only the class is in question.
+        let free = (banks.caller_gprs.iter())
+            .copied()
+            .find(|&r| !alloc.places.contains(&Place::IntReg(r)))
+            .expect("a free register");
+        let mut placed = alloc.places.clone();
+        placed[folded] = Place::IntReg(free);
+        assert!(
+            check(&placed).is_ok(),
+            "an unissued constant's place is unread"
+        );
+        let issued = (0..func.insts.len())
+            .find(|&v| reads[v] && matches!(alloc.places[v], Place::FpReg(_)))
+            .expect("an issued FP value");
+        let mut broken = alloc.places.clone();
+        broken[issued] = Place::IntReg(banks.caller_gprs[0]);
+        assert!(
+            check(&broken).is_err(),
+            "an issued FP value in an integer register"
+        );
+    }
+
     /// The allocation check passes what the allocator places and stops
     /// the compile on a placement that breaks an invariant: here an
     /// integer value moved to an FP register.
-    #[cfg(feature = "codegen_test")]
+    #[cfg(any(feature = "codegen_test", debug_assertions))]
     #[test]
     fn the_allocation_check_stops_a_broken_placement() {
         let target = Target::LinuxX64;
@@ -7218,6 +7732,301 @@ mod tests {
             .map(|s| s.as_str())
             .unwrap_or_default();
         assert!(text.starts_with("ICE: allocation check: `f`:"), "{text}");
+    }
+
+    /// A debug build checks every allocation without being asked: the
+    /// gate the allocator calls stops a broken placement.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_build_checks_every_allocation() {
+        let target = Target::LinuxX64;
+        let src = "long f(long a, long b) { return a * b + a; }\n\
+                   int main(void) { return (int)f(2, 3); }\n";
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &Compiler::with_target(src.into(), target)
+                .compile()
+                .expect("compile"),
+            target,
+            false,
+            true,
+        )
+        .expect("produce_ssa_funcs");
+        let func = funcs.iter().find(|f| f.name == "f").expect("f");
+        let alloc = super::allocate(func, target, FixedRegs::NONE);
+        let reads = operands_read(func, &alloc.use_counts);
+        let fp_const = fp_constants(func, target, &reads);
+        let liveness = super::super::liveness::Liveness::compute_reading(func, reads);
+        let banks = RegBanks::new(target, FixedRegs::NONE);
+        let mut broken = alloc.places.clone();
+        let v = (broken.iter())
+            .position(|p| matches!(p, Place::IntReg(_)))
+            .expect("an integer register value");
+        broken[v] = Place::FpReg(0);
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            verify_allocation(
+                func,
+                &broken,
+                (target, &banks),
+                &liveness,
+                &fp_const,
+                &alloc.use_counts,
+                (&|_, _| false, &alloc.call_saves),
+            )
+        }));
+        assert!(stopped.is_err(), "the broken placement went unchecked");
+    }
+
+    /// The check's sweep reports two values live at once in one register,
+    /// and a value in a caller-saved register across a call.
+    #[cfg(any(feature = "codegen_test", debug_assertions))]
+    #[test]
+    fn the_allocation_check_reports_a_shared_register_and_a_value_across_a_call() {
+        let target = Target::LinuxX64;
+        let src = "long g(long);\n\
+                   long f(long a, long b) { return a * b + g(a); }\n\
+                   int main(void) { return (int)f(2, 3); }\n";
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &Compiler::with_target(src.into(), target)
+                .compile()
+                .expect("compile"),
+            target,
+            false,
+            true,
+        )
+        .expect("produce_ssa_funcs");
+        let func = funcs.iter().find(|f| f.name == "f").expect("f");
+        let alloc = super::allocate(func, target, FixedRegs::NONE);
+        let reads = operands_read(func, &alloc.use_counts);
+        let fp_const = fp_constants(func, target, &reads);
+        let liveness = super::super::liveness::Liveness::compute_reading(func, reads);
+        let banks = RegBanks::new(target, FixedRegs::NONE);
+        let check = |places: &[Place]| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check_allocation(
+                    func,
+                    places,
+                    (target, &banks),
+                    &liveness,
+                    &fp_const,
+                    &alloc.use_counts,
+                    (&|_, _| false, &alloc.call_saves),
+                )
+            }))
+            .map_err(|m| {
+                m.downcast_ref::<alloc::string::String>()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+        };
+        assert_eq!(check(&alloc.places), Ok(()));
+        // The product's operands are live together, and the product
+        // across the call.
+        let n = func.insts.len() as ValueId;
+        let in_reg = |v: ValueId| matches!(alloc.places[v as usize], Place::IntReg(_));
+        let (a, b) = (0..n)
+            .flat_map(|a| ((a + 1)..n).map(move |b| (a, b)))
+            .find(|&(a, b)| in_reg(a) && in_reg(b) && liveness.interfere(func, a, b))
+            .expect("two register values live together");
+        let mut shared = alloc.places.clone();
+        shared[b as usize] = shared[a as usize];
+        let text = check(&shared).expect_err("two live values in one place pass");
+        assert!(text.contains("interference:"), "{text}");
+        let across = liveness.values_live_after(func, &|inst| inst.call_conv().is_some());
+        let (site, kept) = across.first().expect("a call");
+        let v = (kept.iter().copied())
+            .find(|v| v != site && in_reg(*v))
+            .expect("a register value across the call");
+        let mut clobbered = alloc.places.clone();
+        clobbered[v as usize] = Place::IntReg(banks.caller_gprs[0]);
+        let text = check(&clobbered).expect_err("a caller-saved value across a call passes");
+        assert!(text.contains("cross-call: v"), "{text}");
+        // The call's lowering takes the scratch pair without asking who
+        // holds it: an operand there is one it would overwrite.
+        let mut operand = None;
+        for_each_operand(&func.insts[*site as usize], |op| {
+            if operand.is_none() && in_reg(op) && !kept.contains(&op) {
+                operand = Some(op);
+            }
+        });
+        let mut taken = alloc.places.clone();
+        taken[operand.expect("a register operand") as usize] = Place::IntReg(X86_SCRATCH_PAIR[0]);
+        let text = check(&taken).expect_err("a call operand in the scratch pair passes");
+        assert!(
+            text.contains("scratch: v") && text.contains("of the scratch pair"),
+            "{text}"
+        );
+    }
+
+    /// A reader that takes a floating load as its memory operand addresses
+    /// the load there, so its site reads the load's address: a scratch the
+    /// site takes to reload a spilled index is not the base's register.
+    #[test]
+    fn a_folded_load_s_address_is_read_at_its_reader() {
+        let target = Target::LinuxX64;
+        let src = "float f(const float *t, float *o, int n, unsigned k) {\n\
+                   for (int i = 0; i < n; i++) o[i] = o[i] * t[(k + i) & 255];\n\
+                   return o[0]; }\n\
+                   int main(void) { return 0; }\n";
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &Compiler::with_target(src.into(), target)
+                .compile()
+                .expect("compile"),
+            target,
+            true,
+            true,
+        )
+        .expect("produce_ssa_funcs");
+        let func = funcs.iter().find(|f| f.name == "f").expect("f");
+        let alloc = with_default_registers(|| super::allocate(func, target, FixedRegs::NONE));
+        let reads = operands_read(func, &alloc.use_counts);
+        let liveness = super::super::liveness::Liveness::compute_reading(func, reads);
+        let (load, reader) = fp_memory_loads(func, &alloc.use_counts, &alloc.folded.fp_literals)
+            .next()
+            .expect("a folded load");
+        let mut address = None;
+        for_each_operand(&func.insts[load as usize], |op| {
+            address.get_or_insert(op);
+        });
+        let address = address.expect("the load's address");
+        let first = X86_SCRATCH_PAIR[0];
+        let reg = |v: ValueId| (v == address).then_some(first);
+        let masks = scratch_site_masks(
+            func,
+            &liveness,
+            (&alloc.use_counts, &alloc.folded.fp_literals),
+            &reg,
+        );
+        assert_ne!(
+            masks.touched[reader as usize] & 1 << first,
+            0,
+            "the reader v{reader} of v{load} leaves its address's register free"
+        );
+    }
+
+    /// A value in the scratch pair at a site whose own values leave it
+    /// fewer than two scratch registers is what the allocation rounds end
+    /// without; the check reports one.
+    #[cfg(any(feature = "codegen_test", debug_assertions))]
+    #[test]
+    fn the_allocation_check_reports_a_value_in_the_pair_at_a_starved_site() {
+        let target = Target::LinuxX64;
+        let names: Vec<String> = (0..12).map(|i| alloc::format!("v{i}")).collect();
+        let loads: String = (names.iter().enumerate())
+            .map(|(i, n)| alloc::format!("long {n} = p[{i}]; "))
+            .collect();
+        let src = alloc::format!(
+            "long f(long *p) {{ {loads}return ({}) ^ ({}); }}\n\
+             int main(void) {{ return 0; }}\n",
+            names.join(" + "),
+            names.join(" * ")
+        );
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &Compiler::with_target(src, target)
+                .compile()
+                .expect("compile"),
+            target,
+            true,
+            true,
+        )
+        .expect("produce_ssa_funcs");
+        let func = funcs.iter().find(|f| f.name == "f").expect("f");
+        // The whole register file, whatever caps the run sets: the pair is
+        // reached only past the other registers.
+        let whole = || super::allocate(func, target, FixedRegs::NONE);
+        let mut alloc = with_pool_size_override(usize::MAX, usize::MAX, whole);
+        check_scratch_sites(func, target, &alloc);
+        let in_pair = |p: &Place| matches!(p, Place::IntReg(r) if X86_SCRATCH_PAIR.contains(r));
+        let v = (alloc.places.iter().enumerate())
+            .find(|(v, p)| in_pair(p) && produces_value(&func.insts[*v]))
+            .map(|(v, _)| v)
+            .expect("twelve values live at once reach the pair");
+        // Every register read or written at the site: no scratch is left.
+        alloc.scratch_sites.as_mut().expect("sites").masks.touched[v] = u16::MAX;
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check_scratch_sites(func, target, &alloc)
+        }));
+        let text = stopped.expect_err("a starved site passes");
+        let text = text
+            .downcast_ref::<alloc::string::String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(text.contains("fewer than two scratch registers"), "{text}");
+    }
+
+    /// A definition the emit skips writes no register: homed in the
+    /// incoming register of a parameter read placed after it, it clobbers
+    /// nothing, where the same definition with a reader does. A dead
+    /// member of a class holds the class's register this way.
+    #[cfg(any(feature = "codegen_test", debug_assertions))]
+    #[test]
+    fn the_allocation_check_counts_no_write_for_a_skipped_definition() {
+        let target = Target::LinuxX64;
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let add = |lhs, rhs| Inst::Binop {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        };
+        // v1 is the definition. v2 is read, which ends the entry read run,
+        // so v3 is placed at its own position.
+        let build = |read: bool| {
+            let mut insts = vec![param(0), Inst::Imm(5), Inst::Imm(9), param(1)];
+            insts.extend([add(0, 3), add(4, 2)]);
+            if read {
+                insts.push(add(5, 1));
+            }
+            let n = insts.len();
+            FunctionSsa {
+                name: "f".into(),
+                n_params: 2,
+                inst_src: vec![crate::c5::ir::InstSrc::default(); n],
+                f32_values: vec![false; n].into(),
+                blocks: vec![crate::c5::ir::Block {
+                    start_pc: 0,
+                    term_src: Default::default(),
+                    inst_range: 0..n as u32,
+                    terminator: Terminator::Return(Some(n as u32 - 1)),
+                }]
+                .into(),
+                insts: insts.into(),
+                ..Default::default()
+            }
+        };
+        let verdict = |read: bool| {
+            let func = build(read);
+            let alloc =
+                with_pool_size_override(1, 1, || super::allocate(&func, target, FixedRegs::NONE));
+            let (_, incoming) = incoming_reg(&param_incoming_plan(&func, target), &func.insts[3])
+                .expect("an incoming register");
+            let mut places = alloc.places.clone();
+            places[1] = Place::IntReg(incoming);
+            let reads = operands_read(&func, &alloc.use_counts);
+            let fp_const = fp_constants(&func, target, &reads);
+            let liveness = super::super::liveness::Liveness::compute_reading(&func, reads);
+            let banks = RegBanks::new(target, FixedRegs::NONE);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check_allocation(
+                    &func,
+                    &places,
+                    (target, &banks),
+                    &liveness,
+                    &fp_const,
+                    &alloc.use_counts,
+                    (&|_, _| false, &alloc.call_saves),
+                )
+            }))
+            .map_err(|m| {
+                m.downcast_ref::<alloc::string::String>()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+        };
+        let text = verdict(true).expect_err("a read definition in the incoming register passes");
+        assert!(text.contains("param-shuffle-clobber: v1"), "{text}");
+        assert_eq!(verdict(false), Ok(()));
     }
 
     /// A callee-saved register an inline-asm block writes rides the
@@ -7932,7 +8741,7 @@ int main(void) { return 0; }
                 } => {
                     volatile_loads += 1;
                     assert!(
-                        !super::super::emit_common::is_dead_pure(inst, v as ValueId, &alloc),
+                        !super::super::emit_common::is_dead_pure(main, v as ValueId, &alloc),
                         "volatile Load v{v} must not be skipped as dead"
                     );
                     assert_ne!(
@@ -7943,7 +8752,7 @@ int main(void) { return 0; }
                 Inst::LoadLocal { volatile: true, .. } => {
                     volatile_loads += 1;
                     assert!(
-                        !super::super::emit_common::is_dead_pure(inst, v as ValueId, &alloc),
+                        !super::super::emit_common::is_dead_pure(main, v as ValueId, &alloc),
                         "volatile LoadLocal v{v} must not be skipped as dead"
                     );
                 }
@@ -7984,19 +8793,21 @@ int main(void) { return 0; }
                 },
                 Inst::ImmExtCode(0),
                 Inst::Imm(0),
-            ],
+            ]
+            .into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..6,
-                terminator: Terminator::Return(5),
-                exit_acc: 5,
-            }],
+                terminator: Terminator::Return(Some(5)),
+            }]
+            .into(),
             ..Default::default()
         };
         let alloc = allocate(&f, Target::LinuxX64);
         for v in [0usize, 1, 3, 4] {
             assert!(
-                super::super::emit_common::is_dead_pure(&f.insts[v], v as ValueId, &alloc),
+                super::super::emit_common::is_dead_pure(&f, v as ValueId, &alloc),
                 "v{v} is dead and pure, so emit must skip it: {:?}",
                 f.insts[v]
             );
@@ -8018,7 +8829,7 @@ int main(void) { return 0; }
         let f = FunctionSsa {
             n_params: 2,
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
+            f32_values: vec![false; n].into(),
             insts: vec![
                 Inst::ParamRef {
                     idx: 0,
@@ -8043,19 +8854,24 @@ int main(void) { return 0; }
                     lhs: 1,
                     rhs: 2,
                 },
-            ],
+            ]
+            .into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
-                terminator: Terminator::Return(4),
-                exit_acc: 4,
-            }],
+                terminator: Terminator::Return(Some(4)),
+            }]
+            .into(),
             ..Default::default()
         };
         for target in [Target::LinuxAarch64, Target::LinuxX64] {
             let alloc = allocate(&f, target);
             assert_eq!(alloc.use_counts[3], 0, "{target:?}: the Shr is unread");
-            assert_eq!(alloc.sxtw_source[3], NO_VALUE, "{target:?}: no fold");
+            assert_eq!(
+                alloc.selection.sxtw_source[3], NO_VALUE,
+                "{target:?}: no fold"
+            );
             assert_eq!(alloc.use_counts[2], 1, "{target:?}: the add reads the Shl");
         }
     }
@@ -8087,13 +8903,14 @@ int main(void) { return 0; }
         }
         let n = insts.len() as u32;
         let f = FunctionSsa {
-            insts,
+            insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
-                terminator: Terminator::Return(acc),
-                exit_acc: acc,
-            }],
+                terminator: Terminator::Return(Some(acc)),
+            }]
+            .into(),
             ..Default::default()
         };
         (f, dead)
@@ -8150,9 +8967,7 @@ int main(void) { return 0; }
         let alloc = with_pool_size_override(2, 2, || allocate(&f, Target::LinuxX64));
         assert_eq!(alloc.places[dead as usize], Place::None);
         let live_end = (f.insts.iter().enumerate())
-            .filter(|&(v, inst)| {
-                !super::super::emit_common::is_dead_pure(inst, v as ValueId, &alloc)
-            })
+            .filter(|&(v, _)| !super::super::emit_common::is_dead_pure(&f, v as ValueId, &alloc))
             .filter_map(|(v, _)| match alloc.places[v] {
                 Place::Spill(s) => Some(s + 1),
                 _ => None,
@@ -8170,15 +8985,15 @@ int main(void) { return 0; }
         let alloc =
             with_pool_size_override(usize::MAX, usize::MAX, || allocate(&f, Target::LinuxX64));
         assert!(
-            super::super::emit_common::is_dead_pure(&f.insts[dead as usize], dead, &alloc),
+            super::super::emit_common::is_dead_pure(&f, dead, &alloc),
             "the unread shift must be dead-pure"
         );
         assert_eq!(alloc.places[dead as usize], Place::None);
         for &r in &alloc.gpr_used {
             assert!(
-                f.insts.iter().enumerate().any(|(v, inst)| {
+                f.insts.iter().enumerate().any(|(v, _)| {
                     alloc.places[v] == Place::IntReg(r)
-                        && !super::super::emit_common::is_dead_pure(inst, v as ValueId, &alloc)
+                        && !super::super::emit_common::is_dead_pure(&f, v as ValueId, &alloc)
                 }),
                 "gpr {r} in the save list with no emitted writer"
             );
@@ -8327,7 +9142,7 @@ int main(void) { return 0; }
         for path in ["tests/fixtures/c/c4.c", "tests/fixtures/c/quicksort.c"] {
             for f in lift(path) {
                 assert_eq!(
-                    block_frequencies(&f),
+                    frequencies_of(&f),
                     frequencies_by_walking(&f),
                     "{path}: {}",
                     f.name
@@ -8338,7 +9153,6 @@ int main(void) { return 0; }
 
     /// Function `f` of `src` lifted for `target`, its vector and scalar
     /// locals promoted.
-    #[cfg(not(debug_assertions))]
     fn promoted(src: &str, target: Target) -> FunctionSsa {
         let program =
             Compiler::with_target(format!("{src}int main(void) {{ return 0; }}\n"), target)
@@ -8412,69 +9226,75 @@ int main(void) { return 0; }
         bound: f64,
         run: impl Fn(&mut FunctionSsa),
     ) {
-        let (mut t1, mut tn) = (core::time::Duration::MAX, core::time::Duration::MAX);
-        for _ in 0..8 {
-            t1 = t1.min(cpu_cost(small, times, &run));
-            tn = tn.min(cpu_cost(large, 1, &run));
-        }
-        let growth = tn.as_secs_f64() * f64::from(times) / t1.as_secs_f64();
+        let growth = crate::c5::tests::cpu_growth(
+            (8, times),
+            || cpu_cost(small, times, &run),
+            || cpu_cost(large, 1, &run),
+        );
         assert!(
             growth < bound,
-            "{what}: {t1:?}, {times} times the input {tn:?} ({growth:.1}x)"
+            "{what}: {times} times the input took {growth:.1}x"
         );
     }
 
-    /// Allocation time grows with the blocks, not their square: sixteen
-    /// times the conditional updates take under sixty-four times as long
-    /// (26-33 alone, 33-39 beside the rest of the suite), where a walk per
-    /// block up the dominator chain took a hundred alone.
-    /// Release-only: the debug assertions' cost is not the allocator's.
-    #[test]
+    /// The tests that time a pass against a larger input; the test runner
+    /// runs them apart from the rest, one at a time.
     #[cfg(not(debug_assertions))]
-    fn allocation_time_grows_with_the_blocks_not_their_square() {
-        for target in [Target::LinuxX64, Target::LinuxAarch64] {
-            let (small, large) = (
-                promoted(&conditional_updates(1000), target),
-                promoted(&conditional_updates(16000), target),
-            );
-            let what = format!("{target:?} updates");
-            assert_scales(&what, (&small, &large, 16), 64.0, |f| {
-                core::hint::black_box(super::allocate(f, target, FixedRegs::NONE));
-            });
-        }
-    }
+    mod scaling {
+        use super::*;
 
-    /// Allocation time grows with the values live at once, not their
-    /// square, through the -O0 allocation and the -O one with its hoisting
-    /// and range-splitting retries, on both targets, for scalars and
-    /// vectors: eight times the values take under twenty-four times as
-    /// long (7-10 alone, 4-12 beside the rest of the suite), where an edge
-    /// per pair of them took fifty-eight. Past [`CROWD_BOUND`] values the
-    /// graph has no edge per pair. Release-only: the debug assertions' cost
-    /// is not the allocator's.
-    #[test]
-    #[cfg(not(debug_assertions))]
-    fn allocation_time_grows_with_the_values_live_at_once_not_their_square() {
-        for target in [Target::LinuxX64, Target::LinuxAarch64] {
-            for vector in [false, true] {
+        /// Allocation time grows with the blocks, not their square: sixteen
+        /// times the conditional updates take under sixty-four times as long
+        /// (26-33 alone, 33-39 beside the rest of the suite), where a walk per
+        /// block up the dominator chain took a hundred alone.
+        /// Release-only: the debug assertions' cost is not the allocator's.
+        #[test]
+        #[cfg(not(debug_assertions))]
+        fn allocation_time_grows_with_the_blocks_not_their_square() {
+            for target in [Target::LinuxX64, Target::LinuxAarch64] {
                 let (small, large) = (
-                    promoted(&values_live_at_once(250, vector), target),
-                    promoted(&values_live_at_once(2000, vector), target),
+                    promoted(&conditional_updates(1000), target),
+                    promoted(&conditional_updates(16000), target),
                 );
-                let what = format!("{target:?} vector={vector}");
-                let pair = (&small, &large, 8);
-                assert_scales(&format!("{what} -O0"), pair, 24.0, |f| {
-                    core::hint::black_box(super::allocate(f, target, FixedRegs::NONE));
+                let what = format!("{target:?} updates");
+                assert_scales(&what, (&small, &large, 16), 64.0, |f| {
+                    core::hint::black_box(super::super::allocate(f, target, FixedRegs::NONE));
                 });
-                assert_scales(&format!("{what} -O"), pair, 24.0, |f| {
-                    core::hint::black_box(super::super::licm::allocate_hoisted(
-                        f,
-                        target,
-                        FixedRegs::NONE,
-                        0,
-                        &[],
-                    ));
-                });
+            }
+        }
+
+        /// Allocation time grows with the values live at once, not their
+        /// square, through the -O0 allocation and the -O one with its hoisting
+        /// and range-splitting retries, on both targets, for scalars and
+        /// vectors: eight times the values take under twenty-four times as
+        /// long (7-10 alone, 4-12 beside the rest of the suite), where an edge
+        /// per pair of them took fifty-eight. Past [`CROWD_BOUND`] values the
+        /// graph has no edge per pair. Release-only: the debug assertions' cost
+        /// is not the allocator's.
+        #[test]
+        #[cfg(not(debug_assertions))]
+        fn allocation_time_grows_with_the_values_live_at_once_not_their_square() {
+            for target in [Target::LinuxX64, Target::LinuxAarch64] {
+                for vector in [false, true] {
+                    let (small, large) = (
+                        promoted(&values_live_at_once(250, vector), target),
+                        promoted(&values_live_at_once(2000, vector), target),
+                    );
+                    let what = format!("{target:?} vector={vector}");
+                    let pair = (&small, &large, 8);
+                    assert_scales(&format!("{what} -O0"), pair, 24.0, |f| {
+                        core::hint::black_box(super::super::allocate(f, target, FixedRegs::NONE));
+                    });
+                    assert_scales(&format!("{what} -O"), pair, 24.0, |f| {
+                        core::hint::black_box(super::super::super::licm::allocate_hoisted(
+                            f,
+                            target,
+                            FixedRegs::NONE,
+                            0,
+                            &[],
+                        ));
+                    });
+                }
             }
         }
     }
@@ -8482,7 +9302,6 @@ int main(void) { return 0; }
     /// `n` values live across a loop whose body defines `n` more from them
     /// and folds both into a sum, in an order that keeps them live together,
     /// so the loop stages its spills through scratch on every iteration.
-    #[cfg(not(debug_assertions))]
     fn values_live_across_a_loop(n: usize) -> String {
         let mut s = String::from("unsigned long f(const unsigned long *p, int n) {\n");
         for k in 0..n {
@@ -8530,6 +9349,29 @@ int main(void) { return 0; }
         assert!(ratio < 24.0, "x86-64 {tx:?}, AArch64 {ta:?} ({ratio:.1}x)");
     }
 
+    /// The statistics count an allocation's colorings: more than one on
+    /// x86-64 for values living across a loop through sites starved of
+    /// scratch, one on AArch64, where no site is.
+    #[test]
+    fn the_statistics_count_each_coloring() {
+        let src = values_live_across_a_loop(200);
+        let colorings = |f: &FunctionSsa, target: Target| {
+            let before = ROUND_WORK.with(|c| c.get().1);
+            with_default_registers(|| super::allocate(f, target, FixedRegs::NONE));
+            ROUND_WORK.with(|c| c.get().1) - before
+        };
+        let before = super::allocation_stats();
+        let x86 = colorings(&promoted(&src, Target::LinuxX64), Target::LinuxX64);
+        let a64 = colorings(&promoted(&src, Target::LinuxAarch64), Target::LinuxAarch64);
+        let after = super::allocation_stats();
+        assert!(x86 > 1 && a64 == 1, "x86-64 {x86}, AArch64 {a64}");
+        assert!(x86 as usize <= SCRATCH_ROUNDS + 1);
+        // Other tests allocate meanwhile, so the totals grow by at least as much.
+        assert!(after.allocations >= before.allocations + 2);
+        assert!(after.rounds >= before.rounds + (x86 + a64) as usize);
+        assert!(after.most_rounds >= x86 as usize);
+    }
+
     /// Allocate every function in c4.c. Exercises the cross-block
     /// vstack threading + spill paths. We don't assert the
     /// spill_count -- only that the allocator terminates and
@@ -8551,13 +9393,13 @@ int main(void) { return 0; }
                 // reads in place, takes none either: the call's marshaling does.
                 // Nor does a value the emitters skip.
                 let kind = result_kind(&f.insts[i]);
-                let read_by_call = alloc.call_set.contains_key(&(i as u32))
-                    || alloc.stack_load.contains_key(&(i as u32));
+                let read_by_call = alloc.folded.call_set.contains_key(&(i as u32))
+                    || alloc.folded.stack_load.contains_key(&(i as u32));
                 if read_by_call {
                     assert_eq!(*p, Place::None, "inst {i} is read by its call");
                     continue;
                 }
-                if super::super::emit_common::is_dead_pure(&f.insts[i], i as ValueId, &alloc) {
+                if super::super::emit_common::is_dead_pure(f, i as ValueId, &alloc) {
                     continue;
                 }
                 let dead_dst = alloc.use_counts.get(i).copied().unwrap_or(0) == 0
@@ -8794,6 +9636,27 @@ int main(void) { return 0; }
         }
     }
 
+    /// An allocation computes what only emission reads when it is prepared
+    /// for emission, and once: a trial that LICM or range splitting weighs
+    /// and drops never does.
+    #[test]
+    fn the_emit_only_analyses_wait_for_emission() {
+        use crate::c5::codegen::ssa::build::SsaBuilder;
+        let mut b = SsaBuilder::new(0, 0, false);
+        let k = b.imm(7);
+        b.return_(k);
+        let func = b.finish();
+        for target in [Target::LinuxX64, Target::LinuxAarch64] {
+            let alloc = allocate(&func, target);
+            assert!(alloc.emit_only.get().is_none(), "{target:?}");
+            alloc.prepare_emit(&func, target);
+            let first = alloc.emit_only.get().map(|e| e as *const EmitOnly);
+            alloc.prepare_emit(&func, target);
+            assert!(first.is_some(), "{target:?}");
+            assert_eq!(alloc.emit_only.get().map(|e| e as *const EmitOnly), first);
+        }
+    }
+
     /// `Inst::Mcpy { dst, src, size }` yields its `dst` pointer. Unread,
     /// the value takes no place and the emit propagates nothing; read,
     /// and with `dst` dying at the copy, it reuses `dst`'s register so
@@ -8802,44 +9665,46 @@ int main(void) { return 0; }
     /// never overwrites it.
     #[test]
     fn mcpy_dst_coalesce_fires_when_dst_dies_at_mcpy() {
-        use crate::c5::codegen::ssa::build::SsaBuilder;
+        super::with_default_registers(|| {
+            use crate::c5::codegen::ssa::build::SsaBuilder;
 
-        let targets = [
-            Target::MacOSAarch64,
-            Target::LinuxAarch64,
-            Target::WindowsAarch64,
-            Target::LinuxX64,
-            Target::WindowsX64,
-        ];
-        let mut b = SsaBuilder::new(0, 0, false);
-        let v_dst = b.imm(0x2000);
-        let v_src = b.imm(0x3000);
-        let v_copy = b.mcpy(v_dst, v_src, 8, 8);
-        let v_zero = b.imm(0);
-        b.return_(v_zero);
-        let unread = b.finish();
-        for target in targets {
-            let alloc = allocate(&unread, target);
-            assert_eq!(
-                alloc.places[v_copy as usize],
-                Place::None,
-                "an unread Mcpy result takes no place on {target:?}",
-            );
-        }
+            let targets = [
+                Target::MacOSAarch64,
+                Target::LinuxAarch64,
+                Target::WindowsAarch64,
+                Target::LinuxX64,
+                Target::WindowsX64,
+            ];
+            let mut b = SsaBuilder::new(0, 0, false);
+            let v_dst = b.imm(0x2000);
+            let v_src = b.imm(0x3000);
+            let v_copy = b.mcpy(v_dst, v_src, 8, 8);
+            let v_zero = b.imm(0);
+            b.return_(v_zero);
+            let unread = b.finish();
+            for target in targets {
+                let alloc = allocate(&unread, target);
+                assert_eq!(
+                    alloc.places[v_copy as usize],
+                    Place::None,
+                    "an unread Mcpy result takes no place on {target:?}",
+                );
+            }
 
-        let mut b = SsaBuilder::new(0, 0, false);
-        let v_dst = b.imm(0x2000);
-        let v_src = b.imm(0x3000);
-        let v_copy = b.mcpy(v_dst, v_src, 8, 8);
-        b.return_(v_copy);
-        let read = b.finish();
-        for target in targets {
-            let alloc = allocate(&read, target);
-            assert_eq!(
-                alloc.places[v_copy as usize], alloc.places[v_dst as usize],
-                "Mcpy result should reuse v_dst's freed register on {target:?}",
-            );
-        }
+            let mut b = SsaBuilder::new(0, 0, false);
+            let v_dst = b.imm(0x2000);
+            let v_src = b.imm(0x3000);
+            let v_copy = b.mcpy(v_dst, v_src, 8, 8);
+            b.return_(v_copy);
+            let read = b.finish();
+            for target in targets {
+                let alloc = allocate(&read, target);
+                assert_eq!(
+                    alloc.places[v_copy as usize], alloc.places[v_dst as usize],
+                    "Mcpy result should reuse v_dst's freed register on {target:?}",
+                );
+            }
+        })
     }
 
     /// A loop header `phi(v_init, v_back)` with `v_back` defined in the
@@ -8877,34 +9742,37 @@ int main(void) { return 0; }
         let blocks = alloc::vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..2,
                 terminator: Terminator::Bz {
                     cond: 1,
                     target: 3,
                     fall_through: 2,
                 },
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 2..4,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 3,
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 4..4,
-                terminator: Terminator::Return(1),
-                exit_acc: 1,
+                terminator: Terminator::Return(Some(1)),
             },
         ];
         let func = FunctionSsa {
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -8932,10 +9800,11 @@ int main(void) { return 0; }
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; insts.len()].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -8947,9 +9816,9 @@ int main(void) { return 0; }
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -8964,8 +9833,8 @@ int main(void) { return 0; }
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -9068,17 +9937,18 @@ int main(void) { return 0; }
         let n = insts.len();
         FunctionSsa {
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; n].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
-            insts,
+            insts: insts.into(),
             blocks: alloc::vec![crate::c5::ir::Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
-                terminator: Terminator::Return(NO_VALUE),
-                exit_acc: NO_VALUE,
-            }],
+                terminator: Terminator::Return(None),
+            }]
+            .into(),
             ..FunctionSsa::default()
         }
     }
@@ -9161,6 +10031,9 @@ int main(void) { return 0; }
     fn func_with(insts: Vec<Inst>, blocks: Vec<super::super::super::ir::Block>) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -9188,10 +10061,11 @@ int main(void) { return 0; }
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: vec![false; n].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -9203,9 +10077,9 @@ int main(void) { return 0; }
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -9220,8 +10094,8 @@ int main(void) { return 0; }
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -9239,25 +10113,25 @@ int main(void) { return 0; }
             vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..n,
                     terminator: Terminator::Bz {
                         cond,
                         target: 1,
                         fall_through: 2,
                     },
-                    exit_acc: cond,
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: n..n,
-                    terminator: Terminator::Return(NO_VALUE),
-                    exit_acc: NO_VALUE,
+                    terminator: Terminator::Return(None),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: n..n,
-                    terminator: Terminator::Return(NO_VALUE),
-                    exit_acc: NO_VALUE,
+                    terminator: Terminator::Return(None),
                 },
             ],
         )
@@ -9278,18 +10152,21 @@ int main(void) { return 0; }
     fn indirect_call_target_is_read_once() {
         let call = Inst::CallIndirect {
             target: 0,
-            args: vec![1],
             callee_variadic: false,
-            fixed_args: 1,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: vec![1],
+                fixed_args: 1,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         };
         let f = branch_func(vec![load_i64(), load_i64(), call], 2);
         assert_eq!(compute_use_counts(&f)[..2], [1, 1]);
@@ -9335,25 +10212,25 @@ int main(void) { return 0; }
         let blocks = vec![
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 1..6,
                 terminator: Terminator::Bz {
                     cond: 5,
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 5,
             },
             Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 6..6,
-                terminator: Terminator::Return(3),
-                exit_acc: 3,
+                terminator: Terminator::Return(Some(3)),
             },
         ];
         let f = func_with(insts, blocks);
@@ -9403,9 +10280,9 @@ int main(void) { return 0; }
             )
         };
         let a64 = allocate(&build(), Target::LinuxAarch64);
-        assert!(a64.branch_fused[1]);
+        assert!(a64.selection.branch_fused[1]);
         let x64 = allocate(&build(), Target::LinuxX64);
-        assert!(!x64.branch_fused[1]);
+        assert!(!x64.selection.branch_fused[1]);
     }
 
     /// A zero that only a store reads is written from the store's
@@ -9426,8 +10303,8 @@ int main(void) { return 0; }
             1,
         );
         let x64 = allocate(&func, Target::LinuxX64);
-        assert!(x64.imm_store[3] && x64.is_unread(2));
-        assert!(x64.branch_fused[1]);
+        assert!(x64.folded.imm_store[3] && x64.is_unread(2));
+        assert!(x64.selection.branch_fused[1]);
     }
 
     /// One block storing `insts`' values and returning `ret`.
@@ -9438,9 +10315,9 @@ int main(void) { return 0; }
             insts,
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
-                terminator: Terminator::Return(ret),
-                exit_acc: NO_VALUE,
+                terminator: Terminator::Return(Some(ret)),
             }],
         )
     }
@@ -9496,7 +10373,7 @@ int main(void) { return 0; }
         };
         let x64 = allocate(&build(), Target::LinuxX64);
         for (store, imm) in [(2, 1), (4, 3), (6, 5), (8, 7), (10, 9), (12, 11), (14, 13)] {
-            assert!(x64.imm_store[store], "store v{store}");
+            assert!(x64.folded.imm_store[store], "store v{store}");
             assert!(x64.is_unread(imm), "v{imm}");
             assert_eq!(
                 x64.places[imm as usize],
@@ -9504,11 +10381,12 @@ int main(void) { return 0; }
                 "v{imm} holds a place"
             );
         }
-        assert!(x64.imm_store[15]);
+        assert!(x64.folded.imm_store[15]);
         // AArch64 has no store immediate, but reads zero out of xzr / wzr,
         // so the F64 store of `Imm(0)` is the one store it marks.
         let a64 = allocate(&build(), Target::LinuxAarch64);
         let marked: alloc::vec::Vec<usize> = a64
+            .folded
             .imm_store
             .iter()
             .enumerate()
@@ -9555,7 +10433,7 @@ int main(void) { return 0; }
         f.f32_values[7] = true;
         let x64 = allocate(&f, Target::LinuxX64);
         for store in [2, 4, 6, 8, 10, 12, 14, 16, 18, 19] {
-            assert!(!x64.imm_store[store], "store v{store}");
+            assert!(!x64.folded.imm_store[store], "store v{store}");
         }
         for imm in [1, 3, 5, 7, 9, 11, 13, 15, 17] {
             assert!(!x64.is_unread(imm), "v{imm}");
@@ -9565,7 +10443,7 @@ int main(void) { return 0; }
         // no single-register form at all.
         let a64 = allocate(&f, Target::LinuxAarch64);
         for store in [2, 4, 6, 8, 10, 12, 14, 16, 18, 19] {
-            assert!(!a64.imm_store[store], "store v{store}");
+            assert!(!a64.folded.imm_store[store], "store v{store}");
         }
     }
 
@@ -9789,17 +10667,20 @@ int main(void) { return 0; }
                 local_i64(2),
                 Inst::Call {
                     target_pc: 0,
-                    args: Vec::new(),
-                    fixed_args: 0,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: Vec::new(),
+                        fixed_args: 0,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new(),
+                    }
+                    .into(),
                 },
                 Inst::Binop {
                     op: BinOp::Add,
@@ -9950,17 +10831,20 @@ int main(void) { return 0; }
             );
             let call = Inst::Call {
                 target_pc: 0,
-                args: Vec::new(),
-                fixed_args: 0,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: Vec::new(),
+                    fixed_args: 0,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new(),
+                }
+                .into(),
             };
             let func = store_func(
                 vec![
@@ -10022,17 +10906,20 @@ int main(void) { return 0; }
         let bin = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
         let call = Inst::Call {
             target_pc: 0,
-            args: Vec::new(),
-            fixed_args: 0,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: Vec::new(),
+                fixed_args: 0,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         };
         let part = |slot| Inst::RetPart {
             slot,
@@ -10161,15 +11048,12 @@ int main(void) { return 0; }
     /// nothing.
     #[test]
     fn register_parts_take_their_abi_registers() {
-        use crate::c5::ir::FpMask;
-        let mut fp_mask = FpMask::EMPTY;
-        fp_mask.set(1);
         assert_eq!(
-            agg_part_regs(&fp_mask, 2, agg_return_regs(Target::LinuxX64)),
+            agg_part_regs(0b10, 2, agg_return_regs(Target::LinuxX64)),
             alloc::vec![(false, X86_RAX), (true, 0)]
         );
         assert_eq!(
-            agg_part_regs(&FpMask::EMPTY, 2, agg_return_regs(Target::LinuxAarch64)),
+            agg_part_regs(0, 2, agg_return_regs(Target::LinuxAarch64)),
             alloc::vec![(false, 0), (false, 1)]
         );
         let src = "struct P { long a, b; }; struct P id(struct P v) { return v; }\n\
@@ -10211,7 +11095,7 @@ int main(void) { return 0; }
                         );
                     }
                 }
-                let Terminator::Return(r) = f.blocks[0].terminator else {
+                let Terminator::Return(Some(r)) = f.blocks[0].terminator else {
                     panic!("{target:?} {name}")
                 };
                 let Inst::AggParts { parts: ret, .. } = &f.insts[r as usize] else {
@@ -10251,8 +11135,12 @@ int main(void) { return 0; }
                 1,
             )
         };
-        assert!(allocate(&build(), Target::LinuxAarch64).branch_fused[1]);
-        assert!(!allocate(&build(), Target::LinuxX64).branch_fused[1]);
+        assert!(
+            allocate(&build(), Target::LinuxAarch64)
+                .selection
+                .branch_fused[1]
+        );
+        assert!(!allocate(&build(), Target::LinuxX64).selection.branch_fused[1]);
     }
 
     /// A mask the branch alone reads fuses into it: x86-64 tests it in
@@ -10280,7 +11168,7 @@ int main(void) { return 0; }
             }
             branch_func(insts, 1)
         };
-        let fused = |t, imm, between| allocate(&build(imm, between), t).branch_fused[1];
+        let fused = |t, imm, between| allocate(&build(imm, between), t).selection.branch_fused[1];
         assert!(fused(Target::LinuxAarch64, 4, false));
         assert!(!fused(Target::LinuxAarch64, 4, true));
         assert!(!fused(Target::LinuxAarch64, 6, false));
@@ -10304,7 +11192,7 @@ int main(void) { return 0; }
                 0,
             );
             f.low_word_tests = vec![low_word, false, false];
-            allocate(&f, Target::LinuxX64).branch_fused[0]
+            allocate(&f, Target::LinuxX64).selection.branch_fused[0]
         };
         assert!(build(LoadKind::I64, false));
         assert!(!build(LoadKind::I64, true));
@@ -10357,8 +11245,12 @@ int main(void) { return 0; }
                 1,
             )
         };
-        assert!(!allocate(&build(), Target::LinuxAarch64).branch_fused[1]);
-        assert!(!allocate(&build(), Target::LinuxX64).branch_fused[1]);
+        assert!(
+            !allocate(&build(), Target::LinuxAarch64)
+                .selection
+                .branch_fused[1]
+        );
+        assert!(!allocate(&build(), Target::LinuxX64).selection.branch_fused[1]);
     }
 
     /// FP comparisons fuse like the integer ones; the per-arch
@@ -10389,8 +11281,12 @@ int main(void) { return 0; }
                 2,
             )
         };
-        assert!(allocate(&build(), Target::LinuxAarch64).branch_fused[2]);
-        assert!(allocate(&build(), Target::LinuxX64).branch_fused[2]);
+        assert!(
+            allocate(&build(), Target::LinuxAarch64)
+                .selection
+                .branch_fused[2]
+        );
+        assert!(allocate(&build(), Target::LinuxX64).selection.branch_fused[2]);
     }
 
     /// A lifetime marker between the compare and its branch emits no code.
@@ -10409,7 +11305,7 @@ int main(void) { return 0; }
             1,
         );
         for target in [Target::LinuxAarch64, Target::LinuxX64] {
-            assert!(allocate(&f, target).branch_fused[1], "{target:?}");
+            assert!(allocate(&f, target).selection.branch_fused[1], "{target:?}");
         }
     }
 
@@ -10438,7 +11334,7 @@ int main(void) { return 0; }
         );
         for target in [Target::LinuxAarch64, Target::LinuxX64] {
             let alloc = allocate(&f, target);
-            assert!(alloc.branch_fused[1]);
+            assert!(alloc.selection.branch_fused[1]);
             assert_eq!(alloc.use_counts[1], 1);
             assert!(matches!(alloc.places[1], Place::IntReg(_)));
         }

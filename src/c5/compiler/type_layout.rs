@@ -18,9 +18,10 @@ use super::super::ir::AggDesc;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::{
-    UNSIGNED_BIT, is_floating_scalar, is_long_double_scalar, is_pointer_ty, is_struct_ty,
+    add_ptr_level, is_floating_scalar, is_long_double_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_type_start_token, pointee_size_no_struct, pointee_ty, strip_unsigned,
-    struct_id_of, struct_ptr_depth, struct_ty_for, usual_arith_common_ty,
+    struct_id_of, struct_ptr_depth, struct_ty_for, unsigned_ty, usual_arith_common_ty,
+    with_signedness_of,
 };
 use super::{StructDef, StructField};
 
@@ -41,14 +42,12 @@ impl Compiler {
             return self.structs[struct_id_of(ptr_ty)].size as i64;
         }
         let stripped = strip_unsigned(ptr_ty);
-        if stripped == (Ty::Long as i64) + (Ty::Ptr as i64) && self.target.is_windows() {
+        if stripped == add_ptr_level(Ty::Long as i64) && self.target.is_windows() {
             return 4;
         }
         // `long double *` strides by the storage size (16 on the wide
         // targets); deeper pointer levels stride by the pointer size.
-        if super::types::is_long_double_ty(ptr_ty)
-            && stripped == (Ty::Double as i64) + (Ty::Ptr as i64)
-        {
+        if super::types::is_long_double_ty(ptr_ty) && stripped == add_ptr_level(Ty::Double as i64) {
             return self.target.long_double().size() as i64;
         }
         pointee_size_no_struct(ptr_ty)
@@ -125,6 +124,28 @@ impl Compiler {
     }
 
     /// A fresh incomplete tag declared in the current scope.
+    /// The entry of the tag definition at the current `{` when a rewound
+    /// parse read it first, and whether the current scope still binds it.
+    pub(super) fn reread_tag_body(&self) -> Option<(usize, bool)> {
+        let &(id, _) = self.tag_bodies.get(&self.lex.tok_start())?;
+        let name = &self.structs[id].name;
+        let bound = name.is_empty() || self.find_tag_in_current_scope(name) == Some(id);
+        Some((id, bound))
+    }
+
+    /// Move the lexer past the `}` of the definition at the current `{`,
+    /// which a rewound parse read into the entry the current scope binds.
+    pub(super) fn skip_reread_tag_body(&mut self) {
+        let past = self.tag_bodies[&self.lex.tok_start()].1.clone();
+        self.restore_lex(past);
+    }
+
+    /// Record the definition whose `{` was at `at` and whose `}` the lexer
+    /// has just passed.
+    pub(super) fn record_tag_body(&mut self, at: usize, id: usize) {
+        self.tag_bodies.insert(at, (id, self.lex.snapshot()));
+    }
+
     pub(super) fn declare_tag(&mut self, name: &str, is_union: bool, is_enum: bool) -> usize {
         self.structs
             .push(StructDef::incomplete_tag(name, is_union, is_enum));
@@ -177,14 +198,14 @@ impl Compiler {
                 _ => Ty::Double as i64,
             });
         }
-        let unsigned = ty & UNSIGNED_BIT;
-        Ok(match bytes {
-            1 => Ty::Char as i64 | unsigned,
-            2 => Ty::Short as i64 | unsigned,
-            4 => Ty::Int as i64 | unsigned,
-            8 => Ty::LongLong as i64 | unsigned,
-            _ => self.builtin_int128_tag() | unsigned,
-        })
+        let base = match bytes {
+            1 => Ty::Char as i64,
+            2 => Ty::Short as i64,
+            4 => Ty::Int as i64,
+            8 => Ty::LongLong as i64,
+            _ => self.builtin_int128_tag(),
+        };
+        Ok(with_signedness_of(base, ty))
     }
 
     /// The ACLE SVE type the current identifier names on AArch64.
@@ -369,8 +390,8 @@ impl Compiler {
     /// array dimension rides `pending.typedef_base_array_size`, the
     /// same carrier an array-typedef base uses.
     pub(super) fn builtin_va_list_tag(&mut self) -> i64 {
-        let ptr = super::types::void_ty() + Ty::Ptr as i64;
-        let uint = Ty::Int as i64 | UNSIGNED_BIT;
+        let ptr = self.ptr_level(super::types::void_ty());
+        let uint = unsigned_ty(Ty::Int as i64);
         let (fields, size): (&[(&str, usize, i64)], usize) = match self.target {
             Target::LinuxX64 => (
                 &[
@@ -391,7 +412,7 @@ impl Compiler {
                 ],
                 32,
             ),
-            _ => return super::types::plain_char_ty(self.lex.char_signed) + Ty::Ptr as i64,
+            _ => return self.ptr_level(super::types::plain_char_ty(self.lex.char_signed)),
         };
         self.pending.set_base_array(1, Vec::new(), false);
         if let Some(id) = self
@@ -456,7 +477,7 @@ impl Compiler {
         let unsigned =
             saw_unsigned || self.symbols[self.lex.curr_id_idx].name.as_str() == "__uint128_t";
         let tag = self.builtin_int128_tag();
-        if unsigned { tag | UNSIGNED_BIT } else { tag }
+        if unsigned { unsigned_ty(tag) } else { tag }
     }
 
     /// True when `t` is the 128-bit `__int128` as a value (not a
@@ -485,7 +506,7 @@ impl Compiler {
     /// signedness, since it represents every value of that type.
     pub(super) fn arith_common_ty(&self, a: i64, b: i64) -> i64 {
         match (self.is_int128_ty(a), self.is_int128_ty(b)) {
-            (true, true) => a | (b & UNSIGNED_BIT),
+            (true, true) => with_signedness_of(a, b),
             (true, false) => a,
             (false, true) => b,
             (false, false) => usual_arith_common_ty(a, b, self.target),
@@ -508,9 +529,12 @@ impl Compiler {
     /// `ty` with its innermost element type made a vector of `n` bytes, each
     /// derivation keeping its qualifiers.
     fn vectorize_innermost(&mut self, ty: i64, n: i64) -> Result<i64, C5Error> {
-        use super::types::{DERIVATION_QUAL_MASK, ptr_depth_of};
-        let levels = ptr_depth_of(ty) * Ty::Ptr as i64;
-        let base = ty - levels;
+        use super::types::{
+            add_ptr_levels, derivation_quals, ptr_depth_of, strip_ptr_levels, with_quals,
+            without_derivation_quals,
+        };
+        let depth = ptr_depth_of(ty);
+        let base = strip_ptr_levels(ty);
         let array = is_struct_ty(base)
             .then(|| struct_id_of(base))
             .filter(|&id| self.structs[id].is_array);
@@ -529,9 +553,9 @@ impl Compiler {
             };
             let elem = self.vectorize_innermost(field.ty, n)?;
             let agg = self.array_agg_type(elem, &dims);
-            return Ok((agg + levels) | super::types::ptr_quals_over_array(ty, 0));
+            return Ok(add_ptr_levels(agg, depth) | super::types::ptr_quals_over_array(ty, 0));
         }
-        let elem = base & !DERIVATION_QUAL_MASK;
+        let elem = without_derivation_quals(base);
         use super::diag::Operand;
         let arithmetic = matches!(self.operand(elem), Operand::Integer | Operand::Floating);
         if !arithmetic || super::types::is_bool_ty(elem) {
@@ -541,7 +565,8 @@ impl Compiler {
                 alloc::format!("invalid vector element type `{t}`"),
             ));
         }
-        Ok((self.make_vector_type(elem, n) + levels) | (ty & DERIVATION_QUAL_MASK))
+        let vector = add_ptr_levels(self.make_vector_type(elem, n), depth);
+        Ok(with_quals(vector, derivation_quals(ty)))
     }
 
     /// `ty` with the pending `vector_size` and then `mode` attribute applied.
@@ -661,7 +686,7 @@ impl Compiler {
         let count: i64 = if unspecified {
             -1
         } else {
-            dims.iter().product()
+            dims.iter().fold(1, |n, &d| self.bounded_size(n, d))
         };
         let elem_size = self.size_of_type(elem_ty) as i64;
         let mut name = alloc::format!("__array_{}", elem_ty);
@@ -702,7 +727,7 @@ impl Compiler {
             size: if unspecified {
                 0
             } else {
-                (count * elem_size) as usize
+                self.bounded_size(count, elem_size) as usize
             },
             align: self.align_of_type(elem_ty),
             explicit_align: 0,
@@ -754,10 +779,10 @@ impl Compiler {
     /// ones, with the tag a declared `T (*)[N]` has.
     pub(super) fn array_value_ty(&mut self, elem_ty: i64, dims: &[i64]) -> i64 {
         if dims.len() < 2 {
-            return elem_ty + Ty::Ptr as i64;
+            return self.ptr_level(elem_ty);
         }
         let row = self.array_agg_type(elem_ty, &dims[1..]);
-        super::types::add_ptr_level(row | (elem_ty & super::types::VOLATILE_BIT))
+        self.ptr_level(super::types::with_volatile_bit_of(row, elem_ty))
     }
 
     /// The type of a variable-length array of `elem_ty` whose byte count the
@@ -857,7 +882,7 @@ impl Compiler {
     ) -> i64 {
         let dims = self.typedef_base_dims();
         let agg = self.array_agg_type(elem_ty, &dims);
-        (agg + ptr_levels * (Ty::Ptr as i64))
+        (self.ptr_levels(agg, ptr_levels))
             | super::types::ptr_quals_over_array(ty, super::types::ptr_depth_of(elem_ty))
     }
 
@@ -1247,8 +1272,11 @@ fn flatten_leaves(
     // object, not its lanes: both classify it by its whole width (System
     // V AMD64 psABI 3.2.3, AAPCS64 6.4.2 Stage C.1), so the traversal
     // stops here. At any other width neither has a vector rule and the
-    // lanes are the members.
-    if sd.is_vector && crate::c5::codegen::abi_classify::is_abi_vector_width(sd.size as u32) {
+    // lanes are the members, but for System V's 32-byte vector: SSE and
+    // three SSEUP eightbytes, a ymm register.
+    let whole = crate::c5::codegen::abi_classify::is_abi_vector_width(sd.size as u32)
+        || (sd.size == 32 && target == Target::LinuxX64);
+    if sd.is_vector && whole {
         out.push(FlatField {
             offset: base_off,
             size: sd.size as u32,

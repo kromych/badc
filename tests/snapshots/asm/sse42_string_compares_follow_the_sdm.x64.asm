@@ -31,17 +31,9 @@ Disassembly of section .text:
                	negq	%rax
                	testl	%edi, %edi
                	cmovgeq	%rdi, %rax
-               	andq	$0x1, %rsi
-               	movl	$0x8, %ecx
-               	movl	$0x10, %edx
-               	testq	%rsi, %rsi
-               	cmoveq	%rdx, %rcx
-               	cmpq	%rcx, %rax
-               	jle	<addr>
-               	movl	$0x8, %eax
                	movl	$0x10, %ecx
-               	testq	%rsi, %rsi
-               	cmoveq	%rcx, %rax
+               	cmpq	$0x10, %rax
+               	cmovgq	%rcx, %rax
                	retq
 
 <__badc_str_res>:

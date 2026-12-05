@@ -56,34 +56,6 @@ Disassembly of section .text:
                	b.lo	<addr>
                	ret
 
-<scalar_int>:
-               	mov	x0, #0x0                // =0
-               	ret
-
-<scalar_short>:
-               	mov	x0, #0x0                // =0
-               	ret
-
-<scalar_char>:
-               	mov	x0, #0x0                // =0
-               	ret
-
-<scalar_long>:
-               	mov	x0, #0x0                // =0
-               	ret
-
-<scalar_ptr>:
-               	mov	x0, #0x0                // =0
-               	ret
-
-<scalar_double>:
-               	mov	x0, #0x0                // =0
-               	ret
-
-<scalar_float>:
-               	mov	x0, #0x0                // =0
-               	ret
-
 <scalar_long_double>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
@@ -106,10 +78,6 @@ Disassembly of section .text:
                	bl	<addr>
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
-               	ret
-
-<array_sum>:
-               	mov	x0, #0x0                // =0
                	ret
 
 <array_bytes>:
@@ -183,8 +151,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	sxtw	x0, w0
-               	lsl	x1, x0, #3
+               	mov	x1, #0x128              // =296
                	add	x17, x1, #0xf
                	and	x17, x17, #0xfffffffffffffff0
                	mov	x0, sp
@@ -196,9 +163,7 @@ Disassembly of section .text:
                	subs	x17, x17, #0x1
                	b.ne	<addr>
                	mov	sp, x0
-               	add	x2, x1, #0x7
-               	and	x2, x2, #0xfffffffffffffff8
-               	add	x3, x0, x2
+               	add	x3, x0, #0x128
                	mov	x2, x0
                	cmp	x2, x3
                	b.hs	<addr>
@@ -240,28 +205,17 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
 
-<loop_block>:
-               	mov	x0, #0x0                // =0
-               	mov	x1, x0
-               	cmp	w1, #0x0
-               	csel	x0, x0, x0, ne
-               	add	x1, x1, #0x1
-               	cmp	w1, #0x2
-               	b.lt	<addr>
-               	ret
-
-<addressed_int>:
-               	mov	x0, #0x0                // =0
-               	ret
-
-<opted_out>:
-               	mov	x0, #0x0                // =0
-               	ret
-
 <main>:
                	str	x20, [sp, #-0x20]!
                	stp	x29, x30, [sp, #0x10]
                	add	x29, sp, #0x10
+               	bl	<addr>
+               	bl	<addr>
+               	bl	<addr>
+               	bl	<addr>
+               	bl	<addr>
+               	bl	<addr>
+               	bl	<addr>
                	bl	<addr>
                	bl	<addr>
                	mov	x20, x0
@@ -269,29 +223,6 @@ Disassembly of section .text:
                	bl	<addr>
                	add	x20, x20, x0
                	bl	<addr>
-               	bl	<addr>
-               	add	x20, x20, x0
-               	bl	<addr>
-               	bl	<addr>
-               	add	x20, x20, x0
-               	bl	<addr>
-               	bl	<addr>
-               	add	x20, x20, x0
-               	bl	<addr>
-               	bl	<addr>
-               	add	x20, x20, x0
-               	bl	<addr>
-               	bl	<addr>
-               	add	x20, x20, x0
-               	bl	<addr>
-               	bl	<addr>
-               	add	x20, x20, x0
-               	bl	<addr>
-               	bl	<addr>
-               	add	x20, x20, x0
-               	bl	<addr>
-               	bl	<addr>
-               	add	x20, x20, x0
                	bl	<addr>
                	bl	<addr>
                	add	x20, x20, x0
@@ -313,22 +244,12 @@ Disassembly of section .text:
                	bl	<addr>
                	add	x20, x20, x0
                	bl	<addr>
-               	mov	x0, #0x0                // =0
-               	bl	<addr>
-               	add	x20, x20, x0
                	bl	<addr>
                	bl	<addr>
-               	add	x20, x20, x0
                	bl	<addr>
-               	bl	<addr>
-               	add	x20, x20, x0
-               	bl	<addr>
-               	mov	x0, #0x3                // =3
-               	bl	<addr>
-               	add	x0, x20, x0
-               	cmp	w0, #0x64
+               	cmp	w20, #0x64
                	mov	x16, #0x64              // =100
-               	csel	x0, x16, x0, gt
+               	csel	x0, x16, x20, gt
                	ldp	x29, x30, [sp, #0x10]
                	ldr	x20, [sp], #0x20
                	ret

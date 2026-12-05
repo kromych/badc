@@ -95,6 +95,19 @@ fn a_members_reference_binds_to_the_programs_definition_under_the_interpreter() 
     assert_eq!(interp_exit_with_pool(PROGRAM_FIRST, SHADOWED_POOL), 7);
 }
 
+/// A program calling a function only a pool source defines, weakly.
+const WEAK_USER: &str = "extern int weak_seven(void);\nint main(void) { return weak_seven(); }\n";
+const WEAK_POOL: &[(&str, &str)] = &[(
+    "w.c",
+    "__attribute__((weak)) int weak_seven(void) { return 7; }\n",
+)];
+
+/// gABI, Symbol Table: a member is pulled for a name it defines weakly.
+#[test]
+fn a_weak_definition_pulls_its_on_demand_source_under_the_interpreter() {
+    assert_eq!(interp_exit_with_pool(WEAK_USER, WEAK_POOL), 7);
+}
+
 #[cfg(any(
     target_os = "linux",
     all(target_os = "macos", target_arch = "aarch64"),
@@ -117,6 +130,15 @@ mod jit {
     }
 
     #[test]
+    fn a_joined_program_is_taken_whole_under_the_jit() {
+        let program = compile(NAMES_HELPER, Target::host());
+        let sources = joined(Target::host());
+        let rc = jit_run_with_sources(&program, &[], NativeOptions::new(), &sources, &mut |_| {})
+            .expect("jit_run_with_sources");
+        assert_eq!(rc, 42);
+    }
+
+    #[test]
     fn a_function_only_the_on_demand_sources_define_runs_under_the_jit() {
         assert_eq!(jit_exit(STRING_EXTENSIONS), 30);
     }
@@ -124,6 +146,11 @@ mod jit {
     #[test]
     fn the_programs_definition_wins_over_an_on_demand_source_under_the_jit() {
         assert_eq!(jit_exit(OWN_DEFINITION), 11);
+    }
+
+    #[test]
+    fn a_weak_definition_pulls_its_on_demand_source_under_the_jit() {
+        assert_eq!(jit_exit_with_pool(WEAK_USER, WEAK_POOL), 7);
     }
 
     #[test]
@@ -135,4 +162,35 @@ mod jit {
     fn a_members_reference_binds_to_the_programs_definition_under_the_jit() {
         assert_eq!(jit_exit_with_pool(PROGRAM_FIRST, SHADOWED_POOL), 7);
     }
+}
+
+/// A unit given whole beside the program: it defines nothing the program
+/// names, and its constructor sets what `main` returns.
+const CONSTRUCTOR_ONLY: &str = "extern int seen;\n\
+    __attribute__((constructor)) static void init(void) { seen += 40; }\n";
+const HELPER: &str = "int helper(void) { return 2; }\n";
+const NAMES_HELPER: &str = "int seen; int helper(void);\n\
+    int main(void) { return seen + helper(); }\n";
+
+fn joined(target: Target) -> OnDemandSources {
+    let unit = |src: &str| {
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        Compiler::with_options(src.to_string(), target, opts)
+            .compile()
+            .expect("compile")
+    };
+    OnDemandSources::of(target, &[])
+        .with_programs(alloc::vec![unit(CONSTRUCTOR_ONLY), unit(HELPER)])
+}
+
+/// A program joined to the run is taken whole, as a native link takes an
+/// object file: the one nothing names runs its constructor.
+#[test]
+fn a_joined_program_is_taken_whole_under_the_interpreter() {
+    let target = Target::host();
+    let program = compile(NAMES_HELPER, target);
+    let rc = Vm::with_sources(program, StdHost::default(), &joined(target))
+        .run()
+        .expect("run");
+    assert_eq!(rc, 42);
 }

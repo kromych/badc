@@ -56,14 +56,14 @@
 //! to the caller's argument and copy a returned object field by field, and
 //! before `sroa`.
 
+use crate::c5::ir::CallOperands;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::abi_classify::{RegClass, RegPart, ScalarKind, register_parts};
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
 use crate::c5::codegen::{ArgPlacement, Target, offset_align};
 use crate::c5::ir::{
-    AggDesc, BinOp, BlockId, FpMask, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
-    ValueId,
+    AggDesc, BinOp, BlockId, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
 };
 
 pub(crate) fn run(funcs: &mut [FunctionSsa], target: Target) {
@@ -412,7 +412,7 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
     // The parts are read at the head of the entry block and stored past
     // the reads opening it, so the entry parallel copy places every read
     // (`emit_common::entry_read_run`).
-    let counts = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(func);
+    let counts = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     let reads = crate::c5::codegen::ssa::emit_common::entry_read_run(func, &counts);
     let store_at = reads.last().map_or(entry_at, |&v| At::After(v as ValueId));
     let mut stores = Vec::new();
@@ -469,19 +469,16 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
     if let Some((ai, parts)) = ret_parts {
         let desc = &func.agg_descs[ai as usize];
         {
-            let mut fp_mask = FpMask::EMPTY;
+            let mut fp_mask = 0u64;
             for (k, p) in parts.iter().enumerate() {
                 if p.class != RegClass::Integer {
-                    fp_mask.set(k);
+                    fp_mask |= 1 << k;
                 }
             }
             for (b, block) in func.blocks.iter().enumerate() {
-                let Terminator::Return(v) = block.terminator else {
+                let Terminator::Return(Some(v)) = block.terminator else {
                     continue;
                 };
-                if v == NO_VALUE {
-                    continue;
-                }
                 let at = if block.inst_range.is_empty() {
                     At::Empty(b as BlockId)
                 } else {
@@ -496,7 +493,7 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
                     Inst::AggParts {
                         desc: ai,
                         parts: vals,
-                        fp_mask: fp_mask.clone(),
+                        fp_mask,
                     },
                     false,
                 );
@@ -511,7 +508,7 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
     let rewrite = tape::insert(func, &ins);
     for (b, bundle) in bundles {
         let id = rewrite.ids[(bundle - base) as usize];
-        func.blocks[b].terminator = Terminator::Return(id);
+        func.blocks[b].terminator = Terminator::Return(Some(id));
     }
     for i in taken {
         func.param_local_slots[i] = 0;
@@ -523,24 +520,16 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
             _ => Vec::new(),
         };
         match &mut func.insts[rewrite.remap[v as usize] as usize] {
-            Inst::Call {
-                args,
-                arg_aggs,
-                fp_arg_mask,
-                low_word_args,
-                arg_widths,
-                parts,
-                ..
-            }
-            | Inst::CallIndirect {
-                args,
-                arg_aggs,
-                fp_arg_mask,
-                low_word_args,
-                arg_widths,
-                parts,
-                ..
-            } => {
+            Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
+                let CallOperands {
+                    arg_aggs,
+                    arg_widths,
+                    args,
+                    fp_arg_mask,
+                    low_word_args,
+                    parts,
+                    ..
+                } = &mut **call;
                 args[k] = value;
                 let ArgValue::Scalar { fp } = kind else {
                     parts.extend(read);
@@ -558,9 +547,12 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
     }
     for v in calls {
         match &mut func.insts[rewrite.remap[v as usize] as usize] {
-            Inst::Call { ret_slot_local, .. }
-            | Inst::CallIndirect { ret_slot_local, .. }
-            | Inst::CallExt { ret_slot_local, .. } => *ret_slot_local = 0,
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { ret_slot_local, .. } = &mut **call;
+                *ret_slot_local = 0
+            }
             _ => unreachable!("only a call's result slot is released"),
         }
     }
@@ -596,22 +588,17 @@ fn argument_values(
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
             let (args, arg_aggs, fixed_args, fp_arg_mask, arg_widths) = match inst {
-                Inst::Call {
-                    args,
-                    arg_aggs,
-                    fixed_args,
-                    fp_arg_mask,
-                    arg_widths,
-                    ..
+                Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
+                    let CallOperands {
+                        arg_aggs,
+                        arg_widths,
+                        args,
+                        fixed_args,
+                        fp_arg_mask,
+                        ..
+                    } = &**call;
+                    (args, arg_aggs, *fixed_args, fp_arg_mask, *arg_widths)
                 }
-                | Inst::CallIndirect {
-                    args,
-                    arg_aggs,
-                    fixed_args,
-                    fp_arg_mask,
-                    arg_widths,
-                    ..
-                } => (args, arg_aggs, *fixed_args, fp_arg_mask, *arg_widths),
                 _ => continue,
             };
             let Some(conv) = inst.call_conv() else {
@@ -669,11 +656,11 @@ fn argument_values(
                     if on_stack {
                         stack_parts += parts.len();
                     }
-                    let mut fp_mask = FpMask::EMPTY;
+                    let mut fp_mask = 0u64;
                     let mut vals = Vec::with_capacity(parts.len());
                     for (j, p) in parts.iter().enumerate() {
                         if p.class != RegClass::Integer {
-                            fp_mask.set(j);
+                            fp_mask |= 1 << j;
                         }
                         vals.push(gather(plan, At::Before(v), args[k], p, desc));
                     }
@@ -733,21 +720,16 @@ fn call_parts(
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
             let (ret_agg, slot) = match inst {
-                Inst::Call {
-                    ret_agg,
-                    ret_slot_local,
-                    ..
+                Inst::Call { call, .. }
+                | Inst::CallIndirect { call, .. }
+                | Inst::CallExt { call, .. } => {
+                    let CallOperands {
+                        ret_agg,
+                        ret_slot_local,
+                        ..
+                    } = &**call;
+                    (*ret_agg, *ret_slot_local)
                 }
-                | Inst::CallIndirect {
-                    ret_agg,
-                    ret_slot_local,
-                    ..
-                }
-                | Inst::CallExt {
-                    ret_agg,
-                    ret_slot_local,
-                    ..
-                } => (*ret_agg, *ret_slot_local),
                 _ => continue,
             };
             let Some(conv) = inst.call_conv() else {
@@ -858,7 +840,7 @@ mod tests {
                 .find(|&v| matches!(f.insts[v as usize], Inst::Load { .. }))
                 .expect("a load");
             assert!(parts.iter().all(|&v| v < first_body_load), "{t}");
-            let Terminator::Return(r) = f.blocks[0].terminator else {
+            let Terminator::Return(Some(r)) = f.blocks[0].terminator else {
                 panic!("{t}")
             };
             let Inst::AggParts { parts, fp_mask, .. } = &f.insts[r as usize] else {
@@ -866,7 +848,7 @@ mod tests {
             };
             assert_eq!(r + 1, f.blocks[0].inst_range.end, "{t}");
             assert_eq!(parts.len(), 2, "{t}");
-            assert!(fp_mask.is_empty(), "{t}");
+            assert_eq!(*fp_mask, 0, "{t}");
             for (k, &p) in parts.iter().enumerate() {
                 assert!(
                     matches!(f.insts[p as usize], Inst::Load { disp, kind: LoadKind::I64, .. }
@@ -917,14 +899,14 @@ mod tests {
                         if value as usize == part && kind == store)),
                 "{target:?} {name}: the part is not stored whole: {t}"
             );
-            let Terminator::Return(r) = f.blocks.last().expect("a block").terminator else {
+            let Terminator::Return(Some(r)) = f.blocks.last().expect("a block").terminator else {
                 panic!("{target:?} {name}: {t}")
             };
             let Inst::AggParts { parts, fp_mask, .. } = &f.insts[r as usize] else {
                 panic!("{target:?} {name}: {t}")
             };
             assert_eq!(parts.len(), 1, "{t}");
-            assert!(fp_mask.has(0), "{t}");
+            assert_eq!(fp_mask & 1, 1, "{t}");
             assert!(
                 matches!(f.insts[parts[0] as usize], Inst::Load { kind, .. } if kind == load),
                 "{target:?} {name}: {t}"
@@ -953,7 +935,7 @@ mod tests {
                 .filter(|&&v| matches!(f.insts[v], Inst::ParamPart { .. }))
                 .count();
             assert!(parts >= 2, "{target:?}: {t}");
-            let counts = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(&f);
+            let counts = crate::c5::codegen::ssa::operands::compute_use_counts(&f);
             let run = crate::c5::codegen::ssa::emit_common::entry_read_run(&f, &counts);
             assert_eq!(run, reads, "{target:?}: {t}");
         }
@@ -993,7 +975,7 @@ mod tests {
                 [(0, StoreKind::I32), (4, StoreKind::I32)],
                 "{target:?}: {t}"
             );
-            let Terminator::Return(r) = f.blocks[0].terminator else {
+            let Terminator::Return(Some(r)) = f.blocks[0].terminator else {
                 panic!("{t}")
             };
             let Inst::AggParts { parts, .. } = &f.insts[r as usize] else {
@@ -1122,7 +1104,7 @@ mod tests {
             );
             assert_eq!(f.param_local_slots[0], slot, "{target:?}: {t}");
             let returns = f.blocks.iter().filter(|b| {
-                matches!(b.terminator, Terminator::Return(v)
+                matches!(b.terminator, Terminator::Return(Some(v))
                     if matches!(f.insts.get(v as usize), Some(Inst::AggParts { .. })))
             });
             assert_eq!(returns.count(), 1, "{target:?}: {t}");
@@ -1164,7 +1146,7 @@ mod tests {
                 )
             });
             assert!(whole, "{target:?}: {t}");
-            let Terminator::Return(r) = f.blocks[0].terminator else {
+            let Terminator::Return(Some(r)) = f.blocks[0].terminator else {
                 panic!("{t}")
             };
             assert!(
@@ -1180,13 +1162,13 @@ mod tests {
         let mut f = walked(FLOATS, "id", Target::LinuxAarch64);
         run(core::slice::from_mut(&mut f), Target::LinuxAarch64);
         let t = text(&f);
-        let Terminator::Return(r) = f.blocks[0].terminator else {
+        let Terminator::Return(Some(r)) = f.blocks[0].terminator else {
             panic!("{t}")
         };
         let Inst::AggParts { parts, fp_mask, .. } = &f.insts[r as usize] else {
             panic!("{t}")
         };
-        assert_eq!((parts.len(), fp_mask.count()), (2, 2), "{t}");
+        assert_eq!((parts.len(), fp_mask.count_ones()), (2, 2), "{t}");
         assert!(f.f32_values[parts[1] as usize], "{t}");
         const DOUBLES: &str = "struct D { double x, y; }; struct D id(struct D u) { return u; }";
         for target in [Target::LinuxAarch64, Target::LinuxX64] {
@@ -1202,13 +1184,13 @@ mod tests {
                 })
                 .collect();
             assert_eq!(parts, [LoadKind::F64, LoadKind::F64], "{target:?}: {t}");
-            let Terminator::Return(r) = f.blocks[0].terminator else {
+            let Terminator::Return(Some(r)) = f.blocks[0].terminator else {
                 panic!("{t}")
             };
             let Inst::AggParts { fp_mask, .. } = &f.insts[r as usize] else {
                 panic!("{t}")
             };
-            assert_eq!(fp_mask.count(), 2, "{target:?}: {t}");
+            assert_eq!(fp_mask.count_ones(), 2, "{target:?}: {t}");
         }
     }
 
@@ -1239,7 +1221,10 @@ mod tests {
         };
         let slot_of = |f: &FunctionSsa| {
             f.insts.iter().find_map(|i| match i {
-                Inst::Call { ret_slot_local, .. } => Some(*ret_slot_local),
+                Inst::Call { call, .. } => {
+                    let CallOperands { ret_slot_local, .. } = &**call;
+                    Some(*ret_slot_local)
+                }
                 _ => None,
             })
         };
@@ -1292,10 +1277,7 @@ mod tests {
         assert!(
             f.insts.iter().any(|i| matches!(
                 i,
-                Inst::Call {
-                    callee_conv: CallConv::Ms,
-                    ..
-                }
+                Inst::Call { call, .. } if call.callee_conv == CallConv::Ms
             )),
             "the direct call carries its callee's convention"
         );

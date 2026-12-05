@@ -37,6 +37,32 @@ fn a_call_to_a_local_label_is_a_rel32_near_call() {
 }
 
 /// Classify an output constraint for an x86_64 target.
+/// A basic asm statement's template reaches the assembler unsubstituted
+/// (GCC manual, "Basic Asm"), so its `%k1` is the opmask register; in
+/// extended asm the register is `%%k1` and `%k0` is operand 0's 32-bit form.
+/// Both encode `kmovq %rax, %k1` as clang does.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a_basic_asm_template_is_not_substituted() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "void f(void) { __asm__ volatile(\"kmovq %rax,%k1\"); }\n\
+               void g(int x) { __asm__ volatile(\"kmovq %%rax,%%k1\" :: \"r\"(x)); }\n";
+    let copts = CompileOptions {
+        no_entry_point: true,
+        ..Default::default()
+    };
+    let program = Compiler::with_options(String::from(src), Target::LinuxX64, copts)
+        .compile()
+        .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let obj = crate::emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let kmovq = [0xC4, 0xE1, 0xFB, 0x92, 0xC8];
+    assert_eq!(obj.windows(5).filter(|w| *w == kmovq).count(), 2);
+}
+
 fn out(cstr: &str) -> Option<(AsmConstraint, bool)> {
     crate::Compiler::parse_asm_constraint(cstr, true, 0, true)
 }
@@ -166,7 +192,7 @@ fn sp_block(template: &str) -> crate::c5::ir::AsmBlock {
         clobber_regs: 0,
         clobber_fp_regs: 0,
         clobber_memory: true,
-        volatile: true,
+        basic: false,
     }
 }
 
@@ -375,6 +401,51 @@ fn template_operand_reference_past_the_operand_list_is_diagnosed() {
     .expect_err("`%2` names no operand");
     let msg = alloc::format!("{err}");
     assert!(msg.contains("`%2` names no operand"), "{msg}");
+}
+
+/// A `:got:` operand names a GOT slot, which a COFF object has neither a
+/// GOT nor a relocation for: windows-arm64 refuses it with a diagnostic, as
+/// clang does, and linux-aarch64 takes it.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a_got_operand_is_refused_for_coff() {
+    use crate::{NativeOptions, Target};
+    let src = "long cell;\nint main(void) {\n    long *p;\n    __asm__(\"adrp %x0, :got:cell\\n\\tldr %x0, [%x0, #:got_lo12:cell]\" : \"=r\"(p));\n    return p == &cell ? 0 : 1;\n}\n";
+    for (target, refused) in [
+        (Target::WindowsAarch64, true),
+        (Target::LinuxAarch64, false),
+    ] {
+        let program =
+            crate::Compiler::with_options(super::with_prelude(src), target, Default::default())
+                .compile()
+                .expect("compile");
+        let emitted = crate::c5::object::emit_native_single_tu_for_test(
+            &program,
+            target,
+            NativeOptions::default(),
+        );
+        match (emitted, refused) {
+            (Err(e), true) => assert!(alloc::format!("{e}").contains("COFF"), "{target:?}: {e}"),
+            (Ok(_), false) => {}
+            (r, _) => panic!("{target:?}: {:?}", r.map(|_| ())),
+        }
+    }
+}
+
+/// An expression that stops at a multibyte character is diagnosed with the
+/// text from that character on, cut on a character boundary.
+#[test]
+fn an_expression_error_at_a_multibyte_character_is_diagnosed() {
+    use crate::{Compiler, Target};
+    let src = "__asm__(\".data\\n.quad 1+\u{e9}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\\n\");\n\
+               int main(void) { return 0; }\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let err = Compiler::with_target(String::from(src), target)
+            .compile()
+            .expect_err("the operand is not an expression");
+        let msg = alloc::format!("{err}");
+        assert!(msg.contains("\u{e9}\u{20ac}"), "{target:?}: {msg}");
+    }
 }
 
 // Emits a native image, so it needs `native-emit`.
@@ -591,8 +662,7 @@ fn x86_seg_qualified_memory_operand_rides_a_segment_prefix() {
 fn x86_function_body_asm_takes_the_address_size_prefix() {
     use crate::{NativeOptions, Target};
     // A 32-bit base or index in a function-body template addresses 32 bits and
-    // takes the `67` prefix, as it does in file-scope and `.s` asm. The
-    // expected run is what GNU as 2.46.1 emits for the same statements.
+    // takes the `67` prefix, as it does in file-scope and `.s` asm.
     let src = "void f(void){ __asm__ volatile(\
                \"movl 2(%%eax), %%ebx\\n\\t\"\
                \"movl (%%eax,%%ecx,4), %%ebx\\n\\t\"\
@@ -628,7 +698,7 @@ fn x86_function_body_asm_takes_the_address_size_prefix() {
     ];
     assert!(
         image.windows(want.len()).any(|w| w == want),
-        "function-body asm must encode a 32-bit base the way GNU as does"
+        "function-body asm must encode a 32-bit base with the `67` prefix"
     );
 }
 
@@ -1660,20 +1730,104 @@ fn asm_emit(
     emit_native_with_options(&program, target, opts).map_err(|e| e.to_string())
 }
 
+/// The COFF form of `.section` on a PE target: the flag letters name the
+/// section's characteristics, `discard` makes a COMDAT section keyed by its
+/// symbol, and `associative` keeps a section with that symbol's, so both
+/// join the symbol's `GRP_COMDAT` group. A selection that checks the
+/// duplicates, which a group cannot carry, and the COFF form on an ELF
+/// target are refused.
+#[cfg(feature = "native-emit")]
+#[test]
+fn the_coff_section_form_names_flags_and_comdat_groups() {
+    use crate::c5::linker::object::{Elf64Ehdr, Elf64Shdr, read_struct};
+    use crate::c5::object::elf_abi::{
+        SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_WRITE, SHT_GROUP, SHT_NOBITS,
+    };
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    let emit = |src: &str, target: Target| -> Result<Vec<u8>, String> {
+        let copts = CompileOptions::default().with_no_entry_point(true);
+        let program = crate::Compiler::assemble(src, target, copts).map_err(|e| e.to_string())?;
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        emit_native_with_options(&program, target, opts).map_err(|e| e.to_string())
+    };
+    let src = ".section .text$f,\"xr\",discard,f\n.globl f\nf:\nret\n\
+               .section .CRT$XCU,\"dr\",associative,f\n.p2align 3\n.quad f\n\
+               .section .data$w,\"dw\"\n.long 1\n\
+               .section .bss$z,\"b\"\n.zero 8\n\
+               .section .drectve,\"yn\"\n.ascii \" /DEFAULTLIB:x\"\n";
+    let o = emit(src, Target::WindowsX64).expect("emit");
+    let ehdr: Elf64Ehdr = read_struct(&o, 0).unwrap();
+    let shdrs: Vec<Elf64Shdr> = (0..ehdr.e_shnum as usize)
+        .map(|i| read_struct(&o, ehdr.e_shoff as usize + i * 64).unwrap())
+        .collect();
+    let shstr = shdrs[ehdr.e_shstrndx as usize].sh_offset as usize;
+    let name = |s: &Elf64Shdr| {
+        let at = shstr + s.sh_name as usize;
+        let end = at + o[at..].iter().position(|&b| b == 0).unwrap();
+        String::from(core::str::from_utf8(&o[at..end]).unwrap())
+    };
+    let section = |want: &str| shdrs.iter().find(|s| name(s) == want).expect(want);
+    let attrs = |want: &str| {
+        let s = section(want);
+        (
+            s.sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_GROUP),
+            s.sh_type == SHT_NOBITS,
+        )
+    };
+    assert_eq!(
+        attrs(".text$f"),
+        (SHF_ALLOC | SHF_EXECINSTR | SHF_GROUP, false)
+    );
+    assert_eq!(attrs(".CRT$XCU"), (SHF_ALLOC | SHF_GROUP, false));
+    assert_eq!(attrs(".data$w"), (SHF_ALLOC | SHF_WRITE, false));
+    assert_eq!(attrs(".bss$z"), (SHF_ALLOC | SHF_WRITE, true));
+    assert_eq!(attrs(".drectve"), (0, false));
+    let groups: Vec<&Elf64Shdr> = shdrs.iter().filter(|s| s.sh_type == SHT_GROUP).collect();
+    assert_eq!(groups.len(), 1);
+    let words: Vec<u32> = (o[groups[0].sh_offset as usize..][..groups[0].sh_size as usize]
+        .chunks(4))
+    .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+    .collect();
+    let members: Vec<String> = words[1..]
+        .iter()
+        .map(|&m| name(&shdrs[m as usize]))
+        .collect();
+    assert_eq!(
+        (words[0], members),
+        (
+            1,
+            vec![".text$f".into(), ".CRT$XCU".into(), ".rela.CRT$XCU".into()]
+        )
+    );
+    let err = emit(
+        ".section .text$g,\"xr\",one_only,g\ng:\nret\n",
+        Target::WindowsX64,
+    )
+    .expect_err("one_only");
+    assert!(err.contains("COMDAT selection `one_only`"), "{err}");
+    let err = emit(
+        ".section .text$g,\"ax\",discard,g\ng:\nret\n",
+        Target::LinuxX64,
+    )
+    .expect_err("ELF target");
+    assert!(err.contains("COMDAT selection `discard`"), "{err}");
+}
+
 /// An assembled `G` section joins the group its argument names (System V
-/// gABI, "Section Groups"; checked against GNU as 2.46.1): one `SHT_GROUP`
-/// section per group ahead of its members, linked to `.symtab`,
-/// `GRP_COMDAT` under `comdat`; each member and its `.rela` flagged
-/// `SHF_GROUP` and listed; the signature the unit's symbol of the group's
-/// name or, without one, a local `STT_NOTYPE` defined in the group section.
+/// gABI, "Section Groups"): one `SHT_GROUP` section per group ahead of its
+/// members, linked to `.symtab`, `GRP_COMDAT` under `comdat`; each member
+/// and its `.rela` flagged `SHF_GROUP` and listed; the signature the unit's
+/// symbol of the group's name or, without one, a local `STT_NOTYPE` defined
+/// in the group section.
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_g_section_joins_its_section_group() {
     use crate::c5::linker::object::{Elf64Ehdr, Elf64Shdr, Elf64Sym, read_struct};
+    use crate::c5::object::elf_abi::{SHF_GROUP, SHT_GROUP, SHT_SYMTAB};
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
-    const SHT_SYMTAB: u32 = 2;
-    const SHT_GROUP: u32 = 17;
-    const SHF_GROUP: u64 = 0x200;
     let src = ".section .bss.u,\"awG\",@nobits,u,comdat\n.weak u\nu:\n.zero 4\n\
                .section .text.t,\"axG\",@progbits,t,comdat\n.globl t\nt:\ncall ext\nret\n\
                .section .rodata.g,\"aG\",@progbits,grp\n.long 1\n\
@@ -1747,12 +1901,10 @@ fn a_g_section_joins_its_section_group() {
 #[test]
 fn inline_asm_global_directive_declares_an_undefined_symbol() {
     use crate::c5::linker::relocatable::EtSymRef;
-    const STB_GLOBAL: u8 = 1;
-    const STT_NOTYPE: u8 = 0;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_NOTYPE};
     // A `.global` in the instruction stream of an ordinary extended asm,
-    // naming a symbol the unit does not define. GNU as 2.46.1 for
-    //     .global __SCK__xen_hypercall
-    // emits one undefined STB_GLOBAL STT_NOTYPE entry, value 0, size 0.
+    // naming a symbol the unit does not define, gives one undefined
+    // STB_GLOBAL STT_NOTYPE entry, value 0, size 0.
     let src = "int f(int x) { __asm__ volatile(\".global __SCK__xen_hypercall\\n\\t\" \
                \"nop\" : \"+r\"(x) :: \"memory\"); return x; } \
                int main(void) { return f(0); }";
@@ -1783,9 +1935,8 @@ fn aarch64_function_body_symbol_operands_relocate() {
     // Each admitted operand shape, one instruction per site: `adrp`, the
     // sized `:lo12:` load/store immediates, the `add :lo12:` form, a
     // symbol addend, `movz`/`movk` `:abs_gN:`, and `adr` of a function.
-    // The rows match GNU as 2.46.1 for the same template: a static
-    // resolves section-relative, an external-linkage or undefined name
-    // keeps its own symbol.
+    // A static resolves section-relative, an external-linkage or undefined
+    // name keeps its own symbol.
     let src = "static int s_arr[4] = {1, 2, 3, 4};\n\
                int g_obj;\n\
                extern int e_obj;\n\
@@ -1866,9 +2017,9 @@ fn x86_64_riprel_const_operand_takes_any_address_constant() {
     // The operand is a C99 6.6p9 address constant --
     // the address of a function or of a static-storage object, reached
     // through casts between object-pointer and integer types of the same
-    // width. GNU as 2.46.1 assembles each site as
-    // `leaq <symbol>(%rip), %reg`: a same-unit definition resolves
-    // section-relative, a cross-TU name keeps its own symbol.
+    // width. Each site assembles as `leaq <symbol>(%rip), %reg`: a same-unit
+    // definition resolves section-relative, a cross-TU name keeps its own
+    // symbol.
     let src = "extern int e_fn(void);\n\
                __attribute__((used)) static int s_fn(void) { return 1; }\n\
                static struct { char pad[16]; int v; } obj;\n\
@@ -1986,9 +2137,8 @@ fn aarch64_symbol_operand_layout_expression_is_refused() {
 #[test]
 fn inline_asm_global_directive_binds_a_code_stream_label() {
     use crate::c5::linker::relocatable::EtSymRef;
-    const STB_GLOBAL: u8 = 1;
-    const STT_NOTYPE: u8 = 0;
-    // `.global` naming a label the same template defines. GNU as 2.46.1 for
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_NOTYPE};
+    // `.global` naming a label the same template defines:
     //     .global my_alias
     //     my_alias:
     //     nop
@@ -2021,10 +2171,10 @@ fn inline_asm_global_directive_binds_a_code_stream_label() {
         0,
         "an undeclared label stays STB_LOCAL"
     );
-    // `.type` and `.size` reach the same label. GNU as 2.46.1 for
+    // `.type` and `.size` reach the same label:
     //     .global my_fn / .type my_fn, @function / .size my_fn, 3 / my_fn:
     // gives STT_FUNC STB_GLOBAL, value 0 in `.text`, size 3.
-    const STT_FUNC: u8 = 2;
+    use crate::c5::object::elf_abi::STT_FUNC;
     let typed = asm_obj(
         "void f(void) { __asm__ volatile(\".global my_fn\\n\\t\" \
          \".type my_fn, @function\\n\\t.size my_fn, 3\\n\\t\" \
@@ -2067,13 +2217,13 @@ fn inline_asm_global_directive_binds_a_code_stream_label() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn x86_branch_to_a_weak_template_label_keeps_its_relocation() {
+    use crate::c5::object::elf_abi::STB_WEAK;
     use crate::c5::object::elf_reloc_types::R_X86_64_PLT32;
-    const STB_WEAK: u8 = 2;
     // A weak definition never satisfies a branch in place: the link may
-    // bind another one. GNU as 2.46.1 for the stream this template pastes
-    // keeps `e9 00000000` / `0f 85 00000000` with `R_X86_64_PLT32 wk - 4`
-    // on each field; a `.globl`-declared target resolves against its
-    // definition here with no relocation, as the section path resolves it.
+    // bind another one. The stream this template pastes keeps `e9 00000000`
+    // / `0f 85 00000000` with `R_X86_64_PLT32 wk - 4` on each field; a
+    // `.globl`-declared target resolves against its definition here with no
+    // relocation, as the section path resolves it.
     // The `if` gives the function a relaxable branch of its own, so the
     // body re-emit re-records the rows instead of duplicating them.
     let src = "void f(int x) { if (x) { __asm__ volatile(\
@@ -2129,10 +2279,10 @@ fn x86_template_stream_branches_relax_to_rel8() {
         assert!(t.relocs.is_empty(), "in-stream targets resolve in place");
         t.bytes.clone()
     };
-    // GNU as 2.46.1 for the stream this template pastes settles the
-    // in-reach pair on the rel8 forms -- `eb 01` over the nop, `75 fc`
-    // back over the `inc` -- and holds the branch whose 130-byte `.skip`
-    // pushes the target out of the byte's reach on `e9 82 00 00 00`.
+    // The stream this template pastes settles the in-reach pair on the rel8
+    // forms -- `eb 01` over the nop, `75 fc` back over the `inc` -- and holds
+    // the branch whose 130-byte `.skip` pushes the target out of the byte's
+    // reach on `e9 82 00 00 00`.
     let t = text_of(
         "void f(void) { __asm__ volatile(\
          \"jmp 1f\\n\\tnop\\n1:\\n\\tinc %eax\\n\\tjne 1b\\n\\t\" \
@@ -2148,8 +2298,8 @@ fn x86_template_stream_branches_relax_to_rel8() {
     );
     // Lengthening cascades: the first branch reaches only while the second
     // stays short, so one round lengthens the second and the next round the
-    // first. GNU as 2.46.1 settles the same stream on both long forms,
-    // `e9 81 00 00 00` then `e9 80 00 00 00`.
+    // first. The stream settles on both long forms, `e9 81 00 00 00` then
+    // `e9 80 00 00 00`.
     let t = text_of(
         "void g(void) { __asm__ volatile(\
          \"jmp 2f\\n\\tjmp 3f\\n\\t.skip 124\\n2:\\n\\t.skip 4\\n3:\\n\\tnop\"); }\n\
@@ -2176,12 +2326,11 @@ fn x86_template_stream_branches_relax_to_rel8() {
 #[test]
 fn file_scope_size_reaches_a_label_of_an_earlier_statement() {
     use crate::c5::linker::relocatable::EtSymRef;
-    const STB_LOCAL: u8 = 0;
-    const STT_OBJECT: u8 = 1;
+    use crate::c5::object::elf_abi::{STB_LOCAL, STT_OBJECT};
     // A set label defined in one `asm()` and sized with `. - name` in
-    // another, after a third has appended to it. GNU as 2.46.1 for the same
-    // three statements emits `.BTF_ids` = 00 00 00 00 00 00 00 00 d2 04 00 00
-    // and one STB_LOCAL STT_OBJECT symbol of size 12 at offset 0 of it.
+    // another, after a third has appended to it. The three statements emit
+    // `.BTF_ids` = 00 00 00 00 00 00 00 00 d2 04 00 00 and one STB_LOCAL
+    // STT_OBJECT symbol of size 12 at offset 0 of it.
     let src = "asm(\".pushsection .BTF_ids,\\\"a\\\"\\n\"\
                    \".local __BTF_ID__set8__my_ids\\n\"\
                    \".type  __BTF_ID__set8__my_ids, @object\\n\"\
@@ -2333,8 +2482,7 @@ fn aarch64_named_label_in_a_code_stream_defines_a_symbol() {
     // A named label in an asm code stream defines a symbol of the unit: a
     // `.text` NOTYPE symbol at the label's offset, local unless a
     // directive on the name rebinds it. A `.L`-prefixed name is
-    // assembler-local and reaches no symbol table. Goldens from GNU as 2.46.1
-    // (aarch64).
+    // assembler-local and reaches no symbol table.
     let src = "\
         void f(void) { __asm__ volatile(\"plain:\\n\\tnop\\n\\t.Lhidden:\\n\\tnop\"); }\n\
         void g(void) { __asm__ volatile(\".globl gl\\n\\tgl:\\n\\tnop\"); }\n\
@@ -2485,8 +2633,8 @@ fn aarch64_pushsection_assembles_instructions_in_both_positions() {
         R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26,
     };
     // A pushed executable section holding instructions, at file scope and in a
-    // function body. GNU as 2.46.1 for the same statements emits 24 bytes --
-    // `nop`, `mov x0, x1`, `b 1b` resolved in place, `bl other`, `adrp x2, g`,
+    // function body. The statements emit 24 bytes -- `nop`, `mov x0, x1`,
+    // `b 1b` resolved in place, `bl other`, `adrp x2, g`,
     // `add x2, x2, :lo12:g` -- with three relocations at 0x0c, 0x10 and 0x14.
     let body = ".pushsection .text.alt,\\\"ax\\\"\\n\
                 1:\\n\\tnop\\n\\tmov x0, x1\\n\\tb 1b\\n\\tbl other\\n\
@@ -2537,7 +2685,7 @@ fn aarch64_pushsection_reads_the_enclosing_template_operands() {
                \\tmov x9, %0\\n\\tmov x0, %c1\\n\\t.popsection\" :: \"r\"(v), \"i\"(7)); }\n";
     let (alt, _) = asm_section(src, ".text.alt");
     let (text, _) = asm_section(src, ".text");
-    // `movz x0, #7`, which GNU as 2.46.1 emits for `mov x0, 7`.
+    // `movz x0, #7`, the encoding of `mov x0, 7`.
     assert_eq!(&alt[4..8], &0xd28000e0u32.to_le_bytes());
     assert!(
         text.windows(4).any(|w| w == &alt[..4]),
@@ -2665,12 +2813,12 @@ fn aarch64_numeric_branch_into_a_pushed_section_relocates_to_it() {
 // Emits a relocatable object, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]
-fn aarch64_function_body_layout_directives_match_gnu_as() {
-    // `.balign` / `.skip` / `.org` in the main instruction stream. GNU as
-    // 2.46.1 for the same statements in a `.text` body emits 44 bytes: the
-    // `.balign 16` pads with three NOP words, the `.skip` deposits eight
-    // zeros, the instruction after them is already word-aligned, and the
-    // `.org` pads to twelve bytes past the label.
+fn aarch64_function_body_layout_directives_assemble() {
+    // `.balign` / `.skip` / `.org` in the main instruction stream. The
+    // statements in a `.text` body emit 44 bytes: the `.balign 16` pads with
+    // three NOP words, the `.skip` deposits eight zeros, the instruction after
+    // them is already word-aligned, and the `.org` pads to twelve bytes past
+    // the label.
     let src = "__attribute__((naked)) void probe(void);\n\
                __attribute__((naked)) void probe(void) { __asm__ volatile(\
                \"nop\\n\\t.balign 16\\n\\tnop\\n\\t.skip 8\\n\
@@ -2690,10 +2838,9 @@ fn aarch64_function_body_layout_directives_match_gnu_as() {
 // Emits a relocatable object, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]
-fn aarch64_alignment_fill_max_skip_and_zero_match_gnu_as() {
+fn aarch64_alignment_fill_max_skip_and_zero_assemble() {
     // An explicit fill byte, a max skip that drops the alignment, a sub-word
-    // gap after data, and a zero alignment, which reads as one. GNU as
-    // 2.46.1 for the same statements emits 28 bytes.
+    // gap after data, and a zero alignment, which reads as one: 28 bytes.
     let src = "__attribute__((naked)) void probe(void);\n\
                __attribute__((naked)) void probe(void) { __asm__ volatile(\
                \"nop\\n\\t.balign 16, 0\\n\\tnop\\n\\t.balign 16, , 2\\n\
@@ -2751,6 +2898,10 @@ fn alignment_directive_family_reads_one_grammar_everywhere() {
         ".p2align 2b-1b",
         ".p2alignw 4, 0x1234",
         ".p2alignl 4, 0x12345678",
+        ".p2align 13",
+        ".p2align 16, 0x0",
+        ".p2align 31",
+        ".balign 65536",
         ".align 0",
         ".align 2b-1b",
     ];
@@ -2762,8 +2913,8 @@ fn alignment_directive_family_reads_one_grammar_everywhere() {
         ".alignl 8",
         ".balign 3",
         ".balignl 3",
-        ".p2align 13",
-        ".p2alignl 13",
+        ".p2align 32",
+        ".p2alignl 32",
         ".balign 16, 0xff, 3, 4",
         ".balign 2b -",
         ".balign 8589934592",
@@ -2789,11 +2940,10 @@ fn alignment_directive_family_reads_one_grammar_everywhere() {
 // Emits a relocatable object, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]
-fn alignment_fill_width_family_matches_gnu_as() {
+fn alignment_fill_width_family_assembles() {
     // `.balignw` / `.balignl` / `.p2alignw` / `.p2alignl` repeat a 2- or
     // 4-byte little-endian fill over the gap, truncating a wider value; with
-    // no fill they pad like the unsuffixed spelling. GNU as 2.46.1 emits
-    // these bytes for the same statements.
+    // no fill they pad like the unsuffixed spelling.
     let sec = |body: &str| {
         let src = alloc::format!("__asm__(\".section .t,\\\"a\\\"\\n\" \"{body}\");\n");
         asm_section(&src, ".t").0
@@ -2863,11 +3013,11 @@ fn alignment_fill_width_rejects_a_partial_unit() {
 // Emits a relocatable object, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]
-fn alignment_over_a_label_difference_matches_gnu_as() {
+fn alignment_over_a_label_difference_assembles() {
     // A backward label difference is a constant where the directive stands,
-    // so it is an alignment operand like any other. GNU as 2.46.1 emits these
-    // bytes; the padding is the section's default fill, which is the AArch64
-    // NOP only for a gap of whole instructions.
+    // so it is an alignment operand like any other. The padding is the
+    // section's default fill, which is the AArch64 NOP only for a gap of whole
+    // instructions.
     let sec = |body: &str, flags: &str| {
         let src = alloc::format!("__asm__(\".section .t,\\\"{flags}\\\"\\n\" \"{body}\");\n");
         asm_section(&src, ".t").0
@@ -2885,7 +3035,7 @@ fn alignment_over_a_label_difference_matches_gnu_as() {
             "a",
             &[0x11, 0x22, 0x33, 0x44, 0xaa, 0, 0, 0, 0xbb],
         ),
-        // The expression is the whole GNU as grammar, not just a difference.
+        // The expression is the whole expression grammar, not just a difference.
         (
             ".balign (2b-1b)*2",
             "a",
@@ -3089,9 +3239,9 @@ fn x86_inlined_parameter_feeds_immediate_and_address_operands() {
     use crate::c5::object::elf_reloc_types::R_X86_64_PC32;
     // An always-inline function whose parameter feeds every `i` operand: an
     // immediate (`%[bitnum]`) and, under `%a`, the address of a byte of a
-    // global (`%a[cap_byte]`). gcc 16 and GNU as 2.46 spell the site
+    // global (`%a[cap_byte]`). The site expands to
     //     testb $8, boot_cpu_data+17(%rip)
-    // as `f6 05 <rel32> 08` with `R_X86_64_PC32 boot_cpu_data+0xc` (the
+    // encoded as `f6 05 <rel32> 08` with `R_X86_64_PC32 boot_cpu_data+0xc` (the
     // immediate follows the displacement), under `-mcmodel=kernel` and
     // without, and `%a` of an integer constant as the absolute address
     // `testb $1, 4660` (`f6 04 25 34 12 00 00 01`). The same instruction
@@ -3480,44 +3630,46 @@ fn x64_a_register_list_in_a_directive_leaves_slot_sharing_alone() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn x64_frame_pointer_clobber_stores_an_output_through_the_stack_pointer() {
-    // A register output into an object that stays in memory, here a
-    // volatile one, is stored back after the template, which wrote rbp,
-    // and before the restore, so the object's slot is addressed through
-    // rsp like the saves: `mov %rax, d(%rsp)` names the byte the function
-    // later reads as `d - frame_bytes(%rbp)`.
-    let src = "int h(int);\n\
-               long f(int v)\n\
-               {\n\
-                   int r = h(v);\n\
-                   volatile long x;\n\
-                   __asm__ volatile(\"xorq %%rbp, %%rbp\\n\\tmovq $7, %0\" : \"=r\"(x) : : \"rbp\");\n\
-                   return r + h(v) + x;\n\
-               }\n";
-    let text = asm_text(src, crate::Target::LinuxX64, true);
-    let frame = x64_frame_bytes(&text);
-    let at = text
-        .windows(3)
-        .position(|w| w == [0x48, 0x31, 0xed])
-        .expect("the template");
-    let (save, store) = (text[at - 1], text[at + 14]);
-    assert_eq!(
-        text[at + 3..at + 20],
-        [
-            0x48, 0xc7, 0xc0, 7, 0, 0, 0, // mov $7, %rax
-            0x48, 0x89, 0x44, 0x24, store, // mov %rax, disp8(%rsp)
-            0x48, 0x8b, 0x6c, 0x24, save, // mov disp8(%rsp), %rbp
-        ],
-        "{:02x?}",
-        &text[at..at + 20]
-    );
-    let disp = (i32::from(store) - frame) as u8;
-    assert!(
-        text[at + 20..]
-            .windows(4)
-            .any(|w| w[..2] == [0x48, 0x8b] && w[2] & 0xc7 == 0x45 && w[3] == disp),
-        "no rbp-relative read of the output's slot: {:02x?}",
-        &text[at..]
-    );
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // A register output into an object that stays in memory, here a
+        // volatile one, is stored back after the template, which wrote rbp,
+        // and before the restore, so the object's slot is addressed through
+        // rsp like the saves: `mov %rax, d(%rsp)` names the byte the function
+        // later reads as `d - frame_bytes(%rbp)`.
+        let src = "int h(int);\n\
+                   long f(int v)\n\
+                   {\n\
+                       int r = h(v);\n\
+                       volatile long x;\n\
+                       __asm__ volatile(\"xorq %%rbp, %%rbp\\n\\tmovq $7, %0\" : \"=r\"(x) : : \"rbp\");\n\
+                       return r + h(v) + x;\n\
+                   }\n";
+        let text = asm_text(src, crate::Target::LinuxX64, true);
+        let frame = x64_frame_bytes(&text);
+        let at = text
+            .windows(3)
+            .position(|w| w == [0x48, 0x31, 0xed])
+            .expect("the template");
+        let (save, store) = (text[at - 1], text[at + 14]);
+        assert_eq!(
+            text[at + 3..at + 20],
+            [
+                0x48, 0xc7, 0xc0, 7, 0, 0, 0, // mov $7, %rax
+                0x48, 0x89, 0x44, 0x24, store, // mov %rax, disp8(%rsp)
+                0x48, 0x8b, 0x6c, 0x24, save, // mov disp8(%rsp), %rbp
+            ],
+            "{:02x?}",
+            &text[at..at + 20]
+        );
+        let disp = (i32::from(store) - frame) as u8;
+        assert!(
+            text[at + 20..]
+                .windows(4)
+                .any(|w| w[..2] == [0x48, 0x8b] && w[2] & 0xc7 == 0x45 && w[3] == disp),
+            "no rbp-relative read of the output's slot: {:02x?}",
+            &text[at..]
+        );
+    })
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
@@ -3942,52 +4094,56 @@ fn a_naked_function_refuses_what_needs_a_frame() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_naked_function_s_statements_are_emitted_or_refused() {
-    // A statement needing no storage is emitted; one that calls, needs an
-    // automatic object or reads a parameter no prologue homes is refused.
-    let naked = |body: &str| {
-        alloc::format!("int g; void h(void);\n__attribute__((naked)) void f(int a) {{ {body} }}\n")
-    };
-    for (body, why) in [
-        ("h(); asm(\"ret\");", "no frame to make a call from"),
-        (
-            "int x = g; asm(\"\" :: \"r\"(x));",
-            "no frame for an automatic object",
-        ),
-        (
-            "int v[a]; asm(\"ret\");",
-            "no frame for an automatic object",
-        ),
-        (
-            "asm(\"ret\" :: \"r\"(a));",
-            "no prologue to read a parameter in",
-        ),
-    ] {
-        for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
-            let err = asm_emit(&naked(body), target, false)
-                .err()
-                .unwrap_or_default();
-            assert!(err.contains(why), "{target:?}: {body}: {err}");
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // A statement needing no storage is emitted; one that calls, needs an
+        // automatic object or reads a parameter no prologue homes is refused.
+        let naked = |body: &str| {
+            alloc::format!(
+                "int g; void h(void);\n__attribute__((naked)) void f(int a) {{ {body} }}\n"
+            )
+        };
+        for (body, why) in [
+            ("h(); asm(\"ret\");", "no frame to make a call from"),
+            (
+                "int x = g; asm(\"\" :: \"r\"(x));",
+                "no frame for an automatic object",
+            ),
+            (
+                "int v[a]; asm(\"ret\");",
+                "no frame for an automatic object",
+            ),
+            (
+                "asm(\"ret\" :: \"r\"(a));",
+                "no prologue to read a parameter in",
+            ),
+        ] {
+            for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+                let err = asm_emit(&naked(body), target, false)
+                    .err()
+                    .unwrap_or_default();
+                assert!(err.contains(why), "{target:?}: {body}: {err}");
+            }
         }
-    }
-    for (body, want) in [
-        ("(void) a; ; asm(\"ret\");", &[0xc3u8][..]),
-        // movl $1, g(%rip); retq
-        (
-            "g = 1; asm(\"ret\");",
-            &[0xc7, 0x05, 0, 0, 0, 0, 1, 0, 0, 0, 0xc3],
-        ),
-    ] {
-        assert_eq!(
-            asm_text(&naked(body), crate::Target::LinuxX64, false),
-            want,
-            "{body}"
-        );
-    }
-    // Its asm reads the parameters and returns the value.
-    let src = "__attribute__((naked)) int f(int a) { asm(\"movl %edi, %eax; ret\"); }\n\
-               int main(void) { return 0; }\n";
-    let warnings = super::compile_str_bare_with_diags(src, &["all", "extra"]).warnings;
-    assert!(warnings.is_empty(), "{warnings:?}");
+        for (body, want) in [
+            ("(void) a; ; asm(\"ret\");", &[0xc3u8][..]),
+            // movl $1, g(%rip); retq
+            (
+                "g = 1; asm(\"ret\");",
+                &[0xc7, 0x05, 0, 0, 0, 0, 1, 0, 0, 0, 0xc3],
+            ),
+        ] {
+            assert_eq!(
+                asm_text(&naked(body), crate::Target::LinuxX64, false),
+                want,
+                "{body}"
+            );
+        }
+        // Its asm reads the parameters and returns the value.
+        let src = "__attribute__((naked)) int f(int a) { asm(\"movl %edi, %eax; ret\"); }\n\
+                   int main(void) { return 0; }\n";
+        let warnings = super::compile_str_bare_with_diags(src, &["all", "extra"]).warnings;
+        assert!(warnings.is_empty(), "{warnings:?}");
+    })
 }
 
 // Emits a relocatable object, so it needs `native-emit`.

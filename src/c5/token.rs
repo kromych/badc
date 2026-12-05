@@ -247,7 +247,7 @@ pub(crate) enum Token {
     /// ORs in `UNSIGNED_BIT` and switches the load to
     /// `LoadKind::U16`.
     Short,
-    /// `signed` modifier -- separated from the rest of [`IntMod`]
+    /// `signed` modifier -- separated from the rest of [`IntMod`](Self::IntMod)
     /// because c5 needs to know specifically when `signed` was
     /// applied to a `char` base. A bare `char` collapses to a
     /// 1-byte unsigned slot, but `signed char` is a real signed
@@ -257,7 +257,7 @@ pub(crate) enum Token {
     /// reads back as `255` and any consumer that uses it as an
     /// array index (or a length, or a flag) walks into garbage.
     Signed,
-    /// `unsigned` modifier -- separated from [`IntMod`] so the
+    /// `unsigned` modifier -- separated from [`IntMod`](Self::IntMod) so the
     /// parser can mark the resulting integer type as unsigned.
     /// `unsigned int x;` and `unsigned long y;` and `typedef
     /// unsigned int u32;` all flow through `parse_decl_base_type`
@@ -268,7 +268,7 @@ pub(crate) enum Token {
     /// high-bit-set constant like `0xFFFFFFFE` reads as signed
     /// `-2` and the comparison's sign goes the wrong way.
     Unsigned,
-    /// `long` modifier -- separated from [`IntMod`] because seeing
+    /// `long` modifier -- separated from [`IntMod`](Self::IntMod) because seeing
     /// `long` on a declaration's base type drives the 64-bit
     /// `Ty::Long` selection (vs. the 32-bit `Ty::Int` that bare
     /// `int` produces). `long long` parses by entering this branch
@@ -347,7 +347,7 @@ pub(crate) enum Token {
     /// struct-field layout, and function-pointer encoding follow
     /// that band) and carries `types::VOID_BIT`, which
     /// `types::is_void_ty` tests; the parser also tracks the
-    /// spelling in [`super::compiler::Compiler::pending_base_was_void`]
+    /// spelling in `pending.base_was_void`
     /// and [`super::symbol::Symbol::returns_void`].
     Void,
     /// `typeof` and `typeof_unqual` (C23 6.7.2.5) and their double-underscore
@@ -398,6 +398,8 @@ pub(crate) enum Token {
     SehExcept,
     SehFinally,
     SehLeave,
+    /// C23 6.7.1 `constexpr` storage-class specifier.
+    Constexpr,
 }
 
 /// True when a token can end an operand, so a following `&&` is the binary
@@ -517,6 +519,7 @@ pub(crate) fn describe(tk: Tok) -> alloc::string::String {
         x if x == Token::SehExcept as i64 => "`__except`",
         x if x == Token::SehFinally as i64 => "`__finally`",
         x if x == Token::SehLeave as i64 => "`__leave`",
+        x if x == Token::Constexpr as i64 => "`constexpr`",
         x if x == Token::Void as i64 => "`void`",
         x if x == Token::Inline as i64 => "`inline`",
         x if x == Token::ForceInline as i64 => "`__forceinline`",

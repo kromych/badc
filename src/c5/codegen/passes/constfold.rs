@@ -39,7 +39,8 @@
 //! in-place, so `inst_src` / `f32_values` stay parallel. Operand
 //! `Imm`s made dead are reaped by the emit's use-count DCE.
 
-use crate::c5::codegen::ssa::reg_alloc::{for_each_operand, produces_fp_result, value_reads};
+use crate::c5::codegen::ssa::operands::{for_each_operand, operand_reads};
+use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
 use crate::c5::ir::{
     BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, is_comparison_op,
 };
@@ -87,6 +88,18 @@ pub(crate) fn run_one(func: &mut FunctionSsa) {
 /// but in the sign of a zero, which a comparison does not see, and the
 /// truncation takes no integer round trip.
 fn compared_truncations(func: &mut FunctionSsa) {
+    let to_fp = |i: &Inst| {
+        matches!(
+            i,
+            Inst::FpCast {
+                kind: FpCastKind::IntToFp,
+                ..
+            }
+        )
+    };
+    if !func.insts.iter().any(to_fp) {
+        return;
+    }
     let n = func.insts.len();
     let (mut read, mut compared) = (vec![false; n], vec![true; n]);
     for inst in &func.insts {
@@ -106,8 +119,7 @@ fn compared_truncations(func: &mut FunctionSsa) {
             }
         });
     }
-    let f32 =
-        |func: &FunctionSsa, v: ValueId| func.f32_values.get(v as usize).copied().unwrap_or(false);
+    let f32 = |func: &FunctionSsa, v: ValueId| func.is_f32(v);
     for i in 0..n {
         let Inst::FpCast {
             kind: FpCastKind::IntToFp,
@@ -726,7 +738,7 @@ fn is_bool_value(func: &FunctionSsa, v: ValueId, depth: u32) -> bool {
     if depth == 0 || v == NO_VALUE {
         return false;
     }
-    if matches!(func.f32_values.get(v as usize), Some(true)) {
+    if func.is_f32(v) {
         return false;
     }
     match func.insts.get(v as usize) {
@@ -752,14 +764,14 @@ fn is_bool_value(func: &FunctionSsa, v: ValueId, depth: u32) -> bool {
 /// normalized -- an integer operation by its identity constant, `x & x` /
 /// `x | x`, and a copy between general registers.
 fn forwarded_operand(func: &FunctionSsa, idx: usize) -> Option<ValueId> {
-    if matches!(func.f32_values.get(idx), Some(true)) {
+    if func.is_f32(idx as ValueId) {
         return None;
     }
     if let Inst::Copy {
         value,
         is_fp: false,
     } = func.insts[idx]
-        && !matches!(func.f32_values.get(value as usize), Some(true))
+        && !func.is_f32(value)
         && func
             .insts
             .get(value as usize)
@@ -868,20 +880,9 @@ fn vector_identity(func: &FunctionSsa, i: usize) -> Option<ValueId> {
     }
 }
 
-fn forward_identities(func: &mut FunctionSsa) -> bool {
-    let n = func.insts.len();
-    let redirect: Vec<Option<ValueId>> = (0..n)
-        .map(|i| {
-            forwarded_operand(func, i)
-                .or_else(|| double_negate_operand(func, i))
-                .or_else(|| select_arm(func, i))
-                .or_else(|| vector_identity(func, i))
-        })
-        .collect();
-    let any = redirect.iter().any(Option::is_some);
-    if !any {
-        return false;
-    }
+/// Read each operand `v` as `redirect[v]`, following chains; whether any changed.
+fn apply_redirects(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) -> bool {
+    let n = redirect.len();
     let resolve = |mut v: ValueId| -> ValueId {
         let mut guard = 0usize;
         while v != NO_VALUE && (v as usize) < n {
@@ -898,33 +899,23 @@ fn forward_identities(func: &mut FunctionSsa) -> bool {
         }
         v
     };
-    let mut changed = false;
-    for inst in func.insts.iter_mut() {
-        inst.for_each_operand_mut(|op| {
-            let t = resolve(*op);
-            if t != *op {
-                *op = t;
-                changed = true;
-            }
-        });
+    func.map_operands(resolve)
+}
+
+fn forward_identities(func: &mut FunctionSsa) -> bool {
+    let n = func.insts.len();
+    let redirect: Vec<Option<ValueId>> = (0..n)
+        .map(|i| {
+            forwarded_operand(func, i)
+                .or_else(|| double_negate_operand(func, i))
+                .or_else(|| select_arm(func, i))
+                .or_else(|| vector_identity(func, i))
+        })
+        .collect();
+    if !redirect.iter().any(Option::is_some) {
+        return false;
     }
-    for block in func.blocks.iter_mut() {
-        if block.exit_acc != NO_VALUE {
-            let t = resolve(block.exit_acc);
-            if t != block.exit_acc {
-                block.exit_acc = t;
-                changed = true;
-            }
-        }
-        block.terminator.for_each_operand_mut(|v| {
-            let t = resolve(*v);
-            if t != *v {
-                *v = t;
-                changed = true;
-            }
-        });
-    }
-    changed
+    apply_redirects(func, &redirect)
 }
 
 /// The constant the operation `v` computes from `l` and `r`: a comparison
@@ -948,7 +939,7 @@ fn fold_fp_compare(func: &FunctionSsa, v: ValueId, op: BinOp, l: i64, r: i64) ->
     let Inst::Binop { lhs, .. } = *func.insts.get(v as usize)? else {
         return None;
     };
-    let single = func.f32_values.get(lhs as usize).copied().unwrap_or(false);
+    let single = func.is_f32(lhs);
     let value = |bits: i64| {
         if single {
             f64::from(f32::from_bits(bits as u32))
@@ -996,7 +987,7 @@ fn eval_with(
     if let Some(k) = imm_of(func, v) {
         return Some(k);
     }
-    if matches!(func.f32_values.get(v as usize), Some(true)) {
+    if func.is_f32(v) {
         return None;
     }
     match *func.insts.get(v as usize)? {
@@ -1073,9 +1064,8 @@ fn select_values(func: &FunctionSsa, v: ValueId) -> Option<Vec<i64>> {
     (values.len() > 1).then_some(values)
 }
 
-/// Per-value list of the instruction indices that read it. Terminator
-/// and `exit_acc` references are left out: neither is a foldable
-/// consumer.
+/// Per-value list of the instruction indices that read it. A terminator's
+/// reference is left out: it is no foldable consumer.
 fn user_lists(func: &FunctionSsa) -> Vec<Vec<ValueId>> {
     let mut users: Vec<Vec<ValueId>> = vec![Vec::new(); func.insts.len()];
     for (i, inst) in func.insts.iter().enumerate() {
@@ -1130,7 +1120,7 @@ pub(crate) fn fold_selects(func: &mut FunctionSsa) -> bool {
             ) {
                 continue;
             }
-            if !matches!(func.f32_values.get(u as usize), Some(true)) {
+            if !func.is_f32(u) {
                 let mut uniform = None;
                 for &bind in values {
                     let mut budget = SELECT_EVAL_BUDGET;
@@ -1171,6 +1161,14 @@ pub(crate) struct AddrFacts {
     weak_data: Vec<(i64, i64)>,
     /// As `weak_data`, for the TLS block.
     weak_tls: Vec<(i64, i64)>,
+}
+
+impl AddrFacts {
+    /// Whether the function at `pc` is defined in this unit and not weak, so
+    /// its address compares unequal to a null pointer.
+    pub(crate) fn code_is_nonnull(&self, pc: usize) -> bool {
+        self.nonnull_code_pcs.contains(&pc)
+    }
 }
 
 pub(crate) fn addr_facts(program: &crate::c5::program::Program) -> AddrFacts {
@@ -1325,8 +1323,10 @@ pub(crate) fn fold_addr_compares(func: &mut FunctionSsa, facts: &AddrFacts) -> b
 /// objects, so an operand not resolved by now never is.
 pub(crate) fn resolve_constant_p(func: &mut FunctionSsa) -> bool {
     use crate::c5::op::Intrinsic;
+    let n = func.insts.len();
+    let mut redirect = alloc::vec![None; n];
     let mut changed = false;
-    for i in 0..func.insts.len() {
+    for i in 0..n {
         let answer = match &func.insts[i] {
             Inst::Intrinsic { kind, .. } if *kind == Intrinsic::ConstantP as i64 => Inst::Imm(0),
             Inst::Intrinsic { kind, args } if *kind == Intrinsic::ObjectSize as i64 => {
@@ -1334,20 +1334,25 @@ pub(crate) fn resolve_constant_p(func: &mut FunctionSsa) -> bool {
                 Inst::Imm(crate::c5::compiler::object_size_fallback(ty))
             }
             // A subobject bound no query is left to read is its pointer, and
-            // a builtin's argument no fold took is the argument.
+            // a builtin's argument no fold took is the argument itself;
+            // forwarding uses preserves every bank and width.
             Inst::Intrinsic { kind, args }
                 if *kind == Intrinsic::SubobjectBound as i64
                     || *kind == Intrinsic::BuiltinArg as i64 =>
             {
-                Inst::Copy {
-                    value: args[0],
-                    is_fp: false,
-                }
+                redirect[i] = Some(args[0]);
+                Inst::Imm(0)
             }
             _ => continue,
         };
         func.insts[i] = answer;
+        if let Some(f) = func.f32_values.get_mut(i) {
+            *f = false;
+        }
         changed = true;
+    }
+    if redirect.iter().any(Option::is_some) {
+        apply_redirects(func, &redirect);
     }
     changed
 }
@@ -1620,7 +1625,7 @@ fn eval_fp_binop(op: BinOp, l: i64, r: i64, f32: bool) -> Option<i64> {
 }
 
 fn fold_round(func: &mut FunctionSsa) -> bool {
-    let uses = value_reads(func);
+    let uses = operand_reads(func);
     // A shared immediate operand only moves into the instruction when
     // the encoding is materialization-free; a sole use may always
     // move (the per-use materialization replaces the def's).
@@ -1630,7 +1635,7 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
     };
     let mut changed = false;
     for idx in 0..func.insts.len() {
-        let f32 = |v: usize| matches!(func.f32_values.get(v), Some(true));
+        let f32 = |v: usize| func.is_f32(v as ValueId);
         // IEEE 754 negation flips the sign bit, exactly for every value;
         // an f32 `Imm` holds its pattern in the low word.
         if let Inst::Fneg(src) = func.insts[idx]
@@ -1891,6 +1896,9 @@ mod tests {
     fn fresh(insts: Vec<Inst>) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -1924,10 +1932,11 @@ mod tests {
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: vec![false; n].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -1939,9 +1948,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -1950,13 +1959,14 @@ mod tests {
             over_aligned: Default::default(),
             frame_align: 0,
             realign_region_bytes: 0,
-            insts,
+            insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
-                terminator: Terminator::Return(crate::c5::ir::NO_VALUE),
-                exit_acc: 0,
-            }],
+                terminator: Terminator::Return(None),
+            }]
+            .into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -2187,7 +2197,7 @@ mod tests {
     fn negated_constant_flips_its_sign_bit() {
         let run = |bits: i64, f32_src: bool, f32_neg: bool| {
             let mut f = fresh(vec![Inst::Imm(bits), Inst::Fneg(0)]);
-            f.f32_values = vec![f32_src, f32_neg];
+            f.f32_values = vec![f32_src, f32_neg].into();
             run_one(&mut f);
             f.insts[1].clone()
         };
@@ -2780,7 +2790,7 @@ mod tests {
                     rhs_imm: 0xFEFE_FEFE,
                 },
             ]);
-            f.cmp32 = vec![false, marked];
+            f.cmp32 = vec![false, marked].into();
             run_one(&mut f);
             assert!(
                 matches!(f.insts[1], Inst::Imm(k) if k == want),

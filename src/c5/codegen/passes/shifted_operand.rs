@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::reg_alloc::compute_use_counts;
+use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::ir::{BinOp, FunctionSsa, Inst, ValueId};
 
 /// `(x, shift, k)` when `idx` names a constant shift whose only reader is

@@ -17,16 +17,53 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x120
-               	mov	x0, #0x0                // =0
-               	mov	x1, #0x25               // =37
+               	mov	x1, #0x40               // =64
                	sub	x2, x29, #0x40
-               	mul	x3, x0, x1
-               	add	x3, x3, #0xb
-               	and	x3, x3, #0xff
-               	strb	w3, [x2, x0]
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x40
-               	b.lt	<addr>
+               	mov	x0, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	mov	x3, #0x1                // =1
+               	mov	v0.b[1], w3
+               	mov	x3, #0x2                // =2
+               	mov	v0.b[2], w3
+               	mov	x3, #0x3                // =3
+               	mov	v0.b[3], w3
+               	mov	x3, #0x4                // =4
+               	mov	v0.b[4], w3
+               	mov	x3, #0x5                // =5
+               	mov	v0.b[5], w3
+               	mov	x3, #0x6                // =6
+               	mov	v0.b[6], w3
+               	mov	x3, #0x7                // =7
+               	mov	v0.b[7], w3
+               	mov	x3, #0x8                // =8
+               	mov	v0.b[8], w3
+               	mov	x3, #0x9                // =9
+               	mov	v0.b[9], w3
+               	mov	x3, #0xa                // =10
+               	mov	v0.b[10], w3
+               	mov	x3, #0xb                // =11
+               	mov	v0.b[11], w3
+               	mov	x3, #0xc                // =12
+               	mov	v0.b[12], w3
+               	mov	x3, #0xd                // =13
+               	mov	v0.b[13], w3
+               	mov	x3, #0xe                // =14
+               	mov	v0.b[14], w3
+               	mov	x3, #0xf                // =15
+               	mov	v0.b[15], w3
+               	movi	v1.16b, #0x10
+               	movi	v2.16b, #0x25
+               	movi	v3.16b, #0xb
+               	movi	v4.2d, #0xffffffffffffffff
+               	mul	v5.16b, v0.16b, v2.16b
+               	add	v5.16b, v5.16b, v3.16b
+               	and	v5.16b, v5.16b, v4.16b
+               	add	x3, x2, x0
+               	str	q5, [x3]
+               	add	v0.16b, v0.16b, v1.16b
+               	add	x0, x0, #0x10
+               	cmp	x0, x1
+               	b.ne	<addr>
                	sub	x0, x29, #0x40
                	ldur	d0, [x29, #-0x3d]
                	stur	d0, [x29, #-0x78]
@@ -46,7 +83,7 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	q2, [x0]
-               	mov	d1, v0.d[0]
+               	fmov	d1, d0
                	mov	d3, v0.d[1]
                	mov	w0, v1.s[0]
                	mov	x17, #0xffffffff        // =4294967295
@@ -68,17 +105,16 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	q3, [x0]
-               	mov	d4, v2.d[0]
-               	mov	v16.16b, v3.16b
-               	umlal	v16.2d, v1.2s, v4.2s
-               	mov	v1.16b, v16.16b
-               	mov	x0, v1.d[0]
+               	ldr	q4, [x0]
+               	fmov	d5, d2
+               	mov	v3.16b, v4.16b
+               	umlal	v3.2d, v1.2s, v5.2s
+               	mov	x0, v3.d[0]
                	mov	x17, #0x3               // =3
                	movk	x17, #0x2, lsl #32
                	cmp	x0, x17
                	b.ne	<addr>
-               	mov	x0, v1.d[1]
+               	mov	x0, v3.d[1]
                	mov	x17, #0x6               // =6
                	movk	x17, #0x8000, lsl #16
                	movk	x17, #0x1, lsl #32
@@ -88,7 +124,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x120
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	v1.16b, v3.16b
+               	mov	v1.16b, v4.16b
                	umlal2	v1.2d, v0.4s, v2.4s
                	mov	x0, v1.d[0]
                	mov	x17, #0x5               // =5

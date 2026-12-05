@@ -102,6 +102,11 @@ const DYNAMIC_LOOKUP_ORDINAL: u8 = 0xFE;
 const EXECUTABLE_ORDINAL: u8 = 0xFF;
 const SECT_INDEX_TEXT: u8 = 1;
 const SECT_INDEX_CONST: u8 = 2;
+/// `n_sect` is one byte and numbers an image's sections from 1
+/// (`<mach-o/nlist.h>`, `MAX_SECT`). The writer's own sections take up to
+/// 16 of the numbers: 11 of code and data, 5 of `__DWARF`.
+const MAX_SECT: usize = 255;
+const MAX_NAMED_SECTIONS: usize = MAX_SECT - 16;
 /// Family whose region held a named section's bytes, hence the segment it
 /// is declared in: `__TEXT` past `__const`, `__DATA_CONST` past its
 /// `__const`, `__DATA` past `__data` or past `__bss`.
@@ -1822,7 +1827,7 @@ impl UnwindTables {
             if frame != LoweredFrame::Fde {
                 continue;
             }
-            let Some(u) = build.a64_unwind.iter().find(|u| u.begin as usize == offset) else {
+            let Some(u) = build.a64_unwind_at(offset) else {
                 return Err(MachOWriter::internal(format!(
                     "Mach-O writer: the function at {offset:#x} recorded no frame"
                 )));
@@ -1923,7 +1928,7 @@ fn slot_vmaddr(l: &Layout, slot: PointerSlot) -> u64 {
     }
 }
 
-/// One Mach-O image's writer. [`write`] runs the phases in order: the
+/// One Mach-O image's writer. [`write`](fn@write) runs the phases in order: the
 /// load-command sizes, the segment layout, the `__LINKEDIT` tables, the
 /// `__DWARF` and `__LINKEDIT` placement, the load commands, then the
 /// emission of each segment.
@@ -1974,6 +1979,16 @@ pub(super) fn write(program: &Program, build: &Build) -> Result<super::NativeIma
 
 impl<'a> MachOWriter<'a> {
     fn new(program: &'a Program, build: &'a Build) -> Result<Self, C5Error> {
+        if build.named_sections.len() > MAX_NAMED_SECTIONS {
+            return Err(C5Error::hard(
+                Code::LIMIT,
+                format!(
+                    "{} named sections: a Mach-O image numbers at most {MAX_SECT} sections, \
+                     {MAX_NAMED_SECTIONS} of them named",
+                    build.named_sections.len()
+                ),
+            ));
+        }
         // The synthesizer parks an absolute text field only for a format
         // that rebases an executable section, which a Mach-O image is not.
         if !build.text_abs_relocs.is_empty() {
@@ -3099,7 +3114,6 @@ mod tests {
                 prototyped: false,
                 fixed_args: 3,
                 return_type_tag: None,
-                param_types: Vec::new(),
             }],
             dylibs: vec![ResolvedDylib {
                 name: "libc".into(),
@@ -3596,7 +3610,6 @@ mod tests {
             prototyped: false,
             fixed_args: 0,
             return_type_tag: None,
-            param_types: Vec::new(),
         }
     }
 

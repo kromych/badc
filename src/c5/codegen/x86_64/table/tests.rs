@@ -162,10 +162,8 @@ fn double_precision_and_ext_moves() {
 #[test]
 fn immediate_reduced_to_operation_width() {
     // An immediate wider than the operation is reduced to the operation
-    // width. Form selection still sees the
-    // value as written, so a short imm8 form is chosen only when the
-    // untruncated value fits it. Every expected encoding below was taken
-    // from the reference assemblers, GNU as and clang.
+    // width. Form selection still sees the value as written, so a short imm8
+    // form is chosen only when the untruncated value fits it.
     let imm = |v: i64| Opnd::Imm(v);
     // mov: no imm8 form, so the imm32/imm16/imm8 field truncates.
     assert_eq!(
@@ -209,9 +207,7 @@ fn immediate_reduced_to_operation_width() {
         [0x81, 0xe9, 0x01, 0xff, 0xff, 0xff]
     );
     // A byte operation reduces to one byte whatever the field carries, shift
-    // counts included. GNU as takes these (warning "shortened to") and the
-    // bytes below are its output; clang's integrated assembler is stricter
-    // and rejects the shift forms.
+    // counts included; clang's integrated assembler rejects the shift forms.
     assert_eq!(enc("shl", &[r(0, 1), imm(0x1234)]), [0xc0, 0xe0, 0x34]);
     assert_eq!(enc("rol", &[r(0, 1), imm(0x1ff)]), [0xc0, 0xc0, 0xff]);
     assert_eq!(enc("add", &[r(0, 1), imm(0x1234)]), [0x04, 0x34]);
@@ -220,7 +216,7 @@ fn immediate_reduced_to_operation_width() {
 #[test]
 fn immediate_narrower_than_operation_is_rejected() {
     // A field narrower than the operation still has to hold the value as
-    // written; both reference assemblers reject these rather than truncate.
+    // written, so these are rejected rather than truncated.
     let m = |n: &str| Mnem::from_name(n).unwrap();
     // add r64, imm32 (sign-extended): no imm64 form to fall back on.
     assert!(encode(m("add"), None, &[r(0, 8), Opnd::Imm(0x1_ffff_ffff)]).is_err());
@@ -488,8 +484,7 @@ fn widened_catalog_encodings() {
 }
 
 // ------------------------------------------------------------------
-// `.code16` / `.code32`. Every expectation below is the byte string GNU as
-// 2.46.1 produces for the same AT&T source under the same `.code` directive.
+// `.code16` / `.code32`.
 // ------------------------------------------------------------------
 
 fn enc_in(mode: Mode, addr: u8, mnem: &str, w: Option<u8>, ops: &[Opnd]) -> Vec<u8> {
@@ -503,7 +498,7 @@ fn enc_in(mode: Mode, addr: u8, mnem: &str, w: Option<u8>, ops: &[Opnd]) -> Vec<
 /// outside the signed-byte range has no such form and takes the accumulator
 /// one.
 #[test]
-fn word_accumulator_alu_immediate_matches_gnu_as() {
+fn word_accumulator_alu_immediate_assembles() {
     // Mnemonic, its `83 /n` ModRM byte for `%ax`, and its accumulator opcode.
     let group: &[(&str, u8, u8)] = &[
         ("add", 0xc0, 0x05),
@@ -555,7 +550,7 @@ fn word_accumulator_alu_immediate_matches_gnu_as() {
 }
 
 #[test]
-fn code16_operand_size_prefix_matches_gnu_as() {
+fn code16_operand_size_prefix_assembles() {
     let e = |mnem: &str, w: Option<u8>, ops: &[Opnd]| enc_in(Mode::Bits16, 2, mnem, w, ops);
     // 16-bit is the default operand size; 32-bit takes the 66 prefix.
     assert_eq!(e("mov", None, &[r(3, 2), r(0, 2)]), [0x89, 0xc3]);
@@ -625,7 +620,7 @@ fn code16_operand_size_prefix_matches_gnu_as() {
 /// The stack group's immediate follows the operation width: an operand-width
 /// (`iv`) field for the `68` form, the `66` prefix when the width is not the
 /// mode's stack default, and no 32-bit member in long mode nor a 64-bit one
-/// elsewhere. Bytes measured with GNU as 2.46.1 under each `.code` directive.
+/// elsewhere.
 #[test]
 fn stack_group_immediates_follow_the_operation_width() {
     let i = Opnd::Imm;
@@ -668,7 +663,7 @@ fn stack_group_immediates_follow_the_operation_width() {
 }
 
 #[test]
-fn code16_addressing_matches_gnu_as() {
+fn code16_addressing_assembles() {
     let e = |addr: u8, mnem: &str, ops: &[Opnd]| enc_in(Mode::Bits16, addr, mnem, None, ops);
     // The 16-bit r/m forms: base and index are limited to bx / bp with si / di,
     // and there is no SIB byte.
@@ -723,7 +718,7 @@ fn code16_addressing_matches_gnu_as() {
 }
 
 #[test]
-fn code32_matches_gnu_as() {
+fn code32_assembles() {
     let e = |addr: u8, mnem: &str, w: Option<u8>, ops: &[Opnd]| {
         enc_in(Mode::Bits32, addr, mnem, w, ops)
     };
@@ -1203,14 +1198,13 @@ mod differential {
             && prefixes(&got.bytes) == prefixes(&intent.bytes)
     }
 
-    /// Forms whose register-register operand order the reference toolchains
-    /// assign differently. badc puts the data register in ModRM.rm and the
-    /// MSR index in ModRM.reg for both directions of the user MSR pair, as
-    /// the immediate forms do; GNU as agrees, and LLVM exchanges the two for
-    /// `urdmsr` alone. A case for such a form agrees
-    /// when the reference decodes the same instruction with its two
-    /// operands exchanged; the tally counts it apart, so the divergence
-    /// stays visible without turning the run red.
+    /// Forms whose register-register operand order LLVM assigns differently.
+    /// badc puts the data register in ModRM.rm and the MSR index in ModRM.reg
+    /// for both directions of the user MSR pair, as the immediate forms do;
+    /// LLVM exchanges the two for `urdmsr` alone. A case for such a form
+    /// agrees when the reference decodes the same instruction with its two
+    /// operands exchanged; the tally counts it apart, so the divergence stays
+    /// visible without turning the run red.
     const OPERAND_ORDER_DIVERGENT: &[&str] = &["urdmsr"];
 
     fn agrees_with_operands_exchanged(got: &Decoded, intent: &Decoded) -> bool {
@@ -1489,10 +1483,9 @@ mod differential {
         Ok(out)
     }
 
-    /// Every cataloged form, written in Intel syntax as GNU as reads it,
-    /// assembles to the bytes the table encodes it to: the Intel front
-    /// restates each operand shape and size in the AT&T syntax the
-    /// assembler reads.
+    /// Every cataloged form, written in Intel syntax, assembles to the bytes
+    /// the table encodes it to: the Intel front restates each operand shape
+    /// and size in the AT&T syntax the assembler reads.
     #[test]
     fn intel_syntax_assembles_every_form_as_the_table_encodes_it() {
         let (mut agree, mut differ) = (0usize, Vec::new());
@@ -1852,5 +1845,367 @@ mod differential {
             prefixes(&[0xf3, 0x66, 0x41, 0x0f, 0xc7, 0xf8]),
             (vec![0x66, 0xf3], false)
         );
+    }
+
+    /// The SIMD catalog against the assembler: every form with low and high
+    /// registers, and with each memory shape in its memory slot.
+    #[test]
+    fn simd_differential_sweep() {
+        use crate::c5::codegen::x86_64::asm::{Concrete, MASK_BASE, MMX_BASE, XMM_BASE, YMM_BASE};
+        use crate::c5::codegen::x86_64::simd::{self, VPat};
+        use crate::c5::ir::AsmRegSize;
+        if !enabled() {
+            return;
+        }
+        let gp = |n: u8, w: u8| Concrete::Reg {
+            reg: n,
+            size: if w == 8 {
+                AsmRegSize::Quad
+            } else {
+                AsmRegSize::Long
+            },
+        };
+        let mems = [
+            (
+                Concrete::Mem {
+                    base: 0,
+                    index: None,
+                    scale: 1,
+                    disp: 0,
+                    size: AsmRegSize::Quad,
+                },
+                "[rax]",
+            ),
+            (
+                Concrete::Mem {
+                    base: 9,
+                    index: Some(10),
+                    scale: 4,
+                    disp: -0x40,
+                    size: AsmRegSize::Quad,
+                },
+                "[r9 + 4*r10 - 64]",
+            ),
+            (
+                Concrete::RipRel {
+                    disp: 0x1234,
+                    size: AsmRegSize::Quad,
+                },
+                "[rip + 0x1234]",
+            ),
+        ];
+        let size_kw = |b: u8| match b {
+            1 => "byte ptr ",
+            2 => "word ptr ",
+            4 => "dword ptr ",
+            8 => "qword ptr ",
+            16 => "xmmword ptr ",
+            32 => "ymmword ptr ",
+            _ => "",
+        };
+        let mut t = (0usize, 0usize, 0usize, Vec::new());
+        for f in crate::c5::codegen::x86_64::isa_x86_simd_table::FORMS {
+            let shapes: &[Option<usize>] = if f
+                .ops
+                .iter()
+                .any(|p| matches!(p, VPat::M(_) | VPat::VM(..) | VPat::RM(..) | VPat::KM(_)))
+            {
+                &[None, Some(0), Some(1), Some(2)]
+            } else {
+                &[None]
+            };
+            for &high in &[false, true] {
+                for &shape in shapes {
+                    let mut ops = Vec::new();
+                    let mut text = Vec::new();
+                    let mut skip = false;
+                    for (i, &p) in f.ops.iter().enumerate() {
+                        let n = i as u8 + 1 + if high { 8 } else { 0 };
+                        let (o, s) = match (p, shape) {
+                            (
+                                VPat::M(b) | VPat::VM(_, b) | VPat::RM(_, b) | VPat::KM(b),
+                                Some(k),
+                            ) => (mems[k].0, alloc::format!("{}{}", size_kw(b), mems[k].1)),
+                            (VPat::M(_), None) => {
+                                skip = true;
+                                break;
+                            }
+                            (VPat::V(w) | VPat::VM(w, _), _) => {
+                                // The MMX file has eight registers.
+                                let (base, n, bank) = match w {
+                                    8 => (MMX_BASE, n % 8, "mm"),
+                                    16 => (XMM_BASE, n, "xmm"),
+                                    _ => (YMM_BASE, n, "ymm"),
+                                };
+                                let c = Concrete::Reg {
+                                    reg: base + n,
+                                    size: AsmRegSize::Quad,
+                                };
+                                (c, alloc::format!("{bank}{n}"))
+                            }
+                            (VPat::R(w) | VPat::RM(w, _), _) => {
+                                (gp(n, w), String::from(rname(n, w)))
+                            }
+                            (VPat::K | VPat::KM(_), _) => {
+                                let k = n % 8;
+                                (
+                                    Concrete::Reg {
+                                        reg: MASK_BASE + k,
+                                        size: AsmRegSize::Quad,
+                                    },
+                                    alloc::format!("k{k}"),
+                                )
+                            }
+                            (VPat::Imm8, _) => (Concrete::Imm(0x5a), String::from("0x5a")),
+                        };
+                        ops.push(o);
+                        text.push(s);
+                    }
+                    if skip {
+                        continue;
+                    }
+                    // `{vex}` keeps the reference off an EVEX twin it would prefer.
+                    let vex = if f.vex { "{vex} " } else { "" };
+                    let itxt = alloc::format!("{vex}{} {}", f.mnemonic, text.join(", "));
+                    let Some(intent) = clang_intent(&itxt) else {
+                        t.2 += 1;
+                        continue;
+                    };
+                    let mut code = Vec::new();
+                    // The width an AT&T suffix states: the general-register slot's.
+                    let width = f.ops.iter().find_map(|&p| match p {
+                        VPat::RM(_, b) if shape.is_some() => Some(b),
+                        VPat::R(b) | VPat::RM(b, _) => Some(b),
+                        _ => None,
+                    });
+                    // A memory operand alone does not state these converts'
+                    // vector length; the `ptr` width becomes the `x` / `y`
+                    // spelling, as the Intel-syntax reader writes it.
+                    let vm = f.ops.iter().find_map(|&p| match p {
+                        VPat::VM(_, b) => Some(b),
+                        _ => None,
+                    });
+                    let name = match vm {
+                        Some(b) if shape.is_some() && simd::length_suffixed(f.mnemonic) => {
+                            alloc::format!("{}{}", f.mnemonic, if b == 16 { 'x' } else { 'y' })
+                        }
+                        _ => String::from(f.mnemonic),
+                    };
+                    let m = simd::by_name(&name).expect("a catalog mnemonic");
+                    let r = simd::encode(&mut code, Mode::Bits64, 8, m, &ops, width);
+                    match r.and_then(|()| disasm(&code)) {
+                        Ok(got) if agrees(&got, &intent) => t.0 += 1,
+                        other => {
+                            t.1 += 1;
+                            if std::env::var("BADC_FUZZ_DEBUG").is_ok() || t.3.len() < 40 {
+                                t.3.push(alloc::format!(
+                                    "{itxt}: {:?} bytes={} ref={} {:?}",
+                                    other.as_ref().map(|g| &g.insn),
+                                    hex(&code),
+                                    hex(&intent.bytes),
+                                    intent.insn
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for f in &t.3 {
+            std::eprintln!("  FAIL {f}");
+        }
+        std::eprintln!(
+            "simd_differential_sweep: OK={} BAD={} SKIP={}",
+            t.0,
+            t.1,
+            t.2
+        );
+        assert_eq!(t.1, 0, "SIMD encodings disagree with the assembler");
+    }
+
+    /// The AVX-512 catalog against the assembler: every form with low and
+    /// high registers, a memory operand whose displacement compresses to a
+    /// disp8 and one whose does not, masked and zeroing, and broadcast.
+    #[test]
+    fn evex_differential_sweep() {
+        use crate::c5::codegen::x86_64::asm::{Concrete, MASK_BASE, XMM_BASE, YMM_BASE, ZMM_BASE};
+        use crate::c5::codegen::x86_64::simd::{self, Decor, VPat};
+        use crate::c5::ir::AsmRegSize;
+        if !enabled() {
+            return;
+        }
+        let q = AsmRegSize::Quad;
+        let mut t = (0usize, 0usize, 0usize, Vec::new());
+        for f in crate::c5::codegen::x86_64::isa_x86_evex_table::FORMS {
+            let has_mem = f
+                .ops
+                .iter()
+                .any(|p| matches!(p, VPat::M(_) | VPat::VM(..) | VPat::RM(..) | VPat::KM(_)));
+            let n = i32::from(f.n);
+            let mut variants: Vec<(bool, Option<i32>, Decor)> = Vec::new();
+            for high in [false, true] {
+                variants.push((high, None, Decor::default()));
+            }
+            if has_mem {
+                variants.push((false, Some(2 * n), Decor::default()));
+                variants.push((true, Some(n + 1), Decor::default()));
+            }
+            if f.masking >= 1 {
+                variants.push((
+                    false,
+                    None,
+                    Decor {
+                        mask: 3,
+                        zeroing: f.masking == 2,
+                        bcast: 0,
+                    },
+                ));
+            }
+            // A broadcast repeats one element over the memory operand.
+            let mem = f.ops.iter().find_map(|&p| match p {
+                VPat::VM(_, b) | VPat::M(b) => Some(b),
+                _ => None,
+            });
+            if f.bcast != 0
+                && let Some(m) = mem
+            {
+                let bcast = m / f.bcast;
+                variants.push((
+                    false,
+                    Some(0),
+                    Decor {
+                        mask: 0,
+                        zeroing: false,
+                        bcast,
+                    },
+                ));
+            }
+            for (high, disp, d) in variants {
+                let mut ops = Vec::new();
+                let mut text = Vec::new();
+                let mut skip = false;
+                for (i, &p) in f.ops.iter().enumerate() {
+                    let n = i as u8 + 1;
+                    let (o, mut s) = match (p, disp) {
+                        (VPat::M(b) | VPat::VM(_, b) | VPat::RM(_, b) | VPat::KM(b), Some(dp)) => {
+                            let base = if high { 9 } else { 0 };
+                            let kw = if d.bcast != 0 {
+                                match f.bcast {
+                                    2 => "word ptr ",
+                                    4 => "dword ptr ",
+                                    _ => "qword ptr ",
+                                }
+                            } else {
+                                match b {
+                                    1 => "byte ptr ",
+                                    2 => "word ptr ",
+                                    4 => "dword ptr ",
+                                    8 => "qword ptr ",
+                                    16 => "xmmword ptr ",
+                                    32 => "ymmword ptr ",
+                                    64 => "zmmword ptr ",
+                                    _ => "",
+                                }
+                            };
+                            let r = if high { "r9" } else { "rax" };
+                            let mut s = alloc::format!("{kw}[{r} + {dp}]");
+                            if d.bcast != 0 {
+                                s.push_str(&alloc::format!("{{1to{}}}", d.bcast));
+                            }
+                            (
+                                Concrete::Mem {
+                                    base,
+                                    index: None,
+                                    scale: 1,
+                                    disp: dp,
+                                    size: q,
+                                },
+                                s,
+                            )
+                        }
+                        (VPat::M(_), None) => {
+                            skip = true;
+                            break;
+                        }
+                        (VPat::V(w) | VPat::VM(w, _), _) => {
+                            let n = n + if high { 16 } else { 0 };
+                            let (base, bank) = match w {
+                                16 => (XMM_BASE, "xmm"),
+                                32 => (YMM_BASE, "ymm"),
+                                _ => (ZMM_BASE, "zmm"),
+                            };
+                            (
+                                Concrete::Reg {
+                                    reg: base + n,
+                                    size: q,
+                                },
+                                alloc::format!("{bank}{n}"),
+                            )
+                        }
+                        (VPat::R(w) | VPat::RM(w, _), _) => {
+                            let n = n + if high { 8 } else { 0 };
+                            let size = if w == 8 { q } else { AsmRegSize::Long };
+                            (Concrete::Reg { reg: n, size }, String::from(rname(n, w)))
+                        }
+                        (VPat::K | VPat::KM(_), _) => (
+                            Concrete::Reg {
+                                reg: MASK_BASE + n % 8,
+                                size: q,
+                            },
+                            alloc::format!("k{}", n % 8),
+                        ),
+                        (VPat::Imm8, _) => (Concrete::Imm(0x5a), String::from("0x5a")),
+                    };
+                    if i == 0 && d.mask != 0 {
+                        s.push_str(&alloc::format!(" {{k{}}}", d.mask));
+                        if d.zeroing {
+                            s.push_str(" {z}");
+                        }
+                    }
+                    ops.push(o);
+                    text.push(s);
+                }
+                if skip {
+                    continue;
+                }
+                let itxt = alloc::format!("{{evex}} {} {}", f.mnemonic, text.join(", "));
+                let Some(intent) = clang_intent(&itxt) else {
+                    t.2 += 1;
+                    continue;
+                };
+                let mut code = Vec::new();
+                let width = disp.and_then(|_| {
+                    f.ops.iter().find_map(|&p| match p {
+                        VPat::M(b) | VPat::VM(_, b) | VPat::RM(_, b) | VPat::KM(b) => Some(b),
+                        _ => None,
+                    })
+                });
+                let r = simd::encode_evex(&mut code, Mode::Bits64, f.mnemonic, &ops, d, width);
+                match r.and_then(|()| disasm(&code)) {
+                    Ok(got) if agrees(&got, &intent) => t.0 += 1,
+                    other => {
+                        t.1 += 1;
+                        if std::env::var("BADC_FUZZ_DEBUG").is_ok() || t.3.len() < 40 {
+                            t.3.push(alloc::format!(
+                                "{itxt}: {:?} bytes={} ref={}",
+                                other.as_ref().map(|g| &g.insn),
+                                hex(&code),
+                                hex(&intent.bytes)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for f in &t.3 {
+            std::eprintln!("  FAIL {f}");
+        }
+        std::eprintln!(
+            "evex_differential_sweep: OK={} BAD={} SKIP={}",
+            t.0,
+            t.1,
+            t.2
+        );
+        assert_eq!(t.1, 0, "AVX-512 encodings disagree with the assembler");
     }
 }

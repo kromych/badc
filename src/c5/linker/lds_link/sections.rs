@@ -268,19 +268,37 @@ impl<'a> LdsLinker<'a> {
     }
 
     /// Match every input section against the script's specs, in
-    /// script order; each section is claimed at most once.
+    /// script order; each section is claimed at most once. The output
+    /// sections an `INSERT` script added claim first, wherever they are
+    /// placed (the GNU ld manual, "INSERT").
     pub(super) fn claim_inputs(&mut self) -> Result<(), C5Error> {
         let Some(items) = self.script.sections() else {
             return Ok(());
         };
-        let mut out_idx = 0usize;
-        for item in items {
-            let SectionsItem::Output(o) = item else {
+        let has_overlay = self.overlay.iter().any(|&b| b);
+        let passes: &[bool] = if has_overlay {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        let mut order: Vec<(usize, usize)> = Vec::new();
+        for &want in passes {
+            let mut out_idx = 0usize;
+            for (item_idx, item) in items.iter().enumerate() {
+                if matches!(item, SectionsItem::Output(_)) {
+                    if !has_overlay || self.overlay.get(item_idx).copied().unwrap_or(false) == want
+                    {
+                        order.push((item_idx, out_idx));
+                    }
+                    out_idx += 1;
+                }
+            }
+        }
+        for (item_idx, this_out) in order {
+            let SectionsItem::Output(o) = &items[item_idx] else {
                 continue;
             };
             let discard = o.name == "/DISCARD/";
-            let this_out = out_idx;
-            out_idx += 1;
             let mut piece_idx = 0usize;
             for c in &o.contents {
                 let is_piece = !matches!(c, SectionContent::Constructors);
@@ -359,7 +377,8 @@ impl<'a> LdsLinker<'a> {
                 }
             }
         }
-        // Named roots: the entry point, `-u`, and every symbol the
+        // Named roots: the entry point -- `_start` for an executable that
+        // names none, as `e_entry` takes it --, `-u`, and every symbol the
         // dynamic table exports.
         let mut roots: Vec<String> = self.opts.undefined.clone();
         if let Some(e) = self
@@ -367,6 +386,7 @@ impl<'a> LdsLinker<'a> {
             .entry_override
             .clone()
             .or_else(|| self.script.entry().map(String::from))
+            .or_else(|| (!self.opts.shared).then(|| String::from("_start")))
         {
             roots.push(e);
         }

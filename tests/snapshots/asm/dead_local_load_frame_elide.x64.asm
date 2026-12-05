@@ -55,11 +55,6 @@ Disassembly of section .text:
                	retq
                	leaq	0x8(%rsp), %rdi
                	callq	<addr>
-               	cmpq	$0x9, %rax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	addq	$0x18, %rsp
-               	retq
                	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq

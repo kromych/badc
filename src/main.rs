@@ -6,13 +6,22 @@ fn main() {
     // the parser bounds nesting with a diagnostic, but a debug build
     // would overflow the platform-default stack before reaching the
     // bound.
-    let driver = std::thread::Builder::new()
-        .stack_size(cli::DRIVER_STACK_SIZE)
-        .spawn(cli::run)
+    let spawn = |stack: usize| {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || {
+                cli::STACK_GRANTED.store(stack, std::sync::atomic::Ordering::Relaxed);
+                badc::fit_expr_depth_to_stack(stack);
+                cli::run()
+            })
+    };
+    let driver = (cli::DRIVER_STACKS.iter())
+        .find_map(|&stack| spawn(stack).ok())
         .expect("spawn driver thread");
     if let Err(e) = driver.join() {
         std::panic::resume_unwind(e);
     }
+    cli::stats::report_allocations();
 }
 
 /// A write to a closed pipe ends the process by `SIGPIPE`, as it ends a C

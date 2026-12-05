@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch libdill (structured concurrency in C) from upstream github.
+"""Fetch libdill (structured concurrency in C) from the vendor-deps mirror.
 
 Pins the head of `sustrik/libdill@master` by full commit SHA and
 verifies a sha256 before extraction; the tree lands under
@@ -32,7 +32,6 @@ import argparse
 import shutil
 import sys
 import tarfile
-import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +41,9 @@ import _fetch  # noqa: E402
 UPSTREAM_SHA = "32d0e8b733416208e0412a56490332772bc5c6e1"  # sustrik/libdill @ master
 URL = f"https://github.com/sustrik/libdill/archive/{UPSTREAM_SHA}.tar.gz"
 SHA256 = "a883a38d4073f43612b3221f908428ce9f663f940e5dd89c8dfad14058890380"
+VERSION = "20220810"  # the pinned commit's date
+RELEASE_TAG = "vendor-deps-v1"
+ASSET = f"libdill-{VERSION}-{UPSTREAM_SHA[:8]}.tar.gz"
 SRC_DIRNAME = f"libdill-{UPSTREAM_SHA}"
 
 SETSP_STOCK = """#define dill_setsp(x) \\
@@ -91,16 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     cache.mkdir(parents=True, exist_ok=True)
     tar_path = cache / f"libdill-{UPSTREAM_SHA[:8]}.tar.gz"
 
-    if not (tar_path.is_file() and _fetch.sha256_of(tar_path) == SHA256):
-        log(f"fetching {URL}")
-        with _fetch._urlopen_retry(
-            lambda: urllib.request.urlopen(URL)
-        ) as resp, tar_path.open("wb") as out:
-            shutil.copyfileobj(resp, out)
-        actual = _fetch.sha256_of(tar_path)
-        if actual != SHA256:
-            tar_path.unlink(missing_ok=True)
-            sys.exit(f"sha256 mismatch on {URL}: expected {SHA256}, got {actual}")
+    _fetch.fetch_and_verify(RELEASE_TAG, ASSET, tar_path, SHA256, log, fallback_url=URL)
 
     src = cache / SRC_DIRNAME
     if src.exists():

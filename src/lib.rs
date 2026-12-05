@@ -23,15 +23,12 @@
 //! mprotect, optimizer -- runs on `extern crate alloc`.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-// Without `native-emit` the on-disk writers are gated out, leaving
-// their support code (the `Machine` enum, `lower_for`, reloc tables,
-// per-binding metadata read only by the writers) unreferenced; without
-// `linker` (which implies `native-emit`) so is the link's (the relocation
-// kinds it applies, the symbol-version reader, the link map's placement
-// record). Those configurations are deliberate slim builds, so allow the
-// dead code rather than gating each field and helper individually; the
-// `full` build keeps the lint.
-#![cfg_attr(not(feature = "linker"), allow(dead_code))]
+// A build without a feature of `full` gates out the users of code it
+// still compiles: the writers' support without `native-emit`, the link's
+// without `linker`, the emitter for the other architecture without its
+// `target-*`. Those are deliberate slim builds, so they allow the dead
+// code rather than gate each item; the `full` build keeps the lint.
+#![cfg_attr(not(feature = "full"), allow(dead_code))]
 // `+` and `-` at the start of a doc-comment line are heavy-use
 // markdown bullets in this codebase's narrative comments
 // (declarator / parser shapes, ABI option-bit lists). Rust 1.95
@@ -139,23 +136,30 @@ pub const BUILD_INFO: &str = VERSION_LINE;
 /// the git fields vary with exactly that.
 pub const OUTPUT_MARKER: &str = version_line!();
 
+#[cfg(feature = "c3")]
+pub mod c3;
 pub mod c5;
+#[cfg(feature = "hare")]
+pub mod hare;
+#[cfg(feature = "modula2")]
+pub mod m2;
 
 pub use c5::diag;
 
 #[allow(unused_imports)]
 pub use c5::{
-    AUTO_VAR_INIT_PATTERN_BYTE, Aarch64ExtError, Aarch64Features, AutoInclude, AutoVarInit,
-    BinaryFormat, BuildId, C5Error, CStd, CodeModel, CompileOptions, Compiler,
+    AUTO_VAR_INIT_PATTERN_BYTE, Aarch64ExtError, Aarch64Features, AllocationStats, AutoInclude,
+    AutoVarInit, BinaryFormat, BuildId, C5Error, CStd, CodeModel, CompileOptions, Compiler,
     DEFAULT_SSP_BUFFER_SIZE, DWARF_FORMAT_BITS, DWARF_VERSION, ElfClass, ElfImageOptions, ExecForm,
     FixedReg, FixedRegs, FpContract, GuardSeg, GuardSymbol, Hardening, Host, IncludeOrigin,
     IncludeRecord, IncludeStatus, IndirectBranch, InlineStringOps, JitModule, LaxVectors,
     MachOImageOptions, NativeOptions, OutputKind, Overwrite, PatchableEntry, PeImageOptions,
     PredefinedKind, PredefinedSymbol, Preprocessed, Profiling, Program, SYSV_TLS_GUARD_OFFSET,
     Sanitize, SanitizerCheck, StackGuard, StackProtect, StackProtector, StructDef, SymVisibility,
-    Target, TargetSet, Trace, VariableInfo, Vm, X86ExtOption, X86Features, dep_escape,
-    dep_prerequisites, dep_render, embedded_headers, fixed_register, jit_load, jit_run,
-    jit_run_with_options, mach_o_symbol_name, predefined_symbols, stack_guard_sysreg,
+    Target, TargetSet, Trace, VariableInfo, Vm, X86ExtOption, X86Features, allocation_stats,
+    dep_escape, dep_prerequisites, dep_render, embedded_headers, fit_expr_depth_to_stack,
+    fixed_register, jit_load, jit_run, jit_run_with_options, mach_o_symbol_name,
+    predefined_symbols, stack_guard_sysreg,
 };
 #[cfg(feature = "native-emit")]
 pub use c5::{
@@ -172,23 +176,23 @@ pub use c5::is_resource_file;
 pub use c5::{
     ArchiveMember, Binding, DylibSpec, IndexedArchive, Linkage, Subsystem, elf_archive_symbols,
     embedded_compiler_rt, embedded_libc, embedded_runtime, embedded_source_label,
-    is_arm64x_archive, jit_run_with_sources, read_archive, write_archive,
+    is_arm64x_archive, jit_run_with_sources, read_archive, rescan_members, write_archive,
 };
 
 #[cfg(all(feature = "linker", feature = "std"))]
 pub use c5::{
-    ArchiveInclusion, DataImportSlots, ExportForm, ImageOptions, LdsEmit, LdsObject, LdsOptions,
-    LdsResult, LinkOptions, LinkerScript, MergedNative, MergedSymbol, NativeMachine, NativeObject,
-    NativeReloc, NativeSymSection, NativeSymbol, OnDemandSources, OrphanHandling,
-    PendingImportReloc, PltTrampoline, Preemption, SectionContribution, SectionMap, SharedLibrary,
-    TargetCLibrary, ZKeyword, ZKeywords, ZSupport, copy_candidates, delay_load_root,
-    detect_binary_format, emit_aarch64_plt, emit_plt_for, emit_x86_64_plt, import_libraries,
-    is_arm64x_native_member, is_coff_import_member, is_coff_object, is_elf_object,
-    is_ld_invocation, is_mach_o_dylib, is_mach_o_fat, is_mach_o_object, is_native_object,
-    is_pe_dll, is_tbd, ld_identity, library_bindings, link_native_objects,
+    ArchiveInclusion, DataImportSlots, EtRel, ExportForm, ImageOptions, LdsEmit, LdsObject,
+    LdsOptions, LdsResult, LinkOptions, LinkerScript, MergedNative, MergedSymbol, NativeMachine,
+    NativeObject, NativeReloc, NativeSymSection, NativeSymbol, OnDemandSources, OrphanHandling,
+    PendingImportReloc, PltTrampoline, Preemption, RelinkOptions, SectionContribution, SectionMap,
+    SharedInput, SharedLibrary, TargetCLibrary, ZKeyword, ZKeywords, ZSupport, copy_candidates,
+    delay_load_root, detect_binary_format, emit_aarch64_plt, emit_plt_for, emit_x86_64_plt,
+    import_libraries, is_arm64x_native_member, is_coff_import_member, is_coff_object,
+    is_elf_object, is_ld_invocation, is_mach_o_dylib, is_mach_o_fat, is_mach_o_object,
+    is_native_object, is_pe_dll, is_tbd, ld_identity, library_bindings, link_native_objects,
     link_native_objects_with, link_native_objects_with_options,
-    link_native_objects_with_shared_libs, link_resolves_symbol, link_with_script,
-    mach_o_archive_symbols, mach_o_fat_slice, module_definition, os_error_text,
+    link_native_objects_with_shared_libs, link_relocatable, link_resolves_symbol, link_with_script,
+    mach_o_archive_symbols, mach_o_fat_slice, module_definition, os_error_text, parse_et_rel,
     parse_import_member, parse_lds_object, parse_linker_script, parse_mach_o_dylib,
     parse_mach_o_loader, parse_native_elf, parse_native_mach_o, parse_native_object,
     parse_native_object_for, parse_pe_dll, parse_shared_library, parse_tbd, parse_z_keyword,

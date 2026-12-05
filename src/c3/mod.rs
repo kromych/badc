@@ -1,0 +1,202 @@
+//! C3 language frontend lowering directly onto `badc`'s SSA middle-end and native backends.
+//!
+//! Pipeline:
+//! `source -> lexer::lex -> parser::parse -> sema::analyze_units -> irgen::lower_to_program -> badc::Program`
+//!
+//! Runs under `no_std + alloc` (`--no-default-features --features c3`) as well as with `full`.
+
+pub mod ast;
+pub mod diag;
+pub mod dump;
+pub mod float16;
+pub mod hir;
+pub mod irgen;
+pub mod lexer;
+pub mod parser;
+pub mod sema;
+pub mod span;
+pub mod stdlib;
+pub mod token;
+pub mod types;
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::c5::codegen::Target;
+use crate::c5::program::Program;
+
+pub use diag::{C3Error, Phase};
+pub use dump::dump_file;
+pub use irgen::{LowerOptions, lower_to_program};
+pub use parser::parse;
+pub use sema::{SemaConfig, SourceUnit, analyze_units, analyze_units_with_config};
+pub use span::{LineCol, LineMap, Span};
+pub use stdlib::{
+    collect_unit_embeds, collect_unit_imports, is_stdlib_module, resolve_stdlib_units,
+};
+
+/// Options for compiling C3 source code to a `badc::Program`.
+#[derive(Debug, Clone)]
+pub struct CompileOptions {
+    pub target: Target,
+    pub runtime_checks: bool,
+    pub include_stdlib: bool,
+    pub test_mode: bool,
+    pub default_module: String,
+    pub debug_sources: Vec<(String, LineMap)>,
+    pub debug_texts: Vec<String>,
+    pub features: BTreeSet<String>,
+    pub embedded_files: BTreeMap<String, Vec<u8>>,
+    pub compiler_rt_module: Option<String>,
+}
+
+impl Default for CompileOptions {
+    fn default() -> Self {
+        Self {
+            target: Target::host(),
+            runtime_checks: true,
+            include_stdlib: true,
+            test_mode: false,
+            default_module: String::from("main"),
+            debug_sources: Vec::new(),
+            debug_texts: Vec::new(),
+            features: BTreeSet::new(),
+            embedded_files: BTreeMap::new(),
+            compiler_rt_module: None,
+        }
+    }
+}
+
+impl CompileOptions {
+    pub fn with_target(mut self, target: Target) -> Self {
+        self.target = target;
+        self
+    }
+
+    pub fn with_runtime_checks(mut self, enabled: bool) -> Self {
+        self.runtime_checks = enabled;
+        self
+    }
+
+    pub fn with_stdlib(mut self, enabled: bool) -> Self {
+        self.include_stdlib = enabled;
+        self
+    }
+
+    pub fn with_test_mode(mut self, enabled: bool) -> Self {
+        self.test_mode = enabled;
+        self
+    }
+
+    pub fn with_default_module(mut self, name: impl Into<String>) -> Self {
+        self.default_module = name.into();
+        self
+    }
+
+    pub fn with_debug_sources(mut self, sources: Vec<(String, LineMap)>) -> Self {
+        self.debug_sources = sources;
+        self
+    }
+
+    pub fn with_debug_texts(mut self, texts: Vec<String>) -> Self {
+        self.debug_texts = texts;
+        self
+    }
+
+    pub fn with_feature(mut self, name: impl Into<String>) -> Self {
+        self.features.insert(name.into());
+        self
+    }
+
+    pub fn with_embedded_file(mut self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
+        self.embedded_files.insert(path.into(), bytes);
+        self
+    }
+
+    pub fn with_compiler_rt_module(mut self, module: impl Into<String>) -> Self {
+        self.compiler_rt_module = Some(module.into());
+        self
+    }
+}
+
+/// Compile a single C3 source string into a `badc::Program` for the host target.
+pub fn compile_source(source: &str) -> Result<Program, Vec<C3Error>> {
+    compile_source_with_options(source, &CompileOptions::default())
+}
+
+/// Compile a single C3 source string into a `badc::Program` with explicit options.
+pub fn compile_source_with_options(
+    source: &str,
+    opts: &CompileOptions,
+) -> Result<Program, Vec<C3Error>> {
+    let file = parse(source)?;
+    let unit = SourceUnit {
+        default_module: opts.default_module.clone(),
+        file_name: String::from("<c3>"),
+        external_only: false,
+        file,
+    };
+    let mut effective = opts.clone();
+    if effective.debug_sources.is_empty() {
+        effective.debug_sources = alloc::vec![(String::from("<c3>"), LineMap::new(source))];
+    }
+    if effective.debug_texts.is_empty() {
+        effective.debug_texts = alloc::vec![String::from(source)];
+    }
+    compile_units(&[unit], &effective)
+}
+
+/// Compile multiple parsed C3 source units into a single `badc::Program`.
+pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Program, Vec<C3Error>> {
+    let mut all_units = Vec::with_capacity(units.len());
+    let mut debug_sources = Vec::new();
+    let mut unit_sources = Vec::new();
+    if opts.include_stdlib {
+        let std_units = resolve_stdlib_units(units);
+        for su in &std_units {
+            debug_sources.push((
+                alloc::format!("<stdlib:{}>", su.default_module),
+                LineMap::new(""),
+            ));
+            unit_sources.push(String::new());
+        }
+        all_units.extend(std_units);
+    }
+    let primary_idx = debug_sources.len();
+    for (i, u) in units.iter().enumerate() {
+        if let Some(ds) = opts.debug_sources.get(i) {
+            debug_sources.push(ds.clone());
+        } else {
+            debug_sources.push((alloc::format!("{}.c3", u.default_module), LineMap::new("")));
+        }
+        unit_sources.push(opts.debug_texts.get(i).cloned().unwrap_or_default());
+    }
+    all_units.extend_from_slice(units);
+    let mut features = opts.features.clone();
+    if opts.test_mode {
+        features.insert(String::from("TESTING"));
+    }
+    let sema_cfg = SemaConfig {
+        features,
+        embedded_files: opts.embedded_files.clone(),
+        unit_line_maps: debug_sources.iter().map(|(_, m)| m.clone()).collect(),
+        unit_sources,
+        runtime_checks: opts.runtime_checks,
+        compiler_rt_module: opts.compiler_rt_module.clone(),
+    };
+    let typed = analyze_units_with_config(&all_units, opts.target, &sema_cfg)?;
+    Ok(lower_to_program(
+        &typed,
+        opts.target,
+        LowerOptions {
+            runtime_checks: opts.runtime_checks,
+            test_mode: opts.test_mode,
+            debug_sources,
+            primary_source_idx: primary_idx,
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests;

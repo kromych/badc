@@ -13,7 +13,8 @@ use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::decl_base;
 use super::types::{
-    is_decl_modifier, is_pointer_ty, is_struct_value_ty, round_up, struct_id_of, struct_ty_for,
+    as_long_double, is_decl_modifier, is_pointer_ty, is_struct_value_ty, long_double_ty, round_up,
+    struct_id_of, struct_ty_for,
 };
 use super::{AnonBitfield, AnonMember, Compiler, StructField};
 
@@ -173,7 +174,21 @@ impl Compiler {
         is_union: bool,
         packed: bool,
     ) -> Result<(usize, Option<usize>), C5Error> {
-        let (struct_id, prior) = self.register_aggregate_tag(name, is_union)?;
+        let at = self.lex.tok_start();
+        let (struct_id, prior) = match self.reread_tag_body() {
+            Some((id, true)) => {
+                self.skip_reread_tag_body();
+                return Ok((id, None));
+            }
+            // The first reading's scope closed: the entry is laid out again,
+            // and what the body declares is declared in this scope.
+            Some((id, false)) => {
+                self.tag_scopes.bind(name, id);
+                self.structs[id] = super::StructDef::incomplete_tag(name, is_union, false);
+                (id, None)
+            }
+            None => self.register_aggregate_tag(name, is_union)?,
+        };
         self.next()?; // consume `{`
 
         let mut layout = AggregateLayout::default();
@@ -210,6 +225,9 @@ impl Compiler {
             self.next()?;
         }
         self.next()?; // consume `}`
+        if prior.is_none() {
+            self.record_tag_body(at, struct_id);
+        }
         self.finish_aggregate_layout(struct_id, &layout, packed);
         Ok((struct_id, prior))
     }
@@ -356,7 +374,7 @@ impl Compiler {
             self.pending.in_member_declarator = true;
             self.pending.member_decl_save = None;
             let declarator_at = self.site();
-            let declared = self.parse_declarator(field_base);
+            let declared = self.parse_named_declarator(field_base);
             self.pending.in_member_declarator = saved_member_ctx;
             let (id_idx, mut field_ty, mut field_array_size, mut field_zero_len) = declared?;
             if implicit_int {
@@ -785,7 +803,7 @@ impl Compiler {
             let field_storage = if is_empty_aggregate {
                 0
             } else if field_array_size > 0 {
-                elem_size * field_array_size as usize
+                self.element_count(field_array_size, elem_size as i64)? as usize
             } else if field_array_size < 0 {
                 // Flexible array member (`T v[]`, C99
                 // 6.7.2.1p16): contributes no storage to the
@@ -841,11 +859,19 @@ impl Compiler {
             } else {
                 layout.offset = round_up(layout.offset, field_align);
                 let off = layout.offset;
+                // Each term is at most `PTRDIFF_MAX`, so the sum does not wrap.
                 layout.offset += field_storage;
                 off
             };
             if is_union && field_storage > layout.offset {
                 layout.offset = field_storage;
+            }
+            if layout.offset > super::types::MAX_OBJECT_BYTES as usize {
+                let kind = if is_union { "union" } else { "structure" };
+                return Err(self.compile_err(
+                    Code::LIMIT,
+                    alloc::format!("size of the {kind} is too large"),
+                ));
             }
         }
         Ok(MemberPlacement {
@@ -981,7 +1007,7 @@ impl Compiler {
         } else if self.lex.tk == Token::Double {
             self.next()?;
             if mods.saw_long() {
-                Ty::Double as i64 | super::types::LONG_DOUBLE_BIT
+                long_double_ty()
             } else {
                 Ty::Double as i64
             }
@@ -1053,12 +1079,13 @@ impl Compiler {
                 field_base = mods.char_tag(self.lex.char_signed);
             } else if field_base_tok == Token::Double && mods.saw_long() {
                 // `double long m;` -- the trailing-modifier spelling.
-                field_base |= super::types::LONG_DOUBLE_BIT;
+                field_base = as_long_double(field_base);
             }
         }
         // `vector_size(N)` among the specifiers makes the base type a vector,
         // as for any other declaration, so a pointer declarator points to one.
         field_base = self.apply_pending_vector_size(field_base)?;
+        self.adopt_base_addr_space(field_base);
         field_base = super::types::apply_qual_bits(field_base, leading_quals | trailing_quals);
         self.check_atomic_type(field_base)?;
         let base_spelling = self.take_base_spelling();

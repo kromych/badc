@@ -42,16 +42,11 @@ Disassembly of section .text:
                	retq
 
 <report>:
-               	cmpl	$0x40, %edi
-               	jne	<addr>
-               	testq	%rsi, %rsi
-               	je	<addr>
-               	cmpq	$0x0, (%rsi)
-               	jne	<addr>
                	xorl	%eax, %eax
+               	movl	$0x1, %ecx
+               	cmpq	$0x0, (%rsi)
+               	cmovneq	%rcx, %rax
                	retq
-               	movl	$0x1, %eax
-               	jmp	<addr>
 
 <check>:
                	pushq	%rax
@@ -61,14 +56,7 @@ Disassembly of section .text:
                	je	<addr>
                	callq	<addr>
                	movl	$0x40, %edi
-               	xorl	%eax, %eax
-               	leaq	<rip>, %rcx # <addr>
-               	testq	%rcx, %rcx
-               	cmoveq	%rax, %rdi
-               	xorl	%eax, %eax
                	leaq	<rip>, %rsi # <addr>
-               	testq	%rsi, %rsi
-               	cmoveq	%rax, %rsi
                	popq	%r11
                	jmp	<addr>
                	movl	$0x2, %eax

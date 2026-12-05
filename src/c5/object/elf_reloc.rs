@@ -3,6 +3,15 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::{
+    ELFOSABI_GNU, EM_386, EM_AARCH64, EM_X86_64, ET_REL, GRP_COMDAT, NT_GNU_PROPERTY_TYPE_0,
+    SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_INFO_LINK, SHF_LINK_ORDER, SHF_MERGE, SHF_STRINGS,
+    SHF_TLS, SHF_WRITE, SHN_ABS, SHN_COMMON, SHN_LORESERVE, SHN_UNDEF, SHT_FINI_ARRAY, SHT_GROUP,
+    SHT_INIT_ARRAY, SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS, SHT_NOTE, SHT_PREINIT_ARRAY,
+    SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_GNU_UNIQUE, STB_LOCAL,
+    STB_WEAK, STT_FILE, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION, STT_TLS, STV_DEFAULT,
+};
+
 use crate::c5::diag::Code;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -57,23 +66,6 @@ use super::elf_reloc_types::{
 
 const ELF_DATA_LSB: u8 = 1;
 const ELF_VERSION_CURRENT: u8 = 1;
-const ET_REL: u16 = 1;
-const EM_386: u16 = 3;
-const EM_X86_64: u16 = 62;
-const EM_AARCH64: u16 = 183;
-const SHT_PROGBITS: u32 = 1;
-const SHT_SYMTAB: u32 = 2;
-const SHT_STRTAB: u32 = 3;
-const SHT_RELA: u32 = 4;
-const SHT_REL: u32 = 9;
-const SHT_NOTE: u32 = 7;
-const SHT_NOBITS: u32 = 8;
-const SHT_INIT_ARRAY: u32 = 14;
-const SHT_FINI_ARRAY: u32 = 15;
-const SHT_PREINIT_ARRAY: u32 = 16;
-const SHT_GROUP: u32 = 17;
-const GRP_COMDAT: u32 = 1;
-const SHT_LLVM_DEPENDENT_LIBRARIES: u32 = 0x6fff_4c04;
 
 // `.note.badc` record types and the `desc` each one carries. The linker
 // parses them back; a record with an empty payload is not emitted.
@@ -154,6 +146,48 @@ fn relocated_data_offsets(
     out
 }
 
+/// The `SHF_*` flags an assembled section's flag letters ask for, and
+/// whether they ask for uninitialized storage. ELF reads each letter as one
+/// flag. A PE target reads the COFF letters as the characteristics they
+/// name (PE/COFF, "Section Flags"): `x` code, `d` initialized data, `b`
+/// uninitialized data, `r` read-only, `w` writable, `n` and `e` not loaded,
+/// and `y` not readable, which only a section not loaded can be. Such a
+/// section is allocated unless not loaded, and writable when `w` says so
+/// or when it holds data `r` does not make read-only.
+fn asm_section_flags(name: &str, letters: &str, pe: bool) -> Result<(u64, bool), C5Error> {
+    let has = |c: char| letters.contains(c);
+    let mut flags: u64 = 0;
+    for c in letters.chars() {
+        flags |= match c {
+            'a' => SHF_ALLOC,
+            'w' => SHF_WRITE,
+            'x' => SHF_EXECINSTR,
+            'M' => SHF_MERGE,
+            'S' => SHF_STRINGS,
+            'o' => SHF_LINK_ORDER,
+            'G' => SHF_GROUP,
+            'T' => SHF_TLS,
+            'd' | 'b' | 'r' | 'n' | 'e' if pe => 0,
+            'y' if pe && (has('n') || has('e')) => 0,
+            _ => return Err(asm_section_err(name, &alloc::format!("section flag `{c}`"))),
+        };
+    }
+    let nobits = pe && has('b');
+    if pe {
+        let loaded = !has('n') && !has('e');
+        if loaded && "xdbrw".chars().any(has) {
+            flags |= SHF_ALLOC;
+        }
+        if !loaded {
+            flags &= !SHF_ALLOC;
+        }
+        if (has('d') || has('b')) && !has('r') {
+            flags |= SHF_WRITE;
+        }
+    }
+    Ok((flags, nobits))
+}
+
 /// Diagnostic for an assembler `.section` / `.pushsection` argument the
 /// relocatable writer cannot reproduce faithfully.
 fn asm_section_err(name: &str, what: &str) -> C5Error {
@@ -165,35 +199,9 @@ fn asm_section_err(name: &str, what: &str) -> C5Error {
     )
 }
 
-const SHF_WRITE: u64 = 0x1;
-const SHF_ALLOC: u64 = 0x2;
-const SHF_EXECINSTR: u64 = 0x4;
-const SHF_MERGE: u64 = 0x10;
-const SHF_STRINGS: u64 = 0x20;
-const SHF_INFO_LINK: u64 = 0x40;
-const SHF_LINK_ORDER: u64 = 0x80;
-const SHF_GROUP: u64 = 0x200;
-const SHF_TLS: u64 = 0x400;
-
-const STB_LOCAL: u8 = 0;
-const STB_GLOBAL: u8 = 1;
-const STB_WEAK: u8 = 2;
-const STB_GNU_UNIQUE: u8 = 10;
-const ELFOSABI_GNU: u8 = 3;
-const SHN_COMMON: u16 = 0xfff2;
-const STV_DEFAULT: u8 = 0;
 /// The AArch64 ELF `st_other` flag of a function that may follow a variant
 /// procedure call standard (AAELF64, Symbol Table).
 pub(crate) const STO_AARCH64_VARIANT_PCS: u8 = 0x80;
-const STT_NOTYPE: u8 = 0;
-const STT_OBJECT: u8 = 1;
-const STT_FUNC: u8 = 2;
-const STT_FILE: u8 = 4;
-const STT_SECTION: u8 = 3;
-const STT_TLS: u8 = 6;
-const SHN_UNDEF: u16 = 0;
-const SHN_LORESERVE: u16 = 0xff00;
-const SHN_ABS: u16 = 0xfff1;
 
 const ELF64_RELA_SIZE: usize = 24;
 
@@ -1104,6 +1112,21 @@ struct RelocTables {
     debug_line: Vec<u8>,
 }
 
+/// A section index is below `SHN_LORESERVE` (ELF gABI, "Sections").
+/// TODO: write the extended count and `SHT_SYMTAB_SHNDX` past it.
+fn check_section_count(n: usize) -> Result<(), C5Error> {
+    if n < SHN_LORESERVE as usize {
+        return Ok(());
+    }
+    Err(C5Error::hard(
+        Code::LIMIT,
+        format!(
+            "the unit needs {n} sections; an object written without the extended section \
+             index table holds fewer than {SHN_LORESERVE}"
+        ),
+    ))
+}
+
 /// Renumbering of the nominal section indices over the sections that
 /// survive: a fixed section that is dropped shifts every index past it, and
 /// the named and tail groups after the fixed set shift by the total.
@@ -1179,6 +1202,8 @@ struct RelocWriter<'a> {
     syms: Symtab<'a>,
     relocs: RelocTables,
     out: Output,
+    /// `build.asm_sym_decls` by name, formed at the first lookup.
+    decl_index: core::cell::OnceCell<hashbrown::HashMap<&'a str, &'a AsmSymDecl>>,
     #[cfg(feature = "listing")]
     listing: Option<&'a mut Listing>,
 }
@@ -1288,7 +1313,7 @@ pub(super) fn write_relocatable_listed(
     w.emit_debug_relocs()?;
     w.drop_unreferenced_section_symbols()?;
     w.bind_group_signatures();
-    w.plan_sections();
+    w.plan_sections()?;
     w.build_shstrtab();
     w.emit_text_section()?;
     w.emit_data_sections()?;
@@ -1337,6 +1362,7 @@ impl<'a> RelocWriter<'a> {
             syms: Symtab::default(),
             relocs: RelocTables::default(),
             out: Output::default(),
+            decl_index: core::cell::OnceCell::new(),
             #[cfg(feature = "listing")]
             listing: None,
         }
@@ -1609,28 +1635,21 @@ impl<'a> RelocWriter<'a> {
 
     /// Inline-asm `.pushsection` payloads join the same table.
     fn place_asm_sections(&mut self) -> Result<(), C5Error> {
+        let pe = self.target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
         for s in self.asm_sections {
-            let mut flags: u64 = 0;
-            for c in s.flags.bytes() {
-                match c {
-                    b'a' => flags |= SHF_ALLOC,
-                    b'w' => flags |= SHF_WRITE,
-                    b'x' => flags |= SHF_EXECINSTR,
-                    b'M' => flags |= SHF_MERGE,
-                    b'S' => flags |= SHF_STRINGS,
-                    b'o' => flags |= SHF_LINK_ORDER,
-                    b'G' => flags |= SHF_GROUP,
-                    b'T' => flags |= SHF_TLS,
-                    _ => {
-                        return Err(asm_section_err(
-                            &s.name,
-                            &alloc::format!("section flag `{}`", c as char),
-                        ));
-                    }
+            let (mut flags, nobits) = asm_section_flags(&s.name, &s.flags, pe)?;
+            if let Some(selection) = s.group.as_ref().and_then(|g| g.selection) {
+                use crate::c5::asm::ComdatSelection::{Associative, Discard};
+                // An ELF group keeps one member of a signature and drops the
+                // rest; a selection that checks the duplicates has no form in it.
+                if !pe || !matches!(selection, Discard | Associative) {
+                    let what = alloc::format!("the COMDAT selection `{}`", selection.keyword());
+                    return Err(asm_section_err(&s.name, &what));
                 }
+                flags |= SHF_GROUP;
             }
             let sh_type = match s.sh_type.as_deref() {
-                None if is_bss_family(&s.name) => SHT_NOBITS,
+                None if nobits || is_bss_family(&s.name) => SHT_NOBITS,
                 None | Some("progbits") => SHT_PROGBITS,
                 Some("nobits") => SHT_NOBITS,
                 Some("note") => SHT_NOTE,
@@ -1796,6 +1815,7 @@ impl<'a> RelocWriter<'a> {
             layout.groups[at].members.push(k);
         }
         let named_base = self.base_sections + layout.groups.len();
+        check_section_count(named_base + layout.carve.table.entries.len())?;
         for k in 0..layout.carve.table.entries.len() {
             layout.carve.shndx.push((named_base + k) as u16);
             layout.carve.sym_idx.push(0);
@@ -2295,7 +2315,15 @@ impl<'a> RelocWriter<'a> {
     /// A unit-level symbol directive an asm template carried outside any
     /// section.
     fn sym_decl(&self, n: &str) -> Option<&'a AsmSymDecl> {
-        self.build.asm_sym_decls.iter().find(|d| d.name == n)
+        let build = self.build;
+        let index = self.decl_index.get_or_init(|| {
+            let mut index = hashbrown::HashMap::with_capacity(build.asm_sym_decls.len());
+            for d in &build.asm_sym_decls {
+                index.entry(d.name.as_str()).or_insert(d);
+            }
+            index
+        });
+        index.get(n).copied()
     }
 
     /// The labels defined inside inline-asm named sections and in the main
@@ -2369,11 +2397,11 @@ impl<'a> RelocWriter<'a> {
             })
             .collect();
         let mut asm_text_label_syms: Vec<AsmTextLabelSym<'a>> = Vec::new();
+        // A section label of the name stands, and so does the first text label.
+        let mut named: hashbrown::HashSet<&str> = asm_labels.iter().map(|a| a.name).collect();
         for l in &build.asm_text_labels {
             let n = l.name.as_str();
-            if asm_labels.iter().any(|a| a.name == n)
-                || asm_text_label_syms.iter().any(|s| s.name == n)
-            {
+            if !named.insert(n) {
                 continue;
             }
             let d = this.sym_decl(n);
@@ -2725,8 +2753,7 @@ impl<'a> RelocWriter<'a> {
     fn emit_local_asm_symbols(&mut self) -> Result<(), C5Error> {
         let build = self.build;
         // The names a GOT access of the C code reaches, and those an asm
-        // relocation written with a gas operator names, which keep their
-        // own symbols.
+        // relocation operator names, which keep their own symbols.
         let operator = |kind: &crate::c5::asm::AsmRelocKind| kind.names_own_symbol();
         let named = |t: &'a crate::c5::asm::AsmSectionTarget| match t {
             crate::c5::asm::AsmSectionTarget::Symbol(n) => Some(n.as_str()),
@@ -3737,7 +3764,7 @@ impl<'a> RelocWriter<'a> {
         Ok((sym, base + addend + alias_off))
     }
 
-    /// A name a relocation written with a gas operator (`sym@GOTPCREL`,
+    /// A name a relocation written with an operator (`sym@GOTPCREL`,
     /// `sym@PLT`, `sym@TLSGD`, ...) or an aarch64 GOT access references: an
     /// asm label's or an internal-linkage object's own symbol, kept for the
     /// GOT, PLT and TLS relocations, whose slot belongs to the symbol, else
@@ -3818,8 +3845,7 @@ impl<'a> RelocWriter<'a> {
         Ok(())
     }
 
-    /// The type a gas relocation operator names for a field of `width`
-    /// (measured with GNU as 2.46.1).
+    /// The type a relocation operator names for a field of `width`.
     fn asm_op_reloc_type(
         &self,
         op: crate::c5::asm::AsmRelocOp,
@@ -4396,8 +4422,17 @@ impl<'a> RelocWriter<'a> {
     }
 
     /// Every relocation table of the fixed set is final here.
-    fn plan_sections(&mut self) {
+    fn plan_sections(&mut self) -> Result<(), C5Error> {
         let (program, build) = (self.program, self.build);
+        let entries = &self.layout.carve.table.entries;
+        check_section_count(
+            self.base_sections
+                + self.layout.groups.len()
+                + entries.len()
+                + entries.iter().filter(|e| !e.relas.is_empty()).count()
+                + 2 * self.relocs.tail_sections.len()
+                + 1,
+        )?;
         let no_dwarf = !build.debug_info;
         // Built ahead of the section count: an empty body drops the
         // section, which the note parser reads as it does a foreign object
@@ -4503,6 +4538,7 @@ impl<'a> RelocWriter<'a> {
         out.comment = comment;
         out.bytes = alloc::vec![0u8; self.class.ehdr_size() as usize];
         out.sh.push(Elf64Shdr::default());
+        Ok(())
     }
 
     /// The section name table: one entry per non-null section in section
@@ -5342,7 +5378,6 @@ fn pack_sym_info(bind: u8, ty: u8) -> u8 {
     (bind << 4) | (ty & 0xf)
 }
 
-const NT_GNU_PROPERTY_TYPE_0: u32 = 5;
 const GNU_PROPERTY_AARCH64_FEATURE_1_AND: u32 = 0xc000_0000;
 const GNU_PROPERTY_AARCH64_FEATURE_1_BTI: u32 = 1 << 0;
 const GNU_PROPERTY_AARCH64_FEATURE_1_PAC: u32 = 1 << 1;
@@ -5885,15 +5920,9 @@ fn emit_abs32_ref_reloc(out: &mut Vec<u8>, instr_offset: u64, sym_idx: u64, adde
     write_struct(out, &rela);
 }
 
-/// Rewrite each external-address materialization into the GOT-load form
-/// (paired with the relocs from [`emit_got_ref_relocs`]): the `add` half of
-/// an aarch64 `adrp + add` becomes `ldr`, and an x86_64 rip-relative `lea`
-/// becomes `mov` (opcode 0x8d -> 0x8b, same REX/modrm/disp32).
-/// The operator GNU as spells an AArch64 relocation of an instruction field
-/// with, ahead of the symbol.
+/// The operator written after the symbol of x86-64 relocation `rtype`, as
+/// `@tpoff`; none for an address or a call.
 #[cfg(feature = "listing")]
-/// The operator GNU as spells after the symbol of x86-64 relocation `rtype`,
-/// as `@tpoff`; none for an address or a call.
 fn x86_reloc_suffix(rtype: u32) -> &'static str {
     match rtype {
         R_X86_64_TPOFF32 => "@tpoff",
@@ -5908,6 +5937,8 @@ fn x86_reloc_suffix(rtype: u32) -> &'static str {
     }
 }
 
+/// The operator written ahead of the symbol of an AArch64 relocation of an
+/// instruction field.
 #[cfg(feature = "listing")]
 fn a64_reloc_spec(rtype: u32) -> &'static str {
     match rtype {
@@ -5938,6 +5969,10 @@ fn a64_reloc_spec(rtype: u32) -> &'static str {
     }
 }
 
+/// Rewrite each external-address materialization into the GOT-load form
+/// (paired with the relocs from [`emit_got_ref_relocs`]): the `add` half of
+/// an aarch64 `adrp + add` becomes `ldr`, and an x86_64 rip-relative `lea`
+/// becomes `mov` (opcode 0x8d -> 0x8b, same REX/modrm/disp32).
 fn rewrite_extern_addr_loads_to_got(
     machine: Machine,
     text: &[u8],
@@ -5996,6 +6031,21 @@ fn rewrite_extern_addr_loads_to_abs32(body: &mut [u8], instr_offsets: &[usize]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `e_shnum` and `st_shndx` are 16 bits and the indices from
+    /// `SHN_LORESERVE` up are reserved (ELF gABI, "Sections"): a unit with
+    /// more sections is refused, where its count was written modulo 2^16.
+    #[test]
+    fn a_section_count_past_the_index_range_is_refused() {
+        check_section_count(SHN_LORESERVE as usize - 1).expect("the last index");
+        for n in [SHN_LORESERVE as usize, 66_017] {
+            let err = check_section_count(n).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("the unit needs {n} sections")) && err.contains("[B4002]"),
+                "{err}"
+            );
+        }
+    }
 
     fn empty_program(path: &str) -> Program {
         let mut program = super::super::test_support::empty_program();
@@ -6063,7 +6113,7 @@ mod tests {
         // is a second address site, reached only when `.text` holds code.
         build.text = alloc::vec![0x90; 4];
         build.func_ent_pcs = alloc::vec![0];
-        build.pc_to_native = alloc::vec![0];
+        build.pc_to_native = alloc::vec![0].into();
         build.func_names = alloc::vec![alloc::string::String::from("f")];
         let program = empty_program("test.s");
         let bytes = write_relocatable(

@@ -18,20 +18,52 @@ There are local boxes available via ssh, plus the macOS host itself, which is a 
 (`--box NAME=macos`) rather than a driver only: macOS is the matrix's only Mach-O and
 only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
 
-  * on the Linux lanes, `cargo clippy` with `--features full` and
+  * on the Linux lanes, `cargo clippy` with `--features full`,
+    `cargo doc --document-private-items` with warnings denied (every
+    documentation link names an item that exists), and
     `scripts/harness_self_tests.py`, the demo and script harnesses' own
-    checks, as CI's `fmt + clippy` job runs both
+    checks, as CI's `fmt + clippy` job runs all three
+  * on the Linux lanes, `scripts/feature_combos.py`, as CI's `feature combos`
+    job runs it: the default build, no features, each feature of Cargo.toml
+    alone, the examples and all features, with warnings as errors, in
+    `target/feature-combos`. The library-only rows are `cargo check`. Every
+    other build of the gate is `full`, so an item only a slimmer
+    configuration leaves unused passed all five lanes and failed that job.
   * `cargo test`
   * `cargo test --release` over all test targets (release exercises the JIT + native
     fixture-parity paths that debug builds skip; the integration suites under
     `tests/` are part of the gate)
   * the same run again under the register-pressure caps
     (`BADC_MAX_GPR=2 BADC_MAX_FPR=2`, `--features "codegen_test full"`), as CI's
-    pressure matrix does -- on the Linux lanes, the only ones CI's matrix covers.
+    pressure matrix does -- on the Linux lanes, the only ones CI's matrix covers --
+    and once more as CI's scratch-first row runs it: caps of 4 with the x86-64
+    scratch pair first in the bank (`BADC_X86_SCRATCH_FIRST=1`) and every
+    allocation checked (`BADC_VERIFY_ALLOC=1`). A test that asserts on the
+    registers or bytes of the default allocation runs inside
+    `with_default_registers`, which neither setting reaches.
     Each of these suites runs through `scripts/cargo_test.py`, which fails a test
     binary that ends without reporting every test it announced: cargo judges a
     binary by its exit status alone.
-  * the gating demos, enumerated in `GATING_DEMOS` in the script -- openssl
+  * the opt-in language frontends (`modula2`, `hare`, `c3`, outside `full`), as
+    CI's `frontends` job runs them: badc built with `full` and all three into
+    `target/frontends`, beside the `full` binary, and the frontends' unit tests
+    (`--lib -- m2:: hare:: c3::`) and CLI tests (`cli_modula2`,
+    `cli_hare_smoke`, `cli_c3`) against it, on every lane. The frontend demos
+    below run that binary through `run_demos.FRONTENDS`.
+  * on the Linux and macOS lanes, `scripts/shape_fuzz.py --count 20`: 20 generated
+    programs each of ten constructs csmith does not emit (designated initializers
+    that override one another, structure layout, structures passed between badc
+    and the lane's own compiler, floating point, `__int128`, `switch`,
+    variable-length arrays, ...), built by the lane's reference compiler and by
+    badc at -O0 and -O, the outputs compared, and 20 of those programs with
+    tokens cut, dropped and replaced, which badc has to end with a diagnostic
+    or an object. On the Linux lanes 20 more go through the reference
+    compiler's `-S` output, which badc assembles and links. It needs a C
+    compiler on the lane.
+  * the gating demos, enumerated in `GATING_DEMOS` in the script -- the
+    frontends' demos (modula2 everywhere; hare on the Linux lanes; c3 and
+    `c3/frontend_smoke` on the POSIX lanes, since a C3 program importing C3's
+    standard library does not link on Windows yet), openssl
     (Linux lanes, one configuration per box per run, below), sqlite3, lua,
     miniz, monocypher, stb, tweetnacl, quickjs, raylib, curl, libmill, libdill,
     coroutines, nasm, qemu at -O0 and at -O (`qemu@O`), edk2, symcrypt
@@ -41,8 +73,9 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     runs the lane's set concurrently; `run_demos.py --lane linux|windows|macos`
     runs the gate's set for that kind. An entry `path@config` runs a smoke in a
     configuration the runner's `DEMO_ENV` and `DEMO_ARGS` define; the
-    configurations of one smoke share its cache, so they run back to back in
-    one slot, each with its own verdict. tcl and openssl run their timer-bound
+    entries of one demo directory -- a smoke's configurations and the
+    scripts beside it -- share its cache, so they run back to back in one
+    slot, each with its own verdict. tcl and openssl run their timer-bound
     tests after the pool drains (the runner's `AFTER_POOL`): `tcl@untimed` and
     the box's `openssl@untimed` or `openssl@asm-untimed` in the pool, then its
     `openssl@timed` or `openssl@asm-timed` and `tcl@timed`, one at a time, with
@@ -55,9 +88,15 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     and `--dry-run` prints the schedule without running it.
   * the compile-throughput check over the QuickJS corpus the demos just
     fetched: `-O0` cost over `-O` cost, and the slowest unit over the
-    median one. Both are ratios taken within the run, so the lane's own
-    speed cancels and one set of ceilings covers every box; CI's perf job
-    runs the same check.
+    next slowest one at `-O0` and at `-O`; and over a generated unit,
+    the cost of 2N one-line functions over N, compiled with `-g` and
+    linked, and of 2N functions holding an `asm` statement over N, which
+    a per-function search or copy of a per-unit list moves and the
+    corpus does not. The register allocator's colorings per allocation
+    over the corpus at `-O` for linux-x64 (`BADC_ALLOC_STATS`) are a
+    count beside them, the same on every box. The others are ratios
+    taken within the run, so the lane's own speed cancels and one set of
+    ceilings covers every box; CI's perf job runs the same check.
   * the snapshot-drift check on every Linux lane: regenerate
     `tests/snapshots/` and fail on drift, as CI's `snapshots clean` job does.
     It needs `llvm-objdump` -- the committed snapshots were disassembled with
@@ -65,8 +104,10 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     absent rather than downgrading the check. The macOS host regenerates after
     every commit through the post-commit hook, so it carries no lane step.
     Skip with `--no-snapshots`.
-  * the kernel step: `demos/linux/verify.py --linker badc` over the pinned
-    `defconfig` release, on each Linux lane -- compile, link and boot. The
+  * the kernel step: `demos/linux/verify.py --linker badc --verify-ssa` over
+    the pinned `defconfig` release, on each Linux lane -- compile, link and
+    boot, every unit compiled under the SSA checks, so a pass that leaves
+    malformed SSA fails its unit by name. The
     boots are the ones CI runs, four plus a displacement probe per distinct
     displacement. x86_64 cannot pin one, and its unpinned probe draws
     displacement 0 on one boot in 479; such a probe is repeated, up to three
@@ -86,7 +127,7 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     box offers no nesting (the aarch64 box does not).
 
 The macOS lane runs in the working tree with no transport, and runs the build,
-the release test suite and the POSIX demo set. It skips the kernel step (that
+the release test suite, the generated shapes and the POSIX demo set. It skips the kernel step (that
 corpus is Linux-only), the pressure rerun, the clippy step and the harness
 self-checks (CI runs them on Linux only, and the pre-push hook lints on this host
 already).

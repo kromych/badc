@@ -47,6 +47,7 @@ const DW_AT_PROTOTYPED: u64 = 0x27;
 const DW_AT_DECL_LINE: u64 = 0x3b;
 const DW_AT_DATA_BIT_OFFSET: u64 = 0x6b;
 const DW_AT_ENCODING: u64 = 0x3e;
+const DW_AT_ADDRESS_CLASS: u64 = 0x33;
 
 const DW_ATE_SIGNED_CHAR: u64 = 0x06;
 const DW_ATE_UNSIGNED_CHAR: u64 = 0x08;
@@ -1802,4 +1803,107 @@ fn parameter_locations_name_the_home_the_prologue_stores() {
             );
         }
     }
+}
+
+/// Pointers to `__attribute__((address_space(N)))` and x86 `__seg_fs` /
+/// `__seg_gs` pointees carry `DW_AT_address_class` on the pointer DIE
+/// (DWARF 4 5.2 / 2.12); address space 0 and a qualifier on the pointer
+/// object itself carry none.
+#[test]
+fn pointer_address_spaces_emit_dw_at_address_class() {
+    let u = compile_unit(
+        "addr-space",
+        "typedef int __attribute__((address_space(3))) as3_int;\n\
+         struct box { int __attribute__((address_space(1))) *field; };\n\
+         int __attribute__((address_space(1))) *p;\n\
+         void __attribute__((address_space(1))) *vp;\n\
+         int __attribute__((address_space(0))) *p0;\n\
+         int __attribute__((address_space(256))) *p256;\n\
+         int __attribute__((address_space(1))) **pp_inner;\n\
+         int * __attribute__((address_space(1))) *pp_outer;\n\
+         as3_int *tp;\n\
+         int __seg_fs *fs_p;\n\
+         int __seg_gs *gs_p;\n\
+         void __seg_gs *gs_vp;\n\
+         int * __seg_gs gs_obj;\n\
+         struct box b;\n\
+         int f(int __attribute__((address_space(1))) *q) { return q != 0; }\n\
+         void __attribute__((address_space(1))) *ret_as1(void) { return 0; }\n",
+    );
+
+    let addr_class =
+        |die: &Die| -> Option<u64> { die.at(DW_AT_ADDRESS_CLASS).map(|v| v.as_uint()) };
+    let ptr_class = |die: &Die| -> Option<u64> {
+        let ptr = u.type_of(die);
+        assert_eq!(ptr.tag, DW_TAG_POINTER_TYPE);
+        addr_class(ptr)
+    };
+
+    assert_eq!(ptr_class(u.named(DW_TAG_VARIABLE, "p")), Some(1));
+    assert_eq!(ptr_class(u.named(DW_TAG_VARIABLE, "vp")), Some(1));
+    assert_eq!(ptr_class(u.named(DW_TAG_VARIABLE, "p0")), None);
+    assert_eq!(ptr_class(u.named(DW_TAG_VARIABLE, "p256")), Some(256));
+    assert_eq!(ptr_class(u.named(DW_TAG_VARIABLE, "tp")), Some(3));
+    assert_eq!(ptr_class(u.named(DW_TAG_VARIABLE, "fs_p")), Some(1));
+    assert_eq!(ptr_class(u.named(DW_TAG_VARIABLE, "gs_p")), Some(2));
+    assert_eq!(ptr_class(u.named(DW_TAG_VARIABLE, "gs_vp")), Some(2));
+    assert_eq!(ptr_class(u.named(DW_TAG_VARIABLE, "gs_obj")), None);
+    assert_eq!(ptr_class(u.named(DW_TAG_FORMAL_PARAMETER, "q")), Some(1));
+    assert_eq!(ptr_class(u.named(DW_TAG_SUBPROGRAM, "ret_as1")), Some(1));
+
+    // Inner vs outer pointer-level address spaces land on their own DIE.
+    let pp_in = u.type_of(u.named(DW_TAG_VARIABLE, "pp_inner"));
+    assert_eq!(addr_class(pp_in), None);
+    let pp_in_pointee = u.type_of(pp_in);
+    assert_eq!(pp_in_pointee.tag, DW_TAG_POINTER_TYPE);
+    assert_eq!(addr_class(pp_in_pointee), Some(1));
+
+    let pp_out = u.type_of(u.named(DW_TAG_VARIABLE, "pp_outer"));
+    assert_eq!(addr_class(pp_out), Some(1));
+    let pp_out_pointee = u.type_of(pp_out);
+    assert_eq!(pp_out_pointee.tag, DW_TAG_POINTER_TYPE);
+    assert_eq!(addr_class(pp_out_pointee), None);
+
+    // Struct member carries its own address space.
+    let box_die = u.named(DW_TAG_STRUCTURE_TYPE, "box");
+    let field_die = u.members(box_die)[0];
+    assert_eq!(ptr_class(field_die), Some(1));
+}
+
+/// The linked-image DWARF emitter carries `DW_AT_address_class` for both
+/// `__attribute__((address_space(N)))` and `__seg_gs` pointer locals.
+#[test]
+fn pointer_address_spaces_emit_in_linked_image() {
+    let dir = tempdir("addr-space-image");
+    let src = dir.join("a.c");
+    std::fs::write(
+        &src,
+        "int f(int __attribute__((address_space(1))) *q, int __seg_gs *g) {\n\
+             return (q != 0) + (g != 0);\n\
+         }\n\
+         int main(void) { return f(0, 0); }\n",
+    )
+    .expect("write a.c");
+    let exe = dir.join("prog");
+    let out = Command::new(badc())
+        .arg("-g")
+        .arg("--target=linux-x64")
+        .arg("-o")
+        .arg(&exe)
+        .arg(&src)
+        .current_dir(&dir)
+        .output()
+        .expect("run badc");
+    assert!(
+        out.status.success(),
+        "link failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let u = parse_object(&exe);
+    let q_ptr = u.type_of(u.named(DW_TAG_FORMAL_PARAMETER, "q"));
+    assert_eq!(q_ptr.tag, DW_TAG_POINTER_TYPE);
+    assert_eq!(q_ptr.at(DW_AT_ADDRESS_CLASS).map(|v| v.as_uint()), Some(1));
+    let g_ptr = u.type_of(u.named(DW_TAG_FORMAL_PARAMETER, "g"));
+    assert_eq!(g_ptr.tag, DW_TAG_POINTER_TYPE);
+    assert_eq!(g_ptr.at(DW_AT_ADDRESS_CLASS).map(|v| v.as_uint()), Some(2));
 }

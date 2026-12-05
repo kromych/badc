@@ -11,7 +11,7 @@
 
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::reg_alloc::compute_use_counts;
+use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::ir::{BinOp, FunctionSsa, IndexExt, Inst, LoadKind, ValueId};
 
 /// `(source, extension)` when `v` widens the low word of `source`.

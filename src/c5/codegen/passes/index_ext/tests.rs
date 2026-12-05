@@ -8,18 +8,19 @@ fn ran(insts: Vec<Inst>) -> Vec<Inst> {
     let n = insts.len() as u32;
     let mut funcs = vec![FunctionSsa {
         inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-        f32_values: vec![false; insts.len()],
-        insts,
+        f32_values: vec![false; insts.len()].into(),
+        insts: insts.into(),
         blocks: vec![Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..n,
-            terminator: Terminator::Return(n - 1),
-            exit_acc: crate::c5::ir::NO_VALUE,
-        }],
+            terminator: Terminator::Return(Some(n - 1)),
+        }]
+        .into(),
         ..Default::default()
     }];
     run(&mut funcs);
-    funcs.pop().unwrap().insts
+    funcs.pop().unwrap().insts.to_vec()
 }
 
 fn param(idx: u8, kind: LoadKind) -> Inst {
@@ -51,6 +52,7 @@ fn load(base: u32, index: u32, scale: u8, kind: LoadKind) -> Inst {
         index,
         index_ext: IndexExt::None,
         scale,
+        disp: 0,
         kind,
         abs_base: false,
     }
@@ -62,6 +64,7 @@ fn store(base: u32, index: u32, scale: u8, value: u32, kind: StoreKind) -> Inst 
         index,
         index_ext: IndexExt::None,
         scale,
+        disp: 0,
         value,
         kind,
         abs_base: false,

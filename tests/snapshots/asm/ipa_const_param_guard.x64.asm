@@ -578,22 +578,55 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rbx
-               	xorl	%ecx, %ecx
-               	leaq	<rip>, %rdx # <addr>
-               	movq	%rcx, %rax
-               	movq	%rax, (%rdx,%rax,8)
-               	incq	%rax
-               	cmpl	$0xb4, %eax
-               	jl	<addr>
-               	xorl	%eax, %eax
+               	xorl	%edx, %edx
+               	movl	$0x5a0, %ecx            # imm = 0x5A0
                	leaq	<rip>, %rsi # <addr>
-               	movq	(%rsi,%rax,8), %rdx
-               	incq	%rax
+               	xorl	%eax, %eax
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	movl	$0x1, %edi
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrq	$0x1, %rdi, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x2, %edi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrq	$0x0, %rdi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x3, %edi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrq	$0x1, %rdi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x4, %r11d
+               	vmovq	%r11, %xmm1
+               	vpbroadcastq	%xmm1, %ymm1
+               	leaq	(%rsi,%rax), %rdi
+               	vmovups	%ymm0, (%rdi)
+               	vpaddq	%ymm1, %ymm0, %ymm0
+               	addq	$0x20, %rax
+               	nopw	(%rax,%rax)
+               	cmpq	%rcx, %rax
+               	jne	<addr>
+               	vzeroupper
+               	xorl	%eax, %eax
+               	leaq	<rip>, %rcx # <addr>
+               	movq	(%rcx,%rax,8), %rsi
+               	leaq	0x1(%rax), %rdi
+               	imulq	%rdi, %rsi
+               	addq	%rdx, %rsi
+               	movq	0x8(%rcx,%rax,8), %rdx
+               	leaq	0x2(%rax), %rdi
+               	imulq	%rdi, %rdx
+               	addq	%rdx, %rsi
+               	movq	0x10(%rcx,%rax,8), %rdx
+               	leaq	0x3(%rax), %rdi
+               	imulq	%rdi, %rdx
+               	addq	%rdx, %rsi
+               	movq	0x18(%rcx,%rax,8), %rdx
+               	addq	$0x4, %rax
                	imulq	%rax, %rdx
-               	addq	%rdx, %rcx
+               	addq	%rsi, %rdx
                	cmpl	$0xb4, %eax
                	jl	<addr>
-               	leaq	0xa(%rcx), %rbx
+               	leaq	0xa(%rdx), %rbx
                	movl	$0x7, %edi
                	movl	$0x3, %esi
                	callq	<addr>

@@ -24,8 +24,8 @@ use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::{
-    self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, UNSIGNED_BIT, VOLATILE_BIT, apply_qual_bits,
-    is_decl_modifier, struct_ty_for,
+    self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
+    is_decl_modifier, long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
 };
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`
@@ -38,6 +38,7 @@ struct AttrFlags {
     maybe_unused: bool,
     thread_local: bool,
     noreturn: bool,
+    returns_twice: bool,
     dllexport: bool,
     dllimport: bool,
     aligned: bool,
@@ -69,6 +70,7 @@ impl AttrFlags {
         self.maybe_unused |= other.maybe_unused;
         self.thread_local |= other.thread_local;
         self.noreturn |= other.noreturn;
+        self.returns_twice |= other.returns_twice;
         self.dllexport |= other.dllexport;
         self.dllimport |= other.dllimport;
         self.always_inline |= other.always_inline;
@@ -139,7 +141,7 @@ impl IntModifiers {
             Ty::Int as i64
         };
         if self.saw_unsigned {
-            base | UNSIGNED_BIT
+            unsigned_ty(base)
         } else {
             base
         }
@@ -148,12 +150,12 @@ impl IntModifiers {
     /// Pick the `char` tag: `signed char`, `unsigned char`, or plain
     /// `char`, the third character type of C99 6.2.5p15, whose loads
     /// extend by the target's implementation-defined signedness
-    /// ([`Target::plain_char_signed`]).
+    /// ([`Target::plain_char_signed`](crate::c5::codegen::Target::plain_char_signed)).
     pub fn char_tag(&self, plain_char_signed: bool) -> i64 {
         if self.saw_signed {
             Ty::Char as i64
         } else if self.saw_unsigned {
-            Ty::Char as i64 | UNSIGNED_BIT
+            unsigned_ty(Ty::Char as i64)
         } else {
             super::types::plain_char_ty(plain_char_signed)
         }
@@ -169,6 +171,7 @@ pub(super) struct DeclStorage {
     pub is_static: bool,
     pub is_extern: bool,
     pub is_thread_local: bool,
+    pub is_constexpr: bool,
 }
 
 /// What takes the implicit `int`, as the diagnostic words it.
@@ -312,7 +315,7 @@ impl Compiler {
         };
         while self.lex.tk == Token::MulOp {
             self.next()?;
-            p.ty = types::add_ptr_level(p.ty);
+            p.ty = self.ptr_level(p.ty);
             p.levels += 1;
             p.outer_const = false;
             let mut uptr = false;
@@ -480,7 +483,7 @@ impl Compiler {
             let idx = self.lex.curr_id_idx;
             let class = self.symbols[idx].class;
             if class == Token::Fun as i64 || class == Token::Sys as i64 {
-                let fty = self.symbols[idx].type_ + Ty::Ptr as i64;
+                let fty = self.ptr_level(self.symbols[idx].type_);
                 self.pending.fn_ptr_indirection = Some(1);
                 self.pending.fn_ptr_ret_indirection = 0;
                 self.pending.base_is_function_type = true;
@@ -546,15 +549,15 @@ impl Compiler {
                     "`typeof` of a variable-length array is not supported",
                 ));
             }
-            let levels = if !dims.is_empty() && inner >= Ty::Ptr as i64 {
+            let levels = if !dims.is_empty() && ptr_depth_of(inner) > 0 {
                 dims.len() as i64
             } else {
-                i64::from((n != 0 || bytes > 0) && inner >= Ty::Ptr as i64)
+                i64::from((n != 0 || bytes > 0) && ptr_depth_of(inner) > 0)
             };
             if let Some(fpi) = self.pending.fn_ptr_indirection.as_mut() {
                 *fpi -= levels;
             }
-            if !dims.is_empty() && inner >= Ty::Ptr as i64 {
+            if !dims.is_empty() && ptr_depth_of(inner) > 0 {
                 // The decay recorded the array's exact dimensions: the
                 // operand is that array type. -1 marks an unspecified bound
                 // and 0 a zero-length one; either makes the size carrier the
@@ -568,16 +571,16 @@ impl Compiler {
                 };
                 let zero_len = dims.first() == Some(&0);
                 self.pending.set_base_array(size, dims, zero_len);
-            } else if n != 0 && inner >= Ty::Ptr as i64 {
-                inner -= Ty::Ptr as i64;
+            } else if n != 0 && ptr_depth_of(inner) > 0 {
+                inner = remove_ptr_level(inner);
                 self.pending
                     .set_base_array(n, alloc::vec::Vec::new(), false);
-            } else if bytes > 0 && inner >= Ty::Ptr as i64 {
+            } else if bytes > 0 && ptr_depth_of(inner) > 0 {
                 // Row size known by byte width: a pointer-to-array deref
                 // (`typeof(*p)`), a string literal, or a 1D row. Recover
                 // the element type and count so the specifier is the array,
                 // not the decayed element pointer.
-                let elem = inner - Ty::Ptr as i64;
+                let elem = remove_ptr_level(inner);
                 let esize = (self.size_of_type(elem) as i64).max(1);
                 inner = elem;
                 self.pending
@@ -622,10 +625,6 @@ impl Compiler {
     }
 
     fn parse_unevaluated_expr_ty(&mut self, comma_operands: bool) -> Result<(i64, bool), C5Error> {
-        let saved_text_len = self.next_ent_pc;
-        let saved_code_reloc_sym_idx = self.code_reloc_sym_idx.len();
-        let saved_ast_acc = self.ast_acc;
-        let saved_vstack = self.ast_vstack.len();
         // Array-decay hints record that the operand's value came
         // from an array: `last_array_decay_size` (element count) for
         // a bare array, `last_array_decay_bytes` (byte width) for a
@@ -645,43 +644,14 @@ impl Compiler {
         let saved_callee_ret = core::mem::take(&mut self.pending.indirect_callee_ret_fn_ptr);
         // Parse at assignment precedence so binary, conditional, and
         // assignment operators are consumed.
-        self.unevaluated(|c| {
+        let parse = |c: &mut Self| {
             c.expr_or_void(Token::Assign as i64)?;
             if comma_operands {
                 c.parse_comma_operators()?;
             }
             Ok(())
-        })?;
-        // A `register` array operand is read for its type, not converted.
-        self.take_register_decay(self.ast_acc);
-        let designator = self.value_is_fn_designator();
-        // `&f` where `f` names a function: the operand is a pointer to
-        // `f`'s function type. Route the same pending carriers the
-        // function-typedef and `typeof(f)` bases use, so the prototype
-        // reaches a type-name reader; without them the specifier keeps
-        // only the return type and an opaque pointer level.
-        let expr_ty = match self.addressed_function_symbol() {
-            Some(idx) => {
-                self.pending.fn_ptr_indirection = Some(1);
-                self.pending.fn_ptr_ret_indirection = 0;
-                self.pending.base_is_function_type = false;
-                self.pending.fn_ptr_type = Some(self.symbols[idx].fn_type.clone());
-                self.symbols[idx].type_ + Ty::Ptr as i64
-            }
-            None => {
-                // The function type the value leads to, whatever the
-                // expression form: the flat tag (return type only) cannot
-                // spell it. A designator (`*fp`) is the function type, whose
-                // tag is pre-decayed as a function-type typedef's is.
-                if let Some((f, depth)) = self.ast_acc.and_then(|a| self.expr_fn(a)) {
-                    self.pending.fn_ptr_indirection = Some(depth.max(1));
-                    self.pending.fn_ptr_ret_indirection = f.ret.as_ref().map_or(0, |r| r.1);
-                    self.pending.base_is_function_type = false;
-                    self.pending.fn_ptr_type = Some(f);
-                }
-                self.ty
-            }
         };
+        let (expr_ty, designator) = self.discard_operand(parse, Self::typeof_operand_type)?;
         // Any marker firing means the operand decayed from an array, so
         // `typeof(x)` is an array type and
         // `__builtin_types_compatible_p(typeof(x), typeof(&(x)[0]))`
@@ -702,12 +672,43 @@ impl Compiler {
         self.pending.last_array_decay_size = saved_decay;
         self.pending.last_array_decay_bytes = saved_decay_bytes;
         self.pending.indirect_callee_ret_fn_ptr = saved_callee_ret;
-        self.next_ent_pc = saved_text_len;
-        self.clear_recent_emits();
-        self.code_reloc_sym_idx.truncate(saved_code_reloc_sym_idx);
-        self.ast_acc = saved_ast_acc;
-        self.ast_vstack.truncate(saved_vstack);
         Ok((expr_ty, designator))
+    }
+
+    /// The type a `typeof` operand just parsed names, and whether it
+    /// designates a function.
+    fn typeof_operand_type(&mut self) -> (i64, bool) {
+        // A `register` array operand is read for its type, not converted.
+        self.take_register_decay(self.ast_acc);
+        let designator = self.value_is_fn_designator();
+        // `&f` where `f` names a function: the operand is a pointer to
+        // `f`'s function type. Route the same pending carriers the
+        // function-typedef and `typeof(f)` bases use, so the prototype
+        // reaches a type-name reader; without them the specifier keeps
+        // only the return type and an opaque pointer level.
+        let ty = match self.addressed_function_symbol() {
+            Some(idx) => {
+                self.pending.fn_ptr_indirection = Some(1);
+                self.pending.fn_ptr_ret_indirection = 0;
+                self.pending.base_is_function_type = false;
+                self.pending.fn_ptr_type = Some(self.symbols[idx].fn_type.clone());
+                self.ptr_level(self.symbols[idx].type_)
+            }
+            None => {
+                // The function type the value leads to, whatever the
+                // expression form: the flat tag (return type only) cannot
+                // spell it. A designator (`*fp`) is the function type, whose
+                // tag is pre-decayed as a function-type typedef's is.
+                if let Some((f, depth)) = self.ast_acc.and_then(|a| self.expr_fn(a)) {
+                    self.pending.fn_ptr_indirection = Some(depth.max(1));
+                    self.pending.fn_ptr_ret_indirection = f.ret.as_ref().map_or(0, |r| r.1);
+                    self.pending.base_is_function_type = false;
+                    self.pending.fn_ptr_type = Some(f);
+                }
+                self.ty
+            }
+        };
+        (ty, designator)
     }
 
     /// `asm ( "reg" )` after a block-scope declarator: a GNU
@@ -1058,7 +1059,7 @@ impl Compiler {
                 "`__auto_type` requires a plain identifier declarator",
             ));
         }
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         self.next()?; // identifier
         // A declarator may carry attributes before its initializer
         // (`__auto_type p __attribute__((cleanup(f))) = q;`). Step over
@@ -1092,7 +1093,7 @@ impl Compiler {
         // variable is that pointer, never an array.
         self.pending.typeof_operand_was_array = false;
         self.pending.auto_type_single_declarator = true;
-        self.restore_lex(snap);
+        self.rewind_parse(snap);
         Ok(ty)
     }
 
@@ -1101,8 +1102,8 @@ impl Compiler {
     /// flags that take an operand must be read back before the next name.
     fn note_attribute_name(&self, f: &mut AttrFlags) {
         use crate::c5::attr::{Attr, attribute};
-        // The bare `noreturn` spelling lexes as the <stdnoreturn.h>
-        // keyword token, not an identifier; both name this attribute.
+        // Under <stdnoreturn.h> the `noreturn` attribute name expands to
+        // the `_Noreturn` keyword; otherwise it is an identifier.
         if self.lex.tk == Token::Noreturn {
             f.noreturn = true;
             return;
@@ -1117,6 +1118,7 @@ impl Compiler {
             Attr::Packed => f.packed = true,
             Attr::Unused => f.maybe_unused = true,
             Attr::Noreturn => f.noreturn = true,
+            Attr::ReturnsTwice => f.returns_twice = true,
             Attr::ThreadLocal => f.thread_local = true,
             Attr::Dllexport => f.dllexport = true,
             Attr::Dllimport => f.dllimport = true,
@@ -1161,6 +1163,7 @@ impl Compiler {
             | Attr::CallDiagnostic
             | Attr::Nonnull
             | Attr::ReturnsNonnull
+            | Attr::AddressSpace
             | Attr::Accepted => {}
         }
     }
@@ -1223,6 +1226,7 @@ impl Compiler {
         let is_alias = named == Some(Attr::Alias);
         let is_visibility = named == Some(Attr::Visibility);
         let is_patchable_entry = named == Some(Attr::PatchableFunctionEntry);
+        let is_address_space = named == Some(Attr::AddressSpace);
         // Where `nonnull` / `returns_nonnull` is written, which
         // a sanitizer report's note names.
         let nonnull_at = matches!(named, Some(Attr::Nonnull | Attr::ReturnsNonnull)).then(|| {
@@ -1409,6 +1413,22 @@ impl Compiler {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected after `cleanup` operand"));
             }
             self.next()?;
+        } else if is_address_space && self.lex.tk == '(' {
+            self.next()?; // `(`
+            let n = self.parse_constant_int()?;
+            if n < 0 || n > u32::MAX as i64 {
+                return Err(self.compile_err(
+                    Code::INVALID_DECLARATION,
+                    "`address_space` operand must be a non-negative 32-bit integer",
+                ));
+            }
+            self.pending.attrs.addr_space = Some(n as u32);
+            if self.lex.tk != ')' {
+                return Err(
+                    self.compile_err(Code::SYNTAX, "`)` expected after `address_space` operand")
+                );
+            }
+            self.next()?;
         }
         Ok(())
     }
@@ -1565,6 +1585,9 @@ impl Compiler {
         }
         if attrs.noreturn {
             self.pending.attrs.noreturn = true;
+        }
+        if attrs.returns_twice {
+            self.pending.attrs.returns_twice = true;
         }
         if attrs.dllexport {
             self.pending.attrs.dllexport = true;
@@ -1787,7 +1810,7 @@ impl Compiler {
             self.next()?;
             // `long double` is the `double` band with `LONG_DOUBLE_BIT`.
             if m.saw_long() {
-                Ty::Double as i64 | super::types::LONG_DOUBLE_BIT
+                long_double_ty()
             } else {
                 Ty::Double as i64
             }
@@ -1863,6 +1886,19 @@ impl Compiler {
             )
     }
 
+    /// Record a pending `__attribute__((address_space(N)))` from the base
+    /// specifiers at `base_ty`'s pointer depth for `take_base_spelling`;
+    /// address space 0 is the generic one and records nothing.
+    pub(super) fn adopt_base_addr_space(&mut self, base_ty: i64) {
+        if let Some(n) = self.pending.attrs.addr_space.take() {
+            self.pending.spell_base_addr_space = if n != 0 {
+                (n, types::ptr_depth_of(base_ty) as u8)
+            } else {
+                (0, 0)
+            };
+        }
+    }
+
     /// Snapshot the base type's spelling and clear the carriers. A
     /// declaration context calls this twice: once before its leading
     /// specifiers, discarding whatever a nested parse left behind, and
@@ -1870,12 +1906,16 @@ impl Compiler {
     /// to precede the declarator, which can nest a parse of its own
     /// (an inner parameter list, a `sizeof` in an array bound).
     pub(super) fn take_base_spelling(&mut self) -> crate::c5::symbol::DeclSpelling {
+        let (addr_space, addr_space_level) =
+            core::mem::take(&mut self.pending.spell_base_addr_space);
         crate::c5::symbol::DeclSpelling {
             typedef: self.pending.spell_base_typedef.take(),
             base_const: core::mem::take(&mut self.pending.spell_base_const),
             base_restrict: core::mem::take(&mut self.pending.spell_base_restrict),
             outer_const: false,
             outer_restrict: false,
+            addr_space,
+            addr_space_level,
         }
     }
 
@@ -1886,9 +1926,16 @@ impl Compiler {
         &self,
         base: crate::c5::symbol::DeclSpelling,
     ) -> crate::c5::symbol::DeclSpelling {
+        let (addr_space, addr_space_level) = if self.pending.declarator_addr_space.0 != 0 {
+            self.pending.declarator_addr_space
+        } else {
+            (base.addr_space, base.addr_space_level)
+        };
         crate::c5::symbol::DeclSpelling {
             outer_const: self.pending.declarator_outer_const,
             outer_restrict: self.pending.declarator_outer_restrict,
+            addr_space,
+            addr_space_level,
             ..base
         }
     }
@@ -2073,16 +2120,17 @@ impl Compiler {
             } else if base_tok == Token::Char {
                 bt = m.char_tag(self.lex.char_signed);
             } else if base_tok == Token::Double && m.saw_long() {
-                bt |= super::types::LONG_DOUBLE_BIT;
+                bt = as_long_double(bt);
             } else if m.saw_unsigned && self.is_int128_ty(bt) {
                 // Trailing modifier form `__int128 unsigned`.
-                bt |= UNSIGNED_BIT;
+                bt = unsigned_ty(bt);
             }
         }
 
         // `__attribute__((vector_size(N)))` rebuilds the base type into a
         // vector of N bytes before qualifiers apply.
         bt = self.apply_pending_type_attributes(bt)?;
+        self.adopt_base_addr_space(bt);
         // Written after the base type is complete, so a nested parse inside
         // it (a parameter list in an aggregate body) leaves nothing behind.
         self.pending.base_enum_tag = enum_tag;
@@ -2125,6 +2173,8 @@ impl Compiler {
             s.is_thread_local = true;
         } else if self.lex.tk == Token::Typedef {
             s.is_typedef = true;
+        } else if self.lex.tk == Token::Constexpr {
+            s.is_constexpr = true;
         } else {
             return Ok(false);
         }
@@ -2243,6 +2293,11 @@ impl Compiler {
         // would otherwise be lost; DWARF 4 5.3 names it with a
         // DW_TAG_typedef DIE.
         self.pending.spell_base_typedef = Some(idx as u32);
+        let typedef_sp = self.symbols[idx].binding.decl_spelling;
+        if typedef_sp.addr_space != 0 && self.pending.spell_base_addr_space.0 == 0 {
+            self.pending.spell_base_addr_space =
+                (typedef_sp.addr_space, typedef_sp.addr_space_level);
+        }
         let typedef_fpi = self.symbols[idx].fn_ptr_indirection;
         if typedef_fpi > 0 {
             self.pending.fn_ptr_indirection = Some(typedef_fpi);

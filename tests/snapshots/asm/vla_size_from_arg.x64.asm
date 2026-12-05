@@ -25,61 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<fill_and_sum>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
-               	movslq	%edi, %rdi
-               	movq	%rdi, %r11
-               	addq	$0xf, %r11
-               	andq	$-0x10, %r11
-               	movq	%rsp, %rdx
-               	subq	%r11, %rdx
-               	shrq	$0xc, %r11
-               	testq	%r11, %r11
-               	je	<addr>
-               	subq	$0x1000, %rsp           # imm = 0x1000
-               	movq	$0x0, (%rsp)
-               	subq	$0x1, %r11
-               	jne	<addr>
-               	movq	%rdx, %rsp
-               	xorl	%eax, %eax
-               	cmpl	%edi, %eax
-               	jge	<addr>
-               	leaq	0x1(%rax), %rcx
-               	movb	%cl, (%rdx,%rax)
-               	movq	%rcx, %rax
-               	cmpl	%edi, %eax
-               	jl	<addr>
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	cmpl	%edi, %eax
-               	jge	<addr>
-               	movsbq	(%rdx,%rax), %rsi
-               	addq	%rsi, %rcx
-               	incq	%rax
-               	cmpl	%edi, %eax
-               	jl	<addr>
-               	movq	%rcx, %rax
-               	leave
-               	retq
-
 <main>:
-               	pushq	%rax
-               	movl	$0xa, %edi
-               	callq	<addr>
-               	cmpl	$0x37, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x4, %edi
-               	callq	<addr>
-               	cmpl	$0xa, %eax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

@@ -10,60 +10,35 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::{
+    DT_DEBUG, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, DT_FLAGS, DT_FLAGS_1, DT_HASH, DT_INIT_ARRAY,
+    DT_INIT_ARRAYSZ, DT_JMPREL, DT_NEEDED, DT_NULL, DT_PLTGOT, DT_PLTREL, DT_PLTRELSZ, DT_RELA,
+    DT_RELAENT, DT_RELASZ, DT_RELR, DT_RELRENT, DT_RELRSZ, DT_SONAME, DT_STRSZ, DT_STRTAB,
+    DT_SYMBOLIC, DT_SYMENT, DT_SYMTAB, DT_VERSYM, VER_NDX_LOCAL,
+};
+
 use alloc::string::String;
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 
 use super::object::ElfClass;
 
-pub const SHT_HASH: u32 = 5;
-pub const SHT_DYNAMIC: u32 = 6;
-pub const SHT_DYNSYM: u32 = 11;
-pub const SHT_GNU_VERDEF: u32 = 0x6fff_fffd;
-pub const SHT_GNU_VERSYM: u32 = 0x6fff_ffff;
 pub const SHT_GNU_HASH: u32 = 0x6fff_fff6;
 
-pub const DT_NULL: u64 = 0;
-pub const DT_NEEDED: u64 = 1;
-pub const DT_HASH: u64 = 4;
 pub const DT_RPATH: u64 = 15;
 pub const DT_RUNPATH: u64 = 29;
-pub const DT_STRTAB: u64 = 5;
-pub const DT_SYMTAB: u64 = 6;
-pub const DT_RELA: u64 = 7;
 pub const DT_REL: u64 = 17;
 pub const DT_RELSZ: u64 = 18;
 pub const DT_RELENT: u64 = 19;
-pub const DT_RELASZ: u64 = 8;
-pub const DT_RELAENT: u64 = 9;
-pub const DT_STRSZ: u64 = 10;
-pub const DT_SYMENT: u64 = 11;
-pub const DT_SONAME: u64 = 14;
-pub const DT_SYMBOLIC: u64 = 16;
-pub const DT_DEBUG: u64 = 21;
-pub const DT_PLTRELSZ: u64 = 2;
-pub const DT_PLTGOT: u64 = 3;
-pub const DT_PLTREL: u64 = 20;
-pub const DT_JMPREL: u64 = 23;
 pub const DT_INIT: u64 = 12;
 pub const DT_FINI: u64 = 13;
-pub const DT_INIT_ARRAY: u64 = 25;
-pub const DT_FINI_ARRAY: u64 = 26;
-pub const DT_INIT_ARRAYSZ: u64 = 27;
-pub const DT_FINI_ARRAYSZ: u64 = 28;
 pub const DT_PREINIT_ARRAY: u64 = 32;
 pub const DT_PREINIT_ARRAYSZ: u64 = 33;
 pub const DT_TEXTREL: u64 = 22;
-pub const DT_FLAGS: u64 = 30;
 pub const DT_AARCH64_VARIANT_PCS: u64 = 0x7000_0005;
-pub const DT_RELRSZ: u64 = 35;
-pub const DT_RELR: u64 = 36;
-pub const DT_RELRENT: u64 = 37;
 pub const DT_GNU_HASH: u64 = 0x6fff_fef5;
-pub const DT_VERSYM: u64 = 0x6fff_fff0;
 pub const DT_VERDEF: u64 = 0x6fff_fffc;
 pub const DT_VERDEFNUM: u64 = 0x6fff_fffd;
-pub const DT_FLAGS_1: u64 = 0x6fff_fffb;
 
 pub const DF_ORIGIN: u64 = 0x01;
 pub const DF_SYMBOLIC: u64 = 0x02;
@@ -104,9 +79,6 @@ pub fn z_keyword_flags(z: &super::zkeyword::ZKeywords) -> (u64, u64) {
 
 /// `VER_FLG_BASE`: the node naming the object itself.
 const VER_FLG_BASE: u16 = 1;
-/// Version index of a symbol with no version, and of the base node.
-pub const VER_NDX_LOCAL: u16 = 0;
-pub const VER_NDX_GLOBAL: u16 = 1;
 
 /// `--hash-style`. A link that names no style gets `gnu`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

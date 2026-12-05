@@ -33,18 +33,20 @@ Disassembly of section .text:
                	movq	(%rsi,%rdx,8), %rdx
                	jmpq	*%rdx
                	leaq	0x1(%rcx), %rdx
-               	movzbq	(%rdi,%rcx), %rcx
-               	addq	%rcx, %rax
-               	leaq	0x1(%rdx), %rcx
-               	movzbq	(%rdi,%rdx), %rdx
-               	movq	(%rsi,%rdx,8), %rdx
+               	movzbq	(%rdi,%rcx), %r8
+               	addq	%r8, %rax
+               	leaq	0x1(%rdx), %r8
+               	movzbq	0x1(%rdi,%rcx), %rcx
+               	movq	(%rsi,%rcx,8), %rdx
+               	movq	%r8, %rcx
                	jmpq	*%rdx
                	leaq	0x1(%rcx), %rdx
-               	movzbq	(%rdi,%rcx), %rcx
-               	subq	%rcx, %rax
-               	leaq	0x1(%rdx), %rcx
-               	movzbq	(%rdi,%rdx), %rdx
-               	movq	(%rsi,%rdx,8), %rdx
+               	movzbq	(%rdi,%rcx), %r8
+               	subq	%r8, %rax
+               	leaq	0x1(%rdx), %r8
+               	movzbq	0x1(%rdi,%rcx), %rcx
+               	movq	(%rsi,%rcx,8), %rdx
+               	movq	%r8, %rcx
                	jmpq	*%rdx
                	addq	%rax, %rax
                	leaq	0x1(%rcx), %r8

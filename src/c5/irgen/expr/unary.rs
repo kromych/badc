@@ -7,8 +7,8 @@ use crate::c5::ast::expr_ty;
 impl<'a> Walker<'a> {
     /// Walk an `Expr::Unary` rvalue. AddrOf hands off to the lvalue
     /// walk and Deref loads through the address; Neg lowers to the
-    /// negate node of its operand's bank, BitNot and LogNot to a binop
-    /// against an immediate.
+    /// negate node of its operand's bank, BitNot to a binop against an
+    /// immediate.
     pub(super) fn walk_unary(
         &mut self,
         b: &mut SsaBuilder,
@@ -47,10 +47,6 @@ impl<'a> Walker<'a> {
             UnOp::BitNot => {
                 let v = self.walk_expr_rvalue(b, child)?;
                 Ok(b.binop_imm(BinOp::Xor, v, -1))
-            }
-            UnOp::LogNot => {
-                let v = self.walk_expr_rvalue(b, child)?;
-                Ok(b.binop_imm(BinOp::Eq, v, 0))
             }
             UnOp::Renormalize { nsw } => {
                 let v = self.walk_expr_rvalue(b, child)?;
@@ -135,14 +131,14 @@ impl<'a> Walker<'a> {
             let align = self.int128_align(child);
             if is_floating_scalar(to_ty) {
                 let pair = Self::int128_load_at(b, v, false, align);
-                let signed = (src_ty & UNSIGNED_BIT) == 0;
+                let signed = !is_unsigned_ty(src_ty);
                 return Ok(self.int128_to_fp(b, pair, signed, is_float_ty(to_ty)));
             }
             if is_bool_scalar(to_ty) {
                 let pair = Self::int128_load_at(b, v, false, align);
                 return Ok(Self::int128_to_bool(b, pair));
             }
-            let low_ty = Ty::LongLong as i64 | UNSIGNED_BIT;
+            let low_ty = unsigned_ty(Ty::LongLong as i64);
             let low = b.load_at(v, load_kind_for(low_ty, self.target), false, align);
             return Ok(self.convert_scalar_value(b, low, low_ty, to_ty));
         }

@@ -1,12 +1,20 @@
-use super::inputs::{RawReloc, strz};
+use super::inputs::RawReloc;
 use super::*;
 use crate::c5::linker::default_script::default_script;
+use crate::c5::linker::dynamic;
 use crate::c5::linker::lds::parse_linker_script;
 use crate::c5::linker::object::DynamicImage;
 use crate::c5::linker::object::{Elf32Shdr, Elf64Shdr, read_struct};
 use crate::c5::linker::zkeyword::{ZKeywords, parse_z_keyword};
-use crate::c5::linker::{comdat, dynamic};
 use crate::c5::object::eh_frame;
+use crate::c5::object::elf_abi::{
+    DT_DEBUG, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, DT_FLAGS, DT_FLAGS_1, DT_HASH, DT_INIT_ARRAY,
+    DT_INIT_ARRAYSZ, DT_JMPREL, DT_NEEDED, DT_NULL, DT_PLTGOT, DT_PLTREL, DT_PLTRELSZ, DT_RELA,
+    DT_RELR, DT_RELRENT, DT_RELRSZ, DT_SONAME, DT_STRSZ, DT_STRTAB, DT_SYMBOLIC, DT_SYMENT,
+    DT_SYMTAB, DT_VERSYM, GRP_COMDAT, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERSYM,
+    SHT_HASH,
+};
+use crate::c5::object::elf_class::Elf64Sym;
 use crate::c5::object::elf_reloc_types as rt;
 use crate::c5::object::elf_reloc_types::GOT_BASE_SYMBOL as GOT_SYMBOL;
 
@@ -412,7 +420,7 @@ fn image_dynsyms(image: &[u8]) -> Vec<(String, u64, u16)> {
     let sh = |i: usize| -> Elf64Shdr { read_struct(image, shoff + i * 64).unwrap() };
     for i in 1..shnum {
         let h = sh(i);
-        if h.sh_type != dynamic::SHT_DYNSYM {
+        if h.sh_type != SHT_DYNSYM {
             continue;
         }
         let strh = sh(h.sh_link as usize);
@@ -583,6 +591,46 @@ fn two_objects() -> Vec<LdsObject> {
         parse_lds_object("a.o", a).expect("a.o parses"),
         parse_lds_object("b.o", b).expect("b.o parses"),
     ]
+}
+
+/// A gap is padded when the image is written, and a section the process
+/// cannot hold is a limit: a script that moves the location counter 128
+/// TiB inside a section ended the link in a failed allocation.
+#[test]
+fn an_output_section_the_link_cannot_hold_is_a_limit() {
+    let text = "SECTIONS { . = 0x10000; .text : { *(.text*) }\n\
+                .data : { *(.data*) . = . + 0x7fff00000000; } }";
+    let script = parse_linker_script(text).expect("script parses");
+    let refused = link_with_script(&script, two_objects(), &LdsOptions::default())
+        .expect_err("links")
+        .to_string();
+    assert!(
+        refused.contains("more than this link can hold"),
+        "{refused}"
+    );
+    assert!(refused.contains("[B4002]"), "{refused}");
+}
+
+/// The link map is text the link writes for `-Map` and `--print-map`. It
+/// was rendered on every link; it is rendered when the options ask, and
+/// the image does not depend on it.
+#[test]
+fn the_link_map_is_rendered_when_asked_for() {
+    let script = parse_linker_script(SCRIPT).expect("script parses");
+    let plain = link_with_script(&script, two_objects(), &LdsOptions::default()).expect("links");
+    let opts = LdsOptions {
+        map: true,
+        ..Default::default()
+    };
+    let mapped = link_with_script(&script, two_objects(), &opts).expect("links");
+    assert!(plain.map.is_empty());
+    assert!(
+        mapped.map.starts_with("Memory Configuration"),
+        "{}",
+        mapped.map
+    );
+    assert!(mapped.map.contains(".text"), "{}", mapped.map);
+    assert_eq!(plain.image, mapped.image);
 }
 
 #[test]
@@ -2290,12 +2338,12 @@ VERSION { LINUX_2.6 { global: __vdso_time; time; local: *; }; }
             .find(|s| s.0 == n)
             .unwrap_or_else(|| panic!("{n} in output"))
     };
-    assert_eq!(sec(".dynsym").1, dynamic::SHT_DYNSYM);
-    assert_eq!(sec(".hash").1, dynamic::SHT_HASH);
+    assert_eq!(sec(".dynsym").1, SHT_DYNSYM);
+    assert_eq!(sec(".hash").1, SHT_HASH);
     assert_eq!(sec(".gnu.hash").1, dynamic::SHT_GNU_HASH);
-    assert_eq!(sec(".gnu.version").1, dynamic::SHT_GNU_VERSYM);
-    assert_eq!(sec(".gnu.version_d").1, dynamic::SHT_GNU_VERDEF);
-    assert_eq!(sec(".dynamic").1, dynamic::SHT_DYNAMIC);
+    assert_eq!(sec(".gnu.version").1, SHT_GNU_VERSYM);
+    assert_eq!(sec(".gnu.version_d").1, SHT_GNU_VERDEF);
+    assert_eq!(sec(".dynamic").1, SHT_DYNAMIC);
 
     // `.dynsym`: the null entry, the two exported names, and the
     // symbol naming the version. `internal_helper` is local.
@@ -2365,23 +2413,23 @@ VERSION { LINUX_2.6 { global: __vdso_time; time; local: *; }; }
             )
         })
         .collect();
-    assert_eq!(tags.get(&dynamic::DT_HASH), Some(&sec(".hash").2));
+    assert_eq!(tags.get(&DT_HASH), Some(&sec(".hash").2));
     assert_eq!(tags.get(&dynamic::DT_GNU_HASH), Some(&sec(".gnu.hash").2));
-    assert_eq!(tags.get(&dynamic::DT_SYMTAB), Some(&sec(".dynsym").2));
-    assert_eq!(tags.get(&dynamic::DT_STRTAB), Some(&sec(".dynstr").2));
-    assert_eq!(tags.get(&dynamic::DT_STRSZ), Some(&sec(".dynstr").3));
-    assert_eq!(tags.get(&dynamic::DT_SYMENT), Some(&24));
-    assert_eq!(tags.get(&dynamic::DT_VERSYM), Some(&sec(".gnu.version").2));
+    assert_eq!(tags.get(&DT_SYMTAB), Some(&sec(".dynsym").2));
+    assert_eq!(tags.get(&DT_STRTAB), Some(&sec(".dynstr").2));
+    assert_eq!(tags.get(&DT_STRSZ), Some(&sec(".dynstr").3));
+    assert_eq!(tags.get(&DT_SYMENT), Some(&24));
+    assert_eq!(tags.get(&DT_VERSYM), Some(&sec(".gnu.version").2));
     assert_eq!(
         tags.get(&dynamic::DT_VERDEF),
         Some(&sec(".gnu.version_d").2)
     );
     assert_eq!(tags.get(&dynamic::DT_VERDEFNUM), Some(&2));
-    assert_eq!(tags.get(&dynamic::DT_SYMBOLIC), Some(&0));
-    assert_eq!(tags.get(&dynamic::DT_FLAGS), Some(&dynamic::DF_SYMBOLIC));
-    assert!(tags.contains_key(&dynamic::DT_NULL));
+    assert_eq!(tags.get(&DT_SYMBOLIC), Some(&0));
+    assert_eq!(tags.get(&DT_FLAGS), Some(&dynamic::DF_SYMBOLIC));
+    assert!(tags.contains_key(&DT_NULL));
     // DT_SONAME names the soname's offset in .dynstr.
-    let soname_off = *tags.get(&dynamic::DT_SONAME).expect("DT_SONAME") as usize;
+    let soname_off = *tags.get(&DT_SONAME).expect("DT_SONAME") as usize;
     assert_eq!(
         strz(dynstr, soname_off),
         "linux-vdso.so.1",
@@ -2492,9 +2540,9 @@ fn scriptless_shared_link_uses_the_default_script() {
             )
         })
         .collect();
-    assert_eq!(tags.get(&dynamic::DT_RELR), Some(&sec(".relr.dyn").2));
-    assert_eq!(tags.get(&dynamic::DT_RELRSZ), Some(&sec(".relr.dyn").3));
-    assert_eq!(tags.get(&dynamic::DT_RELRENT), Some(&8));
+    assert_eq!(tags.get(&DT_RELR), Some(&sec(".relr.dyn").2));
+    assert_eq!(tags.get(&DT_RELRSZ), Some(&sec(".relr.dyn").3));
+    assert_eq!(tags.get(&DT_RELRENT), Some(&8));
     assert_eq!(tags.get(&dynamic::DT_GNU_HASH), Some(&sec(".gnu.hash").2));
     // The writable group gets its own PT_LOAD and a PT_DYNAMIC.
     let phdrs = image_phdrs(&res.image);
@@ -2756,7 +2804,7 @@ fn only_a_pie_link_carries_df_1_pie() {
         let res = link_with_script(&script, objs, &opts).expect("links");
         let flags_1 = dyn_tags(&res.image)
             .into_iter()
-            .find(|&(t, _)| t == dynamic::DT_FLAGS_1)
+            .find(|&(t, _)| t == DT_FLAGS_1)
             .map(|(_, v)| v);
         assert_eq!(flags_1, want, "shared={shared}");
     }
@@ -2799,8 +2847,8 @@ fn loader_keywords_record_their_dynamic_flags() {
                 .map(|(_, v)| v)
         };
         let flags = dynamic::DF_BIND_NOW | dynamic::DF_ORIGIN;
-        assert_eq!(tag(dynamic::DT_FLAGS), Some(flags), "shared={shared}");
-        assert_eq!(tag(dynamic::DT_FLAGS_1), Some(flags_1), "shared={shared}");
+        assert_eq!(tag(DT_FLAGS), Some(flags), "shared={shared}");
+        assert_eq!(tag(DT_FLAGS_1), Some(flags_1), "shared={shared}");
     }
 }
 
@@ -2815,10 +2863,10 @@ fn an_executable_takes_dt_debug_and_a_shared_object_does_not() {
         opts.shared = shared;
         let res = link_with_script(&script, objs, &opts).expect("links");
         let tags = dyn_tags(&res.image);
-        let debug = tags.iter().find(|&&(t, _)| t == dynamic::DT_DEBUG);
+        let debug = tags.iter().find(|&&(t, _)| t == DT_DEBUG);
         assert_eq!(
             debug,
-            (!shared).then_some(&(dynamic::DT_DEBUG, 0)),
+            (!shared).then_some(&(DT_DEBUG, 0)),
             "shared={shared}"
         );
     }
@@ -2884,7 +2932,7 @@ fn a_shared_library_input_records_a_dependency() {
     let res = link_with_script(&script, objs, &opts).expect("links");
     let needed: Vec<String> = dyn_tags(&res.image)
         .iter()
-        .filter(|&&(t, _)| t == dynamic::DT_NEEDED)
+        .filter(|&&(t, _)| t == DT_NEEDED)
         .map(|&(_, v)| dynstr_at(&res.image, v))
         .collect();
     assert_eq!(
@@ -2998,10 +3046,10 @@ fn an_import_is_called_through_a_lazy_plt_entry_and_loaded_through_a_got_slot() 
     let tags = dyn_tags(img);
     let tag = |t: u64| tags.iter().find(|e| e.0 == t).map(|e| e.1);
     let (relaplt_addr, _) = image_section(img, ".rela.plt");
-    assert_eq!(tag(dynamic::DT_PLTGOT), Some(gotplt));
-    assert_eq!(tag(dynamic::DT_JMPREL), Some(relaplt_addr));
-    assert_eq!(tag(dynamic::DT_PLTRELSZ), Some(24));
-    assert_eq!(tag(dynamic::DT_PLTREL), Some(dynamic::DT_RELA));
+    assert_eq!(tag(DT_PLTGOT), Some(gotplt));
+    assert_eq!(tag(DT_JMPREL), Some(relaplt_addr));
+    assert_eq!(tag(DT_PLTRELSZ), Some(24));
+    assert_eq!(tag(DT_PLTREL), Some(DT_RELA));
 }
 
 /// A shared object's reference that would need the imported object copied
@@ -3267,6 +3315,43 @@ fn eh_unit_typed(text: &str, name: &str, cie: &[u8], shtype: u32) -> Vec<u8> {
 
 const EH_GC_SCRIPT: &str =
     "SECTIONS { . = 0x1000; .text : { *(.text*) } .eh_frame : { *(.eh_frame) } }";
+
+/// Two units define `f` in one COMDAT group. The later group's text is
+/// discarded, and the FDE its `.eh_frame` holds for it goes too: the frame
+/// table describes `f` once, at the surviving copy, whether the FDE
+/// relocates against the text section's symbol (1) or against `f` (4).
+#[test]
+fn a_displaced_groups_fde_leaves_the_frame_table() {
+    let script = parse_linker_script(EH_GC_SCRIPT).expect("parses");
+    let unit = |path: &str, target: u32| {
+        let mut eh = eh_cie_zr();
+        eh.extend_from_slice(&eh_fde(0x1c));
+        let obj = TestObj::new()
+            .sec(
+                ".text.f",
+                SHT_PROGBITS,
+                SHF_ALLOC | SHF_EXECINSTR,
+                8,
+                &[0x90; 8],
+            )
+            .sec(".eh_frame", SHT_PROGBITS, SHF_ALLOC, 8, &eh)
+            .reloc(1, 0x20, target, rt::R_X86_64_PC32, 0)
+            .sym("f", STB_WEAK, STT_FUNC, 0, 0, 8)
+            .group(GRP_COMDAT, 0, &[0])
+            .build(EM_X86_64);
+        parse_lds_object(path, obj).expect("parses")
+    };
+    for target in [1, 4] {
+        let objs = alloc::vec![unit("a.o", target), unit("b.o", target)];
+        let res = link_with_script(&script, objs, &LdsOptions::default()).expect("links");
+        let (addr, body) = image_section(&res.image, ".eh_frame");
+        let pcs: Vec<u64> = (eh_frame::scan(&body, addr).expect("scans").iter())
+            .map(|e| e.pc)
+            .collect();
+        let f = find_sym(&image_symbols(&res.image), "f");
+        assert_eq!(pcs, [f], "relocated against symbol {target}");
+    }
+}
 
 /// `--gc-sections` drops the FDE describing collected code, and the
 /// CIE only that FDE named goes with it. `.eh_frame` is kept but
@@ -4649,7 +4734,7 @@ VERSION { LINUX_2.6 { global: exported; local: *; }; }
             u32::from_le_bytes(e[0..4].try_into().unwrap()) as u64,
             u32::from_le_bytes(e[4..8].try_into().unwrap()) as u64,
         );
-        if t == dynamic::DT_SYMENT {
+        if t == DT_SYMENT {
             syment = Some(v);
         }
     }
@@ -4825,7 +4910,7 @@ fn a_comdat_group_is_kept_once_per_signature() {
         .sec(".rodata.aaa", SHT_PROGBITS, SHF_ALLOC, 4, &[0xa2; 4])
         .sym("sig", STB_WEAK, STT_FUNC, 0, 0, 4)
         .sym("aonly", STB_GLOBAL, STT_OBJECT, 1, 0, 4)
-        .group(comdat::GRP_COMDAT, 0, &[0, 1])
+        .group(GRP_COMDAT, 0, &[0, 1])
         .build(EM_X86_64);
     let b = TestObj::new()
         .sec(
@@ -4845,7 +4930,7 @@ fn a_comdat_group_is_kept_once_per_signature() {
         )
         .sym("sig", STB_WEAK, STT_FUNC, 0, 0, 8)
         .sym("bonly", STB_GLOBAL, STT_OBJECT, 2, 0, 4)
-        .group(comdat::GRP_COMDAT, 0, &[0, 1, 2])
+        .group(GRP_COMDAT, 0, &[0, 1, 2])
         .build(EM_X86_64);
     let res = link_group(alloc::vec![a, b], &LdsOptions::default()).expect("links");
     assert!(
@@ -4905,10 +4990,7 @@ fn a_group_without_grp_comdat_is_not_deduplicated() {
         "{e}"
     );
     let res = link_group(
-        alloc::vec![
-            unit(comdat::GRP_COMDAT, 0xa1),
-            unit(comdat::GRP_COMDAT, 0xb1)
-        ],
+        alloc::vec![unit(GRP_COMDAT, 0xa1), unit(GRP_COMDAT, 0xb1)],
         &LdsOptions::default(),
     )
     .expect("the same objects with GRP_COMDAT set link");
@@ -4930,7 +5012,7 @@ fn a_reference_into_a_dropped_group_resolves_by_name_or_is_reported() {
             &[0xa1; 8],
         )
         .sym("f", STB_WEAK, STT_FUNC, 0, 0, 8)
-        .group(comdat::GRP_COMDAT, 0, &[0])
+        .group(GRP_COMDAT, 0, &[0])
         .build(EM_X86_64);
     // Symtab: null, section symbols 1..=3, then f(4), bloc(5).
     let b = |sym: u32, refsec: &str, flags: u64| {
@@ -4945,7 +5027,7 @@ fn a_reference_into_a_dropped_group_resolves_by_name_or_is_reported() {
             .sec(refsec, SHT_PROGBITS, flags, 8, &[0u8; 8])
             .sym("f", STB_WEAK, STT_FUNC, 0, 0, 8)
             .sym("bloc", STB_LOCAL, STT_NOTYPE, 0, 4, 0)
-            .group(comdat::GRP_COMDAT, 0, &[0])
+            .group(GRP_COMDAT, 0, &[0])
             .reloc(1, 0, sym, rt::R_X86_64_64, 0)
             .build(EM_X86_64)
     };
@@ -5026,7 +5108,7 @@ fn gnu_linkonce_sections_deduplicate_by_section_name() {
             &[0xc1; 4],
         )
         .sym("foo", STB_GLOBAL, STT_FUNC, 0, 0, 4)
-        .group(comdat::GRP_COMDAT, 0, &[0])
+        .group(GRP_COMDAT, 0, &[0])
         .build(EM_X86_64);
     let e = link_group(
         alloc::vec![linkonce(0xa1, "aonly_lo"), grouped],
@@ -5079,7 +5161,7 @@ fn a_dropped_group_member_is_no_garbage_collection_root() {
         if refs_only {
             o = o.sym("only", STB_GLOBAL, STT_FUNC, 1, 0, 8);
         }
-        o = o.group(comdat::GRP_COMDAT, 0, &[0]);
+        o = o.group(GRP_COMDAT, 0, &[0]);
         if refs_only {
             o = o.reloc(0, 0, 5, rt::R_X86_64_64, 0);
         }
@@ -5125,7 +5207,7 @@ fn an_fde_for_a_dropped_group_member_is_dropped() {
             )
             .sec(".eh_frame", SHT_PROGBITS, SHF_ALLOC, 8, &eh)
             .sym("f", STB_WEAK, STT_FUNC, 0, 0, 8)
-            .group(comdat::GRP_COMDAT, 0, &[0])
+            .group(GRP_COMDAT, 0, &[0])
             .reloc(1, 0x20, 1, rt::R_X86_64_PC32, 0)
             .build(EM_X86_64)
     };
@@ -5163,12 +5245,12 @@ fn an_elf32_group_parses_and_deduplicates() {
             )
             .sym(thunk, STB_GLOBAL, STT_FUNC, 1, 0, 4)
             .vis(2)
-            .group(comdat::GRP_COMDAT, 0, &[1])
+            .group(GRP_COMDAT, 0, &[1])
             .build_class(EM_386, ElfClass::Elf32, false)
     };
     let parsed = parse_lds_object("a.o", unit(0xa1)).expect("parses");
     assert_eq!(parsed.groups.len(), 1);
-    assert_eq!(parsed.groups[0].flags, comdat::GRP_COMDAT);
+    assert_eq!(parsed.groups[0].flags, GRP_COMDAT);
     assert_eq!(parsed.groups[0].signature, thunk);
     assert_eq!(
         parsed.sections[parsed.groups[0].members[0]].name,
@@ -6426,7 +6508,7 @@ fn a_position_dependent_executable_imports_from_a_shared_library() {
     let img = &res.image;
     assert_eq!(u16::from_le_bytes([img[16], img[17]]), ET_EXEC);
     let tags = dyn_tags(img);
-    assert!(tags.iter().any(|t| t.0 == dynamic::DT_NEEDED), "{tags:?}");
+    assert!(tags.iter().any(|t| t.0 == DT_NEEDED), "{tags:?}");
     let (_, relaplt) = image_section(img, ".rela.plt");
     let slot = rela_entries(&relaplt)[0].0;
     let (plt_addr, plt) = image_section(img, ".plt");
@@ -7146,9 +7228,7 @@ fn init_fini_user(pre: bool) -> Vec<u8> {
 #[test]
 fn dynamic_tags_name_the_init_and_fini_functions_ahead_of_the_arrays() {
     use dynamic::{
-        DT_FINI, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, DT_GNU_HASH, DT_HASH, DT_INIT, DT_INIT_ARRAY,
-        DT_INIT_ARRAYSZ, DT_NEEDED, DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ, DT_RUNPATH, DT_SONAME,
-        DT_SYMBOLIC,
+        DT_FINI, DT_GNU_HASH, DT_INIT, DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ, DT_RUNPATH,
     };
     let script = parse_linker_script(&default_script(true)).expect("parses");
     let link = |pre: bool, opts: LdsOptions| {
@@ -7802,9 +7882,9 @@ fn z_lazy_is_taken_and_the_later_of_it_and_z_now_stands() {
         opts.take_z_keywords(&z).expect("the engine takes them");
         let res = link_with_script(&script, objs, &opts).expect("links");
         let tag = |want: u64| (dyn_tags(&res.image).into_iter()).find(|&(t, _)| t == want);
-        let flags = tag(dynamic::DT_FLAGS).map(|t| t.1 & dynamic::DF_BIND_NOW);
+        let flags = tag(DT_FLAGS).map(|t| t.1 & dynamic::DF_BIND_NOW);
         assert_eq!(flags, now.then_some(dynamic::DF_BIND_NOW), "{keywords:?}");
-        let flags_1 = tag(dynamic::DT_FLAGS_1).map_or(0, |t| t.1 & dynamic::DF_1_NOW);
+        let flags_1 = tag(DT_FLAGS_1).map_or(0, |t| t.1 & dynamic::DF_1_NOW);
         assert_eq!(flags_1 != 0, now, "{keywords:?}");
     }
 }
@@ -7862,4 +7942,492 @@ fn an_i386_pies_pc_relative_field_naming_an_undefined_weak_name_takes_a_relocati
         );
         assert!(dynsym.iter().any(|s| s.0 == "wf"), "a dynamic symbol");
     }
+}
+
+/// `--gc-sections` roots `_start` on an executable link that names no entry
+/// with `-e` or `ENTRY`, and still collects what nothing reaches.
+#[test]
+fn gc_sections_roots_the_default_entry() {
+    let entry_code = [0xe8, 0, 0, 0, 0, 0xc3]; // call helper; ret
+    // Symtab: null(0), sections(1..=3), _start(4), helper(5), dead(6).
+    let raw = TestObj::new()
+        .sec(
+            ".text.start",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &entry_code,
+        )
+        .sec(
+            ".text.helper",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &[0xc3],
+        )
+        .sec(
+            ".text.dead",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &[0xc3],
+        )
+        .sym(
+            "_start",
+            STB_GLOBAL,
+            STT_FUNC,
+            0,
+            0,
+            entry_code.len() as u64,
+        )
+        .sym("helper", STB_GLOBAL, STT_FUNC, 1, 0, 1)
+        .sym("dead", STB_GLOBAL, STT_FUNC, 2, 0, 1)
+        .reloc(0, 1, 5, rt::R_X86_64_PLT32, -4)
+        .build(EM_X86_64);
+    let script = parse_linker_script("SECTIONS { . = 0x400000; .text : { *(.text .text.*) } }")
+        .expect("parses");
+    let opts = LdsOptions {
+        gc_sections: true,
+        ..LdsOptions::default()
+    };
+    let obj = parse_lds_object("u.o", raw).expect("parses");
+    let res = link_with_script(&script, alloc::vec![obj], &opts).expect("links");
+    let syms = image_symbols(&res.image);
+    assert!(syms.iter().any(|s| s.0 == "_start"));
+    assert!(syms.iter().any(|s| s.0 == "helper"));
+    assert!(!syms.iter().any(|s| s.0 == "dead"));
+}
+
+/// `INSERT BEFORE` / `INSERT AFTER` sections claim their inputs ahead of the
+/// default script's patterns, `KEEP` holds them under `--gc-sections`, and an
+/// empty one still defines its `PROVIDE_HIDDEN` bounds.
+#[test]
+fn insert_before_and_after_augment_the_default_script() {
+    let text = [
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea __hooks_start(%rip), %rax
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea __hooks_end(%rip), %rax
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea __empty_start(%rip), %rax
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea __empty_end(%rip), %rax
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea live_data(%rip), %rax
+        0xc3,
+    ];
+    let hook_fn = [0xc3];
+    let dead_fn = [0xc3];
+    // Symtab: null(0), sections(1..=6), _start(7), hook_fn(8), dead_fn(9),
+    // live_data(10), __hooks_start(11), __hooks_end(12), __empty_start(13),
+    // __empty_end(14).
+    let raw = TestObj::new()
+        .sec(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, &text)
+        .sec(
+            ".text.hook",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &hook_fn,
+        )
+        .sec(
+            ".text.dead",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &dead_fn,
+        )
+        .sec(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 8, &[1; 8])
+        .sec(
+            ".data.hooks",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE,
+            8,
+            &[0; 8],
+        )
+        .sec(
+            ".data.tail",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE,
+            8,
+            &[2; 16],
+        )
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, text.len() as u64)
+        .sym("hook_fn", STB_GLOBAL, STT_FUNC, 1, 0, 1)
+        .sym("dead_fn", STB_GLOBAL, STT_FUNC, 2, 0, 1)
+        .sym("live_data", STB_GLOBAL, STT_OBJECT, 3, 0, 8)
+        .sym("__hooks_start", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+        .sym("__hooks_end", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+        .sym("__empty_start", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+        .sym("__empty_end", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+        .reloc(0, 3, 11, rt::R_X86_64_PC32, -4)
+        .reloc(0, 10, 12, rt::R_X86_64_PC32, -4)
+        .reloc(0, 17, 13, rt::R_X86_64_PC32, -4)
+        .reloc(0, 24, 14, rt::R_X86_64_PC32, -4)
+        .reloc(0, 31, 10, rt::R_X86_64_PC32, -4)
+        .reloc(4, 0, 8, rt::R_X86_64_64, 0)
+        .build(EM_X86_64);
+    let script = parse_linker_script(
+        r#"
+        SECTIONS {
+            .data.hooks : {
+                PROVIDE_HIDDEN (__hooks_start = .);
+                KEEP (*(.data.hooks))
+                PROVIDE_HIDDEN (__hooks_end = .);
+            }
+            .data.empty_hooks : {
+                PROVIDE_HIDDEN (__empty_start = .);
+                KEEP (*(.data.empty_hooks))
+                PROVIDE_HIDDEN (__empty_end = .);
+            }
+        } INSERT BEFORE .data
+        SECTIONS {
+            .data.tail : {
+                KEEP (*(.data.tail))
+            }
+        } INSERT AFTER .data
+        "#,
+    )
+    .expect("parses");
+    let opts = LdsOptions {
+        gc_sections: true,
+        exec_stack: Some(false),
+        ..LdsOptions::default()
+    };
+    let obj = parse_lds_object("u.o", raw).expect("parses");
+    let res = link_with_script(&script, alloc::vec![obj], &opts).expect("links");
+    assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+    let img = &res.image;
+    let hooks_a = section_addr(img, ".data.hooks").expect(".data.hooks");
+    let data_a = section_addr(img, ".data").expect(".data");
+    let tail_a = section_addr(img, ".data.tail").expect(".data.tail");
+    assert!(hooks_a < data_a, "INSERT BEFORE .data");
+    assert!(data_a < tail_a, "INSERT AFTER .data");
+    let syms = image_symbols(img);
+    assert_eq!(find_sym(&syms, "__hooks_start"), hooks_a);
+    assert_eq!(find_sym(&syms, "__hooks_end"), hooks_a + 8);
+    assert_eq!(
+        find_sym(&syms, "__empty_start"),
+        find_sym(&syms, "__empty_end")
+    );
+    // KEEP on `.data.hooks` keeps `hook_fn`, while unreferenced `dead_fn` is GC'd.
+    assert!(syms.iter().any(|s| s.0 == "hook_fn"));
+    assert!(!syms.iter().any(|s| s.0 == "dead_fn"));
+    // No LOAD segment is both writable and executable.
+    for p in image_phdrs(img) {
+        if p.p_type == PT_LOAD {
+            assert_ne!(p.p_flags & (PF_W | PF_X), PF_W | PF_X);
+        }
+    }
+}
+
+/// A script link of thread-local sections gets a `PT_TLS` over `.tdata`
+/// and `.tbss`, and local-exec relocations take the ELF TLS ABI's offsets
+/// from the thread pointer; a shared object refuses them.
+#[test]
+fn script_link_emits_pt_tls_and_applies_local_exec_relocs() {
+    use crate::c5::object::elf_abi::{PT_TLS, SHF_TLS, STT_TLS};
+    use crate::c5::object::elf_reloc_types::{
+        R_AARCH64_TLSLE_ADD_TPREL_HI12, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, R_X86_64_TPOFF32,
+        R_X86_64_TPOFF64,
+    };
+
+    let script = parse_linker_script(&default_script(false)).expect("parses");
+
+    // x86_64: Variant II places static TLS block just below TP.
+    // `.tdata` (8B, align 8) + `.tbss` (16B, align 8) -> memsz=24, align=8.
+    // Sym indices: 0=NULL, 1=.text, 2=.tdata, 3=.tbss, 4=_start, 5=tls_init, 6=tls_bss.
+    let x64_raw = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            4,
+            &[0u8; 16],
+        )
+        .sec(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &42u64.to_le_bytes(),
+        )
+        .sec(
+            ".tbss",
+            SHT_NOBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &[0u8; 16],
+        )
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, 16)
+        .sym("tls_init", STB_GLOBAL, STT_TLS, 1, 0, 8)
+        .sym("tls_bss", STB_GLOBAL, STT_TLS, 2, 8, 8)
+        .reloc(0, 0, 5, R_X86_64_TPOFF32, 0)
+        .reloc(0, 4, 6, R_X86_64_TPOFF32, 0)
+        .reloc(0, 8, 6, R_X86_64_TPOFF64, 0)
+        .build(EM_X86_64);
+    let opts = LdsOptions {
+        gc_sections: true,
+        exec_stack: Some(false),
+        ..LdsOptions::default()
+    };
+    let res = link_with_script(
+        &script,
+        alloc::vec![parse_lds_object("x64.o", x64_raw).expect("parses")],
+        &opts,
+    )
+    .expect("x64 tls links");
+    let phdrs = image_phdrs(&res.image);
+    let pt_tls = phdrs
+        .iter()
+        .find(|p| p.p_type == PT_TLS)
+        .expect("PT_TLS emitted");
+    assert_eq!(pt_tls.p_filesz, 8);
+    assert_eq!(pt_tls.p_memsz, 24);
+    assert_eq!(pt_tls.p_align, 8);
+    let text_a = section_addr(&res.image, ".text").expect(".text");
+    let text_off = section_file_off(&res.image, text_a);
+    let text = &res.image[text_off..text_off + 16];
+    let tpoff_init = i32::from_le_bytes(text[0..4].try_into().unwrap());
+    let tpoff_bss = i32::from_le_bytes(text[4..8].try_into().unwrap());
+    let tpoff_bss64 = i64::from_le_bytes(text[8..16].try_into().unwrap());
+    assert_eq!(tpoff_init, -24);
+    assert_eq!(tpoff_bss, -8);
+    assert_eq!(tpoff_bss64, -8);
+
+    // aarch64: Variant I places static TLS block after 16-byte TCB.
+    // Sym indices: 0=NULL, 1=.text, 2=.tdata, 3=.tbss, 4=_start, 5=tls_init, 6=tls_bss.
+    let add_hi: u32 = 0x9140_0000;
+    let add_lo: u32 = 0x9100_0000;
+    let mut a64_code = Vec::new();
+    a64_code.extend_from_slice(&add_hi.to_le_bytes());
+    a64_code.extend_from_slice(&add_lo.to_le_bytes());
+    a64_code.extend_from_slice(&add_lo.to_le_bytes());
+    let a64_raw = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            4,
+            &a64_code,
+        )
+        .sec(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &42u64.to_le_bytes(),
+        )
+        .sec(
+            ".tbss",
+            SHT_NOBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &[0u8; 16],
+        )
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, 12)
+        .sym("tls_init", STB_GLOBAL, STT_TLS, 1, 0, 8)
+        .sym("tls_bss", STB_GLOBAL, STT_TLS, 2, 8, 8)
+        .reloc(0, 0, 6, R_AARCH64_TLSLE_ADD_TPREL_HI12, 0)
+        .reloc(0, 4, 6, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, 0)
+        .reloc(0, 8, 5, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, 0)
+        .build(EM_AARCH64);
+    let res_a64 = link_with_script(
+        &script,
+        alloc::vec![parse_lds_object("a64.o", a64_raw).expect("parses")],
+        &opts,
+    )
+    .expect("a64 tls links");
+    let a64_text_a = section_addr(&res_a64.image, ".text").expect(".text");
+    let a64_off = section_file_off(&res_a64.image, a64_text_a);
+    let a64_text = &res_a64.image[a64_off..a64_off + 12];
+    let w0 = u32::from_le_bytes(a64_text[0..4].try_into().unwrap());
+    let w1 = u32::from_le_bytes(a64_text[4..8].try_into().unwrap());
+    let w2 = u32::from_le_bytes(a64_text[8..12].try_into().unwrap());
+    // tls_bss is at offset 16 (8B tdata + 8B in tbss) -> 16 (TCB) + 16 = 32;
+    // tls_init is at offset 0 -> 16 (TCB) + 0 = 16.
+    assert_eq!((w0 >> 10) & 0xfff, 0);
+    assert_eq!((w1 >> 10) & 0xfff, 32);
+    assert_eq!((w2 >> 10) & 0xfff, 16);
+
+    // Local-exec TLS relocations are rejected when building a shared object.
+    // Sym indices: 0=NULL, 1=.text, 2=.tdata, 3=f, 4=tls_v.
+    let shared_script = parse_linker_script(&default_script(true)).expect("parses");
+    let shared_opts = LdsOptions {
+        emit: LdsEmit::Dyn,
+        shared: true,
+        ..LdsOptions::default()
+    };
+    let a64_shared_raw = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            4,
+            &a64_code,
+        )
+        .sec(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &42u64.to_le_bytes(),
+        )
+        .sym("f", STB_GLOBAL, STT_FUNC, 0, 0, 8)
+        .sym("tls_v", STB_GLOBAL, STT_TLS, 1, 0, 8)
+        .reloc(0, 0, 4, R_AARCH64_TLSLE_ADD_TPREL_HI12, 0)
+        .build(EM_AARCH64);
+    let err = link_with_script(
+        &shared_script,
+        alloc::vec![parse_lds_object("sh.o", a64_shared_raw).expect("parses")],
+        &shared_opts,
+    )
+    .expect_err("TLSLE rejected in shared object");
+    let msg = format!("{err}");
+    assert!(msg.contains("shared object"), "got: {msg}");
+}
+
+/// A `.tbss` aligned past `.tdata` leaves the non-TLS layout alone, two
+/// `.tbss` sections in a row do not overlap, and a negative AArch64 addend
+/// stays in the block.
+#[test]
+fn script_link_tls_handles_high_align_tbss_negative_addend_and_discard() {
+    use crate::c5::object::elf_reloc_types::{R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, R_X86_64_TPOFF32};
+
+    let custom_script = parse_linker_script(
+        "ENTRY(_start)
+         SECTIONS {
+           . = 0x400000 + SIZEOF_HEADERS;
+           .text : { *(.text) }
+           . = ALIGN(0x1000);
+           .tdata : { *(.tdata) }
+           .tbss : { *(.tbss) }
+           .tbss.extra : { *(.tbss.extra) }
+           .data : { *(.data) }
+           /DISCARD/ : { *(.tbss.drop) }
+         }",
+    )
+    .expect("custom script parses");
+
+    // 1. High-aligned .tbss (64B) + consecutive .tbss.extra + /DISCARD/ TLS:
+    //    .data must immediately follow .tdata (no 64B alignment gap injected by .tbss),
+    //    and .tbss.extra must follow .tbss rather than aliasing it.
+    let obj_x64 = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            4,
+            &[0u8; 8],
+        )
+        .sec(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &1u64.to_le_bytes(),
+        )
+        .sec(
+            ".tbss",
+            SHT_NOBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            64,
+            &[0u8; 64],
+        )
+        .sec(
+            ".tbss.extra",
+            SHT_NOBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            16,
+            &[0u8; 16],
+        )
+        .sec(
+            ".data",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE,
+            8,
+            &9u64.to_le_bytes(),
+        )
+        .sec(
+            ".tbss.drop",
+            SHT_NOBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            256,
+            &[0u8; 256],
+        )
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, 8)
+        .sym("t_b1", STB_GLOBAL, STT_TLS, 2, 0, 64)
+        .sym("t_b2", STB_GLOBAL, STT_TLS, 3, 0, 16)
+        .reloc(0, 0, 8, R_X86_64_TPOFF32, 0)
+        .reloc(0, 4, 9, R_X86_64_TPOFF32, 0)
+        .build(EM_X86_64);
+
+    let res = link_with_script(
+        &custom_script,
+        alloc::vec![parse_lds_object("t.o", obj_x64).expect("parses")],
+        &LdsOptions {
+            emit: LdsEmit::Exec,
+            ..LdsOptions::default()
+        },
+    )
+    .expect("links");
+    let tdata_a = section_addr(&res.image, ".tdata").expect(".tdata");
+    let tbss_a = section_addr(&res.image, ".tbss").expect(".tbss");
+    let tbss2_a = section_addr(&res.image, ".tbss.extra").expect(".tbss.extra");
+    let data_a = section_addr(&res.image, ".data").expect(".data");
+    assert_eq!(
+        data_a,
+        tdata_a + 8,
+        ".data must immediately follow .tdata without a .tbss alignment gap"
+    );
+    assert_eq!(
+        tbss2_a,
+        tbss_a + 64,
+        "consecutive .tbss sections must advance without aliasing"
+    );
+    let text_a = section_addr(&res.image, ".text").expect(".text");
+    let text_off = section_file_off(&res.image, text_a);
+    let off_b1 = i32::from_le_bytes(res.image[text_off..text_off + 4].try_into().unwrap());
+    let off_b2 = i32::from_le_bytes(res.image[text_off + 4..text_off + 8].try_into().unwrap());
+    assert_eq!(off_b2 - off_b1, 64);
+
+    // 2. AArch64 negative TLSLE addend (`&tls_init - 4`) must not overflow.
+    let add_lo: u32 = 0x9100_0000;
+    let obj_a64 = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            4,
+            &add_lo.to_le_bytes(),
+        )
+        .sec(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &42u64.to_le_bytes(),
+        )
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, 4)
+        .sym("tls_init", STB_GLOBAL, STT_TLS, 1, 0, 8)
+        .reloc(0, 0, 4, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, -4)
+        .build(EM_AARCH64);
+    let res_a64 = link_with_script(
+        &parse_linker_script(&default_script(false)).expect("default parses"),
+        alloc::vec![parse_lds_object("neg.o", obj_a64).expect("parses")],
+        &LdsOptions {
+            emit: LdsEmit::Exec,
+            ..LdsOptions::default()
+        },
+    )
+    .expect("negative TLSLE addend links");
+    let a64_text_a = section_addr(&res_a64.image, ".text").expect(".text");
+    let a64_off = section_file_off(&res_a64.image, a64_text_a);
+    let w = u32::from_le_bytes(res_a64.image[a64_off..a64_off + 4].try_into().unwrap());
+    // Variant I: TCB(16) + 0 - 4 = 12.
+    assert_eq!((w >> 10) & 0xfff, 12);
+}
+
+/// The NUL-terminated string at `off` of a string table, empty past it.
+fn strz(tab: &[u8], off: usize) -> String {
+    let Some(rest) = tab.get(off..) else {
+        return String::new();
+    };
+    let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+    String::from_utf8_lossy(&rest[..end]).into_owned()
 }

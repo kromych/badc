@@ -40,3 +40,17 @@ impl LinkStats {
         eprintln!("{line} total={total:.0}ms");
     }
 }
+
+/// The register allocator's work over the run, reported to stderr when
+/// `BADC_ALLOC_STATS` is set: allocations, the colorings they took, and
+/// the most one took.
+pub(crate) fn report_allocations() {
+    if std::env::var_os("BADC_ALLOC_STATS").is_none() {
+        return;
+    }
+    let s = badc::allocation_stats();
+    eprintln!(
+        "badc: allocation stats: allocations={} rounds={} most={}",
+        s.allocations, s.rounds, s.most_rounds
+    );
+}

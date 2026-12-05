@@ -381,7 +381,28 @@ Disassembly of section .text:
                	sub	x3, x0, x3
                	add	x3, x3, #0x1
                	strb	w3, [x2, x0]
-               	add	x0, x0, #0x1
+               	add	x3, x0, #0x1
+               	mul	x4, x3, x1
+               	lsr	x4, x4, #32
+               	add	x4, x4, x4, lsl #1
+               	sub	x4, x3, x4
+               	add	x4, x4, #0x1
+               	strb	w4, [x2, x3]
+               	add	x3, x0, #0x2
+               	mul	x4, x3, x1
+               	lsr	x4, x4, #32
+               	add	x4, x4, x4, lsl #1
+               	sub	x4, x3, x4
+               	add	x4, x4, #0x1
+               	strb	w4, [x2, x3]
+               	add	x3, x0, #0x3
+               	mul	x4, x3, x1
+               	lsr	x4, x4, #32
+               	add	x4, x4, x4, lsl #1
+               	sub	x4, x3, x4
+               	add	x4, x4, #0x1
+               	strb	w4, [x2, x3]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x30
                	b.lt	<addr>
                	mov	x0, #0x4567             // =17767

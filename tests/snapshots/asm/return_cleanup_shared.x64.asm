@@ -154,30 +154,16 @@ Disassembly of section .text:
                	jmp	<addr>
 
 <looped>:
-               	movl	$0x4, %eax
+               	movl	$0xc, %eax
+               	movl	$0x63, %ecx
                	cmpl	$0x4, %edi
-               	jne	<addr>
-               	leaq	(%rax,%rax,2), %rax
+               	cmovneq	%rcx, %rax
                	leaq	<rip>, %rdx # <addr>
                	movslq	<rip>, %rcx # <addr>
                	leaq	0x1(%rcx), %rsi
                	movl	%esi, <rip> # <addr>
                	movb	$0x63, (%rdx,%rcx)
                	retq
-               	movl	$0x5, %eax
-               	cmpl	$0x5, %edi
-               	je	<addr>
-               	movl	$0x6, %eax
-               	cmpl	$0x6, %edi
-               	je	<addr>
-               	movl	$0x7, %eax
-               	cmpl	$0x7, %edi
-               	je	<addr>
-               	movl	$0x8, %eax
-               	cmpl	$0x8, %edi
-               	je	<addr>
-               	movl	$0x63, %eax
-               	jmp	<addr>
 
 <main>:
                	subq	$0x28, %rsp

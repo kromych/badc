@@ -19,16 +19,6 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	add	x2, x1, #0x4
-               	sub	x1, x2, x1
-               	cmp	x1, #0x4
-               	b.eq	<addr>
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	bl	<addr>
-               	mov	x0, #0x6                // =6
-               	adrp	x1, <page>
                	ldr	s0, [x1, #0xc]
                	fmov	s1, #1.50000000
                	fcmp	s0, s1

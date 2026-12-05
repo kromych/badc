@@ -47,17 +47,30 @@ Disassembly of section .text:
                	movq	%rbx, %rdi
                	movl	$0x3, %esi
                	callq	<addr>
+               	movl	$0x1f40, %ecx           # imm = 0x1F40
                	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	movzbq	(%rbx,%rax), %rdx
-               	addq	%rdx, %rcx
-               	incq	%rax
-               	cmpl	$0x1f40, %eax           # imm = 0x1F40
-               	jl	<addr>
-               	xorl	%eax, %eax
+               	vpxor	%xmm1, %xmm1, %xmm1
+               	vmovaps	%ymm1, %ymm0
+               	leaq	(%rbx,%rax), %rdx
+               	vmovups	(%rdx), %ymm2
+               	vpsadbw	%ymm1, %ymm2, %ymm2
+               	vpaddq	%ymm2, %ymm0, %ymm0
+               	addq	$0x20, %rax
+               	nopl	(%rax,%rax)
+               	cmpq	%rcx, %rax
+               	jne	<addr>
+               	vmovdqa	%xmm0, %xmm1
+               	vextracti128	$0x1, %ymm0, %xmm0
+               	vpaddq	%xmm0, %xmm1, %xmm0
+               	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
+               	vpaddq	%xmm1, %xmm0, %xmm0
+               	vmovq	%xmm0, %rax
+               	vzeroupper
+               	xorl	%ecx, %ecx
                	movl	$0x1, %edx
-               	cmpl	$0x5dc0, %ecx           # imm = 0x5DC0
-               	cmovneq	%rdx, %rax
+               	cmpl	$0x5dc0, %eax           # imm = 0x5DC0
+               	cmovneq	%rdx, %rcx
+               	movq	%rcx, %rax
                	leaq	-0x20(%rbp), %rsp
                	popq	%rbx
                	leave

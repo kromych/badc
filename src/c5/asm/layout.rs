@@ -444,6 +444,11 @@ fn eval_org_target(
 
 /// Byte length of one item inside a `.rept` body. Only fixed-length,
 /// label-free items repeat; anything else is rejected.
+/// An `.org` target as a location counter; one past `i64` is past any section.
+fn org_target(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
 fn rept_item_len(
     item: &AsmSectionItem,
     const_of: &dyn Fn(u8) -> Option<i64>,
@@ -453,7 +458,7 @@ fn rept_item_len(
         AsmSectionItem::Bytes(bs) => bs.len() as i64,
         AsmSectionItem::CodeBytes { bytes, relocs, .. } if relocs.is_empty() => bytes.len() as i64,
         AsmSectionItem::Fill { count, unit, .. } => {
-            eval_fill_count(count, const_of)? * *unit as i64
+            (eval_fill_count(count, const_of)?.max(0)).saturating_mul(*unit as i64)
         }
         _ => {
             return Err(alloc::string::String::from(
@@ -551,6 +556,7 @@ pub(crate) fn push_a64_stream_layout(
                 "inline asm: `.org` moves backwards",
             ));
         }
+        check_section_size(target)?;
         out.resize(target as usize, fill);
         Ok(1)
     }
@@ -562,13 +568,13 @@ pub(crate) fn push_a64_stream_layout(
             let n = eval_fill_count_with(count, at as i64, const_of, resolve).ok_or_else(|| {
                 alloc::format!("inline asm: fill count `{count}` is not a constant expression")
             })?;
-            push_fill(out, n.max(0), *unit, *value);
+            push_fill(out, n.max(0), *unit, *value)?;
             if out.len() > at {
                 data.push((at, out.len() - at));
             }
             Ok(1)
         }
-        AsmSectionItem::Org(n, fill) => org(out, *n as i64, *fill),
+        AsmSectionItem::Org(n, fill) => org(out, org_target(*n), *fill),
         AsmSectionItem::OrgLabel {
             label,
             addend,
@@ -996,10 +1002,7 @@ pub(crate) fn asm_weak_only_names<'a>(
     blocks: &'a [AsmSectionBlock],
     sink: &AsmSectionSink,
 ) -> AsmBindingNames<'a> {
-    AsmBindingNames {
-        stmt: stmt_binding_names(blocks, false),
-        counts: sink.bind_counts(true),
-    }
+    AsmBindingNames::new(stmt_binding_names(blocks, false), sink.bind_counts(true))
 }
 
 /// A binding test over the statement's own directives and the counts the
@@ -1007,11 +1010,33 @@ pub(crate) fn asm_weak_only_names<'a>(
 pub(crate) struct AsmBindingNames<'a> {
     stmt: alloc::collections::BTreeSet<&'a str>,
     counts: AsmBindCounts,
+    /// The counts as the statement found them: the answer `counts` must
+    /// give with the statement's own names.
+    #[cfg(debug_assertions)]
+    found: hashbrown::HashMap<alloc::string::String, u32>,
 }
 
-impl AsmBindingNames<'_> {
+impl<'a> AsmBindingNames<'a> {
+    fn new(stmt: alloc::collections::BTreeSet<&'a str>, counts: AsmBindCounts) -> Self {
+        #[cfg(debug_assertions)]
+        let found = counts.borrow().clone();
+        AsmBindingNames {
+            stmt,
+            counts,
+            #[cfg(debug_assertions)]
+            found,
+        }
+    }
+
     pub(crate) fn contains(&self, name: &str) -> bool {
-        self.stmt.contains(name) || self.counts.contains_key(name)
+        let bound = self.stmt.contains(name) || self.counts.borrow().contains_key(name);
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(
+            bound,
+            self.stmt.contains(name) || self.found.contains_key(name),
+            "`{name}` was bound during the statement by a name that is not its own"
+        );
+        bound
     }
 }
 
@@ -1041,10 +1066,7 @@ fn asm_non_local_names<'a>(
     blocks: &'a [AsmSectionBlock],
     sink: &AsmSectionSink,
 ) -> AsmBindingNames<'a> {
-    AsmBindingNames {
-        stmt: stmt_binding_names(blocks, true),
-        counts: sink.bind_counts(false),
-    }
+    AsmBindingNames::new(stmt_binding_names(blocks, true), sink.bind_counts(false))
 }
 
 /// Measure with the branch forms `long` fixes, running the second round a
@@ -1276,7 +1298,7 @@ fn measure_round_inner(
                                 0
                             }
                         };
-                        at += n.max(0) * *unit as i64;
+                        at = at.saturating_add(n.max(0).saturating_mul(*unit as i64));
                     }
                     AsmSectionItem::Bytes(bs) => at += bs.len() as i64,
                     AsmSectionItem::CodeBytes { bytes, short, .. } => {
@@ -1301,7 +1323,7 @@ fn measure_round_inner(
                     AsmSectionItem::Align { spec, max, .. } => {
                         at += align_gap(at, spec.bytes(&|_| None)? as i64, *max);
                     }
-                    AsmSectionItem::Org(n, _) => at = at.max(*n as i64),
+                    AsmSectionItem::Org(n, _) => at = at.max(org_target(*n)),
                     AsmSectionItem::OrgLabel { label, addend, .. } => {
                         let digits = numeric_label_digits(label).unwrap_or(label);
                         let base = map
@@ -1380,6 +1402,13 @@ fn measure_round_inner(
                         // Padding before an instruction depends on the offset the
                         // iteration starts at, so the body is measured per
                         // repetition where it can pad at all.
+                        // What the repetitions lay at the least, checked ahead
+                        // of walking them.
+                        let mut unit_len = 0i64;
+                        for it in items {
+                            unit_len = unit_len.saturating_add(rept_item_len(it, const_of)?);
+                        }
+                        check_section_size(at.saturating_add(n.max(0).saturating_mul(unit_len)))?;
                         if items
                             .iter()
                             .any(|it| matches!(it, AsmSectionItem::CodeBytes { .. }))
@@ -1396,10 +1425,6 @@ fn measure_round_inner(
                                 }
                             }
                         } else {
-                            let mut unit_len = 0i64;
-                            for it in items {
-                                unit_len += rept_item_len(it, const_of)?;
-                            }
                             at += n.max(0) * unit_len;
                             if n > 0 {
                                 state = step_map_state(item, state, exec);
@@ -1410,7 +1435,7 @@ fn measure_round_inner(
                 if !matches!(item, AsmSectionItem::Rept { .. }) {
                     state = step_map_state(item, state, exec);
                 }
-                Ok(())
+                check_section_size(at)
             };
             measure_item().map_err(|text| AsmErrors::at(li.line, text))?;
         }
@@ -1479,32 +1504,493 @@ pub(crate) struct MaterializedLabel {
     pub offset: u32,
 }
 
-/// Materialize the parsed section blocks: resolve operand constants and
-/// label references, lay out the bytes, and merge into the sink by
-/// `(name, flags, sh_type, group)`. `operands` resolves an `i`-class operand to
-/// its constant, or to the relocation target of the link-time address it
-/// names instead (`.long %c0 - .`); `label_off` resolves a template-label
-/// name to its location -- an emitted-stream text offset or a deferred
-/// replacement region ([`LabelLoc`]); `None` means the name is a symbol.
-/// `goto_block` yields the block index of an `asm goto` label
-/// (`.long %l0 - .`). Returns the
-/// labels defined this call so a main-stream reference resolves against a
-/// definition placed in a section.
-pub(crate) fn materialize_asm_sections(
-    blocks: &[AsmSectionBlock],
-    operands: &AsmOperandResolver,
-    label_off: &dyn Fn(&str) -> Option<LabelLoc>,
-    goto_block: &dyn Fn(u8) -> Option<u32>,
-    align_is_p2: bool,
-    sink: &mut AsmSectionSink,
-) -> Result<alloc::vec::Vec<MaterializedLabel>, AsmErrors> {
+/// The names a location expression in one section resolves against: the
+/// measured label offsets, the labels earlier statements published, this
+/// call's numeric labels, and the enclosing function's labels.
+struct LeafNames<'a> {
+    measured: &'a SectionLabelOffsets,
+    sink: &'a AsmSinkNames<'a>,
+    num_unique: &'a alloc::collections::BTreeMap<&'a str, alloc::string::String>,
+    label_off: &'a dyn Fn(&str) -> Option<LabelLoc>,
+}
+
+impl LeafNames<'_> {
+    /// The leaf `t` names in section `key`, where `.` is `here`.
+    fn leaf(&self, t: &str, key: &str, here: i64) -> Option<AsmExprLeaf> {
+        section_expr_leaf(
+            t,
+            key,
+            here,
+            self.measured,
+            self.sink,
+            self.num_unique,
+            self.label_off,
+        )
+    }
+}
+
+/// Lay a data directive's values, `width` bytes each, into `sec`: a
+/// constant or an operand's value lands in the field, and a location
+/// expression folds there or leaves a relocation.
+fn lay_data(
+    sec: &mut AsmSection,
+    (width, values): (u8, &[AsmSectionValue]),
+    b: &AsmSectionBlock,
+    names: &LeafNames<'_>,
+    (operands, goto_block): (&AsmOperandResolver<'_>, &dyn Fn(u8) -> Option<u32>),
+) -> Result<(), alloc::string::String> {
     let (const_of, operand_sym) = (operands.const_of, operands.symbol_of);
-    // Numeric labels (`2:`, `14470:`) are local to one asm instance;
-    // the same digits recur across every expansion of a macro that emits a
-    // table entry, so the accumulating sink would collide them. Rename each
-    // definition to a per-instance-unique symbol. Built once for the whole
-    // call so a reference in one block resolves a definition in another (a
-    // trap-table entry's `.long 14472b - .` reaches a label in `.rodata.str`).
+    for v in values {
+        match v {
+            AsmSectionValue::Const(c) => push_le(&mut sec.bytes, *c, width as usize),
+            AsmSectionValue::OperandConst(idx) => match const_of(*idx) {
+                Some(c) => sec
+                    .bytes
+                    .extend_from_slice(&(c as u64).to_le_bytes()[..width as usize]),
+                // An `i`-class operand that is not an integer
+                // constant names a link-time address, as it
+                // does in the `%cN - .` form: the field takes
+                // an absolute relocation against it.
+                None => {
+                    let (target, add) = operand_sym(*idx).ok_or_else(|| {
+                        alloc::format!(
+                            "inline asm: section data value `%c{idx}` is neither \
+                             a constant nor a link-time address: the operand is {}",
+                            (operands.form)(*idx)
+                        )
+                    })?;
+                    if !matches!(width, 1 | 2 | 4 | 8) {
+                        return Err(alloc::string::String::from(
+                            "inline asm: section reference needs a 1-, 2-, 4-, or 8-byte field",
+                        ));
+                    }
+                    sec.relocs.push(AsmSectionReloc {
+                        offset: sec.bytes.len() as u32,
+                        width,
+                        kind: AsmRelocKind::Data,
+                        pcrel: false,
+                        branch: false,
+                        signed: false,
+                        target,
+                        addend: add,
+                    });
+                    sec.bytes.extend_from_slice(&[0u8; 8][..width as usize]);
+                }
+            },
+            AsmSectionValue::Expr(text) => {
+                let text = subst_asm_idents(text, &|t| names.measured.symbol(t));
+                let c = eval_const_expr_ops(&text, &|idx| const_of(idx)).ok_or_else(|| {
+                    alloc::string::String::from("inline asm: non-constant section data value")
+                })?;
+                push_le(&mut sec.bytes, c as i128, width as usize);
+            }
+            AsmSectionValue::LocExpr(text) => {
+                let key = section_key(b);
+                let here = sec.bytes.len() as i64;
+                let resolve = |t: &str| names.leaf(t, &key, here);
+                let ctx = AsmExprCtx {
+                    resolve: &resolve,
+                    const_of,
+                    lax_div: false,
+                };
+                let space = AsmSpace::Section(key.clone());
+                let v = eval_asm_value(text, &ctx)
+                    .and_then(|v| resolve_asm_value(v, Some((&space, here))))
+                    .map_err(|e| alloc::format!("inline asm: `{text}`: {e}"))?;
+                match v {
+                    AsmResolved::Abs(c) => {
+                        if !value_fits_width(c, width) {
+                            return Err(alloc::format!(
+                                "inline asm: `{text}` = {c} does not fit a {width}-byte field"
+                            ));
+                        }
+                        push_le(&mut sec.bytes, c as i128, width as usize);
+                    }
+                    AsmResolved::Reloc {
+                        target,
+                        addend,
+                        pcrel,
+                    } => {
+                        if !matches!(width, 1 | 2 | 4 | 8) {
+                            return Err(alloc::string::String::from(
+                                "inline asm: section reference needs a 1-, 2-, 4-, or 8-byte field",
+                            ));
+                        }
+                        sec.relocs.push(AsmSectionReloc {
+                            offset: sec.bytes.len() as u32,
+                            width,
+                            kind: AsmRelocKind::Data,
+                            pcrel,
+                            branch: false,
+                            signed: false,
+                            target,
+                            addend,
+                        });
+                        sec.bytes.extend_from_slice(&[0u8; 8][..width as usize]);
+                    }
+                }
+            }
+            // A reference (`sym + 8`, `1b - .`) or a label
+            // difference (`775f - 774f`) evaluates under the
+            // location-value rules: a same-space result folds
+            // (`a - .` with `a` in this section), a
+            // symbolic one relocates.
+            AsmSectionValue::Ref { .. } | AsmSectionValue::LabelDiff { .. } => {
+                let key = section_key(b);
+                let here = sec.bytes.len() as i64;
+                let leaf = |n: &str| -> AsmExprValue {
+                    match names.leaf(n, &key, here) {
+                        Some(AsmExprLeaf::Abs(c)) => AsmExprValue::abs(c),
+                        Some(AsmExprLeaf::Loc(t)) => AsmExprValue::from_term(t),
+                        None => AsmExprValue::from_term(AsmExprTerm {
+                            space: None,
+                            target: AsmSectionTarget::Symbol(alloc::string::String::from(n)),
+                        }),
+                    }
+                };
+                let val = match v {
+                    AsmSectionValue::Ref {
+                        name,
+                        pcrel,
+                        addend,
+                    } => {
+                        let add = if addend.is_empty() {
+                            0
+                        } else {
+                            eval_const_expr_ops(addend, &|i| const_of(i)).ok_or_else(|| {
+                                alloc::string::String::from(
+                                    "inline asm: non-constant section reloc addend",
+                                )
+                            })?
+                        };
+                        let mut val = leaf(name)
+                            .combine(AsmExprValue::abs(add), false)
+                            .map_err(|e| alloc::format!("inline asm: {e}"))?;
+                        if *pcrel {
+                            val = val
+                                .combine(leaf("."), true)
+                                .map_err(|e| alloc::format!("inline asm: {e}"))?;
+                        }
+                        val
+                    }
+                    AsmSectionValue::LabelDiff {
+                        minuend,
+                        subtrahend,
+                    } => leaf(minuend)
+                        .combine(leaf(subtrahend), true)
+                        .map_err(|e| alloc::format!("inline asm: {e}"))?,
+                    _ => unreachable!("outer arm admits Ref and LabelDiff"),
+                };
+                let space = AsmSpace::Section(key.clone());
+                match resolve_asm_value(val, Some((&space, here)))
+                    .map_err(|e| alloc::format!("inline asm: {e}"))?
+                {
+                    AsmResolved::Abs(c) => {
+                        if !value_fits_width(c, width) {
+                            return Err(alloc::format!(
+                                "inline asm: value {c} does not fit a {width}-byte field"
+                            ));
+                        }
+                        push_le(&mut sec.bytes, c as i128, width as usize);
+                    }
+                    AsmResolved::Reloc {
+                        target,
+                        addend,
+                        pcrel,
+                    } => {
+                        if !matches!(width, 1 | 2 | 4 | 8) {
+                            return Err(alloc::string::String::from(
+                                "inline asm: section reference needs a 1-, 2-, 4-, or 8-byte field",
+                            ));
+                        }
+                        sec.relocs.push(AsmSectionReloc {
+                            offset: sec.bytes.len() as u32,
+                            width,
+                            kind: AsmRelocKind::Data,
+                            pcrel,
+                            branch: false,
+                            signed: false,
+                            target,
+                            addend,
+                        });
+                        sec.bytes.extend_from_slice(&[0u8; 8][..width as usize]);
+                    }
+                }
+            }
+            AsmSectionValue::RelocOp { name, addend, op } => {
+                sec.relocs.push(AsmSectionReloc {
+                    offset: sec.bytes.len() as u32,
+                    width,
+                    kind: AsmRelocKind::Op {
+                        op: *op,
+                        relax: AsmGotRelax::No,
+                    },
+                    pcrel: false,
+                    branch: false,
+                    signed: false,
+                    target: AsmSectionTarget::Symbol(name.clone()),
+                    addend: *addend,
+                });
+                sec.bytes.extend_from_slice(&[0u8; 8][..width as usize]);
+            }
+            AsmSectionValue::OperandReloc {
+                idx,
+                goto,
+                addend,
+                minus,
+            } => {
+                if !matches!(width, 1 | 2 | 4 | 8) {
+                    return Err(alloc::string::String::from(
+                        "inline asm: section reference needs a 1-, 2-, 4-, or 8-byte field",
+                    ));
+                }
+                let (target, base_add) = if *goto {
+                    let bid = goto_block(*idx).ok_or_else(|| {
+                        alloc::format!("inline asm: `%l{idx}` names no `asm goto` label")
+                    })?;
+                    (AsmSectionTarget::TextBlock(bid), 0)
+                } else {
+                    operand_sym(*idx).ok_or_else(|| {
+                        alloc::format!(
+                            "inline asm: operand `%c{idx}` does not name a link-time \
+                             address: the operand is {}",
+                            (operands.form)(*idx)
+                        )
+                    })?
+                };
+                let add = base_add
+                    + if addend.is_empty() {
+                        0
+                    } else {
+                        eval_const_expr_ops(addend, &|i| const_of(i)).ok_or_else(|| {
+                            alloc::string::String::from(
+                                "inline asm: non-constant section reloc addend",
+                            )
+                        })?
+                    };
+                // The operand's address minus a location: PC-relative
+                // when the location is in this section.
+                let key = section_key(b);
+                let here = sec.bytes.len() as i64;
+                let mut val = AsmExprValue::from_term(AsmExprTerm {
+                    space: None,
+                    target,
+                })
+                .combine(AsmExprValue::abs(add), false)
+                .map_err(|e| alloc::format!("inline asm: {e}"))?;
+                if let Some(loc) = minus {
+                    let leaf = match names.leaf(loc, &key, here) {
+                        Some(AsmExprLeaf::Loc(t)) => AsmExprValue::from_term(t),
+                        _ => {
+                            return Err(alloc::format!(
+                                "inline asm: `{loc}` is no location of the section \
+                                 being assembled"
+                            ));
+                        }
+                    };
+                    val = val
+                        .combine(leaf, true)
+                        .map_err(|e| alloc::format!("inline asm: {e}"))?;
+                }
+                let space = AsmSpace::Section(key.clone());
+                let AsmResolved::Reloc {
+                    target,
+                    addend,
+                    pcrel,
+                } = resolve_asm_value(val, Some((&space, here)))
+                    .map_err(|e| alloc::format!("inline asm: {e}"))?
+                else {
+                    return Err(alloc::format!(
+                        "inline asm: operand `%{idx}` folded to a constant"
+                    ));
+                };
+                sec.relocs.push(AsmSectionReloc {
+                    offset: sec.bytes.len() as u32,
+                    width,
+                    kind: AsmRelocKind::Data,
+                    pcrel,
+                    branch: false,
+                    signed: false,
+                    target,
+                    addend,
+                });
+                sec.bytes.extend_from_slice(&[0u8; 8][..width as usize]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A replacement instruction's relocs are at offsets within
+/// its own bytes; rebase each to the section offset the
+/// instruction lands at, then append the machine bytes. A
+/// PC-relative reference to a label of this section
+/// resolves here, with no relocation, by patching the
+/// instruction field; other targets keep
+/// their relocation (a numeric label's name rewritten to
+/// its per-instance symbol).
+///
+/// `(bi, ii)` names the item for the measurement's choice of a relaxable
+/// branch's form; `non_local` and `weak_only` are the names a field may
+/// resolve against in place.
+#[allow(clippy::type_complexity)]
+fn lay_code_bytes(
+    sec: &mut AsmSection,
+    (bytes, relocs, short): (
+        &alloc::vec::Vec<u8>,
+        &alloc::vec::Vec<AsmSectionReloc>,
+        Option<&AsmShortBranch>,
+    ),
+    (b, (bi, ii)): (&AsmSectionBlock, (usize, usize)),
+    names: &LeafNames<'_>,
+    (const_of, non_local, weak_only): (
+        &dyn Fn(u8) -> Option<i64>,
+        &AsmBindingNames<'_>,
+        &AsmBindingNames<'_>,
+    ),
+) -> Result<(), alloc::string::String> {
+    let base = sec.bytes.len() as u32;
+    let key = section_key(b);
+    // A relaxable branch takes the form the measurement
+    // settled on; anything else has one encoding.
+    let short = short.filter(|_| !names.measured.long_form((bi, ii)));
+    let (bytes, relocs) = match short {
+        Some(s) => (&s.bytes, core::slice::from_ref(&s.reloc)),
+        None => (bytes, relocs.as_slice()),
+    };
+    let mut buf = bytes.clone();
+    for r in relocs {
+        let mut r = r.clone();
+        // An operand expression resolves against the layout
+        // here: what folds lands in the field, what keeps a
+        // symbol relocates against it.
+        // A relaxable branch binds any same-section name the
+        // link cannot rebind; every other field binds only a
+        // local one.
+        let rebindable = match r.kind {
+            AsmRelocKind::JumpRel => weak_only,
+            _ => non_local,
+        };
+        if let AsmSectionTarget::Expr(text) = &r.target {
+            let place = base as i64 + r.offset as i64;
+            // `.` in an operand is the instruction's own
+            // address, which is where this item starts.
+            let resolve = |t: &str| names.leaf(t, &key, base as i64);
+            let ctx = AsmExprCtx {
+                resolve: &resolve,
+                const_of,
+                lax_div: false,
+            };
+            let space = AsmSpace::Section(key.clone());
+            match resolve_asm_field_expr(
+                text,
+                &ctx,
+                &space,
+                place,
+                r.addend,
+                r.pcrel || r.kind.self_relative(),
+                rebindable,
+            )? {
+                AsmFieldTarget::Abs(c) => {
+                    store_asm_insn_const(&mut buf, r.offset as usize, &r, c)
+                        .map_err(|e| alloc::format!("inline asm: `{text}`: {e}"))?;
+                    continue;
+                }
+                AsmFieldTarget::Reloc {
+                    target,
+                    addend,
+                    pcrel,
+                } => {
+                    r.target = target;
+                    r.addend = addend;
+                    // A data field's PC-relativity rides the
+                    // relocation; an instruction field's is
+                    // its kind's and stays as encoded.
+                    if let Some(p) = pcrel
+                        && matches!(r.kind, AsmRelocKind::Data | AsmRelocKind::JumpRel)
+                    {
+                        r.pcrel = p;
+                    }
+                }
+            }
+        }
+        let (leaf, local) = match &r.target {
+            // An instruction field resolves at the location
+            // its `.set` chain ends at, and binds as the name
+            // written does: an assignment gives the alias its
+            // own binding, and that is what decides whether
+            // the link may rebind the reference. A data
+            // directive's field keeps the name written.
+            AsmSectionTarget::Symbol(n) => (
+                names.leaf(names.measured.alias_target(n.as_str()), &key, 0),
+                !rebindable.contains(n.as_str()),
+            ),
+            _ => (None, true),
+        };
+        match leaf {
+            Some(AsmExprLeaf::Loc(t)) => {
+                let same = matches!(
+                    &t.space,
+                    Some((AsmSpace::Section(k), _)) if *k == key
+                );
+                let off = match t.space {
+                    Some((_, off)) => off,
+                    None => 0,
+                };
+                let place = base as i64 + r.offset as i64;
+                if same
+                    && local
+                    && patch_asm_insn_field(
+                        &mut buf,
+                        r.offset as usize,
+                        r.kind,
+                        r.pcrel,
+                        r.width,
+                        off + r.addend - place,
+                    )?
+                {
+                    continue;
+                }
+                // The chain end replaces the name written
+                // unless the link may rebind that name and
+                // this unit gives the end a location.
+                if local || t.space.is_none() {
+                    r.target = t.target;
+                }
+            }
+            Some(AsmExprLeaf::Abs(_)) => {
+                return Err(alloc::string::String::from(
+                    "inline asm: instruction relocates against an absolute symbol",
+                ));
+            }
+            None => {}
+        }
+        // The short form was chosen because the target is a
+        // label of this section the field reaches. A
+        // reference that instead needs a relocation would
+        // hand the link a field too narrow to fill.
+        if short.is_some() {
+            return Err(alloc::format!(
+                "inline asm: short branch to `{:?}` needs a relocation",
+                r.target
+            ));
+        }
+        r.offset += base;
+        sec.relocs.push(r);
+    }
+    sec.bytes.extend_from_slice(&buf);
+    Ok(())
+}
+
+/// Numeric labels (`2:`, `14470:`) are local to one asm instance;
+/// the same digits recur across every expansion of a macro that emits a
+/// table entry, so the accumulating sink would collide them. Rename each
+/// definition to a per-instance-unique symbol. Built once for the whole
+/// call so a reference in one block resolves a definition in another (a
+/// trap-table entry's `.long 14472b - .` reaches a label in `.rodata.str`).
+fn numeric_label_names(
+    blocks: &[AsmSectionBlock],
+) -> Result<alloc::collections::BTreeMap<&str, alloc::string::String>, AsmErrors> {
     let uniq = next_asm_instance();
     let mut num_unique: alloc::collections::BTreeMap<&str, alloc::string::String> =
         alloc::collections::BTreeMap::new();
@@ -1528,6 +2014,404 @@ pub(crate) fn materialize_asm_sections(
             ));
         }
     }
+    Ok(num_unique)
+}
+
+/// `.weak` binds every section label of the name weak; a name defined in
+/// no section is a unit-level weak symbol the file-scope parse records.
+/// `.globl` binds the defined ones external: its declaration and
+/// definition need not share a section (`.globl x` in the default
+/// section, `x:` under `.rodata`), and the per-section pass above bound
+/// only the same-section case.
+fn bind_declared_names(
+    sink: &mut AsmSectionSink,
+    (weak_names, global_names): (&[alloc::string::String], &[alloc::string::String]),
+) {
+    let AsmSectionSink {
+        sections,
+        published,
+        non_local,
+        weak,
+        label_slots,
+        ..
+    } = &mut *sink;
+    for (names, global) in [(weak_names, false), (global_names, true)] {
+        for name in names {
+            for &(si, li) in label_slots.all(name) {
+                let (si, li) = (si as usize, li as usize);
+                let l = &mut sections.at_mut(si).labels[li];
+                if global && l.offset == PENDING_LABEL {
+                    continue;
+                }
+                rebind_label(l, li < published[si], non_local, weak, |l| {
+                    if global {
+                        l.global = true
+                    } else {
+                        l.weak = true
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// A `.globl` naming no label in the section declares an external symbol,
+/// not a definition here; it defines no section symbol. A `.type` / `.size`
+/// still pending names a symbol another section, a `.set` or nothing
+/// defines: the attributes go to that symbol, an undefined one
+/// when nothing defines it. Every call drops its own pending entries below.
+/// A `.set` whose value reduced to a location defines the name as a
+/// label of the owning section, so a field referencing
+/// it relocates against a definition.
+fn define_set_locations(
+    sink: &mut AsmSectionSink,
+    blocks: &[AsmSectionBlock],
+    measured: &SectionLabelOffsets,
+) {
+    for name in blocks
+        .iter()
+        .flat_map(|b| b.items.iter().map(|i| &i.item))
+        .filter_map(|it| match it {
+            AsmSectionItem::SetExpr { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+    {
+        let (Some(sk), Some(off)) = (measured.section(name), measured.offset(name)) else {
+            continue;
+        };
+        let Some(&si) = sink.by_key.get(sk as &str) else {
+            continue;
+        };
+        let s = sink.sections.at_mut(si);
+        if sink.label_slots.find(s, si, name, 0).is_none() {
+            let label = AsmSectionLabel {
+                name: alloc::string::String::from(name),
+                offset: off as u32,
+                ..Default::default()
+            };
+            sink.label_slots.push(s, si, label);
+        }
+    }
+}
+
+/// Drop each touched section's pending labels, carrying their `.type` and
+/// `.size` to the symbols they name, and publish the labels this call
+/// defined. `touched` holds each section with its label count on first
+/// touch.
+fn settle_touched(sink: &mut AsmSectionSink, touched: &[(usize, usize)]) {
+    for &(sec_idx, from) in touched {
+        let s = sink.sections.at_mut(sec_idx);
+        // The pending entries go and the rest close up over them.
+        sink.label_slots.forget(sec_idx, &s.labels, from);
+        let carry: alloc::vec::Vec<(alloc::string::String, AsmSymType, Option<u64>)> = s.labels
+            [from..]
+            .iter()
+            .filter(|l| {
+                l.offset == PENDING_LABEL && (l.sym_type != AsmSymType::NoType || l.size.is_some())
+            })
+            .map(|l| (l.name.clone(), l.sym_type, l.size))
+            .collect();
+        let mut keep = from;
+        for i in from..s.labels.len() {
+            if s.labels[i].offset != PENDING_LABEL {
+                s.labels.swap(keep, i);
+                keep += 1;
+            }
+        }
+        s.labels.truncate(keep);
+        sink.label_slots.record(sec_idx, &s.labels, from);
+        for (name, sym_type, size) in carry {
+            sink.record_sym_attrs(&name, sym_type, size);
+        }
+    }
+    for &(sec_idx, from) in touched {
+        sink.publish_labels(sec_idx, from);
+    }
+}
+
+/// Lay a `.rept` body `count` times; it holds bytes, constant data and
+/// fills only.
+fn lay_rept(
+    sec: &mut AsmSection,
+    (count, items): (&str, &[AsmSectionItem]),
+    b: &AsmSectionBlock,
+    names: &LeafNames<'_>,
+    (const_of, align_is_p2): (&dyn Fn(u8) -> Option<i64>, bool),
+) -> Result<(), alloc::string::String> {
+    let n = eval_fill_count_with(count, sec.bytes.len() as i64, const_of, &|t| {
+        if t.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        names
+            .measured
+            .offset(t)
+            .or_else(|| names.measured.symbol(t))
+    })
+    .ok_or_else(|| alloc::format!("inline asm: `.rept` count `{count}` is not constant"))?;
+    for _ in 0..n.max(0) {
+        // A repetition that lays nothing leaves every
+        // later one nothing to lay.
+        let before = sec.bytes.len();
+        for it in items {
+            if matches!(it, AsmSectionItem::CodeBytes { .. }) {
+                let pad = insn_align_gap(
+                    sec.bytes.len() as i64,
+                    sec.map_state,
+                    b.flags.contains('x'),
+                    align_is_p2,
+                ) as usize;
+                if pad > 0 {
+                    sec.map.content(sec.bytes.len(), pad, MapClass::Data);
+                    sec.bytes.resize(sec.bytes.len() + pad, 0);
+                }
+            }
+            let rept_at = sec.bytes.len();
+            match it {
+                AsmSectionItem::Bytes(bs) => sec.bytes.extend_from_slice(bs),
+                AsmSectionItem::CodeBytes { bytes, relocs, .. } if relocs.is_empty() => {
+                    sec.bytes.extend_from_slice(bytes);
+                }
+                AsmSectionItem::Data { width, values } => {
+                    for v in values {
+                        let AsmSectionValue::Const(c) = v else {
+                            return Err(alloc::string::String::from(
+                                "inline asm: unsupported item inside `.rept`",
+                            ));
+                        };
+                        push_le(&mut sec.bytes, *c, *width as usize);
+                    }
+                }
+                AsmSectionItem::Fill { count, unit, value } => {
+                    let n = eval_fill_count(count, const_of)?;
+                    push_fill(&mut sec.bytes, n, *unit, *value)?;
+                }
+                _ => {
+                    return Err(alloc::string::String::from(
+                        "inline asm: unsupported item inside `.rept`",
+                    ));
+                }
+            }
+            let laid = sec.bytes.len() - rept_at;
+            sec.map.content(
+                rept_at,
+                laid,
+                match it {
+                    AsmSectionItem::CodeBytes { .. } => MapClass::Code,
+                    _ => MapClass::Data,
+                },
+            );
+            sec.map_state = step_map_state(it, sec.map_state, b.flags.contains('x'));
+        }
+        if sec.bytes.len() == before {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Define label `name` at the end of `sec`, section `sec_idx`, whose first
+/// `counted` labels earlier calls published, and record it in `defined`.
+fn define_label(
+    (sec, sec_idx, counted): (&mut AsmSection, usize, usize),
+    label_slots: &mut AsmLabelSlots,
+    name: &str,
+    (names, block_key): (&LeafNames<'_>, &str),
+    defined: &mut alloc::vec::Vec<MaterializedLabel>,
+) -> Result<(), alloc::string::String> {
+    // A numeric label carries its per-instance-unique symbol.
+    let orig = alloc::string::String::from(name);
+    let name = names
+        .num_unique
+        .get(name)
+        .map(alloc::string::String::as_str)
+        .unwrap_or(name);
+    let at = sec.bytes.len() as u32;
+    // Only this call's entries can be pending; a definition
+    // an earlier call made in this section is a duplicate,
+    // which the label index answers without a walk.
+    match (label_slots.find(sec, sec_idx, name, counted)).map(|i| &mut sec.labels[i]) {
+        // A pending `.globl` entry is the definition site.
+        Some(l) if l.offset == PENDING_LABEL => l.offset = at,
+        Some(_) => {
+            return Err(alloc::format!(
+                "inline asm: duplicate label `{name}` in a named section"
+            ));
+        }
+        None if names.sink.label(name).is_some_and(|(k, _)| *k == block_key) => {
+            return Err(alloc::format!(
+                "inline asm: duplicate label `{name}` in a named section"
+            ));
+        }
+        None => label_slots.push(
+            sec,
+            sec_idx,
+            AsmSectionLabel {
+                name: alloc::string::String::from(name),
+                offset: at,
+                global: false,
+                weak: false,
+                sym_type: AsmSymType::NoType,
+                size: None,
+                absolute: None,
+            },
+        ),
+    }
+    defined.push(MaterializedLabel {
+        name: orig,
+        section_index: sec_idx,
+        offset: at,
+    });
+    Ok(())
+}
+
+/// Lay a literal pool at the end of `sec`, section `sec_idx`, with a label
+/// at each entry.
+fn lay_literal_pool(
+    (sec, sec_idx): (&mut AsmSection, usize),
+    label_slots: &mut AsmLabelSlots,
+    entries: &[AsmPoolEntry],
+) {
+    let (offs, end) = literal_pool_layout(entries, sec.bytes.len() as i64);
+    sec.bytes.resize(end as usize, 0);
+    for (e, &off) in entries.iter().zip(&offs) {
+        sec.align = sec.align.max(e.size as u32);
+        label_slots.push(
+            sec,
+            sec_idx,
+            AsmSectionLabel {
+                name: e.label.clone(),
+                offset: off as u32,
+                global: false,
+                weak: false,
+                sym_type: AsmSymType::NoType,
+                size: None,
+                absolute: None,
+            },
+        );
+        match &e.value {
+            AsmPoolValue::Const(v) => {
+                let at = off as usize;
+                let n = e.size as usize;
+                sec.bytes[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]);
+            }
+            AsmPoolValue::Sym { name, addend } => sec.relocs.push(AsmSectionReloc {
+                offset: off as u32,
+                width: e.size,
+                kind: AsmRelocKind::Data,
+                pcrel: false,
+                branch: false,
+                signed: false,
+                target: AsmSectionTarget::Symbol(name.clone()),
+                addend: *addend,
+            }),
+        }
+    }
+    sec.after_insn = false;
+}
+
+/// Bind label `name` of `sec`, section `sec_idx`, global or local, as
+/// `.globl` or `.local` does. Either may precede its label: a name with no
+/// label yet takes a pending entry the definition fills in.
+fn bind_in_section(
+    (sec, sec_idx, counted): (&mut AsmSection, usize, usize),
+    label_slots: &mut AsmLabelSlots,
+    (non_local, weak): (&mut AsmBindCounts, &mut AsmBindCounts),
+    name: &str,
+    global: bool,
+) {
+    match (label_slots.find(sec, sec_idx, name, 0)).map(|i| (i, &mut sec.labels[i])) {
+        Some((i, l)) => rebind_label(l, i < counted, non_local, weak, |l| l.global = global),
+        None => label_slots.push(
+            sec,
+            sec_idx,
+            AsmSectionLabel {
+                name: alloc::string::String::from(name),
+                offset: PENDING_LABEL,
+                global,
+                weak: false,
+                sym_type: AsmSymType::NoType,
+                size: None,
+                absolute: None,
+            },
+        ),
+    }
+}
+
+/// Record `.size name, expr` on the label of `sec`, section `sec_idx`, or on
+/// a pending entry when the label follows.
+fn record_size(
+    (sec, sec_idx): (&mut AsmSection, usize),
+    label_slots: &mut AsmLabelSlots,
+    (name, expr): (&str, &str),
+    b: &AsmSectionBlock,
+    names: &LeafNames<'_>,
+    const_of: &dyn Fn(u8) -> Option<i64>,
+) -> Result<(), alloc::string::String> {
+    // `.` is the offset at the directive; an identifier is a
+    // section label, a `.set` symbol, or an operand constant.
+    // The expression must fold to an absolute byte count.
+    let key = section_key(b);
+    let cur = sec.bytes.len() as i64;
+    let resolve = |t: &str| names.leaf(t, &key, cur);
+    let ctx = AsmExprCtx {
+        resolve: &resolve,
+        const_of,
+        lax_div: false,
+    };
+    let val = eval_asm_value(expr, &ctx)
+        .ok()
+        .and_then(|v| v.to_abs())
+        .ok_or_else(|| alloc::format!("inline asm: bad `.size` expression `{expr}`"))?;
+    if val < 0 {
+        return Err(alloc::format!(
+            "inline asm: `.size` expression `{expr}` is negative"
+        ));
+    }
+    let tname = numeric_label_digits(name)
+        .and_then(|d| names.num_unique.get(d).map(alloc::string::String::as_str))
+        .unwrap_or(name);
+    // `.size` may precede its label, as `.globl` and `.type`
+    // may; carry the size on a pending entry until then.
+    match (label_slots.find(sec, sec_idx, tname, 0)).map(|i| &mut sec.labels[i]) {
+        Some(l) => l.size = Some(val as u64),
+        None => label_slots.push(
+            sec,
+            sec_idx,
+            AsmSectionLabel {
+                name: alloc::string::String::from(tname),
+                offset: PENDING_LABEL,
+                global: false,
+                weak: false,
+                sym_type: AsmSymType::NoType,
+                size: Some(val as u64),
+                absolute: None,
+            },
+        ),
+    }
+    Ok(())
+}
+
+/// Materialize the parsed section blocks: resolve operand constants and
+/// label references, lay out the bytes, and merge into the sink by
+/// `(name, flags, sh_type, group)`. `operands` resolves an `i`-class operand to
+/// its constant, or to the relocation target of the link-time address it
+/// names instead (`.long %c0 - .`); `label_off` resolves a template-label
+/// name to its location -- an emitted-stream text offset or a deferred
+/// replacement region ([`LabelLoc`]); `None` means the name is a symbol.
+/// `goto_block` yields the block index of an `asm goto` label
+/// (`.long %l0 - .`). Returns the
+/// labels defined this call so a main-stream reference resolves against a
+/// definition placed in a section.
+pub(crate) fn materialize_asm_sections(
+    blocks: &[AsmSectionBlock],
+    operands: &AsmOperandResolver,
+    label_off: &dyn Fn(&str) -> Option<LabelLoc>,
+    goto_block: &dyn Fn(u8) -> Option<u32>,
+    align_is_p2: bool,
+    sink: &mut AsmSectionSink,
+) -> Result<alloc::vec::Vec<MaterializedLabel>, AsmErrors> {
+    let const_of = operands.const_of;
+    let num_unique = numeric_label_names(blocks)?;
     // Offsets of every section label, so a difference to a label defined in a
     // later block (the replacement length `775f - 774f`, whose field sits in
     // an earlier section) folds to a constant. Seeded with the
@@ -1549,6 +2433,7 @@ pub(crate) fn materialize_asm_sections(
     // first touch. Pending entries never outlive a call, so this is also
     // the exact set the settle pass below has to inspect.
     let mut touched: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
+    let mut touched_set: hashbrown::HashSet<usize> = hashbrown::HashSet::new();
     let mut errors = alloc::vec::Vec::new();
     for &bi in &subsection_order(blocks) {
         let b = &blocks[bi];
@@ -1565,13 +2450,20 @@ pub(crate) fn materialize_asm_sections(
             non_local: sink_non_local,
             weak: sink_weak,
             warnings: sink_warnings,
+            label_slots,
             ..
         } = &mut *sink;
         let sink_labels = &AsmSinkNames {
             labels,
             sections: by_name,
         };
-        if !touched.iter().any(|&(i, _)| i == sec_idx) {
+        let names = LeafNames {
+            measured: &measured,
+            sink: sink_labels,
+            num_unique: &num_unique,
+            label_off,
+        };
+        if touched_set.insert(sec_idx) {
             touched.push((sec_idx, sections.at(sec_idx).labels.len()));
         }
         // Labels of earlier calls, which a rebinding here has to move in
@@ -1689,106 +2581,34 @@ pub(crate) fn materialize_asm_sections(
                                 "inline asm: `.org` moves backwards",
                             ));
                         }
+                        check_section_size(target)?;
                         sec.bytes.resize(target as usize, *fill);
                     }
                     AsmSectionItem::Org(n, fill) => {
-                        if (*n as usize) < sec.bytes.len() {
+                        let target = org_target(*n);
+                        if target < sec.bytes.len() as i64 {
                             return Err(alloc::string::String::from(
                                 "inline asm: `.org` moves backwards",
                             ));
                         }
-                        sec.bytes.resize(*n as usize, *fill);
+                        check_section_size(target)?;
+                        sec.bytes.resize(target as usize, *fill);
                     }
                     AsmSectionItem::OrgExpr(expr, fill) => {
                         let key = section_key(b);
                         let here = sec.bytes.len() as i64;
-                        let resolve = |t: &str| {
-                            section_expr_leaf(
-                                t,
-                                &key,
-                                here,
-                                &measured,
-                                sink_labels,
-                                &num_unique,
-                                label_off,
-                            )
-                        };
+                        let resolve = |t: &str| names.leaf(t, &key, here);
                         let target = eval_org_target(expr, &key, here, &resolve, const_of)?;
                         if target < here {
                             return Err(alloc::string::String::from(
                                 "inline asm: `.org` moves backwards",
                             ));
                         }
+                        check_section_size(target)?;
                         sec.bytes.resize(target as usize, *fill);
                     }
                     AsmSectionItem::Rept { count, items } => {
-                        let n =
-                            eval_fill_count_with(count, sec.bytes.len() as i64, const_of, &|t| {
-                                if t.bytes().all(|c| c.is_ascii_digit()) {
-                                    return None;
-                                }
-                                measured.offset(t).or_else(|| measured.symbol(t))
-                            })
-                            .ok_or_else(|| {
-                                alloc::format!(
-                                    "inline asm: `.rept` count `{count}` is not constant"
-                                )
-                            })?;
-                        for _ in 0..n.max(0) {
-                            for it in items {
-                                if matches!(it, AsmSectionItem::CodeBytes { .. }) {
-                                    let pad = insn_align_gap(
-                                        sec.bytes.len() as i64,
-                                        sec.map_state,
-                                        b.flags.contains('x'),
-                                        align_is_p2,
-                                    ) as usize;
-                                    if pad > 0 {
-                                        sec.map.content(sec.bytes.len(), pad, MapClass::Data);
-                                        sec.bytes.resize(sec.bytes.len() + pad, 0);
-                                    }
-                                }
-                                let rept_at = sec.bytes.len();
-                                match it {
-                                    AsmSectionItem::Bytes(bs) => sec.bytes.extend_from_slice(bs),
-                                    AsmSectionItem::CodeBytes { bytes, relocs, .. }
-                                        if relocs.is_empty() =>
-                                    {
-                                        sec.bytes.extend_from_slice(bytes);
-                                    }
-                                    AsmSectionItem::Data { width, values } => {
-                                        for v in values {
-                                            let AsmSectionValue::Const(c) = v else {
-                                                return Err(alloc::string::String::from(
-                                                    "inline asm: unsupported item inside `.rept`",
-                                                ));
-                                            };
-                                            push_le(&mut sec.bytes, *c, *width as usize);
-                                        }
-                                    }
-                                    AsmSectionItem::Fill { count, unit, value } => {
-                                        let n = eval_fill_count(count, const_of)?;
-                                        push_fill(&mut sec.bytes, n, *unit, *value);
-                                    }
-                                    _ => {
-                                        return Err(alloc::string::String::from(
-                                            "inline asm: unsupported item inside `.rept`",
-                                        ));
-                                    }
-                                }
-                                let laid = sec.bytes.len() - rept_at;
-                                sec.map.content(
-                                    rept_at,
-                                    laid,
-                                    match it {
-                                        AsmSectionItem::CodeBytes { .. } => MapClass::Code,
-                                        _ => MapClass::Data,
-                                    },
-                                );
-                                sec.map_state =
-                                    step_map_state(it, sec.map_state, b.flags.contains('x'));
-                            }
-                        }
+                        lay_rept(sec, (count, items), b, &names, (const_of, align_is_p2))?
                     }
                     AsmSectionItem::Bytes(bs) => sec.bytes.extend_from_slice(bs),
                     AsmSectionItem::Fill { count, unit, value } => {
@@ -1806,65 +2626,19 @@ pub(crate) fn materialize_asm_sections(
                                     "inline asm: fill count `{count}` is not a constant expression"
                                 )
                             })?;
-                        push_fill(&mut sec.bytes, n.max(0), *unit, *value);
+                        push_fill(&mut sec.bytes, n.max(0), *unit, *value)?;
                     }
-                    AsmSectionItem::Label(name) => {
-                        // A numeric label carries its per-instance-unique symbol.
-                        let orig = name.clone();
-                        let name = num_unique
-                            .get(name.as_str())
-                            .map(alloc::string::String::as_str)
-                            .unwrap_or(name);
-                        let at = sec.bytes.len() as u32;
-                        // Only this call's entries can be pending; a definition
-                        // an earlier call made in this section is a duplicate,
-                        // which the label index answers without a walk.
-                        match sec.labels[counted..].iter_mut().find(|l| l.name == *name) {
-                            // A pending `.globl` entry is the definition site.
-                            Some(l) if l.offset == PENDING_LABEL => l.offset = at,
-                            Some(_) => {
-                                return Err(alloc::format!(
-                                    "inline asm: duplicate label `{name}` in a named section"
-                                ));
-                            }
-                            None if sink_labels
-                                .label(name)
-                                .is_some_and(|(k, _)| *k == block_key) =>
-                            {
-                                return Err(alloc::format!(
-                                    "inline asm: duplicate label `{name}` in a named section"
-                                ));
-                            }
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: alloc::string::String::from(name),
-                                offset: at,
-                                global: false,
-                                weak: false,
-                                sym_type: AsmSymType::NoType,
-                                size: None,
-                                absolute: None,
-                            }),
-                        }
-                        defined.push(MaterializedLabel {
-                            name: orig,
-                            section_index: sec_idx,
-                            offset: at,
-                        });
-                    }
+                    AsmSectionItem::Label(name) => define_label(
+                        (sec, sec_idx, counted),
+                        label_slots,
+                        name,
+                        (&names, &block_key),
+                        &mut defined,
+                    )?,
                     AsmSectionItem::CondDiag(arms) => {
                         let key = section_key(b);
                         let here = sec.bytes.len() as i64;
-                        let resolve = |t: &str| {
-                            section_expr_leaf(
-                                t,
-                                &key,
-                                here,
-                                &measured,
-                                sink_labels,
-                                &num_unique,
-                                label_off,
-                            )
-                        };
+                        let resolve = |t: &str| names.leaf(t, &key, here);
                         for arm in arms {
                             let taken = if arm.tok.is_empty() {
                                 true
@@ -1884,7 +2658,7 @@ pub(crate) fn materialize_asm_sections(
                                             arm.cond
                                         )
                                     })?;
-                                gas_if_relation(&arm.tok, v)?
+                                asm_if_relation(&arm.tok, v)?
                             };
                             if taken {
                                 for (at, code, msg) in &arm.diags {
@@ -1900,40 +2674,7 @@ pub(crate) fn materialize_asm_sections(
                         }
                     }
                     AsmSectionItem::LiteralPool(entries) => {
-                        let (offs, end) = literal_pool_layout(entries, sec.bytes.len() as i64);
-                        sec.bytes.resize(end as usize, 0);
-                        for (e, &off) in entries.iter().zip(&offs) {
-                            sec.align = sec.align.max(e.size as u32);
-                            sec.labels.push(AsmSectionLabel {
-                                name: e.label.clone(),
-                                offset: off as u32,
-                                global: false,
-                                weak: false,
-                                sym_type: AsmSymType::NoType,
-                                size: None,
-                                absolute: None,
-                            });
-                            match &e.value {
-                                AsmPoolValue::Const(v) => {
-                                    let at = off as usize;
-                                    let n = e.size as usize;
-                                    sec.bytes[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]);
-                                }
-                                AsmPoolValue::Sym { name, addend } => {
-                                    sec.relocs.push(AsmSectionReloc {
-                                        offset: off as u32,
-                                        width: e.size,
-                                        kind: AsmRelocKind::Data,
-                                        pcrel: false,
-                                        branch: false,
-                                        signed: false,
-                                        target: AsmSectionTarget::Symbol(name.clone()),
-                                        addend: *addend,
-                                    })
-                                }
-                            }
-                        }
-                        sec.after_insn = false;
+                        lay_literal_pool((sec, sec_idx), label_slots, entries)
                     }
                     // `.weak` binding applies to whatever definition the name has
                     // (a section label here, or a symbol defined elsewhere in the
@@ -1988,633 +2729,88 @@ pub(crate) fn materialize_asm_sections(
                     // `.set name, <constant>` defines an absolute symbol. A
                     // later assignment to the same name wins.
                     AsmSectionItem::AbsSet { name, value } => {
-                        match sec.labels.iter_mut().find(|l| l.name == *name) {
+                        match (label_slots.find(sec, sec_idx, name, 0)).map(|i| &mut sec.labels[i])
+                        {
                             Some(l) => {
                                 l.offset = 0;
                                 l.absolute = Some(*value);
                             }
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: name.clone(),
-                                absolute: Some(*value),
-                                ..Default::default()
-                            }),
+                            None => label_slots.push(
+                                sec,
+                                sec_idx,
+                                AsmSectionLabel {
+                                    name: name.clone(),
+                                    absolute: Some(*value),
+                                    ..Default::default()
+                                },
+                            ),
                         }
                     }
                     // A section label is local unless `.globl` marked it; record a
                     // pending entry so the definition below keeps that binding.
-                    AsmSectionItem::Local(name) => {
-                        match sec
-                            .labels
-                            .iter_mut()
-                            .enumerate()
-                            .find(|(_, l)| l.name == *name)
-                        {
-                            Some((i, l)) => {
-                                rebind_label(l, i < counted, sink_non_local, sink_weak, |l| {
-                                    l.global = false
-                                })
-                            }
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: name.clone(),
-                                offset: PENDING_LABEL,
-                                global: false,
-                                weak: false,
-                                sym_type: AsmSymType::NoType,
-                                size: None,
-                                absolute: None,
-                            }),
-                        }
-                    }
+                    AsmSectionItem::Local(name) => bind_in_section(
+                        (sec, sec_idx, counted),
+                        label_slots,
+                        (sink_non_local, sink_weak),
+                        name,
+                        false,
+                    ),
                     AsmSectionItem::Global(name) => {
                         global_names.push(name.clone());
-                        match sec
-                            .labels
-                            .iter_mut()
-                            .enumerate()
-                            .find(|(_, l)| l.name == *name)
-                        {
-                            // `.globl` may precede its label; record the pending name
-                            // as a zero-length forward entry the definition fills in.
-                            Some((i, l)) => {
-                                rebind_label(l, i < counted, sink_non_local, sink_weak, |l| {
-                                    l.global = true
-                                })
-                            }
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: name.clone(),
-                                offset: PENDING_LABEL,
-                                global: true,
-                                weak: false,
-                                sym_type: AsmSymType::NoType,
-                                size: None,
-                                absolute: None,
-                            }),
-                        }
+                        bind_in_section(
+                            (sec, sec_idx, counted),
+                            label_slots,
+                            (sink_non_local, sink_weak),
+                            name,
+                            true,
+                        )
                     }
                     AsmSectionItem::Type { name, sym_type } => {
                         let lname = numeric_label_digits(name)
                             .and_then(|d| num_unique.get(d).map(alloc::string::String::as_str))
                             .unwrap_or(name);
-                        match sec.labels.iter_mut().find(|l| l.name == *lname) {
+                        match (label_slots.find(sec, sec_idx, lname, 0)).map(|i| &mut sec.labels[i])
+                        {
                             // `.type` may precede its label (as `.globl` may): record
                             // it on a pending forward entry the definition fills in.
                             Some(l) => l.sym_type = *sym_type,
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: alloc::string::String::from(lname),
-                                offset: PENDING_LABEL,
-                                global: false,
-                                weak: false,
-                                sym_type: *sym_type,
-                                size: None,
-                                absolute: None,
-                            }),
-                        }
-                    }
-                    AsmSectionItem::Size { name, expr } => {
-                        // `.` is the offset at the directive; an identifier is a
-                        // section label, a `.set` symbol, or an operand constant.
-                        // The expression must fold to an absolute byte count.
-                        let key = section_key(b);
-                        let cur = sec.bytes.len() as i64;
-                        let resolve = |t: &str| {
-                            section_expr_leaf(
-                                t,
-                                &key,
-                                cur,
-                                &measured,
-                                sink_labels,
-                                &num_unique,
-                                label_off,
-                            )
-                        };
-                        let ctx = AsmExprCtx {
-                            resolve: &resolve,
-                            const_of,
-                            lax_div: false,
-                        };
-                        let val = eval_asm_value(expr, &ctx)
-                            .ok()
-                            .and_then(|v| v.to_abs())
-                            .ok_or_else(|| {
-                                alloc::format!("inline asm: bad `.size` expression `{expr}`")
-                            })?;
-                        if val < 0 {
-                            return Err(alloc::format!(
-                                "inline asm: `.size` expression `{expr}` is negative"
-                            ));
-                        }
-                        let tname = numeric_label_digits(name)
-                            .and_then(|d| num_unique.get(d).map(alloc::string::String::as_str))
-                            .unwrap_or(name);
-                        // `.size` may precede its label, as `.globl` and `.type`
-                        // may; carry the size on a pending entry until then.
-                        match sec.labels.iter_mut().find(|l| l.name == *tname) {
-                            Some(l) => l.size = Some(val as u64),
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: alloc::string::String::from(tname),
-                                offset: PENDING_LABEL,
-                                global: false,
-                                weak: false,
-                                sym_type: AsmSymType::NoType,
-                                size: Some(val as u64),
-                                absolute: None,
-                            }),
-                        }
-                    }
-                    AsmSectionItem::Data { width, values } => {
-                        for v in values {
-                            match v {
-                                AsmSectionValue::Const(c) => {
-                                    push_le(&mut sec.bytes, *c, *width as usize)
-                                }
-                                AsmSectionValue::OperandConst(idx) => match const_of(*idx) {
-                                    Some(c) => sec.bytes.extend_from_slice(
-                                        &(c as u64).to_le_bytes()[..*width as usize],
-                                    ),
-                                    // An `i`-class operand that is not an integer
-                                    // constant names a link-time address, as it
-                                    // does in the `%cN - .` form: the field takes
-                                    // an absolute relocation against it.
-                                    None => {
-                                        let (target, add) = operand_sym(*idx).ok_or_else(|| {
-                                            alloc::format!(
-                                                "inline asm: section data value `%c{idx}` is neither \
-                                                 a constant nor a link-time address: the operand is {}",
-                                                (operands.form)(*idx)
-                                            )
-                                        })?;
-                                        if !matches!(width, 1 | 2 | 4 | 8) {
-                                            return Err(alloc::string::String::from(
-                                                "inline asm: section reference needs a 1-, 2-, 4-, or 8-byte field",
-                                            ));
-                                        }
-                                        sec.relocs.push(AsmSectionReloc {
-                                            offset: sec.bytes.len() as u32,
-                                            width: *width,
-                                            kind: AsmRelocKind::Data,
-                                            pcrel: false,
-                                            branch: false,
-                                            signed: false,
-                                            target,
-                                            addend: add,
-                                        });
-                                        sec.bytes.extend_from_slice(&[0u8; 8][..*width as usize]);
-                                    }
+                            None => label_slots.push(
+                                sec,
+                                sec_idx,
+                                AsmSectionLabel {
+                                    name: alloc::string::String::from(lname),
+                                    offset: PENDING_LABEL,
+                                    global: false,
+                                    weak: false,
+                                    sym_type: *sym_type,
+                                    size: None,
+                                    absolute: None,
                                 },
-                                AsmSectionValue::Expr(text) => {
-                                    let text = subst_asm_idents(text, &|t| measured.symbol(t));
-                                    let c = eval_const_expr_ops(&text, &|idx| const_of(idx))
-                                        .ok_or_else(|| {
-                                            alloc::string::String::from(
-                                                "inline asm: non-constant section data value",
-                                            )
-                                        })?;
-                                    push_le(&mut sec.bytes, c as i128, *width as usize);
-                                }
-                                AsmSectionValue::LocExpr(text) => {
-                                    let key = section_key(b);
-                                    let here = sec.bytes.len() as i64;
-                                    let resolve = |t: &str| {
-                                        section_expr_leaf(
-                                            t,
-                                            &key,
-                                            here,
-                                            &measured,
-                                            sink_labels,
-                                            &num_unique,
-                                            label_off,
-                                        )
-                                    };
-                                    let ctx = AsmExprCtx {
-                                        resolve: &resolve,
-                                        const_of,
-                                        lax_div: false,
-                                    };
-                                    let space = AsmSpace::Section(key.clone());
-                                    let v = eval_asm_value(text, &ctx)
-                                        .and_then(|v| resolve_asm_value(v, Some((&space, here))))
-                                        .map_err(|e| alloc::format!("inline asm: `{text}`: {e}"))?;
-                                    match v {
-                                        AsmResolved::Abs(c) => {
-                                            if !value_fits_width(c, *width) {
-                                                return Err(alloc::format!(
-                                                    "inline asm: `{text}` = {c} does not fit a {width}-byte field"
-                                                ));
-                                            }
-                                            push_le(&mut sec.bytes, c as i128, *width as usize);
-                                        }
-                                        AsmResolved::Reloc {
-                                            target,
-                                            addend,
-                                            pcrel,
-                                        } => {
-                                            if !matches!(width, 1 | 2 | 4 | 8) {
-                                                return Err(alloc::string::String::from(
-                                                    "inline asm: section reference needs a 1-, 2-, 4-, or 8-byte field",
-                                                ));
-                                            }
-                                            sec.relocs.push(AsmSectionReloc {
-                                                offset: sec.bytes.len() as u32,
-                                                width: *width,
-                                                kind: AsmRelocKind::Data,
-                                                pcrel,
-                                                branch: false,
-                                                signed: false,
-                                                target,
-                                                addend,
-                                            });
-                                            sec.bytes
-                                                .extend_from_slice(&[0u8; 8][..*width as usize]);
-                                        }
-                                    }
-                                }
-                                // A reference (`sym + 8`, `1b - .`) or a label
-                                // difference (`775f - 774f`) evaluates under the
-                                // location-value rules: a same-space result folds
-                                // (`a - .` with `a` in this section), a
-                                // symbolic one relocates.
-                                AsmSectionValue::Ref { .. } | AsmSectionValue::LabelDiff { .. } => {
-                                    let key = section_key(b);
-                                    let here = sec.bytes.len() as i64;
-                                    let leaf = |n: &str| -> AsmExprValue {
-                                        match section_expr_leaf(
-                                            n,
-                                            &key,
-                                            here,
-                                            &measured,
-                                            sink_labels,
-                                            &num_unique,
-                                            label_off,
-                                        ) {
-                                            Some(AsmExprLeaf::Abs(c)) => AsmExprValue::abs(c),
-                                            Some(AsmExprLeaf::Loc(t)) => AsmExprValue::from_term(t),
-                                            None => AsmExprValue::from_term(AsmExprTerm {
-                                                space: None,
-                                                target: AsmSectionTarget::Symbol(
-                                                    alloc::string::String::from(n),
-                                                ),
-                                            }),
-                                        }
-                                    };
-                                    let val = match v {
-                                        AsmSectionValue::Ref {
-                                            name,
-                                            pcrel,
-                                            addend,
-                                        } => {
-                                            let add = if addend.is_empty() {
-                                                0
-                                            } else {
-                                                eval_const_expr_ops(addend, &|i| const_of(i))
-                                                    .ok_or_else(|| {
-                                                        alloc::string::String::from(
-                                                            "inline asm: non-constant section reloc addend",
-                                                        )
-                                                    })?
-                                            };
-                                            let mut val = leaf(name)
-                                                .combine(AsmExprValue::abs(add), false)
-                                                .map_err(|e| alloc::format!("inline asm: {e}"))?;
-                                            if *pcrel {
-                                                val =
-                                                    val.combine(leaf("."), true).map_err(|e| {
-                                                        alloc::format!("inline asm: {e}")
-                                                    })?;
-                                            }
-                                            val
-                                        }
-                                        AsmSectionValue::LabelDiff {
-                                            minuend,
-                                            subtrahend,
-                                        } => leaf(minuend)
-                                            .combine(leaf(subtrahend), true)
-                                            .map_err(|e| alloc::format!("inline asm: {e}"))?,
-                                        _ => unreachable!("outer arm admits Ref and LabelDiff"),
-                                    };
-                                    let space = AsmSpace::Section(key.clone());
-                                    match resolve_asm_value(val, Some((&space, here)))
-                                        .map_err(|e| alloc::format!("inline asm: {e}"))?
-                                    {
-                                        AsmResolved::Abs(c) => {
-                                            if !value_fits_width(c, *width) {
-                                                return Err(alloc::format!(
-                                                    "inline asm: value {c} does not fit a {width}-byte field"
-                                                ));
-                                            }
-                                            push_le(&mut sec.bytes, c as i128, *width as usize);
-                                        }
-                                        AsmResolved::Reloc {
-                                            target,
-                                            addend,
-                                            pcrel,
-                                        } => {
-                                            if !matches!(width, 1 | 2 | 4 | 8) {
-                                                return Err(alloc::string::String::from(
-                                                    "inline asm: section reference needs a 1-, 2-, 4-, or 8-byte field",
-                                                ));
-                                            }
-                                            sec.relocs.push(AsmSectionReloc {
-                                                offset: sec.bytes.len() as u32,
-                                                width: *width,
-                                                kind: AsmRelocKind::Data,
-                                                pcrel,
-                                                branch: false,
-                                                signed: false,
-                                                target,
-                                                addend,
-                                            });
-                                            sec.bytes
-                                                .extend_from_slice(&[0u8; 8][..*width as usize]);
-                                        }
-                                    }
-                                }
-                                AsmSectionValue::RelocOp { name, addend, op } => {
-                                    sec.relocs.push(AsmSectionReloc {
-                                        offset: sec.bytes.len() as u32,
-                                        width: *width,
-                                        kind: AsmRelocKind::Op {
-                                            op: *op,
-                                            relax: AsmGotRelax::No,
-                                        },
-                                        pcrel: false,
-                                        branch: false,
-                                        signed: false,
-                                        target: AsmSectionTarget::Symbol(name.clone()),
-                                        addend: *addend,
-                                    });
-                                    sec.bytes.extend_from_slice(&[0u8; 8][..*width as usize]);
-                                }
-                                AsmSectionValue::OperandReloc {
-                                    idx,
-                                    goto,
-                                    addend,
-                                    minus,
-                                } => {
-                                    if !matches!(width, 1 | 2 | 4 | 8) {
-                                        return Err(alloc::string::String::from(
-                                            "inline asm: section reference needs a 1-, 2-, 4-, or 8-byte field",
-                                        ));
-                                    }
-                                    let (target, base_add) = if *goto {
-                                        let bid = goto_block(*idx).ok_or_else(|| {
-                                            alloc::format!(
-                                                "inline asm: `%l{idx}` names no `asm goto` label"
-                                            )
-                                        })?;
-                                        (AsmSectionTarget::TextBlock(bid), 0)
-                                    } else {
-                                        operand_sym(*idx).ok_or_else(|| {
-                                            alloc::format!(
-                                                "inline asm: operand `%c{idx}` does not name a link-time \
-                                                 address: the operand is {}",
-                                                (operands.form)(*idx)
-                                            )
-                                        })?
-                                    };
-                                    let add = base_add
-                                        + if addend.is_empty() {
-                                            0
-                                        } else {
-                                            eval_const_expr_ops(addend, &|i| const_of(i)).ok_or_else(
-                                                || {
-                                                    alloc::string::String::from(
-                                                        "inline asm: non-constant section reloc addend",
-                                                    )
-                                                },
-                                            )?
-                                        };
-                                    // The operand's address minus a location: PC-relative
-                                    // when the location is in this section.
-                                    let key = section_key(b);
-                                    let here = sec.bytes.len() as i64;
-                                    let mut val = AsmExprValue::from_term(AsmExprTerm {
-                                        space: None,
-                                        target,
-                                    })
-                                    .combine(AsmExprValue::abs(add), false)
-                                    .map_err(|e| alloc::format!("inline asm: {e}"))?;
-                                    if let Some(loc) = minus {
-                                        let leaf = match section_expr_leaf(
-                                            loc,
-                                            &key,
-                                            here,
-                                            &measured,
-                                            sink_labels,
-                                            &num_unique,
-                                            label_off,
-                                        ) {
-                                            Some(AsmExprLeaf::Loc(t)) => AsmExprValue::from_term(t),
-                                            _ => {
-                                                return Err(alloc::format!(
-                                                    "inline asm: `{loc}` is no location of the section \
-                                                     being assembled"
-                                                ));
-                                            }
-                                        };
-                                        val = val
-                                            .combine(leaf, true)
-                                            .map_err(|e| alloc::format!("inline asm: {e}"))?;
-                                    }
-                                    let space = AsmSpace::Section(key.clone());
-                                    let AsmResolved::Reloc {
-                                        target,
-                                        addend,
-                                        pcrel,
-                                    } = resolve_asm_value(val, Some((&space, here)))
-                                        .map_err(|e| alloc::format!("inline asm: {e}"))?
-                                    else {
-                                        return Err(alloc::format!(
-                                            "inline asm: operand `%{idx}` folded to a constant"
-                                        ));
-                                    };
-                                    sec.relocs.push(AsmSectionReloc {
-                                        offset: sec.bytes.len() as u32,
-                                        width: *width,
-                                        kind: AsmRelocKind::Data,
-                                        pcrel,
-                                        branch: false,
-                                        signed: false,
-                                        target,
-                                        addend,
-                                    });
-                                    sec.bytes.extend_from_slice(&[0u8; 8][..*width as usize]);
-                                }
-                            }
+                            ),
                         }
+                    }
+                    AsmSectionItem::Size { name, expr } => record_size(
+                        (sec, sec_idx),
+                        label_slots,
+                        (name, expr),
+                        b,
+                        &names,
+                        const_of,
+                    )?,
+                    AsmSectionItem::Data { width, values } => {
+                        lay_data(sec, (*width, values), b, &names, (operands, goto_block))?
                     }
                     AsmSectionItem::CodeBytes {
                         bytes,
                         relocs,
                         short,
-                    } => {
-                        // A replacement instruction's relocs are at offsets within
-                        // its own bytes; rebase each to the section offset the
-                        // instruction lands at, then append the machine bytes. A
-                        // PC-relative reference to a label of this section
-                        // resolves here, with no relocation, by patching the
-                        // instruction field; other targets keep
-                        // their relocation (a numeric label's name rewritten to
-                        // its per-instance symbol).
-                        let base = sec.bytes.len() as u32;
-                        let key = section_key(b);
-                        // A relaxable branch takes the form the measurement
-                        // settled on; anything else has one encoding.
-                        let short = short.as_ref().filter(|_| !measured.long_form((bi, ii)));
-                        let (bytes, relocs) = match short {
-                            Some(s) => (&s.bytes, core::slice::from_ref(&s.reloc)),
-                            None => (bytes, relocs.as_slice()),
-                        };
-                        let mut buf = bytes.clone();
-                        for r in relocs {
-                            let mut r = r.clone();
-                            // An operand expression resolves against the layout
-                            // here: what folds lands in the field, what keeps a
-                            // symbol relocates against it.
-                            // A relaxable branch binds any same-section name the
-                            // link cannot rebind; every other field binds only a
-                            // local one.
-                            let rebindable = match r.kind {
-                                AsmRelocKind::JumpRel => &weak_only,
-                                _ => &non_local,
-                            };
-                            if let AsmSectionTarget::Expr(text) = &r.target {
-                                let place = base as i64 + r.offset as i64;
-                                // `.` in an operand is the instruction's own
-                                // address, which is where this item starts.
-                                let resolve = |t: &str| {
-                                    section_expr_leaf(
-                                        t,
-                                        &key,
-                                        base as i64,
-                                        &measured,
-                                        sink_labels,
-                                        &num_unique,
-                                        label_off,
-                                    )
-                                };
-                                let ctx = AsmExprCtx {
-                                    resolve: &resolve,
-                                    const_of,
-                                    lax_div: false,
-                                };
-                                let space = AsmSpace::Section(key.clone());
-                                match resolve_asm_field_expr(
-                                    text,
-                                    &ctx,
-                                    &space,
-                                    place,
-                                    r.addend,
-                                    r.pcrel || r.kind.self_relative(),
-                                    rebindable,
-                                )? {
-                                    AsmFieldTarget::Abs(c) => {
-                                        store_asm_insn_const(&mut buf, r.offset as usize, &r, c)
-                                            .map_err(|e| {
-                                                alloc::format!("inline asm: `{text}`: {e}")
-                                            })?;
-                                        continue;
-                                    }
-                                    AsmFieldTarget::Reloc {
-                                        target,
-                                        addend,
-                                        pcrel,
-                                    } => {
-                                        r.target = target;
-                                        r.addend = addend;
-                                        // A data field's PC-relativity rides the
-                                        // relocation; an instruction field's is
-                                        // its kind's and stays as encoded.
-                                        if let Some(p) = pcrel
-                                            && matches!(
-                                                r.kind,
-                                                AsmRelocKind::Data | AsmRelocKind::JumpRel
-                                            )
-                                        {
-                                            r.pcrel = p;
-                                        }
-                                    }
-                                }
-                            }
-                            let (leaf, local) = match &r.target {
-                                // An instruction field resolves at the location
-                                // its `.set` chain ends at, and binds as the name
-                                // written does: an assignment gives the alias its
-                                // own binding, and that is what decides whether
-                                // the link may rebind the reference. A data
-                                // directive's field keeps the name written.
-                                AsmSectionTarget::Symbol(n) => (
-                                    section_expr_leaf(
-                                        measured.alias_target(n.as_str()),
-                                        &key,
-                                        0,
-                                        &measured,
-                                        sink_labels,
-                                        &num_unique,
-                                        label_off,
-                                    ),
-                                    !rebindable.contains(n.as_str()),
-                                ),
-                                _ => (None, true),
-                            };
-                            match leaf {
-                                Some(AsmExprLeaf::Loc(t)) => {
-                                    let same = matches!(
-                                        &t.space,
-                                        Some((AsmSpace::Section(k), _)) if *k == key
-                                    );
-                                    let off = match t.space {
-                                        Some((_, off)) => off,
-                                        None => 0,
-                                    };
-                                    let place = base as i64 + r.offset as i64;
-                                    if same
-                                        && local
-                                        && patch_asm_insn_field(
-                                            &mut buf,
-                                            r.offset as usize,
-                                            r.kind,
-                                            r.pcrel,
-                                            r.width,
-                                            off + r.addend - place,
-                                        )?
-                                    {
-                                        continue;
-                                    }
-                                    // The chain end replaces the name written
-                                    // where the link cannot rebind the reference,
-                                    // or where the end is a name the link binds
-                                    // too. Reducing a rebindable reference to a
-                                    // location pins it to this unit's definition.
-                                    let end_binds = matches!(
-                                        &t.target,
-                                        AsmSectionTarget::Symbol(e) if non_local.contains(e.as_str())
-                                    );
-                                    if local || end_binds {
-                                        r.target = t.target;
-                                    }
-                                }
-                                Some(AsmExprLeaf::Abs(_)) => {
-                                    return Err(alloc::string::String::from(
-                                        "inline asm: instruction relocates against an absolute symbol",
-                                    ));
-                                }
-                                None => {}
-                            }
-                            // The short form was chosen because the target is a
-                            // label of this section the field reaches. A
-                            // reference that instead needs a relocation would
-                            // hand the link a field too narrow to fill.
-                            if short.is_some() {
-                                return Err(alloc::format!(
-                                    "inline asm: short branch to `{:?}` needs a relocation",
-                                    r.target
-                                ));
-                            }
-                            r.offset += base;
-                            sec.relocs.push(r);
-                        }
-                        sec.bytes.extend_from_slice(&buf);
-                    }
+                    } => lay_code_bytes(
+                        sec,
+                        (bytes, relocs, short.as_ref()),
+                        (b, (bi, ii)),
+                        &names,
+                        (const_of, &non_local, &weak_only),
+                    )?,
                     AsmSectionItem::Code(text) => {
                         return Err(alloc::format!(
                             "inline asm: replacement instruction `{text}` in a named section is not \
@@ -2674,117 +2870,12 @@ pub(crate) fn materialize_asm_sections(
         }
     }
     AsmErrors::check(errors)?;
-    // `.weak` binds a matching section label weak; a name defined in no
-    // section is a unit-level weak symbol the file-scope parse records.
-    // TODO: this stays a whole-sink scan. The label index cannot serve it as
-    // written: a `.weak` naming a label of its own statement has to see a
-    // definition this call has not published yet. Templates carrying `.weak`
-    // skip the loop entirely, so it is not on the export-table path.
     for (name, size, align) in commons {
         sink.record_common(&name, size, align);
     }
-    for name in &weak_names {
-        let AsmSectionSink {
-            sections,
-            published,
-            non_local,
-            weak,
-            ..
-        } = &mut *sink;
-        for (si, s) in sections.all_mut().iter_mut().enumerate() {
-            for (i, l) in s
-                .labels
-                .iter_mut()
-                .enumerate()
-                .filter(|(_, l)| l.name == *name)
-            {
-                rebind_label(l, i < published[si], non_local, weak, |l| l.weak = true);
-            }
-        }
-    }
-    // The same for `.globl`, whose declaration and definition need not share
-    // a section: `.globl x` in the default section, `x:` under `.rodata`.
-    // The per-section pass above already bound the same-section case; this
-    // reaches the rest.
-    for name in &global_names {
-        let AsmSectionSink {
-            sections,
-            published,
-            non_local,
-            weak,
-            ..
-        } = &mut *sink;
-        for (si, s) in sections.all_mut().iter_mut().enumerate() {
-            for (i, l) in s
-                .labels
-                .iter_mut()
-                .enumerate()
-                .filter(|(_, l)| l.name == *name && l.offset != PENDING_LABEL)
-            {
-                rebind_label(l, i < published[si], non_local, weak, |l| l.global = true);
-            }
-        }
-    }
-    // A `.globl` naming no label in the section declares an external symbol,
-    // not a definition here; it defines no section symbol. A `.type` / `.size`
-    // still pending names a symbol another section, a `.set` or nothing
-    // defines: the attributes go to that symbol, an undefined one
-    // when nothing defines it. Every call drops its own pending entries below.
-    // A `.set` whose value reduced to a location defines the name as a
-    // label of the owning section, so a field referencing
-    // it relocates against a definition.
-    for name in blocks
-        .iter()
-        .flat_map(|b| b.items.iter().map(|i| &i.item))
-        .filter_map(|it| match it {
-            AsmSectionItem::SetExpr { name, .. } => Some(name.as_str()),
-            _ => None,
-        })
-    {
-        let (Some(sk), Some(off)) = (measured.section(name), measured.offset(name)) else {
-            continue;
-        };
-        let Some(&si) = sink.by_key.get(sk as &str) else {
-            continue;
-        };
-        let s = sink.sections.at_mut(si);
-        if !s.labels.iter().any(|l| l.name == name) {
-            s.labels.push(AsmSectionLabel {
-                name: alloc::string::String::from(name),
-                offset: off as u32,
-                global: false,
-                weak: false,
-                sym_type: AsmSymType::NoType,
-                size: None,
-                absolute: None,
-            });
-        }
-    }
-    for &(sec_idx, from) in &touched {
-        let s = sink.sections.at_mut(sec_idx);
-        let carry: alloc::vec::Vec<(alloc::string::String, AsmSymType, Option<u64>)> = s.labels
-            [from..]
-            .iter()
-            .filter(|l| {
-                l.offset == PENDING_LABEL && (l.sym_type != AsmSymType::NoType || l.size.is_some())
-            })
-            .map(|l| (l.name.clone(), l.sym_type, l.size))
-            .collect();
-        let mut keep = from;
-        for i in from..s.labels.len() {
-            if s.labels[i].offset != PENDING_LABEL {
-                s.labels.swap(keep, i);
-                keep += 1;
-            }
-        }
-        s.labels.truncate(keep);
-        for (name, sym_type, size) in carry {
-            sink.record_sym_attrs(&name, sym_type, size);
-        }
-    }
-    for &(sec_idx, from) in &touched {
-        sink.publish_labels(sec_idx, from);
-    }
+    bind_declared_names(sink, (&weak_names, &global_names));
+    define_set_locations(sink, blocks, &measured);
+    settle_touched(sink, &touched);
     Ok(defined)
 }
 
@@ -2816,17 +2907,17 @@ pub(crate) fn reject_unit_symbol_items(
 }
 
 /// Prepare a file-scope template for section extraction: strip comments,
-/// expand GNU as macro directives (file scope has no operands to
-/// substitute), and rename numeric labels defined more than once to
-/// per-definition unique names, each `Nb` / `Nf` reference binding to the
-/// nearest definition in its direction (GNU as redefinable local labels).
+/// expand the macro directives (file scope has no operands to substitute),
+/// and rename numeric labels defined more than once to per-definition
+/// unique names, each `Nb` / `Nf` reference binding to the nearest
+/// definition in its direction (redefinable local labels).
 /// The parse stores the prepared text, so the codegen materialization and
 /// the parse-time validation see identical statements. Stripping and
 /// renaming keep every line where it is; the expansion maps its own.
 pub(crate) fn prepare_file_asm_text(text: &str, comments: AsmComments) -> AsmPrepared {
     let stripped = strip_asm_comments(text, comments);
     let text = stripped.as_deref().unwrap_or(text);
-    let mut prepared = expand_file_asm_gas_macros(text, 4).unwrap_or_else(|| AsmPrepared {
+    let mut prepared = expand_file_asm_macros(text, 4).unwrap_or_else(|| AsmPrepared {
         text: alloc::string::String::from(text),
         origin: AsmOrigin::identity(text.split('\n').count()),
         errors: alloc::vec::Vec::new(),

@@ -372,7 +372,7 @@ pub(super) fn scan(
                     };
                 }
                 if !suppress {
-                    let dst = args.next(mem)? as usize;
+                    let dst = super::host_index(args.next(mem)?);
                     store_chars(mem, dst, &text, len == Len::Long, conv != b'c')?;
                     assigned += 1;
                 }
@@ -408,7 +408,7 @@ pub(super) fn scan(
                 }
                 if !suppress {
                     let (sub, _) = sub.expect("a subject");
-                    let dst = args.next(mem)? as usize;
+                    let dst = super::host_index(args.next(mem)?);
                     let bytes = match len {
                         Len::LongDouble => {
                             let kind = mem.target.long_double();
@@ -441,7 +441,7 @@ pub(super) fn scan(
 /// Store `v` through the next pointer argument in the integer type `len`
 /// names.
 fn store_int(mem: &mut Memory, args: &mut Varargs<'_>, len: Len, v: u64) -> Result<(), C5Error> {
-    let dst = args.next(mem)? as usize;
+    let dst = super::host_index(args.next(mem)?);
     let n = match len {
         Len::Char => 1,
         Len::Short => 2,
@@ -497,13 +497,13 @@ pub(super) fn call<H: Host>(
             "sscanf" | "fscanf" => (1, None),
             _ => (1, Some(2)),
         };
-        let fmt = mem.c_string(arg(name, args, at)? as usize)?;
+        let fmt = mem.c_string(super::host_index(arg(name, args, at)?))?;
         let varargs = match list {
             Some(i) => Varargs::list(mem, arg(name, args, i)?)?,
             None => Varargs::values(args.get(at + 1..).unwrap_or_default()),
         };
         if name.ends_with("sscanf") {
-            let bytes = mem.c_string(arg(name, args, 0)? as usize)?;
+            let bytes = mem.c_string(super::host_index(arg(name, args, 0)?))?;
             return scan(&fmt, &mut StrInput { bytes, at: 0 }, varargs, mem);
         }
         let file = if at == 0 {

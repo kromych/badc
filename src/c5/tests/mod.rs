@@ -35,6 +35,7 @@ mod codegen;
 mod compound_assign;
 #[cfg(feature = "linker")]
 mod computed_goto;
+mod constexpr_ctfe;
 mod deferred;
 mod diag_cases;
 mod divmod;
@@ -699,6 +700,15 @@ where
     parity_failures_in(fixture_permits(), corpus, check)
 }
 
+/// Run `f` compiling the way only an outsized function is compiled: every
+/// value and phi spilled ahead of the register coloring where more than
+/// `bounds` are live, so each lowering reads its operands from stack slots,
+/// and the scalar stack slots colored by spans.
+pub(crate) fn crowded<R>(bounds: (usize, usize), f: impl FnOnce() -> R) -> R {
+    use crate::c5::codegen::ssa::{reg_alloc::with_crowd_bounds, slot_coalesce::with_spans};
+    with_crowd_bounds(bounds, || with_spans(f))
+}
+
 /// [`parity_failures`] under the permits of `pool`.
 fn parity_failures_in<T, F>(pool: &FixturePermits, corpus: &[(&str, T)], check: F) -> Vec<String>
 where
@@ -1352,6 +1362,41 @@ int main(void) {{
     )
 }
 
+/// The cycles the calling thread has run for.
+#[cfg(all(windows, not(debug_assertions)))]
+fn thread_cycles() -> u64 {
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut core::ffi::c_void;
+        fn QueryThreadCycleTime(
+            thread: *mut core::ffi::c_void,
+            cycles: *mut u64,
+        ) -> core::ffi::c_int;
+    }
+    let mut cycles = 0u64;
+    assert_ne!(
+        unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) },
+        0
+    );
+    cycles
+}
+
+/// The rate of [`thread_cycles`]: the most cycles per second of wall time
+/// over a few short spins, as one the scheduler interrupts shows fewer.
+#[cfg(all(windows, not(debug_assertions)))]
+fn cycles_per_second() -> f64 {
+    static RATE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *RATE.get_or_init(|| {
+        let spin = || {
+            let (from, start) = (thread_cycles(), std::time::Instant::now());
+            while start.elapsed() < core::time::Duration::from_millis(5) {
+                core::hint::spin_loop();
+            }
+            (thread_cycles() - from) as f64 / start.elapsed().as_secs_f64()
+        };
+        (0..5).map(|_| spin()).fold(1.0, f64::max)
+    })
+}
+
 /// CPU time the calling thread has consumed, which waiting for a core does not advance.
 #[cfg(not(debug_assertions))]
 pub(crate) fn thread_cpu_time() -> core::time::Duration {
@@ -1376,24 +1421,49 @@ pub(crate) fn thread_cpu_time() -> core::time::Duration {
         );
         core::time::Duration::new(ts.sec as u64, ts.nsec as u32)
     }
+    // `GetThreadTimes` moves a scheduler tick at a time, 15.625 ms: a sample
+    // of a few ticks is no measure, and the least of several such samples
+    // less of one. The cycle counter moves with the thread.
     #[cfg(windows)]
     {
-        unsafe extern "system" {
-            fn GetCurrentThread() -> *mut core::ffi::c_void;
-            fn GetThreadTimes(
-                thread: *mut core::ffi::c_void,
-                creation: *mut [u32; 2],
-                exit: *mut [u32; 2],
-                kernel: *mut [u32; 2],
-                user: *mut [u32; 2],
-            ) -> core::ffi::c_int;
-        }
-        let mut t = [[0u32; 2]; 4];
-        let [c, e, k, u] = &mut t;
-        assert_ne!(unsafe { GetThreadTimes(GetCurrentThread(), c, e, k, u) }, 0);
-        let hundred_ns = |f: [u32; 2]| (u64::from(f[1]) << 32) | u64::from(f[0]);
-        core::time::Duration::from_nanos((hundred_ns(t[2]) + hundred_ns(t[3])) * 100)
+        core::time::Duration::from_secs_f64(thread_cycles() as f64 / cycles_per_second())
     }
+}
+
+/// How many times the thread CPU time of `large` is that of one of the
+/// `batch` runs `small` makes. What runs beside a sample only adds to it,
+/// so the least of `rounds` interleaved samples of each side is taken;
+/// the two are printed for a bound that fails.
+#[cfg(not(debug_assertions))]
+pub(crate) fn cpu_growth(
+    (rounds, batch): (u32, u32),
+    mut small: impl FnMut() -> core::time::Duration,
+    mut large: impl FnMut() -> core::time::Duration,
+) -> f64 {
+    let (mut s, mut l) = (core::time::Duration::MAX, core::time::Duration::MAX);
+    for _ in 0..rounds {
+        s = s.min(small());
+        l = l.min(large());
+    }
+    assert!(!s.is_zero(), "no measurable cost to compare");
+    eprintln!("cpu_growth: {batch} runs of the small input {s:?}, the large input {l:?}");
+    l.as_secs_f64() * f64::from(batch) / s.as_secs_f64()
+}
+
+/// [`cpu_growth`] takes the least sample of each side, so a disturbed one
+/// does not move the result. The samples are given: a loop timed here
+/// costs a step what the host's frequency scaling makes it cost.
+#[test]
+#[cfg(not(debug_assertions))]
+fn cpu_growth_takes_the_least_sample_of_each_side() {
+    let ms = core::time::Duration::from_millis;
+    let (mut small, mut large) = ([9, 3, 5, 4].into_iter(), [40, 24, 900, 25].into_iter());
+    let growth = cpu_growth(
+        (4, 8),
+        || ms(small.next().unwrap()),
+        || ms(large.next().unwrap()),
+    );
+    assert!((growth - 64.0).abs() < 1e-9, "{growth}");
 }
 
 /// A function with more values live at once than the register allocator

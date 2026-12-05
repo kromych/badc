@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 
 /// Place every argument into its System V / Win64 slot in an order that
 /// survives overlaps: the allocator's caller-saved bank covers the
@@ -99,6 +100,10 @@ fn expand_parts(
 /// copy.
 const GPR_SCRATCH_MARK: u8 = 0x80;
 
+/// The size from which a stack-passed aggregate is copied by a loop rather
+/// than one load and store per unit.
+const STACK_COPY_LOOP_FROM: u32 = 256;
+
 /// One call's argument marshalling: the plan and the operands it reads.
 struct Marshal<'a> {
     plan: &'a super::CallPlan,
@@ -162,7 +167,7 @@ impl Marshal<'_> {
     fn arg_int(&self, code: &mut CodeBuf, i: usize, stage: impl Into<Stage>) -> Option<Reg> {
         let stage = stage.into();
         // A value the allocator left to the call (`Allocation::call_set`).
-        if let Some(&set) = self.alloc.call_set.get(&self.args[i]) {
+        if let Some(&set) = self.alloc.folded.call_set.get(&self.args[i]) {
             let scratch = stage.reg(code);
             match set {
                 ArgSet::Imm(k) => emit_mov_r_imm64(code, scratch, k),
@@ -194,7 +199,7 @@ impl Marshal<'_> {
         // A frame load it left to the call (`Allocation::stack_load`): an
         // ordinary local, at its rbp-relative home, extended as the load's
         // kind defines it, since the argument slot takes all 64 bits.
-        if let Some(&(off, disp, kind)) = self.alloc.stack_load.get(&self.args[i]) {
+        if let Some(&(off, disp, kind)) = self.alloc.folded.stack_load.get(&self.args[i]) {
             let fp_off =
                 super::ssa::emit_common::c5_slot_to_fp_offset(off, 16, self.frame.locals_shift());
             let disp = i32::try_from(fp_off + i64::from(disp)).ok()?;
@@ -229,7 +234,7 @@ impl Marshal<'_> {
             if let super::ArgPlacement::Stack(off) = placement {
                 // `mov m64, imm32` sign-extends: a constant in its range
                 // goes to the slot from the instruction itself.
-                if let Some(&ArgSet::Imm(k)) = self.alloc.call_set.get(&self.args[i])
+                if let Some(&ArgSet::Imm(k)) = self.alloc.folded.call_set.get(&self.args[i])
                     && let Ok(k) = i32::try_from(k)
                 {
                     super::encode::emit_mi(code, Mnem::Mov, 8, Reg::RSP, off as i32, k);
@@ -256,6 +261,31 @@ impl Marshal<'_> {
             if self.arg_into(code, i, base).is_err() {
                 return self.fail("by-stack aggregate base not in int reg / spill");
             }
+            // Past a few lines a loop moves 16 bytes a step through the FP
+            // scratch, indexed by a count from minus the length up to zero, so
+            // a call's code does not grow with the aggregate.
+            let xmm = self.frame.fp_scratch[0];
+            let looped = if size >= STACK_COPY_LOOP_FROM
+                && !self.func.general_regs_only
+                && xmm != super::ssa::reg_alloc::NO_FP_SCRATCH
+            {
+                let len = size / 16 * 16;
+                super::encode::emit_ri(code, Mnem::Add, 8, base, len as i32);
+                super::encode::emit_mov_r_imm64(code, t, -i64::from(len));
+                let top = code.len();
+                super::encode::emit_movups_sib(code, false, Reg(xmm), (base, t, 1, 0));
+                let dst = (Reg::RSP, t, 1, (off + len) as i32);
+                super::encode::emit_movups_sib(code, true, Reg(xmm), dst);
+                super::encode::emit_ri(code, Mnem::Add, 8, t, 16);
+                super::encode::emit_jcc_rel32(code, super::encode::Cc::Ne, 0);
+                let rel = (top as i64 - code.len() as i64) as i32;
+                let at = code.len() - 4;
+                code[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+                len
+            } else {
+                0
+            };
+            let (off, size) = (off + looped, size - looped);
             // The outgoing slot is 8-aligned (System V AMD64 3.2.3); the
             // source is the caller's object, so its alignment bounds the unit.
             let unit = super::super::access_chunk(align, self.abi.strict_align, 8);
@@ -268,7 +298,7 @@ impl Marshal<'_> {
             for b in (words * unit)..size {
                 let o = b as i32;
                 super::encode::emit_movzx_r_mem8(code, t, base, o);
-                super::encode::emit_mov_mem8_r(code, Reg::RSP, off as i32 + o, t);
+                super::encode::emit_mov_mem_r8(code, Reg::RSP, off as i32 + o, t);
             }
         }
         Ok(())
@@ -633,7 +663,7 @@ fn xmm_arg_count(plan: &super::CallPlan) -> u8 {
 /// is a vector that wide in its register (`wide_live`), whose upper bits it
 /// would clear.
 pub(super) fn clear_upper(code: &mut CodeBuf, frame: Frame, wide_live: bool) {
-    if frame.wide_regs && !wide_live {
+    if frame.wide_regs && !wide_live && code.upper_dirty {
         super::encode::emit_vzeroupper(code);
     }
 }
@@ -753,7 +783,8 @@ pub(super) fn emit_call(
     };
     let plan = windowed(&plan, frame)?;
     if plan.scratch_bytes > 0 {
-        emit_stack_alloc(code, plan.scratch_bytes, None);
+        let counter = scratch(code, S0);
+        emit_stack_alloc(code, plan.scratch_bytes, Some(counter));
     }
     marshal_args(
         code,
@@ -841,7 +872,8 @@ pub(super) fn emit_call_ext(
     let xmm_used = xmm_arg_count(&plan);
     let plan = windowed(&plan, frame)?;
     if plan.scratch_bytes > 0 {
-        emit_stack_alloc(code, plan.scratch_bytes, None);
+        let counter = scratch(code, S0);
+        emit_stack_alloc(code, plan.scratch_bytes, Some(counter));
     }
     marshal_args(
         code,
@@ -1028,7 +1060,8 @@ pub(super) fn emit_call_indirect(
         }
         let plan = windowed(&plan, frame)?;
         if plan.scratch_bytes > 0 {
-            emit_stack_alloc(code, plan.scratch_bytes, None);
+            let counter = scratch(code, S0);
+            emit_stack_alloc(code, plan.scratch_bytes, Some(counter));
         }
         marshal_args(
             code,
@@ -1100,7 +1133,8 @@ pub(super) fn emit_call_indirect(
             emit_sub_rsp(code, slot_bytes);
             emit_mov_mem_r(code, Reg::RSP, 0, target_r);
             if plan.scratch_bytes > 0 {
-                emit_stack_alloc(code, plan.scratch_bytes, None);
+                let counter = scratch(code, S0);
+                emit_stack_alloc(code, plan.scratch_bytes, Some(counter));
             }
             // The slot joins the rsp shift the marshal applies to its spilled-source
             // reloads.
@@ -1367,14 +1401,17 @@ pub(super) fn detect_tail_call<'a>(
     let (target, args, fp_arg_mask) = match &func.insts[v as usize] {
         Inst::Call {
             target_pc,
-            args,
-            arg_aggs,
-            fp_arg_mask,
-            fixed_args,
-            callee_conv,
-            ret_agg: None,
+            call: cop,
             ..
-        } => {
+        } if cop.ret_agg.is_none() => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                callee_conv,
+                fixed_args,
+                fp_arg_mask,
+                ..
+            } = &**cop;
             // The tail-call plan is the scalar one, which would pass an
             // aggregate by address rather than in its eightbytes.
             if arg_aggs.iter().any(Option::is_some) {
@@ -1400,12 +1437,15 @@ pub(super) fn detect_tail_call<'a>(
         }
         Inst::CallExt {
             binding_idx,
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            ret_agg: None,
+            call: cop,
             ..
-        } => {
+        } if cop.ret_agg.is_none() => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**cop;
             let index = imports.index_of_binding(*binding_idx)?;
             let imp = &imports.imports[index];
             // A library callee extends nothing, and the extension this call
@@ -1581,15 +1621,17 @@ mod tests {
             crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let func = funcs.iter().find(|f| f.name == "swap6").expect("swap6");
-        let Some(Inst::Call {
-            args,
-            fp_arg_mask,
-            callee_conv,
-            ..
-        }) = func.insts.iter().find(|i| matches!(i, Inst::Call { .. }))
+        let Some(Inst::Call { call, .. }) =
+            func.insts.iter().find(|i| matches!(i, Inst::Call { .. }))
         else {
             panic!("swap6 calls sv6");
         };
+        let CallOperands {
+            args,
+            callee_conv,
+            fp_arg_mask,
+            ..
+        } = &**call;
         let mut alloc = super::super::ssa::reg_alloc::allocate(func, target, FixedRegs::NONE);
         let sources = [
             Place::FpReg(1),

@@ -64,15 +64,15 @@ use alloc::vec::Vec;
 
 use super::super::ast::expr_ty;
 use super::super::ast::{
-    BlockItem, Decl, Expr, ExprId, LocalInit, MemTransferOp, SLOT_ALIGN, SrcPos, Stmt, StmtId, UnOp,
+    Decl, Expr, ExprId, LocalInit, MemTransferOp, SLOT_ALIGN, SrcPos, Stmt, StmtId, UnOp,
 };
 use super::super::ir::BinOp;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::expr::{MAX_MEM_TRANSFER_ALIGN, mem_transfer_fits};
 use super::types::{
-    UNSIGNED_BIT, VOLATILE_MASK, is_bool_ty, is_floating_ty, is_pointer_ty, is_struct_value_ty,
-    is_unsigned_ty, narrow_const_int, strip_object_const,
+    add_ptr_level, has_volatile_marker, is_bool_ty, is_floating_ty, is_pointer_ty,
+    is_struct_value_ty, is_unsigned_ty, narrow_const_int, strip_object_const, unsigned_ty,
 };
 
 /// A counted loop that passed the shape match: `for (init; i < limit;
@@ -96,7 +96,7 @@ struct Counted {
     /// of the zero-extended operands.
     unsigned_cmp: bool,
     cond: ExprId,
-    init: Option<BlockItem>,
+    init: Option<StmtId>,
 }
 
 /// A loop that walks two pointers and a counter by a fixed number of
@@ -149,7 +149,7 @@ struct Transfer {
 /// `{ <init>; if (<cond>) { if (<guard>) { <body> } else <fallback> } }`,
 /// each part dropped where it is not needed.
 struct Rewrite {
-    init: Option<BlockItem>,
+    init: Option<StmtId>,
     cond: Option<ExprId>,
     guard: Option<ExprId>,
     body: Vec<ExprId>,
@@ -168,29 +168,25 @@ impl Compiler {
         if !self.optimize || self.ast.body.is_none() {
             return;
         }
+        // The function's tree: the nodes a rewound or unevaluated parse
+        // left in the arenas are not the function's.
+        let tree = self.ast.reachable();
+        let stmts = || (self.ast.stmts.iter().enumerate()).filter(|&(i, _)| tree.stmts[i]);
         // An inline-asm memory operand reaches a local without an `&`
         // node for the address scan to find.
-        if !self.ast.asm_blocks.is_empty()
-            || self
-                .ast
-                .stmts
-                .iter()
-                .any(|s| matches!(s, Stmt::Asm { .. } | Stmt::AsmGoto(_)))
-        {
+        let asm = (self.ast.exprs.iter().enumerate())
+            .any(|(i, e)| tree.exprs[i] && matches!(e, Expr::InlineAsm(_)));
+        if asm || stmts().any(|(_, s)| matches!(s, Stmt::AsmGoto(_))) {
             return;
         }
-        let loops: Vec<StmtId> = self
-            .ast
-            .stmts
-            .iter()
-            .enumerate()
+        let loops: Vec<StmtId> = stmts()
             .filter(|(_, s)| matches!(s, Stmt::For { .. } | Stmt::While { .. }))
             .map(|(i, _)| i as StmtId)
             .collect();
         if loops.is_empty() {
             return;
         }
-        let escaped = self.escaped_symbols();
+        let escaped = self.escaped_symbols(&tree.exprs);
         for id in loops {
             self.try_rewrite_loop(id, &escaped);
         }
@@ -199,14 +195,14 @@ impl Compiler {
     /// Symbols whose address the function takes. Keyed by symbol index,
     /// which is a name rather than an object: a shadowed declaration of
     /// the same name shares the entry, which only over-approximates.
-    fn escaped_symbols(&self) -> BTreeSet<u32> {
+    fn escaped_symbols(&self, in_tree: &[bool]) -> BTreeSet<u32> {
         let mut set = BTreeSet::new();
         let mark = |set: &mut BTreeSet<u32>, e: ExprId| {
             if let Some(sym) = self.ident_sym(e) {
                 set.insert(sym);
             }
         };
-        for e in &self.ast.exprs {
+        for (_, e) in (self.ast.exprs.iter().enumerate()).filter(|&(i, _)| in_tree[i]) {
             match e {
                 Expr::Unary {
                     op: UnOp::AddrOf,
@@ -377,7 +373,6 @@ impl Compiler {
     fn const_operand(&self, e: ExprId) -> Option<i64> {
         match self.ast.expr(e) {
             Expr::IntLit { val, .. } => Some(*val),
-            Expr::Sizeof(s) => Some(s.size_bytes),
             // The parser leaves a subscript's and a pointer step's
             // element scaling as a product of two literals.
             Expr::Binary { op, lhs, rhs, ty } => {
@@ -416,8 +411,8 @@ impl Compiler {
 
     /// The constant the for-init leaves in the induction variable, and
     /// whether the init declares it.
-    fn init_start(&self, init: Option<BlockItem>, sym: u32, val: i64) -> (Option<i64>, bool) {
-        let Some(BlockItem::Stmt(s)) = init else {
+    fn init_start(&self, init: Option<StmtId>, sym: u32, val: i64) -> (Option<i64>, bool) {
+        let Some(s) = init else {
             return (None, false);
         };
         match self.ast.stmt(s) {
@@ -517,7 +512,7 @@ impl Compiler {
         for _ in 0..4 {
             match self.ast.stmt(id) {
                 Stmt::Compound(items) => match items.as_slice() {
-                    [BlockItem::Stmt(inner)] => id = *inner,
+                    [inner] => id = *inner,
                     _ => return None,
                 },
                 _ => return Some(id),
@@ -559,7 +554,7 @@ impl Compiler {
 
     /// Element width, for the scalar types whose store is a byte move.
     fn transfer_width(&self, ty: i64) -> Option<i64> {
-        if ty & VOLATILE_MASK != 0 || is_struct_value_ty(ty) {
+        if has_volatile_marker(ty) || is_struct_value_ty(ty) {
             return None;
         }
         match self.size_of_type(ty) as i64 {
@@ -575,7 +570,7 @@ impl Compiler {
     /// volatile-qualified at any level.
     fn pointee_align(&self, base: ExprId, elem_ty: i64) -> Option<u32> {
         let ty = expr_ty(self.ast.expr(base))?;
-        if ty & VOLATILE_MASK != 0 {
+        if has_volatile_marker(ty) {
             return None;
         }
         let slot = matches!(self.ast.expr(base),
@@ -695,7 +690,7 @@ impl Compiler {
         dst_object: Option<u32>,
         escaped: &BTreeSet<u32>,
     ) -> bool {
-        if expr_ty(self.ast.expr(e)).is_none_or(|ty| ty & VOLATILE_MASK != 0) {
+        if expr_ty(self.ast.expr(e)).is_none_or(has_volatile_marker) {
             return false;
         }
         match self.ast.expr(e) {
@@ -753,7 +748,7 @@ impl Compiler {
             )
         };
         let guard = self.disjoint_guard(walk.dst, walk.src, bytes, pos);
-        let ptr_ty = Ty::Char as i64 + UNSIGNED_BIT + Ty::Ptr as i64;
+        let ptr_ty = add_ptr_level(unsigned_ty(Ty::Char as i64));
         self.symbols[callee].binding.was_referenced = true;
         let callee_ty = self.symbols[callee].type_;
         let callee = self.ast_synthesize_callee(callee as u32, callee_ty);
@@ -869,7 +864,7 @@ impl Compiler {
         else {
             return None;
         };
-        if counter_ty & VOLATILE_MASK != 0
+        if has_volatile_marker(counter_ty)
             || is_floating_ty(counter_ty)
             || is_struct_value_ty(counter_ty)
             || is_pointer_ty(counter_ty)
@@ -964,10 +959,8 @@ impl Compiler {
 
     /// One `dst[j] = src[j]` of a blocked body: the two base
     /// expressions, the byte offset they share, and the element type.
-    fn match_walk_elem(&self, item: BlockItem) -> Option<(ExprId, ExprId, i64, i64)> {
-        let BlockItem::Stmt(s) = item else {
-            return None;
-        };
+    fn match_walk_elem(&self, item: StmtId) -> Option<(ExprId, ExprId, i64, i64)> {
+        let s = item;
         let Stmt::Expr(e) = *self.ast.stmt(s) else {
             return None;
         };
@@ -996,10 +989,8 @@ impl Compiler {
 
     /// `x += <constant>` and its `-=` / `++` / `--` spellings: the
     /// identifier stepped, and the signed amount.
-    fn match_step(&self, item: BlockItem) -> Option<(ExprId, i64)> {
-        let BlockItem::Stmt(s) = item else {
-            return None;
-        };
+    fn match_step(&self, item: StmtId) -> Option<(ExprId, i64)> {
+        let s = item;
         let Stmt::Expr(e) = *self.ast.stmt(s) else {
             return None;
         };
@@ -1084,7 +1075,7 @@ impl Compiler {
     /// Build the transfer expression, or `None` when neither the inline
     /// expansion nor the library call is available for it.
     fn build_transfer(&mut self, loop_: &Counted, xfer: &Transfer, pos: SrcPos) -> Option<ExprId> {
-        let ptr_ty = Ty::Char as i64 + UNSIGNED_BIT + Ty::Ptr as i64;
+        let ptr_ty = add_ptr_level(unsigned_ty(Ty::Char as i64));
         let bytes = self.const_bytes(loop_, xfer)?;
         // The loop's first element sits at `start * width` from the
         // base; a constant start folds the offset, a runtime one reuses
@@ -1196,7 +1187,11 @@ impl Compiler {
     /// the loop's comparison converted its operands to, so the
     /// difference is the trip count whenever the guard holds.
     fn trip_bytes(&mut self, loop_: &Counted, width: i64, pos: SrcPos) -> ExprId {
-        let wide = Ty::LongLong as i64 | if loop_.unsigned_cmp { UNSIGNED_BIT } else { 0 };
+        let wide = if loop_.unsigned_cmp {
+            unsigned_ty(Ty::LongLong as i64)
+        } else {
+            Ty::LongLong as i64
+        };
         let limit = self.ast.push_expr(
             Expr::Cast {
                 child: loop_.limit,
@@ -1250,10 +1245,10 @@ impl Compiler {
 
     /// Put the planned statements in the loop's place.
     fn commit(&mut self, id: StmtId, r: Rewrite, pos: SrcPos) {
-        let items: Vec<BlockItem> = r
+        let items: Vec<StmtId> = r
             .body
             .into_iter()
-            .map(|e| BlockItem::Stmt(self.ast.push_stmt(Stmt::Expr(e), pos)))
+            .map(|e| self.ast.push_stmt(Stmt::Expr(e), pos))
             .collect();
         let mut inner = self.ast.push_stmt(Stmt::Compound(items), pos);
         if let Some(guard) = r.guard {
@@ -1276,11 +1271,11 @@ impl Compiler {
                 pos,
             );
         }
-        let mut outer: Vec<BlockItem> = Vec::new();
+        let mut outer: Vec<StmtId> = Vec::new();
         if let Some(init) = r.init {
             outer.push(init);
         }
-        outer.push(BlockItem::Stmt(inner));
+        outer.push(inner);
         self.ast.stmts[id as usize] = Stmt::Compound(outer);
     }
 }

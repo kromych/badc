@@ -26,7 +26,6 @@ use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::decl_base::ImplicitInt;
-use super::types::add_ptr_level;
 
 /// Bundle returned from `parse_function_params` -- keeps the per-param
 /// symbol indices (needed by the function-body binding step) together
@@ -264,6 +263,7 @@ impl Compiler {
         let outer_taken = p.base_array_taken;
         let outer_own = core::mem::take(&mut p.fn_own_sig);
         let outer_base = p.fn_decl_base.take();
+        let outer_restrict = core::mem::take(&mut p.declarator_outer_restrict);
         // The shape the enclosing declarator's name had before it, which
         // that name's binding restores; the parameters record their own.
         let outer_prior = p.declarator_prior_shape.take();
@@ -327,6 +327,7 @@ impl Compiler {
         p.base_array_taken = outer_taken;
         p.fn_own_sig = outer_own;
         p.fn_decl_base = outer_base;
+        p.declarator_outer_restrict = outer_restrict;
         r
     }
 
@@ -444,12 +445,15 @@ impl Compiler {
             // peeking for `,` or `)`.
             let mut ty = base;
             let mut leading_ptr_count = 0;
+            let mut leading_outer_restrict = false;
             while self.lex.tk == Token::MulOp {
                 self.next()?;
-                ty = add_ptr_level(ty);
+                ty = self.ptr_level(ty);
                 leading_ptr_count += 1;
+                leading_outer_restrict = false;
                 let mut uptr = false;
                 while self.lex.tk == Token::TypeQual {
+                    leading_outer_restrict |= self.lex_is_restrict_qual();
                     ty = self.apply_pointer_qualifier(ty, &mut uptr)?;
                 }
             }
@@ -504,7 +508,7 @@ impl Compiler {
                         .map(|&d| d == super::VLA_ARRAY_SIZE)
                         .collect();
                     let row = self.unspecified_vla_type(ty, &dims[1..], &variable)?;
-                    ty = add_ptr_level(row);
+                    ty = self.ptr_level(row);
                     let carriers = self.take_param_fn_ptr_carriers()?;
                     if let Some((f, depth)) = param_fn_type(carriers, true) {
                         fn_types.push((types.len(), f, depth));
@@ -560,6 +564,9 @@ impl Compiler {
             // type but don't bind any symbol.
             self.pending.param_decl_context = true;
             let (param_idx, mut full_ty, array_size, _) = self.parse_declarator(ty)?;
+            if full_ty == ty && array_size == 0 && leading_ptr_count > 0 {
+                self.pending.declarator_outer_restrict = leading_outer_restrict;
+            }
             if implicit_int {
                 self.report_implicit_int(ImplicitInt::Declarator(param_idx), param_at)?;
             }

@@ -35,7 +35,7 @@ Disassembly of section .text:
                	movq	%rax, %rsi
                	jmp	<addr>
                	movsbq	(%rcx), %r8
-               	movsbq	(%rcx,%rdx), %rcx
+               	movsbq	-0x1(%rcx,%rdx), %rcx
                	addq	%r8, %rcx
                	addq	%rcx, %rdi
                	movq	%r9, %rsp
@@ -59,9 +59,8 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%rcx, %rsp
                	movb	%al, (%rcx)
-               	decq	%rdx
                	leaq	0x1(%rax), %r8
-               	movb	%r8b, (%rcx,%rdx)
+               	movb	%r8b, -0x1(%rcx,%rdx)
                	testl	%eax, %eax
                	jne	<addr>
                	movq	%rcx, %rsi

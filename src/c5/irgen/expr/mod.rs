@@ -160,7 +160,6 @@ impl<'a> Walker<'a> {
                 );
                 self.walk_inc(b, *lvalue, *by, *ty, (Yields::Old, *nsw), checks)
             }
-            Expr::Sizeof(s) => Ok(b.imm(s.size_bytes)),
             // C99 6.3.2.1p3: a VLA lvalue decays to a pointer to its
             // first element -- the runtime base pointer the matching
             // `Decl::Vla` stored into `ptr_slot`.
@@ -354,7 +353,6 @@ impl<'a> Walker<'a> {
                 match op {
                     UnOp::Neg => Some(v.wrapping_neg()),
                     UnOp::BitNot => Some(!v),
-                    UnOp::LogNot => Some((v == 0) as i64),
                     UnOp::Renormalize { .. } => Some(crate::c5::vm::eval::eval_extend(
                         v,
                         super::access::load_kind_for(*ty, self.target),
@@ -641,7 +639,7 @@ impl<'a> Walker<'a> {
             // range, which the signed convert would render negative;
             // narrower unsigned types fit it zero-extended.
             let stripped = strip_unsigned(src_ty);
-            let unsigned_64 = (src_ty & UNSIGNED_BIT) != 0
+            let unsigned_64 = is_unsigned_ty(src_ty)
                 && (stripped == Ty::Long as i64 || stripped == Ty::LongLong as i64);
             let to_float = is_float_ty(to_ty);
             // Fold a constant operand to the converted FP constant.
@@ -678,7 +676,7 @@ impl<'a> Walker<'a> {
             // the signed truncate saturates, so it takes the unsigned
             // converter, widening a `float` source to f64 for it.
             let stripped_to = strip_unsigned(to_ty);
-            let target_unsigned_64 = (to_ty & UNSIGNED_BIT) != 0
+            let target_unsigned_64 = is_unsigned_ty(to_ty)
                 && (stripped_to == Ty::Long as i64 || stripped_to == Ty::LongLong as i64);
             if target_unsigned_64 {
                 let d = b.fp_widen_to_f64(v);

@@ -1,7 +1,7 @@
 //! C11 7.17 atomic operations and the read-modify-write place a
 //! `++` / `--` / `op=` lvalue resolves to.
 
-use super::access::{load_kind_for, load_place, store_kind_for, store_kind_width, store_place};
+use super::access::{load_kind_for, load_place, store_kind_for, store_place};
 use super::bitfield::{extract_bitfield, merge_into_bitfield};
 use super::types::{is_float_ty, is_floating_scalar, type_size_bytes};
 use super::*;
@@ -499,8 +499,8 @@ impl<'a> Walker<'a> {
         if target_size == 0 || target_size >= 8 {
             return v;
         }
-        let source_unsigned = (src_ty & UNSIGNED_BIT) != 0;
-        let target_unsigned = (to_ty & UNSIGNED_BIT) != 0;
+        let source_unsigned = is_unsigned_ty(src_ty);
+        let target_unsigned = is_unsigned_ty(to_ty);
         if target_unsigned {
             let mask: i64 = match target_size {
                 1 => 0xff,
@@ -580,7 +580,7 @@ impl<'a> Walker<'a> {
         // The atomic instruction defines only the low `rs` bytes of the
         // prior value; canonicalize the rest per C99 6.3.1.3. `int` and
         // `long` are 4 bytes on LLP64, so every sub-8-byte width needs this.
-        if (elem_ty & UNSIGNED_BIT) != 0 {
+        if is_unsigned_ty(elem_ty) {
             let mask: i64 = (1i64 << (rs as i64 * 8)) - 1;
             b.binop_imm(BinOp::And, v, mask)
         } else {
@@ -699,7 +699,10 @@ impl<'a> Walker<'a> {
             return Ok(RmwPlace::Slot(*val));
         }
         let addr = self.walk_expr_lvalue(b, lvalue)?;
-        let align = self.lvalue_align(lvalue, store_kind_width(store_kind_for(ty, self.target)));
+        let align = self.lvalue_align(
+            lvalue,
+            u32::from((store_kind_for(ty, self.target)).object_bytes()),
+        );
         Ok(RmwPlace::Addr { addr, seg, align })
     }
 }
@@ -764,7 +767,7 @@ impl RmwPlace {
     }
 
     /// [`Self::store`] of a value whose overflow is undefined when `nsw`,
-    /// which a local slot records (see [`Inst::StoreLocal`]).
+    /// which a local slot records (see [`Inst::StoreLocal`](crate::c5::ir::Inst::StoreLocal)).
     pub(super) fn store_marked(
         &self,
         b: &mut SsaBuilder,

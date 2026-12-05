@@ -26,18 +26,9 @@ Disassembly of section .text:
                	int3
 
 <steps>:
-               	xorl	%eax, %eax
-               	leaq	-<rip>, %rcx # <addr>
-               	movl	$0x9, %edx
-               	testq	%rcx, %rcx
-               	cmovneq	%rdx, %rax
+               	movl	$0x9, %eax
                	retq
 
 <main>:
-               	leaq	-<rip>, %rax # <addr>
-               	xorl	%ecx, %ecx
-               	movl	$0x1, %edx
-               	testq	%rax, %rax
-               	movq	%rdx, %rax
-               	cmovneq	%rcx, %rax
+               	xorl	%eax, %eax
                	retq

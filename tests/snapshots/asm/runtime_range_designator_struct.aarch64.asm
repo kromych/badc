@@ -187,9 +187,10 @@ Disassembly of section .text:
                	add	x2, x0, #0x10
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x2]
-               	add	x2, x0, #0x20
+               	add	x3, x0, #0x20
                	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x2]
+               	stp	x16, x17, [x3]
+               	stp	xzr, xzr, [x2]
                	ldrsw	x0, [x1, #0x20]
                	add	x0, x0, #0x1
                	str	w0, [x1, #0x20]

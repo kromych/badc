@@ -229,6 +229,58 @@ impl<'a> LdsLinker<'a> {
                     wr32(buf, site, insn | (imm << 10));
                 }
             }
+            other if rt::aarch64_tprel_field(other).is_some() => {
+                use crate::c5::codegen::aarch64::patch;
+                let Some(field) = rt::aarch64_tprel_field(other) else {
+                    return;
+                };
+                let Some(v) = self.resolve_local_exec_tls(
+                    sa,
+                    &rt::aarch64_reloc_desc(r.rtype),
+                    &name(),
+                    errors,
+                ) else {
+                    return;
+                };
+                let word = rd32(buf, site);
+                let patched = match field {
+                    rt::TprelField::Add { hi, check } => {
+                        let shift = if hi { 12 } else { 0 };
+                        if check && !(0..1i64 << (shift + 12)).contains(&v) {
+                            errors.push(format!(
+                                "{} overflow against `{}' (0x{v:x})",
+                                rt::aarch64_reloc_desc(r.rtype),
+                                name()
+                            ));
+                        }
+                        (word & !(0xfff << 10)) | ((((v >> shift) & 0xfff) as u32) << 10)
+                    }
+                    rt::TprelField::Movw(group, signed, check) => {
+                        if let Some(bits) = check
+                            && !patch::movw_fits(v, bits, signed)
+                        {
+                            errors.push(format!(
+                                "{} overflow against `{}' (0x{v:x})",
+                                rt::aarch64_reloc_desc(r.rtype),
+                                name()
+                            ));
+                        }
+                        patch::movw_word(word, group, signed, v)
+                    }
+                    rt::TprelField::Ldst(scale) => {
+                        let in_page = v & 0xfff;
+                        if in_page % scale as i64 != 0 {
+                            errors.push(format!(
+                                "{} misaligned offset 0x{in_page:x} (align {scale}) against `{}'",
+                                rt::aarch64_reloc_desc(r.rtype),
+                                name()
+                            ));
+                        }
+                        (word & !(0xfff << 10)) | (((in_page / scale as i64) as u32) << 10)
+                    }
+                };
+                wr32(buf, site, patched);
+            }
             0 => {}
             other => {
                 errors.push(format!(

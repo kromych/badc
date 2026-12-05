@@ -710,7 +710,7 @@ impl Preprocessor {
     /// `#pragma intrinsic("name")` -- tag the named callable
     /// symbol as a compiler-builtin intrinsic. At
     /// declaration time the frontend stamps the matching
-    /// `Symbol::intrinsic` field with the [`Intrinsic`]
+    /// `Symbol::intrinsic` field with the [`Intrinsic`](crate::c5::op::Intrinsic)
     /// discriminant from `op.rs`, and the call-site lowering
     /// emits an `Inst::Intrinsic` instead of a regular call +
     /// stack-cleanup sequence. The C11 7.17 atomic operations use the

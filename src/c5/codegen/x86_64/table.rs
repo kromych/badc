@@ -5,12 +5,10 @@
 //! `tools/gen_isa.py`); this module interprets a form against concrete
 //! operands to produce machine bytes. It is the single encoder shared by the
 //! GP / system surface: the general-instruction lowering and the extended
-//! inline-asm path resolve their operands to [`Opnd`]s and call [`encode`].
+//! inline-asm path resolve their operands to [`Opnd`]s and call [`encode`](super::asm::encode).
 //!
 //! Operand order is Intel (`dst, src`), matching the database signatures. The
 //! caller passes operands already resolved to architectural register numbers.
-
-#![allow(dead_code)] // Catalog breadth runs ahead of lowering coverage.
 
 use alloc::format;
 use alloc::string::String;
@@ -122,6 +120,8 @@ pub(crate) enum Map {
     Legacy,
     Op0F,
     Op0F38,
+    /// `tools/gen_isa.py` emits this map; no cataloged form is in it yet.
+    #[allow(dead_code)]
     Op0F3A,
 }
 
@@ -137,6 +137,9 @@ pub(crate) enum RexW {
     /// 64-bit is the default operand size in long mode; never set REX.W
     /// (push/pop/call/jmp/leave/ret group).
     Default64,
+    /// The register is 64-bit in long mode and 32-bit outside it whatever the
+    /// operand-size attribute; neither REX.W nor `66` (`vmread`, `invpcid`).
+    ModeWidth,
 }
 
 /// Source of the `ModRM.reg` field.
@@ -179,9 +182,18 @@ pub(crate) struct Form {
     /// Index of the immediate operand, or `255` when the immediate is implicit
     /// (the `1` of a shift-by-one form).
     pub imm_op: u8,
+    /// A second immediate, the operand after `imm_op`, emitted after the
+    /// first (`enter`'s nesting level).
+    pub imm2: Option<ImmC>,
+    /// The form exists only in 16- and 32-bit mode.
+    pub legacy: bool,
+    /// The width an operandless form's implicit registers fix when its
+    /// opcode has members at other widths (`cwde` beside `cbw` and `cdqe`),
+    /// or 0.
+    pub width: u8,
 }
 
-/// A resolved operand handed to [`encode`]. Register numbers are architectural
+/// A resolved operand handed to [`encode`](super::asm::encode). Register numbers are architectural
 /// (0..16). Memory is a `disp(%base, %index, scale)` form: `base` holds the
 /// address, `disp` is a byte displacement (0 for the bare form), and an optional
 /// scaled `index` selects a SIB encoding (`scale` in {1,2,4,8}).
@@ -284,6 +296,9 @@ pub(crate) fn unsized_memory_width(name: &str, mode: Mode) -> Option<u8> {
     if memory_forms(name).any(|f| f.rexw == RexW::Default64) {
         return Some(mode.stack_opsize());
     }
+    if memory_forms(name).any(|f| f.rexw == RexW::ModeWidth) {
+        return Some(mode_width(mode));
+    }
     if mask.is_power_of_two() {
         return Some(mask);
     }
@@ -341,36 +356,62 @@ fn imm_field_bytes(c: ImmC, opw: u8) -> Option<u8> {
 /// promoted 64-bit operand size; in every other mode the group follows the
 /// mode default, which is the `v` class.
 fn eff_w(w: W, rexw: RexW, mode: Mode) -> W {
-    if mode != Mode::Bits64 && rexw == RexW::Default64 && w == W::Q {
-        W::V
-    } else {
-        w
+    match rexw {
+        RexW::Default64 if mode != Mode::Bits64 && w == W::Q => W::V,
+        RexW::ModeWidth if mode != Mode::Bits64 && w == W::Q => W::L,
+        _ => w,
     }
 }
 
-/// A leading `66` on a legacy-map form is the operand-size prefix selecting
-/// the 16-bit member, not a mandatory prefix: the mode decides whether it is
-/// emitted. Mandatory `66` only occurs on the escape maps.
-fn legacy66(f: &Form) -> bool {
-    f.map == Map::Legacy && f.pp.first() == Some(&0x66)
+/// The operand width of a [`RexW::ModeWidth`] form in `mode`.
+fn mode_width(mode: Mode) -> u8 {
+    if mode == Mode::Bits64 { 8 } else { 4 }
+}
+
+/// The catalog's and the supplement's forms of `mnem`.
+fn forms_of(mnem: Mnem) -> impl Iterator<Item = &'static Form> {
+    let forms = super::isa_x86_table::FORMS;
+    let start = forms.partition_point(|f| f.mnem < mnem);
+    let generated = forms[start..].iter().take_while(move |f| f.mnem == mnem);
+    generated.chain(FORMS_SUPPLEMENT.iter().filter(move |f| f.mnem == mnem))
+}
+
+/// Whether `f`'s leading `66` is the operand size of a 16-bit member rather
+/// than a mandatory prefix: always in the one-byte map, and in an escape map
+/// when a member under the same opcode and other prefixes goes without it
+/// (`lss r16` / `lss r32`, `66 0F B2` / `0F B2`), unlike the `66` every
+/// `invpcid` member carries.
+fn opsize66(f: &Form) -> bool {
+    f.pp.first() == Some(&0x66)
+        && (f.map == Map::Legacy
+            || forms_of(f.mnem).any(|g| {
+                g.pp == &f.pp[1..]
+                    && g.map == f.map
+                    && g.opcode == f.opcode
+                    && g.plus_r == f.plus_r
+                    && g.reg == f.reg
+            }))
 }
 
 /// Whether the operand-size prefix selects the form's operand width even
 /// though no slot carries the `v` class. The catalog pins a width the
 /// architecture leaves to that class in three places: an extending move's
-/// destination (`movzx r32, r/m16`), a fixed accumulator wider than a byte
+/// destination (`movzx r32, r/m16`; under a mandatory `F2` / `F3`, as for
+/// `crc32 r32, r/m8`, REX.W alone selects it), a fixed accumulator wider than a byte
 /// (`in eax, dx`), and a register-in-opcode group whose members differ only
 /// by operand size (`B8+rd mov`, whose immediate width follows it, so the
 /// catalog splits the group into `iw` / `id` / `iq` members). All three
 /// name the operation width.
 fn pinned_width(f: &Form) -> bool {
-    let slot = |p: Option<&OpPat>| match p {
-        Some(&(OpPat::Reg(w) | OpPat::Rm(w) | OpPat::Mem(w))) => wbytes(w, 0),
-        _ => None,
+    // A `y` destination (`movsx ry, r/m16`) is at least 32 bits.
+    let dst = match f.ops.first() {
+        Some(&OpPat::Reg(W::Y)) => Some(4),
+        p => slot_width(p),
     };
     let extends = matches!(f.reg, RegField::FromOp(0))
         && f.rm == 1
-        && matches!((slot(f.ops.first()), slot(f.ops.get(1))), (Some(a), Some(b)) if a > b);
+        && matches!((dst, slot_width(f.ops.get(1))), (Some(a), Some(b)) if a > b)
+        && !f.pp.iter().any(|&p| matches!(p, 0xF2 | 0xF3));
     extends
         || f.ops
             .iter()
@@ -379,6 +420,34 @@ fn pinned_width(f: &Form) -> bool {
             && f.ops
                 .iter()
                 .any(|p| matches!(p, OpPat::Reg(W::Wd | W::L | W::Q))))
+}
+
+/// The width a register / memory slot binds, or `None` for another slot or
+/// a width the operand size leaves open.
+fn slot_width(p: Option<&OpPat>) -> Option<u8> {
+    match p {
+        Some(&(OpPat::Reg(w) | OpPat::Rm(w) | OpPat::Mem(w))) => wbytes(w, 0),
+        _ => None,
+    }
+}
+
+/// Whether the operand size selects the width of `f`'s r/m source alone: a
+/// member under the same opcode with the same destination reads a 16-bit
+/// r/m and carries the `66` (`crc32 r32, r/m16` beside `r32, r/m32`).
+fn source_sized(f: &Form) -> bool {
+    let (Some(dst), Some(4)) = (
+        slot_width(f.ops.first()),
+        slot_width(f.ops.get(f.rm as usize)),
+    ) else {
+        return false;
+    };
+    f.rm != 0
+        && forms_of(f.mnem).any(|g| {
+            same_opcode(f, g)
+                && opsize66(g)
+                && slot_width(g.ops.first()) == Some(dst)
+                && slot_width(g.ops.get(g.rm as usize)) == Some(2)
+        })
 }
 
 /// The single width every sized register/memory slot of a form binds, or
@@ -411,7 +480,7 @@ fn uniform_width(f: &Form) -> Option<u8> {
 /// operand-size prefix, not a mandatory one, so it is left out of the
 /// identity: it is what distinguishes the members being compared.
 fn same_opcode(a: &Form, b: &Form) -> bool {
-    let mandatory = |f: &Form| if legacy66(f) { &f.pp[1..] } else { f.pp };
+    let mandatory = |f: &Form| if opsize66(f) { &f.pp[1..] } else { f.pp };
     a.map == b.map
         && a.opcode == b.opcode
         && a.plus_r == b.plus_r
@@ -435,13 +504,7 @@ fn width_class_spelled_out(f: &Form) -> bool {
     let Some(w @ (2 | 4)) = uniform_width(f) else {
         return false;
     };
-    let forms = super::isa_x86_table::FORMS;
-    let start = forms.partition_point(|g| g.mnem < f.mnem);
-    let group = forms[start..]
-        .iter()
-        .take_while(|g| g.mnem == f.mnem)
-        .chain(FORMS_SUPPLEMENT.iter().filter(|g| g.mnem == f.mnem))
-        .filter(|g| same_opcode(f, g));
+    let group = forms_of(f.mnem).filter(|g| same_opcode(f, g));
     let mut widths = 0u32;
     let mut marked = false;
     for g in group {
@@ -669,18 +732,40 @@ fn reg_num(o: Opnd) -> u8 {
 /// emitter appends the finished bytes to its output, and shortest-wins compares
 /// candidates on the stack.
 #[derive(Clone, Copy)]
-struct InsnBuf {
+pub(crate) struct InsnBuf {
     data: [u8; 15],
     len: u8,
 }
 
 impl InsnBuf {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         InsnBuf {
             data: [0; 15],
             len: 0,
         }
     }
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.data[..self.len as usize]
+    }
+}
+
+/// Where an encoder writes an instruction's bytes: a heap buffer, or the
+/// fixed one an instruction fits in.
+pub(crate) trait Bytes {
+    fn push(&mut self, b: u8);
+    fn extend_from_slice(&mut self, bs: &[u8]);
+}
+
+impl Bytes for Vec<u8> {
+    fn push(&mut self, b: u8) {
+        Vec::push(self, b);
+    }
+    fn extend_from_slice(&mut self, bs: &[u8]) {
+        Vec::extend_from_slice(self, bs);
+    }
+}
+
+impl Bytes for InsnBuf {
     fn push(&mut self, b: u8) {
         self.data[self.len as usize] = b;
         self.len += 1;
@@ -689,9 +774,6 @@ impl InsnBuf {
         let n = self.len as usize;
         self.data[n..n + bs.len()].copy_from_slice(bs);
         self.len += bs.len() as u8;
-    }
-    fn as_slice(&self) -> &[u8] {
-        &self.data[..self.len as usize]
     }
 }
 
@@ -836,6 +918,7 @@ fn describe_operands(ops: &[Opnd]) -> String {
 /// that match, the shortest encoding is chosen (ties broken by catalog
 /// order), which deterministically reproduces the assembler's preference for
 /// the `83 /r` imm8 short form, the accumulator immediate forms, and the like.
+#[cfg(test)]
 pub(crate) fn encode(
     mnem: Mnem,
     width_override: Option<u8>,
@@ -868,14 +951,18 @@ pub(crate) fn encode_in(
         ));
     }
     let (best, matched) = encode_best(mnem, width_override, ops, mode, addr);
+    let name = mnem.name();
     match best {
         Some((b, _)) => Ok(b.as_slice().to_vec()),
+        None if mode == Mode::Bits64 && forms_of(mnem).all(|f| f.legacy) => Err(format!(
+            "inline asm: `{name}` has no encoding in 64-bit mode"
+        )),
         None if matched => Err(format!(
-            "inline asm: `{mnem:?}` operand form not encodable ({})",
+            "inline asm: `{name}` operand form not encodable ({})",
             describe_operands(ops)
         )),
         None => Err(format!(
-            "inline asm: no encoding for `{mnem:?}` with these operands ({})",
+            "inline asm: no encoding for `{name}` with these operands ({})",
             describe_operands(ops)
         )),
     }
@@ -941,19 +1028,25 @@ fn encode_best(
     mode: Mode,
     addr: u8,
 ) -> (Option<(InsnBuf, u8)>, bool) {
-    let forms = super::isa_x86_table::FORMS;
-    let start = forms.partition_point(|f| f.mnem < mnem);
     let mut best: Option<(InsnBuf, u8)> = None;
     let mut matched = false;
-    let generated = forms[start..].iter().take_while(|f| f.mnem == mnem);
-    let supplemental = FORMS_SUPPLEMENT.iter().filter(|f| f.mnem == mnem);
-    for f in generated.chain(supplemental) {
-        let (opw, opw_known) = form_width(f, ops, width_override, mode);
-        if !form_matches(f, ops, opw, opw_known, mode, width_override) {
+    for f in forms_of(mnem) {
+        if f.legacy && mode == Mode::Bits64 {
+            continue;
+        }
+        let width = width_override.or((f.width != 0).then_some(f.width));
+        let (opw, opw_known) = form_width(f, ops, width, mode);
+        if !form_matches(f, ops, opw, opw_known, mode, width_override)
+            || !states_a_register(f, ops, width_override)
+        {
             continue;
         }
         matched = true;
-        let imm = f.imm.and_then(|c| imm_field_bytes(c, opw)).unwrap_or(0);
+        let imm = [f.imm, f.imm2]
+            .into_iter()
+            .flatten()
+            .map(|c| imm_field_bytes(c, opw).unwrap_or(0))
+            .sum::<u8>();
         if let Ok(buf) = encode_form(f, ops, opw, opw_known, mode, addr)
             && best.is_none_or(|(b, bi)| (buf.len, imm) < (b.len, bi))
         {
@@ -961,6 +1054,22 @@ fn encode_best(
         }
     }
     (best, matched)
+}
+
+/// Whether a stated width is that of a register the form's general-register
+/// slots hold, when they hold any: `addw %al, %bl` is no `add`. A fixed
+/// register slot (the `%cl` count, the `%dx` port) is not sized by it.
+fn states_a_register(f: &Form, ops: &[Opnd], width: Option<u8>) -> bool {
+    let Some(w) = width else {
+        return true;
+    };
+    let mut regs = f.ops.iter().zip(ops).filter_map(|(p, o)| match (p, o) {
+        (OpPat::Reg(_) | OpPat::Rm(_), Opnd::Reg { width, .. }) => Some(*width),
+        (OpPat::Reg(_) | OpPat::Rm(_), Opnd::HighByteReg(_)) => Some(1),
+        _ => None,
+    });
+    let first = regs.next();
+    first.is_none() || first.into_iter().chain(regs).any(|r| r == w)
 }
 
 /// Forms the external instruction database omits, encoded by the same
@@ -1014,6 +1123,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: Some(ImmC::Ib),
         imm_op: 2,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Ret,
@@ -1028,6 +1140,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: Some(ImmC::Iw),
         imm_op: 0,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Retf,
@@ -1042,6 +1157,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: Some(ImmC::Iw),
         imm_op: 0,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Inc,
@@ -1056,6 +1174,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lea,
@@ -1070,6 +1191,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Dec,
@@ -1084,6 +1208,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lsl,
@@ -1098,6 +1225,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lsl,
@@ -1112,6 +1242,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lar,
@@ -1126,6 +1259,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lar,
@@ -1140,6 +1276,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Verr,
@@ -1154,6 +1293,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Verw,
@@ -1168,6 +1310,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lldt,
@@ -1182,6 +1327,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Ltr,
@@ -1196,6 +1344,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Sldt,
@@ -1210,6 +1361,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Str,
@@ -1224,6 +1378,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Smsw,
@@ -1238,6 +1395,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lmsw,
@@ -1252,6 +1412,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Ud0,
@@ -1266,6 +1429,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Ud0,
@@ -1280,6 +1446,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Ud1,
@@ -1294,6 +1463,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Ud1,
@@ -1308,6 +1480,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lsl,
@@ -1322,6 +1497,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lsl,
@@ -1336,6 +1514,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lar,
@@ -1350,6 +1531,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Lar,
@@ -1364,6 +1548,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Vmload,
@@ -1378,6 +1565,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Vmsave,
@@ -1392,6 +1582,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Vmrun,
@@ -1406,6 +1599,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Invlpga,
@@ -1420,6 +1616,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Skinit,
@@ -1434,6 +1633,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Umwait,
@@ -1452,6 +1654,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 2,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
     Form {
         mnem: Mnem::Tpause,
@@ -1470,6 +1675,9 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 2,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
+        width: 0,
     },
 ];
 
@@ -1509,7 +1717,7 @@ fn encode_form(
     // the catalog spells the same opcode at another width; a legacy-map form
     // carrying `66` in `pp` is the 16-bit member of such a class, so the
     // prefix comes from this rule instead of from `pp`.
-    let pp66 = legacy66(f);
+    let pp66 = opsize66(f);
     let has_v = f.ops.iter().any(|&p| {
         matches!(
             mode_pat(p, f, opw, mode),
@@ -1517,10 +1725,10 @@ fn encode_form(
         )
     });
     let fopw = if pp66 { 2 } else { opw };
-    let dflt = if f.rexw == RexW::Default64 {
-        mode.stack_opsize()
-    } else {
-        mode.opsize()
+    let dflt = match f.rexw {
+        RexW::Default64 => mode.stack_opsize(),
+        RexW::ModeWidth => mode_width(mode),
+        _ => mode.opsize(),
     };
     // The stack / near-branch group encodes 16- and 64-bit operands in long
     // mode and 16- and 32-bit ones elsewhere.
@@ -1544,6 +1752,7 @@ fn encode_form(
         || pp66
         || desc_table
         || pinned_width(f)
+        || source_sized(f)
         || (opw_known && (f.ops.is_empty() || f.rexw == RexW::Default64))
         || (selects && width_class_spelled_out(f));
     if sized && selects {
@@ -1572,7 +1781,7 @@ fn encode_form(
 
     // REX computation.
     let w = match f.rexw {
-        RexW::W0 | RexW::Default64 => false,
+        RexW::W0 | RexW::Default64 | RexW::ModeWidth => false,
         RexW::W1 => !self_xchg,
         RexW::ByWidth => opw == 8,
     };
@@ -1719,6 +1928,12 @@ fn encode_form(
                 code.extend_from_slice(&val.to_le_bytes()[..n as usize]);
             }
             _ => emit_imm(&mut code, c, val, opw),
+        }
+    }
+    if let Some(c) = f.imm2 {
+        match ops.get(f.imm_op as usize + 1) {
+            Some(&Opnd::Imm(v)) => emit_imm(&mut code, c, v, opw),
+            _ => return Err(String::from("inline asm: immediate operand expected")),
         }
     }
     Ok(code)

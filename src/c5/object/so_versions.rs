@@ -23,6 +23,10 @@
 //! decision; `libc/versions/minimums.txt` records which definition
 //! that is for every symbol in that position, and why.
 
+use crate::c5::object::elf_abi::{
+    SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERSYM, VER_NDX_GLOBAL, VER_NDX_LOCAL,
+};
+
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -47,11 +51,6 @@ pub fn manifest_version(machine: Machine, soname: &str, symbol: &str) -> Option<
     Some(table[at].2).filter(|v| !v.is_empty())
 }
 
-const SHT_DYNSYM: u32 = 11;
-const SHT_GNU_VERDEF: u32 = 0x6fff_fffd;
-const SHT_GNU_VERSYM: u32 = 0x6fff_ffff;
-const VER_NDX_LOCAL: u16 = 0;
-const VER_NDX_GLOBAL: u16 = 1;
 const VERSYM_HIDDEN: u16 = 0x8000;
 const VERSYM_VERSION: u16 = 0x7fff;
 const VERDEF_SIZE: usize = 20;

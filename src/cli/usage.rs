@@ -1,4 +1,6 @@
-pub(crate) const USAGE: &str = "\
+macro_rules! base_usage {
+    () => {
+        "\
 usage: badc [options] <input...> [program-args...]
        badc [options] -    [program-args...]   (read source from stdin)
        cat foo.c | badc [options]              (same -- stdin auto-detected
@@ -153,7 +155,8 @@ Multi-TU knobs:
   --ld <args>              As the first argument: run the GNU ld
                            surface on the rest, as badc does when named
                            `ld` / `*-ld`.
-  --sysroot=<dir>          The root holding the target's headers and
+  --sysroot=<dir>, -isysroot <dir>
+                           The root holding the target's headers and
                            libraries. Its standard include directories
                            are probed after the bundled headers, its
                            standard library directories after -L. For
@@ -229,7 +232,7 @@ Multi-TU knobs:
                            one, as link.exe infers.
   -mwindows, -mconsole     --subsystem=windows / console.
   --jobs N, -jN            Compile independent `.c` sources
-                           concurrently in up to 2*N worker threads
+                           concurrently in up to N worker threads
                            (capped at the source count). Output is
                            byte-identical to a sequential build and
                            diagnostics stay grouped per source in
@@ -278,7 +281,8 @@ Compile knobs:
                            executable unless it binds a shared-library
                            symbol.
 
-  --target=<spec>          Pick the binary format (one of
+  --target=<spec>, -target <spec>
+                           Pick the binary format (one of
                            macos-aarch64, linux-aarch64, linux-x64,
                            windows-x64, windows-arm64). Defaults to
                            the host. --interp compiles for the target
@@ -515,6 +519,13 @@ Compile knobs:
                            default.
   -fno-unroll-loops        Keep -O from fully unrolling constant-trip
                            loops. -funroll-loops restores the default.
+  -fno-tree-vectorize      Disable -O loop and straight-line (SLP)
+                           auto-vectorization; -ftree-vectorize,
+                           -f(no-)tree-loop-vectorize, and
+                           -f(no-)tree-slp-vectorize toggle each part.
+  -fno-strict-aliasing     Accepted; badc makes no type-based aliasing
+                           assumption.
+  -fno-fast-math           Sets an earlier -ffp-contract=fast back to on.
   -fPIC, -fpic             Emit a position-independent `-c` object: a
   -fPIE, -fpie             switch table takes the label-difference form,
                            so no absolute relocation reaches the object.
@@ -749,4 +760,70 @@ Mutually exclusive: --interp / --jit / --shared /
 --list-symbols / --dump-headers / --install all pick the output
 mode; only one applies. --track-pointers and --trace require
 --interp. -o has no effect under --interp / --list-symbols /
---dump-headers / --install.";
+--dump-headers / --install."
+    };
+}
+
+#[cfg(feature = "modula2")]
+macro_rules! m2_usage {
+    () => {
+        "
+
+Modula-2 options (the `modula2` feature):
+  .mod / .MOD / .m2 / .mi  A Modula-2 program or implementation module.
+  .def / .DEF / .md        A Modula-2 definition module, when the file starts
+                           with DEFINITION MODULE or FOREIGN MODULE; another
+                           `.def` is a module-definition file for the linker.
+  -x modula2 | m2 | modula2-iso | modula2-pim
+                           Take the inputs after it as Modula-2 sources, in
+                           the dialect named.
+  --m2-dialect=iso|pim     The dialect: ISO/IEC 10514-1 (the default) or PIM.
+  --m2-dialect=gm2-iso|gm2-pim
+                           Either dialect with the GNU Modula-2 extensions.
+  --m2-no-stdlib           Load no bundled library module.
+  --m2-checks              The runtime checks (the default).
+  --m2-no-checks           No index, range, NIL or division checks.
+  -I <dir>                 Search <dir> for imported .def / .mod / .md / .mi."
+    };
+}
+
+#[cfg(not(feature = "modula2"))]
+macro_rules! m2_usage {
+    () => {
+        ""
+    };
+}
+
+#[cfg(feature = "c3")]
+macro_rules! c3_usage {
+    () => {
+        "
+
+C3 options (the `c3` feature; `.c3` and `.c3i` inputs are C3 sources):
+  -x c3 | c3i              Take the inputs after it as C3 sources.
+  --c3-no-stdlib           Load no bundled C3 standard library module.
+  --c3-stdlib=<dir>        Load the C3 standard library from <dir> instead
+                           of the bundled modules.
+  --c3-lib=<path>          Attach a `.c3l` library directory (with an
+                           optional `manifest.json`).
+  --c3-project=<path>      Build or run the C3 project a `project.json`
+                           directory or manifest describes.
+  --c3-target=<name>       The target entry of `project.json` to build.
+  --c3-checks              Runtime bounds and unwrap checks (default).
+  --c3-no-checks           No runtime bounds or unwrap checks.
+  --c3-test                Synthesize a `main` that runs every `@test`
+                           function.
+  --compiler-rt-module=<name>
+                           The compiler runtime module, which c3c
+                           restricts (thread locals, initializers)."
+    };
+}
+
+#[cfg(not(feature = "c3"))]
+macro_rules! c3_usage {
+    () => {
+        ""
+    };
+}
+
+pub(crate) const USAGE: &str = concat!(base_usage!(), m2_usage!(), c3_usage!());

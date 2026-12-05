@@ -226,9 +226,6 @@ Disassembly of section .text:
                	orq	%rax, %rbx
                	movl	$0x1, %edi
                	callq	<addr>
-               	cmpl	$0x9, %eax
-               	movl	$0x1, %eax
-               	jne	<addr>
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x2, %eax
                	setne	%al

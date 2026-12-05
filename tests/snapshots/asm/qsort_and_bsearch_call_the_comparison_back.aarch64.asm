@@ -133,20 +133,44 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	bl	<addr>
-               	mov	x1, #0x7                // =7
+               	mov	x4, #0x7                // =7
                	mov	x0, #0x0                // =0
-               	mov	x3, #0x3039             // =12345
-               	mov	x4, #0x4e6d             // =20077
-               	movk	x4, #0x41c6, lsl #16
-               	sub	x5, x29, #0x140
-               	mul	x1, x1, x4
-               	add	x1, x1, x3
-               	add	x2, x5, x0, lsl #3
-               	mov	w6, w1
+               	mov	x1, #0x3039             // =12345
+               	mov	x2, #0x4e6d             // =20077
+               	movk	x2, #0x41c6, lsl #16
+               	sub	x3, x29, #0x140
+               	mul	x4, x4, x2
+               	add	x4, x4, x1
+               	add	x5, x3, x0, lsl #3
+               	mov	w6, w4
                	ubfx	x6, x6, #16, #2
-               	str	w6, [x2]
-               	str	w0, [x2, #0x4]
-               	add	x0, x0, #0x1
+               	str	w6, [x5]
+               	str	w0, [x5, #0x4]
+               	add	x5, x0, #0x1
+               	mul	x4, x4, x2
+               	add	x4, x4, x1
+               	add	x6, x3, x5, lsl #3
+               	mov	w7, w4
+               	ubfx	x7, x7, #16, #2
+               	str	w7, [x6]
+               	str	w5, [x6, #0x4]
+               	add	x5, x0, #0x2
+               	mul	x4, x4, x2
+               	add	x4, x4, x1
+               	add	x6, x3, x5, lsl #3
+               	mov	w7, w4
+               	ubfx	x7, x7, #16, #2
+               	str	w7, [x6]
+               	str	w5, [x6, #0x4]
+               	add	x5, x0, #0x3
+               	mul	x4, x4, x2
+               	add	x4, x4, x1
+               	add	x6, x3, x5, lsl #3
+               	mov	w7, w4
+               	ubfx	x7, x7, #16, #2
+               	str	w7, [x6]
+               	str	w5, [x6, #0x4]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x28
                	b.lt	<addr>
                	sub	x21, x29, #0x140

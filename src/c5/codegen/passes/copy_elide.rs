@@ -43,6 +43,7 @@
 //! member cannot.
 
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, ValueId};
+use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -90,9 +91,10 @@ fn run_one(f: &mut FunctionSsa) {
             | Inst::AllocaInit(off) => {
                 named.entry(*off).or_default().push(i);
             }
-            Inst::Call { ret_slot_local, .. }
-            | Inst::CallIndirect { ret_slot_local, .. }
-            | Inst::CallExt { ret_slot_local, .. } => {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { ret_slot_local, .. } = &**call;
                 named.entry(*ret_slot_local).or_default().push(i);
             }
             _ => {}
@@ -115,9 +117,6 @@ fn run_one(f: &mut FunctionSsa) {
                 u.push(usize::MAX);
             }
         });
-        if let Some(u) = users.get_mut(blk.exit_acc as usize) {
-            u.push(usize::MAX);
-        }
     }
 
     let mut redirects: Vec<(usize, ValueId, i64)> = Vec::new();
@@ -200,9 +199,12 @@ fn run_one(f: &mut FunctionSsa) {
     }
     for (call, d) in retargets {
         match &mut f.insts[call] {
-            Inst::Call { ret_slot_local, .. }
-            | Inst::CallIndirect { ret_slot_local, .. }
-            | Inst::CallExt { ret_slot_local, .. } => *ret_slot_local = d,
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { ret_slot_local, .. } = &mut **call;
+                *ret_slot_local = d
+            }
             _ => unreachable!("only a call is retargeted"),
         }
     }
@@ -256,9 +258,6 @@ fn run_one(f: &mut FunctionSsa) {
                 *l = true;
             }
         });
-        if let Some(l) = live.get_mut(blk.exit_acc as usize) {
-            *l = true;
-        }
     }
     for (i, inst) in f.insts.iter_mut().enumerate() {
         if let Inst::LocalAddr(off) = inst
@@ -294,24 +293,13 @@ fn call_writer(
     for &a in named.get(&slot)? {
         let (ret_agg, args) = match f.insts.get(a)? {
             Inst::LocalAddr(_) => continue,
-            Inst::Call {
-                ret_agg,
-                ret_slot_local,
-                args,
-                ..
+            Inst::Call { call: cop, .. }
+            | Inst::CallIndirect { call: cop, .. }
+            | Inst::CallExt { call: cop, .. }
+                if cop.ret_slot_local == slot && call.is_none() =>
+            {
+                (&cop.ret_agg, &cop.args)
             }
-            | Inst::CallIndirect {
-                ret_agg,
-                ret_slot_local,
-                args,
-                ..
-            }
-            | Inst::CallExt {
-                ret_agg,
-                ret_slot_local,
-                args,
-                ..
-            } if *ret_slot_local == slot && call.is_none() => (ret_agg, args),
             _ => return None,
         };
         let whole = match ret_agg {
@@ -349,12 +337,12 @@ fn call_writer(
                     renamed = true;
                 }
                 // The out-pointer, and in no other argument position.
-                Some(Inst::Call { args, .. })
-                | Some(Inst::CallIndirect { args, .. })
-                | Some(Inst::CallExt { args, .. })
+                Some(Inst::Call { call: cop, .. })
+                | Some(Inst::CallIndirect { call: cop, .. })
+                | Some(Inst::CallExt { call: cop, .. })
                     if u == call
                         && out_arg == Some(a as ValueId)
-                        && args.iter().filter(|&&x| x == a as ValueId).count() == 1 =>
+                        && cop.args.iter().filter(|&&x| x == a as ValueId).count() == 1 =>
                 {
                     renamed = true;
                 }
@@ -403,9 +391,10 @@ fn sole_writer(f: &FunctionSsa, d: i64, mcpy: usize) -> bool {
         Inst::Store { addr, .. } | Inst::StoreIndexed { base: addr, .. } => !into(*addr),
         Inst::Mcpy { dst, .. } | Inst::Mzero { dst, .. } => i == mcpy || !into(*dst),
         Inst::StoreLocal { off, .. } => *off != d,
-        Inst::Call { ret_slot_local, .. }
-        | Inst::CallIndirect { ret_slot_local, .. }
-        | Inst::CallExt { ret_slot_local, .. } => *ret_slot_local != d,
+        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
+            let CallOperands { ret_slot_local, .. } = &**call;
+            *ret_slot_local != d
+        }
         _ => true,
     })
 }
@@ -446,7 +435,7 @@ fn slot_stays_put(f: &FunctionSsa, d: i64) -> bool {
 /// of an address formed from it. Computed per slot on demand.
 struct Escapes {
     block_of: Vec<BlockId>,
-    succ: crate::c5::codegen::ssa::mem2reg::SuccGraph,
+    succ: alloc::sync::Arc<crate::c5::codegen::ssa::mem2reg::SuccGraph>,
     done: BTreeMap<i64, Escape>,
 }
 
@@ -467,7 +456,7 @@ impl Escapes {
         }
         Self {
             block_of,
-            succ: crate::c5::codegen::ssa::mem2reg::SuccGraph::new(f),
+            succ: crate::c5::codegen::ssa::mem2reg::SuccGraph::current(f),
             done: BTreeMap::new(),
         }
     }
@@ -579,19 +568,6 @@ fn covers(spans: &[(i64, i64)], size: i64) -> bool {
     at >= size
 }
 
-pub(super) fn store_width(kind: crate::c5::ir::StoreKind) -> i64 {
-    use crate::c5::ir::StoreKind::*;
-    match kind {
-        I8 => 1,
-        I16 => 2,
-        I32 | F32 => 4,
-        I64 | F64 => 8,
-        F80 | F128 | V128 => 16,
-        V256 => 32,
-        V512 => 64,
-    }
-}
-
 /// The plan for the copy at `mcpy`, when the temporary at `slot`
 /// qualifies: its address reaches nothing but the writes it owns and
 /// that copy, every write is in `[start, mcpy)`, and nothing else in the
@@ -642,7 +618,7 @@ fn plan_one(
                     volatile: false,
                     ..
                 }) if *addr == a as ValueId => {
-                    spans.push((off + *disp as i64, store_width(*kind)));
+                    spans.push((off + *disp as i64, i64::from(kind.object_bytes())));
                     writes.push(u);
                     reached = true;
                 }
@@ -751,14 +727,15 @@ mod tests {
             synthetic_base: 1,
             multi_cell_slots: groups,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
-            f32_values: alloc::vec![false; n as usize],
+            f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
-                terminator: Terminator::Return(crate::c5::ir::NO_VALUE),
-                exit_acc: crate::c5::ir::NO_VALUE,
-            }],
-            insts,
+                terminator: Terminator::Return(None),
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -919,14 +896,13 @@ mod tests {
         let mut f = walked(src, name);
         let mut dests: Vec<(usize, i64)> = Vec::new();
         for (i, inst) in f.insts.iter().enumerate() {
-            let Inst::Call {
-                ret_agg: Some(_),
-                ret_slot_local,
-                ..
-            } = inst
-            else {
+            let Inst::Call { call, .. } = inst else {
                 continue;
             };
+            if call.ret_agg.is_none() {
+                continue;
+            }
+            let ret_slot_local = &call.ret_slot_local;
             let dst = f.insts.iter().find_map(|m| match m {
                 Inst::Mcpy { dst, src, .. } if base_of(&f, *src) == Some((*ret_slot_local, 0)) => {
                     base_of(&f, *dst).map(|(d, _)| d)
@@ -938,7 +914,9 @@ mod tests {
         run_one(&mut f);
         dests
             .into_iter()
-            .map(|(i, d)| matches!(f.insts[i], Inst::Call { ret_slot_local, .. } if ret_slot_local == d))
+            .map(
+                |(i, d)| matches!(&f.insts[i], Inst::Call { call, .. } if call.ret_slot_local == d),
+            )
             .collect()
     }
 

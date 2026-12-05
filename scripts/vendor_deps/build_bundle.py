@@ -397,6 +397,47 @@ SOURCES = [
         upstream_sha="50c17baf54cb008f6ce42d50deb4b28050a1aad711636cabd4b241c7e90cc2fd",
         sha_kind="tarball-sha256",
     ),
+    Source(
+        # harec -- the Hare bootstrap compiler (C11). Tag 0.26.3 archive from
+        # SourceHut, pinned by its own sha256.
+        name="harec",
+        version="0.26.3",
+        url="https://git.sr.ht/~sircmpwn/harec/archive/0.26.3.tar.gz",
+        ext=".tar.gz",
+        upstream_sha="524473dd26b27dd9b0ce895d4658d3969ffd646ae7fbc0164b36d6cbe5b5a94e",
+        sha_kind="tarball-sha256",
+    ),
+    Source(
+        # QBE -- the C99 compiler backend harec targets. Release 1.3 tarball,
+        # pinned by its own sha256.
+        name="qbe",
+        version="1.3",
+        url="https://c9x.me/compile/release/qbe-1.3.tar.xz",
+        ext=".tar.xz",
+        upstream_sha="d587905d620dc5e1d2bfa7c2cc642b9b837aa89a3188c6e37b53d756cf66e320",
+        sha_kind="tarball-sha256",
+    ),
+    Source(
+        # hare -- the Hare standard library and build driver (pure Hare). Tag
+        # 0.26.3 archive from SourceHut, pinned by its own sha256.
+        name="hare",
+        version="0.26.3",
+        url="https://git.sr.ht/~sircmpwn/hare/archive/0.26.3.tar.gz",
+        ext=".tar.gz",
+        upstream_sha="dcf1d7153df834715fd9a18cfc5fabf2eb2076db9c46833668d57f2622f8eb19",
+        sha_kind="tarball-sha256",
+    ),
+    Source(
+        # c3c -- the C3 language compiler (no-LLVM C-backend build). Pinned to
+        # master commit 119c67b0 (2026-11-30), which carries the C-backend
+        # Windows and cross-target support beyond 0.8.6.
+        name="c3c",
+        version="20261130",
+        url="https://github.com/c3lang/c3c/archive/119c67b02e88439d42c081fea62d40c727ca8265.tar.gz",
+        ext=".tar.gz",
+        upstream_sha="119c67b02e88439d42c081fea62d40c727ca8265",
+        sha_kind="git",
+    ),
     # Distribution kernel configurations, one per (distribution, architecture)
     # cloud image pinned in demos/linux/packages.py. They are not published
     # anywhere upstream: each is /boot/config-$(uname -r) taken out of the

@@ -13,63 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<big_zero>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x200
-               	sub	x1, x29, #0x200
-               	stp	xzr, xzr, [x1]
-               	stp	xzr, xzr, [x1, #0x10]
-               	stp	xzr, xzr, [x1, #0x20]
-               	stp	xzr, xzr, [x1, #0x30]
-               	stp	xzr, xzr, [x1, #0x40]
-               	stp	xzr, xzr, [x1, #0x50]
-               	stp	xzr, xzr, [x1, #0x60]
-               	stp	xzr, xzr, [x1, #0x70]
-               	stp	xzr, xzr, [x1, #0x80]
-               	stp	xzr, xzr, [x1, #0x90]
-               	stp	xzr, xzr, [x1, #0xa0]
-               	stp	xzr, xzr, [x1, #0xb0]
-               	stp	xzr, xzr, [x1, #0xc0]
-               	stp	xzr, xzr, [x1, #0xd0]
-               	stp	xzr, xzr, [x1, #0xe0]
-               	stp	xzr, xzr, [x1, #0xf0]
-               	stp	xzr, xzr, [x1, #0x100]
-               	stp	xzr, xzr, [x1, #0x110]
-               	stp	xzr, xzr, [x1, #0x120]
-               	stp	xzr, xzr, [x1, #0x130]
-               	stp	xzr, xzr, [x1, #0x140]
-               	stp	xzr, xzr, [x1, #0x150]
-               	stp	xzr, xzr, [x1, #0x160]
-               	stp	xzr, xzr, [x1, #0x170]
-               	stp	xzr, xzr, [x1, #0x180]
-               	stp	xzr, xzr, [x1, #0x190]
-               	stp	xzr, xzr, [x1, #0x1a0]
-               	stp	xzr, xzr, [x1, #0x1b0]
-               	stp	xzr, xzr, [x1, #0x1c0]
-               	stp	xzr, xzr, [x1, #0x1d0]
-               	stp	xzr, xzr, [x1, #0x1e0]
-               	add	x17, x1, #0x1f0
-               	stp	xzr, xzr, [x17]
-               	mov	x0, #0x0                // =0
-               	ldrb	w2, [x1, x0]
-               	cbnz	x2, <addr>
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x200
-               	b.lt	<addr>
-               	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x200
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x0                // =0
-               	add	sp, sp, #0x200
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-
-<seven>:
-               	mov	x0, #0x7                // =7
-               	ret
-
 <label_template>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
@@ -93,14 +36,6 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	bl	<addr>
-               	cbnz	w0, <addr>
-               	mov	x0, #0x5                // =5
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	bl	<addr>
-               	cmp	w0, #0x7
-               	b.ne	<addr>
                	mov	x0, #0x0                // =0
                	bl	<addr>
                	cmp	w0, #0xa
@@ -116,8 +51,5 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x7                // =7
                	ldp	x29, x30, [sp], #0x10
                	ret

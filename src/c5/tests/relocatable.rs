@@ -3,8 +3,10 @@
 //! the round-tripped output (section extents, symbol resolution,
 //! relocation rewriting, script handling).
 
+use crate::c5::object::elf_abi::{EM_AARCH64, STB_GLOBAL, STB_LOCAL};
+
 use crate::c5::linker::relocatable::{
-    EM_AARCH64, EtGroup, EtRel, EtReloc, EtSection, EtSym, EtSymRef, RelinkOptions, glob_match,
+    EtGroup, EtRel, EtReloc, EtSection, EtSym, EtSymRef, RelinkOptions, glob_match,
     link_relocatable, parse_et_rel, parse_module_script,
 };
 use crate::c5::{
@@ -222,9 +224,7 @@ fn asm_label_renames_every_emitted_symbol() {
     // A GNU asm-label is the assembler name of the entity: definitions,
     // undefined references and the relocations against them all carry it,
     // and the identifier reaches the object nowhere.
-    const STB_LOCAL: u8 = 0;
-    const STB_WEAK: u8 = 2;
-    const STV_HIDDEN: u8 = 2;
+    use crate::c5::object::elf_abi::{STB_LOCAL, STB_WEAK, STV_HIDDEN};
     let a = compile_obj(
         "int fn(void) __asm__(\"real_fn\");\n\
          int fn(void) { return 1; }\n\
@@ -308,9 +308,7 @@ fn an_internal_linkage_data_alias_names_its_target() {
     // `static T a __attribute__((alias("t")))` is an additional local name
     // for `t`'s storage: the alias symbol takes `t`'s section, value and
     // size.
-    const STB_LOCAL: u8 = 0;
-    const STB_GLOBAL: u8 = 1;
-    const STT_OBJECT: u8 = 1;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_OBJECT};
     let a = compile_obj(
         "struct id { unsigned v, d, cls; };\n\
          static const struct id tbl[] = { { 1, 2, 3 }, { 0, 0, 0 } };\n\
@@ -1082,8 +1080,7 @@ fn debug_reference_to_a_discarded_object_resolves_to_null() {
 /// share, and every reference lands on a string start.
 #[test]
 fn debug_info_names_reach_a_deduplicated_debug_str() {
-    const SHF_MERGE: u64 = 0x10;
-    const SHF_STRINGS: u64 = 0x20;
+    use crate::c5::object::elf_abi::{SHF_MERGE, SHF_STRINGS};
     let obj = compile_obj_with_debug_info(
         "struct P { int x; int y; };\n\
          int first(struct P *p) { int x = p->x; return x; }\n\
@@ -1688,7 +1685,7 @@ fn comment_section_is_a_mergeable_single_line_identification() {
         want.push(0);
         assert_eq!(
             content, want,
-            ".comment is the version line in GNU as string-pool shape"
+            ".comment is a leading NUL, then the NUL-terminated version line"
         );
         assert!(
             !content.contains(&b'\n'),
@@ -1753,8 +1750,6 @@ fn sym(name: &str, binding: u8, sec: usize, value: u64) -> EtSym {
 
 const SHF_A: u64 = 0x2;
 const SHF_AX: u64 = 0x6;
-const STB_LOCAL: u8 = 0;
-const STB_GLOBAL: u8 = 1;
 const R_X86_64_64: u32 = 1;
 
 /// The relocatable merge deduplicates COMDAT groups on the signature
@@ -1954,7 +1949,7 @@ impl<'a> Img<'a> {
 #[test]
 fn extended_section_numbering_round_trips() {
     const N: usize = 0xff00 + 16;
-    const SHN_XINDEX: u16 = 0xffff;
+    use crate::c5::object::elf_abi::SHN_XINDEX;
     let names: Vec<String> = (0..N).map(|i| alloc::format!(".s{i}")).collect();
     let secs: Vec<(&str, u64, &[u8])> = names
         .iter()

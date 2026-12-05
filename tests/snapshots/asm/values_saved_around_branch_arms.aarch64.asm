@@ -442,7 +442,25 @@ Disassembly of section .text:
                	add	x4, x4, x5, lsr #32
                	and	x4, x4, #0x7
                	strb	w4, [x3, x0]
-               	add	x0, x0, #0x1
+               	add	x4, x0, #0x1
+               	mul	x5, x4, x1
+               	mul	x6, x4, x2
+               	add	x5, x5, x6, lsr #32
+               	and	x5, x5, #0x7
+               	strb	w5, [x3, x4]
+               	add	x4, x0, #0x2
+               	mul	x5, x4, x1
+               	mul	x6, x4, x2
+               	add	x5, x5, x6, lsr #32
+               	and	x5, x5, #0x7
+               	strb	w5, [x3, x4]
+               	add	x4, x0, #0x3
+               	mul	x5, x4, x1
+               	mul	x6, x4, x2
+               	add	x5, x5, x6, lsr #32
+               	and	x5, x5, #0x7
+               	strb	w5, [x3, x4]
+               	add	x0, x0, #0x4
                	cmp	w0, #0xc8
                	b.lt	<addr>
                	mov	x0, #0x4567             // =17767

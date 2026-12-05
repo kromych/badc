@@ -842,6 +842,124 @@ fn undefined_variable_used_in_expression() {
     );
 }
 
+/// A probe that is parsed again stages nothing that survives it: the
+/// literal an initializer pre-scan or a `sizeof` operand probe lexes is
+/// staged by the parse that keeps it, not by the probe as well.
+#[test]
+fn a_probed_literal_is_staged_by_the_parse_alone() {
+    let src = "int g(void) { const char *a[] = { \"scanned-element\" }; return a[0][0]; }\n\
+               struct S { int n; const char *c; };\n\
+               int h(void) { struct S s = { 1, \"struct-element\" }; return s.c[0]; }\n\
+               unsigned long f(void) { return sizeof(\"probed-operand\"); }\n\
+               static char pc[12] = (\"paren-chars\");\n\
+               static char pd[12] = \"plain-chars\";\n\
+               static const char *tp = (\"trailing-op\") + 1;\n\
+               int cp(int v) { return __builtin_constant_p(*\"constant-p-lit\" + v); }\n\
+               int main(void) { return 0; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    let count = |t: &[u8]| program.data.windows(t.len()).filter(|w| *w == t).count();
+    assert_eq!(count(b"scanned-element"), 1);
+    assert_eq!(count(b"struct-element"), 1);
+    assert!(count(b"probed-operand") <= 1);
+    // A parenthesized string initializes an array as the plain one does.
+    assert_eq!(count(b"paren-chars"), count(b"plain-chars"));
+    assert_eq!(count(b"trailing-op"), 1);
+    assert_eq!(count(b"constant-p-lit"), 1);
+}
+
+/// A `__builtin_constant_p` operand in a constant expression is folded and
+/// not evaluated: the literals and compound literals the fold and the skip
+/// past it read, its first token's included, stage no storage.
+#[test]
+fn a_constant_p_operand_stages_no_storage() {
+    let src = "_Static_assert(__builtin_constant_p(\"cp-operand-one\"), \"m\");\n\
+               int k = __builtin_constant_p((int[]){1, 2}[0]) + __builtin_constant_p(*\"cp-operand-two\" + 1);\n\
+               int main(void) { return k - 1; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    for lit in ["cp-operand-one", "cp-operand-two"] {
+        let found = program.data.windows(lit.len()).any(|w| w == lit.as_bytes());
+        assert!(!found, "`{lit}` staged");
+    }
+    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+}
+
+/// A tag an initializer defines -- in a compound literal's or a cast's type
+/// name, or in a statement expression -- is read twice when a pre-scan
+/// rewinds: the second reading is the entity the first made (C99 6.7.2.3),
+/// so the definition is not a redefinition and the `__auto_type` object
+/// and its initializer have one type.
+#[test]
+fn a_tag_a_pre_scan_defined_is_one_entity() {
+    let src = "int f(int x) {\n\
+                   __auto_type t = (struct P { int a; }){ x }.a;\n\
+                   __auto_type s = (struct P2 { int a; }){ x };\n\
+                   struct P2 q = s;\n\
+                   __auto_type e = (enum Q { QA = 3, QB }) x + QB;\n\
+                   int a[] = { 1, (enum S { SA = 7 }) SA };\n\
+                   __auto_type v = ({ struct T { struct U { int b; } u; enum { TA = 5 } k; } \
+                                      w = { { x }, TA }; w; });\n\
+                   __auto_type an = (struct { int z; }){ 2 };\n\
+                   return t + q.a + e + a[1] + SA + v.u.b + v.k + an.z;\n\
+               }\n\
+               int main(void) { return f(1) == 29 ? 0 : 1; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+}
+
+/// An enumeration a pre-scan read in a statement expression whose scope then
+/// closed is read again into the same type: the `__auto_type` object and its
+/// value convert between no two enumerated types.
+#[test]
+fn an_enumeration_a_pre_scan_defined_is_one_type() {
+    let src = "#pragma GCC diagnostic warning \"-Wenum-conversion\"\n\
+               int f(int x) {\n\
+                   __auto_type v = ({ enum E { EA = 4, EB } e = x ? EA : EB; e; });\n\
+                   return (int)v;\n\
+               }\n\
+               int main(void) { return f(1) == 4 && f(0) == 5 ? 0 : 1; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    let warned: Vec<String> = program.warnings.iter().map(|w| w.to_string()).collect();
+    assert!(!warned.iter().any(|w| w.contains("[B3017]")), "{warned:?}");
+    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+}
+
+/// A label and a jump in a statement expression that a pre-scan parses and
+/// rewinds -- the `__auto_type` type probe, the unsized array's element
+/// count -- are the real parse's alone: C99 6.8.1p3 sees each label
+/// defined once, and the computed `goto` reaches only its own labels.
+#[test]
+fn a_pre_scan_leaves_no_label_behind() {
+    let src = "int f(int x) {\n\
+                   __auto_type v = ({ int r = x; if (r) goto out; r = 2; out: r; });\n\
+                   int a[] = { 1, ({ int s = x; if (s) goto done; s = 5; done: s; }) };\n\
+                   __auto_type w = ({ void *p = x ? &&yes : &&no; goto *p; yes: 7; no: 8; });\n\
+                   return v * 100 + a[1] * 10 + w;\n\
+               }\n\
+               int main(void) { return f(3) == 338 && f(0) == 258 ? 0 : 1; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+}
+
+/// The `__auto_type` pre-scan parses the initializer to learn its type
+/// and rewinds: a `static _Thread_local` object its statement expression
+/// defines is the real parse's alone, once in the template, named as if
+/// the pre-scan had not run.
+#[test]
+fn an_auto_type_pre_scan_leaves_no_object_behind() {
+    let src = "int main(void) {\n\
+                   __auto_type n = ({ static _Thread_local int t = 7; t; });\n\
+                   int a[] = { 1, ({ static _Thread_local int u = 9; u; }) };\n\
+                   return n + a[1];\n\
+               }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    assert_eq!(program.tls_data, [7, 0, 0, 0, 9, 0, 0, 0]);
+    let records: Vec<&str> = (program.symbols.iter())
+        .filter(|s| s.defined_here && s.is_thread_local)
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(records, ["t.0", "u.1"]);
+}
+
 #[test]
 fn sizeof_rejects_undeclared_identifier() {
     // C99 6.5.3.4 admits two operand shapes: a parenthesized
@@ -2176,6 +2294,86 @@ fn deep_expression_nesting_is_diagnosed() {
         ")".repeat(n)
     );
     expect_compile_error_on_big_stack(src, "expression nesting too deep");
+}
+
+/// An operator or postfix chain is parsed in a loop, so the nesting limit
+/// does not count it, and its tree is as deep as the chain is long: the
+/// height each node records bounds it, where a walk of the tree overflowed
+/// the stack. An `int` addition takes two levels, a `->` one.
+#[test]
+fn an_operator_chain_past_the_tree_depth_limit_is_diagnosed() {
+    let sum = alloc::vec!["x"; 40_000].join(" + ");
+    let chain = "->n".repeat(70_000);
+    for src in [
+        format!("int f(int x) {{ return {sum}; }}"),
+        format!("struct S {{ struct S *n; int v; }}; int f(struct S *s) {{ return s{chain}->v; }}"),
+    ] {
+        expect_compile_error_on_big_stack(src, "expression nesting too deep: more than 65536");
+    }
+}
+
+/// The driver's full reservation holds the tallest tree accepted, and a
+/// smaller stack, which a system that refuses the full one gives, bounds
+/// the trees to what it holds: 16 KiB a level.
+#[test]
+fn the_tree_depth_limit_follows_the_compile_stack() {
+    use crate::c5::ast::{MAX_EXPR_DEPTH, expr_depth_for_stack};
+    assert_eq!(expr_depth_for_stack(1 << 30), MAX_EXPR_DEPTH);
+    assert_eq!(expr_depth_for_stack(4 << 30), MAX_EXPR_DEPTH);
+    assert_eq!(expr_depth_for_stack(256 << 20), 16_384);
+    assert_eq!(expr_depth_for_stack(64 << 20), 4_096);
+}
+
+/// A type takes 49 levels of pointer (C17 5.2.4.1 asks for 12): a level
+/// is a step of 2 in a type tag's band of 100, so a 50th read as another
+/// type -- `char` with 50 `*` as a 4-byte object -- and the 500th of a
+/// structure pointer indexed past the structure table. The level past the
+/// limit is refused however it is reached.
+#[test]
+fn a_type_past_the_pointer_level_limit_is_refused() {
+    let stars = |n: usize| "*".repeat(n);
+    let limit = "a type has more than 49 levels of pointer";
+    expect_compiles(
+        &format!(
+            "char {0}p; struct S {{ int a; }} {0}q; typedef int {1}T; T {2}r;\n\
+             _Static_assert(sizeof p == sizeof(void *), \"a pointer\");\n\
+             _Static_assert(sizeof {0}p == 1, \"the char under it\");\n\
+             int main(void) {{ return p != 0 || q != 0 || r != 0; }}\n",
+            stars(49),
+            stars(30),
+            stars(19)
+        ),
+        "49 levels",
+    );
+    for src in [
+        format!("char {}p;", stars(50)),
+        format!("struct S {{ int a; }} {}p;", stars(500)),
+        format!("typedef int {0}T; T {0}p;", stars(30)),
+        format!("int f(void *v) {{ return (int {})v != 0; }}", stars(50)),
+        format!("int {}f(void);", stars(50)),
+        format!("int {}p; int f(void) {{ return &p != 0; }}", stars(49)),
+        format!("int {}a[2]; int f(void) {{ return a != 0; }}", stars(49)),
+    ] {
+        expect_compile_error(&src, limit);
+    }
+}
+
+/// A run of adjacent string literals is one literal with the encoding
+/// prefix any part carries (C99 6.4.5p4), so the first part surveys the
+/// run. A run found to carry none is remembered, and its later parts do
+/// not survey its rest again; a run after it is surveyed on its own.
+#[test]
+fn a_string_run_after_an_unprefixed_run_keeps_its_own_prefix() {
+    expect_compiles(
+        "#include <stddef.h>\n\
+         _Static_assert(sizeof(\"ab\" \"cd\" \"ef\") == 7, \"narrow\");\n\
+         _Static_assert(sizeof(\"ab\" L\"cd\") == 5 * sizeof(wchar_t), \"wide later\");\n\
+         _Static_assert(sizeof(L\"ab\" \"cd\") == 5 * sizeof(wchar_t), \"wide first\");\n\
+         _Static_assert(sizeof(\"ab\" \"cd\") == 5, \"narrow again\");\n\
+         _Static_assert(sizeof(\"a\" u\"b\" \"c\") == 4 * 2, \"char16\");\n\
+         int main(void) { return 0; }\n",
+        "string runs",
+    );
 }
 
 #[test]
@@ -4586,6 +4784,187 @@ fn a_comma_operator_of_constants_folds_to_its_right_operand() {
         "int f(void); int h = (f(), 2); int main(void) { return h; }",
         "constant integer expected",
     );
+}
+
+/// An error at the end of the input names the input's last line. The end
+/// token stood on the line after the final newline, one the file does not
+/// have: a one-line file reported line 2.
+#[test]
+fn an_error_at_the_end_of_input_names_the_last_line() {
+    for (src, line) in [
+        ("int x = (", 1),
+        ("int x = (\n", 1),
+        ("int x = (\n\n\n", 3),
+        ("int f(void) {\n    return (", 2),
+        ("int f(void) {\n    return (\n", 2),
+    ] {
+        let refused = Compiler::new(src.to_string())
+            .compile()
+            .expect_err("compiles")
+            .to_string();
+        assert!(
+            refused.contains(&format!(":{line}: ")),
+            "{src:?}: {refused}"
+        );
+    }
+}
+
+/// Input that ends inside any construct ends the parse with a diagnostic.
+/// Loops that skip tokens to a closing one did not ask for the end of
+/// input: a `_Generic` association's expression and the operand list of
+/// an `asm` hint, barrier or system-register statement left open at the
+/// end of the file never ended. Every prefix of a program holding those
+/// constructs is parsed, for each instruction set.
+#[test]
+fn input_that_ends_inside_a_construct_ends_the_parse() {
+    const BODY: &str = "struct S { int a : 3; int (*p)(void); struct { int b; }; };\n\
+        typedef int (*T)(int);\n\
+        enum E { E0, E1 = sizeof(struct S) };\n\
+        static int g(int x) { return x + 1; }\n\
+        int f(int x) {\n\
+        __label__ out;\n\
+        int v[] = { [1] = 2, [0] = _Generic(x, int: ({ static int (*q)(int) = g; q(1); }), default: 0) };\n\
+        struct S s = { .a = 1, .p = 0, .b = (int)sizeof(struct S) };\n\
+        for (;;) { ASM if (x) goto out; }\n\
+        out:\n\
+        switch (x) { case 1: x += v[0]; __attribute__((fallthrough)); default: x -= s.a; }\n\
+        return x ? x : _Generic((T)0, T: __builtin_choose_expr(1, E1, (x)), default: 2);\n\
+        }\n\
+        int main(void) { return f(1) == 0; }\n";
+    let x86 = "__asm__(\"pause\" : : : \"memory\");";
+    let arm = "unsigned long tp; __asm__(\"yield\" : : : \"memory\"); \
+        __asm__(\"isb\" : : : \"memory\"); __asm__(\"mrs %0, tpidr_el0\" : \"=r\"(tp)); \
+        __asm__(\"msr tpidr_el0, %0\" : : \"r\"(tp));";
+    for (target, asm) in [
+        (crate::Target::LinuxX64, x86),
+        (crate::Target::LinuxAarch64, arm),
+    ] {
+        let src = BODY.replace("ASM", asm);
+        Compiler::with_target(src.clone(), target)
+            .compile()
+            .expect("the whole program compiles");
+        let (parsed, progress) = std::sync::mpsc::channel();
+        let prefixes = src.clone();
+        std::thread::spawn(move || {
+            for cut in 0..prefixes.len() {
+                let _ = Compiler::with_target(prefixes[..cut].to_string(), target).compile();
+                let _ = parsed.send(cut);
+            }
+        });
+        for cut in 0..src.len() {
+            let ended = progress.recv_timeout(std::time::Duration::from_secs(30));
+            assert!(ended.is_ok(), "the parse of {:?} did not end", &src[..cut]);
+        }
+    }
+}
+
+/// A declaration's declarator, a member's and a typedef's name what they
+/// declare (C17 6.7.6p1); the abstract form belongs to a type name and a
+/// prototype's parameter (6.7.7, 6.7.6.3). A grouped abstract declarator
+/// in a declaration reached the symbol table with no symbol and indexed
+/// out of bounds, at file scope, in a block, in a member list and in a
+/// typedef; an old-style parameter declaration skipped it.
+#[test]
+fn a_declaration_whose_declarator_names_nothing_is_refused() {
+    for src in [
+        "int (*)[3];",
+        "int (void);",
+        "static int (*)(int) = 0;",
+        "typedef int (*);",
+        "struct S { int (*)(void); int a; };",
+        "void f(void) { int (*)[3]; }",
+        "void f(void) { extern int (*); }",
+        "void f(void) { typedef int (*)(void); }",
+        "int f(a) int (*); { return 0; }",
+    ] {
+        expect_compile_error(src, "identifier expected in declaration");
+    }
+    let named = "struct S { int : 3; int a : 2; struct { int b; }; int (*p)(void); int (q); };\n\
+                 int g(int (*)[3], int[4], int(void), int (*)(int), int(int));\n\
+                 int h(a, b) int (*a)(void); int(b); { return b + (a == 0); }\n\
+                 int (y) = sizeof(int (*)[3]) == sizeof(int (*)(void));\n\
+                 int main(void) { int (z) = 1; typedef int (*T)(void); T t = 0;\n\
+                 return h(t, y - z) - 1; }\n";
+    assert_eq!(super::run_str(named), 0);
+}
+
+/// A source file does not end in a partial comment (C17 5.1.1.2p1, phase
+/// 3). A comment left open took the rest of the file with it and the unit
+/// compiled from what stood before; it is an error at the line that opens
+/// it. A comment closed by the file's last bytes, a line comment on the
+/// last line and `/*` in a string literal are none.
+#[test]
+fn a_comment_left_open_at_the_end_of_a_file_is_an_error() {
+    expect_compile_error(
+        "int main(void) { return 0; }\n/* never closed\nint y;\n",
+        "unterminated comment",
+    );
+    expect_compile_error("int main(void) { return 0; } /*", "unterminated comment");
+    for src in [
+        "int main(void) { return 0; } /* closed at the end */",
+        "const char *s = \"/* not a comment\";\nint main(void) { return s[0] - 47; } // the last line",
+        "int main(void) { return 0; } /**/",
+    ] {
+        assert_eq!(super::run_str(src), 0, "{src}");
+    }
+}
+
+/// An object type holds at most the lower half of a 48-bit address space.
+/// A product of bounds or a sum of member sizes past that wrapped, so
+/// `sizeof` and the layout were wrong, a debug build overflowed, and an
+/// `extern` array of `PTRDIFF_MAX` bytes ended the compile in an allocation
+/// failure. Each form is refused, and a type at the bound is taken.
+#[test]
+fn a_type_past_the_object_size_limit_is_refused() {
+    for src in [
+        "extern char a[0x4000000000000000][4]; int main(void) { return (int)sizeof a; }",
+        "typedef char T[0x4000000000000000]; typedef T U[8]; int main(void) { return 0; }",
+        "struct A { char x[0x400000000000]; }; struct B { struct A a[8]; }; int main(void) { return 0; }",
+        "struct A { char x[0x400000000000]; }; struct B { struct A a, b, c; }; int main(void) { return 0; }",
+        "union U { char c; long long x[0x100000000000]; }; int main(void) { return 0; }",
+        "extern char a[0x7fffffffffffffff]; int main(void) { return (int)sizeof a; }",
+        "int main(void) { return (int)sizeof(long long[0x10000000][0x10000000]); }",
+        "int f(short (*p)[0x400000000000][2]) { return (int)sizeof *p; } int main(void) { return 0; }",
+        "int main(void) { static long long a[0x100000000000]; return (int)sizeof a; }",
+        "char g[0x800000000000]; int main(void) { return 0; }",
+    ] {
+        expect_compile_error(src, "is too large");
+    }
+    let at_the_bound = "extern char a[0x7fffffffffff];
+        struct S { char x[0x3fffffffffff]; char y[0x400000000000]; };
+        _Static_assert(sizeof a == 0x7fffffffffff, \"an array at the bound\");
+        _Static_assert(sizeof(struct S) == 0x7fffffffffff, \"a structure at the bound\");
+        int main(void) { return 0; }";
+    let _ = super::compile_str(at_the_bound);
+}
+
+/// A statement expression whose last item is not an expression statement has
+/// type `void` (GCC manual, "Statements and Declarations in Expressions"): a
+/// generic selection sees `void`, the value is no initializer (C17 6.5.16.1p1
+/// through 6.7.9p11), and the form stands where a `void` expression may. It
+/// had type `int` and value 0.
+#[test]
+fn a_statement_expression_without_a_value_expression_is_void() {
+    let src = "int g;
+        int main(void) {
+            int a = _Generic(({ int x = 1; }), int: 1, default: 0);
+            ({ int x = 1; g += x; });
+            ({ if (g) g++; });
+            ({ });
+            (void)({ int k = 3; });
+            g ? ({ g++; int z = 0; }) : (void)0;
+            int v = ({ g += 2; g; });
+            int w = ({ l: g; });
+            return a == 0 && g == 5 && v == 5 && w == 5 ? 0 : 1;
+        }";
+    assert_eq!(super::run_str(src), 0);
+    for value in [
+        "int y = ({ int x = 1; });",
+        "int y = 1 + ({ if (y) y++; });",
+    ] {
+        let src = format!("int main(void) {{ int y = 0; {{ {value} }} return y; }}");
+        expect_compile_error(&src, "`void` expression used as a value");
+    }
 }
 
 #[test]
@@ -7552,4 +7931,31 @@ fn a_weak_declaration_must_be_public() {
     Compiler::new(accepted.into())
         .compile()
         .expect("public weak declarations");
+}
+
+/// C17 7.23p2: `<stdnoreturn.h>` defines the macro `noreturn`; without it,
+/// `noreturn` is an ordinary identifier (6.4.2.1). `_Noreturn` is the
+/// keyword (6.4.1), and the GNU and C23 attributes take either spelling.
+#[test]
+fn noreturn_is_an_identifier_without_stdnoreturn_h() {
+    let as_ident = "struct flags { unsigned noreturn : 1; };\n\
+                    int f(int noreturn) {\n\
+                        struct flags s = { .noreturn = (unsigned)noreturn };\n\
+                        return (int)s.noreturn;\n\
+                    }\n\
+                    __attribute__((noreturn)) void die(void) { for (;;) {} }\n\
+                    [[noreturn]] void halt(void) { for (;;) {} }\n\
+                    int g(void) { die(); }\n\
+                    int h(void) { halt(); }\n\
+                    int main(void) { return f(1); }\n";
+    assert_eq!(super::run_str(as_ident), 1);
+
+    let with_header = "#include <stdnoreturn.h>\n\
+                       noreturn void die_kw(void);\n\
+                       __attribute__((noreturn)) void die_attr(void);\n\
+                       int g(int x) { if (x) die_kw(); die_attr(); }\n\
+                       int main(void) { return 0; }\n";
+    Compiler::new(with_header.into())
+        .compile()
+        .expect("the <stdnoreturn.h> macro and the attribute");
 }

@@ -25,45 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<check_uint>:
-               	movq	%rdx, %r9
-               	movl	%edi, %eax
-               	xorl	%edx, %edx
-               	divl	%esi
-               	movq	%rax, %r8
-               	cmpl	%r9d, %r8d
-               	je	<addr>
-               	movl	$0x1, %eax
-               	retq
-               	movq	%r8, %rax
-               	imulq	%rsi, %rax
-               	movq	%rdi, %r10
-               	subq	%rax, %r10
-               	cmpl	%ecx, %r10d
-               	je	<addr>
-               	movl	$0x2, %eax
-               	retq
-               	addq	%r8, %r10
-               	addq	%r9, %rcx
-               	cmpl	%ecx, %r10d
-               	je	<addr>
-               	movl	$0x3, %eax
-               	retq
-               	cmpl	%ecx, %r10d
-               	je	<addr>
-               	movl	$0x4, %eax
-               	retq
-               	imulq	%rsi, %r8
-               	movq	%rdi, %rax
-               	subq	%r8, %rax
-               	addq	%r8, %rax
-               	cmpl	%edi, %eax
-               	je	<addr>
-               	movl	$0x5, %eax
-               	retq
-               	xorl	%eax, %eax
-               	retq
-
 <main>:
                	pushq	%rbx
                	xorl	%ecx, %ecx
@@ -122,41 +83,6 @@ Disassembly of section .text:
                	incq	%rcx
                	cmpl	$0xc, %ecx
                	jb	<addr>
-               	movl	$0x11, %edi
-               	movl	$0x5, %esi
-               	movl	$0x3, %edx
-               	movl	$0x2, %ecx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	addq	$0x1e, %rax
-               	popq	%rbx
-               	retq
-               	movl	$0xffffffff, %edi       # imm = 0xFFFFFFFF
-               	movl	$0x7, %esi
-               	movl	$0x24924924, %edx       # imm = 0x24924924
-               	movl	$0x3, %ecx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	jne	<addr>
-               	movl	$0xffffffff, %edi       # imm = 0xFFFFFFFF
-               	movl	$0xfffffffe, %esi       # imm = 0xFFFFFFFE
-               	movl	$0x1, %edx
-               	movl	$0x1, %ecx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	jne	<addr>
-               	xorl	%edi, %edi
-               	movl	$0x3, %esi
-               	xorl	%edx, %edx
-               	xorl	%ecx, %ecx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	jne	<addr>
                	movl	<rip>, %eax # <addr>
                	incq	%rax
                	movl	%eax, <rip> # <addr>
@@ -173,7 +99,7 @@ Disassembly of section .text:
                	subq	%rsi, %rax
                	addq	%rax, %rcx
                	movq	%rdx, %rax
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	testl	%eax, %eax
                	jg	<addr>
                	cmpl	$0x19, %ecx

@@ -38,38 +38,24 @@ Disassembly of section .text:
                	retq
 
 <quad>:
-               	pushq	%r15
-               	pushq	%r14
-               	pushq	%r13
-               	pushq	%r12
-               	pushq	%rbx
-               	movq	%rdi, %rbx
-               	movq	%r8, %r15
-               	movq	%rcx, %r14
-               	movq	%rdx, %r13
-               	movq	%rsi, %r12
-               	movq	%rbx, %rdi
-               	callq	<addr>
-               	addq	%rbx, %rax
-               	addq	%r12, %rax
-               	addq	%r13, %rax
-               	addq	%r14, %rax
-               	addq	%r15, %rax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r13
-               	popq	%r14
-               	popq	%r15
+               	movq	%rdi, %r9
+               	xorl	%eax, %eax
+               	movq	%r9, %rdi
+               	testl	%edi, %edi
+               	jle	<addr>
+               	leaq	-0x1(%rdi), %r10
+               	addq	%rdi, %rax
+               	movq	%r10, %rdi
+               	testl	%edi, %edi
+               	jg	<addr>
+               	incq	%rax
+               	addq	%r9, %rax
+               	addq	%rsi, %rax
+               	addq	%rdx, %rax
+               	addq	%rcx, %rax
+               	addq	%r8, %rax
                	retq
 
 <main>:
-               	pushq	%rax
-               	movl	$0x1, %edi
-               	callq	<addr>
-               	incq	%rax
-               	addq	$0x2, %rax
-               	addq	$0x3, %rax
-               	addq	$0x4, %rax
-               	addq	$0x5, %rax
-               	popq	%r11
+               	movl	$0x11, %eax
                	retq

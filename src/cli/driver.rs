@@ -44,6 +44,12 @@ pub(crate) fn run() {
         std::process::exit(super::ar::run(ranlib, &raw[skip..]));
     }
 
+    // Hare frontend dispatch: as `harec` (argv[0]), `--hare`, or direct `.ha` inputs.
+    #[cfg(feature = "hare")]
+    if let Some(skip) = super::hare::detect(&raw) {
+        std::process::exit(super::hare::run(&raw[skip..]));
+    }
+
     let mut cli = match parse_args(raw) {
         Ok(Parsed::Run(cli)) => cli,
         Ok(Parsed::Print(text)) => {
@@ -261,7 +267,30 @@ fn dispatch(cli: Cli) {
         return;
     }
     inputs.resolve_libraries(&cli);
+    #[cfg(feature = "c3")]
+    if cli.front.c3_project.is_some() {
+        let stdin = StdinSource::default();
+        return super::c3::run_c3(cli, inputs, &stdin);
+    }
     inputs.fall_back_to_stdin();
+    #[cfg(feature = "modula2")]
+    if inputs
+        .sources
+        .iter()
+        .any(|s| cli.front.source_kind(s).is_modula2())
+    {
+        let stdin = StdinSource::default();
+        return super::m2::run_modula2(cli, inputs, &stdin);
+    }
+    #[cfg(feature = "c3")]
+    if inputs
+        .sources
+        .iter()
+        .any(|s| cli.front.source_kind(s).is_c3())
+    {
+        let stdin = StdinSource::default();
+        return super::c3::run_c3(cli, inputs, &stdin);
+    }
     // The VM has no assembler: it walks SSA and never sees an assembled
     // section, so an asm unit would run as an empty program. Refuse it
     // rather than run nothing.
@@ -373,6 +402,11 @@ fn dispatch(cli: Cli) {
     }
     if cli.syntax_only && cli.mode != Mode::DumpPp {
         return check_syntax(&cli, &inputs, &stdin);
+    }
+    let links =
+        !(inputs.objects.is_empty() && inputs.archives.is_empty() && inputs.shared_libs.is_empty());
+    if cli.mode == Mode::Jit && links {
+        super::jit_link::run_sources_linked(cli, inputs, &stdin);
     }
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
         run_in_process(&cli, &inputs, &stdin);

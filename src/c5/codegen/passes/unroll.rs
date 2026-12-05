@@ -17,7 +17,7 @@
 //! operands `r_i`. Copy 0 binds each phi to `init_i`; copy k binds it
 //! to copy k-1's remapped `r_i`. A final header-only clone binds the
 //! phis to the exit-iteration values so every header-defined value
-//! visible past the loop (including the header's `exit_acc`) resolves.
+//! visible past the loop resolves.
 //! All later block-id references rewrite through
 //! `remap_blocks::remap_block_ids`.
 //!
@@ -71,8 +71,9 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::ssa::mem2reg::{self, dominators, predecessors};
+use super::super::ssa::mem2reg::{self, Preds, SuccGraph, dominators};
 use super::super::ssa::reg_alloc::produces_fp_result;
+use super::super::ssa::tape::Rebuild;
 use super::inline::{map_v, remap_inst_operands};
 use super::layout::{natural_loops, rpo_numbers};
 use crate::c5::ir::{Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId};
@@ -109,6 +110,27 @@ const MAX_FUNC_INSTS: usize = 4096;
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     for func in funcs.iter_mut() {
         run_one(func);
+    }
+}
+
+/// 4x partial unrolling pass for post-inline / post-IPSCCP counted loops whose
+/// constant trip count is an exact multiple of 4 (`trip > MAX_TRIP`).
+/// The loops `keep` names for a function are left as they are.
+pub(crate) fn run_partial(
+    funcs: &mut [FunctionSsa],
+    keep: &dyn Fn(&FunctionSsa) -> BTreeSet<BlockId>,
+) {
+    for func in funcs.iter_mut() {
+        if func.has_returns_twice_call
+            || func
+                .blocks
+                .iter()
+                .any(|b| matches!(b.terminator, Terminator::AsmGoto { .. }))
+        {
+            continue;
+        }
+        let kept = keep(func);
+        partial_unroll_loops(func, kept);
     }
 }
 
@@ -165,6 +187,386 @@ fn run_one(func: &mut FunctionSsa) {
     }
 }
 
+/// 4x partial unrolling of small single-block counted loops whose constant
+/// trip count is an exact multiple of 4 (`trip > MAX_TRIP`, `trip % 4 == 0`).
+/// Duplicates the latch body 4 times inside the loop with no remainder loop
+/// and preserves exact evaluation order.
+fn partial_unroll_loops(func: &mut FunctionSsa, kept: BTreeSet<BlockId>) {
+    const FACTOR: usize = 4;
+    const MAX_LATCH_INSTS: usize = 32;
+    const MAX_PARTIAL: usize = 8;
+
+    let mut done_headers = kept;
+    for _ in 0..MAX_PARTIAL {
+        if emitted_insts(func) > MAX_FUNC_INSTS {
+            return;
+        }
+        let Some((h, chain, phis)) =
+            find_partial_unrollable(func, &done_headers, FACTOR, MAX_LATCH_INSTS)
+        else {
+            return;
+        };
+        done_headers.insert(h);
+        partial_unroll_chain(func, h, &chain, &phis, FACTOR);
+        func.did_unroll = true;
+        super::constfold::run_one(func);
+        fold_chained_adds(func);
+    }
+}
+
+/// Collapse `(x + c1) + c2` -> `x + (c1 + c2)` after partial unrolling so
+/// chained `i + 1` steps collapse to `i + 1`, `i + 2`, `i + 3`, `i + 4` and
+/// `index_fold::fold_indexed_disp` folds all four into SIB displacements.
+fn fold_chained_adds(func: &mut FunctionSsa) {
+    for v in 0..func.insts.len() {
+        let Inst::BinopI {
+            op: crate::c5::ir::BinOp::Add,
+            lhs,
+            rhs_imm: c2,
+        } = func.insts[v]
+        else {
+            continue;
+        };
+        let inner = match func.insts[lhs as usize] {
+            Inst::Copy { value, .. }
+            | Inst::Extend {
+                value,
+                kind: LoadKind::I32,
+                nsw: true,
+            } => value,
+            _ => lhs,
+        };
+        if let Inst::BinopI {
+            op: crate::c5::ir::BinOp::Add,
+            lhs: base,
+            rhs_imm: c1,
+        } = func.insts[inner as usize]
+            && let Some(sum) = c1.checked_add(c2)
+        {
+            func.insts[v] = Inst::BinopI {
+                op: crate::c5::ir::BinOp::Add,
+                lhs: base,
+                rhs_imm: sum,
+            };
+        }
+    }
+}
+
+fn exact_affine_trip(func: &FunctionSsa, c: &Counter) -> Option<usize> {
+    if !(c.is_bz && c.target == c.exit) {
+        return None;
+    }
+    let strip_ext = |v: ValueId| match func.insts[v as usize] {
+        Inst::Copy { value, .. }
+        | Inst::Extend {
+            value,
+            kind: LoadKind::I32 | LoadKind::U32,
+            ..
+        } => value,
+        _ => v,
+    };
+    let binop_imm = |v: ValueId| -> Option<(crate::c5::ir::BinOp, ValueId, i64)> {
+        match func.insts[v as usize] {
+            Inst::BinopI { op, lhs, rhs_imm } => Some((op, lhs, rhs_imm)),
+            Inst::Binop { op, lhs, rhs } => {
+                if let Inst::Imm(k) = func.insts[strip_ext(rhs) as usize] {
+                    Some((op, lhs, k))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    };
+    let (cond_op, cond_lhs, bound) = binop_imm(c.cond)?;
+    if !matches!(
+        cond_op,
+        crate::c5::ir::BinOp::Lt | crate::c5::ir::BinOp::Ult | crate::c5::ir::BinOp::Ne
+    ) {
+        return None;
+    }
+    let iv_phi = strip_ext(cond_lhs);
+    let &(_, init, back) = c.phis.iter().find(|&&(p, _, _)| p == iv_phi)?;
+    let Inst::Imm(i0) = func.insts[strip_ext(init) as usize] else {
+        return None;
+    };
+    let (step_op, step_lhs, step) = binop_imm(strip_ext(back))?;
+    if step_op != crate::c5::ir::BinOp::Add
+        || strip_ext(step_lhs) != iv_phi
+        || step <= 0
+        || bound <= i0
+    {
+        return None;
+    }
+    if i0 < 0 || bound > i32::MAX as i64 {
+        return None;
+    }
+    let span = bound.checked_sub(i0)?;
+    if span % step != 0 {
+        return None;
+    }
+    usize::try_from(span / step).ok()
+}
+
+/// A header phi: its id, its preheader init operand and its latch
+/// back-edge operand.
+type HeaderPhi = (ValueId, ValueId, ValueId);
+
+fn find_partial_unrollable(
+    func: &FunctionSsa,
+    done_headers: &BTreeSet<BlockId>,
+    factor: usize,
+    max_body_insts: usize,
+) -> Option<(BlockId, Vec<BlockId>, Vec<HeaderPhi>)> {
+    if func.blocks.len() < 2 {
+        return None;
+    }
+    let graph = SuccGraph::current(func);
+    let idom = dominators(func);
+    let preds = graph.preds();
+    let rpo = rpo_numbers(func);
+    let loops = natural_loops(func, &idom, &preds, &rpo);
+    for l in &loops {
+        if done_headers.contains(&l.header) || l.body.len() < 2 || l.body.len() > MAX_LOOP_BLOCKS {
+            continue;
+        }
+        let Some(c) = Counter::of(func, l.header, &l.body, &preds) else {
+            continue;
+        };
+        // Walk the straight-line unconditional-jump chain from `c.enter` to `c.latch`.
+        let mut chain = Vec::new();
+        let mut cur = c.enter;
+        let mut ok_chain = true;
+        loop {
+            if chain.len() >= MAX_LOOP_BLOCKS || chain.contains(&cur) || cur == l.header {
+                ok_chain = false;
+                break;
+            }
+            chain.push(cur);
+            match func.blocks[cur as usize].terminator {
+                Terminator::Jmp(next) if cur == c.latch => {
+                    if next != l.header {
+                        ok_chain = false;
+                    }
+                    break;
+                }
+                Terminator::Jmp(next) => cur = next,
+                _ => {
+                    ok_chain = false;
+                    break;
+                }
+            }
+        }
+        if !ok_chain || chain.len() + 1 != l.body.len() {
+            continue;
+        }
+        let total_insts: usize = chain
+            .iter()
+            .map(|&b| func.blocks[b as usize].inst_range.len())
+            .sum();
+        if total_insts == 0 || total_insts > max_body_insts {
+            continue;
+        }
+        let ok_insts = chain.iter().all(|&b| {
+            func.blocks[b as usize].inst_range.clone().all(|v| {
+                !matches!(
+                    func.insts[v as usize],
+                    Inst::Call { .. }
+                        | Inst::CallExt { .. }
+                        | Inst::CallIndirect { .. }
+                        | Inst::InlineAsm { .. }
+                        | Inst::AllocaInit(_)
+                        | Inst::Mcpy { .. }
+                        | Inst::AtomicRmw { .. }
+                        | Inst::AtomicCas { .. }
+                        | Inst::AtomicCas16 { .. }
+                        | Inst::AtomicLoad { .. }
+                        | Inst::AtomicStore { .. }
+                        | Inst::Intrinsic { .. }
+                        | Inst::Load { volatile: true, .. }
+                        | Inst::Store { volatile: true, .. }
+                        | Inst::LoadLocal { volatile: true, .. }
+                        | Inst::StoreLocal { volatile: true, .. }
+                        | Inst::SegLoad { volatile: true, .. }
+                        | Inst::SegStore { volatile: true, .. }
+                        | Inst::Phi { .. }
+                )
+            })
+        });
+        if !ok_insts {
+            continue;
+        }
+        // Ensure no value defined in `chain` is used outside the loop.
+        let in_chain = |v: ValueId| {
+            chain
+                .iter()
+                .any(|&b| func.blocks[b as usize].inst_range.contains(&v))
+        };
+        let mut escapes = false;
+        for (bi, blk) in func.blocks.iter().enumerate() {
+            let b = bi as BlockId;
+            if b == l.header || chain.contains(&b) {
+                continue;
+            }
+            for pc in blk.inst_range.clone() {
+                func.insts[pc as usize].for_each_operand(|o| {
+                    if in_chain(o) {
+                        escapes = true;
+                    }
+                });
+            }
+            blk.terminator.for_each_operand(|o| {
+                if in_chain(o) {
+                    escapes = true;
+                }
+            });
+            if escapes {
+                break;
+            }
+        }
+        if escapes {
+            continue;
+        }
+        let Some(trip) = exact_affine_trip(func, &c) else {
+            continue;
+        };
+        if trip <= MAX_TRIP || trip % factor != 0 {
+            continue;
+        }
+        return Some((l.header, chain, c.phis));
+    }
+    None
+}
+
+fn partial_unroll_chain(
+    func: &mut FunctionSsa,
+    header: BlockId,
+    chain: &[BlockId],
+    phis: &[HeaderPhi],
+    factor: usize,
+) {
+    let latch = *chain.last().unwrap();
+    let enter = chain[0];
+    let n_old = func.insts.len();
+    let n_blocks = func.blocks.len();
+    let body_insts: usize = chain
+        .iter()
+        .map(|&b| func.blocks[b as usize].inst_range.len())
+        .sum();
+    let mut cur: Vec<ValueId> = vec![NO_VALUE; n_old];
+    let mut final_back: Vec<ValueId> = vec![NO_VALUE; phis.len()];
+    let mut tape;
+    let mut new_blocks: Vec<Block> = Vec::with_capacity(n_blocks);
+    let mut guard = n_old + 4;
+
+    loop {
+        tape = Rebuild::with_capacity(n_old + body_insts * factor);
+        new_blocks.clear();
+        let (was_cur, was_back) = (cur.clone(), final_back.clone());
+
+        for ob in 0..n_blocks as BlockId {
+            let blk = &func.blocks[ob as usize];
+            let start = tape.next();
+            if ob == latch {
+                let mut copy_map = cur.clone();
+                let mut prev_back = vec![NO_VALUE; phis.len()];
+                for k in 0..factor {
+                    if k > 0 {
+                        for (pi, &(phi_id, _, _)) in phis.iter().enumerate() {
+                            copy_map[phi_id as usize] = prev_back[pi];
+                        }
+                    }
+                    for &cb in chain {
+                        for v in func.blocks[cb as usize].inst_range.clone() {
+                            let mut inst = func.insts[v as usize].clone();
+                            remap_inst_operands(&mut inst, &copy_map);
+                            let new_id = tape.keep(func, v, inst);
+                            copy_map[v as usize] = new_id;
+                        }
+                    }
+                    for (pi, &(_, _, back_id)) in phis.iter().enumerate() {
+                        prev_back[pi] = copy_map[back_id as usize];
+                    }
+                }
+                final_back = prev_back;
+                for &cb in chain {
+                    for v in func.blocks[cb as usize].inst_range.clone() {
+                        cur[v as usize] = copy_map[v as usize];
+                    }
+                }
+            } else if chain.contains(&ob) {
+                // Intermediate chain blocks are merged into `latch` and become unreachable.
+            } else {
+                for v in blk.inst_range.clone() {
+                    let mut inst = func.insts[v as usize].clone();
+                    if ob == header
+                        && let Some(pi) = phis.iter().position(|&(p, _, _)| p == v)
+                        && let Inst::Phi { incoming, .. } = &mut inst
+                    {
+                        for (pb, val) in incoming.iter_mut() {
+                            if *pb == latch {
+                                *val = final_back[pi];
+                            } else {
+                                *val = map_v(*val, &cur);
+                            }
+                        }
+                    } else {
+                        remap_inst_operands(&mut inst, &cur);
+                    }
+                    let new_id = tape.keep(func, v, inst);
+                    cur[v as usize] = new_id;
+                }
+            }
+            let end = tape.next();
+            let mut term = if ob != latch && chain.contains(&ob) {
+                Terminator::Jmp(latch)
+            } else {
+                blk.terminator
+            };
+            if ob == header && enter != latch {
+                match &mut term {
+                    Terminator::Bz {
+                        target,
+                        fall_through,
+                        ..
+                    }
+                    | Terminator::Bnz {
+                        target,
+                        fall_through,
+                        ..
+                    } => {
+                        if *target == enter {
+                            *target = latch;
+                        }
+                        if *fall_through == enter {
+                            *fall_through = latch;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            term.for_each_operand_mut(|v| *v = map_v(*v, &cur));
+            new_blocks.push(Block {
+                start_pc: blk.start_pc,
+                term_src: blk.term_src,
+                inst_range: start..end,
+                terminator: term,
+            });
+        }
+
+        if cur == was_cur && final_back == was_back {
+            break;
+        }
+        guard -= 1;
+        if guard == 0 {
+            break;
+        }
+    }
+
+    tape.install(func);
+    func.blocks = new_blocks.into();
+}
+
 /// A loop that passed every gate. `chain` is the loop's non-header
 /// blocks in execution order; the last entry is the latch.
 struct LoopShape {
@@ -175,9 +577,8 @@ struct LoopShape {
     /// Per chain block, the block its branch leaves the loop for;
     /// `None` when it ends in an unconditional edge.
     chain_exits: Vec<Option<BlockId>>,
-    /// One entry per header phi: `(phi id, preheader init operand,
-    /// latch back-edge operand)`.
-    phis: Vec<(ValueId, ValueId, ValueId)>,
+    /// One entry per header phi.
+    phis: Vec<HeaderPhi>,
     trip: usize,
 }
 
@@ -216,8 +617,9 @@ fn find_unrollable(func: &FunctionSsa) -> Found {
     if func.blocks.len() < 3 {
         return Found::None;
     }
-    let preds = predecessors(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators(func);
+    let preds = graph.preds();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
     let plan = loops.iter().find_map(|l| {
@@ -290,18 +692,12 @@ struct Counter {
     enter: BlockId,
     exit: BlockId,
     latch: BlockId,
-    /// One entry per header phi: `(phi id, preheader init operand,
-    /// latch back-edge operand)`.
-    phis: Vec<(ValueId, ValueId, ValueId)>,
+    /// One entry per header phi.
+    phis: Vec<HeaderPhi>,
 }
 
 impl Counter {
-    fn of(
-        func: &FunctionSsa,
-        h: BlockId,
-        body: &[BlockId],
-        preds: &[Vec<BlockId>],
-    ) -> Option<Counter> {
+    fn of(func: &FunctionSsa, h: BlockId, body: &[BlockId], preds: &Preds) -> Option<Counter> {
         // Entry block 0 has the function's implicit entry edge; a loop
         // block there has an extra predecessor the phi gate cannot see.
         // A label's address names one block; the expansion replaces it.
@@ -336,7 +732,7 @@ impl Counter {
             [a, b] if in_body(b) && !in_body(a) => (b, a),
             _ => return None,
         };
-        let mut phis: Vec<(ValueId, ValueId, ValueId)> = Vec::new();
+        let mut phis: Vec<HeaderPhi> = Vec::new();
         for pc in func.blocks[h as usize].inst_range.clone() {
             let Inst::Phi { incoming, .. } = &func.insts[pc as usize] else {
                 continue;
@@ -390,7 +786,7 @@ fn try_shape(
     func: &FunctionSsa,
     header: BlockId,
     body: &[BlockId],
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
 ) -> Option<LoopShape> {
     let h = header;
     if body.len() < 2 || body.len() > MAX_LOOP_BLOCKS {
@@ -411,7 +807,7 @@ fn try_shape(
         }
         chain.push(cur);
         let (next, out) = match func.blocks[cur as usize].terminator {
-            Terminator::Jmp(t) | Terminator::FallThrough(t) => (t, None),
+            Terminator::Jmp(t) => (t, None),
             Terminator::Bz {
                 target,
                 fall_through,
@@ -461,7 +857,6 @@ fn try_shape(
                 | Inst::AtomicStore { .. }
                 | Inst::Intrinsic { .. }
                 | Inst::AllocaInit(_)
-                | Inst::TailExt(_)
                 | Inst::BlockAddr(_) => return None,
                 _ => {}
             }
@@ -510,7 +905,7 @@ pub(crate) fn eval_value(
     if let Some(&c) = cache.get(&v) {
         return c;
     }
-    if func.f32_values.get(v as usize).copied().unwrap_or(false) {
+    if func.is_f32(v) {
         return None;
     }
     let narrow = super::narrow::is_cmp32(cmp32, v);
@@ -590,7 +985,7 @@ pub(crate) fn bind_phis_of(
         );
         let input = incoming.iter().find(|(from, _)| *from == pred).map(|i| i.1);
         let value = input.filter(|_| !fp).and_then(|src| {
-            let f32 = func.f32_values.get(src as usize).copied().unwrap_or(false);
+            let f32 = func.is_f32(src);
             match func.insts[src as usize] {
                 Inst::Imm(k) if !f32 => Some(k),
                 Inst::Phi { .. } => state.get(&src).copied().flatten(),
@@ -616,7 +1011,7 @@ fn count_trips(
     target: BlockId,
     exit: BlockId,
     is_bz: bool,
-    phis: &[(ValueId, ValueId, ValueId)],
+    phis: &[HeaderPhi],
 ) -> Option<usize> {
     let mut state: BTreeMap<ValueId, Option<i64>> = BTreeMap::new();
     {
@@ -707,7 +1102,7 @@ struct Expansion {
     region_of: Vec<u32>,
     n_region: usize,
     /// Predecessors of the function the plan was built against.
-    preds: Vec<Vec<BlockId>>,
+    preds: Preds,
     /// Exit edges reaching each block the loop is the only way into.
     sources: Vec<Sources>,
     /// Per such block, the loop values a read past the loop needs
@@ -721,7 +1116,7 @@ struct Expansion {
 impl Expansion {
     /// `None` when a value the loop defines is read where the rebuild
     /// cannot reach or in a register file it cannot name.
-    fn build(func: &FunctionSsa, shape: LoopShape, preds: &[Vec<BlockId>]) -> Option<Expansion> {
+    fn build(func: &FunctionSsa, shape: LoopShape, preds: &Preds) -> Option<Expansion> {
         let h = shape.header;
         let n_blocks = func.blocks.len();
         let stride = 1 + shape.chain.len();
@@ -852,7 +1247,6 @@ impl Expansion {
                 block
                     .terminator
                     .for_each_operand(|v| ok &= demand(bi, v, None, &mut work));
-                ok &= demand(bi, block.exit_acc, None, &mut work);
                 if !ok {
                     return None;
                 }
@@ -889,9 +1283,9 @@ impl Expansion {
             n_region,
             // Read only by the rebuild, which a single-exit shape skips.
             preds: if multi_exit {
-                preds.to_vec()
+                preds.clone()
             } else {
-                Vec::new()
+                Preds::default()
             },
             sources,
             need,
@@ -1002,7 +1396,7 @@ fn phi_kind(func: &FunctionSsa, v: ValueId) -> Option<LoadKind> {
         | Inst::SegLoad { kind, .. }
         | Inst::ParamRef { kind, .. }
         | Inst::Phi { kind, .. } => Some(*kind),
-        _ if func.f32_values.get(v as usize).copied().unwrap_or(false) => Some(LoadKind::F32),
+        _ if func.is_f32(v) => Some(LoadKind::F32),
         _ => None,
     }
 }
@@ -1044,9 +1438,7 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
         new_bid[n_blocks + r] = base + r as u32;
     }
 
-    let mut new_insts: Vec<Inst> = Vec::new();
-    let mut new_inst_src: Vec<crate::c5::ir::InstSrc> = Vec::new();
-    let mut new_f32: Vec<bool> = Vec::new();
+    let mut tape;
     let mut new_blocks: Vec<Block> = Vec::new();
     // Running value remap. Loop instructions are overwritten per copy,
     // so between copies the entry holds the previous copy's clone --
@@ -1061,9 +1453,7 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
     let mut rebuilt: BTreeMap<(BlockId, ValueId), ValueId> = BTreeMap::new();
     let mut guard = n_old + 4;
     loop {
-        new_insts.clear();
-        new_inst_src.clear();
-        new_f32.clear();
+        tape = Rebuild::with_capacity(n_old);
         new_blocks.clear();
         let (was_cur, was_clones, was_rebuilt) = (cur.clone(), clone_ids.clone(), rebuilt.clone());
         for ob in 0..n_blocks as BlockId {
@@ -1076,9 +1466,7 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
                     plan,
                     &mut clone_ids,
                     &mut cur,
-                    &mut new_insts,
-                    &mut new_inst_src,
-                    &mut new_f32,
+                    &mut tape,
                     &mut new_blocks,
                 );
             } else {
@@ -1089,9 +1477,7 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
                     &clone_ids,
                     &mut cur,
                     &mut rebuilt,
-                    &mut new_insts,
-                    &mut new_inst_src,
-                    &mut new_f32,
+                    &mut tape,
                     &mut new_blocks,
                 );
             }
@@ -1105,39 +1491,10 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
         }
     }
 
-    // Extern-ref carry: a reference on a loop instruction lands on
-    // every clone (each cloned `Call` / `ImmData` / `ImmCode` /
-    // `TlsAddr` still names the cross-TU symbol); a reference outside
-    // retargets through the final remap.
-    let retarget = |refs: &[(u32, u32)]| -> Vec<(u32, u32)> {
-        let mut out = Vec::new();
-        for &(idx, sym) in refs {
-            let pos = plan.loop_pos.get(idx as usize).copied().unwrap_or(u32::MAX);
-            if pos != u32::MAX {
-                for ids in clone_ids.iter() {
-                    let nv = ids[pos as usize];
-                    if nv != NO_VALUE {
-                        out.push((nv, sym));
-                    }
-                }
-            } else {
-                let nv = map_v(idx, &cur);
-                if nv != NO_VALUE {
-                    out.push((nv, sym));
-                }
-            }
-        }
-        out
-    };
-    func.extern_call_refs = retarget(&func.extern_call_refs);
-    func.extern_imm_code_refs = retarget(&func.extern_imm_code_refs);
-    func.extern_imm_data_refs = retarget(&func.extern_imm_data_refs);
-    func.extern_tls_refs = retarget(&func.extern_tls_refs);
-
-    func.insts = new_insts;
-    func.inst_src = new_inst_src;
-    func.f32_values = new_f32;
-    func.blocks = new_blocks;
+    // A reference on a loop instruction lands on every clone: each still
+    // names the cross-TU symbol.
+    tape.install(func);
+    func.blocks = new_blocks.into();
     super::remap_blocks::remap_block_ids(func, &new_bid);
 }
 
@@ -1148,13 +1505,11 @@ fn emit_region(
     plan: &Expansion,
     clone_ids: &mut [Vec<ValueId>],
     cur: &mut [ValueId],
-    new_insts: &mut Vec<Inst>,
-    new_inst_src: &mut Vec<crate::c5::ir::InstSrc>,
-    new_f32: &mut Vec<bool>,
+    tape: &mut Rebuild,
     new_blocks: &mut Vec<Block>,
 ) {
     let shape = &plan.shape;
-    let mut start = new_insts.len() as u32;
+    let mut start = tape.next();
     let mut start_pc = func.blocks[shape.header as usize].start_pc;
     for (i, &(k, b)) in plan.sched.iter().enumerate() {
         if b == shape.header {
@@ -1177,12 +1532,9 @@ fn emit_region(
             }
             let mut inst = func.insts[pc as usize].clone();
             remap_inst_operands(&mut inst, cur);
-            let id = new_insts.len() as ValueId;
+            let id = tape.keep(func, pc, inst);
             cur[pc as usize] = id;
             clone_ids[k][plan.loop_pos[pc as usize] as usize] = id;
-            new_insts.push(inst);
-            new_inst_src.push(func.inst_src.get(pc as usize).copied().unwrap_or_default());
-            new_f32.push(func.f32_values.get(pc as usize).copied().unwrap_or(false));
         }
         let last = i + 1 == plan.sched.len();
         if !last && plan.region_of[i + 1] == plan.region_of[i] {
@@ -1223,11 +1575,11 @@ fn emit_region(
         };
         new_blocks.push(Block {
             start_pc,
-            inst_range: start..new_insts.len() as u32,
+            term_src: func.blocks[b as usize].term_src,
+            inst_range: start..tape.next(),
             terminator,
-            exit_acc: plan.clone_at(func.blocks[b as usize].exit_acc, k, clone_ids, cur),
         });
-        start = new_insts.len() as u32;
+        start = tape.next();
         if !last {
             start_pc = func.blocks[plan.sched[i + 1].1 as usize].start_pc;
         }
@@ -1244,13 +1596,11 @@ fn emit_outside(
     clone_ids: &[Vec<ValueId>],
     cur: &mut [ValueId],
     rebuilt: &mut BTreeMap<(BlockId, ValueId), ValueId>,
-    new_insts: &mut Vec<Inst>,
-    new_inst_src: &mut Vec<crate::c5::ir::InstSrc>,
-    new_f32: &mut Vec<bool>,
+    tape: &mut Rebuild,
     new_blocks: &mut Vec<Block>,
 ) {
     let old = &func.blocks[ob as usize];
-    let start = new_insts.len() as u32;
+    let start = tape.next();
     let src = old
         .inst_range
         .clone()
@@ -1270,10 +1620,8 @@ fn emit_outside(
                 continue;
             }
             let incoming = plan.edge_values(ob, v, clone_ids, cur, rebuilt);
-            rebuilt.insert((ob, v), new_insts.len() as ValueId);
-            new_insts.push(Inst::Phi { incoming, kind });
-            new_inst_src.push(src);
-            new_f32.push(func.f32_values.get(v as usize).copied().unwrap_or(false));
+            let f32 = func.is_f32(v);
+            rebuilt.insert((ob, v), tape.add(Inst::Phi { incoming, kind }, src, f32));
         }
     }
     for pc in old.inst_range.clone() {
@@ -1283,18 +1631,15 @@ fn emit_outside(
         } else {
             inst.for_each_operand_mut(|v| *v = resolve(*v, ob, rebuilt, cur));
         }
-        cur[pc as usize] = new_insts.len() as ValueId;
-        new_insts.push(inst);
-        new_inst_src.push(func.inst_src.get(pc as usize).copied().unwrap_or_default());
-        new_f32.push(func.f32_values.get(pc as usize).copied().unwrap_or(false));
+        cur[pc as usize] = tape.keep(func, pc, inst);
     }
     let mut terminator = old.terminator;
     terminator.for_each_operand_mut(|v| *v = resolve(*v, ob, rebuilt, cur));
     new_blocks.push(Block {
         start_pc: old.start_pc,
-        inst_range: start..new_insts.len() as u32,
+        term_src: old.term_src,
+        inst_range: start..tape.next(),
         terminator,
-        exit_acc: resolve(old.exit_acc, ob, rebuilt, cur),
     });
 }
 
@@ -1315,15 +1660,16 @@ fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::codegen::ssa::reg_alloc::for_each_operand;
+    use crate::c5::codegen::ssa::operands::for_each_operand;
+    use crate::c5::ir::CallOperands;
     use crate::c5::ir::{BinOp, LoadKind, StoreKind};
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: vec![false; insts.len()],
-            insts,
-            blocks,
+            f32_values: vec![false; insts.len()].into(),
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..FunctionSsa::default()
         }
     }
@@ -1331,9 +1677,9 @@ mod tests {
     fn block(range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         }
     }
 
@@ -1396,7 +1742,7 @@ mod tests {
                 ),
                 block(5..6, Terminator::Jmp(3)),
                 block(6..7, Terminator::Jmp(1)),
-                block(7..8, Terminator::Return(3)),
+                block(7..8, Terminator::Return(Some(3))),
             ],
         )
     }
@@ -1410,7 +1756,7 @@ mod tests {
             assert!(b.inst_range.end >= b.inst_range.start);
             expect = b.inst_range.end;
             match b.terminator {
-                Terminator::Jmp(t) | Terminator::FallThrough(t) => {
+                Terminator::Jmp(t) => {
                     assert!((t as usize) < f.blocks.len())
                 }
                 Terminator::Bz {
@@ -1444,7 +1790,7 @@ mod tests {
 
     fn returned_imm(f: &FunctionSsa) -> Option<i64> {
         for b in &f.blocks {
-            if let Terminator::Return(v) = b.terminator
+            if let Terminator::Return(Some(v)) = b.terminator
                 && let Some(Inst::Imm(k)) = f.insts.get(v as usize)
             {
                 return Some(*k);
@@ -1524,7 +1870,7 @@ mod tests {
                 ),
                 block(5..8, Terminator::Jmp(3)),
                 block(8..9, Terminator::Jmp(1)),
-                block(9..10, Terminator::Return(3)),
+                block(9..10, Terminator::Return(Some(3))),
             ],
         );
         run_one(&mut f);
@@ -1543,7 +1889,7 @@ mod tests {
     fn exit_values_resolve_through_final_header_clone() {
         let mut f = two_phi_loop(0, 3);
         // Return the header-computed v7 = phi_i + 100 instead of phi_s.
-        f.blocks[4].terminator = Terminator::Return(7);
+        f.blocks[4].terminator = Terminator::Return(Some(7));
         run_one(&mut f);
         assert_well_formed(&f);
         super::super::constfold::run(core::slice::from_mut(&mut f));
@@ -1559,7 +1905,7 @@ mod tests {
         // Merged block holds only the final header clone: the cond
         // BinopI and the exit-visible v7 clone; no body/latch copies.
         assert!(!f.insts.iter().any(|i| matches!(i, Inst::Phi { .. })));
-        let Terminator::Return(v) = f.blocks.last().unwrap().terminator else {
+        let Terminator::Return(Some(v)) = f.blocks.last().unwrap().terminator else {
             panic!("expected Return");
         };
         assert!(
@@ -1631,12 +1977,12 @@ mod tests {
             if b.inst_range.end >= body.end {
                 b.inst_range.end += pad as u32;
             }
-            if let Terminator::Return(v) = &mut b.terminator {
+            if let Terminator::Return(Some(v)) = &mut b.terminator {
                 bump(v);
             }
         }
         f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-        f.f32_values = vec![false; f.insts.len()];
+        f.f32_values = vec![false; f.insts.len()].into();
         f
     }
 
@@ -1698,7 +2044,7 @@ mod tests {
     fn a_loop_holding_a_label_stays_rolled() {
         for label in [1, 2, 3] {
             let mut f = two_phi_loop(0, 3);
-            f.computed_goto_targets = vec![label];
+            f.computed_goto_targets = vec![label].into();
             run_one(&mut f);
             assert_eq!(f.blocks.len(), 5, "label b{label}");
         }
@@ -1711,7 +2057,7 @@ mod tests {
     fn a_label_past_the_loop_follows_the_expansion() {
         let mut f = two_phi_loop(0, 3);
         f.insts[7] = Inst::BlockAddr(4);
-        f.computed_goto_targets = vec![4];
+        f.computed_goto_targets = vec![4].into();
         f.label_data_relocs = vec![crate::c5::ir::LabelDataReloc {
             data_offset: 0,
             block: 4,
@@ -1720,7 +2066,7 @@ mod tests {
         assert_eq!(f.blocks.len(), 3, "header + chain collapse to one block");
         assert_well_formed(&f);
         assert!(matches!(f.blocks[2].terminator, Terminator::Return(_)));
-        assert_eq!(f.computed_goto_targets, vec![2]);
+        assert_eq!(*f.computed_goto_targets, vec![2]);
         assert_eq!(f.label_data_relocs[0].block, 2);
         let mut exit = f.blocks[2].inst_range.clone();
         assert!(exit.any(|v| matches!(f.insts[v as usize], Inst::BlockAddr(2))));
@@ -1818,7 +2164,7 @@ mod tests {
                 block(7..8, Terminator::Jmp(1)),
                 block(8..8, Terminator::Jmp(6)),
                 block(8..8, Terminator::Jmp(6)),
-                block(8..9, Terminator::Return(8)),
+                block(8..9, Terminator::Return(Some(8))),
             ],
         )
     }
@@ -1872,7 +2218,7 @@ mod tests {
         // 42 + (0 + 1 + 2) reaches the join over the header's edge.
         assert!(
             matches!(f.insts[header_side as usize], Inst::Imm(45)),
-            "header-edge operand folds to the exit accumulator, got {:?}",
+            "the header-edge operand folds, got {:?}",
             f.insts[header_side as usize]
         );
     }
@@ -1907,17 +2253,20 @@ mod tests {
                 Inst::ImmData(64),
                 Inst::Call {
                     target_pc: 900,
-                    args: vec![3],
-                    fixed_args: 1,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: vec![3],
+                        fixed_args: 1,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new(),
+                    }
+                    .into(),
                 },
                 Inst::BinopI {
                     op: BinOp::Add,
@@ -1936,7 +2285,7 @@ mod tests {
                     },
                 ),
                 block(3..6, Terminator::Jmp(1)),
-                block(6..6, Terminator::Return(NO_VALUE)),
+                block(6..6, Terminator::Return(None)),
             ],
         );
         f.extern_call_refs = vec![(4, 11)];

@@ -37,5 +37,5 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	movl	$0x5, %edi
-               	jmp	<addr>
+               	movl	$0x78, %eax
+               	retq

@@ -1,6 +1,6 @@
 //! Assembler expression evaluation: the location-value domain a `.set`,
 //! a data directive operand or an instruction field expression folds
-//! into, the GNU as operator grouping over it, and the constant-only
+//! into, the assembler operator grouping over it, and the constant-only
 //! entry points the template parsers use.
 
 use super::*;
@@ -127,14 +127,12 @@ impl AsmExprValue {
         } else {
             (rhs.pos, rhs.neg)
         };
-        self.add = self
-            .add
-            .checked_add(if sub {
-                rhs.add.checked_neg().ok_or("overflow")?
-            } else {
-                rhs.add
-            })
-            .ok_or("overflow in expression")?;
+        // The expression computes in 64 bits and wraps: `-9223372036854775808` is the
+        // negation of a literal that already holds that bit pattern.
+        self.add = match sub {
+            true => self.add.wrapping_sub(rhs.add),
+            false => self.add.wrapping_add(rhs.add),
+        };
         let place = |slot: &mut Option<AsmExprTerm>,
                      t: Option<AsmExprTerm>|
          -> Result<(), alloc::string::String> {
@@ -308,7 +306,7 @@ pub(crate) fn eval_asm_count(s: &str, op: &dyn Fn(u8) -> Option<i64>) -> Option<
     eval_const_expr_ops(s, op)
 }
 
-/// Evaluate a GNU as constant expression whose leaves may be label
+/// Evaluate an assembler constant expression whose leaves may be label
 /// references, resolved through `resolve` (a label name to its value). A
 /// replacement-padding `.skip` count mixes template-label and section-label
 /// differences (`-(((775f-774f)-(772b-771b)) > 0) * (...)`). `None` when a
@@ -325,7 +323,7 @@ pub(crate) fn eval_asm_expr_with_labels(
     eval_asm_value(expr, &ctx).ok().and_then(|v| v.to_abs())
 }
 
-/// Whether `tok` is a well-formed GNU as expression whose value only the
+/// Whether `tok` is a well-formed assembler expression whose value only the
 /// layout knows. Every leaf stands in as zero, so this checks grammar alone.
 pub(crate) fn is_asm_layout_expr(tok: &str) -> bool {
     let ctx = AsmExprCtx {
@@ -528,7 +526,7 @@ fn val_mul(
         let rhs = val_unary(b, s, i, ctx)?;
         let (a, c) = (val_abs(v, "arithmetic op")?, val_abs(rhs, "arithmetic op")?);
         let r = match op {
-            b'*' => a.checked_mul(c).ok_or("overflow in expression")?,
+            b'*' => a.wrapping_mul(c),
             b'/' | b'%' if c == 0 => {
                 if !ctx.lax_div {
                     return Err(alloc::string::String::from("division by zero"));
@@ -648,18 +646,6 @@ fn val_leaf(
         *i = next;
         return Ok(AsmExprValue::abs(v));
     }
-    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
-    let start = *i;
-    while *i < b.len() && ident(b[*i]) {
-        *i += 1;
-    }
-    if *i == start {
-        return Err(alloc::format!(
-            "expression expected at `{}`",
-            &s[start..s.len().min(start + 12)]
-        ));
-    }
-    let tok = &s[start..*i];
     let leaf_of = |tok: &str| -> Result<AsmExprValue, alloc::string::String> {
         match (ctx.resolve)(tok) {
             Some(AsmExprLeaf::Abs(v)) => Ok(AsmExprValue::abs(v)),
@@ -673,6 +659,24 @@ fn val_leaf(
             })),
         }
     };
+    if b.get(*i) == Some(&b'"') {
+        let (sym, len) = scan_quoted_symbol(&s[*i..])
+            .ok_or_else(|| alloc::format!("bad quoted symbol at `{}`", excerpt(s, *i)))?;
+        *i += len;
+        return leaf_of(&sym);
+    }
+    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
+    let start = *i;
+    while *i < b.len() && ident(b[*i]) {
+        *i += 1;
+    }
+    if *i == start {
+        return Err(alloc::format!(
+            "expression expected at `{}`",
+            excerpt(s, start)
+        ));
+    }
+    let tok = &s[start..*i];
     if tok == "." {
         return match (ctx.resolve)(".") {
             Some(AsmExprLeaf::Abs(v)) => Ok(AsmExprValue::abs(v)),
@@ -696,6 +700,14 @@ fn val_leaf(
             .ok_or_else(|| alloc::format!("bad numeric literal `{tok}`"));
     }
     leaf_of(tok)
+}
+
+/// The first 12 characters of `s` from byte `at`: the text an expression
+/// error quotes, cut on a character boundary.
+fn excerpt(s: &str, at: usize) -> &str {
+    let tail = s.get(at..).unwrap_or_default();
+    let end = tail.char_indices().nth(12).map_or(tail.len(), |(i, _)| i);
+    &tail[..end]
 }
 
 /// Parse an assembler character constant `'c'` at `at`, returning its value

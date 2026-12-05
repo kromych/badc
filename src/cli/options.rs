@@ -85,11 +85,22 @@ impl Mode {
 
 /// The language a positional input's suffix selects. `.i` is C that
 /// needs no preprocessing; `.S` and `.sx` are assembler with the
-/// preprocessor run first; `.s` is assembler taken verbatim.
+/// preprocessor run first; `.s` is assembler taken verbatim; `.c3` / `.c3i`
+/// are C3 sources under the `c3` feature.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceKind {
-    C { preprocessed: bool },
-    Asm { preprocess: bool },
+    C {
+        preprocessed: bool,
+    },
+    Asm {
+        preprocess: bool,
+    },
+    #[cfg(feature = "modula2")]
+    Modula2 {
+        dialect: Option<badc::m2::Dialect>,
+    },
+    #[cfg(feature = "c3")]
+    C3,
 }
 
 impl SourceKind {
@@ -102,6 +113,12 @@ impl SourceKind {
             "i" => SourceKind::C { preprocessed: true },
             "s" => SourceKind::Asm { preprocess: false },
             "S" | "sx" => SourceKind::Asm { preprocess: true },
+            #[cfg(feature = "modula2")]
+            ext if super::m2::is_modula2_impl_ext(ext) || super::m2::is_modula2_def_ext(ext) => {
+                SourceKind::Modula2 { dialect: None }
+            }
+            #[cfg(feature = "c3")]
+            "c3" | "c3i" => SourceKind::C3,
             _ => SourceKind::C {
                 preprocessed: false,
             },
@@ -114,6 +131,24 @@ impl SourceKind {
 
     pub(crate) fn is_preprocessed(self) -> bool {
         matches!(self, SourceKind::C { preprocessed: true })
+    }
+
+    #[cfg(feature = "modula2")]
+    pub(crate) fn is_modula2(self) -> bool {
+        matches!(self, SourceKind::Modula2 { .. })
+    }
+
+    #[cfg(feature = "modula2")]
+    pub(crate) fn m2_dialect(self) -> Option<badc::m2::Dialect> {
+        match self {
+            SourceKind::Modula2 { dialect } => dialect,
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "c3")]
+    pub(crate) fn is_c3(self) -> bool {
+        matches!(self, SourceKind::C3)
     }
 }
 

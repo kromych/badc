@@ -5,9 +5,12 @@
 //! (`x86_64/emit.rs`, `aarch64/emit.rs`) don't carry parallel
 //! copies. The assembler this file used to hold is `c5::asm`.
 
+use super::super::ir::{FunctionSsa, Inst, ValueId};
 use super::code_buf::CodeBuf;
+use super::reg_alloc::{Allocation, Place};
 use super::sve_alloc::PredPlace;
 use crate::c5::diag::{Code, Diagnostic, Sink};
+use crate::c5::ir::CallOperands;
 
 /// Mutable emit output the two backends thread identically through their
 /// per-instruction lowering: the machine-code buffer and the relocation/fixup
@@ -131,6 +134,56 @@ pub(crate) fn align16(n: u32) -> u32 {
     (n + 15) & !15
 }
 
+/// Whether each inline-asm statement of `func` owns a slice of the frame's
+/// asm scratch region: where a statement moves sp, another's slot address
+/// formed before it would read that statement's value as its own.
+fn asm_regions_are_private(func: &FunctionSsa) -> bool {
+    func.has_sp_asm()
+}
+
+/// Bytes of frame scratch `func`'s inline asm needs, given each
+/// statement's (`stmt_bytes`, `None` for one that takes none): the largest
+/// statement, or the sum where they do not share
+/// ([`asm_regions_are_private`]), rounded up to 16.
+pub(crate) fn asm_scratch_bytes(
+    func: &FunctionSsa,
+    stmt_bytes: impl Fn(&super::super::ir::AsmBlock, &[ValueId]) -> Option<u32>,
+) -> u32 {
+    let private = asm_regions_are_private(func);
+    let mut bytes = 0u32;
+    for inst in &func.insts {
+        let Inst::InlineAsm { asm, args } = inst else {
+            continue;
+        };
+        let Some(n) = stmt_bytes(asm, args) else {
+            continue;
+        };
+        bytes = if private { bytes + n } else { bytes.max(n) };
+    }
+    align16(bytes)
+}
+
+/// Byte offset of the slice of the statement at `site` from the region
+/// base: zero while the statements share it, else the sum of the slices
+/// ahead of it.
+pub(crate) fn asm_region_offset(
+    func: &FunctionSsa,
+    site: usize,
+    stmt_bytes: impl Fn(&super::super::ir::AsmBlock, &[ValueId]) -> Option<u32>,
+) -> u32 {
+    if !asm_regions_are_private(func) {
+        return 0;
+    }
+    let mut off = 0u32;
+    for inst in func.insts.iter().take(site) {
+        let Inst::InlineAsm { asm, args } = inst else {
+            continue;
+        };
+        off += stmt_bytes(asm, args).unwrap_or(0);
+    }
+    off
+}
+
 /// Byte count for `n` 8-byte slots rounded to 16-byte alignment.
 /// The SSA model stores every per-slot value as a raw 8-byte bit
 /// pattern (the c5 cdecl convention), and every region in the
@@ -191,6 +244,78 @@ pub(crate) struct FrameStack {
     /// The outgoing argument area (aarch64), shared by the call sites
     /// and the binary128 conversion sequences.
     pub outgoing: u32,
+}
+
+/// The fixup by which the code at `site` takes the address of the
+/// read-only blob's byte `base`.
+pub(crate) fn rodata_site_fixup(
+    rodata: &mut crate::c5::codegen::RodataBuild,
+    site: usize,
+    base: u64,
+) {
+    rodata
+        .addr_fixups
+        .push(crate::c5::codegen::RodataAddrFixup {
+            code_offset: site,
+            rodata_offset: base,
+            part: crate::c5::codegen::AddrPart::Whole,
+        });
+}
+
+/// Lay each jump table `fixups` names, `(site, table)`, into `rodata`: the
+/// site's fixup through `site_fixup`, then one `width`-byte slot per entry
+/// of `tables`, a 4-byte difference from the table's base or the
+/// relocatable form's 8-byte absolute address of the entry's block, whose
+/// code offset `block_offsets` gives.
+pub(crate) fn lay_jump_tables(
+    rodata: &mut crate::c5::codegen::RodataBuild,
+    fixups: &[(usize, u32)],
+    tables: &[alloc::vec::Vec<u32>],
+    block_offsets: &[usize],
+    width: usize,
+    mut site_fixup: impl FnMut(&mut crate::c5::codegen::RodataBuild, usize, u64),
+) {
+    use crate::c5::codegen::{RodataAbs64, RodataRel32};
+    for &(site, table) in fixups {
+        while !rodata.bytes.len().is_multiple_of(width) {
+            rodata.bytes.push(0);
+        }
+        let base = rodata.bytes.len() as u64;
+        site_fixup(rodata, site, base);
+        for (i, &t) in tables[table as usize].iter().enumerate() {
+            let slot_offset = base + (i * width) as u64;
+            let text_offset = block_offsets[t as usize] as u64;
+            if width == 8 {
+                rodata.abs64.push(RodataAbs64 {
+                    slot_offset,
+                    text_offset,
+                });
+            } else {
+                rodata.rel32.push(RodataRel32 {
+                    slot_offset,
+                    base_offset: base,
+                    text_offset,
+                });
+            }
+            rodata.bytes.resize(rodata.bytes.len() + width, 0);
+        }
+    }
+}
+
+/// What the prologue reserves below the return address, as
+/// `-Wframe-larger-than=` measures it: the frame record of `record` bytes,
+/// the frame's regions, and a realigned region of `realign.1` bytes with
+/// the slack its `and` to `realign.0` may descend by.
+pub(crate) fn frame_stack(mut parts: FrameStack, record: u32, realign: (u32, u32)) -> FrameStack {
+    let (align, region) = realign;
+    parts.record = record;
+    if align > 0 {
+        parts.aligned = parts
+            .aligned
+            .saturating_add(region)
+            .saturating_add(align - 1);
+    }
+    parts
 }
 
 impl FrameStack {
@@ -303,9 +428,9 @@ fn local_named(inst: &super::super::ir::Inst) -> Option<i64> {
         | Inst::StoreLocal { off, .. }
         | Inst::LocalAddr(off)
         | Inst::AllocaInit(off) => off,
-        Inst::Call { ret_slot_local, .. }
-        | Inst::CallIndirect { ret_slot_local, .. }
-        | Inst::CallExt { ret_slot_local, .. } => ret_slot_local,
+        Inst::Call { ref call, .. }
+        | Inst::CallIndirect { ref call, .. }
+        | Inst::CallExt { ref call, .. } => call.ret_slot_local,
         _ => 0,
     };
     (off < 0).then_some(off)
@@ -384,14 +509,14 @@ pub(crate) fn compute_frame_base(
     }
     for (idx, i) in func.insts.iter().enumerate() {
         if let Some(off) = local_named(i)
-            && !is_dead_pure(i, idx as super::super::ir::ValueId, alloc)
+            && !is_dead_pure(func, idx as super::super::ir::ValueId, alloc)
         {
             note(off);
         }
         asm_locals(func, i, &mut note);
     }
     // A local address the calls reading it set is reached at the calls.
-    for set in alloc.call_set.values() {
+    for set in alloc.folded.call_set.values() {
         if let super::reg_alloc::ArgSet::Local(off) = *set {
             note(off);
         }
@@ -461,42 +586,61 @@ pub(crate) fn scan_param_slot_usage(
     (seeded, addr_taken, needed)
 }
 
-/// Byte width a load kind reads. The x87 and binary128 forms read the
-/// whole 16-byte object.
-fn load_kind_width(kind: super::super::ir::LoadKind) -> u32 {
-    use super::super::ir::LoadKind;
-    match kind {
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
-
-/// Byte width a store kind writes. `F80` writes 10 of the object's 16
-/// bytes and leaves the padding, so it covers only that much.
-fn store_kind_width(kind: super::super::ir::StoreKind) -> u32 {
-    use super::super::ir::StoreKind;
-    match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::F80 => 10,
-        StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
 /// Bytes the prologue writes into a register-carried parameter's cell: the
 /// argument register, whole, at every declared width. The rest of the cell
 /// it never writes.
 const PARAM_HOME_BYTES: u32 = 8;
+
+/// Whether any parameter of `placements` is read from memory: a register
+/// scalar whose home store survives (`elidable` is false for it), or one
+/// that arrives on the incoming stack. A register-passed aggregate lives in
+/// its body local, and an SVE predicate in its register.
+pub(crate) fn param_home_needed(
+    placements: &[crate::c5::codegen::ArgPlacement],
+    elidable: &[bool],
+) -> bool {
+    use crate::c5::codegen::ArgPlacement;
+    placements.iter().enumerate().any(|(i, p)| match p {
+        ArgPlacement::IntReg(_) | ArgPlacement::FpReg(_) => {
+            !elidable.get(i).copied().unwrap_or(false)
+        }
+        ArgPlacement::StructRegs { .. } | ArgPlacement::PredReg(_) => false,
+        _ => true,
+    })
+}
+
+/// Per parameter of `placements`, whether its home cell can be elided and
+/// whether the entry store to it is dead, from one scan of the body. A
+/// register scalar's cell is elidable when the entry seeds it and nothing
+/// takes its address or reads it from memory, and its store is dead as
+/// well when the body writes the cell before reading it. `fixed` gives
+/// the target's own answer for a parameter, which then takes no scan.
+pub(crate) fn param_home_masks(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    placements: &[crate::c5::codegen::ArgPlacement],
+    fixed: impl Fn(usize) -> Option<(bool, bool)>,
+) -> (alloc::vec::Vec<bool>, alloc::vec::Vec<bool>) {
+    use crate::c5::codegen::ArgPlacement;
+    let (seeded, addr_taken, needed) = scan_param_slot_usage(func, alloc);
+    let written_first = param_cell_written_first(func, alloc, placements.len());
+    let mut elidable = alloc::vec![false; placements.len()];
+    let mut store_dead = alloc::vec![false; placements.len()];
+    for (i, p) in placements.iter().enumerate() {
+        if let Some(masks) = fixed(i) {
+            (elidable[i], store_dead[i]) = masks;
+            continue;
+        }
+        if !matches!(p, ArgPlacement::IntReg(_) | ArgPlacement::FpReg(_)) {
+            continue;
+        }
+        let slot = (i as i64) + 2;
+        elidable[i] =
+            seeded.contains(&(i as u32)) && !addr_taken.contains(&slot) && !needed.contains(&slot);
+        store_dead[i] = elidable[i] || written_first[i];
+    }
+    (elidable, store_dead)
+}
 
 /// `mask[i]`: the body's first access to parameter `i`'s frame cell is a
 /// store in the entry block that covers every byte a reader can see. The
@@ -542,13 +686,13 @@ pub(crate) fn param_cell_written_first(
         match inst {
             Inst::LocalAddr(_) => escapes[cell] = true,
             Inst::LoadLocal { disp, kind, .. } => {
-                if !is_dead_pure(inst, idx as super::super::ir::ValueId, alloc) {
-                    let end = i64::from(*disp) + i64::from(load_kind_width(*kind));
+                if !is_dead_pure(func, idx as super::super::ir::ValueId, alloc) {
+                    let end = i64::from(*disp) + i64::from(u32::from(kind.bytes()));
                     widest_load[cell] = widest_load[cell].max(end.max(0) as u32);
                 }
             }
             Inst::StoreLocal { disp: 0, kind, .. } if first_in_entry => {
-                written[cell] = store_kind_width(*kind);
+                written[cell] = u32::from(kind.bytes());
             }
             _ => {}
         }
@@ -587,7 +731,7 @@ pub(crate) fn body_keeps_frame_record(
     func.insts.iter().enumerate().any(|(pc, inst)| match inst {
         // A tail call leaves the return address where the caller put it.
         Inst::Call { .. } | Inst::CallExt { .. } => !tail_calls.contains(&pc),
-        Inst::CallIndirect { .. } | Inst::TailExt(_) => true,
+        Inst::CallIndirect { .. } => true,
         Inst::TlsAddr(_) => super::reg_alloc::tls_addr_is_call(target, func),
         Inst::InlineAsm { asm, .. } => asm.clobbers_sp(target),
         // An unknown discriminant has no lowering; the emit refuses it.
@@ -728,7 +872,7 @@ pub(crate) trait EmitBackend {
     );
     /// Store integer register `src` to spill slot `slot`, resolving an
     /// out-of-reach slot address from a backend-internal scratch register
-    /// (unlike [`int_spill_store`], the caller supplies no base). Used to write
+    /// (unlike [`Self::int_spill_store`], the caller supplies no base). Used to write
     /// a computed result back to its spill home.
     fn int_spill_store_auto(&self, code: &mut CodeBuf, frame: Self::Frame, slot: u32, src: u8);
     /// Load a raw integer immediate into integer register `dst`.
@@ -748,7 +892,9 @@ pub(crate) trait EmitBackend {
 /// Stateless backend selectors. The per-target leaf implementations live in the
 /// respective emitter modules; the shared generic helpers dispatch through one
 /// of these.
-pub(crate) struct X64Backend;
+pub(crate) struct X64Backend {
+    pub(crate) wide_regs: bool,
+}
 /// The aarch64 one collects the `(site, bits, single)` literal loads it emits.
 #[derive(Default)]
 pub(crate) struct Aarch64Backend {
@@ -931,6 +1077,46 @@ pub(crate) fn schedule_fp_place_moves<B: EmitBackend>(
     }
 }
 
+/// A return of `parts` in registers: each part moves into its class's
+/// register of `regs` (the integer and floating-point return registers),
+/// the integer parts as one parallel copy through `scratch.0`, the
+/// floating-point ones through `scratch.1`, and an integer register's bits
+/// into the floating-point register of a part held there, a constant.
+pub(crate) fn emit_parts_return<B: EmitBackend>(
+    b: &B,
+    code: &mut CodeBuf,
+    (parts, fp_mask, alloc): (&[ValueId], u64, &Allocation),
+    frame: B::Frame,
+    regs: (&[u8], &[u8]),
+    ((hold, stage), (fp_hold, fp_stage)): ((u8, u8), (u8, u8)),
+) -> Emit {
+    let regs = super::reg_alloc::agg_part_regs(fp_mask, parts.len(), regs);
+    let mut int_moves: alloc::vec::Vec<PlaceMove> = alloc::vec::Vec::new();
+    let mut fp_moves: alloc::vec::Vec<(Place, Place, super::reg_alloc::VecWidth)> =
+        alloc::vec::Vec::new();
+    let mut cross: alloc::vec::Vec<(u8, u8)> = alloc::vec::Vec::new();
+    for (&p, &(is_fp, r)) in parts.iter().zip(&regs) {
+        let src = alloc.places.get(p as usize).copied().unwrap_or(Place::None);
+        match (is_fp, src) {
+            (false, Place::IntReg(_) | Place::Spill(_)) => {
+                int_moves.push(PlaceMove::copy(src, Place::IntReg(r)));
+            }
+            (true, Place::FpReg(_) | Place::Spill(_)) => {
+                fp_moves.push((src, Place::FpReg(r), alloc.width(p)))
+            }
+            (true, Place::IntReg(s)) => cross.push((r, s)),
+            _ => {
+                return fail::<B, ()>("AggParts: part not in a register or spill slot of its bank");
+            }
+        }
+    }
+    schedule_fp_place_moves(b, code, &mut fp_moves, frame, fp_hold, fp_stage);
+    for (d, s) in cross {
+        b.fp_reg_from_int_reg(code, d, s, true);
+    }
+    schedule_place_moves(b, code, &mut int_moves, frame, hold, stage)
+}
+
 /// Sequentialize parallel integer location-to-location moves with distinct
 /// targets; an FP or None endpoint is an `Err`. A move is emitted once no
 /// other pending move reads its target, so an extension in place follows the
@@ -1067,7 +1253,7 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
     use super::reg_alloc::Place;
     let succs: alloc::vec::Vec<super::super::ir::BlockId> =
         match func.blocks[self_block as usize].terminator {
-            Terminator::Jmp(t) | Terminator::FallThrough(t) => alloc::vec![t],
+            Terminator::Jmp(t) => alloc::vec![t],
             Terminator::Bz {
                 target,
                 fall_through,
@@ -1097,7 +1283,7 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
                         }
                     }
                 }
-                targets.clone()
+                targets.to_vec()
             }
             Terminator::JumpTable { table, .. } => {
                 // Distinct targets only: entries repeat (holes point at
@@ -1230,6 +1416,33 @@ pub(crate) fn phi_income_reads_no_place(
     }
 }
 
+/// Each phi of `succ` that names `pred`, the value it takes from `pred`,
+/// and its kind: what the edge moves. `alloc` allocates `func`.
+pub(crate) fn edge_phis<'a>(
+    func: &'a super::super::ir::FunctionSsa,
+    alloc: &super::reg_alloc::Allocation,
+    pred: super::super::ir::BlockId,
+    succ: super::super::ir::BlockId,
+) -> impl Iterator<
+    Item = (
+        super::super::ir::ValueId,
+        super::super::ir::ValueId,
+        super::super::ir::LoadKind,
+    ),
+> + 'a {
+    use super::super::ir::Inst;
+    let at = alloc.incoming_at(func, pred, succ);
+    let phis = (func.blocks[succ as usize].inst_range.clone()).map_while(move |id| {
+        match &func.insts[id as usize] {
+            Inst::Phi { incoming, kind } => Some((id, incoming, *kind)),
+            _ => None,
+        }
+    });
+    phis.filter_map(move |(id, incoming, kind)| {
+        Some((id, super::mem2reg::income(incoming, at, pred)?, kind))
+    })
+}
+
 /// Collect every phi of `succ` that names `pred`. A register reg-to-reg move
 /// can overwrite a register a pending spill store still reads, so register
 /// and stack-slot operands of one file are scheduled together. An FP phi
@@ -1251,29 +1464,23 @@ pub(crate) fn edge_moves(
     };
     let place =
         |v: super::super::ir::ValueId| alloc.places.get(v as usize).copied().unwrap_or(Place::None);
-    for id in func.blocks[succ as usize].inst_range.clone() {
-        let Inst::Phi { incoming, kind } = &func.insts[id as usize] else {
-            break;
-        };
-        let Some((_, src_v)) = incoming.iter().find(|(p, _)| *p == pred) else {
-            continue;
-        };
-        if *kind == LoadKind::SvePredicate {
+    for (id, src_v, kind) in edge_phis(func, alloc, pred, succ) {
+        if kind == LoadKind::SvePredicate {
             let at = |v| alloc.sve.pred_place(v);
-            if let (Some(s), Some(d)) = (at(*src_v), at(id))
+            if let (Some(s), Some(d)) = (at(src_v), at(id))
                 && s != d
             {
                 m.pred.push((s, d));
             }
             continue;
         }
-        let (src_place, dst_place) = (place(*src_v), place(id));
+        let (src_place, dst_place) = (place(src_v), place(id));
         if matches!(dst_place, Place::None)
-            || matches!(func.insts.get(*src_v as usize), Some(Inst::Undef))
+            || matches!(func.insts.get(src_v as usize), Some(Inst::Undef))
         {
             continue;
         }
-        let wide = super::reg_alloc::VecWidth::of_load(*kind);
+        let wide = super::reg_alloc::VecWidth::of_load(kind);
         let phi_is_fp = matches!(
             kind,
             LoadKind::F32
@@ -1288,7 +1495,7 @@ pub(crate) fn edge_moves(
         if phi_is_fp {
             // `phi_class` never coalesces a constant into an FP phi's class,
             // wherever the constant is placed; the move rebuilds it.
-            if let Inst::Imm(bits) = func.insts[*src_v as usize] {
+            if let Inst::Imm(bits) = func.insts[src_v as usize] {
                 let is_f64 = matches!(
                     kind,
                     LoadKind::F64 | LoadKind::V128 | LoadKind::V256 | LoadKind::V512
@@ -1486,64 +1693,6 @@ pub(crate) fn time_pass_arch<R>(_label: &str, _arch: &str, f: impl FnOnce() -> R
     f()
 }
 
-/// Under the `codegen_test` feature, print the SSA of every function after
-/// each pass whose label contains `BADC_DUMP_AFTER` (`all` matches every
-/// pass), optionally only the functions named in `BADC_DUMP_FN`.
-#[cfg(feature = "codegen_test")]
-fn dump_after_pass(funcs: &[super::super::ir::FunctionSsa], label: &str) {
-    let Ok(want) = std::env::var("BADC_DUMP_AFTER") else {
-        return;
-    };
-    if want != "all" && !label.contains(want.as_str()) {
-        return;
-    }
-    let only = std::env::var("BADC_DUMP_FN").ok();
-    for f in funcs {
-        if only
-            .as_deref()
-            .is_none_or(|n| n.split(',').any(|n| n == f.name))
-        {
-            eprintln!(
-                "; after {label}: {}\n{}",
-                f.name,
-                super::dump::dump_ssa(f, None)
-            );
-        }
-    }
-}
-
-#[cfg(not(feature = "codegen_test"))]
-fn dump_after_pass(_funcs: &[super::super::ir::FunctionSsa], _label: &str) {}
-
-/// How one lowering runs its passes: each under its timing label, and
-/// with `verify` set, followed by the SSA checks naming it.
-#[derive(Clone, Copy)]
-pub(crate) struct Pipeline {
-    pub arch: &'static str,
-    pub verify: bool,
-}
-
-impl Pipeline {
-    pub(crate) fn run<R>(
-        self,
-        label: &str,
-        funcs: &mut alloc::vec::Vec<super::super::ir::FunctionSsa>,
-        pass: impl FnOnce(&mut alloc::vec::Vec<super::super::ir::FunctionSsa>) -> R,
-    ) -> R {
-        let r = time_pass_arch(label, self.arch, || pass(funcs));
-        self.check(funcs, label);
-        dump_after_pass(funcs, label);
-        r
-    }
-
-    /// With `verify` set, the SSA checks of what the step named `label` left.
-    pub(crate) fn check(self, funcs: &[super::super::ir::FunctionSsa], label: &str) {
-        if self.verify {
-            super::verify::after_pass(funcs, label);
-        }
-    }
-}
-
 /// A form outside the implemented subset and the reason the emit named
 /// for it; the reason reaches the diagnostic verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1713,7 +1862,7 @@ pub(crate) fn naked_refusal(
         }
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
-            if is_dead_pure(inst, v, alloc) {
+            if is_dead_pure(func, v, alloc) {
                 continue;
             }
             if matches!(
@@ -1722,7 +1871,7 @@ pub(crate) fn naked_refusal(
             ) {
                 return Some("a naked function has no frame to spill a value to");
             }
-            if inst_emits_nothing(inst, v, alloc) {
+            if inst_emits_nothing(func, v, alloc) {
                 continue;
             }
             let frame_operand = |args: &[u32], asm: &super::super::ir::AsmBlock| {
@@ -1753,7 +1902,9 @@ pub(crate) fn naked_refusal(
                     Some(I::VaStart | I::VaArg | I::VaEnd | I::VaCopy) => {
                         "a naked function has no frame for its variable arguments"
                     }
-                    Some(I::SetjmpAArch64 | I::LongjmpAArch64) => CALL,
+                    Some(I::SetjmpAArch64 | I::LongjmpAArch64 | I::CoroInit | I::CoroSwitch) => {
+                        CALL
+                    }
                     Some(I::ReturnAddress) => {
                         "a naked function has no frame record to read a return address from"
                     }
@@ -1859,8 +2010,16 @@ pub(crate) fn record_inst_src(
     code_len: usize,
     ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
 ) {
-    let idx = v as usize;
-    let src = func.inst_src.get(idx).copied().unwrap_or_default();
+    let src = func.inst_src.get(v as usize).copied().unwrap_or_default();
+    record_src(src, code_len, ssa_line_rows);
+}
+
+/// The row of `src` at `code_len`, as [`record_inst_src`] places one.
+fn record_src(
+    src: super::super::ir::InstSrc,
+    code_len: usize,
+    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+) {
     let (line, file_idx) = (src.line, src.file);
     if line == 0 {
         return;
@@ -1881,8 +2040,19 @@ pub(crate) fn record_inst_src(
     ssa_line_rows.push((code_len, line, file_idx));
 }
 
-/// The row of `block`'s test placed apart from it: the line of the value its
-/// branch reads.
+/// The row of `block`'s terminator at `code_len`: a `return`, a back edge
+/// or a branch maps to its own statement, though no instruction of the
+/// block does.
+pub(crate) fn record_term_src(
+    block: &super::super::ir::Block,
+    code_len: usize,
+    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+) {
+    record_src(block.term_src, code_len, ssa_line_rows);
+}
+
+/// The row of `block`'s test placed apart from it: the branch's own
+/// statement, or the line of the value it reads.
 pub(crate) fn record_test_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
@@ -1890,15 +2060,18 @@ pub(crate) fn record_test_src(
     ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
 ) {
     use super::super::ir::Terminator;
-    if let Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } =
-        func.blocks[block as usize].terminator
-    {
+    let b = &func.blocks[block as usize];
+    if b.term_src.line != 0 {
+        return record_src(b.term_src, code_len, ssa_line_rows);
+    }
+    if let Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } = b.terminator {
         record_inst_src(func, cond, code_len, ssa_line_rows);
     }
 }
 
 /// The row of code placed apart from `block` that computes what it does:
-/// the line of the block's first instruction that carries one.
+/// the line of the block's first instruction that carries one, or its
+/// terminator's.
 pub(crate) fn record_block_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
@@ -1906,8 +2079,9 @@ pub(crate) fn record_block_src(
     ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
 ) {
     let sourced = |&v: &u32| func.inst_src.get(v as usize).is_some_and(|s| s.line != 0);
-    if let Some(v) = func.blocks[block as usize].inst_range.clone().find(sourced) {
-        record_inst_src(func, v, code_len, ssa_line_rows);
+    match func.blocks[block as usize].inst_range.clone().find(sourced) {
+        Some(v) => record_inst_src(func, v, code_len, ssa_line_rows),
+        None => record_term_src(&func.blocks[block as usize], code_len, ssa_line_rows),
     }
 }
 
@@ -1933,17 +2107,27 @@ fn unwind_free_jumps(
                     Some(Inst::Imm(0))
                 }
                 Inst::CallExt {
-                    binding_idx, args, ..
-                } if arm64 && named(*binding_idx, "__c5_msvcrt_setjmp") => Some(Inst::Intrinsic {
-                    kind: I::SetjmpAArch64 as i64,
-                    args: alloc::vec![args[0]],
-                }),
+                    binding_idx,
+                    call: cop,
+                    ..
+                } if arm64 && named(*binding_idx, "__c5_msvcrt_setjmp") => {
+                    let CallOperands { args, .. } = &**cop;
+                    Some(Inst::Intrinsic {
+                        kind: I::SetjmpAArch64 as i64,
+                        args: alloc::vec![args[0]],
+                    })
+                }
                 Inst::CallExt {
-                    binding_idx, args, ..
-                } if arm64 && named(*binding_idx, "__c5_msvcrt_longjmp") => Some(Inst::Intrinsic {
-                    kind: I::LongjmpAArch64 as i64,
-                    args: args.clone(),
-                }),
+                    binding_idx,
+                    call: cop,
+                    ..
+                } if arm64 && named(*binding_idx, "__c5_msvcrt_longjmp") => {
+                    let CallOperands { args, .. } = &**cop;
+                    Some(Inst::Intrinsic {
+                        kind: I::LongjmpAArch64 as i64,
+                        args: args.clone(),
+                    })
+                }
                 _ => None,
             };
             if let Some(swap) = swap {
@@ -2154,18 +2338,19 @@ pub(crate) fn transfer_accesses(bytes: u32, widest: u32) -> u32 {
     bytes / widest + (bytes % widest).count_ones()
 }
 
-/// True when an SSA inst can be skipped entirely because its
+/// True when value `v`'s instruction can be skipped entirely because its
 /// result has no consumers and the inst itself has no side effects.
 /// Per-arch emit dispatch checks this before invoking `emit_inst`;
 /// dead pure values produce no machine code. Side-effectful insts
 /// (stores, calls, intrinsics, alloca init, vstack spills) are
 /// always emitted regardless of use count.
 pub(crate) fn is_dead_pure(
-    inst: &super::super::ir::Inst,
+    func: &super::super::ir::FunctionSsa,
     v: super::super::ir::ValueId,
     alloc: &super::reg_alloc::Allocation,
 ) -> bool {
-    !(alloc.fenv_access && inst.touches_fenv()) && inst.is_pure() && read_none(v, &alloc.use_counts)
+    let inst = &func.insts[v as usize];
+    !(func.fenv_access && inst.touches_fenv()) && inst.is_pure() && read_none(v, &alloc.use_counts)
 }
 
 /// The parameter reads the entry parallel copy may place: the `ParamRef`s
@@ -2251,16 +2436,17 @@ pub(crate) fn tail_call_site(
     }
     let emits = |p: u32| {
         let inst = &func.insts[p as usize];
-        !inst.is_lifetime_marker() && !inst_emits_nothing(inst, p, alloc)
+        !inst.is_lifetime_marker() && !inst_emits_nothing(func, p, alloc)
     };
-    let void = ret == super::super::ir::NO_VALUE;
-    let v = if void {
-        if !crate::c5::compiler::types::is_void_ty(func.ret_type_tag?) {
-            return None;
+    let void = ret.is_none();
+    let v = match ret {
+        Some(v) => v,
+        None => {
+            if !crate::c5::compiler::types::is_void_ty(func.ret_type_tag?) {
+                return None;
+            }
+            block.inst_range.clone().rev().find(|&p| emits(p))?
         }
-        block.inst_range.clone().rev().find(|&p| emits(p))?
-    } else {
-        ret
     };
     // Lifetime markers after the call are moot once the frame is gone.
     (block.inst_range.contains(&v) && !(v + 1..block.inst_range.end).any(emits))
@@ -2278,20 +2464,132 @@ pub(crate) fn frame_outlives_no_address(func: &super::super::ir::FunctionSsa) ->
         && !uses_dynamic_alloca(func)
 }
 
-/// Whether `inst` lowers to no machine code and records nothing: a phi,
+/// A step `y = x + k` whose flags answer the branch ending its block
+/// ([`flag_steps`]), and the comparison those flags answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlagStep<C> {
+    /// The flag-setting add or subtract, of the low words when `w32`.
+    Sets { w32: bool },
+    /// A comparison the step's flags answer with the condition: no code.
+    Answered(C),
+}
+
+/// The target side of [`flag_steps`].
+pub(crate) trait FlagStepTarget {
+    type Cond: Copy;
+    /// The condition of `y == 0`, of `y != 0`, and of the borrow of a
+    /// decrement `y = x - 1` and its absence: a borrow exactly when `x == 0`,
+    /// that is when `y == -1`.
+    const EQ: Self::Cond;
+    const NE: Self::Cond;
+    const BORROW: Self::Cond;
+    const NO_BORROW: Self::Cond;
+    /// Whether the flags [`super::reg_alloc::flags_survive`] asks after are
+    /// x86-64's.
+    const X86: bool;
+    /// Whether a step's operand in `place` is a register the step takes.
+    fn takes_reg(place: Place) -> bool;
+    /// Whether the step's add or subtract encodes `k`.
+    fn encodes(k: i64) -> bool;
+}
+
+/// Steps `y = x + k` whose flags answer the branch ending their block: a
+/// zero test of `y` -- the branch condition itself or a fused `==` / `!=`
+/// with 0 -- reads the zero flag, and `y != -1` of `y = x - 1` reads the
+/// borrow, which `x != 0` rules out. Nothing is emitted between the step
+/// and its comparison, and nothing after the step sets the flags. A
+/// low-word test takes the 32-bit form, which only a step whose upper half
+/// nothing reads may.
+pub(crate) fn flag_steps<T: FlagStepTarget>(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+) -> alloc::vec::Vec<Option<FlagStep<T::Cond>>> {
+    use super::super::ir::{BinOp, Terminator};
+    let mut out = alloc::vec![None; func.insts.len()];
+    let step = |y: ValueId| match func.insts[y as usize] {
+        Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm,
+        } => Some((lhs, rhs_imm)),
+        Inst::BinopI {
+            op: BinOp::Sub,
+            lhs,
+            rhs_imm,
+        } => rhs_imm.checked_neg().map(|k| (lhs, k)),
+        _ => None,
+    };
+    let silent = |u: ValueId| inst_emits_nothing(func, u, alloc);
+    let in_reg =
+        |v: ValueId| T::takes_reg(alloc.places.get(v as usize).copied().unwrap_or(Place::None));
+    for (b, block) in func.blocks.iter().enumerate().skip(1) {
+        let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) = block.terminator else {
+            continue;
+        };
+        if !block.inst_range.contains(&cond) {
+            continue;
+        }
+        let (y, answer, w32) = if alloc.selection.branch_fused.get(cond as usize) == Some(&true) {
+            let Inst::BinopI {
+                op: op @ (BinOp::Eq | BinOp::Ne),
+                lhs: y,
+                rhs_imm,
+            } = func.insts[cond as usize]
+            else {
+                continue;
+            };
+            if !block.inst_range.contains(&y) || y >= cond || !(y + 1..cond).all(silent) {
+                continue;
+            }
+            let decrement = step(y).is_some_and(|(_, k)| k == -1);
+            let cc = match (rhs_imm, op) {
+                (0, BinOp::Eq) => T::EQ,
+                (0, _) => T::NE,
+                (-1, BinOp::Eq) if decrement => T::BORROW,
+                (-1, _) if decrement => T::NO_BORROW,
+                _ => continue,
+            };
+            (
+                y,
+                Some(cc),
+                crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, cond),
+            )
+        } else {
+            let keeps = |u: ValueId| {
+                silent(u) || super::reg_alloc::flags_survive(&func.insts[u as usize], T::X86)
+            };
+            if !(cond + 1..block.inst_range.end).all(keeps) {
+                continue;
+            }
+            let low_word = func.low_word_tests.get(b).copied().unwrap_or(false);
+            (cond, None, low_word)
+        };
+        let Some((x, k)) = step(y) else { continue };
+        if !T::encodes(k) || !in_reg(y) || !in_reg(x) || (w32 && !alloc.high_dead(y)) {
+            continue;
+        }
+        out[y as usize] = Some(FlagStep::Sets { w32 });
+        if let Some(cc) = answer {
+            out[cond as usize] = Some(FlagStep::Answered(cc));
+        }
+    }
+    out
+}
+
+/// Whether value `v`'s instruction lowers to no machine code and records nothing: a phi,
 /// whose value the predecessors' exit moves place, an undefined value, or
 /// a dead pure value.
 /// The one definition both emitters skip by and the block plan reads, so a
 /// block the plan leaves out is one neither emitter would have written.
 pub(crate) fn inst_emits_nothing(
-    inst: &super::super::ir::Inst,
+    func: &super::super::ir::FunctionSsa,
     v: super::super::ir::ValueId,
     alloc: &super::reg_alloc::Allocation,
 ) -> bool {
     matches!(
-        inst,
+        func.insts[v as usize],
         super::super::ir::Inst::Phi { .. } | super::super::ir::Inst::Undef
-    ) || is_dead_pure(inst, v, alloc)
+    ) || is_dead_pure(func, v, alloc)
 }
 
 /// [`is_dead_pure`] over a bare use-count slice. The allocator applies
@@ -2511,12 +2809,8 @@ pub(crate) trait LowerTarget {
     /// `direct_pcrel` of a code reference to a weak definition's address.
     const WEAK_ADDR_PCREL: Option<i64>;
 
-    /// Optimizer passes this target runs at the end of the -O pipeline.
-    fn late_opt_passes(
-        &mut self,
-        funcs: &mut alloc::vec::Vec<super::super::ir::FunctionSsa>,
-        pipeline: Pipeline,
-    );
+    /// The passes this target runs between the -O lists' last two.
+    const PASSES: &'static [super::pipeline::Pass];
 
     /// Per-callee tables the target derives from the finished bodies.
     fn note_callees(&mut self, funcs: &[super::super::ir::FunctionSsa]);
@@ -2619,24 +2913,32 @@ pub(crate) trait LowerTarget {
     fn install(&mut self, build: &mut super::Build);
 }
 
+/// The functions declared with the GNU C `error` or `warning` attribute.
+fn call_diagnostic_functions(
+    program: &super::super::program::Program,
+) -> alloc::vec::Vec<&crate::c5::symbol::Symbol> {
+    use crate::c5::token::Token;
+    (program.symbols.iter())
+        .filter(|s| s.class == Token::Fun as i64 && s.call_diagnostic.is_some())
+        .collect()
+}
+
 /// The GNU C `error` and `warning` function attributes: each call `func` still
-/// makes to such a function, which the optimizer did not remove, is
-/// diagnosed with the attribute's message at the call.
+/// makes to one of the `marked` functions ([`call_diagnostic_functions`]),
+/// which the optimizer did not remove, is diagnosed with the attribute's
+/// message at the call.
 fn report_call_diagnostics(
     sink: &mut Sink,
     program: &super::super::program::Program,
     imports: &super::ResolvedImports,
+    marked: &[&crate::c5::symbol::Symbol],
     func: &crate::c5::ir::FunctionSsa,
 ) {
     use crate::c5::ir::Inst;
-    use crate::c5::token::Token;
-    let marked = || {
-        (program.symbols.iter())
-            .filter(|s| s.class == Token::Fun as i64 && s.call_diagnostic.is_some())
-    };
-    if marked().next().is_none() {
+    if marked.is_empty() {
         return;
     }
+    let marked = || marked.iter().copied();
 
     for (at, inst) in func.insts.iter().enumerate() {
         let callee = match inst {
@@ -2714,6 +3016,318 @@ fn reported(sink: &mut Sink) -> Result<alloc::vec::Vec<Diagnostic>, crate::c5::e
     Ok(out)
 }
 
+/// The branch fixups of a lowered unit: a call to a function another unit
+/// defines, or one the linker resolves by name, becomes a call site to
+/// relocate by name, and the rest are patched in place.
+fn resolve_call_fixups<B: LowerTarget>(
+    b: &mut B,
+    st: &mut LowerState,
+    extern_pc_lookup: &alloc::collections::BTreeMap<usize, &str>,
+    reloc_ctx: &super::RelocCalleeCtx,
+    pc_extent: usize,
+) -> Result<alloc::vec::Vec<super::UserExternCallSite>, crate::c5::error::C5Error> {
+    // Seeded with the inline-asm branch sites whose target this unit does
+    // not define; they take the same by-name relocation.
+    let mut user_extern_call_sites = core::mem::take(&mut st.asm_extern_call_sites);
+    let resolved_fixups: alloc::vec::Vec<B::Fixup> = {
+        let fixups = b.take_fixups();
+        let mut out = alloc::vec::Vec::with_capacity(fixups.len());
+        for f in fixups {
+            let instr_offset = B::fixup_native_offset(&f);
+            let target_ent_pc = B::fixup_target_ent_pc(&f);
+            let is_tail = B::fixup_is_tail(&f);
+            if let Some(name) = extern_pc_lookup.get(&target_ent_pc) {
+                user_extern_call_sites.push(super::UserExternCallSite {
+                    instr_offset,
+                    symbol_name: (*name).into(),
+                    is_tail,
+                });
+            } else if let Some(name) = reloc_ctx.reloc_callee(instr_offset, target_ent_pc) {
+                user_extern_call_sites.push(super::UserExternCallSite {
+                    instr_offset,
+                    symbol_name: name.into(),
+                    is_tail,
+                });
+            } else {
+                out.push(f);
+            }
+        }
+        out
+    };
+    B::apply_fixups(&mut st.code, &resolved_fixups, &st.pc_to_native, pc_extent)?;
+    Ok(user_extern_call_sites)
+}
+
+/// The fixups of the function addresses a unit takes: the callee's body,
+/// or a reference by name to one another unit defines or that may be
+/// preempted.
+fn resolve_func_fixups<B: LowerTarget>(
+    st: &mut LowerState,
+    extern_pc_lookup: &alloc::collections::BTreeMap<usize, &str>,
+    reloc_ctx: &super::RelocCalleeCtx,
+    pc_extent: usize,
+) -> Result<alloc::vec::Vec<super::FuncFixup>, crate::c5::error::C5Error> {
+    use crate::c5::error::C5Error;
+    let mut func_fixups: alloc::vec::Vec<super::FuncFixup> =
+        alloc::vec::Vec::with_capacity(st.pending_func_fixups.len());
+    for (instr_offset, target_ent_pc) in core::mem::take(&mut st.pending_func_fixups) {
+        // Cross-TU target: the placeholder ent_pc has no entry in
+        // `pc_to_native`. Route to the same named-symbol channel that data
+        // extern refs use; the linker resolves the address pair to
+        // `text_vaddr + target` via the data_abs_relocs Text-section path.
+        if let Some(&name) = extern_pc_lookup.get(&target_ent_pc) {
+            st.user_extern_data_refs.push(super::UserExternDataRef {
+                instr_offset,
+                symbol_name: (*name).into(),
+                direct_pcrel: None,
+                import_slot: false,
+            });
+            continue;
+        }
+        // A weak definition another component may preempt is reached as
+        // any interposable one is, through its GOT entry.
+        if let Some(name) = reloc_ctx.interposable_target(target_ent_pc) {
+            st.user_extern_data_refs.push(super::UserExternDataRef {
+                instr_offset,
+                symbol_name: name.into(),
+                direct_pcrel: None,
+                import_slot: false,
+            });
+            continue;
+        }
+        if let Some(name) = reloc_ctx.weak_target(target_ent_pc) {
+            st.user_extern_data_refs.push(super::UserExternDataRef {
+                instr_offset,
+                symbol_name: name.into(),
+                direct_pcrel: B::WEAK_ADDR_PCREL,
+                import_slot: false,
+            });
+            continue;
+        }
+        if target_ent_pc > pc_extent {
+            return Err(C5Error::internal(alloc::format!(
+                "native codegen{tag}: function pointer target {target_ent_pc} past end of PC space",
+                tag = B::ERR_TAG,
+            )));
+        }
+        let target = st.pc_to_native[target_ent_pc];
+        if target == usize::MAX {
+            return Err(C5Error::internal(alloc::format!(
+                "native codegen{tag}: function pointer target {target_ent_pc} did not land on an instruction",
+                tag = B::ERR_TAG,
+            )));
+        }
+        func_fixups.push(super::FuncFixup {
+            instr_offset,
+            target_native_offset: target,
+            addend: 0,
+            part: super::AddrPart::Whole,
+        });
+    }
+    Ok(func_fixups)
+}
+
+/// The address of an import (C99 6.5.9p6) in a final image: the import
+/// from the GOT where the loader binds slots, else the slots' trampoline,
+/// else the PLT stub.
+fn import_address_fixups<B: LowerTarget>(
+    st: &mut LowerState,
+    program: &super::super::program::Program,
+    imports: &super::ResolvedImports,
+    plt_trampoline_offsets: &[usize],
+    func_fixups: &mut alloc::vec::Vec<super::FuncFixup>,
+) -> Result<(), crate::c5::error::C5Error> {
+    let slot_trampolines: alloc::collections::BTreeMap<i64, usize> =
+        (program.sys_trampolines.iter())
+            .filter_map(|&(pc, binding)| {
+                let at = *st.pc_to_native.get(pc as usize)?;
+                (at != usize::MAX).then_some((binding, at))
+            })
+            .collect();
+    for fx in st.plt_call_fixups.iter().filter(|fx| fx.is_addr) {
+        if program.bind_trampoline_slots {
+            B::address_to_slot_load(&mut st.code, fx.instr_offset)?;
+            st.got_fixups.push(super::GotFixup {
+                instr_offset: fx.instr_offset,
+                part: super::AddrPart::Whole,
+                import_index: fx.import_index,
+                is_data_load: true,
+            });
+            continue;
+        }
+        let binding = imports.imports[fx.import_index].binding_idx;
+        func_fixups.push(super::FuncFixup {
+            instr_offset: fx.instr_offset,
+            target_native_offset: (slot_trampolines.get(&binding).copied())
+                .unwrap_or(plt_trampoline_offsets[fx.import_index]),
+            addend: 0,
+            part: super::AddrPart::Whole,
+        });
+    }
+    Ok(())
+}
+
+/// The native offset of a unit's entry: none in an object or a unit without
+/// one, which takes the start of the text, else its instruction's.
+fn entry_offset<B: LowerTarget>(
+    st: &LowerState,
+    program: &super::super::program::Program,
+    native: &super::NativeOptions,
+) -> Result<usize, crate::c5::error::C5Error> {
+    use crate::c5::error::C5Error;
+    Ok(
+        if native.output_kind == super::OutputKind::Relocatable || program.entry_name.is_none() {
+            // Relocatable objects carry no entry point; the linker picks it once
+            // every TU is merged. Nor does a unit compiled without one. `entry_pc`
+            // may legitimately be 0 here (`--no-entry-point` / `-c` on a TU
+            // without `main`) and need not land on a real instruction.
+            st.pc_to_native
+                .get(program.entry_pc)
+                .copied()
+                .filter(|&n| n != usize::MAX)
+                .unwrap_or(0)
+        } else {
+            let off = B::entry_native_offset(&st.pc_to_native, program.entry_pc)?;
+            if off == usize::MAX {
+                return Err(C5Error::internal(alloc::format!(
+                    "native codegen{tag}: entry_pc {pc} did not align with any instruction start",
+                    tag = B::ERR_TAG,
+                    pc = program.entry_pc,
+                )));
+            }
+            off
+        },
+    )
+}
+
+/// Place a function's entry: align it, write the sanitizer prefix ahead of
+/// it, open its patchable no-op area, and record where it starts.
+fn place_entry<B: LowerTarget>(
+    b: &mut B,
+    st: &mut LowerState,
+    func_ssa: &crate::c5::ir::FunctionSsa,
+    entry: &super::FunctionEntry,
+    fn_align: usize,
+    code_aligns: &alloc::collections::BTreeMap<&str, usize>,
+) {
+    let ent_pc = func_ssa.ent_pc;
+    // `-fmin-function-alignment=N`: the function's first byte starts at a
+    // multiple of N, the gap filled with no-ops. Under
+    // `-fpatchable-function-entry` that byte opens the no-op area, of
+    // which `nops_before` precede the symbol.
+    let align = fn_align.max(
+        code_aligns
+            .get(func_ssa.name.as_str())
+            .copied()
+            .unwrap_or(1),
+    );
+    st.text_align = st.text_align.max(align);
+    // Under `-fsanitize=function` the 8 bytes ahead of the symbol hold
+    // the signature and the type hash, unless no-ops take them.
+    let prefix = func_ssa.type_hash.filter(|_| entry.nops_before == 0);
+    b.align_entry(st, align, if prefix.is_some() { 8 } else { 0 });
+    if let Some(hash) = prefix {
+        st.text_data_ranges.push((st.code.len(), 8));
+        let signature = crate::c5::op::FUNCTION_PREFIX_SIGNATURE;
+        st.code.extend_from_slice(&signature.to_le_bytes());
+        st.code.extend_from_slice(&hash.to_le_bytes());
+    }
+    if entry.nops_before + entry.nops_after > 0 {
+        st.patchable_entries.push(super::EntryArea {
+            func: st.func_ent_pcs.len(),
+            start: st.code.len(),
+        });
+    }
+    b.entry_nops(&mut st.code, entry.nops_before);
+    st.pc_to_native[ent_pc] = st.code.len();
+    st.func_ent_pcs.push(ent_pc);
+    st.func_names.push(func_ssa.name.clone());
+}
+
+/// The names of the symbols a function's extern data and thread-local
+/// values reference, by value id, which its fixups carry.
+fn extern_symbol_names(
+    program: &super::super::program::Program,
+    func_ssa: &crate::c5::ir::FunctionSsa,
+) -> (
+    alloc::collections::BTreeMap<u32, alloc::string::String>,
+    alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef>,
+) {
+    // Pre-resolve every `imm_data_extern` and `tls_addr_extern` value id
+    // to its symbol name once per function so the emit can tag the
+    // matching fixup with the cross-TU name.
+    let extern_data_names: alloc::collections::BTreeMap<u32, alloc::string::String> = func_ssa
+        .extern_imm_data_refs
+        .iter()
+        .map(|(v, sym_idx)| (*v, program.symbols[*sym_idx as usize].link_name().into()))
+        .collect();
+    let extern_tls_names: alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef> =
+        func_ssa
+            .extern_tls_refs
+            .iter()
+            .map(|(v, sym_idx)| {
+                let sym = &program.symbols[*sym_idx as usize];
+                let name = sym.link_name().into();
+                (
+                    *v,
+                    super::super::TlsSymbolRef {
+                        name,
+                        defined_here: sym.defined_here,
+                    },
+                )
+            })
+            .collect();
+    (extern_data_names, extern_tls_names)
+}
+
+/// The diagnostics a lowered function raises: its frame past
+/// `-Wframe-larger-than`, a stack-protector gap, its calls' diagnostic
+/// attributes, and its asm statements' warnings.
+fn report_function_diagnostics(
+    sink: &mut Sink,
+    st: &mut LowerState,
+    program: &super::super::program::Program,
+    imports: &super::ResolvedImports,
+    native: &super::NativeOptions,
+    marked: &[&crate::c5::symbol::Symbol],
+    func_ssa: &crate::c5::ir::FunctionSsa,
+) {
+    if let Some(bound) = native.frame_larger_than
+        && let Some(stack) = st.frame_stack.get(&func_ssa.ent_pc)
+        && u64::from(stack.total()) > bound
+    {
+        sink.emit(
+            Code::FRAME_LARGER_THAN,
+            function_loc(program, func_ssa.ent_pc),
+            alloc::format!(
+                "function `{name}`: stack frame of {bytes} bytes exceeds the \
+                 {bound}-byte bound: {parts}",
+                name = func_ssa.name,
+                bytes = stack.total(),
+                parts = stack.describe(),
+            ),
+        );
+    }
+    if let Some(note) = stack_protector_gap(native.stack_protect, func_ssa) {
+        sink.emit(
+            Code::STACK_PROTECTOR,
+            function_loc(program, func_ssa.ent_pc),
+            note,
+        );
+    }
+    report_call_diagnostics(sink, program, imports, marked, func_ssa);
+    let mut asm_warnings = core::mem::take(&mut st.asm_warnings);
+    asm_warnings.dedup();
+    for (site, code, text) in asm_warnings {
+        let at = inst_loc(program, func_ssa, site as usize);
+        sink.emit(
+            code,
+            at.or_else(|| function_loc(program, func_ssa.ent_pc)),
+            text,
+        );
+    }
+}
+
 /// Lower one translation unit: SSA production, the optimizer pipeline,
 /// register allocation, the per-function walk, and the post-walk fixup and
 /// trampoline passes.
@@ -2764,11 +3378,11 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     let walked = prebuilt.is_none();
     let graph_cell = core::cell::OnceCell::new();
     let graph = || graph_cell.get_or_init(|| super::shadow::ReachGraph::new(program, target));
-    let pipeline = Pipeline {
+    let pipeline = super::pipeline::Pipeline {
         arch: B::ARCH,
         verify: cfg!(debug_assertions) || native.verify_ssa,
     };
-    let (mut ssa_funcs, prebuilt_promoted, prebuilt_owners, mut param_ranges) = match prebuilt {
+    let (mut ssa_funcs, prebuilt_promoted, prebuilt_owners, param_ranges) = match prebuilt {
         Some(p) => (
             p.funcs,
             p.promoted_local_slots,
@@ -2805,656 +3419,56 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         unwind_free_jumps(&mut ssa_funcs, imports, target);
     }
     check_frame_limits(&ssa_funcs)?;
-    // Frame slots mem2reg promoted to registers (-O) or that slot
-    // coalescing moved onto shared storage: the debug-info emitter drops
-    // their stale frame location. Slots coalescing moved to a new exclusive
-    // offset are recorded separately so the emitter rewrites the location.
-    let mut promoted_local_slots: alloc::collections::BTreeMap<usize, alloc::vec::Vec<i64>> =
-        prebuilt_promoted;
-    let mut coalesced_slot_remap: alloc::collections::BTreeMap<
-        usize,
-        alloc::collections::BTreeMap<i64, i64>,
-    > = alloc::collections::BTreeMap::new();
-    // Reuse non-overlapping synthetic stack slots. At -O, mem2reg promotes
-    // these address-free slots to SSA values; this is the default-level
-    // analog, shrinking frames built from many control-flow merges whose
-    // phi-substitute slots never overlap. The pass runs regardless of debug
-    // info so the emitted code is identical with and without -g. A probe
-    // skips it: the stop discards the records it feeds the emitters, and
-    // the retry runs it on the reported bodies.
-    // An `always_inline` function inlines at every optimization level; at -O0
-    // the inliner takes those calls alone.
-    if !native.optimizes() && walked && ssa_funcs.iter().any(|f| f.is_always_inline) {
-        let code_syms = defined_fn_syms(program);
-        let extern_fns = extern_fn_targets(program);
-        pipeline.run("passes::inline::run mandatory", &mut ssa_funcs, |funcs| {
-            super::super::passes::inline::run(
-                funcs,
-                super::super::passes::inline::Limits {
-                    cap: 0,
-                    stack: super::super::passes::inline::StackGrowth::DEFAULT,
-                    repacked: false,
-                },
-                target.abi(),
-                &code_syms,
-                &extern_fns,
-                &alloc::collections::BTreeSet::new(),
-                &mut sink,
-            );
-        });
-    }
-    if !native.optimizes() && mode != super::LowerMode::DataLivenessProbe {
-        let coalesce_dwarf = pipeline.run("ssa::slot_coalesce::run", &mut ssa_funcs, |funcs| {
-            super::slot_coalesce::run(funcs, false, native.stack_protect)
-        });
-        record_coalesced_slots(
-            coalesce_dwarf,
-            &mut coalesced_slot_remap,
-            &mut promoted_local_slots,
-        );
-        // The compares a 32-bit form decides, by their operands' shapes.
-        pipeline.run("passes::narrow::mark_compares", &mut ssa_funcs, |funcs| {
-            for func in funcs.iter_mut() {
-                super::super::passes::narrow::mark_compares(func, false);
-            }
-        });
-    }
     // Written only under the `std` dump path; the Build field is
     // unconditional.
     #[cfg_attr(not(feature = "std"), allow(unused_mut))]
     let mut ssa_dump = alloc::string::String::new();
-    // -O: promote address-free local slots to SSA values before
-    // register allocation, dropping their frame load / store traffic.
-    // Record the promoted slots per function so the debug-info emitter
-    // can drop their now-stale frame location.
-    if native.optimizes() && walked {
-        // Every computed goto of a function through one dispatch block.
-        pipeline.run("passes::factor_gotos::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::factor_gotos::run(funcs);
-        });
-        // A parameter the caller already copied for the callee is used in
-        // place of its entry copy; its slots lose their frame location.
-        pipeline.run("passes::owned_params::run", &mut ssa_funcs, |funcs| {
-            for f in funcs.iter_mut() {
-                let freed = super::super::passes::owned_params::run(f);
-                if !freed.is_empty() {
-                    promoted_local_slots
-                        .entry(f.ent_pc)
-                        .or_default()
-                        .extend(freed);
-                }
-            }
-        });
-        // Vector slots become `V128` slot accesses, and inline-asm register
-        // outputs into slots the statements' own values, for mem2reg to
-        // promote.
-        // A function with a `__try` region keeps its locals in their slots,
-        // where the handler, entered with no edge from the region, reads
-        // the last value the region stored.
-        pipeline.run("passes::simd_values::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::simd_values::run(funcs);
-        });
-        pipeline.run("ssa::vector_slots::run", &mut ssa_funcs, |funcs| {
-            for f in funcs.iter_mut().filter(|f| !f.has_seh()) {
-                super::vector_slots::run(f);
-                super::asm_outputs::run(f);
-            }
-        });
-        pipeline.run("ssa::sve_objects::run", &mut ssa_funcs, |funcs| {
-            for f in funcs.iter_mut() {
-                let promoted = super::sve_objects::run(f);
-                if !promoted.is_empty() {
-                    promoted_local_slots
-                        .entry(f.ent_pc)
-                        .or_default()
-                        .extend(promoted);
-                }
-            }
-        });
-        pipeline.run("ssa::mem2reg::run", &mut ssa_funcs, |funcs| {
-            for f in funcs.iter_mut().filter(|f| !f.has_seh()) {
-                let promoted = super::mem2reg::run(f);
-                if !promoted.is_empty() {
-                    promoted_local_slots
-                        .entry(f.ent_pc)
-                        .or_default()
-                        .extend(promoted);
-                }
-            }
-        });
-        // Simplify each body before the inliner reads it. A helper whose
-        // guard is constant -- a configuration predicate compiled to 0 --
-        // is a multi-block body with live parameter-cell reads until the
-        // dead arm is pruned, a shape the candidate filter rejects; folded
-        // first, it inlines and lets the caller's own guard fold in turn.
-        // `resolve_constant_p` stays false: a deferred
-        // `__builtin_constant_p` must survive for the inliner's argument
-        // substitution.
-        pipeline.run(
-            "passes::simplify_branches::pre_inline",
-            &mut ssa_funcs,
-            |funcs| {
-                super::super::passes::simplify_branches::run(funcs);
-            },
-        );
-        // Unroll constant-trip loops after mem2reg (the loop-carried
-        // values are phis by then) and before the inliner, so a helper
-        // whose body was a short loop becomes a single-block inline
-        // candidate and the cloned call sites join the inliner's
-        // worklist. The post-inline constant folder then collapses the
-        // per-copy `Extend(Imm)` / `BinopI(Imm, k)` index chains.
-        if native.unroll_loops {
-            pipeline.run("passes::unroll::run", &mut ssa_funcs, |funcs| {
-                super::super::passes::unroll::run(funcs);
-            });
-        }
-        // Merge byte-at-a-time memory idioms after the unroll, which
-        // straight-lines the per-byte loops they are often written as,
-        // and before the inliner: a helper that collapses to one wide
-        // access becomes a single-block candidate the inliner takes,
-        // and its call sites see the merged body.
-        pipeline.run("passes::byteload::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::byteload::run(
-                funcs,
-                target.is_little_endian(),
-                native.strict_align,
-            );
-        });
-        // Seed a parameter every call site of an internal function
-        // agrees a constant for, and record the range each parameter's
-        // argument stays inside for the range analysis below. After
-        // unrolling and before inlining: a callee the inliner absorbs
-        // gets the same constant by argument substitution, so this is
-        // what reaches the bodies that stay out of line.
-        // Interprocedural parameter ranges, by entry PC; read by the
-        // range analysis inside the branch-fold fixed point below.
-        param_ranges = pipeline.run("passes::ipa_const_param::run", &mut ssa_funcs, |funcs| {
-            let escaping =
-                super::super::passes::ipa_const_param::escaping_functions(funcs, program, target);
-            super::super::passes::ipa_const_param::run(funcs, &escaping)
-        });
-        // Inline after mem2reg so the candidate filter sees the
-        // promoted form: dead cell loads / stores are gone and the
-        // callee's body reads its parameters via `ParamRef`. The symbol
-        // map feeds the pass's indirect-call devirtualization.
-        let code_syms = defined_fn_syms(program);
-        let extern_fns = extern_fn_targets(program);
-        pipeline.run("passes::inline::run", &mut ssa_funcs, |funcs| {
-            let escaping =
-                super::super::passes::ipa_const_param::escaping_functions(funcs, program, target);
-            let stack = if native.conserve_stack {
-                super::super::passes::inline::StackGrowth::CONSERVE
-            } else {
-                super::super::passes::inline::StackGrowth::DEFAULT
-            };
-            super::super::passes::inline::run(
-                funcs,
-                super::super::passes::inline::Limits {
-                    cap: native.inline_cap,
-                    stack,
-                    repacked: true,
-                },
-                target.abi(),
-                &code_syms,
-                &extern_fns,
-                &escaping,
-                &mut sink,
-            );
-        });
-        // Turn self-tail-recursion into a loop back edge on the
-        // post-inline bodies, before the phi-sensitive passes below.
-        pipeline.run("passes::tailrec::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::tailrec::run(funcs);
-        });
-        // A small self-recursive body, its tail calls now loops, goes into
-        // its own recursive calls a few levels deep.
-        pipeline.run("passes::inline::inline_self", &mut ssa_funcs, |funcs| {
-            let stack = if native.conserve_stack {
-                super::super::passes::inline::StackGrowth::CONSERVE
-            } else {
-                super::super::passes::inline::StackGrowth::DEFAULT
-            };
-            super::super::passes::inline::inline_self(
-                funcs,
-                super::super::passes::inline::Limits {
-                    cap: native.inline_cap,
-                    stack,
-                    repacked: true,
-                },
-                target.abi(),
-                super::reg_alloc::RegBanks::for_target(target)
-                    .callee_gprs
-                    .len(),
-            );
-        });
-        // A function no path of which returns ends the blocks of the calls
-        // to it, once the inliner has taken the small callees whole.
-        pipeline.run("passes::noreturn::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::noreturn::run(funcs, program, true);
-        });
-        // Forward an inlined one-word struct return out of its frame slot:
-        // a single full-width store + slot reads collapse to the stored
-        // register value. Runs after the inliner produces the slot and
-        // before store-forwarding cleans up any second-hop reload.
-        pipeline.run("passes::struct_return_reg::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::struct_return_reg::run(funcs, native.strict_align);
-        });
-        // Constant folding over the post-inline tape: `Extend(Imm)` /
-        // `Binop(Imm, Imm)` chains left by parameter substitution fold
-        // to plain `Imm`, and immediate-operand binops take `BinopI`
-        // form, so the rotate matcher and the branch folder see
-        // constants.
-        pipeline.run("passes::constfold::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::constfold::run(funcs);
-        });
-        // Re-run mem2reg on callers the inliner spliced into. A relocated
-        // callee local can land on an address-free, single-width slot that
-        // pre-inline mem2reg never saw (it did not exist then), so its store
-        // and load stay in the frame -- and a constant stored there is not
-        // folded into the `"i"`-constrained inline-asm operand that reads it.
-        // Confined to inlined callers by the did_inline gate; promoted slots
-        // feed the same debug-info location drop as the initial mem2reg.
-        pipeline.run("ssa::mem2reg::run post-inline", &mut ssa_funcs, |funcs| {
-            for f in funcs.iter_mut() {
-                if f.did_inline {
-                    super::vector_slots::run(f);
-                    super::asm_outputs::run(f);
-                    let promoted = super::mem2reg::run(f);
-                    if !promoted.is_empty() {
-                        promoted_local_slots
-                            .entry(f.ent_pc)
-                            .or_default()
-                            .extend(promoted);
-                    }
-                }
-            }
-        });
-        // The register transfers of an aggregate parameter or return join
-        // the tape, so the object below is one sroa can split.
-        pipeline.run("passes::agg_parts::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::agg_parts::run(funcs, target);
-        });
-        // A vector parameter or result the parts carry leaves its object
-        // an ordinary vector local: promote it as the first run would have.
-        pipeline.run("ssa::mem2reg::run vector parts", &mut ssa_funcs, |funcs| {
-            use super::super::ir::{FunctionSsa, Inst, LoadKind};
-            let whole = |k: &LoadKind| matches!(k, LoadKind::V128 | LoadKind::V256);
-            // A vector the parts carry: a whole register's part, or an
-            // 8-byte vector's, which moves as the 64 bits of a double.
-            let vector = |f: &FunctionSsa, d: Option<u32>| {
-                d.is_some_and(|d| f.agg_descs.get(d as usize).is_some_and(|d| d.vector))
-            };
-            let vector_parts = |f: &FunctionSsa| {
-                f.insts.iter().any(|i| match i {
-                    Inst::ParamPart { idx, kind, .. } => {
-                        whole(kind) || vector(f, f.param_aggs.get(*idx as usize).copied().flatten())
-                    }
-                    Inst::RetPart { kind, .. } => whole(kind),
-                    Inst::Call { ret_agg, .. } => vector(f, *ret_agg),
-                    Inst::AggParts { desc, parts, .. } => {
-                        vector(f, Some(*desc))
-                            || parts.iter().any(|&p| {
-                                matches!(f.insts.get(p as usize), Some(Inst::Load { kind, .. }) if whole(kind))
-                            })
-                    }
-                    _ => false,
-                })
-            };
-            for f in funcs.iter_mut().filter(|f| !f.has_seh()) {
-                if vector_parts(f) {
-                    super::vector_slots::run(f);
-                    super::asm_outputs::run(f);
-                    let promoted = super::mem2reg::run(f);
-                    if !promoted.is_empty() {
-                        promoted_local_slots
-                            .entry(f.ent_pc)
-                            .or_default()
-                            .extend(promoted);
-                    }
-                }
-            }
-        });
-        // One value inserted into every lane is a broadcast, formed while a
-        // wide vector's inserts still name it whole.
-        pipeline.run("ssa::vector_slots::form_splats", &mut ssa_funcs, |funcs| {
-            let max = if target.is_x86_64() { 32 } else { 16 };
-            for f in funcs.iter_mut() {
-                super::vector_slots::form_splats(f, max);
-                super::vector_slots::form_parts(f);
-            }
-        });
-        // Lane accesses of ymm / zmm values become part accesses once the
-        // inliner has measured the bodies, which the split lengthens.
-        pipeline.run(
-            "ssa::vector_slots::split_wide_lanes",
-            &mut ssa_funcs,
-            |funcs| {
-                for f in funcs.iter_mut() {
-                    super::vector_slots::split_wide_lanes(f);
-                }
-            },
-        );
-        // Split address-taken local aggregates into per-field slots and
-        // re-run mem2reg to promote them to SSA values, in every function
-        // holding a candidate object; the promoted field slots feed the
-        // same debug-info location drop as the initial mem2reg.
-        pipeline.run("passes::sroa::run", &mut ssa_funcs, |funcs| {
-            let usable_gpr = super::reg_alloc::usable_gpr_count(target, native.fixed_regs);
-            let caller_gpr = super::reg_alloc::caller_gpr_count(target, native.fixed_regs);
-            // What each function does with its pointer parameters, so a
-            // call taking an object's address gives up only the fields
-            // it can reach. Derived once over the whole unit, and only
-            // where some function holds a candidate.
-            let footprints = if funcs.iter().any(|f| !f.multi_cell_slots.is_empty()) {
-                super::super::passes::sroa::param_footprints(funcs)
-            } else {
-                Default::default()
-            };
-            for f in funcs.iter_mut().filter(|f| !f.has_seh()) {
-                let budget = super::super::passes::sroa::Budget {
-                    usable: usable_gpr,
-                    caller: caller_gpr,
-                };
-                let promoted = super::super::passes::sroa::run(f, budget, &footprints);
-                if !promoted.is_empty() {
-                    promoted_local_slots
-                        .entry(f.ent_pc)
-                        .or_default()
-                        .extend(promoted);
-                }
-            }
-        });
-        // An aggregate built in a frame temporary and copied once is
-        // built in the destination instead. Runs after sroa, whose
-        // register budget leaves the wider objects in memory, and
-        // before the frame is packed, so the temporary's cells go.
-        pipeline.run("passes::copy_elide::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::copy_elide::run(funcs);
-        });
-        // Rotate idiom recognition: collapses `(x >> c) | (x << (W -
-        // c))` chains to `BinopI(Ror, x, c)`. Runs after the inliner
-        // so post-inline parameter substitutions expose the constant
-        // rotate counts.
-        pipeline.run("passes::rotate::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::rotate::run(funcs);
-        });
-        // A byte reversal spelled with shifts and masks, the rotates it
-        // holds already folded.
-        pipeline.run("passes::bswap::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::bswap::run(funcs);
-        });
-        // Fused multiply-add contraction (C99 6.5p8). Runs after the
-        // inliner: an inlined body keeps the products its expressions
-        // contract, and under `-ffp-contract=fast` a product reaching an
-        // add through a parameter contracts too.
-        let fast = program.fp_contract_fast;
-        pipeline.run("passes::fma::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::fma::run(funcs, fast);
-        });
-        // Prove a null comparison of a const array's relocated pointer
-        // member false. Runs after constfold has folded the constant
-        // member offset (`ARRAY_SIZE(a) - 1` -> a fixed index), so the
-        // branch fold below deletes the unreachable arm (e.g. an inlined
-        // build-time-unreachable guard).
-        pipeline.run("passes::const_global_fold::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::const_global_fold::run(funcs, program);
-        });
-        // Fold constant-condition branches and delete the blocks that
-        // leaves unreachable (so their calls and extern references are
-        // neither lowered nor relocated), to a fixed point: pruning a
-        // folded branch's dead predecessor can collapse a merge phi and
-        // expose a fresh constant condition one level down. The
-        // const-data-aware form also folds loads from const initialized
-        // data inside the same fixed point, so an inlined table lookup
-        // whose index just became constant decides the next branch (a
-        // build-time-assert guard reading a const table).
-        pipeline.run("passes::simplify_branches::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::simplify_branches::run_with_const_data(
-                funcs,
-                program,
-                &param_ranges,
-            );
-        });
-        // The interprocedural constants again, over the folded bodies: an
-        // argument that only an inlined helper or a collapsed loop made
-        // constant reaches its out-of-line callee now, and that callee's
-        // branches fold on it, to a fixed point. Each round seeds a
-        // parameter no earlier round did, so the rounds are finite.
-        pipeline.run(
-            "passes::ipa_const_param::run post-fold",
-            &mut ssa_funcs,
-            |funcs| {
-                use super::super::passes::{ipa_const_param, simplify_branches};
-                loop {
-                    let escaping = ipa_const_param::escaping_functions(funcs, program, target);
-                    let before: alloc::vec::Vec<u64> =
-                        funcs.iter().map(|f| f.const_params).collect();
-                    ipa_const_param::run(funcs, &escaping);
-                    let seeded: alloc::collections::BTreeSet<usize> = funcs
-                        .iter()
-                        .zip(&before)
-                        .filter(|(f, b)| f.const_params != **b)
-                        .map(|(f, _)| f.ent_pc)
-                        .collect();
-                    if seeded.is_empty() {
-                        break;
-                    }
-                    simplify_branches::run_with_const_data_on(funcs, program, &param_ranges, |f| {
-                        seeded.contains(&f.ent_pc)
-                    });
-                }
-            },
-        );
-    }
-    // Re-run static DCE: inlining a static callee into its last caller,
-    // and the branch fold dropping calls in unreachable arms, can leave
-    // a static function with no remaining references. Dropping it now
-    // keeps its body -- and any undefined symbol it alone referenced
-    // (e.g. an unreachable build-time-assert canary the fold removed
-    // from the caller) -- out of the object. It also reports the data the
-    // pipeline orphaned; the passes below run on prebuilt bodies too, so a
-    // compaction retry re-runs them and re-checks the report is empty.
-    // A probe always reports: its caller compacts the program from this
-    // set alone, so it needs the all-live one too.
-    // The file-scope objects' spans, which the alias queries of the
-    // forwarding and of LICM compare data offsets within.
     let objects = super::alias::data_objects(program);
-    if native.optimizes() || mode == super::LowerMode::DataLivenessProbe {
-        let sets = pipeline.run(
-            "ssa::shadow::drop_unreachable_statics",
-            &mut ssa_funcs,
-            |funcs| {
-                super::shadow::drop_unreachable_statics(
+    let mut cx = super::pipeline::Cx::new(
+        program,
+        target,
+        &native,
+        mode,
+        walked,
+        &mut sink,
+        graph_cell,
+        &reachable_owners,
+        &objects,
+    );
+    cx.promoted_local_slots = prebuilt_promoted;
+    cx.param_ranges = param_ranges;
+    let lists: [&[super::pipeline::Pass]; 3] = if native.optimizes() {
+        [super::pipeline::O, B::PASSES, super::pipeline::O_LAST]
+    } else {
+        [super::pipeline::O0, &[], &[]]
+    };
+    pipeline.run_lists(&lists, &mut cx, &mut ssa_funcs);
+    let super::pipeline::Cx {
+        promoted_local_slots,
+        coalesced_slot_remap,
+        param_ranges,
+        liveness,
+        ..
+    } = cx;
+    // The probe's caller relowers the kept bodies; they move into the report.
+    if let Some(sets) = liveness {
+        let funcs = core::mem::take(&mut ssa_funcs)
+            .into_iter()
+            .filter(|f| sets.func_pcs.contains(&f.ent_pc))
+            .collect();
+        return Ok(super::Build {
+            diagnostics: reported(&mut sink)?,
+            data_liveness: Some(super::shadow::DataLiveness {
+                sets,
+                ssa: super::shadow::PrebuiltSsa {
                     funcs,
-                    graph(),
-                    &reachable_owners,
-                    mode == super::LowerMode::DataLivenessProbe,
-                )
-            },
-        );
-        if let Some(sets) = sets {
-            // The probe's caller relowers the kept bodies; they move into the report.
-            if mode == super::LowerMode::DataLivenessProbe {
-                let funcs = core::mem::take(&mut ssa_funcs)
-                    .into_iter()
-                    .filter(|f| sets.func_pcs.contains(&f.ent_pc))
-                    .collect();
-                return Ok(super::Build {
-                    diagnostics: reported(&mut sink)?,
-                    data_liveness: Some(super::shadow::DataLiveness {
-                        sets,
-                        ssa: super::shadow::PrebuiltSsa {
-                            funcs,
-                            promoted_local_slots,
-                            reachable_owners,
-                            param_ranges,
-                        },
-                    }),
-                    stopped_at_data_liveness: true,
-                    ..Default::default()
-                });
-            }
-            debug_assert!(walked, "data liveness did not converge after compaction");
-        }
-        // Frame compaction after inlining, promotion, and the branch
-        // folds: slots with no remaining reference are dropped and the
-        // survivors repacked, so a spliced-then-promoted callee region
-        // stops occupying the frame. Before `index_fold`, whose derived
-        // address forms the compactor does not model.
-        let coalesce_dwarf = pipeline.run("ssa::slot_coalesce::run -O", &mut ssa_funcs, |funcs| {
-            super::slot_coalesce::run(funcs, true, native.stack_protect)
-        });
-        record_coalesced_slots(
-            coalesce_dwarf,
-            &mut coalesced_slot_remap,
-            &mut promoted_local_slots,
-        );
-        pipeline.run("passes::split_crit_edges::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::split_crit_edges::run(funcs);
-        });
-        pipeline.run(
-            "passes::drop_redundant_extend::run",
-            &mut ssa_funcs,
-            |funcs| {
-                super::super::passes::drop_redundant_extend::run(funcs);
-            },
-        );
-        // Expand the divides by a constant the walker and the constant
-        // folder left whole. After the range rule above has read their
-        // bounds; before the value numbering, which merges the quotient a
-        // division and a remainder over the same operands both compute.
-        pipeline.run("passes::divmod_const::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::divmod_const::run(funcs, &param_ranges);
-        });
-        // Indexed addressing: fold `base + index*scale` into the load /
-        // store. Runs after every pass that reads the address arithmetic;
-        // of the later ones only the store forwarding models the indexed
-        // forms.
-        pipeline.run("passes::index_fold::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::index_fold::run(funcs);
-        });
-        // Dominator-scoped CSE of pure arithmetic and address values.
-        // After the index fold, so merging cannot weld two `base + K`
-        // addresses the fold would have turned into displacements; the
-        // canonical bases then feed store forwarding.
-        pipeline.run("passes::cse::run", &mut ssa_funcs, |funcs| {
-            let caps = super::reg_alloc::bank_capacity(target, native.fixed_regs);
-            super::super::passes::cse::run(funcs, caps);
-        });
-        // Fold a frame address into each access through it at a constant
-        // displacement. After the slot-level passes, which do not model a
-        // displaced access, and the value numbering, which merges the
-        // per-access `LocalAddr` duplicates the builder emits.
-        pipeline.run(
-            "passes::index_fold::fold_slot_addresses",
-            &mut ssa_funcs,
-            |funcs| {
-                super::super::passes::index_fold::fold_slot_addresses(funcs, native.strict_align);
-            },
-        );
-        // Rebuild the single modulo where the builder's split quotient
-        // found no division to share with. After the value numbering,
-        // which is what can still supply that second consumer.
-        pipeline.run("passes::divmod_pair::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::divmod_pair::run(funcs);
-        });
-        // Store-to-load and load-to-load forwarding within a block. Runs
-        // after the index fold so a struct field's store and load address
-        // are both normalized to the same `(base, disp)`, and an element's
-        // to the same `(base, index, scale)`. Bounded by live-range
-        // extension so it does not pin scattered re-reads in a
-        // register-starved unrolled loop.
-        pipeline.run("passes::store_forward::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::store_forward::run(funcs, &objects);
-            for f in funcs.iter_mut() {
-                super::super::passes::store_forward::drop_overwritten_stores(f, false);
-            }
-        });
-        // Again once the forwarding has made one value of a word the source
-        // reread for each shift.
-        pipeline.run("passes::rotate::run forwarded", &mut ssa_funcs, |funcs| {
-            super::super::passes::rotate::run(funcs);
-            super::super::passes::bswap::run(funcs);
-        });
-        // The stores the forwarding left to slots nothing reads go; the
-        // slots lose their frame location.
-        pipeline.run("passes::dead_slot_stores::run", &mut ssa_funcs, |funcs| {
-            for f in funcs.iter_mut() {
-                let freed = super::super::passes::dead_slot_stores::run(f);
-                if !freed.is_empty() {
-                    promoted_local_slots
-                        .entry(f.ent_pc)
-                        .or_default()
-                        .extend(freed);
-                }
-            }
-        });
-        // Narrow stores the forwarding left that tile a word become one.
-        pipeline.run("passes::merge_stores::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::merge_stores::run(
-                funcs,
-                target.is_little_endian(),
-                native.strict_align,
-            );
-        });
-        // A frame slot's store a later one overwrites goes once the merges
-        // have formed the wide stores, so a narrow write over part of one
-        // does not split it.
-        pipeline.run(
-            "passes::store_forward::drop_overwritten_stores slots",
-            &mut ssa_funcs,
-            |funcs| {
-                for f in funcs.iter_mut() {
-                    super::super::passes::store_forward::drop_overwritten_stores(f, true);
-                }
-            },
-        );
-        // The merges above can leave an operation reading one value twice,
-        // or a constant, and a branch it decides.
-        pipeline.run(
-            "passes::simplify_branches::run_late",
-            &mut ssa_funcs,
-            |funcs| {
-                super::super::passes::simplify_branches::run_late(funcs);
-            },
-        );
-        // Short branches that only choose values become selects.
-        pipeline.run("passes::if_convert::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::if_convert::run(funcs, target);
-        });
-        b.late_opt_passes(&mut ssa_funcs, pipeline);
-        // Rewrite `CallIndirect`-of-`ImmCode` pairs the passes since the
-        // inline run exposed -- the post-inline promotions and the
-        // forwarding above turn function-pointer cell reads into
-        // `ImmCode` values -- so the emit issues direct calls. Last of
-        // the passes that change call targets.
-        pipeline.run("passes::inline::devirtualize", &mut ssa_funcs, |funcs| {
-            let code_syms = defined_fn_syms(program);
-            let extern_fns = extern_fn_targets(program);
-            super::super::passes::inline::devirtualize(funcs, &code_syms, &extern_fns);
-        });
-        // A returned call result whose callee has this function's return
-        // contract needs no renormalization, which a sibling call needs gone.
-        pipeline.run("passes::return_call::run", &mut ssa_funcs, |funcs| {
-            let tags = callee_return_tags(program, funcs);
-            super::super::passes::return_call::run(funcs, &tags, target);
-        });
-        // An access past a pointer's step reads through the stepped value.
-        pipeline.run(
-            "passes::index_fold::rebase_on_steps",
-            &mut ssa_funcs,
-            |funcs| {
-                funcs
-                    .iter_mut()
-                    .for_each(super::super::passes::index_fold::rebase_on_steps);
-            },
-        );
-        // Block layout: fallthrough chains, loop rotation to
-        // bottom-test. Reorders blocks and remaps block ids only, so it
-        // runs last; the emit elides jumps to the next block in the new
-        // order.
-        pipeline.run("passes::layout::run", &mut ssa_funcs, |funcs| {
-            super::super::passes::layout::run(funcs);
+                    promoted_local_slots,
+                    reachable_owners,
+                    param_ranges,
+                },
+            }),
+            stopped_at_data_liveness: true,
+            ..Default::default()
         });
     }
     // Upper bound on ent_pcs the lowering will reference. The walker stamps
@@ -3510,6 +3524,9 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         }
         if target.is_x86_64() {
             super::super::passes::index_fold::mark_pc_rel_accesses(f, native.strict_align);
+            if native.optimizes() {
+                super::super::passes::index_fold::fold_indexed_disp(f);
+            }
         }
         f.general_regs_only = native.no_fp_regs;
         if native.no_fp_regs && super::super::passes::general_regs::run(f).is_err() {
@@ -3568,7 +3585,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         b.dump_unit(program, &ssa_funcs, &ssa_allocs, &mut ssa_dump);
     }
     #[cfg(feature = "std")]
-    let _ssa_emit_pass_start = std::time::Instant::now();
+    let emit_start = time_passes_enabled().then(std::time::Instant::now);
     let name2entpc: alloc::collections::BTreeMap<alloc::string::String, usize> = ssa_funcs
         .iter()
         .map(|f| (f.name.clone(), f.ent_pc))
@@ -3586,64 +3603,11 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .filter(|s| s.code_align > 1 && s.class == crate::c5::token::Token::Fun as i64)
         .map(|s| (s.def_link_name(), s.code_align as usize))
         .collect();
+    let marked = call_diagnostic_functions(program);
     for (func_ssa, alloc_for) in ssa_funcs.iter().zip(ssa_allocs.iter()) {
-        let ent_pc = func_ssa.ent_pc;
         let entry = super::FunctionEntry::of(func_ssa, &native);
-        // `-fmin-function-alignment=N`: the function's first byte starts at a
-        // multiple of N, the gap filled with no-ops. Under
-        // `-fpatchable-function-entry` that byte opens the no-op area, of
-        // which `nops_before` precede the symbol.
-        let align = fn_align.max(
-            code_aligns
-                .get(func_ssa.name.as_str())
-                .copied()
-                .unwrap_or(1),
-        );
-        st.text_align = st.text_align.max(align);
-        // Under `-fsanitize=function` the 8 bytes ahead of the symbol hold
-        // the signature and the type hash, unless no-ops take them.
-        let prefix = func_ssa.type_hash.filter(|_| entry.nops_before == 0);
-        b.align_entry(&mut st, align, if prefix.is_some() { 8 } else { 0 });
-        if let Some(hash) = prefix {
-            st.text_data_ranges.push((st.code.len(), 8));
-            let signature = crate::c5::op::FUNCTION_PREFIX_SIGNATURE;
-            st.code.extend_from_slice(&signature.to_le_bytes());
-            st.code.extend_from_slice(&hash.to_le_bytes());
-        }
-        if entry.nops_before + entry.nops_after > 0 {
-            st.patchable_entries.push(super::EntryArea {
-                func: st.func_ent_pcs.len(),
-                start: st.code.len(),
-            });
-        }
-        b.entry_nops(&mut st.code, entry.nops_before);
-        st.pc_to_native[ent_pc] = st.code.len();
-        st.func_ent_pcs.push(ent_pc);
-        st.func_names.push(func_ssa.name.clone());
-        // Pre-resolve every `imm_data_extern` and `tls_addr_extern` value id
-        // to its symbol name once per function so the emit can tag the
-        // matching fixup with the cross-TU name.
-        let extern_data_names: alloc::collections::BTreeMap<u32, alloc::string::String> = func_ssa
-            .extern_imm_data_refs
-            .iter()
-            .map(|(v, sym_idx)| (*v, program.symbols[*sym_idx as usize].link_name().into()))
-            .collect();
-        let extern_tls_names: alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef> =
-            func_ssa
-                .extern_tls_refs
-                .iter()
-                .map(|(v, sym_idx)| {
-                    let sym = &program.symbols[*sym_idx as usize];
-                    let name = sym.link_name().into();
-                    (
-                        *v,
-                        super::super::TlsSymbolRef {
-                            name,
-                            defined_here: sym.defined_here,
-                        },
-                    )
-                })
-                .collect();
+        place_entry(b, &mut st, func_ssa, &entry, fn_align, &code_aligns);
+        let (extern_data_names, extern_tls_names) = extern_symbol_names(program, func_ssa);
         let inputs = FunctionInputs {
             program,
             extern_data_names: &extern_data_names,
@@ -3668,46 +3632,15 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         if let Err(e) = lowered {
             return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));
         }
-        if let Some(bound) = native.frame_larger_than
-            && let Some(stack) = st.frame_stack.get(&func_ssa.ent_pc)
-            && u64::from(stack.total()) > bound
-        {
-            sink.emit(
-                Code::FRAME_LARGER_THAN,
-                function_loc(program, func_ssa.ent_pc),
-                alloc::format!(
-                    "function `{name}`: stack frame of {bytes} bytes exceeds the \
-                     {bound}-byte bound: {parts}",
-                    name = func_ssa.name,
-                    bytes = stack.total(),
-                    parts = stack.describe(),
-                ),
-            );
-        }
-        if let Some(note) = stack_protector_gap(native.stack_protect, func_ssa) {
-            sink.emit(
-                Code::STACK_PROTECTOR,
-                function_loc(program, func_ssa.ent_pc),
-                note,
-            );
-        }
-        report_call_diagnostics(&mut sink, program, imports, func_ssa);
-        let mut asm_warnings = core::mem::take(&mut st.asm_warnings);
-        asm_warnings.dedup();
-        for (site, code, text) in asm_warnings {
-            let at = inst_loc(program, func_ssa, site as usize);
-            sink.emit(
-                code,
-                at.or_else(|| function_loc(program, func_ssa.ent_pc)),
-                text,
-            );
-        }
+        report_function_diagnostics(
+            &mut sink, &mut st, program, imports, &native, &marked, func_ssa,
+        );
         st.func_ends.push(st.code.len());
     }
     b.after_functions(&mut st, &native);
     #[cfg(feature = "std")]
-    if time_passes_enabled() {
-        let us = _ssa_emit_pass_start.elapsed().as_micros();
+    if let Some(start) = emit_start {
+        let us = start.elapsed().as_micros();
         eprintln!("pass: {} -- {us}us", B::WALK_PASS);
     }
     st.pc_to_native[pc_extent] = st.code.len();
@@ -3722,40 +3655,13 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .iter()
         .map(|(pc, name)| (*pc, name.as_str()))
         .collect();
-    // Seeded with the inline-asm branch sites whose target this unit does
-    // not define; they take the same by-name relocation.
-    let mut user_extern_call_sites = core::mem::take(&mut st.asm_extern_call_sites);
     // A direct branch whose callee the linker resolves -- across a
     // named-section boundary, or to a weak definition a sibling unit
     // may override -- likewise becomes a by-name call relocation.
     let reloc_ctx =
         super::reloc_callee_ctx(program, &ssa_funcs, &st.pc_to_native, native.output_kind);
-    let resolved_fixups: alloc::vec::Vec<B::Fixup> = {
-        let fixups = b.take_fixups();
-        let mut out = alloc::vec::Vec::with_capacity(fixups.len());
-        for f in fixups {
-            let instr_offset = B::fixup_native_offset(&f);
-            let target_ent_pc = B::fixup_target_ent_pc(&f);
-            let is_tail = B::fixup_is_tail(&f);
-            if let Some(name) = extern_pc_lookup.get(&target_ent_pc) {
-                user_extern_call_sites.push(super::UserExternCallSite {
-                    instr_offset,
-                    symbol_name: (*name).into(),
-                    is_tail,
-                });
-            } else if let Some(name) = reloc_ctx.reloc_callee(instr_offset, target_ent_pc) {
-                user_extern_call_sites.push(super::UserExternCallSite {
-                    instr_offset,
-                    symbol_name: name.into(),
-                    is_tail,
-                });
-            } else {
-                out.push(f);
-            }
-        }
-        out
-    };
-    B::apply_fixups(&mut st.code, &resolved_fixups, &st.pc_to_native, pc_extent)?;
+    let user_extern_call_sites =
+        resolve_call_fixups(b, &mut st, &extern_pc_lookup, &reloc_ctx, pc_extent)?;
 
     // Capture the import call sites before the PLT pass rewrites their
     // displacement fields. The `OutputKind::Relocatable` writer reads these
@@ -3795,94 +3701,20 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // the c5-stack-based ABI and reach only via indirect c5 callers that lay
     // args onto the c5 stack first; their fn-pointer fixups also land on the
     // body, which keeps that contract intact.
-    let mut func_fixups: alloc::vec::Vec<super::FuncFixup> =
-        alloc::vec::Vec::with_capacity(st.pending_func_fixups.len());
-    for (instr_offset, target_ent_pc) in core::mem::take(&mut st.pending_func_fixups) {
-        // Cross-TU target: the placeholder ent_pc has no entry in
-        // `pc_to_native`. Route to the same named-symbol channel that data
-        // extern refs use; the linker resolves the address pair to
-        // `text_vaddr + target` via the data_abs_relocs Text-section path.
-        if let Some(&name) = extern_pc_lookup.get(&target_ent_pc) {
-            st.user_extern_data_refs.push(super::UserExternDataRef {
-                instr_offset,
-                symbol_name: (*name).into(),
-                direct_pcrel: None,
-                import_slot: false,
-            });
-            continue;
-        }
-        // A weak definition another component may preempt is reached as
-        // any interposable one is, through its GOT entry.
-        if let Some(name) = reloc_ctx.interposable_target(target_ent_pc) {
-            st.user_extern_data_refs.push(super::UserExternDataRef {
-                instr_offset,
-                symbol_name: name.into(),
-                direct_pcrel: None,
-                import_slot: false,
-            });
-            continue;
-        }
-        if let Some(name) = reloc_ctx.weak_target(target_ent_pc) {
-            st.user_extern_data_refs.push(super::UserExternDataRef {
-                instr_offset,
-                symbol_name: name.into(),
-                direct_pcrel: B::WEAK_ADDR_PCREL,
-                import_slot: false,
-            });
-            continue;
-        }
-        if target_ent_pc > pc_extent {
-            return Err(C5Error::internal(alloc::format!(
-                "native codegen{tag}: function pointer target {target_ent_pc} past end of PC space",
-                tag = B::ERR_TAG,
-            )));
-        }
-        let target = st.pc_to_native[target_ent_pc];
-        if target == usize::MAX {
-            return Err(C5Error::internal(alloc::format!(
-                "native codegen{tag}: function pointer target {target_ent_pc} did not land on an instruction",
-                tag = B::ERR_TAG,
-            )));
-        }
-        func_fixups.push(super::FuncFixup {
-            instr_offset,
-            target_native_offset: target,
-            addend: 0,
-            part: super::AddrPart::Whole,
-        });
-    }
+    let mut func_fixups =
+        resolve_func_fixups::<B>(&mut st, &extern_pc_lookup, &reloc_ctx, pc_extent)?;
 
     // `&strcmp` (`Inst::ImmExtCode`) takes the address a data slot naming the
     // import holds (C99 6.5.9p6): the import from the GOT where the loader
     // binds slots, else the slots' trampoline, else the PLT stub.
     if native.output_kind != super::OutputKind::Relocatable {
-        let slot_trampolines: alloc::collections::BTreeMap<i64, usize> =
-            (program.sys_trampolines.iter())
-                .filter_map(|&(pc, binding)| {
-                    let at = *st.pc_to_native.get(pc as usize)?;
-                    (at != usize::MAX).then_some((binding, at))
-                })
-                .collect();
-        for fx in st.plt_call_fixups.iter().filter(|fx| fx.is_addr) {
-            if program.bind_trampoline_slots {
-                B::address_to_slot_load(&mut st.code, fx.instr_offset)?;
-                st.got_fixups.push(super::GotFixup {
-                    instr_offset: fx.instr_offset,
-                    part: super::AddrPart::Whole,
-                    import_index: fx.import_index,
-                    is_data_load: true,
-                });
-                continue;
-            }
-            let binding = imports.imports[fx.import_index].binding_idx;
-            func_fixups.push(super::FuncFixup {
-                instr_offset: fx.instr_offset,
-                target_native_offset: (slot_trampolines.get(&binding).copied())
-                    .unwrap_or(plt_trampoline_offsets[fx.import_index]),
-                addend: 0,
-                part: super::AddrPart::Whole,
-            });
-        }
+        import_address_fixups::<B>(
+            &mut st,
+            program,
+            imports,
+            &plt_trampoline_offsets,
+            &mut func_fixups,
+        )?;
     }
 
     if native.output_kind == super::OutputKind::Relocatable
@@ -3895,28 +3727,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             &mut st.user_extern_data_refs,
         );
     }
-    let entry_offset =
-        if native.output_kind == super::OutputKind::Relocatable || program.entry_name.is_none() {
-            // Relocatable objects carry no entry point; the linker picks it once
-            // every TU is merged. Nor does a unit compiled without one. `entry_pc`
-            // may legitimately be 0 here (`--no-entry-point` / `-c` on a TU
-            // without `main`) and need not land on a real instruction.
-            st.pc_to_native
-                .get(program.entry_pc)
-                .copied()
-                .filter(|&n| n != usize::MAX)
-                .unwrap_or(0)
-        } else {
-            let off = B::entry_native_offset(&st.pc_to_native, program.entry_pc)?;
-            if off == usize::MAX {
-                return Err(C5Error::internal(alloc::format!(
-                    "native codegen{tag}: entry_pc {pc} did not align with any instruction start",
-                    tag = B::ERR_TAG,
-                    pc = program.entry_pc,
-                )));
-            }
-            off
-        };
+    let entry_offset = entry_offset::<B>(&st, program, &native)?;
 
     let asm_err = |m| C5Error::hard(Code::ASSEMBLER, alloc::format!("<file-scope asm>: {m}"));
     st.asm_sections
@@ -3933,32 +3744,15 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     let listing = st.code.take_listing();
     let mut build = super::Build {
         diagnostics: reported(&mut sink)?,
-        emitted_relocs: alloc::vec::Vec::new(),
-        named_sections: alloc::vec::Vec::new(),
-        named_code_sections: alloc::vec::Vec::new(),
-        export_forms: alloc::vec::Vec::new(),
-        import_hints: Default::default(),
         asm_unwind,
-        compact_unwind: alloc::vec::Vec::new(),
-        eh_frame: alloc::vec::Vec::new(),
-        data_import_binds: alloc::vec::Vec::new(),
-        tls_data_import_binds: alloc::vec::Vec::new(),
-        canonical_imports: alloc::vec::Vec::new(),
-        preemptible_imports: alloc::vec::Vec::new(),
         // The GOT base is a cross-unit link fact; the single-TU emit
         // has no table to name.
-        base_fixups: alloc::vec::Vec::new(),
-        image_rel_fields: alloc::vec::Vec::new(),
-        got_pcrel_fixups: alloc::vec::Vec::new(),
         asm_sections: asm_section_list,
         asm_sym_decls,
         text_data_ranges: st.text_data_ranges,
         asm_section_text_refs: st.asm_section_text_refs,
-        asm_text_abs_refs: alloc::vec::Vec::new(),
-        abs_addr_refs: alloc::vec::Vec::new(),
         asm_sym_fixups: st.asm_sym_fixups,
         asm_text_labels: st.asm_text_labels,
-        copy_relocs: alloc::vec::Vec::new(),
         text: st.code.into_bytes(),
         text_align: st.text_align,
         data: program.data.clone(),
@@ -3970,23 +3764,18 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             .clamp(program.data_ro_len, program.data.len()),
         data_align: program.data_align,
         bss_size: program.zero_fill_len as i64,
-        init_fini_arrays: Default::default(),
         entry_offset,
         got_fixups: st.got_fixups,
         data_fixups: st.data_fixups,
         rodata: st.rodata,
-        data_pcrel_relocs: alloc::vec::Vec::new(),
-        text_pcrel_relocs: alloc::vec::Vec::new(),
-        text_abs_relocs: alloc::vec::Vec::new(),
         func_fixups,
-        pc_to_native: st.pc_to_native,
+        pc_to_native: st.pc_to_native.into(),
         func_ent_pcs: st.func_ent_pcs,
         func_ends: st.func_ends,
         patchable_entries: st.patchable_entries,
         mcount_sites: st.mcount_sites,
         early_returns: st.early_returns,
         seh_rows: st.seh_rows,
-        seh_handler: None,
         func_names: st.func_names,
         func_prologue_native: st.func_prologue_native,
         promoted_local_slots,
@@ -3994,7 +3783,6 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         local_shift_bytes: st.local_shift_bytes,
         param_frame_offsets: st.param_frame_offsets,
         region_frame_offsets: st.region_frame_offsets,
-        fn_unwind: alloc::vec::Vec::new(),
         // The PE unwind tables and the frame descriptions read them.
         a64_unwind: if target.is_aarch64() {
             st.a64_unwind
@@ -4016,80 +3804,25 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         tls_zero_fill_len: program.tls_zero_fill_len,
         tls_align: program.tls_align,
         tls_index_fixups: st.tls_index_fixups,
-        tls_index_slot: None,
-        delay_import_table: None,
-        pe_unwind: alloc::vec::Vec::new(),
-        guard_cf: None,
-        tls_got: alloc::vec::Vec::new(),
-        tls_got_fields: alloc::vec::Vec::new(),
-        static_tls: false,
-        data_relocs: alloc::vec::Vec::new(),
-        extern_data_relocs: alloc::vec::Vec::new(),
-        code_relocs: alloc::vec::Vec::new(),
-        tls_data_relocs: alloc::vec::Vec::new(),
-        tls_extern_data_relocs: alloc::vec::Vec::new(),
-        tls_code_relocs: alloc::vec::Vec::new(),
         label_relocs: st.label_relocs,
-        image_base_slots: alloc::vec::Vec::new(),
-        tls_image_base_slots: alloc::vec::Vec::new(),
-        exports: alloc::vec::Vec::new(),
-        dynamic_exports: alloc::vec::Vec::new(),
-        forwarded_exports: alloc::vec::Vec::new(),
-        protected_exports: Default::default(),
-        unique_symbols: Default::default(),
-        image_symbols: alloc::vec::Vec::new(),
         output_kind: super::OutputKind::Executable,
         pic_link: native.pic || native.pic_link,
-        exec_form: Default::default(),
-        elf: Default::default(),
-
         code_model: native.code_model,
         elf_class: native.elf_class,
         keep_local_labels: native.keep_local_labels,
-        shared_lib_name: None,
-        dllmain_pc: None,
-        macho_tlv_fixups: alloc::vec::Vec::new(),
-        macho_tlv_descriptors: alloc::vec::Vec::new(),
         elf_tpoff_fixups: st.elf_tpoff_fixups,
         // Overwritten by `lower_for` from `NativeOptions::debug_info`.
         debug_info: true,
-        unwind_tables: false,
-        merged_dwarf: None,
-        pdb_path: None,
-        resources: alloc::vec::Vec::new(),
-        pe: Default::default(),
-        mach_o: Default::default(),
         // Every import on this single-TU path gets a trampoline (data
         // imports ride `ResolvedImports::data_bindings`, not `imports`).
         plt_trampoline_offsets: plt_trampoline_offsets.into_iter().map(Some).collect(),
-        data_liveness: None,
-        stopped_at_data_liveness: false,
         ssa_dump,
         #[cfg(feature = "listing")]
         listing,
+        ..Default::default()
     };
     b.install(&mut build);
     Ok(build)
-}
-
-/// Fold one `slot_coalesce` report into the debug-info location maps: a
-/// slot moved to a new exclusive offset is remapped, one folded onto
-/// shared storage loses its location.
-fn record_coalesced_slots(
-    report: super::slot_coalesce::CoalesceDwarf,
-    remap: &mut alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<i64, i64>>,
-    promoted: &mut alloc::collections::BTreeMap<usize, alloc::vec::Vec<i64>>,
-) {
-    for (ent_pc, map) in report {
-        for (orig, new) in map {
-            match new {
-                Some(new) => {
-                    remap.entry(ent_pc).or_default().insert(orig, new);
-                }
-                None => promoted.entry(ent_pc).or_default().push(orig),
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -4103,7 +3836,7 @@ mod tests {
     #[test]
     fn entry_read_run_ends_at_the_first_register_write() {
         use super::super::super::ir::{Block, FunctionSsa, Inst, StoreKind, Terminator};
-        use super::super::reg_alloc::compute_use_counts;
+        use super::super::operands::compute_use_counts;
         let part = |idx| Inst::ParamPart {
             idx,
             part: 0,
@@ -4140,11 +3873,12 @@ mod tests {
         let func = |ret| FunctionSsa {
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..insts.len() as u32,
-                terminator: Terminator::Return(ret),
-                exit_acc: ret,
-            }],
-            insts: insts.clone(),
+                terminator: Terminator::Return(Some(ret)),
+            }]
+            .into(),
+            insts: insts.clone().into(),
             ..Default::default()
         };
         let f = func(4);

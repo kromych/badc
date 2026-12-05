@@ -4174,16 +4174,42 @@ Disassembly of section .text:
                	mov	w3, w1
                	ubfx	x3, x3, #3, #8
                	strb	w3, [x2, x0]
-               	add	x0, x0, #0x1
+               	add	x3, x0, #0x1
+               	eor	x1, x1, x1, lsl #13
+               	mov	w1, w1
+               	eor	x1, x1, x1, lsr #17
+               	eor	x1, x1, x1, lsl #5
+               	mov	w4, w1
+               	ubfx	x4, x4, #3, #8
+               	strb	w4, [x2, x3]
+               	add	x3, x0, #0x2
+               	eor	x1, x1, x1, lsl #13
+               	mov	w1, w1
+               	eor	x1, x1, x1, lsr #17
+               	eor	x1, x1, x1, lsl #5
+               	mov	w4, w1
+               	ubfx	x4, x4, #3, #8
+               	strb	w4, [x2, x3]
+               	add	x3, x0, #0x3
+               	eor	x1, x1, x1, lsl #13
+               	mov	w1, w1
+               	eor	x1, x1, x1, lsr #17
+               	eor	x1, x1, x1, lsl #5
+               	mov	w4, w1
+               	ubfx	x4, x4, #3, #8
+               	strb	w4, [x2, x3]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x60
                	b.lo	<addr>
                	mov	x16, #0x0               // =0
                	str	x16, [sp, #0xe8]
                	ldr	x22, [sp, #0xe8]
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldr	x17, [sp, #0xe8]
-               	add	x20, x0, x17, lsl #5
+               	ldr	x0, [sp, #0xe8]
+               	cmp	w0, #0x1df
+               	b.hs	<addr>
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	add	x20, x1, x0, lsl #5
                	ldrsw	x0, [x20, #0xc]
                	mov	x25, #0x1               // =1
                	cmp	w0, #0x13
@@ -4371,8 +4397,8 @@ Disassembly of section .text:
                	ldr	x16, [sp, #0xe8]
                	add	x16, x16, #0x1
                	str	x16, [sp, #0xe8]
-               	ldr	x16, [sp, #0xe8]
-               	cmp	w16, #0x1df
+               	ldr	x0, [sp, #0xe8]
+               	cmp	w0, #0x1df
                	b.lo	<addr>
                	mov	x0, x22
                	ldr	x28, [sp, #0x50]

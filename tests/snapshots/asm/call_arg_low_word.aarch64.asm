@@ -146,28 +146,6 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #-0x7b              // =-123
-               	movk	x0, #0x5678, lsl #32
-               	movk	x0, #0x1234, lsl #48
-               	bl	<addr>
-               	cmn	x0, #0x7b
-               	b.eq	<addr>
-               	mov	x0, #0x7                // =7
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0xfffe             // =65534
-               	movk	x0, #0x1234, lsl #16
-               	movk	x0, #0xbeef, lsl #32
-               	movk	x0, #0xdead, lsl #48
-               	bl	<addr>
-               	mov	x17, #0xfffe            // =65534
-               	cmp	x0, x17
-               	b.eq	<addr>
-               	mov	x0, #0x8                // =8
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x0, #0x0                // =0
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10

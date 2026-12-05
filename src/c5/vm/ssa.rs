@@ -6,8 +6,8 @@
 //! the host-bridge / argv staging / exit-code plumbing lives in
 //! `super::Vm`.
 
-#![allow(dead_code)]
-
+use super::{host_index, host_index_u64};
+use crate::c5::ir::CallOperands;
 use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -22,6 +22,7 @@ use super::fenv::{BINARY32, BINARY64, Format, FpEnv, Round};
 
 mod asm_a64;
 mod locale;
+mod math;
 mod printf;
 mod scan;
 mod sort;
@@ -66,7 +67,7 @@ pub(super) fn code_position(func_idx: usize, block: usize, offset: usize) -> i64
 /// `&&label` initializer gives, which `computed_goto_targets` lists. `None`
 /// for any other value, which no label address of this function equals.
 fn label_block(func: &FunctionSsa, func_idx: usize, position: i64) -> Option<usize> {
-    let block = ((position >> 20) & 0xF_FFFF) as usize;
+    let block = host_index((position >> 20) & 0xF_FFFF);
     let label = func.computed_goto_targets.contains(&(block as u32));
     (label && position == code_position(func_idx, block, 0)).then_some(block)
 }
@@ -90,7 +91,8 @@ pub(super) const IMPORT_ADDR_TAG: i64 = 0x2000_0000_0000_0000;
 ///                                     no-op (the SSA-VM is
 ///                                     short-lived). The whole
 ///                                     memory stays within
-///                                     [`Memory::LIMIT`] bytes.
+///                                     the run's memory limit,
+///                                     [`MEMORY_LIMIT`] by default.
 ///
 /// `Inst::LocalAddr(off)` returns a real byte address into
 /// `bytes`. `Inst::ImmData(off)` returns `off` (which lands in
@@ -100,8 +102,16 @@ pub(super) const IMPORT_ADDR_TAG: i64 = 0x2000_0000_0000_0000;
 /// 128 bits, the architecture's least.
 pub(crate) const SVE_DEFAULT_VL_BYTES: usize = 16;
 
+/// The default of the bytes the guest memory may span
+/// ([`crate::Vm::with_memory_limit`]). A request past the bound, or past what
+/// the host reserves, is space that cannot be allocated, for which the
+/// allocation functions return a null pointer (C99 7.20.3).
+pub(crate) const MEMORY_LIMIT: u64 = 4 << 30;
+
 struct Memory {
     bytes: Vec<u8>,
+    /// The bytes the guest memory may span.
+    limit: u64,
     /// The SVE vector length in bytes the run models, fixed for the run.
     sve_vl_bytes: usize,
     /// The SVE values of the call being entered, by argument position, and
@@ -126,10 +136,17 @@ struct Memory {
     /// addresses are exempt from the allocations check since
     /// frames come and go on every call.
     stack_base: usize,
+    /// Exclusive upper bound of the active stack region (initialized to
+    /// `heap_base`; swapped per coroutine when `CoroSwitch` is active).
+    stack_limit: usize,
     /// Per-allocation registry; populated for every `malloc`
     /// regardless of `track_pointers` so the lists stay
     /// consistent across feature toggles.
     allocations: Vec<Allocation>,
+    /// The freed blocks a new allocation may take, by capacity, as indices
+    /// into `allocations`; kept only while pointers are not tracked, so a
+    /// tracked run still reports an access after `free`.
+    free_blocks: alloc::collections::BTreeMap<usize, Vec<usize>>,
     /// Monotonic allocation id; surfaces in error messages so
     /// the offending heap region is identifiable even after
     /// addresses get reused.
@@ -156,6 +173,29 @@ struct Memory {
     rand: system::Rand,
     /// The `strerror` messages installed so far, by error number.
     messages: alloc::collections::BTreeMap<i32, usize>,
+    /// CTFE mode: forbid writes into the data segment `[0..data_end)`.
+    ctfe_readonly_data: bool,
+    /// CTFE mode: `[lo, hi)` byte ranges of mutable globals/statics whose
+    /// values must not be read during pure compile-time evaluation.
+    ctfe_mutable_ranges: Vec<(usize, usize)>,
+    /// CTFE mode: remaining SSA instruction budget (guards against infinite loops).
+    ctfe_steps_left: Option<u64>,
+    /// CTFE mode: current call depth and maximum permitted call depth.
+    ctfe_depth: usize,
+    ctfe_depth_limit: Option<usize>,
+    /// CTFE mode: intra-run memoization of pure scalar-argument subcalls
+    /// `(ent_pc, args) -> return_val`, preventing exponential blowup on
+    /// recursive `constexpr` / CTFE helpers (e.g. `fib`, `comb`).
+    ctfe_memo: alloc::collections::BTreeMap<(usize, Vec<i64>), i64>,
+    /// CTFE mode: per-argument address-provenance flags passed to the next call.
+    ctfe_arg_is_addr: Vec<bool>,
+    /// CTFE mode: whether the most recently returned scalar carried address provenance.
+    ctfe_ret_is_addr: bool,
+    /// CTFE mode: [`CtfeConfig::opaque`].
+    ctfe_opaque: alloc::collections::BTreeSet<usize>,
+    /// CTFE mode: memory byte offsets currently holding a stored address so
+    /// loads from stack slots preserve address provenance.
+    ctfe_addr_slots: alloc::collections::BTreeSet<usize>,
 }
 
 /// Metadata for one heap allocation. The SSA-VM never reuses
@@ -167,8 +207,25 @@ struct Memory {
 struct Allocation {
     start: usize,
     len: usize,
+    /// The bytes the block holds, which a later allocation may reuse.
+    cap: usize,
     freed: bool,
     id: u64,
+}
+
+/// `base`, or the first address past the code window when `size` bytes
+/// from `base` would reach into it: the heap steps over the addresses code
+/// takes.
+fn past_code_window(base: usize, size: usize) -> usize {
+    let (code, code_end) = (
+        super::super::CODE_BASE,
+        super::super::CODE_BASE + super::super::CODE_WINDOW,
+    );
+    if base < code_end && base.saturating_add(size) > code {
+        code_end
+    } else {
+        base
+    }
 }
 
 /// Direction of a tracked access. Used purely for diagnostic
@@ -204,6 +261,7 @@ impl Memory {
         bytes.resize(total, 0);
         let mut mem = Self {
             bytes,
+            limit: MEMORY_LIMIT,
             sve_vl_bytes: SVE_DEFAULT_VL_BYTES,
             sve_args: Vec::new(),
             sve_ret: Vec::new(),
@@ -212,7 +270,9 @@ impl Memory {
             heap_base,
             heap_top: heap_base,
             stack_base: data_end,
+            stack_limit: heap_base,
             allocations: Vec::new(),
+            free_blocks: alloc::collections::BTreeMap::new(),
             next_alloc_id: 1,
             track_pointers: false,
             stdio: 0,
@@ -223,6 +283,16 @@ impl Memory {
             locale: 0,
             rand: system::Rand::new(Libc::of(target)),
             messages: alloc::collections::BTreeMap::new(),
+            ctfe_readonly_data: false,
+            ctfe_mutable_ranges: Vec::new(),
+            ctfe_steps_left: None,
+            ctfe_depth: 0,
+            ctfe_depth_limit: None,
+            ctfe_memo: alloc::collections::BTreeMap::new(),
+            ctfe_arg_is_addr: Vec::new(),
+            ctfe_ret_is_addr: false,
+            ctfe_addr_slots: alloc::collections::BTreeSet::new(),
+            ctfe_opaque: alloc::collections::BTreeSet::new(),
         };
         let base = stdio;
         for i in 0..3 {
@@ -230,7 +300,7 @@ impl Memory {
             let slot = base + STDIO_SLOTS + i * 8;
             mem.bytes[slot..slot + 8].copy_from_slice(&file.to_le_bytes());
             mem.streams
-                .insert(file as usize, stream::Stream::new(i as i64));
+                .insert(host_index_u64(file), stream::Stream::new(i as i64));
         }
         mem.stdio = base;
         mem
@@ -271,15 +341,87 @@ impl Memory {
         self
     }
 
-    fn record_allocation(&mut self, start: usize, len: usize) {
+    /// The last allocation at or below `addr`; the bump heap keeps the
+    /// registry ordered by start.
+    fn allocation_below(&self, addr: usize) -> Option<usize> {
+        let above = self.allocations.partition_point(|a| a.start <= addr);
+        above.checked_sub(1)
+    }
+
+    /// The allocation `malloc` returned `p` for.
+    fn allocation_at(&self, p: usize) -> Option<usize> {
+        self.allocation_below(p)
+            .filter(|&i| self.allocations[i].start == p)
+    }
+
+    fn record_allocation(&mut self, start: usize, len: usize, cap: usize) {
+        debug_assert!(self.allocations.last().is_none_or(|a| a.start < start));
         let id = self.next_alloc_id;
         self.next_alloc_id += 1;
         self.allocations.push(Allocation {
             start,
             len,
+            cap,
             freed: false,
             id,
         });
+    }
+
+    /// Mark allocation `at` freed; an untracked run keeps its block for
+    /// reuse.
+    fn release(&mut self, at: usize) {
+        let a = &mut self.allocations[at];
+        a.freed = true;
+        if !self.track_pointers {
+            self.free_blocks.entry(a.cap).or_default().push(at);
+        }
+    }
+
+    /// `void free(void *p)`: the block is reused by a later allocation,
+    /// except under `track_pointers`, which keeps it to report an access
+    /// after the free, a second free and an unknown pointer.
+    fn free(&mut self, p: usize) -> Result<(), C5Error> {
+        if p == 0 {
+            return Ok(());
+        }
+        let found = self.allocation_at(p);
+        if !self.track_pointers {
+            if let Some(at) = found.filter(|&at| !self.allocations[at].freed) {
+                self.release(at);
+            }
+            return Ok(());
+        }
+        match found.map(|at| &mut self.allocations[at]) {
+            Some(alloc) if alloc.freed => Err(C5Error::Runtime(format!(
+                "double free: allocation #{} at 0x{p:x} freed twice",
+                alloc.id
+            ))),
+            Some(alloc) => {
+                alloc.freed = true;
+                Ok(())
+            }
+            None => Err(C5Error::Runtime(format!(
+                "free of unknown pointer 0x{p:x} (not returned by malloc)"
+            ))),
+        }
+    }
+
+    /// The smallest freed block of at least `size` bytes, taken back for an
+    /// allocation of `n` bytes: its start, zeroed through `size`.
+    fn reuse(&mut self, size: usize, n: usize) -> Option<usize> {
+        let cap = *self.free_blocks.range(size..).next()?.0;
+        let list = self.free_blocks.get_mut(&cap)?;
+        let at = list.pop()?;
+        if list.is_empty() {
+            self.free_blocks.remove(&cap);
+        }
+        let id = self.next_alloc_id;
+        self.next_alloc_id += 1;
+        let a = &mut self.allocations[at];
+        (a.len, a.freed, a.id) = (n, false, id);
+        let start = a.start;
+        self.bytes[start..start + size].fill(0);
+        Some(start)
     }
 
     /// Validate a `[addr, addr+len)` access. C99 doesn't pin
@@ -296,11 +438,12 @@ impl Memory {
         if addr < self.data_end {
             return Ok(());
         }
-        if (self.stack_base..self.heap_base).contains(&addr) {
+        if (self.data_end..self.heap_base).contains(&addr) {
             return Ok(());
         }
-        for alloc in &self.allocations {
-            if addr >= alloc.start && addr < alloc.start + alloc.len {
+        if let Some(at) = self.allocation_below(addr) {
+            let alloc = &self.allocations[at];
+            if addr < alloc.start + alloc.len {
                 if alloc.freed {
                     return Err(C5Error::Runtime(format!(
                         "use-after-free: {} access at 0x{addr:x} inside freed allocation #{} (start=0x{:x}, len={})",
@@ -343,11 +486,6 @@ impl Memory {
         base
     }
 
-    /// Bytes the guest memory may span. A request past it, or past what
-    /// the host reserves, is space that cannot be allocated, for which
-    /// the allocation functions return a null pointer (C99 7.20.3).
-    const LIMIT: u64 = 4 << 30;
-
     /// The greatest fundamental alignment of the targets, `max_align_t`'s
     /// (C17 7.19p2), which every allocation's address is a multiple of
     /// (C17 7.22.3p1).
@@ -358,12 +496,20 @@ impl Memory {
     /// [`Self::MAX_ALIGN`] bytes, so each pointer returned is distinct
     /// (C99 7.20.3p1).
     fn heap_alloc(&mut self, n: u64) -> usize {
-        let base = self.heap_top;
-        let next = n
-            .max(1)
+        let Some(size) = (n.max(1))
             .checked_next_multiple_of(Self::MAX_ALIGN as u64)
-            .and_then(|size| (base as u64).checked_add(size))
-            .filter(|&end| end <= Self::LIMIT)
+            .filter(|&size| size <= self.limit)
+            .map(host_index_u64)
+        else {
+            return 0;
+        };
+        if let Some(start) = self.reuse(size, host_index_u64(n)) {
+            return start;
+        }
+        let base = past_code_window(self.heap_top, size);
+        let next = (base as u64)
+            .checked_add(size as u64)
+            .filter(|&end| end <= self.limit)
             .and_then(|end| usize::try_from(end).ok());
         let Some(next) = next else {
             return 0;
@@ -381,7 +527,7 @@ impl Memory {
         // zeroed memory but it's friendlier than uninitialised).
         self.bytes[base..next].fill(0);
         self.heap_top = next;
-        self.record_allocation(base, n as usize);
+        self.record_allocation(base, host_index_u64(n), size);
         base
     }
 
@@ -414,11 +560,11 @@ impl Memory {
         })?;
         // Frames must stay inside [stack_base, heap_base); a frame
         // written past heap_base would zero live heap allocations.
-        if next > self.heap_base {
+        if next > self.stack_limit {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: stack overflow: frame of {frame_bytes} bytes exceeds the \
                  {}-byte stack region",
-                self.heap_base - self.stack_base,
+                self.stack_limit - self.stack_base,
             )));
         }
         // Zero the new frame's bytes so undefined reads observe
@@ -444,11 +590,11 @@ impl Memory {
                 self.stack_top,
             ))
         })?;
-        if next > self.heap_base {
+        if next > self.stack_limit {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: stack overflow: aligned frame region of {bytes} bytes exceeds \
                  the {}-byte stack region",
-                self.heap_base - self.stack_base,
+                self.stack_limit - self.stack_base,
             )));
         }
         for b in &mut self.bytes[self.stack_top..next] {
@@ -462,50 +608,88 @@ impl Memory {
         self.stack_top = base;
     }
 
+    /// `addr..addr + n` when the memory holds all of it; an end past the
+    /// host's width is not one it holds.
+    fn span(&self, addr: usize, n: usize) -> Option<core::ops::Range<usize>> {
+        (addr.checked_add(n))
+            .filter(|&end| end <= self.bytes.len())
+            .map(|end| addr..end)
+    }
+
     fn read_bytes(&self, addr: usize, n: usize) -> Result<&[u8], C5Error> {
-        if addr + n > self.bytes.len() {
+        let Some(range) = self.span(addr, n) else {
             return Err(C5Error::Runtime(format!(
-                "vm_ssa: load: addr 0x{addr:x}..0x{:x} past memory len {}",
-                addr + n,
+                "vm_ssa: load: addr 0x{addr:x}, {n} bytes past memory len {}",
                 self.bytes.len(),
             )));
+        };
+        if !self.ctfe_mutable_ranges.is_empty() && addr < self.data_end {
+            let end = range.end;
+            if self
+                .ctfe_mutable_ranges
+                .iter()
+                .any(|&(lo, hi)| addr < hi && end > lo)
+            {
+                return Err(C5Error::Runtime(
+                    "CTFE: cannot read non-const global or static object".to_string(),
+                ));
+            }
         }
-        Ok(&self.bytes[addr..addr + n])
+        Ok(&self.bytes[range])
     }
 
     fn write_bytes(&mut self, addr: usize, src: &[u8]) -> Result<(), C5Error> {
+        if self.ctfe_readonly_data && addr < self.data_end {
+            return Err(C5Error::Runtime(
+                "CTFE: cannot modify global or static storage".to_string(),
+            ));
+        }
         // C99 doesn't mandate that the data segment be read-only;
         // global / static / BSS objects are writable. String
         // literals are UB-protected at the language level, not by
         // the runtime. Only out-of-bounds writes trip a runtime
         // error here.
-        if addr + src.len() > self.bytes.len() {
+        let Some(range) = self.span(addr, src.len()) else {
             return Err(C5Error::Runtime(format!(
-                "vm_ssa: store: addr 0x{addr:x}..0x{:x} past memory len {}",
-                addr + src.len(),
+                "vm_ssa: store: addr 0x{addr:x}, {} bytes past memory len {}",
+                src.len(),
                 self.bytes.len(),
             )));
-        }
-        self.bytes[addr..addr + src.len()].copy_from_slice(src);
+        };
+        self.bytes[range].copy_from_slice(src);
         Ok(())
     }
 
     fn copy_within(&mut self, dst: usize, src: usize, n: usize) -> Result<(), C5Error> {
-        if dst + n > self.bytes.len() || src + n > self.bytes.len() {
+        if self.ctfe_readonly_data && dst < self.data_end {
+            return Err(C5Error::Runtime(
+                "CTFE: cannot modify global or static storage".to_string(),
+            ));
+        }
+        let (Some(from), Some(_)) = (self.span(src, n), self.span(dst, n)) else {
             return Err(C5Error::Runtime(format!(
-                "vm_ssa: Mcpy: src=0x{src:x}..0x{:x} / dst=0x{dst:x}..0x{:x} \
-                 past memory len {}",
-                src + n,
-                dst + n,
+                "vm_ssa: Mcpy: src=0x{src:x} / dst=0x{dst:x}, {n} bytes past memory len {}",
                 self.bytes.len(),
             )));
+        };
+        if !self.ctfe_mutable_ranges.is_empty() && src < self.data_end {
+            let end = from.end;
+            if self
+                .ctfe_mutable_ranges
+                .iter()
+                .any(|&(lo, hi)| src < hi && end > lo)
+            {
+                return Err(C5Error::Runtime(
+                    "CTFE: cannot read non-const global or static object".to_string(),
+                ));
+            }
         }
         // A struct assignment to a writable global / static (`g = f()`)
         // copies into the data segment, which holds writable objects. The
         // data segment is not runtime-protected: scalar `store` writes
         // there too (see its note), and writing a string literal is UB at
         // the language level. Only the out-of-bounds check above applies.
-        self.bytes.copy_within(src..src + n, dst);
+        self.bytes.copy_within(from, dst);
         Ok(())
     }
 }
@@ -535,6 +719,15 @@ struct Program<'a> {
     aarch64: bool,
     /// `--trace`: each executed instruction is printed to stderr.
     trace: bool,
+    /// CTFE mode: reject impure / non-deterministic operations.
+    ctfe: bool,
+    /// CTFE mode: per-function transitive scalar-purity flag for intra-VM
+    /// memoization (`true` iff neither this function nor any transitive callee
+    /// dereferences pointers or performs side effects).
+    ctfe_memo_eligible: Vec<bool>,
+    /// CTFE mode: per function, the values that name an object or a function
+    /// defined in another unit, whose contents and effects are that unit's.
+    ctfe_foreign: Vec<alloc::collections::BTreeSet<ValueId>>,
 }
 
 impl<'a> Program<'a> {
@@ -551,7 +744,76 @@ impl<'a> Program<'a> {
             tls_base: 0,
             aarch64: target.is_aarch64(),
             trace: false,
+            ctfe: false,
+            ctfe_memo_eligible: Vec::new(),
+            ctfe_foreign: Vec::new(),
         }
+    }
+
+    fn enable_ctfe(&mut self) {
+        self.ctfe = true;
+        self.ctfe_foreign = (self.funcs.iter())
+            .map(|f| {
+                (f.extern_imm_data_refs.iter())
+                    .chain(&f.extern_imm_code_refs)
+                    .map(|&(v, _)| v)
+                    .collect()
+            })
+            .collect();
+        let mut eligible: Vec<bool> = self
+            .funcs
+            .iter()
+            .map(|f| {
+                f.param_aggs.iter().all(|a| a.is_none())
+                    && f.agg_descs.is_empty()
+                    && !f.insts.iter().any(|i| {
+                        matches!(
+                            i,
+                            Inst::Load { .. }
+                                | Inst::Store { .. }
+                                | Inst::LoadIndexed { .. }
+                                | Inst::StoreIndexed { .. }
+                                | Inst::SegLoad { .. }
+                                | Inst::SegStore { .. }
+                                | Inst::Mcpy { .. }
+                                | Inst::CallExt { .. }
+                                | Inst::CallIndirect { .. }
+                                | Inst::InlineAsm { .. }
+                                | Inst::TlsAddr(_)
+                                | Inst::AtomicRmw { .. }
+                                | Inst::AtomicCas { .. }
+                                | Inst::AtomicCas16 { .. }
+                                | Inst::AtomicLoad { .. }
+                                | Inst::AtomicStore { .. }
+                        )
+                    })
+            })
+            .collect();
+        loop {
+            let mut changed = false;
+            for (fi, f) in self.funcs.iter().enumerate() {
+                if !eligible[fi] {
+                    continue;
+                }
+                for inst in &f.insts {
+                    if let Inst::Call { target_pc, .. } = inst {
+                        let ok = self
+                            .ent_pc_to_idx
+                            .get(target_pc)
+                            .is_some_and(|&ci| eligible[ci]);
+                        if !ok {
+                            eligible[fi] = false;
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.ctfe_memo_eligible = eligible;
     }
 
     fn with_bindings(mut self, names: &'a [alloc::string::String]) -> Self {
@@ -597,6 +859,11 @@ struct Frame<'a> {
     /// written" -- harmless because the SSA tier never reads a
     /// value before its def emits.
     regs: Vec<i64>,
+    /// CTFE mode: per-SSA-value address provenance (`true` if the value
+    /// originates from a data/code/stack/TLS address or pointer argument).
+    is_addr: Vec<bool>,
+    /// CTFE mode: per-parameter address provenance passed into this frame.
+    arg_is_addr: Vec<bool>,
     /// Byte offset into `Memory::bytes` where this frame's
     /// locals + params start. Slot `-N` lives at
     /// `stack_base + (N - 1) * 8`; param `i + 2` lives at
@@ -642,20 +909,12 @@ impl Frame<'_> {
             .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: v{v} is not a vector value")))
     }
 
-    fn v128(&self, v: ValueId) -> Result<[u8; 16], C5Error> {
-        Ok(self.vbytes(v)?[..16].try_into().unwrap())
-    }
-
     /// Value `v`, the low `bytes.len()` bytes of the register.
     fn set_vbytes(&mut self, v: ValueId, bytes: &[u8]) {
         let mut b = [0u8; 64];
         b[..bytes.len()].copy_from_slice(bytes);
         self.regs[v as usize] = 0;
         self.vregs.insert(v, b);
-    }
-
-    fn set_v128(&mut self, v: ValueId, bytes: [u8; 16]) {
-        self.set_vbytes(v, &bytes);
     }
 
     /// The link a call at instruction `call` of this frame hands `callee`.
@@ -685,13 +944,13 @@ impl Frame<'_> {
             if self.realign_base != 0
                 && let Some(m) = self.func.over_aligned.iter().find(|m| m.slot == off)
             {
-                return Some(self.realign_base + m.off as usize);
+                return Some(self.realign_base + host_index(m.off));
             }
-            let slot_n = (-off) as usize;
+            let slot_n = host_index(-off);
             (slot_n >= 1 && slot_n <= self.locals)
                 .then_some(self.stack_base + (self.locals - slot_n) * 8)
         } else if off >= 2 {
-            let i = (off - 2) as usize;
+            let i = host_index(off - 2);
             let frame_slots = self.frame_bytes / 8;
             (self.locals + i < frame_slots).then_some(self.stack_base + (self.locals + i) * 8)
         } else {
@@ -700,6 +959,7 @@ impl Frame<'_> {
     }
 }
 
+#[cfg(test)]
 /// Single-function entry: wrap `func` in a one-element `Program`
 /// with an empty data segment and a `NullHost`. `Inst::Call` in
 /// this shape fails with a "not found" runtime error because
@@ -711,6 +971,7 @@ pub(super) fn run_ssa(func: &FunctionSsa) -> Result<i64, C5Error> {
     run_program(funcs, &[], &[], func.ent_pc, &mut host, target)
 }
 
+#[cfg(test)]
 /// Multi-function entry: pick the function at `entry_pc` and run
 /// it with no arguments. `Inst::Call` resolves callees through
 /// `funcs`' `ent_pc` lookup; `Inst::ImmData(off)` indexes into
@@ -737,6 +998,7 @@ pub(super) fn run_program<H: Host>(
 /// When `args` is empty both pass through as 0; C99 5.1.2.2.1
 /// allows that shape for a hosted program.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(super) fn run_program_with_args<H: Host>(
     funcs: &[FunctionSsa],
     data: &[u8],
@@ -757,7 +1019,7 @@ pub(super) fn run_program_with_args<H: Host>(
         entry_pc,
         host,
         args,
-        (false, SVE_DEFAULT_VL_BYTES),
+        (false, SVE_DEFAULT_VL_BYTES, MEMORY_LIMIT),
         false,
         &[],
         &[],
@@ -765,7 +1027,7 @@ pub(super) fn run_program_with_args<H: Host>(
     )
 }
 
-/// Same as [`run_program_with_args`] with an explicit
+/// Same as `run_program_with_args` with an explicit
 /// `track_pointers` flag, which `super::Vm::with_pointer_tracking`
 /// forwards for the watchful load / store / Mcpy checks, and the
 /// `trace` flag `super::Vm::with_trace` forwards.
@@ -778,7 +1040,7 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
     entry_pc: usize,
     host: &mut H,
     args: &[alloc::string::String],
-    (track_pointers, sve_vl_bytes): (bool, usize),
+    (track_pointers, sve_vl_bytes, memory_limit): (bool, usize, u64),
     trace: bool,
     init_pcs: &[usize],
     fini_pcs: &[usize],
@@ -803,6 +1065,18 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
     let (data_with_argv, argc, argv_addr) = stage_argv(data, args);
     let mut mem = Memory::new(&data_with_argv, stdio, target).with_track_pointers(track_pointers);
     mem.sve_vl_bytes = sve_vl_bytes;
+    mem.limit = memory_limit;
+    let uses_coro = funcs.iter().any(|f| {
+        f.insts.iter().any(|i| {
+            matches!(
+                i,
+                Inst::Intrinsic { kind, .. }
+                    if *kind == crate::c5::op::Intrinsic::CoroInit as i64
+                        || *kind == crate::c5::op::Intrinsic::CoroSwitch as i64
+            )
+        })
+    });
+    let mut coro_rt = CoroRuntime::default();
     // `__attribute__((constructor))` functions run before the entry, in
     // the native `.init_array` order the caller already sorted. An
     // `exit()` from a constructor short-circuits to the exit status.
@@ -810,7 +1084,12 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
         let ctor = prog
             .lookup(pc)
             .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: no constructor at ent_pc {pc}")))?;
-        if let Err(e) = run_func(&prog, &mut mem, host, CallLink::entry(ctor), &[], &[]) {
+        let res = if uses_coro {
+            run_coro_entry(&prog, &mut mem, host, &mut coro_rt, ctor, &[])
+        } else {
+            run_func(&prog, &mut mem, host, CallLink::entry(ctor), &[], &[])
+        };
+        if let Err(e) = res {
             return match exit_status_of(&e) {
                 Some(status) => Ok(status),
                 None => Err(e),
@@ -828,7 +1107,12 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
     } else {
         &entry_args
     };
-    let status = match run_func(&prog, &mut mem, host, CallLink::entry(entry), slice, &[]) {
+    let entry_res = if uses_coro {
+        run_coro_entry(&prog, &mut mem, host, &mut coro_rt, entry, slice)
+    } else {
+        run_func(&prog, &mut mem, host, CallLink::entry(entry), slice, &[])
+    };
+    let status = match entry_res {
         Err(e) => match exit_status_of(&e) {
             Some(status) => status,
             None => return Err(e),
@@ -842,7 +1126,12 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
         let dtor = prog
             .lookup(pc)
             .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: no destructor at ent_pc {pc}")))?;
-        if let Err(e) = run_func(&prog, &mut mem, host, CallLink::entry(dtor), &[], &[]) {
+        let res = if uses_coro {
+            run_coro_entry(&prog, &mut mem, host, &mut coro_rt, dtor, &[])
+        } else {
+            run_func(&prog, &mut mem, host, CallLink::entry(dtor), &[], &[])
+        };
+        if let Err(e) = res {
             match exit_status_of(&e) {
                 Some(s) => return Ok(s),
                 None => return Err(e),
@@ -850,6 +1139,429 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
         }
     }
     Ok(status)
+}
+
+/// Track address provenance for SSA value `v` during CTFE so VM-internal
+/// data/code/stack/TLS offsets cannot escape as raw integer constants or
+/// undergo address-dependent bitwise/arithmetic operations.
+fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<(), C5Error> {
+    let idx = v as usize;
+    match &frame.func.insts[idx] {
+        Inst::ImmData(_)
+        | Inst::ImmCode(_)
+        | Inst::ImmExtCode(_)
+        | Inst::LocalAddr(_)
+        | Inst::TlsAddr(_) => {
+            frame.is_addr[idx] = true;
+        }
+        Inst::ParamRef { idx: pi, .. } => {
+            frame.is_addr[idx] = frame
+                .arg_is_addr
+                .get(*pi as usize)
+                .copied()
+                .unwrap_or(false);
+        }
+        Inst::LoadLocal { off, disp, .. } => {
+            if let Some(base) = frame.slot_addr(*off) {
+                let addr = host_index((base as i64).wrapping_add(i64::from(*disp)));
+                frame.is_addr[idx] = mem.ctfe_addr_slots.contains(&addr)
+                    || (*off >= 2
+                        && *disp == 0
+                        && frame
+                            .arg_is_addr
+                            .get(host_index(*off - 2))
+                            .copied()
+                            .unwrap_or(false));
+            }
+        }
+        Inst::Load { addr, disp, .. } => {
+            let a = host_index(frame.regs[*addr as usize].wrapping_add(i64::from(*disp)));
+            frame.is_addr[idx] = mem.ctfe_addr_slots.contains(&a);
+        }
+        Inst::LoadIndexed {
+            base,
+            index,
+            scale,
+            disp,
+            index_ext,
+            ..
+        } => {
+            let idx_val = match index_ext {
+                crate::c5::ir::IndexExt::None => frame.regs[*index as usize],
+                crate::c5::ir::IndexExt::Sxtw => frame.regs[*index as usize] as i32 as i64,
+                crate::c5::ir::IndexExt::Uxtw => frame.regs[*index as usize] as u32 as i64,
+            };
+            let a = host_index(
+                frame.regs[*base as usize]
+                    .wrapping_add(idx_val.wrapping_mul(i64::from(*scale)))
+                    .wrapping_add(i64::from(*disp)),
+            );
+            frame.is_addr[idx] = mem.ctfe_addr_slots.contains(&a);
+        }
+        Inst::Copy { value, .. } | Inst::Extend { value, .. } => {
+            frame.is_addr[idx] = frame.is_addr[*value as usize];
+        }
+        Inst::Select { cond, a, b, .. } => {
+            let c = frame.regs[*cond as usize];
+            let low_word = matches!(frame.func.cmp32.get(idx), Some(true));
+            let pick = if (if low_word { c as u32 as i64 } else { c }) != 0 {
+                *a
+            } else {
+                *b
+            };
+            frame.is_addr[idx] = frame.is_addr[pick as usize];
+        }
+        Inst::Binop { op, lhs, rhs } => {
+            let la = frame.is_addr[*lhs as usize];
+            let ra = frame.is_addr[*rhs as usize];
+            if la || ra {
+                match op {
+                    BinOp::Add if !(la && ra) => frame.is_addr[idx] = true,
+                    BinOp::Sub if la && !ra => frame.is_addr[idx] = true,
+                    BinOp::Sub if la && ra => frame.is_addr[idx] = false,
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::Ult
+                    | BinOp::Ule
+                    | BinOp::Ugt
+                    | BinOp::Uge => {
+                        if la != ra {
+                            let int_val = if la {
+                                frame.regs[*rhs as usize]
+                            } else {
+                                frame.regs[*lhs as usize]
+                            };
+                            if int_val != 0 {
+                                return Err(C5Error::Runtime(
+                                    "CTFE: comparing address with non-zero integer".to_string(),
+                                ));
+                            }
+                        }
+                        frame.is_addr[idx] = false;
+                    }
+                    _ => {
+                        return Err(C5Error::Runtime(
+                            "CTFE: non-additive operation on address".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        Inst::BinopI { op, lhs, rhs_imm } => {
+            if frame.is_addr[*lhs as usize] {
+                match op {
+                    BinOp::Add | BinOp::Sub => frame.is_addr[idx] = true,
+                    BinOp::Eq | BinOp::Ne if *rhs_imm == 0 => frame.is_addr[idx] = false,
+                    _ => {
+                        return Err(C5Error::Runtime(
+                            "CTFE: non-additive immediate operation on address".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        Inst::ShiftOp { lhs, rhs, .. } => {
+            if frame.is_addr[*lhs as usize] || frame.is_addr[*rhs as usize] {
+                return Err(C5Error::Runtime(
+                    "CTFE: shift operation on address".to_string(),
+                ));
+            }
+        }
+        Inst::StoreLocal {
+            off,
+            disp,
+            value,
+            kind,
+            ..
+        } => {
+            if let Some(base) = frame.slot_addr(*off) {
+                let a = host_index((base as i64).wrapping_add(i64::from(*disp)));
+                let w = kind.object_bytes() as usize;
+                if frame.is_addr[*value as usize] {
+                    mem.ctfe_addr_slots.insert(a);
+                } else {
+                    mem.ctfe_addr_slots
+                        .retain(|&p| p < a || p >= a.saturating_add(w));
+                }
+            }
+        }
+        Inst::Store {
+            addr,
+            disp,
+            value,
+            kind,
+            ..
+        } => {
+            let a = host_index(frame.regs[*addr as usize].wrapping_add(i64::from(*disp)));
+            let w = kind.object_bytes() as usize;
+            if frame.is_addr[*value as usize] {
+                mem.ctfe_addr_slots.insert(a);
+            } else {
+                mem.ctfe_addr_slots
+                    .retain(|&p| p < a || p >= a.saturating_add(w));
+            }
+        }
+        Inst::StoreIndexed {
+            base,
+            index,
+            scale,
+            disp,
+            index_ext,
+            value,
+            kind,
+            ..
+        } => {
+            let idx_val = match index_ext {
+                crate::c5::ir::IndexExt::None => frame.regs[*index as usize],
+                crate::c5::ir::IndexExt::Sxtw => frame.regs[*index as usize] as i32 as i64,
+                crate::c5::ir::IndexExt::Uxtw => frame.regs[*index as usize] as u32 as i64,
+            };
+            let a = host_index(
+                frame.regs[*base as usize]
+                    .wrapping_add(idx_val.wrapping_mul(i64::from(*scale)))
+                    .wrapping_add(i64::from(*disp)),
+            );
+            let w = kind.object_bytes() as usize;
+            if frame.is_addr[*value as usize] {
+                mem.ctfe_addr_slots.insert(a);
+            } else {
+                mem.ctfe_addr_slots
+                    .retain(|&p| p < a || p >= a.saturating_add(w));
+            }
+        }
+        Inst::Mcpy { dst, src, size, .. } => {
+            let d = host_index(frame.regs[*dst as usize]);
+            let s = host_index(frame.regs[*src as usize]);
+            let sz = host_index((*size).max(0));
+            let copied: Vec<usize> = mem
+                .ctfe_addr_slots
+                .range(s..s.saturating_add(sz))
+                .map(|&p| d + (p - s))
+                .collect();
+            mem.ctfe_addr_slots
+                .retain(|&p| p < d || p >= d.saturating_add(sz));
+            mem.ctfe_addr_slots.extend(copied);
+        }
+        Inst::Call { .. } | Inst::CallIndirect { .. } => {
+            frame.is_addr[idx] = mem.ctfe_ret_is_addr;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Configuration for deterministic compile-time function execution (CTFE).
+pub(crate) struct CtfeConfig<'a> {
+    pub step_limit: u64,
+    pub call_depth_limit: usize,
+    pub mutable_data_ranges: &'a [(usize, usize)],
+    pub arg_is_addr: &'a [bool],
+    /// Entry pcs of the functions a call reaches with more than the body
+    /// here: a definition the link may replace (a weak one, or an
+    /// interposable one in a shared object), or an entry that runs a
+    /// profiling hook or carries a patch site. The evaluation stops at a
+    /// call to one.
+    pub opaque: &'a alloc::collections::BTreeSet<usize>,
+    /// The end of the static image: the zero-filled objects past the
+    /// initialized bytes read as zeros inside it, not from the stack.
+    pub static_end: usize,
+}
+
+/// The static objects in an image of `image_end` bytes an evaluation must
+/// not read, as `[lo, hi)` byte ranges. An object of static storage duration
+/// that is neither `const` nor `constexpr` can change at run time (a
+/// file-scope compound literal included, C17 6.5.2.5p5), so its
+/// translation-time bytes are no constant. An object not yet placed in the
+/// image lies past its end, where a read fails the evaluation.
+pub(crate) fn ctfe_mutable_objects(
+    symbols: &[crate::c5::symbol::Symbol],
+    image_end: usize,
+    size_of: impl Fn(&crate::c5::symbol::Symbol) -> usize,
+) -> Vec<(usize, usize)> {
+    use crate::c5::token::Token;
+    symbols
+        .iter()
+        .filter(|s| {
+            s.class == Token::Glo as i64
+                && s.defined_here
+                && !s.is_thread_local
+                && !s.is_alias
+                && !s.storage_is_const
+                && !s.is_constexpr
+        })
+        .map(|s| (host_index(s.val.max(0)), size_of(s)))
+        .filter(|&(start, size)| size > 0 && start + size <= image_end)
+        .map(|(start, size)| (start, start + size))
+        .collect()
+}
+
+/// Pure, no-I/O host used during CTFE.
+struct CtfeHost;
+
+impl Host for CtfeHost {
+    fn open(&mut self, _name: &str) -> i64 {
+        -1
+    }
+    fn close(&mut self, _fd: i64) -> i64 {
+        -1
+    }
+    fn read(&mut self, _fd: i64, _buf: &mut [u8]) -> i64 {
+        -1
+    }
+    fn write(&mut self, _fd: i64, _buf: &[u8]) -> i64 {
+        -1
+    }
+    fn getenv(&mut self, _name: &str) -> Option<alloc::string::String> {
+        None
+    }
+    fn setenv(&mut self, _name: &str, _value: &str, _overwrite: crate::c5::host::Overwrite) {}
+    fn dlopen(&mut self, _path: Option<&str>, _flags: i64) -> i64 {
+        0
+    }
+    fn dlsym(&mut self, _handle: i64, _name: &str) -> i64 {
+        0
+    }
+    fn dlclose(&mut self, _handle: i64) -> i64 {
+        -1
+    }
+    fn dlerror(&mut self) -> Option<alloc::string::String> {
+        None
+    }
+}
+
+/// Execute a single `constexpr` function call in a deterministic, side-effect-free
+/// sandbox. Returns the raw scalar result (`i64`, or `f64::to_bits() as i64` for
+/// floating-point returns) or an error if the call performs an impure operation
+/// or exceeds the step / recursion budget.
+pub(crate) fn run_ctfe_call(
+    funcs: &[FunctionSsa],
+    data: &[u8],
+    entry_pc: usize,
+    args: &[i64],
+    target: crate::c5::codegen::Target,
+    cfg: &CtfeConfig<'_>,
+) -> Result<i64, C5Error> {
+    let mut prog = Program::new(funcs, target);
+    prog.enable_ctfe();
+    let entry = prog.lookup(entry_pc).ok_or_else(|| {
+        C5Error::Runtime(format!(
+            "CTFE: callee at ent_pc {entry_pc} has no lowered body"
+        ))
+    })?;
+    let mut img = data.to_vec();
+    img.resize(img.len().max(cfg.static_end), 0);
+    let stdio = reserve_stdio(&mut img);
+    let mut mem = Memory::new(&img, stdio, target).with_track_pointers(true);
+    mem.ctfe_readonly_data = true;
+    mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
+    mem.ctfe_opaque = cfg.opaque.clone();
+    mem.ctfe_steps_left = Some(cfg.step_limit);
+    mem.ctfe_depth_limit = Some(cfg.call_depth_limit);
+    mem.ctfe_arg_is_addr = cfg.arg_is_addr.to_vec();
+    let mut host = CtfeHost;
+    let ret = run_func(
+        &prog,
+        &mut mem,
+        &mut host,
+        CallLink::entry(entry),
+        args,
+        &[],
+    )?;
+    if mem.ctfe_ret_is_addr {
+        return Err(C5Error::Runtime(
+            "CTFE: cannot fold address return value to integer constant".to_string(),
+        ));
+    }
+    Ok(ret)
+}
+
+/// Execute a struct-returning `constexpr` function call in the CTFE sandbox
+/// and return the raw bytes of the returned aggregate.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_ctfe_agg_call(
+    funcs: &[FunctionSsa],
+    data: &[u8],
+    entry_pc: usize,
+    args: &[i64],
+    ret_size: usize,
+    indirect_outptr: bool,
+    target: crate::c5::codegen::Target,
+    cfg: &CtfeConfig<'_>,
+) -> Result<Vec<u8>, C5Error> {
+    let mut prog = Program::new(funcs, target);
+    prog.enable_ctfe();
+    let entry = prog.lookup(entry_pc).ok_or_else(|| {
+        C5Error::Runtime(format!(
+            "CTFE: callee at ent_pc {entry_pc} has no lowered body"
+        ))
+    })?;
+    let mut img = data.to_vec();
+    img.resize(img.len().max(cfg.static_end), 0);
+    let stdio = reserve_stdio(&mut img);
+    let mut mem = Memory::new(&img, stdio, target).with_track_pointers(true);
+    mem.ctfe_readonly_data = true;
+    mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
+    mem.ctfe_opaque = cfg.opaque.clone();
+    mem.ctfe_steps_left = Some(cfg.step_limit);
+    mem.ctfe_depth_limit = Some(cfg.call_depth_limit);
+    let mut host = CtfeHost;
+    if indirect_outptr {
+        let out_addr = mem.alloc_frame(ret_size.max(8))?;
+        let mut full_args = Vec::with_capacity(args.len() + 1);
+        full_args.push(out_addr as i64);
+        full_args.extend_from_slice(args);
+        let mut full_is_addr = Vec::with_capacity(args.len() + 1);
+        full_is_addr.push(true);
+        for i in 0..args.len() {
+            full_is_addr.push(cfg.arg_is_addr.get(i).copied().unwrap_or(false));
+        }
+        mem.ctfe_arg_is_addr = full_is_addr;
+        run_func(
+            &prog,
+            &mut mem,
+            &mut host,
+            CallLink::entry(entry),
+            &full_args,
+            &[],
+        )?;
+        if mem
+            .ctfe_addr_slots
+            .range(out_addr..out_addr.saturating_add(ret_size))
+            .next()
+            .is_some()
+        {
+            return Err(C5Error::Runtime(
+                "CTFE: aggregate return value contains address".to_string(),
+            ));
+        }
+        Ok(mem.read_bytes(out_addr, ret_size)?.to_vec())
+    } else {
+        mem.ctfe_arg_is_addr = cfg.arg_is_addr.to_vec();
+        let ret_addr = run_func(
+            &prog,
+            &mut mem,
+            &mut host,
+            CallLink::entry(entry),
+            args,
+            &[],
+        )?;
+        let base = host_index(ret_addr);
+        if mem
+            .ctfe_addr_slots
+            .range(base..base.saturating_add(ret_size))
+            .next()
+            .is_some()
+        {
+            return Err(C5Error::Runtime(
+                "CTFE: aggregate return value contains address".to_string(),
+            ));
+        }
+        Ok(mem.read_bytes(base, ret_size)?.to_vec())
+    }
 }
 
 /// `exit(status)` unwinds the interpreter through the `Result`
@@ -898,12 +1610,14 @@ fn stage_argv(data: &[u8], args: &[alloc::string::String]) -> (Vec<u8>, i64, i64
     (out, argc as i64, argv_addr as i64)
 }
 
+#[cfg(test)]
 /// Host trait stand-in for SSA-VM call sites that don't route
 /// IO -- the regression tests for pure-math fixtures. Returns
 /// EBADF-shaped errors on every syscall so a stray call surfaces
 /// loudly.
 struct NullHost;
 
+#[cfg(test)]
 impl Host for NullHost {
     fn read(&mut self, _fd: i64, _buf: &mut [u8]) -> i64 {
         -1
@@ -974,8 +1688,130 @@ fn run_func<H: Host>(
     args: &[i64],
     arg_aggs: &[Option<u32>],
 ) -> Result<i64, C5Error> {
+    let arg_is_addr = if mem.ctfe_readonly_data {
+        core::mem::take(&mut mem.ctfe_arg_is_addr)
+    } else {
+        Vec::new()
+    };
     let func = &prog.funcs[link.func_idx];
-    let locals = func.locals.max(0) as usize;
+    if prog.ctfe && mem.ctfe_opaque.contains(&func.ent_pc) {
+        return Err(C5Error::Runtime(format!(
+            "CTFE: a call of `{}` does more than its body here",
+            func.name
+        )));
+    }
+    // Intra-VM CTFE memoization for transitively pure scalar functions (no
+    // pointer memory ops in this function or any transitive callee).
+    let can_memo = prog.ctfe
+        && prog
+            .ctfe_memo_eligible
+            .get(link.func_idx)
+            .copied()
+            .unwrap_or(false)
+        && arg_aggs.iter().all(|a| a.is_none())
+        && arg_is_addr.iter().all(|&a| !a);
+    if can_memo && let Some(&cached) = mem.ctfe_memo.get(&(func.ent_pc, args.to_vec())) {
+        if let Some(rem) = &mut mem.ctfe_steps_left {
+            if *rem == 0 {
+                return Err(C5Error::Runtime(
+                    "CTFE: step limit exceeded (possible infinite loop)".to_string(),
+                ));
+            }
+            *rem -= 1;
+        }
+        mem.ctfe_ret_is_addr = false;
+        return Ok(cached);
+    }
+    if let Some(limit) = mem.ctfe_depth_limit {
+        mem.ctfe_depth += 1;
+        if mem.ctfe_depth > limit {
+            mem.ctfe_depth -= 1;
+            return Err(C5Error::Runtime(
+                "CTFE: recursion depth limit exceeded".to_string(),
+            ));
+        }
+    }
+    let mut frame = enter_frame(prog, mem, link, args, arg_aggs, arg_is_addr)?;
+    let stack_base = frame.stack_base;
+    let mut prev_block: Option<u32> = None;
+    let mut phi_updates: Vec<(u32, i64, bool)> = Vec::new();
+    let result: Result<i64, C5Error> = loop {
+        let block = &frame.func.blocks[frame.block_idx];
+        // Evaluate leading phi nodes simultaneously using the predecessor
+        // block that transferred control here (enables executing post-mem2reg
+        // SSA during `-O` opportunistic CTFE).
+        if let Some(pred) = prev_block {
+            let range = block.inst_range.clone();
+            eval_phis(&mut frame, mem, pred, range, &mut phi_updates);
+        }
+        prev_block = Some(frame.block_idx as u32);
+        let mut step_err: Option<C5Error> = None;
+        for v in block.inst_range.clone() {
+            if let Some(rem) = &mut mem.ctfe_steps_left {
+                if *rem == 0 {
+                    step_err = Some(C5Error::Runtime(
+                        "CTFE: step limit exceeded (possible infinite loop)".to_string(),
+                    ));
+                    break;
+                }
+                *rem -= 1;
+            }
+            #[cfg(feature = "std")]
+            if prog.trace {
+                let inst = &frame.func.insts[v as usize];
+                std::eprintln!("{} b{} v{v} {inst:?}", frame.func.name, frame.block_idx);
+            }
+            let ran = match frame.func.insts[v as usize] {
+                Inst::Call { .. } | Inst::CallIndirect { .. } => {
+                    run_call(prog, mem, host, &mut frame, v)
+                }
+                _ => run_inst(prog, mem, host, &mut frame, v),
+            };
+            if let Err(e) = ran {
+                step_err = Some(e);
+                break;
+            }
+            if mem.ctfe_readonly_data
+                && let Err(e) = ctfe_track_addr(mem, &mut frame, v)
+            {
+                step_err = Some(e);
+                break;
+            }
+        }
+        if let Some(e) = step_err {
+            break Err(e);
+        }
+        match branch(&frame, mem, block.terminator) {
+            Ok(Flow::Return(r)) => break Ok(r),
+            Ok(Flow::Goto(b)) => frame.block_idx = b,
+            Err(e) => break Err(e),
+        }
+    };
+    mem.release_frame(stack_base);
+    if mem.ctfe_depth_limit.is_some() {
+        mem.ctfe_depth -= 1;
+    }
+    if can_memo
+        && let Ok(val) = result
+        && mem.ctfe_memo.len() < 4096
+    {
+        mem.ctfe_memo.insert((func.ent_pc, args.to_vec()), val);
+    }
+    result
+}
+
+/// Enter a call of `link`'s function: allocate its frame and record,
+/// and place `args` in its parameter slots (see [`run_func`]).
+fn enter_frame<'a>(
+    prog: &Program<'a>,
+    mem: &mut Memory,
+    link: CallLink,
+    args: &[i64],
+    arg_aggs: &[Option<u32>],
+    arg_is_addr: Vec<bool>,
+) -> Result<Frame<'a>, C5Error> {
+    let func = &prog.funcs[link.func_idx];
+    let locals = host_index(func.locals.max(0));
     let n_params = func.n_params.max(args.len());
     let frame_bytes = (locals + n_params) * 8;
     // The record sits above the slots: the arena grows up, so that keeps
@@ -991,13 +1827,19 @@ fn run_func<H: Host>(
         0
     } else {
         mem.alloc_aligned_frame(
-            func.frame_align as usize,
-            func.realign_region_bytes as usize,
+            host_index(func.frame_align),
+            host_index(func.realign_region_bytes),
         )?
     };
-    let mut frame = Frame {
+    let frame = Frame {
         func,
         regs: alloc::vec![i64::MIN; func.insts.len()],
+        is_addr: if mem.ctfe_readonly_data {
+            alloc::vec![false; func.insts.len()]
+        } else {
+            Vec::new()
+        },
+        arg_is_addr,
         stack_base,
         record,
         func_idx: link.func_idx,
@@ -1024,7 +1866,7 @@ fn run_func<H: Host>(
             })?;
             if arg_aggs.get(i).copied().flatten().is_some() {
                 // Address form: `v` is the caller's copy.
-                mem.copy_within(dst, v as usize, size)?;
+                mem.copy_within(dst, host_index(v), size)?;
             } else {
                 // Value form: the callee's parameter list was not in scope
                 // at the call site, so the walker loaded an aggregate of at
@@ -1038,120 +1880,413 @@ fn run_func<H: Host>(
         let addr = stack_base + (locals + i) * 8;
         mem.write_bytes(addr, &v.to_le_bytes())?;
     }
-    let result: Result<i64, C5Error> = loop {
-        let block = &frame.func.blocks[frame.block_idx];
-        let mut step_err: Option<C5Error> = None;
-        for v in block.inst_range.clone() {
+    Ok(frame)
+}
+
+/// Where control goes when a block ends.
+enum Flow {
+    Return(i64),
+    Goto(usize),
+}
+
+/// Assign the leading phis of the block `range` spans, entered from block
+/// `pred`, all at once.
+fn eval_phis(
+    frame: &mut Frame<'_>,
+    mem: &Memory,
+    pred: u32,
+    range: core::ops::Range<u32>,
+    updates: &mut Vec<(u32, i64, bool)>,
+) {
+    updates.clear();
+    for v in range {
+        let Inst::Phi { incoming, .. } = &frame.func.insts[v as usize] else {
+            break;
+        };
+        let (val, addr) = incoming
+            .iter()
+            .find(|&&(b, _)| b == pred)
+            .map(|&(_, src)| {
+                if src == super::super::ir::NO_VALUE {
+                    (0, false)
+                } else {
+                    (
+                        frame.regs[src as usize],
+                        mem.ctfe_readonly_data && frame.is_addr[src as usize],
+                    )
+                }
+            })
+            .unwrap_or((0, false));
+        updates.push((v, val, addr));
+    }
+    for &(v, val, addr) in updates.iter() {
+        frame.regs[v as usize] = val;
+        if mem.ctfe_readonly_data {
+            frame.is_addr[v as usize] = addr;
+        }
+    }
+}
+
+/// The exit of the current block through `term`.
+fn branch(frame: &Frame<'_>, mem: &mut Memory, term: Terminator) -> Result<Flow, C5Error> {
+    Ok(match term {
+        Terminator::Return(rv) => {
+            if mem.ctfe_readonly_data {
+                mem.ctfe_ret_is_addr = rv.is_some_and(|rv| frame.is_addr[rv as usize]);
+            }
+            Flow::Return(rv.map_or(0, |rv| {
+                if let Some(bytes) = frame.sregs.get(&rv) {
+                    mem.sve_ret = bytes.clone();
+                }
+                frame.regs[rv as usize]
+            }))
+        }
+        Terminator::Jmp(target) => Flow::Goto(target as usize),
+        Terminator::Bz {
+            cond,
+            target,
+            fall_through,
+        } => Flow::Goto(if frame.regs[cond as usize] == 0 {
+            target as usize
+        } else {
+            fall_through as usize
+        }),
+        Terminator::Bnz {
+            cond,
+            target,
+            fall_through,
+        } => Flow::Goto(if frame.regs[cond as usize] != 0 {
+            target as usize
+        } else {
+            fall_through as usize
+        }),
+        Terminator::GotoIndirect { target } => {
+            // GNU C labels as values: the operand must be the address
+            // of a label in this function; any other jump is undefined
+            // and stops the run.
+            let raw = frame.regs[target as usize];
+            let Some(block) = label_block(frame.func, frame.func_idx, raw) else {
+                return Err(C5Error::Runtime(format!(
+                    "vm_ssa: goto *: 0x{raw:x} is not the address of a label in this function"
+                )));
+            };
+            Flow::Goto(block)
+        }
+        Terminator::JumpTable { idx, table } => {
+            // The lowering's bounds check proves the index in
+            // range; an out-of-range value here is a lowering bug.
+            let i = host_index_u64(frame.regs[idx as usize] as u64);
+            let Some(&t) = frame
+                .func
+                .jump_tables
+                .get(table as usize)
+                .and_then(|tbl| tbl.get(i))
+            else {
+                return Err(C5Error::Runtime(alloc::format!(
+                    "vm_ssa: JumpTable index {i} out of range"
+                )));
+            };
+            Flow::Goto(t as usize)
+        }
+        Terminator::TailExt(_) => {
+            return Err(C5Error::Runtime(
+                "vm_ssa: Terminator::TailExt not implemented".to_string(),
+            ));
+        }
+        Terminator::AsmGoto { .. } => {
+            // The template's label branches have no interpreted
+            // form; asm goto is native-only.
+            return Err(C5Error::Runtime(
+                "vm_ssa: asm goto is not supported by the interpreter".to_string(),
+            ));
+        }
+        Terminator::Unreachable => {
+            // Native code executes a trap instruction here: the seal of
+            // `__builtin_trap`, of a trapping `-fsanitize` check, of
+            // `__builtin_unreachable`, and of a noreturn call that
+            // returned.
+            return Err(C5Error::Runtime(
+                "vm_ssa: the program trapped (`__builtin_trap`, a trapping check, or \
+                 an unreachable point reached)"
+                    .to_string(),
+            ));
+        }
+    })
+}
+
+struct CoroFrame<'a> {
+    frame: Frame<'a>,
+    prev_block: Option<u32>,
+    inst_pos: usize,
+    pending_call: Option<(ValueId, usize, Option<u32>, i64)>,
+}
+
+struct CoroState<'a> {
+    frames: Vec<CoroFrame<'a>>,
+    stack_base: usize,
+    stack_top: usize,
+    stack_limit: usize,
+    is_root: bool,
+}
+
+#[derive(Default)]
+struct CoroRuntime<'a> {
+    coros: alloc::collections::BTreeMap<usize, CoroState<'a>>,
+}
+
+fn push_coro_frame<'a>(
+    prog: &Program<'a>,
+    mem: &mut Memory,
+    link: CallLink,
+    args: &[i64],
+    arg_aggs: &[Option<u32>],
+) -> Result<CoroFrame<'a>, C5Error> {
+    let frame = enter_frame(prog, mem, link, args, arg_aggs, Vec::new())?;
+    Ok(CoroFrame {
+        frame,
+        prev_block: None,
+        inst_pos: 0,
+        pending_call: None,
+    })
+}
+
+fn run_coro_entry<'a, H: Host>(
+    prog: &Program<'a>,
+    mem: &mut Memory,
+    host: &mut H,
+    rt: &mut CoroRuntime<'a>,
+    entry_idx: usize,
+    args: &[i64],
+) -> Result<i64, C5Error> {
+    let orig_stack = (mem.stack_base, mem.stack_top, mem.stack_limit);
+    let res = run_coro_entry_inner(prog, mem, host, rt, entry_idx, args);
+    (mem.stack_base, mem.stack_top, mem.stack_limit) = orig_stack;
+    res
+}
+
+fn run_coro_entry_inner<'a, H: Host>(
+    prog: &Program<'a>,
+    mem: &mut Memory,
+    host: &mut H,
+    rt: &mut CoroRuntime<'a>,
+    entry_idx: usize,
+    args: &[i64],
+) -> Result<i64, C5Error> {
+    let entry_cf = push_coro_frame(prog, mem, CallLink::entry(entry_idx), args, &[])?;
+    let mut active = CoroState {
+        frames: alloc::vec![entry_cf],
+        stack_base: mem.stack_base,
+        stack_top: mem.stack_top,
+        stack_limit: mem.stack_limit,
+        is_root: true,
+    };
+    let mut phi_updates: Vec<(u32, i64, bool)> = Vec::new();
+    'outer: loop {
+        let cf = active
+            .frames
+            .last_mut()
+            .expect("coro runner always has an active frame");
+        let block_range = cf.frame.func.blocks[cf.frame.block_idx].inst_range.clone();
+        if cf.inst_pos == 0
+            && let Some(pred) = cf.prev_block
+        {
+            eval_phis(
+                &mut cf.frame,
+                mem,
+                pred,
+                block_range.clone(),
+                &mut phi_updates,
+            );
+        }
+        let block_len = (block_range.end - block_range.start) as usize;
+        while cf.inst_pos < block_len {
+            let v = block_range.start + cf.inst_pos as u32;
             #[cfg(feature = "std")]
             if prog.trace {
-                let inst = &frame.func.insts[v as usize];
-                std::eprintln!("{} b{} v{v} {inst:?}", frame.func.name, frame.block_idx);
+                let inst = &cf.frame.func.insts[v as usize];
+                std::eprintln!(
+                    "{} b{} v{v} {inst:?}",
+                    cf.frame.func.name,
+                    cf.frame.block_idx
+                );
             }
-            if let Err(e) = run_inst(prog, mem, host, &mut frame, v) {
-                step_err = Some(e);
-                break;
-            }
-        }
-        if let Some(e) = step_err {
-            break Err(e);
-        }
-        match block.terminator {
-            Terminator::Return(rv) => {
-                let r = if rv == super::super::ir::NO_VALUE {
-                    0
-                } else {
-                    if let Some(bytes) = frame.sregs.get(&rv) {
-                        mem.sve_ret = bytes.clone();
+            match &cf.frame.func.insts[v as usize] {
+                Inst::Call {
+                    target_pc, call, ..
+                } => {
+                    let CallOperands {
+                        arg_aggs,
+                        args,
+                        fixed_args,
+                        ret_agg,
+                        ret_slot_local,
+                        ..
+                    } = &**call;
+                    let callee = prog.lookup(*target_pc).ok_or_else(|| {
+                        C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}"))
+                    })?;
+                    let mut arg_vals =
+                        collect_call_args(&cf.frame, mem, args, arg_aggs, *fixed_args)?;
+                    let copies = pass_sve_args(&cf.frame, mem, args, &mut arg_vals)?;
+                    let link = cf.frame.link_to(callee, v);
+                    cf.inst_pos += 1;
+                    cf.pending_call = Some((v, copies, *ret_agg, *ret_slot_local));
+                    let next_cf = push_coro_frame(prog, mem, link, &arg_vals, arg_aggs)?;
+                    active.frames.push(next_cf);
+                    continue 'outer;
+                }
+                Inst::CallIndirect { target, call, .. } => {
+                    let CallOperands {
+                        arg_aggs,
+                        args,
+                        fixed_args,
+                        ret_agg,
+                        ret_slot_local,
+                        ..
+                    } = &**call;
+                    let raw = cf.frame.regs[*target as usize];
+                    if raw & IMPORT_ADDR_TAG != 0 {
+                        let name = prog.binding_name(raw & !IMPORT_ADDR_TAG)?;
+                        let lib_call = LibraryCall {
+                            name,
+                            ret_agg: *ret_agg,
+                            ret_slot_local: *ret_slot_local,
+                        };
+                        cf.frame.regs[v as usize] =
+                            call_library(prog, mem, host, &cf.frame, v, lib_call, args)?;
+                        cf.inst_pos += 1;
+                        continue;
                     }
-                    frame.regs[rv as usize]
-                };
-                break Ok(r);
-            }
-            Terminator::Jmp(target) => {
-                frame.block_idx = target as usize;
-            }
-            Terminator::Bz {
-                cond,
-                target,
-                fall_through,
-            } => {
-                let c = frame.regs[cond as usize];
-                frame.block_idx = if c == 0 {
-                    target as usize
-                } else {
-                    fall_through as usize
-                };
-            }
-            Terminator::Bnz {
-                cond,
-                target,
-                fall_through,
-            } => {
-                let c = frame.regs[cond as usize];
-                frame.block_idx = if c != 0 {
-                    target as usize
-                } else {
-                    fall_through as usize
-                };
-            }
-            Terminator::FallThrough(target) => {
-                frame.block_idx = target as usize;
-            }
-            Terminator::GotoIndirect { target } => {
-                // GNU C labels as values: the operand must be the address
-                // of a label in this function; any other jump is undefined
-                // and stops the run.
-                let raw = frame.regs[target as usize];
-                let Some(block) = label_block(frame.func, frame.func_idx, raw) else {
-                    break Err(C5Error::Runtime(format!(
-                        "vm_ssa: goto *: 0x{raw:x} is not the address of a label in this function"
-                    )));
-                };
-                frame.block_idx = block;
-            }
-            Terminator::JumpTable { idx, table } => {
-                // The lowering's bounds check proves the index in
-                // range; an out-of-range value here is a lowering bug.
-                let i = frame.regs[idx as usize] as u64 as usize;
-                let Some(&t) = frame
-                    .func
-                    .jump_tables
-                    .get(table as usize)
-                    .and_then(|tbl| tbl.get(i))
-                else {
-                    break Err(C5Error::Runtime(alloc::format!(
-                        "vm_ssa: JumpTable index {i} out of range"
-                    )));
-                };
-                frame.block_idx = t as usize;
-            }
-            Terminator::TailExt(_) => {
-                break Err(C5Error::Runtime(
-                    "vm_ssa: Terminator::TailExt not implemented".to_string(),
-                ));
-            }
-            Terminator::AsmGoto { .. } => {
-                // The template's label branches have no interpreted
-                // form; asm goto is native-only.
-                break Err(C5Error::Runtime(
-                    "vm_ssa: asm goto is not supported by the interpreter".to_string(),
-                ));
-            }
-            Terminator::Unreachable => {
-                // Native code executes a trap instruction here: the seal of
-                // `__builtin_trap`, of a trapping `-fsanitize` check, of
-                // `__builtin_unreachable`, and of a noreturn call that
-                // returned.
-                break Err(C5Error::Runtime(
-                    "vm_ssa: the program trapped (`__builtin_trap`, a trapping check, or \
-                     an unreachable point reached)"
-                        .to_string(),
-                ));
+                    let callee = function_at(prog, raw)?;
+                    let mut arg_vals =
+                        collect_call_args(&cf.frame, mem, args, arg_aggs, *fixed_args)?;
+                    let copies = pass_sve_args(&cf.frame, mem, args, &mut arg_vals)?;
+                    let link = cf.frame.link_to(callee, v);
+                    cf.inst_pos += 1;
+                    cf.pending_call = Some((v, copies, *ret_agg, *ret_slot_local));
+                    let next_cf = push_coro_frame(prog, mem, link, &arg_vals, arg_aggs)?;
+                    active.frames.push(next_cf);
+                    continue 'outer;
+                }
+                Inst::Intrinsic { kind, args }
+                    if *kind == crate::c5::op::Intrinsic::CoroInit as i64 =>
+                {
+                    if args.len() != 4 {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: CoroInit expects 4 args".to_string(),
+                        ));
+                    }
+                    let ctx_ptr = host_index(cf.frame.regs[args[0] as usize]);
+                    if ctx_ptr == 0 {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: CoroInit null context pointer".to_string(),
+                        ));
+                    }
+                    let entry_raw = cf.frame.regs[args[1] as usize];
+                    let work_size = host_index(cf.frame.regs[args[3] as usize]).max(65_536);
+                    let callee = function_at(prog, entry_raw)?;
+                    let (sbase, slimit) = match rt.coros.remove(&ctx_ptr) {
+                        Some(old) if old.stack_limit - old.stack_base >= work_size => {
+                            (old.stack_base, old.stack_limit)
+                        }
+                        _ => {
+                            let base = mem.heap_alloc(work_size as u64);
+                            if base == 0 {
+                                return Err(C5Error::Runtime(
+                                    "vm_ssa: CoroInit out of heap memory for stack".to_string(),
+                                ));
+                            }
+                            (base, base + work_size)
+                        }
+                    };
+                    let saved = (mem.stack_base, mem.stack_top, mem.stack_limit);
+                    mem.stack_base = sbase;
+                    mem.stack_top = sbase;
+                    mem.stack_limit = slimit;
+                    let init_cf = push_coro_frame(prog, mem, CallLink::entry(callee), &[], &[]);
+                    let new_top = mem.stack_top;
+                    (mem.stack_base, mem.stack_top, mem.stack_limit) = saved;
+                    let init_cf = init_cf?;
+                    rt.coros.insert(
+                        ctx_ptr,
+                        CoroState {
+                            frames: alloc::vec![init_cf],
+                            stack_base: sbase,
+                            stack_top: new_top,
+                            stack_limit: slimit,
+                            is_root: false,
+                        },
+                    );
+                    cf.inst_pos += 1;
+                    continue;
+                }
+                Inst::Intrinsic { kind, args }
+                    if *kind == crate::c5::op::Intrinsic::CoroSwitch as i64 =>
+                {
+                    if args.len() != 2 {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: CoroSwitch expects 2 args".to_string(),
+                        ));
+                    }
+                    let from_ctx = host_index(cf.frame.regs[args[0] as usize]);
+                    let to_ctx = host_index(cf.frame.regs[args[1] as usize]);
+                    if from_ctx == 0 || to_ctx == 0 {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: CoroSwitch null context pointer".to_string(),
+                        ));
+                    }
+                    cf.inst_pos += 1;
+                    if from_ctx != to_ctx {
+                        active.stack_base = mem.stack_base;
+                        active.stack_top = mem.stack_top;
+                        active.stack_limit = mem.stack_limit;
+                        let next = rt.coros.remove(&to_ctx).ok_or_else(|| {
+                            C5Error::Runtime(format!(
+                                "vm_ssa: CoroSwitch target 0x{to_ctx:x} is not an initialized coroutine"
+                            ))
+                        })?;
+                        let prev = core::mem::replace(&mut active, next);
+                        rt.coros.insert(from_ctx, prev);
+                        mem.stack_base = active.stack_base;
+                        mem.stack_top = active.stack_top;
+                        mem.stack_limit = active.stack_limit;
+                    }
+                    continue 'outer;
+                }
+                _ => {
+                    run_inst(prog, mem, host, &mut cf.frame, v)?;
+                    cf.inst_pos += 1;
+                }
             }
         }
-    };
-    mem.release_frame(stack_base);
-    result
+        let term = cf.frame.func.blocks[cf.frame.block_idx].terminator;
+        match branch(&cf.frame, mem, term)? {
+            Flow::Return(r) => {
+                let sb = cf.frame.stack_base;
+                mem.release_frame(sb);
+                active.frames.pop();
+                if active.frames.is_empty() {
+                    if !active.is_root {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: coroutine returned past its bottom frame".to_string(),
+                        ));
+                    }
+                    return Ok(r);
+                }
+                let caller = active.frames.last_mut().unwrap();
+                if let Some((call_v, copies, ret_agg, ret_slot)) = caller.pending_call.take() {
+                    mem.release_frame(copies);
+                    caller.frame.regs[call_v as usize] =
+                        finish_agg_return(&caller.frame, mem, ret_agg, ret_slot, r)?;
+                }
+            }
+            Flow::Goto(b) => {
+                cf.prev_block = Some(cf.frame.block_idx as u32);
+                cf.frame.block_idx = b;
+                cf.inst_pos = 0;
+            }
+        }
+    }
 }
 
 /// Materialize a call's result. For a host-ABI aggregate return,
@@ -1175,7 +2310,7 @@ fn finish_agg_return(
             "vm_ssa: aggregate return: slot {ret_slot_local} out of range"
         ))
     })?;
-    mem.copy_within(dst, ret as usize, size)?;
+    mem.copy_within(dst, host_index(ret), size)?;
     Ok(dst as i64)
 }
 
@@ -1228,9 +2363,9 @@ fn function_at(prog: &Program<'_>, raw: i64) -> Result<usize, C5Error> {
              not a function",
         )));
     } else if raw & CODE_ADDR_MASK != 0 {
-        (raw & !CODE_ADDR_MASK) as usize
-    } else if (raw as usize) >= super::super::CODE_BASE {
-        (raw as usize) - super::super::CODE_BASE
+        host_index(raw & !CODE_ADDR_MASK)
+    } else if host_index(raw) >= super::super::CODE_BASE {
+        host_index(raw) - super::super::CODE_BASE
     } else {
         return Err(C5Error::Runtime(format!(
             "vm_ssa: CallIndirect: target raw=0x{raw:016x} is not a code pointer",
@@ -1312,7 +2447,7 @@ fn collect_call_args(
             let size = frame.func.agg_descs[idx as usize].size as usize;
             let mut off = 0usize;
             while off < size {
-                out.push(load_from_memory(mem, (val as usize) + off, LoadKind::I64)?);
+                out.push(load_from_memory(mem, host_index(val) + off, LoadKind::I64)?);
                 off += 8;
             }
             continue;
@@ -1324,6 +2459,364 @@ fn collect_call_args(
         out.push(val);
     }
     Ok(out)
+}
+
+/// A call to a function of the program. The callee runs from here, not from
+/// [`run_inst`], so each guest call level holds this frame and
+/// [`run_func`]'s, not the instruction dispatch's, which an unoptimized
+/// build makes as large as all its arms together.
+#[inline(never)]
+fn run_call<H: Host>(
+    prog: &Program<'_>,
+    mem: &mut Memory,
+    host: &mut H,
+    frame: &mut Frame<'_>,
+    v: ValueId,
+) -> Result<(), C5Error> {
+    let func = frame.func;
+    match &func.insts[v as usize] {
+        Inst::Call {
+            target_pc, call, ..
+        } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fixed_args,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            let callee = prog.lookup(*target_pc).ok_or_else(|| {
+                C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}",))
+            })?;
+            let mut arg_vals = collect_call_args(frame, mem, args, arg_aggs, *fixed_args)?;
+            let copies = pass_sve_args(frame, mem, args, &mut arg_vals)?;
+            let link = frame.link_to(callee, v);
+            if mem.ctfe_readonly_data {
+                mem.ctfe_arg_is_addr = args
+                    .iter()
+                    .map(|&a| a != super::super::ir::NO_VALUE && frame.is_addr[a as usize])
+                    .collect();
+            }
+            let ret = run_func(prog, mem, host, link, &arg_vals, arg_aggs);
+            mem.release_frame(copies);
+            let ret = ret?;
+            frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
+            Ok(())
+        }
+        Inst::CallIndirect { target, call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fixed_args,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            let raw = frame.regs[*target as usize];
+            // A call through the address of an imported function
+            // (`Inst::ImmExtCode`, `fp = strcmp; fp(...)`) carries the
+            // binding index under `IMPORT_ADDR_TAG`; dispatch it the
+            // same way `Inst::CallExt` resolves a libc binding.
+            if raw & IMPORT_ADDR_TAG != 0 {
+                let name = prog.binding_name(raw & !IMPORT_ADDR_TAG)?;
+                let (agg, slot) = (*ret_agg, *ret_slot_local);
+                let call = LibraryCall {
+                    name,
+                    ret_agg: agg,
+                    ret_slot_local: slot,
+                };
+                frame.regs[v as usize] = call_library(prog, mem, host, frame, v, call, args)?;
+                return Ok(());
+            }
+            let callee = function_at(prog, raw)?;
+            let mut arg_vals = collect_call_args(frame, mem, args, arg_aggs, *fixed_args)?;
+            let copies = pass_sve_args(frame, mem, args, &mut arg_vals)?;
+            let link = frame.link_to(callee, v);
+            if mem.ctfe_readonly_data {
+                mem.ctfe_arg_is_addr = args
+                    .iter()
+                    .map(|&a| a != super::super::ir::NO_VALUE && frame.is_addr[a as usize])
+                    .collect();
+            }
+            let ret = run_func(prog, mem, host, link, &arg_vals, arg_aggs);
+            mem.release_frame(copies);
+            let ret = ret?;
+            frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
+            Ok(())
+        }
+        _ => unreachable!("run_call takes a call"),
+    }
+}
+
+/// The loads, stores, block copies and atomic operations of [`run_inst`].
+fn run_memory_inst(
+    prog: &Program<'_>,
+    mem: &mut Memory,
+    frame: &mut Frame<'_>,
+    v: ValueId,
+) -> Result<(), C5Error> {
+    let inst = &frame.func.insts[v as usize];
+    match inst {
+        Inst::Load { volatile: true, .. }
+        | Inst::Store { volatile: true, .. }
+        | Inst::LoadLocal { volatile: true, .. }
+        | Inst::StoreLocal { volatile: true, .. }
+            if prog.ctfe =>
+        {
+            Err(C5Error::Runtime(
+                "CTFE: volatile access is not permitted".to_string(),
+            ))
+        }
+        Inst::Load {
+            addr, disp, kind, ..
+        } => {
+            let a = frame.regs[*addr as usize].wrapping_add(*disp as i64);
+            if a & CODE_ADDR_MASK != 0
+                || a < 0
+                || (host_index(a) >= super::super::CODE_BASE
+                    && host_index(a) < super::super::CODE_BASE + super::super::CODE_WINDOW)
+            {
+                return Err(C5Error::Runtime(format!(
+                    "vm_ssa: Load: addr 0x{a:016x} is not a data pointer (code is not data)",
+                )));
+            }
+            mem.check_data_access(host_index(a), load_width(*kind), AccessKind::Read)?;
+            if matches!(kind, LoadKind::V128 | LoadKind::V256 | LoadKind::V512) {
+                let bytes = mem.read_bytes(host_index(a), load_width(*kind))?;
+                frame.set_vbytes(v, bytes);
+                return Ok(());
+            }
+            frame.regs[v as usize] = load_from_memory(mem, host_index(a), *kind)?;
+            Ok(())
+        }
+        Inst::Store {
+            addr,
+            disp,
+            value,
+            kind,
+            ..
+        } => {
+            let a = frame.regs[*addr as usize].wrapping_add(*disp as i64);
+            if a & CODE_ADDR_MASK != 0
+                || a < 0
+                || (host_index(a) >= super::super::CODE_BASE
+                    && host_index(a) < super::super::CODE_BASE + super::super::CODE_WINDOW)
+            {
+                return Err(C5Error::Runtime(format!(
+                    "vm_ssa: Store: addr 0x{a:016x} is not a data pointer (code is not data)",
+                )));
+            }
+            mem.check_data_access(host_index(a), usize::from(kind.bytes()), AccessKind::Write)?;
+            if matches!(kind, StoreKind::V128 | StoreKind::V256 | StoreKind::V512) {
+                let bytes = frame.vbytes(*value)?;
+                mem.write_bytes(host_index(a), &bytes[..usize::from(kind.bytes())])?;
+                return Ok(());
+            }
+            let stored = narrow_store(frame.regs[*value as usize], *kind);
+            store_to_memory(mem, host_index(a), stored, *kind)?;
+            // c5 Store leaves the stored value in the accumulator;
+            // downstream uses of this Inst id read that value.
+            frame.regs[v as usize] = stored;
+            Ok(())
+        }
+        Inst::LoadLocal {
+            off, disp, kind, ..
+        } => {
+            let addr = frame
+                .slot_addr(*off)
+                .map(|a| host_index(a as i64 + i64::from(*disp)))
+                .ok_or_else(|| {
+                    C5Error::Runtime(format!("vm_ssa: LoadLocal: slot {off} out of range"))
+                })?;
+            frame.regs[v as usize] = load_from_memory(mem, addr, *kind)?;
+            Ok(())
+        }
+        Inst::StoreLocal {
+            off,
+            disp,
+            value,
+            kind,
+            ..
+        } => {
+            let addr = frame
+                .slot_addr(*off)
+                .map(|a| host_index(a as i64 + i64::from(*disp)))
+                .ok_or_else(|| {
+                    C5Error::Runtime(format!("vm_ssa: StoreLocal: slot {off} out of range"))
+                })?;
+            let stored = narrow_store(frame.regs[*value as usize], *kind);
+            store_to_memory(mem, addr, stored, *kind)?;
+            frame.regs[v as usize] = stored;
+            Ok(())
+        }
+        Inst::Mcpy { dst, src, size, .. } => {
+            let dst_addr = frame.regs[*dst as usize];
+            let src_addr = frame.regs[*src as usize];
+            if dst_addr & CODE_ADDR_MASK != 0 || src_addr & CODE_ADDR_MASK != 0 {
+                return Err(C5Error::Runtime(
+                    "vm_ssa: Mcpy: src or dst is a code pointer".to_string(),
+                ));
+            }
+            if dst_addr < 0 || src_addr < 0 || *size < 0 {
+                return Err(C5Error::Runtime(format!(
+                    "vm_ssa: Mcpy: bad operands (dst=0x{dst_addr:x}, src=0x{src_addr:x}, size={size})",
+                )));
+            }
+            mem.check_data_access(host_index(src_addr), host_index(*size), AccessKind::Read)?;
+            mem.check_data_access(host_index(dst_addr), host_index(*size), AccessKind::Write)?;
+            mem.copy_within(
+                host_index(dst_addr),
+                host_index(src_addr),
+                host_index(*size),
+            )?;
+            // Mcpy returns the destination address (c5 model).
+            frame.regs[v as usize] = dst_addr;
+            Ok(())
+        }
+        Inst::Mzero { dst, size, .. } => {
+            let dst_addr = frame.regs[*dst as usize];
+            if dst_addr & CODE_ADDR_MASK != 0 {
+                return Err(C5Error::Runtime(
+                    "vm_ssa: Mzero: dst is a code pointer".to_string(),
+                ));
+            }
+            if dst_addr < 0 || *size < 0 {
+                return Err(C5Error::Runtime(format!(
+                    "vm_ssa: Mzero: bad operands (dst=0x{dst_addr:x}, size={size})",
+                )));
+            }
+            mem.check_data_access(host_index(dst_addr), host_index(*size), AccessKind::Write)?;
+            mem.fill_bytes(host_index(dst_addr), 0, host_index(*size))?;
+            Ok(())
+        }
+        Inst::AtomicRmw { .. }
+        | Inst::AtomicCas { .. }
+        | Inst::AtomicCas16 { .. }
+        | Inst::AtomicLoad { .. }
+        | Inst::AtomicStore { .. }
+            if prog.ctfe =>
+        {
+            Err(C5Error::Runtime(
+                "CTFE: atomic operation is not permitted".to_string(),
+            ))
+        }
+        Inst::AtomicRmw {
+            op,
+            addr,
+            value,
+            width,
+            ..
+        } => {
+            // C11 7.17.7. The interpreter is single-threaded, so a
+            // load-op-store reproduces the architectural effect, whatever
+            // the order; the prior contents are the result (7.17.7p2).
+            let a = frame.regs[*addr as usize];
+            let operand = frame.regs[*value as usize];
+            atomic_addr_check(a, "AtomicRmw")?;
+            let (lk, sk) = atomic_kinds(*width);
+            mem.check_data_access(host_index(a), *width as usize, AccessKind::Read)?;
+            mem.check_data_access(host_index(a), *width as usize, AccessKind::Write)?;
+            let old = load_from_memory(mem, host_index(a), lk)?;
+            let new = match op {
+                AtomicRmwOp::Xchg => operand,
+                AtomicRmwOp::Add => old.wrapping_add(operand),
+                AtomicRmwOp::Sub => old.wrapping_sub(operand),
+                AtomicRmwOp::And => old & operand,
+                AtomicRmwOp::Or => old | operand,
+                AtomicRmwOp::Xor => old ^ operand,
+            };
+            store_to_memory(mem, host_index(a), narrow_store(new, sk), sk)?;
+            frame.regs[v as usize] = old;
+            Ok(())
+        }
+        Inst::AtomicCas {
+            addr,
+            expected,
+            desired,
+            width,
+            ..
+        } => {
+            // C11 7.17.7.4. Single-threaded: load, compare the low `width`
+            // bytes with the comparand's, store `desired` on a match. The
+            // prior contents, zero-extended, are the result.
+            let a = frame.regs[*addr as usize];
+            atomic_addr_check(a, "AtomicCas")?;
+            let (_, sk) = atomic_kinds(*width);
+            mem.check_data_access(host_index(a), *width as usize, AccessKind::Read)?;
+            mem.check_data_access(host_index(a), *width as usize, AccessKind::Write)?;
+            let cur = load_from_memory(mem, host_index(a), atomic_load_kind(*width))?;
+            let mask = if *width < 8 {
+                (1i64 << (8 * *width)) - 1
+            } else {
+                -1
+            };
+            if cur == frame.regs[*expected as usize] & mask {
+                let des = frame.regs[*desired as usize];
+                store_to_memory(mem, host_index(a), narrow_store(des, sk), sk)?;
+            }
+            frame.regs[v as usize] = cur;
+            Ok(())
+        }
+        Inst::AtomicCas16 {
+            addr,
+            expected,
+            desired,
+            ..
+        } => {
+            // C11 7.17.7.4 on 16 bytes, single-threaded: compare the object
+            // with the comparand, store the replacement on a match, else
+            // write the prior contents over the comparand.
+            let a = frame.regs[*addr as usize];
+            let (e, d) = (
+                frame.regs[*expected as usize],
+                frame.regs[*desired as usize],
+            );
+            atomic_addr_check(a, "AtomicCas16")?;
+            let pair = |mem: &mut Memory, at: i64| -> Result<[i64; 2], C5Error> {
+                Ok([
+                    load_from_memory(mem, host_index(at), LoadKind::I64)?,
+                    load_from_memory(mem, host_index(at) + 8, LoadKind::I64)?,
+                ])
+            };
+            mem.check_data_access(host_index(a), 16, AccessKind::Read)?;
+            mem.check_data_access(host_index(a), 16, AccessKind::Write)?;
+            let cur = pair(mem, a)?;
+            let matched = cur == pair(mem, e)?;
+            let (to, val) = if matched {
+                (a, pair(mem, d)?)
+            } else {
+                (e, cur)
+            };
+            store_to_memory(mem, host_index(to), val[0], StoreKind::I64)?;
+            store_to_memory(mem, host_index(to) + 8, val[1], StoreKind::I64)?;
+            frame.regs[v as usize] = i64::from(matched);
+            Ok(())
+        }
+        // C11 7.17.7.1 / 7.17.7.2. The order has no effect in the
+        // single-threaded interpreter; the load zero-extends as the
+        // native access does.
+        Inst::AtomicLoad { addr, width, .. } => {
+            let a = frame.regs[*addr as usize];
+            atomic_addr_check(a, "AtomicLoad")?;
+            mem.check_data_access(host_index(a), *width as usize, AccessKind::Read)?;
+            frame.regs[v as usize] =
+                load_from_memory(mem, host_index(a), atomic_load_kind(*width))?;
+            Ok(())
+        }
+        Inst::AtomicStore {
+            addr, value, width, ..
+        } => {
+            let a = frame.regs[*addr as usize];
+            atomic_addr_check(a, "AtomicStore")?;
+            let (_, sk) = atomic_kinds(*width);
+            mem.check_data_access(host_index(a), *width as usize, AccessKind::Write)?;
+            let stored = narrow_store(frame.regs[*value as usize], sk);
+            store_to_memory(mem, host_index(a), stored, sk)?;
+            Ok(())
+        }
+        _ => unreachable!("run_memory_inst takes a memory access"),
+    }
 }
 
 fn run_inst<H: Host>(
@@ -1353,6 +2846,13 @@ fn run_inst<H: Host>(
             frame.regs[v as usize] = 0;
             return Ok(());
         }
+        Inst::ImmData(_) | Inst::ImmCode(_)
+            if prog.ctfe && prog.ctfe_foreign[frame.func_idx].contains(&v) =>
+        {
+            return Err(C5Error::Runtime(
+                "CTFE: an object or a function of another unit".to_string(),
+            ));
+        }
         Inst::ImmData(off) => {
             // Data-segment offset lands directly in the
             // byte-addressed memory; `ImmData(off)` returns the
@@ -1360,8 +2860,12 @@ fn run_inst<H: Host>(
             frame.regs[v as usize] = *off;
             return Ok(());
         }
+        // `--interp` refuses a program with one up front; an evaluation at
+        // translation time meets it here.
         Inst::ExceptionCode | Inst::ParentLocalAddr { .. } => {
-            unreachable!("the interpreter refuses a `__try` region")
+            return Err(C5Error::Runtime(
+                "vm_ssa: a `__try` region does not run under the interpreter".to_string(),
+            ));
         }
         Inst::ImmCode(target_pc) => {
             // Code pointers don't map to bytes; tag with
@@ -1391,6 +2895,11 @@ fn run_inst<H: Host>(
             return Ok(());
         }
         Inst::TlsAddr(off) => {
+            if prog.ctfe {
+                return Err(C5Error::Runtime(
+                    "CTFE: thread-local storage is not permitted".to_string(),
+                ));
+            }
             // C11 7.5: the implementation chooses where the
             // thread-local block lives. The VM is single-threaded;
             // we concatenate the TLS block onto the data segment
@@ -1399,237 +2908,17 @@ fn run_inst<H: Host>(
             frame.regs[v as usize] = (prog.tls_base as i64).wrapping_add(*off);
             return Ok(());
         }
-        Inst::Load {
-            addr, disp, kind, ..
-        } => {
-            let a = frame.regs[*addr as usize].wrapping_add(*disp as i64);
-            if a & CODE_ADDR_MASK != 0
-                || a < 0
-                || ((a as usize) >= super::super::CODE_BASE
-                    && (a as usize) < super::super::CODE_BASE + (1usize << 20))
-            {
-                return Err(C5Error::Runtime(format!(
-                    "vm_ssa: Load: addr 0x{a:016x} is not a data pointer (code is not data)",
-                )));
-            }
-            mem.check_data_access(a as usize, load_width(*kind), AccessKind::Read)?;
-            if matches!(kind, LoadKind::V128 | LoadKind::V256 | LoadKind::V512) {
-                let bytes = mem.read_bytes(a as usize, load_width(*kind))?;
-                frame.set_vbytes(v, bytes);
-                return Ok(());
-            }
-            frame.regs[v as usize] = load_from_memory(mem, a as usize, *kind)?;
-            return Ok(());
-        }
-        Inst::Store {
-            addr,
-            disp,
-            value,
-            kind,
-            ..
-        } => {
-            let a = frame.regs[*addr as usize].wrapping_add(*disp as i64);
-            if a & CODE_ADDR_MASK != 0
-                || a < 0
-                || ((a as usize) >= super::super::CODE_BASE
-                    && (a as usize) < super::super::CODE_BASE + (1usize << 20))
-            {
-                return Err(C5Error::Runtime(format!(
-                    "vm_ssa: Store: addr 0x{a:016x} is not a data pointer (code is not data)",
-                )));
-            }
-            mem.check_data_access(a as usize, store_width(*kind), AccessKind::Write)?;
-            if matches!(kind, StoreKind::V128 | StoreKind::V256 | StoreKind::V512) {
-                let bytes = frame.vbytes(*value)?;
-                mem.write_bytes(a as usize, &bytes[..store_width(*kind)])?;
-                return Ok(());
-            }
-            let stored = narrow_store(frame.regs[*value as usize], *kind);
-            store_to_memory(mem, a as usize, stored, *kind)?;
-            // c5 Store leaves the stored value in the accumulator;
-            // downstream uses of this Inst id read that value.
-            frame.regs[v as usize] = stored;
-            return Ok(());
-        }
-        Inst::LoadLocal {
-            off, disp, kind, ..
-        } => {
-            let addr = frame
-                .slot_addr(*off)
-                .map(|a| (a as i64 + i64::from(*disp)) as usize)
-                .ok_or_else(|| {
-                    C5Error::Runtime(format!("vm_ssa: LoadLocal: slot {off} out of range"))
-                })?;
-            frame.regs[v as usize] = load_from_memory(mem, addr, *kind)?;
-            return Ok(());
-        }
-        Inst::StoreLocal {
-            off,
-            disp,
-            value,
-            kind,
-            ..
-        } => {
-            let addr = frame
-                .slot_addr(*off)
-                .map(|a| (a as i64 + i64::from(*disp)) as usize)
-                .ok_or_else(|| {
-                    C5Error::Runtime(format!("vm_ssa: StoreLocal: slot {off} out of range"))
-                })?;
-            let stored = narrow_store(frame.regs[*value as usize], *kind);
-            store_to_memory(mem, addr, stored, *kind)?;
-            frame.regs[v as usize] = stored;
-            return Ok(());
-        }
-        Inst::Mcpy { dst, src, size, .. } => {
-            let dst_addr = frame.regs[*dst as usize];
-            let src_addr = frame.regs[*src as usize];
-            if dst_addr & CODE_ADDR_MASK != 0 || src_addr & CODE_ADDR_MASK != 0 {
-                return Err(C5Error::Runtime(
-                    "vm_ssa: Mcpy: src or dst is a code pointer".to_string(),
-                ));
-            }
-            if dst_addr < 0 || src_addr < 0 || *size < 0 {
-                return Err(C5Error::Runtime(format!(
-                    "vm_ssa: Mcpy: bad operands (dst=0x{dst_addr:x}, src=0x{src_addr:x}, size={size})",
-                )));
-            }
-            mem.check_data_access(src_addr as usize, *size as usize, AccessKind::Read)?;
-            mem.check_data_access(dst_addr as usize, *size as usize, AccessKind::Write)?;
-            mem.copy_within(dst_addr as usize, src_addr as usize, *size as usize)?;
-            // Mcpy returns the destination address (c5 model).
-            frame.regs[v as usize] = dst_addr;
-            return Ok(());
-        }
-        Inst::Mzero { dst, size, .. } => {
-            let dst_addr = frame.regs[*dst as usize];
-            if dst_addr & CODE_ADDR_MASK != 0 {
-                return Err(C5Error::Runtime(
-                    "vm_ssa: Mzero: dst is a code pointer".to_string(),
-                ));
-            }
-            if dst_addr < 0 || *size < 0 {
-                return Err(C5Error::Runtime(format!(
-                    "vm_ssa: Mzero: bad operands (dst=0x{dst_addr:x}, size={size})",
-                )));
-            }
-            mem.check_data_access(dst_addr as usize, *size as usize, AccessKind::Write)?;
-            mem.fill_bytes(dst_addr as usize, 0, *size as usize)?;
-            return Ok(());
-        }
-        Inst::AtomicRmw {
-            op,
-            addr,
-            value,
-            width,
-            ..
-        } => {
-            // C11 7.17.7. The interpreter is single-threaded, so a
-            // load-op-store reproduces the architectural effect, whatever
-            // the order; the prior contents are the result (7.17.7p2).
-            let a = frame.regs[*addr as usize];
-            let operand = frame.regs[*value as usize];
-            atomic_addr_check(a, "AtomicRmw")?;
-            let (lk, sk) = atomic_kinds(*width);
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Read)?;
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Write)?;
-            let old = load_from_memory(mem, a as usize, lk)?;
-            let new = match op {
-                AtomicRmwOp::Xchg => operand,
-                AtomicRmwOp::Add => old.wrapping_add(operand),
-                AtomicRmwOp::Sub => old.wrapping_sub(operand),
-                AtomicRmwOp::And => old & operand,
-                AtomicRmwOp::Or => old | operand,
-                AtomicRmwOp::Xor => old ^ operand,
-            };
-            store_to_memory(mem, a as usize, narrow_store(new, sk), sk)?;
-            frame.regs[v as usize] = old;
-            return Ok(());
-        }
-        Inst::AtomicCas {
-            addr,
-            expected,
-            desired,
-            width,
-            ..
-        } => {
-            // C11 7.17.7.4. Single-threaded: load, compare the low `width`
-            // bytes with the comparand's, store `desired` on a match. The
-            // prior contents, zero-extended, are the result.
-            let a = frame.regs[*addr as usize];
-            atomic_addr_check(a, "AtomicCas")?;
-            let (_, sk) = atomic_kinds(*width);
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Read)?;
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Write)?;
-            let cur = load_from_memory(mem, a as usize, atomic_load_kind(*width))?;
-            let mask = if *width < 8 {
-                (1i64 << (8 * *width)) - 1
-            } else {
-                -1
-            };
-            if cur == frame.regs[*expected as usize] & mask {
-                let des = frame.regs[*desired as usize];
-                store_to_memory(mem, a as usize, narrow_store(des, sk), sk)?;
-            }
-            frame.regs[v as usize] = cur;
-            return Ok(());
-        }
-        Inst::AtomicCas16 {
-            addr,
-            expected,
-            desired,
-            ..
-        } => {
-            // C11 7.17.7.4 on 16 bytes, single-threaded: compare the object
-            // with the comparand, store the replacement on a match, else
-            // write the prior contents over the comparand.
-            let a = frame.regs[*addr as usize];
-            let (e, d) = (
-                frame.regs[*expected as usize],
-                frame.regs[*desired as usize],
-            );
-            atomic_addr_check(a, "AtomicCas16")?;
-            let pair = |mem: &mut Memory, at: i64| -> Result<[i64; 2], C5Error> {
-                Ok([
-                    load_from_memory(mem, at as usize, LoadKind::I64)?,
-                    load_from_memory(mem, at as usize + 8, LoadKind::I64)?,
-                ])
-            };
-            mem.check_data_access(a as usize, 16, AccessKind::Read)?;
-            mem.check_data_access(a as usize, 16, AccessKind::Write)?;
-            let cur = pair(mem, a)?;
-            let matched = cur == pair(mem, e)?;
-            let (to, val) = if matched {
-                (a, pair(mem, d)?)
-            } else {
-                (e, cur)
-            };
-            store_to_memory(mem, to as usize, val[0], StoreKind::I64)?;
-            store_to_memory(mem, to as usize + 8, val[1], StoreKind::I64)?;
-            frame.regs[v as usize] = i64::from(matched);
-            return Ok(());
-        }
-        // C11 7.17.7.1 / 7.17.7.2. The order has no effect in the
-        // single-threaded interpreter; the load zero-extends as the
-        // native access does.
-        Inst::AtomicLoad { addr, width, .. } => {
-            let a = frame.regs[*addr as usize];
-            atomic_addr_check(a, "AtomicLoad")?;
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Read)?;
-            frame.regs[v as usize] = load_from_memory(mem, a as usize, atomic_load_kind(*width))?;
-            return Ok(());
-        }
-        Inst::AtomicStore {
-            addr, value, width, ..
-        } => {
-            let a = frame.regs[*addr as usize];
-            atomic_addr_check(a, "AtomicStore")?;
-            let (_, sk) = atomic_kinds(*width);
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Write)?;
-            let stored = narrow_store(frame.regs[*value as usize], sk);
-            store_to_memory(mem, a as usize, stored, sk)?;
-            return Ok(());
-        }
+        Inst::Load { .. }
+        | Inst::Store { .. }
+        | Inst::LoadLocal { .. }
+        | Inst::StoreLocal { .. }
+        | Inst::Mcpy { .. }
+        | Inst::Mzero { .. }
+        | Inst::AtomicRmw { .. }
+        | Inst::AtomicCas { .. }
+        | Inst::AtomicCas16 { .. }
+        | Inst::AtomicLoad { .. }
+        | Inst::AtomicStore { .. } => return run_memory_inst(prog, mem, frame, v),
         Inst::LoadIndexed { .. } => "LoadIndexed",
         Inst::StoreIndexed { .. } => "StoreIndexed",
         Inst::Binop { op, lhs, rhs } => {
@@ -1761,69 +3050,23 @@ fn run_inst<H: Host>(
             };
             return Ok(());
         }
-        Inst::Call {
-            target_pc,
-            args,
-            fixed_args,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } => {
-            let callee = prog.lookup(*target_pc).ok_or_else(|| {
-                C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}",))
-            })?;
-            let mut arg_vals = collect_call_args(frame, mem, args, arg_aggs, *fixed_args)?;
-            let copies = pass_sve_args(frame, mem, args, &mut arg_vals)?;
-            let link = frame.link_to(callee, v);
-            let ret = run_func(prog, mem, host, link, &arg_vals, arg_aggs);
-            mem.release_frame(copies);
-            let ret = ret?;
-            frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
-            return Ok(());
-        }
-        Inst::CallIndirect {
-            target,
-            args,
-            fixed_args,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } => {
-            let raw = frame.regs[*target as usize];
-            // A call through the address of an imported function
-            // (`Inst::ImmExtCode`, `fp = strcmp; fp(...)`) carries the
-            // binding index under `IMPORT_ADDR_TAG`; dispatch it the
-            // same way `Inst::CallExt` resolves a libc binding.
-            if raw & IMPORT_ADDR_TAG != 0 {
-                let name = prog.binding_name(raw & !IMPORT_ADDR_TAG)?;
-                let (agg, slot) = (*ret_agg, *ret_slot_local);
-                let call = LibraryCall {
-                    name,
-                    ret_agg: agg,
-                    ret_slot_local: slot,
-                };
-                frame.regs[v as usize] = call_library(prog, mem, host, frame, v, call, args)?;
-                return Ok(());
-            }
-            let callee = function_at(prog, raw)?;
-            let mut arg_vals = collect_call_args(frame, mem, args, arg_aggs, *fixed_args)?;
-            let copies = pass_sve_args(frame, mem, args, &mut arg_vals)?;
-            let link = frame.link_to(callee, v);
-            let ret = run_func(prog, mem, host, link, &arg_vals, arg_aggs);
-            mem.release_frame(copies);
-            let ret = ret?;
-            frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
-            return Ok(());
+        Inst::Call { .. } | Inst::CallIndirect { .. } => {
+            return run_call(prog, mem, host, frame, v);
         }
         Inst::CallExt {
-            binding_idx,
-            args,
-            ret_agg,
-            ret_slot_local,
-            ..
+            binding_idx, call, ..
         } => {
+            if prog.ctfe {
+                return Err(C5Error::Runtime(
+                    "CTFE: cannot call external function".to_string(),
+                ));
+            }
+            let CallOperands {
+                args,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
             let call = LibraryCall {
                 name: prog.binding_name(*binding_idx)?,
                 ret_agg: *ret_agg,
@@ -1832,7 +3075,16 @@ fn run_inst<H: Host>(
             frame.regs[v as usize] = call_library(prog, mem, host, frame, v, call, args)?;
             return Ok(());
         }
-        Inst::TailExt(_) => "TailExt",
+        Inst::Intrinsic { kind, .. } if prog.ctfe && !ctfe_runs_intrinsic(*kind) => {
+            return Err(C5Error::Runtime(
+                "CTFE: the intrinsic reads the machine, not its operands".to_string(),
+            ));
+        }
+        Inst::SimdVal { op, .. } if prog.ctfe && crate::c5::simd::sve_row(*op) => {
+            return Err(C5Error::Runtime(
+                "CTFE: a scalable vector's length is the machine's".to_string(),
+            ));
+        }
         Inst::Intrinsic { kind, args }
             if *kind == crate::c5::op::Intrinsic::FunctionPrefix as i64 =>
         {
@@ -1889,6 +3141,11 @@ fn run_inst<H: Host>(
             return Ok(());
         }
         Inst::InlineAsm { asm, args } => {
+            if prog.ctfe {
+                return Err(C5Error::Runtime(
+                    "CTFE: inline assembly is not permitted".to_string(),
+                ));
+            }
             if prog.aarch64 {
                 asm_a64::run(mem, frame, asm, args, v)?;
             } else {
@@ -1960,7 +3217,7 @@ fn run_inst<H: Host>(
         Inst::ParamPart { .. } => "ParamPart",
         Inst::RetPart { .. } => "RetPart",
         Inst::AggParts { .. } => "AggParts",
-        Inst::Phi { .. } => "Phi",
+        Inst::Phi { .. } => return Ok(()),
     };
     Err(C5Error::Runtime(format!("vm_ssa: {name} not implemented",)))
 }
@@ -2007,7 +3264,7 @@ fn std_stream_fd(name: &str, i: usize, mem: &Memory) -> Result<i64, C5Error> {
 /// The descriptor of the open stream argument `idx` of `name` names.
 fn stream_fd(name: &str, args: &[i64], idx: usize, mem: &Memory) -> Result<i64, C5Error> {
     let stream = args.get(idx).copied().unwrap_or(0);
-    match mem.streams.get(&(stream as usize)) {
+    match mem.streams.get(&host_index(stream)) {
         Some(s) => Ok(s.fd),
         None => Err(C5Error::Runtime(format!(
             "vm_ssa: {name}: 0x{stream:x} is not an open stream"
@@ -2017,7 +3274,7 @@ fn stream_fd(name: &str, args: &[i64], idx: usize, mem: &Memory) -> Result<i64, 
 
 fn cstring_arg(name: &str, args: &[i64], idx: usize, mem: &Memory) -> Result<Vec<u8>, C5Error> {
     match args.get(idx).copied() {
-        Some(addr) if addr >= 0 => read_cstring_bytes(mem, addr as usize),
+        Some(addr) if addr >= 0 => read_cstring_bytes(mem, host_index(addr)),
         _ => Err(C5Error::Runtime(format!(
             "vm_ssa: {name}: bad string argument"
         ))),
@@ -2029,6 +3286,7 @@ fn cstring_arg(name: &str, args: &[i64], idx: usize, mem: &Memory) -> Result<Vec
 /// native link takes the one its C library offers.
 pub(super) fn interp_supplies(name: &str) -> bool {
     strtox::NAMES.contains(&name)
+        || math::NAMES.contains(&name)
         || string::NAMES.contains(&name)
         || printf::NAMES.contains(&name)
         || scan::NAMES.contains(&name)
@@ -2045,7 +3303,9 @@ pub(super) fn interp_supplies(name: &str) -> bool {
                 | "memset"
                 | "memcmp"
                 | "write"
+                | "_write"
                 | "read"
+                | "_read"
                 | "pread"
                 | "pwrite"
                 | "lseek"
@@ -2067,6 +3327,7 @@ pub(super) fn interp_supplies(name: &str) -> bool {
                 | "fwrite"
                 | "fflush"
                 | "fileno"
+                | "_fileno"
                 | "putchar"
                 | "open"
                 | "getenv"
@@ -2108,13 +3369,13 @@ fn fenv_call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<i64, C
             "fegetexceptflag" => {
                 let raised = fp.test(arg(1)? as i32).to_le_bytes();
                 let n = fp.except_size();
-                mem.write_bytes(arg(0)? as usize, &raised[..n])?;
+                mem.write_bytes(host_index(arg(0)?), &raised[..n])?;
                 0
             }
             "fesetexceptflag" => {
                 let n = fp.except_size();
                 let mut b = [0u8; 4];
-                b[..n].copy_from_slice(mem.read_bytes(arg(0)? as usize, n)?);
+                b[..n].copy_from_slice(mem.read_bytes(host_index(arg(0)?), n)?);
                 let fp = &mut mem.fp;
                 let excepts = fp.flags_of(arg(1)? as i32);
                 fp.flags = fp.flags & !excepts | fp.flags_of(i32::from_le_bytes(b)) & excepts;
@@ -2125,7 +3386,7 @@ fn fenv_call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<i64, C
                 if name == "feholdexcept" {
                     fp.flags = 0;
                 }
-                mem.write_bytes(arg(0)? as usize, &img)?;
+                mem.write_bytes(host_index(arg(0)?), &img)?;
                 0
             }
             "fesetenv" | "feupdateenv" => {
@@ -2135,7 +3396,7 @@ fn fenv_call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<i64, C
                 if env == -1 {
                     fp.set_default_env();
                 } else {
-                    let img = mem.read_bytes(env as usize, n)?.to_vec();
+                    let img = mem.read_bytes(host_index(env), n)?.to_vec();
                     mem.fp.set_env_image(&img);
                 }
                 mem.fp.flags |= raised;
@@ -2190,6 +3451,9 @@ fn dispatch_callext<H: Host>(
     host: &mut H,
 ) -> Result<i64, C5Error> {
     if let Some(r) = fenv_call(name, args, mem) {
+        return r;
+    }
+    if let Some(r) = math::call(name, args, mem) {
         return r;
     }
     if let Some(r) = strtox::call(name, args, mem) {
@@ -2261,11 +3525,11 @@ fn dispatch_callext<H: Host>(
             if dst < 0 {
                 return Err(C5Error::Runtime(format!(
                     "vm_ssa: memset: negative dst 0x{:x}",
-                    dst as usize,
+                    host_index(dst),
                 )));
             }
-            mem.check_data_access(dst as usize, n, AccessKind::Write)?;
-            mem.fill_bytes(dst as usize, val, n)?;
+            mem.check_data_access(host_index(dst), n, AccessKind::Write)?;
+            mem.fill_bytes(host_index(dst), val, n)?;
             Ok(dst)
         }
         // `int memcmp(const void *s1, const void *s2, size_t n)`.
@@ -2284,10 +3548,11 @@ fn dispatch_callext<H: Host>(
             }
             Ok(0)
         }
-        // `ssize_t write(int fd, const void *buf, size_t count)`.
+        // `ssize_t write(int fd, const void *buf, size_t count)`, and the
+        // Microsoft C runtime's `int _write(int, const void *, unsigned)`.
         // Routes through `host.write`; fd 1 / 2 land on stdout /
         // stderr by convention.
-        "write" => {
+        "write" | "_write" => {
             if args.len() < 3 {
                 return Err(C5Error::Runtime("vm_ssa: write expects 3 args".to_string()));
             }
@@ -2299,7 +3564,7 @@ fn dispatch_callext<H: Host>(
                     "vm_ssa: write: negative buf addr 0x{buf_addr:x}",
                 )));
             }
-            let slice = mem.read_bytes(buf_addr as usize, n)?;
+            let slice = mem.read_bytes(host_index(buf_addr), n)?;
             // `host.write` returns an i64; we trust its sign convention.
             // Take a small detour through an owned Vec to drop the
             // borrow on `mem` before any &mut-touching follow-on
@@ -2308,8 +3573,8 @@ fn dispatch_callext<H: Host>(
             let owned: alloc::vec::Vec<u8> = slice.to_vec();
             Ok(host.write(fd, &owned))
         }
-        // `ssize_t read(int fd, void *buf, size_t count)`.
-        "read" => {
+        // `ssize_t read(int fd, void *buf, size_t count)`, and `_read`.
+        "read" | "_read" => {
             if args.len() < 3 {
                 return Err(C5Error::Runtime("vm_ssa: read expects 3 args".to_string()));
             }
@@ -2321,15 +3586,19 @@ fn dispatch_callext<H: Host>(
                     "vm_ssa: read: negative buf addr 0x{buf_addr:x}",
                 )));
             }
+            // POSIX: a read of zero bytes returns 0 and has no other result.
+            if n == 0 {
+                return Ok(0);
+            }
             // No more can arrive than the memory past `buf` holds.
-            let n = n.min(mem.bytes.len().saturating_sub(buf_addr as usize));
+            let n = n.min(mem.bytes.len().saturating_sub(host_index(buf_addr)));
             let mut buf = alloc::vec![0u8; n];
             let read_bytes = host.read(fd, &mut buf);
             if read_bytes < 0 {
                 return Ok(read_bytes);
             }
-            let actual = (read_bytes as usize).min(n);
-            mem.write_bytes(buf_addr as usize, &buf[..actual])?;
+            let actual = host_index(read_bytes).min(n);
+            mem.write_bytes(host_index(buf_addr), &buf[..actual])?;
             Ok(read_bytes)
         }
         // `pread` / `pwrite` (POSIX): the transfer at `offset`, the
@@ -2339,7 +3608,7 @@ fn dispatch_callext<H: Host>(
             if args.len() < 4 {
                 return Err(C5Error::Runtime(format!("vm_ssa: {name} expects 4 args")));
             }
-            let (fd, buf_addr, offset) = (args[0], args[1] as usize, args[3]);
+            let (fd, buf_addr, offset) = (args[0], host_index(args[1]), args[3]);
             let n = libc_size(name, Some(args[2]))?;
             let here = host.seek(fd, 0, 1);
             if here < 0 || host.seek(fd, offset, 0) < 0 {
@@ -2351,7 +3620,7 @@ fn dispatch_callext<H: Host>(
                 let mut buf = alloc::vec![0u8; n];
                 let got = host.read(fd, &mut buf);
                 if got > 0 {
-                    mem.write_bytes(buf_addr, &buf[..(got as usize).min(n)])?;
+                    mem.write_bytes(buf_addr, &buf[..host_index(got).min(n)])?;
                 }
                 got
             } else {
@@ -2395,7 +3664,7 @@ fn dispatch_callext<H: Host>(
                 let here = host.seek(fd, 0, 1);
                 let start = match ptr {
                     0 => here,
-                    p => load_from_memory(mem, p as usize, LoadKind::I64)?,
+                    p => load_from_memory(mem, host_index(p), LoadKind::I64)?,
                 };
                 if here < 0 || host.seek(fd, start, 0) < 0 {
                     mem.set_errno(29);
@@ -2406,7 +3675,7 @@ fn dispatch_callext<H: Host>(
             let mut buf = alloc::vec![0u8; len];
             let got = host.read(fd_in, &mut buf);
             let done = if got > 0 {
-                host.write(fd_out, &buf[..got as usize])
+                host.write(fd_out, &buf[..host_index(got)])
             } else {
                 got
             };
@@ -2414,7 +3683,7 @@ fn dispatch_callext<H: Host>(
                 if ptr != 0 {
                     host.seek(fd, here, 0);
                     if done > 0 {
-                        store_to_memory(mem, ptr as usize, start + done, StoreKind::I64)?;
+                        store_to_memory(mem, host_index(ptr), start + done, StoreKind::I64)?;
                     }
                 }
             }
@@ -2449,8 +3718,8 @@ fn dispatch_callext<H: Host>(
             if ptr == 0 {
                 return Ok(guest_alloc(mem, Some(n)));
             }
-            let p = ptr as usize;
-            let Some(old) = mem.allocations.iter().position(|a| a.start == p) else {
+            let p = host_index(ptr);
+            let Some(old) = mem.allocation_at(p) else {
                 return Err(C5Error::Runtime(format!(
                     "realloc of unknown pointer 0x{p:x} (not returned by malloc)"
                 )));
@@ -2463,38 +3732,16 @@ fn dispatch_callext<H: Host>(
             }
             let base = guest_alloc(mem, Some(n));
             if base != 0 {
-                mem.copy_within(base as usize, p, len.min(n as usize))?;
-                mem.allocations[old].freed = true;
+                mem.copy_within(host_index(base), p, len.min(host_index_u64(n)))?;
+                if !freed {
+                    mem.release(old);
+                }
             }
             Ok(base)
         }
-        // `void free(void *p)` -- no actual reclamation (the
-        // bump-pointer heap only grows). Under `track_pointers`,
-        // flips the matching allocation to `freed`; subsequent
-        // accesses surface a use-after-free. Errors on double-
-        // free or an unknown pointer.
-        "free" => {
-            let ptr = args.first().copied().unwrap_or(0);
-            if ptr == 0 || !mem.track_pointers {
-                return Ok(0);
-            }
-            let p = ptr as usize;
-            match mem.allocations.iter_mut().find(|a| a.start == p) {
-                Some(alloc) if alloc.freed => {
-                    return Err(C5Error::Runtime(format!(
-                        "double free: allocation #{} at 0x{p:x} freed twice",
-                        alloc.id
-                    )));
-                }
-                Some(alloc) => alloc.freed = true,
-                None => {
-                    return Err(C5Error::Runtime(format!(
-                        "free of unknown pointer 0x{p:x} (not returned by malloc)"
-                    )));
-                }
-            }
-            Ok(0)
-        }
+        "free" => mem
+            .free(host_index(args.first().copied().unwrap_or(0)))
+            .map(|()| 0),
         // The bundled headers reach a stream through its data symbol (`dlsym`
         // below) or `__iob_func()`, and `errno` through `errno_location()`.
         "__iob_func" => Ok(mem.stdio() as i64),
@@ -2524,7 +3771,7 @@ fn dispatch_callext<H: Host>(
             Ok(if size == 0 { 0 } else { n as i64 })
         }
         "fflush" => Ok(0),
-        "fileno" => stream_fd(name, args, 0, mem),
+        "fileno" | "_fileno" => stream_fd(name, args, 0, mem),
         // `int putchar(int c)` -- write one byte to stdout, returns
         // the byte (or EOF on error; we return the byte unconditionally).
         "putchar" => {
@@ -2546,7 +3793,7 @@ fn dispatch_callext<H: Host>(
                     "vm_ssa: open: bad path addr 0x{path_addr:x}",
                 )));
             }
-            let path = read_cstring(mem, path_addr as usize)?;
+            let path = read_cstring(mem, host_index(path_addr))?;
             Ok(host.open(&path))
         }
         // `char *getenv(const char *name)` -- on hit, the host's
@@ -2563,7 +3810,7 @@ fn dispatch_callext<H: Host>(
                     "vm_ssa: getenv: bad name addr 0x{name_addr:x}",
                 )));
             }
-            let env_name = read_cstring(mem, name_addr as usize)?;
+            let env_name = read_cstring(mem, host_index(name_addr))?;
             Ok(match host.getenv(&env_name) {
                 Some(value) => mem.install_cstring(value.as_bytes()) as i64,
                 None => 0,
@@ -2591,8 +3838,8 @@ fn dispatch_callext<H: Host>(
                     "vm_ssa: setenv: bad addrs name=0x{name_addr:x} val=0x{val_addr:x}",
                 )));
             }
-            let env_name = read_cstring(mem, name_addr as usize)?;
-            let env_val = read_cstring(mem, val_addr as usize)?;
+            let env_name = read_cstring(mem, host_index(name_addr))?;
+            let env_val = read_cstring(mem, host_index(val_addr))?;
             host.setenv(&env_name, &env_val, overwrite);
             Ok(0)
         }
@@ -2613,8 +3860,8 @@ fn dispatch_callext<H: Host>(
                     "vm_ssa: _putenv_s: bad addrs name=0x{name_addr:x} val=0x{val_addr:x}",
                 )));
             }
-            let env_name = read_cstring(mem, name_addr as usize)?;
-            let env_val = read_cstring(mem, val_addr as usize)?;
+            let env_name = read_cstring(mem, host_index(name_addr))?;
+            let env_val = read_cstring(mem, host_index(val_addr))?;
             host.setenv(&env_name, &env_val, super::super::host::Overwrite::Force);
             Ok(0)
         }
@@ -2636,7 +3883,7 @@ fn dispatch_callext<H: Host>(
                     "vm_ssa: dlopen: bad path addr 0x{path_addr:x}",
                 )));
             } else {
-                Some(read_cstring(mem, path_addr as usize)?)
+                Some(read_cstring(mem, host_index(path_addr))?)
             };
             Ok(host.dlopen(path.as_deref(), flags))
         }
@@ -2654,7 +3901,7 @@ fn dispatch_callext<H: Host>(
                     "vm_ssa: dlsym: bad name addr 0x{name_addr:x}",
                 )));
             }
-            let sym = read_cstring(mem, name_addr as usize)?;
+            let sym = read_cstring(mem, host_index(name_addr))?;
             if let Some(at) = std_stream_object(mem.stdio(), &sym) {
                 return Ok(at as i64);
             }
@@ -2756,9 +4003,9 @@ impl<'a> Varargs<'a> {
             if mem.target.is_windows() || mem.target == crate::c5::codegen::Target::MacOSAarch64 {
                 ap
             } else {
-                load_from_memory(mem, ap as usize, LoadKind::I64)?
+                load_from_memory(mem, host_index(ap), LoadKind::I64)?
             };
-        Ok(Varargs::List(cursor as usize))
+        Ok(Varargs::List(host_index(cursor)))
     }
 
     fn next(&mut self, mem: &Memory) -> Result<i64, C5Error> {
@@ -2804,7 +4051,31 @@ impl<'a> Varargs<'a> {
 /// caller to hand to `host.write`. An unrecognized conversion
 /// emits its spec text verbatim without consuming an argument
 /// (undefined per 7.19.6.1p9).
-fn format_printf(fmt: &[u8], mut args: Varargs<'_>, mem: &mut Memory) -> Result<Vec<u8>, C5Error> {
+/// A conversion's width or precision written as digits, saturated past
+/// `INT_MAX`, which no count of characters `printf` returns can reach.
+fn printf_field(fmt: &[u8], i: &mut usize) -> usize {
+    let mut v = 0usize;
+    while let Some(d) = fmt.get(*i).filter(|d| d.is_ascii_digit()) {
+        v = v
+            .saturating_mul(10)
+            .saturating_add((d - b'0') as usize)
+            .min(PRINTF_LIMIT + 1);
+        *i += 1;
+    }
+    v
+}
+
+/// The most characters a `printf` call can produce: it returns their count
+/// as an `int` (C17 7.21.6.1p14), and fails with `EOVERFLOW` past it (POSIX).
+const PRINTF_LIMIT: usize = i32::MAX as usize;
+
+/// The output of `fmt` over `args`, or `None` when its length, or a width or
+/// precision of one of its conversions, is past [`PRINTF_LIMIT`].
+fn format_printf(
+    fmt: &[u8],
+    mut args: Varargs<'_>,
+    mem: &mut Memory,
+) -> Result<Option<Vec<u8>>, C5Error> {
     let mut out: Vec<u8> = Vec::new();
     let mut i = 0usize;
     while i < fmt.len() {
@@ -2845,11 +4116,8 @@ fn format_printf(fmt: &[u8], mut args: Varargs<'_>, mem: &mut Memory) -> Result<
             let w = args.next(mem)? as i32;
             s.width = Some(w.unsigned_abs() as usize);
             s.minus |= w < 0;
-        } else {
-            while let Some(d) = fmt.get(i).filter(|d| d.is_ascii_digit()) {
-                s.width = Some(s.width.unwrap_or(0) * 10 + (d - b'0') as usize);
-                i += 1;
-            }
+        } else if fmt.get(i).is_some_and(u8::is_ascii_digit) {
+            s.width = Some(printf_field(fmt, &mut i));
         }
         if fmt.get(i) == Some(&b'.') {
             i += 1;
@@ -2859,12 +4127,11 @@ fn format_printf(fmt: &[u8], mut args: Varargs<'_>, mem: &mut Memory) -> Result<
                 let p = args.next(mem)? as i32;
                 s.precision = (p >= 0).then_some(p as usize);
             } else {
-                s.precision = Some(0);
-                while let Some(d) = fmt.get(i).filter(|d| d.is_ascii_digit()) {
-                    s.precision = Some(s.precision.unwrap_or(0) * 10 + (d - b'0') as usize);
-                    i += 1;
-                }
+                s.precision = Some(printf_field(fmt, &mut i));
             }
+        }
+        if s.width.max(s.precision).is_some_and(|n| n > PRINTF_LIMIT) {
+            return Ok(None);
         }
         match fmt.get(i) {
             Some(b'h') => {
@@ -2960,7 +4227,7 @@ fn format_printf(fmt: &[u8], mut args: Varargs<'_>, mem: &mut Memory) -> Result<
                         "vm_ssa: printf %s: bad ptr 0x{val:x}",
                     )));
                 }
-                let mut bytes = read_cstring_bytes(mem, val as usize)?;
+                let mut bytes = read_cstring_bytes(mem, host_index(val))?;
                 if let Some(p) = s.precision {
                     bytes.truncate(p);
                 }
@@ -3022,7 +4289,7 @@ fn format_printf(fmt: &[u8], mut args: Varargs<'_>, mem: &mut Memory) -> Result<
                     ArgLen::Int => StoreKind::I32,
                     ArgLen::Long => StoreKind::I64,
                 };
-                store_to_memory(mem, addr as usize, out.len() as i64, kind)?;
+                store_to_memory(mem, host_index(addr), out.len() as i64, kind)?;
             }
             _ => {
                 out.push(b'%');
@@ -3030,7 +4297,7 @@ fn format_printf(fmt: &[u8], mut args: Varargs<'_>, mem: &mut Memory) -> Result<
             }
         }
     }
-    Ok(out)
+    Ok((out.len() <= PRINTF_LIMIT).then_some(out))
 }
 
 /// Pad `body` to the spec's field width (7.19.6.1p5): spaces on
@@ -3459,7 +4726,7 @@ fn libc_three_arg(name: &str, args: &[i64]) -> Result<(usize, usize, usize), C5E
             "vm_ssa: {name}: negative pointer arg",
         )));
     }
-    Ok((a as usize, b as usize, n))
+    Ok((host_index(a), host_index(b), n))
 }
 
 /// Argument `idx` of an allocation function, a `size_t`: every bit
@@ -3492,7 +4759,7 @@ fn libc_size(name: &str, raw: Option<i64>) -> Result<usize, C5Error> {
             "vm_ssa: {name}: negative size {n}",
         )));
     }
-    Ok(n as usize)
+    Ok(host_index(n))
 }
 
 /// Dispatch a compiler-builtin `Intrinsic`. `kind` matches the
@@ -3529,6 +4796,7 @@ fn run_inline_asm(
     site: ValueId,
 ) -> Result<(), C5Error> {
     use crate::c5::codegen::x86_64::asm::{AsmOpnd, Mnemonic, parse_template};
+    use crate::c5::codegen::x86_64::simd::SMnem;
     use crate::c5::ir::AsmRegSize;
 
     // `%zN` prints operand N's size suffix into its mnemonic, as the
@@ -3649,7 +4917,7 @@ fn run_inline_asm(
         if !op.is_output || (op.is_rw && op.value) {
             xregs[r as usize] = frame.regs[args[i] as usize];
         } else if op.is_rw {
-            let addr = frame.regs[args[i] as usize] as usize;
+            let addr = host_index(frame.regs[args[i] as usize]);
             xregs[r as usize] = load_from_memory(mem, addr, width_load_kind(op.width))?;
         }
     }
@@ -3755,11 +5023,7 @@ fn run_inline_asm(
             }
             // `stmxcsr` / `ldmxcsr` of a memory operand, whose register in the
             // model holds the stored value or, for an input, the address.
-            Mnemonic::MemExt0F {
-                opcode: 0xAE,
-                ext: ext @ (2 | 3),
-                ..
-            } => {
+            Mnemonic::Simd(mnem @ (SMnem::Ldmxcsr | SMnem::Stmxcsr)) => {
                 let AsmOpnd::Ref { idx, .. } = ops[0] else {
                     return Err(C5Error::Runtime(alloc::string::String::from(
                         "inline asm: MXCSR access needs a memory operand under --interp",
@@ -3768,10 +5032,10 @@ fn run_inline_asm(
                 let Some(r) = op_reg[idx as usize] else {
                     continue;
                 };
-                if ext == 3 {
+                if mnem == SMnem::Stmxcsr {
                     xregs[r as usize] = mem.fp.mxcsr() as i64;
                 } else {
-                    let v = load_from_memory(mem, xregs[r as usize] as usize, LoadKind::U32)?;
+                    let v = load_from_memory(mem, host_index(xregs[r as usize]), LoadKind::U32)?;
                     if let Err(what) = mem.fp.set_mxcsr(v as u32) {
                         return Err(C5Error::Runtime(alloc::format!(
                             "inline asm: MXCSR {v:#x} {what}, which the interpreter does not model"
@@ -3779,29 +5043,7 @@ fn run_inline_asm(
                     }
                 }
             }
-            Mnemonic::Sse2Rr { .. }
-            | Mnemonic::SseMov { .. }
-            | Mnemonic::SseRmImm { .. }
-            | Mnemonic::SseShiftImm { .. }
-            | Mnemonic::SseSignMask { .. }
-            | Mnemonic::SseRegPair { .. }
-            | Mnemonic::VexSignMask { .. }
-            | Mnemonic::SseCvt { .. }
-            | Mnemonic::Vex { .. }
-            | Mnemonic::VexMov { .. }
-            | Mnemonic::VexMovd { .. }
-            | Mnemonic::Vex2 { .. }
-            | Mnemonic::VexNarrow { .. }
-            | Mnemonic::VexImm3 { .. }
-            | Mnemonic::VexImm2 { .. }
-            | Mnemonic::VexShiftImm { .. }
-            | Mnemonic::VexNullary { .. }
-            | Mnemonic::VexElemExtract { .. }
-            | Mnemonic::VexElemInsert { .. }
-            | Mnemonic::MaskOp { .. }
-            | Mnemonic::Kmov { .. }
-            | Mnemonic::Evex(_)
-            | Mnemonic::VexGpr { .. } => {
+            Mnemonic::Avx512 { .. } | Mnemonic::Simd(_) => {
                 // The interpreter has no XMM register file; SSE inline asm is a
                 // native / JIT construct, refused here rather than mis-modeled.
                 return Err(C5Error::Runtime(alloc::string::String::from(
@@ -3861,16 +5103,6 @@ fn run_inline_asm(
                 // Spin-hint / flags-push / breakpoint: no observable effect
                 // on the VM's register model (a debugger is not attached).
             }
-            Mnemonic::Movd => {
-                // No modeled MMX register file. A read into a GPR (the AT&T
-                // destination is a GPR: reg < 16) yields zero; a write into an
-                // MMX register is a no-op.
-                if let Some(r) = dst_reg(&ops[1])
-                    && r < 16
-                {
-                    xregs[r] = 0;
-                }
-            }
             Mnemonic::Rdmsr | Mnemonic::Rdpmc => {
                 // No MSRs / performance counters under the VM: the eax:edx
                 // result reads as zero.
@@ -3892,15 +5124,10 @@ fn run_inline_asm(
                 // the VM's register model.
             }
             // The string primitives step %rsi / %rdi and access guest memory,
-            // and the x87 / far-branch / SSE-control / invalidation memory
-            // forms have no register-model equivalent. Rejecting keeps the VM
-            // from silently skipping a memory effect the caller depends on.
-            Mnemonic::Fixed(_)
-            | Mnemonic::X87 { .. }
-            | Mnemonic::StringOp { .. }
-            | Mnemonic::MemExt0F { .. }
-            | Mnemonic::FarBranch { .. }
-            | Mnemonic::InvMem { .. } => {
+            // and the x87 and far-branch forms have no register-model
+            // equivalent. Rejecting keeps the VM from silently skipping a
+            // memory effect the caller depends on.
+            Mnemonic::X87 { .. } | Mnemonic::StringOp { .. } | Mnemonic::FarBranch { .. } => {
                 return Err(C5Error::Runtime(alloc::string::String::from(
                     "inline asm: string / x87 / far-branch / system instruction is not supported under the VM",
                 )));
@@ -3998,7 +5225,7 @@ fn run_inline_asm(
                 }
                 continue;
             }
-            let addr = frame.regs[args[i] as usize] as usize;
+            let addr = host_index(frame.regs[args[i] as usize]);
             store_to_memory(mem, addr, xregs[r as usize], width_store_kind(op.width))?;
         }
     }
@@ -4132,7 +5359,7 @@ fn run_x86_simd(
     if row.bytes >= 32 || row.form.is_opmask() {
         return run_x86_simd_wide(mem, frame, row, imm, args);
     }
-    let reg = |i: usize| frame.regs[args[i] as usize] as usize;
+    let reg = |i: usize| host_index(frame.regs[args[i] as usize]);
     // An MMX form reads and writes the low `row.bytes` of each image; a
     // widening or narrowing one its operands' and its result's widths.
     let n = usize::from(row.bytes);
@@ -4275,7 +5502,7 @@ fn run_x86_simd_wide(
     let n = usize::from(row.bytes);
     let operand = |i: usize| -> Result<usize, C5Error> {
         args.get(i)
-            .map(|&a| frame.regs[a as usize] as usize)
+            .map(|&a| host_index(frame.regs[a as usize]))
             .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: {} lacks operand {i}", row.name)))
     };
     let read = |mem: &Memory, addr: usize| -> Result<[u8; 64], C5Error> {
@@ -4417,6 +5644,51 @@ fn run_x86_simd_wide(
     mem.write_bytes(operand(0)?, &out[..n])
 }
 
+/// Whether an evaluation at translation time runs the intrinsic: one whose
+/// value is a function of its operands alone. A return or frame address, the
+/// stack pointer, a vector length, a fence or what the compiler knows of an
+/// object is the machine's or the compiler's, not the operands'.
+fn ctfe_runs_intrinsic(kind: i64) -> bool {
+    use crate::c5::op::Intrinsic as I;
+    matches!(
+        I::from_i64(kind),
+        Some(
+            I::Fma
+                | I::Fmaf
+                | I::Sqrt
+                | I::Sqrtf
+                | I::Fabs
+                | I::Fabsf
+                | I::Floor
+                | I::Floorf
+                | I::Ceil
+                | I::Ceilf
+                | I::Trunc
+                | I::Truncf
+                | I::Clz
+                | I::Ctz
+                | I::Popcount
+                | I::Clzll
+                | I::Ctzll
+                | I::Popcountll
+                | I::Clrsb
+                | I::Clrsbll
+                | I::Parity
+                | I::Parityll
+                | I::Ffs
+                | I::Ffsll
+                | I::Bswap16
+                | I::Bswap32
+                | I::Bswap64
+                | I::Divq128
+                | I::Alloca
+                | I::AllocaSave
+                | I::AllocaRestore
+                | I::Trap
+        )
+    )
+}
+
 fn run_intrinsic(
     mem: &mut Memory,
     frame: &mut Frame<'_>,
@@ -4446,7 +5718,7 @@ fn run_intrinsic(
             // lowering where sp stays 16-aligned: the storage is suitably
             // aligned for any object type (C11 6.2.8), 16-aligned VLA
             // element types included.
-            let rounded = ((n_raw as usize) + 15) & !15;
+            let rounded = (host_index(n_raw) + 15) & !15;
             let base = mem.alloc_aligned_frame(16, rounded)?;
             frame.regs[v as usize] = base as i64;
             Ok(())
@@ -4477,7 +5749,7 @@ fn run_intrinsic(
                     "vm_ssa: an SVE load expects 1 argument".to_string(),
                 ));
             };
-            let bytes = mem.read_bytes(frame.regs[*src as usize] as usize, n)?;
+            let bytes = mem.read_bytes(host_index(frame.regs[*src as usize]), n)?;
             frame.sregs.insert(v, bytes.to_vec());
             Ok(())
         }
@@ -4499,7 +5771,7 @@ fn run_intrinsic(
                 .sregs
                 .get(value)
                 .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: v{value} is not an SVE value")))?;
-            mem.write_bytes(frame.regs[*dst as usize] as usize, bytes)
+            mem.write_bytes(host_index(frame.regs[*dst as usize]), bytes)
         }
         Intrinsic::AllocaRestore => {
             let saved = args
@@ -4508,11 +5780,11 @@ fn run_intrinsic(
                 .ok_or_else(|| {
                     C5Error::Runtime("vm_ssa: AllocaRestore expects 1 argument".to_string())
                 })?;
-            mem.release_frame(saved as usize);
+            mem.release_frame(host_index(saved));
             Ok(())
         }
         Intrinsic::VaStart => {
-            let ap_addr = frame.regs[args[0] as usize] as usize;
+            let ap_addr = host_index(frame.regs[args[0] as usize]);
             let first = frame.stack_base + (frame.locals + frame.func.n_params) * 8;
             store_to_memory(mem, ap_addr, first as i64, StoreKind::I64)
         }
@@ -4528,7 +5800,7 @@ fn run_intrinsic(
             let desc = crate::c5::op::VaArgDesc::unpack(descriptor);
             let size = if desc.by_ref { 8 } else { i64::from(desc.size) };
             let stride = ((size + 7) & !7).max(8);
-            let ap_addr = frame.regs[args[0] as usize] as usize;
+            let ap_addr = host_index(frame.regs[args[0] as usize]);
             if desc.kind == crate::c5::op::VaArgDesc::NONE {
                 frame.regs[v as usize] = ap_addr as i64;
                 return Ok(());
@@ -4536,7 +5808,7 @@ fn run_intrinsic(
             let cursor = load_from_memory(mem, ap_addr, LoadKind::I64)?;
             store_to_memory(mem, ap_addr, cursor + stride, StoreKind::I64)?;
             frame.regs[v as usize] = if desc.by_ref {
-                load_from_memory(mem, cursor as usize, LoadKind::I64)?
+                load_from_memory(mem, host_index(cursor), LoadKind::I64)?
             } else {
                 cursor
             };
@@ -4544,13 +5816,16 @@ fn run_intrinsic(
         }
         Intrinsic::VaEnd => Ok(()),
         Intrinsic::VaCopy => {
-            let dst_addr = frame.regs[args[0] as usize] as usize;
-            let src_addr = frame.regs[args[1] as usize] as usize;
+            let dst_addr = host_index(frame.regs[args[0] as usize]);
+            let src_addr = host_index(frame.regs[args[1] as usize]);
             let cursor = load_from_memory(mem, src_addr, LoadKind::I64)?;
             store_to_memory(mem, dst_addr, cursor, StoreKind::I64)
         }
         Intrinsic::SetjmpAArch64 | Intrinsic::LongjmpAArch64 => Err(C5Error::Runtime(format!(
             "vm_ssa: Intrinsic::{intr:?} is AArch64-specific and not supported here",
+        ))),
+        Intrinsic::CoroInit | Intrinsic::CoroSwitch => Err(C5Error::Runtime(format!(
+            "vm_ssa: Intrinsic::{intr:?} requires coroutine execution mode",
         ))),
         Intrinsic::Fma | Intrinsic::Fmaf => Err(C5Error::Runtime(format!(
             "vm_ssa: Intrinsic::{intr:?} lowers to Inst::Fma, not Inst::Intrinsic",
@@ -4616,11 +5891,11 @@ fn run_intrinsic(
         | Intrinsic::AtomicReleaseFence
         | Intrinsic::AtomicSignalFence => Ok(()),
         Intrinsic::X87StoreControlWord => {
-            let addr = frame.regs[args[0] as usize] as usize;
+            let addr = host_index(frame.regs[args[0] as usize]);
             store_to_memory(mem, addr, i64::from(mem.fp.x87_control()), StoreKind::I16)
         }
         Intrinsic::X87LoadControlWord => {
-            let addr = frame.regs[args[0] as usize] as usize;
+            let addr = host_index(frame.regs[args[0] as usize]);
             let fcw = load_from_memory(mem, addr, LoadKind::U16)? as u32;
             mem.fp.set_x87_control(fcw).map_err(|what| {
                 C5Error::Runtime(alloc::format!(
@@ -4631,13 +5906,13 @@ fn run_intrinsic(
         // The control and status state the environment models; the register
         // area holds zeros, as no x87 or XMM register outlives a statement.
         Intrinsic::X86FxSave => {
-            let addr = frame.regs[args[0] as usize] as usize;
+            let addr = host_index(frame.regs[args[0] as usize]);
             let mut area = [0u8; 512];
             area[..32].copy_from_slice(&mem.fp.fxsave_header());
             mem.write_bytes(addr, &area)
         }
         Intrinsic::X86FxRestore => {
-            let addr = frame.regs[args[0] as usize] as usize;
+            let addr = host_index(frame.regs[args[0] as usize]);
             let header = mem.read_bytes(addr, 32)?.to_vec();
             mem.fp.fxrstor_header(&header).map_err(|what| {
                 C5Error::Runtime(alloc::format!(
@@ -4650,7 +5925,7 @@ fn run_intrinsic(
             // a caller reads a defined result. sgdt/sidt write a 10-byte
             // pseudo-descriptor (2-byte limit + 8-byte base); sldt/str write a
             // 2-byte selector.
-            let addr = frame.regs[args[0] as usize] as usize;
+            let addr = host_index(frame.regs[args[0] as usize]);
             let width = match intr {
                 Intrinsic::X86Sgdt | Intrinsic::X86Sidt => 10,
                 _ => 2,
@@ -4668,8 +5943,8 @@ fn run_intrinsic(
         Intrinsic::Divq128 => {
             // Unsigned 128/64 division. args: [q_addr, rem_addr, n0, n1, d].
             // Dividend = (n1 << 64) | n0; quotient -> *q, remainder -> *r.
-            let q_addr = frame.regs[args[0] as usize] as usize;
-            let rem_addr = frame.regs[args[1] as usize] as usize;
+            let q_addr = host_index(frame.regs[args[0] as usize]);
+            let rem_addr = host_index(frame.regs[args[1] as usize]);
             let n0 = frame.regs[args[2] as usize] as u64 as u128;
             let n1 = frame.regs[args[3] as usize] as u64 as u128;
             let d = frame.regs[args[4] as usize] as u64 as u128;
@@ -4691,9 +5966,9 @@ fn run_intrinsic(
             // value, publish it through &oldl / &oldh, then store the
             // computed value. Single-threaded, so the exclusive access is
             // an ordinary load / store pair.
-            let ptr = frame.regs[args[0] as usize] as usize;
-            let oldl_addr = frame.regs[args[1] as usize] as usize;
-            let oldh_addr = frame.regs[args[2] as usize] as usize;
+            let ptr = host_index(frame.regs[args[0] as usize]);
+            let oldl_addr = host_index(frame.regs[args[1] as usize]);
+            let oldh_addr = host_index(frame.regs[args[2] as usize]);
             let cur_l = load_from_memory(mem, ptr, LoadKind::I64)?;
             let cur_h = load_from_memory(mem, ptr + 8, LoadKind::I64)?;
             store_to_memory(mem, oldl_addr, cur_l, StoreKind::I64)?;
@@ -4732,9 +6007,9 @@ fn run_intrinsic(
             // args: [ptr, &l, &h]. Read the 128-bit object and publish its
             // two halves. Single-threaded, so the exclusive form is a plain
             // load.
-            let ptr = frame.regs[args[0] as usize] as usize;
-            let l_addr = frame.regs[args[1] as usize] as usize;
-            let h_addr = frame.regs[args[2] as usize] as usize;
+            let ptr = host_index(frame.regs[args[0] as usize]);
+            let l_addr = host_index(frame.regs[args[1] as usize]);
+            let h_addr = host_index(frame.regs[args[2] as usize]);
             let cur_l = load_from_memory(mem, ptr, LoadKind::I64)?;
             let cur_h = load_from_memory(mem, ptr + 8, LoadKind::I64)?;
             store_to_memory(mem, l_addr, cur_l, StoreKind::I64)?;
@@ -4743,7 +6018,7 @@ fn run_intrinsic(
         }
         Intrinsic::Atomic128Store | Intrinsic::Atomic128StoreEx => {
             // args: [ptr, l, h]. Store the 128-bit value.
-            let ptr = frame.regs[args[0] as usize] as usize;
+            let ptr = host_index(frame.regs[args[0] as usize]);
             let l = frame.regs[args[1] as usize];
             let h = frame.regs[args[2] as usize];
             store_to_memory(mem, ptr, l, StoreKind::I64)?;
@@ -4753,7 +6028,7 @@ fn run_intrinsic(
         Intrinsic::Atomic128StoreInsert => {
             // args: [ptr, vl, vh, ml, mh]. Masked insert:
             // *mem = (*mem & ~msk) | val.
-            let ptr = frame.regs[args[0] as usize] as usize;
+            let ptr = host_index(frame.regs[args[0] as usize]);
             let vl = frame.regs[args[1] as usize];
             let vh = frame.regs[args[2] as usize];
             let ml = frame.regs[args[3] as usize];
@@ -4778,7 +6053,7 @@ fn run_intrinsic(
             // No host CTR_EL0; return a fixed value with 64-byte data and
             // instruction cache lines (D/IminLine = 4) so a caller
             // computing line sizes gets a sane, non-zero result.
-            let addr = frame.regs[args[0] as usize] as usize;
+            let addr = host_index(frame.regs[args[0] as usize]);
             store_to_memory(mem, addr, 0x8444_C004, StoreKind::I64)?;
             Ok(())
         }
@@ -4808,7 +6083,9 @@ fn run_intrinsic(
             frame.regs[v as usize] = 0;
             Ok(())
         }
-        Intrinsic::FuncletFrame => unreachable!("the interpreter refuses a `__try` region"),
+        Intrinsic::FuncletFrame => Err(C5Error::Runtime(
+            "vm_ssa: a `__try` region does not run under the interpreter".to_string(),
+        )),
         // The OS's value in x18 (the Windows TEB) has no interpreter
         // counterpart.
         Intrinsic::PlatformRegister => Err(C5Error::Runtime(
@@ -4819,7 +6096,7 @@ fn run_intrinsic(
             // operand, the walked-to frame's with one, as natively.
             let record = match args {
                 [] => frame.record,
-                [walked] => frame.regs[*walked as usize] as usize,
+                [walked] => host_index(frame.regs[*walked as usize]),
                 _ => {
                     return Err(C5Error::Runtime(
                         "vm_ssa: ReturnAddress: expected at most 1 arg".to_string(),
@@ -4910,32 +6187,10 @@ fn vec_binop(
 
 fn load_width(kind: LoadKind) -> usize {
     match kind {
-        // The x87 read covers the 10 significant bytes; the binary128
-        // read covers all 16.
+        // The x87 read covers the 10 significant bytes of the 16 the
+        // object takes.
         LoadKind::F80 => 10,
-        LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I8 | LoadKind::U8 => 1,
-    }
-}
-
-fn store_width(kind: StoreKind) -> usize {
-    match kind {
-        // The x87 store (`fstp` m80) writes 10 bytes and leaves the 6
-        // padding bytes untouched; binary128 writes 16.
-        StoreKind::F80 => 10,
-        StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I16 => 2,
-        StoreKind::I8 => 1,
+        k => usize::from(k.bytes()),
     }
 }
 
@@ -5057,8 +6312,8 @@ fn atomic_load_kind(width: u8) -> LoadKind {
 fn atomic_addr_check(addr: i64, op: &str) -> Result<(), C5Error> {
     if addr & CODE_ADDR_MASK != 0
         || addr < 0
-        || ((addr as usize) >= super::super::CODE_BASE
-            && (addr as usize) < super::super::CODE_BASE + (1usize << 20))
+        || (host_index(addr) >= super::super::CODE_BASE
+            && host_index(addr) < super::super::CODE_BASE + super::super::CODE_WINDOW)
     {
         return Err(C5Error::Runtime(format!(
             "vm_ssa: {op}: addr 0x{addr:016x} is not a data pointer (code is not data)",
@@ -5154,7 +6409,7 @@ fn sve_pattern_count(pattern: u8, lanes: usize) -> usize {
     }
 }
 
-/// [`simd::eval`] or its floating form over the run's vector length, 16
+/// [`simd::eval`](crate::c5::simd::eval) or its floating form over the run's vector length, 16
 /// bytes at a time. A floating operation computes the `w`-byte lanes
 /// `active` names alone, one at a time, so an inactive lane raises no
 /// exception, as none does under a predicated instruction; the others are
@@ -5588,7 +6843,7 @@ fn run_sve_governed(
     };
     let (n, w) = (mem.sve_vl_bytes, usize::from(w));
     let pg = sve_bytes(frame, args[0])?.to_vec();
-    let base = frame.regs[args[1] as usize] as usize;
+    let base = host_index(frame.regs[args[1] as usize]);
     if store {
         let value = sve_bytes(frame, args[2])?.to_vec();
         for i in (0..n / w).filter(|&i| sve_active(&pg, w, i)) {
@@ -5615,20 +6870,43 @@ mod tests {
         // those two raw bytes, not the 4-byte Latin-1 -> UTF-8 re-encoding
         // the old path produced.
         let mut mem = Memory::with_stdio(b"\xC3\xA9\x00", crate::c5::codegen::Target::LinuxX64);
-        let out = format_printf(b"%s", Varargs::values(&[0]), &mut mem).expect("format");
+        let out = format_printf(b"%s", Varargs::values(&[0]), &mut mem)
+            .expect("format")
+            .expect("fits");
         assert_eq!(out, alloc::vec![0xC3u8, 0xA9]);
     }
 
     #[test]
     fn printf_char_preserves_high_byte() {
         let mut mem = Memory::with_stdio(b"\x00", crate::c5::codegen::Target::LinuxX64);
-        let out = format_printf(b"%c", Varargs::values(&[0x80]), &mut mem).expect("format");
+        let out = format_printf(b"%c", Varargs::values(&[0x80]), &mut mem)
+            .expect("format")
+            .expect("fits");
         assert_eq!(out, alloc::vec![0x80u8]);
+    }
+
+    /// A width or precision past `INT_MAX`, written or taken from `*`, leaves
+    /// a count `printf` cannot return (C17 7.21.6.1p14); a run of digits past
+    /// `usize` reads as one, not as an arithmetic overflow.
+    #[test]
+    fn a_printf_field_past_int_max_has_no_output() {
+        let mut mem = Memory::with_stdio(b"\x00", crate::c5::codegen::Target::LinuxX64);
+        let mut run = |fmt: &[u8], args: &[i64]| {
+            format_printf(fmt, Varargs::values(args), &mut mem).expect("format")
+        };
+        assert_eq!(run(b"%99999999999999999999999d", &[1]), None);
+        assert_eq!(run(b"%2147483648d", &[1]), None);
+        assert_eq!(run(b"%.2147483648d", &[1]), None);
+        assert_eq!(run(b"%*d", &[i64::from(i32::MIN), 1]), None);
+        assert_eq!(run(b"%.2147483647s", &[0]), Some(alloc::vec![]));
+        assert_eq!(run(b"%5d", &[1]), Some(b"    1".to_vec()));
     }
 
     fn fmt1(fmt: &[u8], args: &[i64]) -> alloc::string::String {
         let mut mem = Memory::with_stdio(b"abcdef\x00", crate::c5::codegen::Target::LinuxX64);
-        let out = format_printf(fmt, Varargs::values(args), &mut mem).expect("format");
+        let out = format_printf(fmt, Varargs::values(args), &mut mem)
+            .expect("format")
+            .expect("fits");
         alloc::string::String::from_utf8(out).expect("utf8")
     }
 
@@ -5690,7 +6968,9 @@ mod tests {
 
     fn fmt_on(target: crate::c5::codegen::Target, data: &[u8], fmt: &[u8], args: &[i64]) -> String {
         let mut mem = Memory::with_stdio(data, target);
-        let out = format_printf(fmt, Varargs::values(args), &mut mem).expect("format");
+        let out = format_printf(fmt, Varargs::values(args), &mut mem)
+            .expect("format")
+            .expect("fits");
         String::from_utf8(out).expect("utf8")
     }
 
@@ -5773,7 +7053,9 @@ mod tests {
     fn printf_percent_n_stores_count() {
         // C99 7.19.6.1p8: %n stores the bytes written so far.
         let mut mem = Memory::with_stdio(&[0u8; 16], crate::c5::codegen::Target::LinuxX64);
-        let out = format_printf(b"abc%nd", Varargs::values(&[8]), &mut mem).expect("format");
+        let out = format_printf(b"abc%nd", Varargs::values(&[8]), &mut mem)
+            .expect("format")
+            .expect("fits");
         assert_eq!(out, b"abcd".to_vec());
         assert_eq!(load_from_memory(&mem, 8, LoadKind::I32).unwrap(), 3);
     }
@@ -5834,6 +7116,56 @@ mod tests {
                  int main(void) { exit(7); return 1; }",
             ),
             7,
+        );
+    }
+
+    /// A freed block goes to the next allocation it fits, unless pointers
+    /// are tracked, which keep it to report an access after the free.
+    #[test]
+    fn a_freed_block_is_reused_unless_pointers_are_tracked() {
+        for tracked in [false, true] {
+            let mut mem = Memory::with_stdio(&[], crate::c5::codegen::Target::LinuxX64)
+                .with_track_pointers(tracked);
+            let a = mem.heap_alloc(1000);
+            mem.bytes[a] = 7;
+            mem.release(mem.allocation_at(a).unwrap());
+            let b = mem.heap_alloc(1000);
+            assert_eq!((b == a, mem.bytes[b]), (!tracked, 0), "tracked: {tracked}");
+        }
+    }
+
+    /// The heap's next block starts past the code window when it would
+    /// reach into it, and where it was otherwise.
+    #[test]
+    fn the_heap_steps_over_the_code_window() {
+        let (code, window) = (
+            super::super::super::CODE_BASE,
+            super::super::super::CODE_WINDOW,
+        );
+        assert_eq!(past_code_window(code - 32, 16), code - 32);
+        assert_eq!(past_code_window(code - 32, 64), code + window);
+        assert_eq!(past_code_window(code + 16, 16), code + window);
+        assert_eq!(past_code_window(code + window, 16), code + window);
+    }
+
+    /// Repeated allocations that are freed take the same memory again, so a
+    /// loop of them stays within the heap however long it runs.
+    #[test]
+    fn freed_allocations_keep_a_loop_within_the_heap() {
+        assert_eq!(
+            run_full_program(
+                "#include <stdlib.h>
+                 int main(void) {
+                     for (int i = 0; i < 1000; i++) {
+                         char *q = malloc(1 << 20);
+                         if (!q) return 1;
+                         q[0] = 1;
+                         free(q);
+                     }
+                     return 0;
+                 }",
+            ),
+            0,
         );
     }
 
@@ -5934,7 +7266,9 @@ mod tests {
             "memset",
             "memcmp",
             "write",
+            "_write",
             "read",
+            "_read",
             "pread",
             "pwrite",
             "lseek",
@@ -5956,6 +7290,7 @@ mod tests {
             "fwrite",
             "fflush",
             "fileno",
+            "_fileno",
             "putchar",
             "open",
             "getenv",

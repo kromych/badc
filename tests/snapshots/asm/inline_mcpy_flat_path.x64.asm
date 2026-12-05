@@ -51,10 +51,6 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	retq
 
-<use_preset>:
-               	movl	$0x475, %eax            # imm = 0x475
-               	retq
-
 <main>:
                	subq	$0x18, %rsp
                	movw	$0x0, 0x8(%rsp)
@@ -90,13 +86,6 @@ Disassembly of section .text:
                	cmpq	$0x6, %rax
                	je	<addr>
                	movl	$0x5, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	movl	$0xb, %edi
-               	callq	<addr>
-               	cmpq	$0x475, %rax            # imm = 0x475
-               	je	<addr>
-               	movl	$0x6, %eax
                	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax

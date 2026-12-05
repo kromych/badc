@@ -31,8 +31,8 @@ Disassembly of section .text:
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	lsl	x1, x1, x0
-               	cmp	w1, #0x8
+               	lsl	x3, x1, x0
+               	cmp	w3, #0x8
                	b.eq	<addr>
                	mov	x0, #0x8                // =8
                	mov	sp, x29
@@ -40,10 +40,10 @@ Disassembly of section .text:
                	ret
                	add	x0, x0, #0x5
                	sxtw	x0, w0
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldr	x3, [x1]
-               	eor	x0, x0, x3
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
+               	ldr	x4, [x3]
+               	eor	x0, x0, x4
                	cmp	w0, #0x8
                	b.eq	<addr>
                	mov	x0, #0x9                // =9
@@ -52,44 +52,43 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x3, [x0]
-               	ldr	x4, [x0, #0x8]
-               	orr	x5, x3, x4
-               	cmp	x5, #0x0
-               	cset	x5, ne
-               	orr	x3, x3, x4
-               	cmp	x3, #0x0
-               	cset	x3, ne
-               	orr	x3, x5, x3, lsl #8
-               	orr	x3, x3, #0x200
-               	sbfx	x4, x3, #9, #7
+               	ldr	x4, [x0]
+               	ldr	x5, [x0, #0x8]
+               	orr	x6, x4, x5
+               	cmp	x6, #0x0
+               	cset	x6, ne
+               	orr	x4, x4, x5
+               	cmp	x4, #0x0
+               	cset	x4, ne
+               	orr	x4, x6, x4, lsl #8
+               	orr	x4, x4, #0x200
                	ldr	x2, [x2, #0x40]
-               	lsl	x2, x4, x2
-               	and	x2, x2, #0x7f
-               	and	x3, x3, #0xffffffffffff01ff
-               	orr	x2, x3, x2, lsl #9
-               	and	x3, x2, #0xff
-               	cbz	w3, <addr>
-               	ubfx	x3, x2, #8, #1
-               	cbz	w3, <addr>
-               	sbfx	x2, x2, #9, #7
-               	cmp	w2, #0x8
+               	lsl	x1, x1, x2
+               	and	x1, x1, #0x7f
+               	and	x2, x4, #0xffffffffffff01ff
+               	orr	x1, x2, x1, lsl #9
+               	and	x2, x1, #0xff
+               	cbz	w2, <addr>
+               	ubfx	x2, x1, #8, #1
+               	cbz	w2, <addr>
+               	sbfx	x1, x1, #9, #7
+               	cmp	w1, #0x8
                	b.eq	<addr>
                	mov	x0, #0xa                // =10
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldr	x2, [x0]
-               	ldr	x3, [x0, #0x8]
-               	orr	x4, x2, x3
+               	ldr	x1, [x0]
+               	ldr	x2, [x0, #0x8]
+               	orr	x4, x1, x2
                	cbz	x4, <addr>
-               	orr	x4, x2, x3
+               	orr	x4, x1, x2
                	cbz	x4, <addr>
-               	ldr	x4, [x1]
-               	ldr	x1, [x1, #0x8]
-               	orr	x1, x4, x1
-               	cbnz	x1, <addr>
-               	orr	x1, x2, x3
+               	ldr	x4, [x3]
+               	ldr	x3, [x3, #0x8]
+               	orr	x3, x4, x3
+               	cbnz	x3, <addr>
+               	orr	x1, x1, x2
                	cbz	x1, <addr>
                	ldr	x1, [x0]
                	ldr	x2, [x0, #0x8]
@@ -138,7 +137,84 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
 
-<switches>:
+<builtins>:
+               	stp	x29, x30, [sp, #-0x10]!
+               	mov	x29, sp
+               	sub	sp, sp, #0x20
+               	mov	x0, #0x5                // =5
+               	stur	w0, [x29, #-0x18]
+               	sub	x1, x29, #0x18
+               	adrp	x0, <page>
+               	ldr	x2, [x0, #0x40]
+               	ldaddal	w2, w16, [x1]
+               	ldursw	x1, [x29, #-0x18]
+               	cmp	w1, #0x8
+               	b.eq	<addr>
+               	mov	x0, #0x16               // =22
+               	mov	sp, x29
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+               	stur	xzr, [x29, #-0x10]
+               	sub	x1, x29, #0x10
+               	adrp	x2, <page>
+               	ldr	x2, [x2, <lo12>]
+               	add	x2, x2, #0x2
+               	ldaddal	x2, x16, [x1]
+               	ldur	x1, [x29, #-0x10]
+               	cmp	x1, #0x2
+               	b.eq	<addr>
+               	mov	x0, #0x17               // =23
+               	mov	sp, x29
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+               	ldr	x0, [x0, #0x40]
+               	add	x17, x0, #0xf
+               	and	x17, x17, #0xfffffffffffffff0
+               	mov	x0, sp
+               	sub	x0, x0, x17
+               	lsr	x17, x17, #12
+               	cbz	x17, <addr>
+               	sub	sp, sp, #0x1, lsl #12   // =0x1000
+               	str	xzr, [sp]
+               	subs	x17, x17, #0x1
+               	b.ne	<addr>
+               	mov	sp, x0
+               	mov	x1, #0x78               // =120
+               	strb	w1, [x0, #0x2]
+               	mov	x1, #0x7878             // =30840
+               	strh	w1, [x0]
+               	mov	x0, #0x0                // =0
+               	mov	sp, x29
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+
+<main>:
+               	stp	x29, x30, [sp, #-0x10]!
+               	mov	x29, sp
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
+               	adrp	x2, <page>
+               	ldr	x1, [x2, #0x40]
+               	ldrsw	x3, [x0, x1, lsl #2]
+               	cmp	w3, #0x1e
+               	b.ne	<addr>
+               	ldrsw	x3, [x0, x1, lsl #2]
+               	cmp	w3, #0x1e
+               	b.ne	<addr>
+               	ldrsw	x3, [x0, x1, lsl #2]
+               	cmp	w3, #0x1e
+               	b.ne	<addr>
+               	ldrsw	x3, [x0, x1, lsl #2]
+               	cmp	w3, #0x1e
+               	b.eq	<addr>
+               	mov	x0, #0x1                // =1
+               	cbz	x0, <addr>
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+               	bl	<addr>
+               	cbz	w0, <addr>
+               	ldp	x29, x30, [sp], #0x10
+               	ret
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	x0, [x1]
@@ -149,7 +225,11 @@ Disassembly of section .text:
                	cmp	x1, #0x1
                	b.eq	<addr>
                	mov	x0, #0xe                // =14
+               	cbz	x0, <addr>
+               	ldp	x29, x30, [sp], #0x10
                	ret
+               	ldp	x29, x30, [sp], #0x10
+               	b	<addr>
                	b	<addr>
                	mov	x17, #0x7fffffffffffffff // =9223372036854775807
                	cmp	x0, x17
@@ -201,7 +281,7 @@ Disassembly of section .text:
                	cmp	x2, #0x1
                	b.eq	<addr>
                	mov	x0, #0xf                // =15
-               	ret
+               	b	<addr>
                	cbnz	x0, <addr>
                	ldr	x2, [x1]
                	ldr	x3, [x1, #0x8]
@@ -238,7 +318,7 @@ Disassembly of section .text:
                	b.eq	<addr>
                	cbz	x0, <addr>
                	mov	x0, #0x11               // =17
-               	ret
+               	b	<addr>
                	cmp	x1, #0x3
                	b.ne	<addr>
                	adrp	x0, <page>
@@ -267,7 +347,7 @@ Disassembly of section .text:
                	eor	x4, x4, #0x1
                	cbnz	x4, <addr>
                	mov	x0, #0x13               // =19
-               	ret
+               	b	<addr>
                	cmp	x2, x0
                	cset	x0, lt
                	cmn	x1, #0x3
@@ -355,7 +435,7 @@ Disassembly of section .text:
                	add	x1, x2, x1
                	cbz	x1, <addr>
                	mov	x0, #0x0                // =0
-               	ret
+               	b	<addr>
                	cmp	x0, #0xa
                	b.hs	<addr>
                	adrp	x17, <page>
@@ -363,7 +443,7 @@ Disassembly of section .text:
                	ldr	x17, [x17, x0, lsl #3]
                	br	x17
                	mov	x0, #0x15               // =21
-               	ret
+               	b	<addr>
                	cmp	x1, #0xa
                	b.hs	<addr>
                	adrp	x17, <page>
@@ -421,7 +501,7 @@ Disassembly of section .text:
                	b	<addr>
                	cbnz	x0, <addr>
                	mov	x0, #0x10               // =16
-               	ret
+               	b	<addr>
                	mov	x17, #0x7fffffffffffffff // =9223372036854775807
                	cmp	x0, x17
                	b.lo	<addr>
@@ -493,91 +573,6 @@ Disassembly of section .text:
                	cmn	x0, #0x1
                	b	<addr>
                	cmn	x0, #0x2
-               	b	<addr>
-
-<builtins>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x20
-               	mov	x0, #0x5                // =5
-               	stur	w0, [x29, #-0x18]
-               	sub	x1, x29, #0x18
-               	adrp	x0, <page>
-               	ldr	x2, [x0, #0x40]
-               	ldaddal	w2, w16, [x1]
-               	ldursw	x1, [x29, #-0x18]
-               	cmp	w1, #0x8
-               	b.eq	<addr>
-               	mov	x0, #0x16               // =22
-               	mov	sp, x29
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	stur	xzr, [x29, #-0x10]
-               	sub	x1, x29, #0x10
-               	adrp	x2, <page>
-               	ldr	x2, [x2, <lo12>]
-               	add	x2, x2, #0x2
-               	ldaddal	x2, x16, [x1]
-               	ldur	x1, [x29, #-0x10]
-               	cmp	x1, #0x2
-               	b.eq	<addr>
-               	mov	x0, #0x17               // =23
-               	mov	sp, x29
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	ldr	x0, [x0, #0x40]
-               	add	x17, x0, #0xf
-               	and	x17, x17, #0xfffffffffffffff0
-               	mov	x0, sp
-               	sub	x0, x0, x17
-               	lsr	x17, x17, #12
-               	cbz	x17, <addr>
-               	sub	sp, sp, #0x1, lsl #12   // =0x1000
-               	str	xzr, [sp]
-               	subs	x17, x17, #0x1
-               	b.ne	<addr>
-               	mov	sp, x0
-               	mov	x1, #0x78               // =120
-               	strb	w1, [x0, #0x2]
-               	mov	x1, #0x7878             // =30840
-               	strh	w1, [x0]
-               	mov	x0, #0x0                // =0
-               	mov	sp, x29
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-
-<main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	adrp	x2, <page>
-               	ldr	x1, [x2, #0x40]
-               	ldrsw	x3, [x0, x1, lsl #2]
-               	cmp	w3, #0x1e
-               	b.ne	<addr>
-               	ldrsw	x3, [x0, x1, lsl #2]
-               	cmp	w3, #0x1e
-               	b.ne	<addr>
-               	ldrsw	x3, [x0, x1, lsl #2]
-               	cmp	w3, #0x1e
-               	b.ne	<addr>
-               	ldrsw	x3, [x0, x1, lsl #2]
-               	cmp	w3, #0x1e
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	cbz	x0, <addr>
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	bl	<addr>
-               	cbz	w0, <addr>
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	bl	<addr>
-               	cbz	w0, <addr>
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	ldp	x29, x30, [sp], #0x10
                	b	<addr>
                	add	x1, x0, x1, lsl #2
                	sub	x1, x1, x0

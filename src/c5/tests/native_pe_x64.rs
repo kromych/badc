@@ -26,7 +26,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::fixture_tables::{BADC_FIXTURES, NATIVE_PE_X64_FIXTURES};
+use super::fixture_tables::{BADC_FIXTURES, NATIVE_PE_X64_FIXTURES, at_level};
 use crate::{Compiler, NativeOptions, Target};
 
 /// On Windows we run the binary directly; on macOS / Linux we go
@@ -484,112 +484,114 @@ fn windows_crt_open_flags_defined() {
 
 #[test]
 fn cross_unit_thread_local_rebased() {
-    // A cross-unit `extern _Thread_local` on Windows/x86_64 reads the
-    // variable at its offset within the merged TLS block. When a padding
-    // unit's TLS precedes the definer's, the definer's vars move past
-    // offset 0, so the extern read's `lea [r10+disp32]` must rebase the
-    // displacement to the merged offset; baking the raw per-unit offset
-    // read the wrong slot (NULL) and crashed.
-    let copts = crate::CompileOptions::default().with_no_entry_point(true);
-    let compile = |src: &str| -> crate::Program {
-        Compiler::with_options(super::with_prelude(src), Target::WindowsX64, copts.clone())
-            .compile()
-            .unwrap_or_else(|e| panic!("compile: {e}"))
-    };
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // A cross-unit `extern _Thread_local` on Windows/x86_64 reads the
+        // variable at its offset within the merged TLS block. When a padding
+        // unit's TLS precedes the definer's, the definer's vars move past
+        // offset 0, so the extern read's `lea [r10+disp32]` must rebase the
+        // displacement to the merged offset; baking the raw per-unit offset
+        // read the wrong slot (NULL) and crashed.
+        let copts = crate::CompileOptions::default().with_no_entry_point(true);
+        let compile = |src: &str| -> crate::Program {
+            Compiler::with_options(super::with_prelude(src), Target::WindowsX64, copts.clone())
+                .compile()
+                .unwrap_or_else(|e| panic!("compile: {e}"))
+        };
 
-    const UNIT_PAD: &str = "\
-_Thread_local long long pad0 = 0x100;\n\
-_Thread_local long long pad1 = 0x200;\n\
-long long read_pad(void) { return pad0 + pad1; }\n";
+        const UNIT_PAD: &str = "\
+    _Thread_local long long pad0 = 0x100;\n\
+    _Thread_local long long pad1 = 0x200;\n\
+    long long read_pad(void) { return pad0 + pad1; }\n";
 
-    const UNIT_DEF: &str = "\
-_Thread_local int g_a = 11;\n\
-_Thread_local int g_b = 22;\n\
-int read_a(void) { return g_a; }\n\
-void set_a(int v) { g_a = v; }\n";
+        const UNIT_DEF: &str = "\
+    _Thread_local int g_a = 11;\n\
+    _Thread_local int g_b = 22;\n\
+    int read_a(void) { return g_a; }\n\
+    void set_a(int v) { g_a = v; }\n";
 
-    const UNIT_MAIN: &str = "\
-extern _Thread_local int g_a;\n\
-extern _Thread_local int g_b;\n\
-int read_a(void); void set_a(int);\n\
-long long read_pad(void);\n\
-int main(void) {\n\
-    int f = 0;\n\
-    if (read_pad() != 0x300) f |= 32;\n\
-    if (g_a != 11) f |= 1;\n\
-    if (g_b != 22) f |= 2;\n\
-    if (read_a() != 11) f |= 4;\n\
-    set_a(99);\n\
-    if (g_a != 99) f |= 8;\n\
-    if (read_a() != 99) f |= 16;\n\
-    return f;\n\
-}\n";
+        const UNIT_MAIN: &str = "\
+    extern _Thread_local int g_a;\n\
+    extern _Thread_local int g_b;\n\
+    int read_a(void); void set_a(int);\n\
+    long long read_pad(void);\n\
+    int main(void) {\n\
+        int f = 0;\n\
+        if (read_pad() != 0x300) f |= 32;\n\
+        if (g_a != 11) f |= 1;\n\
+        if (g_b != 22) f |= 2;\n\
+        if (read_a() != 11) f |= 4;\n\
+        set_a(99);\n\
+        if (g_a != 99) f |= 8;\n\
+        if (read_a() != 99) f |= 16;\n\
+        return f;\n\
+    }\n";
 
-    let prog_main = compile(UNIT_MAIN);
-    let prog_pad = compile(UNIT_PAD);
-    let prog_def = compile(UNIT_DEF);
+        let prog_main = compile(UNIT_MAIN);
+        let prog_pad = compile(UNIT_PAD);
+        let prog_def = compile(UNIT_DEF);
 
-    // Link order places the pad TU's TLS (16 bytes) before the definer's,
-    // so the definer's block starts at merged offset 16.
-    let bytes = super::link_executable_with_runtime_multi(
-        &[&prog_main, &prog_pad, &prog_def],
-        Target::WindowsX64,
-        NativeOptions::default(),
-    )
-    .unwrap_or_else(|e| panic!("link cross-unit TLS rebased: {e}"));
+        // Link order places the pad TU's TLS (16 bytes) before the definer's,
+        // so the definer's block starts at merged offset 16.
+        let bytes = super::link_executable_with_runtime_multi(
+            &[&prog_main, &prog_pad, &prog_def],
+            Target::WindowsX64,
+            NativeOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("link cross-unit TLS rebased: {e}"));
 
-    // The pad pushes the definer's vars to offset >= 16, so at least one
-    // TEB-indexed `lea rd, [r10 + disp32]` must carry disp32 >= 16. The
-    // gs:[0x58] TEB load anchors the sequence; the pad's own accesses sit
-    // at offsets 0 and 8, so disp >= 16 is unique to the rebased extern.
-    const TEB_LOAD: &[u8] = &[0x65, 0x4C, 0x8B, 0x14, 0x25, 0x58, 0, 0, 0];
-    let mut rebased_lea = false;
-    let mut i = 0;
-    while i + TEB_LOAD.len() <= bytes.len() {
-        if &bytes[i..i + TEB_LOAD.len()] == TEB_LOAD {
-            // lea rd, [r10 + disp32]: REX.WB (0x49 or 0x4D) 8D ModRM disp32,
-            // ModRM mod=10 rm=010 -> (byte & 0xC7) == 0x82.
-            let mut j = i + TEB_LOAD.len();
-            let end = (j + 28).min(bytes.len().saturating_sub(7));
-            while j <= end {
-                if (bytes[j] == 0x49 || bytes[j] == 0x4D)
-                    && bytes[j + 1] == 0x8D
-                    && (bytes[j + 2] & 0xC7) == 0x82
-                {
-                    let disp = i32::from_le_bytes(bytes[j + 3..j + 7].try_into().unwrap());
-                    if disp >= 16 {
-                        rebased_lea = true;
+        // The pad pushes the definer's vars to offset >= 16, so at least one
+        // TEB-indexed `lea rd, [r10 + disp32]` must carry disp32 >= 16. The
+        // gs:[0x58] TEB load anchors the sequence; the pad's own accesses sit
+        // at offsets 0 and 8, so disp >= 16 is unique to the rebased extern.
+        const TEB_LOAD: &[u8] = &[0x65, 0x4C, 0x8B, 0x14, 0x25, 0x58, 0, 0, 0];
+        let mut rebased_lea = false;
+        let mut i = 0;
+        while i + TEB_LOAD.len() <= bytes.len() {
+            if &bytes[i..i + TEB_LOAD.len()] == TEB_LOAD {
+                // lea rd, [r10 + disp32]: REX.WB (0x49 or 0x4D) 8D ModRM disp32,
+                // ModRM mod=10 rm=010 -> (byte & 0xC7) == 0x82.
+                let mut j = i + TEB_LOAD.len();
+                let end = (j + 28).min(bytes.len().saturating_sub(7));
+                while j <= end {
+                    if (bytes[j] == 0x49 || bytes[j] == 0x4D)
+                        && bytes[j + 1] == 0x8D
+                        && (bytes[j + 2] & 0xC7) == 0x82
+                    {
+                        let disp = i32::from_le_bytes(bytes[j + 3..j + 7].try_into().unwrap());
+                        if disp >= 16 {
+                            rebased_lea = true;
+                        }
+                        break;
                     }
-                    break;
+                    j += 1;
                 }
-                j += 1;
             }
+            i += 1;
         }
-        i += 1;
-    }
-    assert!(
-        rebased_lea,
-        "expected a TEB-indexed `lea rd, [r10 + disp32]` with disp32 >= 16 (definer rebased past the pad)"
-    );
+        assert!(
+            rebased_lea,
+            "expected a TEB-indexed `lea rd, [r10 + disp32]` with disp32 >= 16 (definer rebased past the pad)"
+        );
 
-    let path = super::unique_temp_path("badc-pe-x64-test", "cross_unit_tls_rebased", ".exe");
-    {
-        let mut f = std::fs::File::create(&path).expect("create temp file");
-        f.write_all(&bytes).expect("write temp file");
-        f.sync_all().expect("sync temp file");
-    }
-    let outcome = run_pe(&path, &[]);
-    let _ = std::fs::remove_file(&path);
-    match outcome {
-        Some(Ok(o)) => assert_eq!(
-            o.status.code(),
-            Some(0),
-            "rebased cross-unit thread-local mismatch (failure bitmask in exit code); stderr: {}",
-            String::from_utf8_lossy(&o.stderr)
-        ),
-        Some(Err(e)) => panic!("run cross-unit TLS rebased: {e}"),
-        None => {}
-    }
+        let path = super::unique_temp_path("badc-pe-x64-test", "cross_unit_tls_rebased", ".exe");
+        {
+            let mut f = std::fs::File::create(&path).expect("create temp file");
+            f.write_all(&bytes).expect("write temp file");
+            f.sync_all().expect("sync temp file");
+        }
+        let outcome = run_pe(&path, &[]);
+        let _ = std::fs::remove_file(&path);
+        match outcome {
+            Some(Ok(o)) => assert_eq!(
+                o.status.code(),
+                Some(0),
+                "rebased cross-unit thread-local mismatch (failure bitmask in exit code); stderr: {}",
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Some(Err(e)) => panic!("run cross-unit TLS rebased: {e}"),
+            None => {}
+        }
+    })
 }
 
 #[test]
@@ -736,7 +738,7 @@ fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &
     let src =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let stem = name.trim_end_matches(".c");
-    build_and_run_with_options(&src, &format!("fixture-{stem}{suffix}"), &[name], opts)
+    build_and_run_with_options(&src, &format!("fixture-{stem}{suffix}"), &[], opts)
 }
 
 #[test]
@@ -745,11 +747,14 @@ fn fixture_parity() {
         eprintln!("skip fixture_parity: no PE runner on this host");
         return;
     }
-    let failures = super::parity_failures(NATIVE_PE_X64_FIXTURES, |name, expected| {
-        let outcome = build_and_run_fixture(name);
-        (!outcome.matches(*expected))
-            .then(|| format!("{name}: expected {expected}, got {outcome:?}"))
-    });
+    let failures = super::parity_failures(
+        &at_level(NATIVE_PE_X64_FIXTURES, false),
+        |name, expected| {
+            let outcome = build_and_run_fixture(name);
+            (!outcome.matches(*expected))
+                .then(|| format!("{name}: expected {expected}, got {outcome:?}"))
+        },
+    );
     assert!(
         failures.is_empty(),
         "{} of {} PE/x86_64 fixtures regressed:\n  {}",
@@ -781,23 +786,55 @@ fn atoi_negative_sign_extends() {
 
 #[test]
 fn fixture_parity_native_optimized() {
+    parity_under("-O", true, None);
+}
+
+/// The fixtures at both levels the way [`super::crowded`] compiles.
+#[test]
+fn fixture_parity_with_values_crowded_out() {
+    parity_under("-O0c", false, Some((4, 6)));
+    parity_under("-Oc", true, Some((4, 6)));
+}
+
+/// Every fixture at -O0 or -O, built under `label`, with the crowd bounds
+/// of `crowd` when it gives them.
+fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize)>) {
     if !host_can_run_pe() {
-        eprintln!("skip fixture_parity_native_optimized: no PE runner on this host");
+        eprintln!("skip fixture parity ({label}): no PE runner on this host");
         return;
     }
-    let opts = NativeOptions::new().with_optimize();
-    let failures = super::parity_failures(NATIVE_PE_X64_FIXTURES, |name, expected| {
-        let outcome = build_and_run_fixture_with_options(name, opts.clone(), "-O");
-        (!outcome.matches(*expected))
-            .then(|| format!("{name} (-O): expected {expected}, got {outcome:?}"))
-    });
+    let failures = failures_under(NATIVE_PE_X64_FIXTURES, label, optimize, crowd);
     assert!(
         failures.is_empty(),
-        "{} of {} PE/x86_64 fixtures regressed under -O:\n  {}",
+        "{} of {} PE/x86_64 fixtures regressed under {label}:\n  {}",
         failures.len(),
         NATIVE_PE_X64_FIXTURES.len(),
         failures.join("\n  ")
     );
+}
+
+/// The failures of `corpus` at -O0 or -O, built under `label`, with the
+/// crowd bounds of `crowd` when it gives them.
+fn failures_under(
+    corpus: &[(&str, i32)],
+    label: &'static str,
+    optimize: bool,
+    crowd: Option<(usize, usize)>,
+) -> Vec<String> {
+    let corpus = &at_level(corpus, optimize);
+    let opts = match optimize {
+        true => NativeOptions::new().with_optimize(),
+        false => NativeOptions::default(),
+    };
+    super::parity_failures(corpus, |name, expected| {
+        let build = || build_and_run_fixture_with_options(name, opts.clone(), label);
+        let outcome = match crowd {
+            Some(bounds) => super::crowded(bounds, build),
+            None => build(),
+        };
+        (!outcome.matches(*expected))
+            .then(|| format!("{name} ({label}): expected exit {expected}, got {outcome:?}"))
+    })
 }
 
 /// [`BADC_FIXTURES`], at -O0 and -O.

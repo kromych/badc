@@ -92,7 +92,7 @@ pub(crate) fn is_asm_branch_expr(s: &str) -> bool {
     if !s
         .bytes()
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'.')
+        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'.' | b'"'))
     {
         return false;
     }
@@ -264,9 +264,8 @@ pub(crate) fn expand_template_uniq(text: &str) -> Option<alloc::string::String> 
 /// returning the concatenated little-endian bytes, or `None` when any piece is
 /// a mnemonic the caller must encode itself. A piece is raw bytes when it is a
 /// run of 2-hex-digit tokens (`CC C3 90`) or a `.byte` / `.word` / `.long` /
-/// `.quad` directive of integer constants. Arch-neutral so both backends emit
-/// raw-byte asm identically.
-pub(crate) fn parse_raw_template(template: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+/// `.quad` directive of integer constants, at the architecture's widths.
+pub(crate) fn parse_raw_template(template: &[u8], aarch64: bool) -> Option<alloc::vec::Vec<u8>> {
     let text = core::str::from_utf8(template).ok()?;
     let mut out = alloc::vec::Vec::new();
     let mut any = false;
@@ -276,7 +275,7 @@ pub(crate) fn parse_raw_template(template: &[u8]) -> Option<alloc::vec::Vec<u8>>
             continue;
         }
         any = true;
-        out.extend_from_slice(&parse_raw_piece(piece)?);
+        out.extend_from_slice(&parse_raw_piece(piece, aarch64)?);
     }
     any.then_some(out)
 }
@@ -286,33 +285,30 @@ pub(crate) fn parse_raw_template(template: &[u8]) -> Option<alloc::vec::Vec<u8>>
 /// the name is internal and cannot collide with a source directive.
 pub(crate) const INST_BYTES_DIRECTIVE: &str = ".c5_inst_bytes";
 
-/// Element width of a `.byte`-family data directive keyword, or `None`.
-pub(crate) fn data_directive_width(tok: &str) -> Option<usize> {
+/// Element width of a `.byte`-family data directive keyword for the
+/// architecture, or `None`. `.word` is 2 bytes on x86 and 4 on
+/// AArch64, which also names 8 bytes `.xword` and `.dword`; `.value` is
+/// x86's alone.
+pub(crate) fn data_directive_width(tok: &str, aarch64: bool) -> Option<usize> {
     Some(match tok {
         ".byte" | INST_BYTES_DIRECTIVE => 1,
-        ".word" | ".2byte" | ".short" | ".hword" => 2,
+        ".2byte" | ".short" | ".hword" => 2,
+        ".word" if aarch64 => 4,
+        ".word" | ".value" if !aarch64 => 2,
         ".long" | ".4byte" | ".int" => 4,
         ".quad" | ".8byte" => 8,
+        ".xword" | ".dword" if aarch64 => 8,
         ".octa" => 16,
         _ => return None,
     })
-}
-
-/// [`data_directive_width`] with x86's `.value`, a 2-byte element that
-/// architecture alone defines.
-pub(crate) fn x86_data_directive_width(tok: &str) -> Option<usize> {
-    match tok {
-        ".value" => Some(2),
-        _ => data_directive_width(tok),
-    }
 }
 
 /// The mapping class a `.byte`-family directive keyword lays down, or
 /// `None` when the keyword is not one. This is the keyword-level form of
 /// the rule [`step_map_state`] applies to a parsed section item: `.inst`
 /// assembles to instructions, every other data directive to data.
-pub(crate) fn data_directive_class(tok: &str) -> Option<MapClass> {
-    data_directive_width(tok).map(|_| {
+pub(crate) fn data_directive_class(tok: &str, aarch64: bool) -> Option<MapClass> {
+    data_directive_width(tok, aarch64).map(|_| {
         if tok == INST_BYTES_DIRECTIVE {
             MapClass::Code
         } else {
@@ -321,8 +317,8 @@ pub(crate) fn data_directive_class(tok: &str) -> Option<MapClass> {
     })
 }
 
-fn parse_raw_piece(piece: &str) -> Option<alloc::vec::Vec<u8>> {
-    let width = data_directive_width(piece.split_whitespace().next()?);
+fn parse_raw_piece(piece: &str, aarch64: bool) -> Option<alloc::vec::Vec<u8>> {
+    let width = data_directive_width(piece.split_whitespace().next()?, aarch64);
     if let Some(w) = width {
         let args = piece[piece.find(char::is_whitespace)?..].trim();
         let mut out = alloc::vec::Vec::new();
@@ -397,7 +393,10 @@ mod size_suffix_tests {
 
 #[cfg(test)]
 mod raw_template_tests {
-    use super::parse_raw_template;
+    /// The x86 reading of a template.
+    fn parse_raw_template(template: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+        super::parse_raw_template(template, false)
+    }
 
     #[test]
     fn bare_hex_and_directives() {
@@ -419,6 +418,27 @@ mod raw_template_tests {
         assert_eq!(parse_raw_template(b".byte 144").unwrap(), [0x90]);
         // Mixed directive + hex-run pieces concatenate.
         assert_eq!(parse_raw_template(b".byte 0x90; 90").unwrap(), [0x90, 0x90]);
+    }
+
+    /// The AArch64 data directives: `.word` is 4 bytes there and 2 on x86,
+    /// `.xword` and `.dword` are 8 and AArch64's alone, `.value` is x86's.
+    #[test]
+    fn element_widths_follow_the_architecture() {
+        use super::data_directive_width as width;
+        let arm = |t: &[u8]| super::parse_raw_template(t, true);
+        assert_eq!(arm(b".word 0x1234").unwrap(), [0x34, 0x12, 0, 0]);
+        assert_eq!(arm(b".xword 7; .dword 1").unwrap().len(), 16);
+        assert_eq!(arm(b".hword 0x1234").unwrap(), [0x34, 0x12]);
+        for (tok, x86, a64) in [
+            (".word", Some(2), Some(4)),
+            (".xword", None, Some(8)),
+            (".dword", None, Some(8)),
+            (".value", Some(2), None),
+            (".quad", Some(8), Some(8)),
+            (".long", Some(4), Some(4)),
+        ] {
+            assert_eq!((width(tok, false), width(tok, true)), (x86, a64), "{tok}");
+        }
     }
 
     #[test]

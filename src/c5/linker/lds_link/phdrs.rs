@@ -205,6 +205,23 @@ impl<'a> LdsLinker<'a> {
                 ));
             }
         }
+        // PT_TLS over all allocated SHF_TLS sections (`.tdata`, `.tbss`).
+        let tls_members: Vec<usize> = emit_order
+            .iter()
+            .copied()
+            .filter(|&oi| self.outs[oi].alloc && self.outs[oi].flags & SHF_TLS != 0)
+            .collect();
+        if !tls_members.is_empty() {
+            segs.push((
+                Elf64Phdr {
+                    p_type: PT_TLS,
+                    p_flags: PF_R,
+                    p_align: 1,
+                    ..Default::default()
+                },
+                tls_members,
+            ));
+        }
         segs.push((
             Elf64Phdr {
                 p_type: PT_GNU_STACK,
@@ -262,6 +279,12 @@ impl<'a> LdsLinker<'a> {
             let writable = o.flags & SHF_WRITE != 0;
             let code = o.flags & SHF_EXECINSTR != 0;
             let nobits = o.shtype == SHT_NOBITS;
+            // Zero-fill TLS (`.tbss`) belongs only to `PT_TLS`, never
+            // `PT_LOAD`, so it neither inflates `PT_LOAD.p_memsz` nor creates
+            // a NOBITS gap before subsequent file-backed sections.
+            if nobits && o.flags & SHF_TLS != 0 {
+                continue;
+            }
             let bias = o.lma.wrapping_sub(o.addr);
             let same_page = prev_end.saturating_sub(1) & !(page - 1) == o.addr & !(page - 1);
             let protection_change = (writable && !cur_writable) || code != cur_code;

@@ -634,6 +634,22 @@ pub(super) fn emit_x86_simd_val(
         Form::V | Form::VI => {
             let a = vector(code, 0, src_x)?;
             let w = work(None);
+            if frame.wide_regs
+                && !matches!(row.sem, simd::Sem::Float(_, _, true))
+                && let Some(m) = super::asm::vex_mnemonic(row.mnem)
+            {
+                let ops: &[Concrete] = if row.form == Form::V {
+                    &[xmm(a), xmm(w)]
+                } else {
+                    &[imm8, xmm(a), xmm(w)]
+                };
+                let mut probe = code.probe();
+                if encode_named(&mut probe, row.mnem, true, m, ops).is_ok() {
+                    code.append(probe);
+                    mirror_v128_dst(code, dst, Reg(w), frame);
+                    return Ok(());
+                }
+            }
             // A scalar form keeps the operand's other lanes.
             if matches!(row.sem, simd::Sem::Float(_, _, true)) {
                 into(code, 0, w)?;
@@ -646,6 +662,41 @@ pub(super) fn emit_x86_simd_val(
             w
         }
         Form::Shift => {
+            let a_peek = place(0);
+            let w = work(None);
+            if (frame.wide_regs || a_peek != Place::FpReg(w))
+                && let Some(m) = super::asm::vex_mnemonic(row.mnem)
+            {
+                let a = vector(code, 0, src_x)?;
+                let mut probe = code.probe();
+                let ok = match imm {
+                    Some(_) => {
+                        encode_named(&mut probe, row.mnem, true, m, &[imm8, xmm(a), xmm(w)]).is_ok()
+                    }
+                    None => {
+                        let c_opt = materialize_int(&mut probe, place(1), S0, frame);
+                        if let Some(c) = c_opt {
+                            let cnt_x = if a == src_x { dst_x } else { src_x };
+                            emit_vmovq_xmm_r(&mut probe, Reg(cnt_x), c);
+                            encode_named(
+                                &mut probe,
+                                row.mnem,
+                                true,
+                                m,
+                                &[xmm(cnt_x), xmm(a), xmm(w)],
+                            )
+                            .is_ok()
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if ok {
+                    code.append(probe);
+                    mirror_v128_dst(code, dst, Reg(w), frame);
+                    return Ok(());
+                }
+            }
             let w = work(None);
             into(code, 0, w)?;
             match imm {
@@ -756,6 +807,8 @@ pub(super) fn emit_intrinsic(
         I::SetjmpAArch64 | I::LongjmpAArch64 => {
             fail("intrinsic: AArch64 setjmp / longjmp on non-AArch64 target")
         }
+        I::CoroInit => emit_coro_init(code, args, alloc, frame, abi),
+        I::CoroSwitch => emit_coro_switch(code, args, alloc, frame, abi),
         // fma / fmaf lower to Inst::Fma at the call site.
         I::Fma | I::Fmaf => fail("intrinsic: fma / fmaf lower to Inst::Fma, not Inst::Intrinsic"),
         // `ud2`: #UD, execution does not continue past it.
@@ -804,7 +857,7 @@ pub(super) fn emit_intrinsic(
             if args.len() != 1 {
                 return fail("unary FP intrinsic: expected 1 arg");
             }
-            emit_fp_unary(code, dst, v, args[0], intrinsic, alloc, frame)
+            emit_fp_unary(code, dst, v, args[0], intrinsic, func, alloc, frame)
         }
         // `__builtin_frame_address(0)`: the frame pointer. A level above 0
         // reaches here as this plus a load chain.
@@ -902,7 +955,7 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::FuncletFrame
         | I::EstablisherFrame => true,
         // rsp moves for the rest of the function.
-        I::Alloca | I::AllocaSave | I::AllocaRestore => true,
+        I::Alloca | I::AllocaSave | I::AllocaRestore | I::CoroInit | I::CoroSwitch => true,
         // A pool register is borrowed around a push / pop.
         I::VaCopy => abi.sysv_host_variadic(),
         I::Divq128 => true,
@@ -1302,34 +1355,36 @@ fn emit_mem_operand_insn(
     if addr.0 != s0.0 {
         super::encode::emit_mov_rr(code, s0, addr);
     }
-    let (opc, reg_field, name): (&[u8], u8, &str) = match intrinsic {
-        I::X87StoreControlWord => (&[0xD9], 7, "fnstcw"),
-        I::X87LoadControlWord => (&[0xD9], 5, "fldcw"),
-        I::X86FxSave => (&[0x0F, 0xAE], 0, "fxsave"),
-        I::X86FxRestore => (&[0x0F, 0xAE], 1, "fxrstor"),
-        I::X86Sgdt => (&[0x0F, 0x01], 0, "sgdt"),
-        I::X86Sidt => (&[0x0F, 0x01], 1, "sidt"),
-        I::X86Lgdt => (&[0x0F, 0x01], 2, "lgdt"),
-        I::X86Lidt => (&[0x0F, 0x01], 3, "lidt"),
-        I::X86Sldt => (&[0x0F, 0x00], 0, "sldtw"),
-        I::X86Str => (&[0x0F, 0x00], 1, "strw"),
-        I::X86Lldt => (&[0x0F, 0x00], 2, "lldtw"),
-        _ => (&[0x0F, 0xAE], 7, "clflush"),
+    // The descriptor-table selectors are words in memory.
+    let (name, word) = match intrinsic {
+        I::X87StoreControlWord => ("fnstcw", false),
+        I::X87LoadControlWord => ("fldcw", false),
+        I::X86FxSave => ("fxsave", false),
+        I::X86FxRestore => ("fxrstor", false),
+        I::X86Sgdt => ("sgdt", false),
+        I::X86Sidt => ("sidt", false),
+        I::X86Lgdt => ("lgdt", false),
+        I::X86Lidt => ("lidt", false),
+        I::X86Sldt => ("sldt", true),
+        I::X86Str => ("str", true),
+        I::X86Lldt => ("lldt", true),
+        _ => ("clflush", false),
     };
-    let at = code.len();
-    if s0.0 >= 8 {
-        code.push(0x41);
-    }
-    code.extend_from_slice(opc);
-    // rm 100 takes a SIB byte, and rm 101 with mod 00 is rip-relative, so
-    // that base takes mod 01 and a zero displacement.
-    match s0.0 & 7 {
-        4 => code.extend_from_slice(&[(reg_field << 3) | 0x04, 0x24]),
-        5 => code.extend_from_slice(&[0x40 | (reg_field << 3) | 0x05, 0]),
-        lo => code.push((reg_field << 3) | lo),
-    }
-    code.describe(at, || alloc::format!("{name} {}", t::mem_at(s0.0, 0)));
-    Ok(())
+    use crate::c5::ir::AsmRegSize;
+    let size = if word {
+        AsmRegSize::Word
+    } else {
+        AsmRegSize::Quad
+    };
+    let mem = super::asm::Concrete::Mem {
+        base: s0.0,
+        index: None,
+        scale: 1,
+        disp: 0,
+        size,
+    };
+    let m = super::asm::mnemonic_by_name(name).unwrap_or(super::asm::Mnemonic::Table(name));
+    encode_named(code, name, false, m, &[mem]).or_else(fail)
 }
 
 /// Unsigned 128/64 division (`udiv_qrnnd`): `div` reads rdx:rax = n1:n0
@@ -1502,7 +1557,7 @@ pub(super) fn emit_mzero(
         _ => emit_mi(code, Mnem::Mov, w as u8, base, off, 0),
     };
     match xmm {
-        Some(x) if vex => super::encode::emit_vxorps_ymm(code, x),
+        Some(x) if vex => super::encode::emit_vxorps_zero(code, x),
         Some(x) => emit_xorps(code, x, x),
         None => {}
     }
@@ -1736,7 +1791,9 @@ pub(super) fn emit_mcpy(
 /// spill slot's rsp offset is the unshifted one.
 fn write_atomic_result(code: &mut CodeBuf, dst: Place, src: Reg, frame: Frame) {
     super::ssa::emit_common::write_atomic_result(
-        &super::ssa::emit_common::X64Backend,
+        &super::ssa::emit_common::X64Backend {
+            wide_regs: frame.wide_regs,
+        },
         code,
         dst,
         src.0,
@@ -1915,7 +1972,13 @@ pub(super) fn emit_atomic_rmw(
             Op::Or => Mnem::Or,
             _ => Mnem::Xor,
         };
-        if alloc.imm_store.get(v as usize).copied().unwrap_or(false) {
+        if alloc
+            .folded
+            .imm_store
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             let Some(imm) =
                 crate::c5::codegen::ssa::reg_alloc::atomic_immediate(func, value, width)
             else {
@@ -2150,14 +2213,17 @@ fn encode_masked(
     ops: &[super::asm::Concrete],
     zeroing: bool,
 ) -> Emit {
-    let lead_imm = matches!(ops.first(), Some(super::asm::Concrete::Imm(_)));
-    let Some(mut f) = super::evex::op(mnem, lead_imm) else {
+    let Some((name, width)) = super::simd::evex_mnemonic(mnem) else {
         return fail(alloc::format!("x86 simd: `{mnem}` has no EVEX form"));
     };
-    (f.mask, f.zeroing) = (1, zeroing);
+    let decor = super::simd::Decor {
+        mask: 1,
+        zeroing,
+        bcast: 0,
+    };
+    let m = super::asm::Mnemonic::Avx512 { name, decor, width };
     let at = code.len();
-    super::asm::encode(code, 8, super::asm::Mnemonic::Evex(f), None, ops)
-        .or_else(|e| fail(alloc::format!("x86 simd: {e}")))?;
+    super::asm::encode(code, 8, m, None, ops).or_else(|e| fail(alloc::format!("x86 simd: {e}")))?;
     code.describe(at, || {
         let z = if zeroing { " {z}" } else { "" };
         alloc::format!("{} {{%k1}}{z}", t::att(mnem, ops))
@@ -2232,9 +2298,12 @@ pub(super) fn encode_wide(
         .iter()
         .any(|o| matches!(*o, Concrete::Reg { reg, .. } if super::evex::reg_needs_evex(reg)));
     let m = if zmm {
-        let lead_imm = matches!(ops.first(), Some(Concrete::Imm(_)));
-        match super::evex::op(mnem, lead_imm) {
-            Some(f) => Mnemonic::Evex(f),
+        match super::simd::evex_mnemonic(mnem) {
+            Some((name, width)) => Mnemonic::Avx512 {
+                name,
+                decor: super::simd::Decor::default(),
+                width,
+            },
             None => return fail(alloc::format!("x86 simd: `{mnem}` has no EVEX form")),
         }
     } else {
@@ -2829,8 +2898,18 @@ pub(super) fn emit_vec_extract(
         let Some(dd) = fp_or_spill_dst(dst, frame) else {
             return fail("VecExtract: dst not fp reg / spill");
         };
-        // A scalar reads only its low bits: the low lane in place is it.
-        if loff == 0 && x == dd.0 && matches!(dst, Place::FpReg(_)) {
+        // A scalar reads only its low bits: the low lane in place is it,
+        // and to another register is a `vmovaps` / `vmovapd` rename.
+        if loff == 0 {
+            if x != dd.0 {
+                let mov = if kind == LoadKind::F64 {
+                    "vmovapd"
+                } else {
+                    "vmovaps"
+                };
+                encode_wide(code, mov, &[wide_reg(16, x), wide_reg(16, dd.0)])?;
+            }
+            mirror_fp_dst(code, dst, dd, frame);
             return Ok(());
         }
         let ops = match kind {
@@ -2904,7 +2983,11 @@ pub(super) fn emit_vec_const(
         encode_wide(code, "vpxor", &[r, r, r])?;
     } else if lane == mask {
         let w = wide_reg(full, rd);
-        encode_wide(code, "vpcmpeqd", &[w, w, w])?;
+        if full == 64 || super::evex::reg_needs_evex(rd) {
+            encode_wide(code, "vpternlogd", &[Concrete::Imm(0xFF), w, w, w])?;
+        } else {
+            encode_wide(code, "vpcmpeqd", &[w, w, w])?;
+        }
     } else if bytes == 8 && bits == 64 {
         // One lane fills the vector: `vmovq` clears the bits above it.
         super::encode::emit_mov_r_imm64(code, s1, lane as i64);
@@ -3044,10 +3127,16 @@ pub(super) fn emit_vec_insert(
         }
         let base = match place_of(alloc, vec) {
             Place::None => rd,
-            b => match materialize_wide(code, w, b, Reg(sa), frame) {
-                Some(r) => r.0,
-                None => return fail("VecInsert: vector has no place"),
-            },
+            b => {
+                let got = match alloc.scalar_as_vector(vec) {
+                    true => materialize_fp(code, b, Reg(sa), frame),
+                    false => materialize_wide(code, w, b, Reg(sa), frame),
+                };
+                match got {
+                    Some(r) => r.0,
+                    None => return fail("VecInsert: vector has no place"),
+                }
+            }
         };
         let mnem = if bytes == 64 {
             "vinserti32x4"
@@ -3180,11 +3269,15 @@ fn emit_vec_insert_gpr(
     if blank != Some(true) && !matches!(base, Place::None) {
         let got = match (w, bytes) {
             (_, 8) => materialize_fp(code, base, Reg(rd), frame),
+            _ if alloc.scalar_as_vector(vec) => materialize_fp(code, base, Reg(rd), frame),
             (VecWidth::V128, _) => materialize_v128(code, base, Reg(rd), frame),
             _ => materialize_wide(code, w, base, Reg(rd), frame),
         };
         match got {
             Some(r) if r.0 == rd => {}
+            Some(r) if (w == VecWidth::V128 || bytes == 8) && frame.wide_regs => {
+                encode_wide(code, "vmovdqa", &[wide_reg(16, r.0), wide_reg(16, rd)])?;
+            }
             Some(r) if w == VecWidth::V128 || bytes == 8 => emit_movapd_xmm_xmm(code, Reg(rd), r),
             Some(r) => emit_wide_mov(code, w, Reg(rd), r),
             None => return fail("VecInsert: vector has no place"),
@@ -3213,5 +3306,182 @@ fn emit_vec_insert_gpr(
         encode_wide(code, mnem, &ops)?;
     }
     mirror(code, rd);
+    Ok(())
+}
+
+/// Initialize a 288-byte x86-64 coroutine context at `args[0]` (`ctx`)
+/// pointing at `args[1]` (`entry_fn`) with stack inside `[args[2], args[2] + args[3])`.
+/// Offsets: 0..56 rbx, rbp, r12..r15, rsp; 56 resume address; on Win64
+/// 64 rdi, 72 rsi, 80..240 xmm6..xmm15, 256 and 264 the TEB stack base
+/// and limit; 240 MXCSR and 244 the x87 control word.
+fn emit_coro_init(
+    code: &mut CodeBuf,
+    args: &[u32],
+    alloc: &Allocation,
+    frame: Frame,
+    abi: super::Abi,
+) -> Emit {
+    if args.len() != 4 {
+        return fail("CoroInit: expected 4 args");
+    }
+    let t0 = scratch(code, S0);
+    let Some(work_r) = materialize_int(code, place_of(alloc, args[2]), S0, frame) else {
+        return fail("CoroInit: workspace not int reg / spill");
+    };
+    if work_r != t0 {
+        emit_mov_rr(code, t0, work_r);
+    }
+    let Some(size_r) = materialize_int(code, place_of(alloc, args[3]), S1, frame) else {
+        return fail("CoroInit: size not int reg / spill");
+    };
+    emit_rr(code, Mnem::Add, 8, t0, size_r);
+    emit_ri(code, Mnem::And, 8, t0, -16);
+    // Align rsp to 16n + 8 on entry (fake return address) plus 32B Win64 shadow space.
+    emit_ri(code, Mnem::Sub, 8, t0, 40);
+    let t1 = scratch(code, S1);
+    emit_mov_r_imm64(code, t1, 0);
+    emit_mov_mem_r(code, t0, 0, t1);
+
+    let Some(ctx_r) = materialize_int(code, place_of(alloc, args[0]), S1, frame) else {
+        return fail("CoroInit: ctx not int reg / spill");
+    };
+    if ctx_r != t1 {
+        emit_mov_rr(code, t1, ctx_r);
+    }
+    emit_mov_mem_r(code, t1, 48, t0);
+    emit_mov_r_imm64(code, t0, 0);
+    for off in [0i32, 8, 16, 24, 32, 40, 64, 72] {
+        emit_mov_mem_r(code, t1, off, t0);
+    }
+    if abi.shadow_space > 0 {
+        for off in (80i32..240).step_by(8) {
+            emit_mov_mem_r(code, t1, off, t0);
+        }
+    }
+    // A new context starts with the creator's floating-point control state,
+    // and on Win64 with its workspace as the stack the TEB describes.
+    super::encode::emit_fp_control(code, "stmxcsr", t1, 240);
+    super::encode::emit_fp_control(code, "fnstcw", t1, 244);
+    if abi.teb_stack_bounds() {
+        let Some(work_r) = materialize_int(code, place_of(alloc, args[2]), S0, frame) else {
+            return fail("CoroInit: workspace not int reg / spill");
+        };
+        emit_mov_mem_r(code, t1, 264, work_r);
+        let t0 = scratch(code, S0);
+        if work_r != t0 {
+            emit_mov_rr(code, t0, work_r);
+        }
+        let Some(size_r) = materialize_int(code, place_of(alloc, args[3]), S1, frame) else {
+            return fail("CoroInit: size not int reg / spill");
+        };
+        emit_rr(code, Mnem::Add, 8, t0, size_r);
+        let Some(ctx_r) = materialize_int(code, place_of(alloc, args[0]), S1, frame) else {
+            return fail("CoroInit: ctx not int reg / spill");
+        };
+        emit_mov_mem_r(code, ctx_r, 256, t0);
+    }
+    let Some(ctx_r) = materialize_int(code, place_of(alloc, args[0]), S1, frame) else {
+        return fail("CoroInit: ctx not int reg / spill");
+    };
+    let Some(entry_r) = materialize_int(code, place_of(alloc, args[1]), S0, frame) else {
+        return fail("CoroInit: entry not int reg / spill");
+    };
+    emit_mov_mem_r(code, ctx_r, 56, entry_r);
+    Ok(())
+}
+
+/// Switch from x86-64 coroutine context `args[0]` (`from_ctx`) to `args[1]` (`to_ctx`).
+fn emit_coro_switch(
+    code: &mut CodeBuf,
+    args: &[u32],
+    alloc: &Allocation,
+    frame: Frame,
+    abi: super::Abi,
+) -> Emit {
+    if args.len() != 2 {
+        return fail("CoroSwitch: expected 2 args");
+    }
+    let t0 = scratch(code, S0);
+    let Some(from_r) = materialize_int(code, place_of(alloc, args[0]), S0, frame) else {
+        return fail("CoroSwitch: from_ctx not int reg / spill");
+    };
+    if from_r != t0 {
+        emit_mov_rr(code, t0, from_r);
+    }
+    let t1 = scratch(code, S1);
+    let Some(to_r) = materialize_int(code, place_of(alloc, args[1]), S1, frame) else {
+        return fail("CoroSwitch: to_ctx not int reg / spill");
+    };
+    if to_r != t1 {
+        emit_mov_rr(code, t1, to_r);
+    }
+    let tmp = if t0 != Reg::RAX && t1 != Reg::RAX {
+        Reg::RAX
+    } else if t0 != Reg::RCX && t1 != Reg::RCX {
+        Reg::RCX
+    } else {
+        Reg::RDX
+    };
+    let is_win64 = abi.shadow_space > 0;
+    let gprs = [
+        (Reg::RBX, 0i32),
+        (Reg::RBP, 8),
+        (Reg::R12, 16),
+        (Reg::R13, 24),
+        (Reg::R14, 32),
+        (Reg::R15, 40),
+        (Reg::RSP, 48),
+    ];
+    for &(r, off) in &gprs {
+        emit_mov_mem_r(code, t0, off, r);
+    }
+    super::encode::emit_fp_control(code, "stmxcsr", t0, 240);
+    super::encode::emit_fp_control(code, "fnstcw", t0, 244);
+    if is_win64 {
+        emit_mov_mem_r(code, t0, 64, Reg::RDI);
+        emit_mov_mem_r(code, t0, 72, Reg::RSI);
+        for i in 0..10u8 {
+            emit_movups_mem_xmm(code, t0, 80 + i32::from(i) * 16, Reg(6 + i));
+        }
+    }
+    if abi.teb_stack_bounds() {
+        // NT_TIB StackBase and StackLimit.
+        for (teb, off) in [(8, 256), (16, 264)] {
+            super::encode::emit_mov_gs(code, false, tmp, teb);
+            emit_mov_mem_r(code, t0, off, tmp);
+        }
+    }
+    let lea_at = code.len();
+    super::encode::emit_lea_r_rip32(code, tmp, 0);
+    let lea_end = code.len();
+    emit_mov_mem_r(code, t0, 56, tmp);
+
+    for &(r, off) in &gprs {
+        emit_mov_r_mem(code, r, t1, off);
+    }
+    super::encode::emit_fp_control(code, "ldmxcsr", t1, 240);
+    super::encode::emit_fp_control(code, "fldcw", t1, 244);
+    if is_win64 {
+        emit_mov_r_mem(code, Reg::RDI, t1, 64);
+        emit_mov_r_mem(code, Reg::RSI, t1, 72);
+        for i in 0..10u8 {
+            emit_movups_xmm_mem(code, Reg(6 + i), t1, 80 + i32::from(i) * 16);
+        }
+    }
+    if abi.teb_stack_bounds() {
+        for (teb, off) in [(8, 256), (16, 264)] {
+            emit_mov_r_mem(code, tmp, t1, off);
+            super::encode::emit_mov_gs(code, true, tmp, teb);
+        }
+    }
+    emit_mov_r_mem(code, tmp, t1, 56);
+    super::encode::emit_jmp_r(code, tmp);
+    let end = code.len();
+    if abi.hardening.cf_protection_branch {
+        super::encode::emit_endbr64(code);
+    }
+    let disp = (end - lea_end) as i32;
+    code[lea_at + 3..lea_at + 7].copy_from_slice(&disp.to_le_bytes());
+    code.note_branch();
     Ok(())
 }

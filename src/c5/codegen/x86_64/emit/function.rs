@@ -20,7 +20,9 @@ fn emit_phi_predecessor_moves(
     begin_site(code, plan);
     let (hold, stage) = move_scratch(code, staged);
     let moved = super::ssa::emit_common::emit_phi_predecessor_moves(
-        &super::ssa::emit_common::X64Backend,
+        &super::ssa::emit_common::X64Backend {
+            wide_regs: frame.wide_regs,
+        },
         code,
         self_block,
         func,
@@ -63,15 +65,8 @@ fn edge_plan(
     let reg = |v: super::super::ir::ValueId| int_reg(place_of(alloc, v)).map_or(0u16, |r| 1 << r.0);
     let mut moved = 0u16;
     for s in succs {
-        for id in func.blocks[s as usize].inst_range.clone() {
-            let Inst::Phi { incoming, .. } = &func.insts[id as usize] else {
-                break;
-            };
-            for &(p, src) in incoming {
-                if p == b {
-                    moved |= reg(id) | reg(src);
-                }
-            }
+        for (id, src, _) in super::ssa::emit_common::edge_phis(func, alloc, b, s) {
+            moved |= reg(id) | reg(src);
         }
     }
     let end = masks.block_end[b as usize];
@@ -91,7 +86,9 @@ fn schedule_place_moves(
     stage: Reg,
 ) -> super::ssa::emit_common::Emit {
     super::ssa::emit_common::schedule_place_moves(
-        &super::ssa::emit_common::X64Backend,
+        &super::ssa::emit_common::X64Backend {
+            wide_regs: frame.wide_regs,
+        },
         code,
         moves,
         frame,
@@ -117,7 +114,11 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     const ARCH: &'static str = "x86_64";
     type Frame = Frame;
     fn fp_reg_mov(&self, code: &mut CodeBuf, dst: u8, src: u8) {
-        emit_movapd_xmm_xmm(code, Reg(dst), Reg(src));
+        if self.wide_regs {
+            super::encode::emit_vmovaps_xmm_xmm(code, Reg(dst), Reg(src));
+        } else {
+            emit_movapd_xmm_xmm(code, Reg(dst), Reg(src));
+        }
     }
     fn fp_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
@@ -143,7 +144,11 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
         emit_vmovq_xmm_r(code, Reg(dst), Reg(scratch));
     }
     fn v128_reg_mov(&self, code: &mut CodeBuf, dst: u8, src: u8) {
-        emit_movapd_xmm_xmm(code, Reg(dst), Reg(src));
+        if self.wide_regs {
+            super::encode::emit_vmovaps_xmm_xmm(code, Reg(dst), Reg(src));
+        } else {
+            emit_movapd_xmm_xmm(code, Reg(dst), Reg(src));
+        }
     }
     fn v128_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         let (sb, off) = v128_spill_addr(frame, slot);
@@ -192,7 +197,11 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     /// +0.0 by a zeroing xor; the rest through `stage`.
     fn fp_reg_load_const(&self, code: &mut CodeBuf, dst: u8, stage: u8, bits: i64, is_f64: bool) {
         if bits == 0 {
-            emit_xorps(code, Reg(dst), Reg(dst));
+            if self.wide_regs {
+                super::encode::emit_vxorps_zero(code, Reg(dst));
+            } else {
+                emit_xorps(code, Reg(dst), Reg(dst));
+            }
         } else {
             self.int_reg_load_imm(code, stage, bits);
             self.fp_reg_from_int_reg(code, dst, stage, is_f64);
@@ -202,7 +211,11 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
         // `movq xmm, r` copies all 64 bits; for an f32 the constant occupies
         // the low 32 (the immediate load zero-extends), which a scalar-single
         // op reads, so one form serves both widths.
-        emit_movq_xmm_r(code, Reg(dst), Reg(src));
+        if self.wide_regs {
+            super::encode::emit_vmovq_xmm_r(code, Reg(dst), Reg(src));
+        } else {
+            emit_movq_xmm_r(code, Reg(dst), Reg(src));
+        }
     }
 }
 
@@ -279,6 +292,7 @@ pub(crate) fn emit_function(
     (sibling_calls, red_zone): (bool, bool),
     padding: super::super::BranchPadding,
 ) -> Emit {
+    alloc.prepare_emit(func, target);
     let abi = {
         let mut a = target.abi_for(func.conv);
         a.sibling_calls = sibling_calls;
@@ -413,6 +427,7 @@ pub(crate) fn emit_function(
             repeat_tests,
             early_exit.as_ref(),
         );
+        let clear_upper = upper_clears(func, alloc, frame.wide_regs, &plan);
         let endbr_targets = if abi.hardening.cf_protection_branch {
             plan.landing_pads(func)
         } else {
@@ -450,7 +465,6 @@ pub(crate) fn emit_function(
             start: entry_mark.code,
             out,
             fcx,
-            ret_tags,
             tail_calls: tail_calls.clone(),
             entry,
             early_exit,
@@ -464,6 +478,7 @@ pub(crate) fn emit_function(
             flag_steps: steps,
             plan,
             block_offsets: alloc::vec![0; func.blocks.len()],
+            upper: clear_upper,
             branch_fixups: Vec::new(),
             branch_short: Vec::new(),
             seh_placed: Vec::new(),
@@ -506,7 +521,6 @@ fn repeated_blocks(func: &FunctionSsa) -> Vec<bool> {
 /// accesses read, as their base; an instruction that emits nothing reads
 /// nothing.
 fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
-    use super::super::ir::NO_VALUE;
     let n = func.insts.len();
     let mut only = alloc::vec![false; n];
     let mut read = alloc::vec![false; n];
@@ -523,7 +537,7 @@ fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
     for (u, inst) in func.insts.iter().enumerate() {
         // A phi emits nothing, but its predecessors' exit moves read its operands.
         if !matches!(inst, Inst::Phi { .. })
-            && super::ssa::emit_common::inst_emits_nothing(inst, u as u32, alloc)
+            && super::ssa::emit_common::inst_emits_nothing(func, u as u32, alloc)
         {
             continue;
         }
@@ -562,9 +576,6 @@ fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
     }
     for block in &func.blocks {
         block.terminator.for_each_operand(&mut other);
-        if block.exit_acc != NO_VALUE {
-            other(block.exit_acc);
-        }
     }
     only.iter().zip(&read).map(|(&o, &r)| o && r).collect()
 }
@@ -573,7 +584,6 @@ fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
 struct FnEmit<'a, 'b> {
     out: Out<'a, 'b>,
     fcx: FnCtx<'b>,
-    ret_tags: &'b alloc::collections::BTreeMap<usize, i64>,
     /// Per block, the call it ends in as a tail call.
     tail_calls: Vec<Option<TailCall<'b>>>,
     entry: super::FunctionEntry,
@@ -605,6 +615,8 @@ struct FnEmit<'a, 'b> {
     /// passes have to write the same branches.
     plan: super::ssa::block_plan::BlockPlan,
     block_offsets: Vec<usize>,
+    /// Where the upper halves are cleared and may be dirty ([`upper_clears`]).
+    upper: UpperClears,
     branch_fixups: Vec<BranchFixup>,
     /// Per recorded branch, whether the layout pass chose the rel8 form;
     /// empty on the first pass.
@@ -837,7 +849,7 @@ impl FnEmit<'_, '_> {
     /// parallel copy when their integer / spill homes are distinct;
     /// otherwise, and for every other read, each is placed at its position,
     /// where the allocator's incoming-register forbid keeps its source
-    /// intact (`verify_allocation` checks it under `codegen_test`).
+    /// intact (`param-shuffle-clobber` in `verify_allocation`).
     fn place_entry_params(&mut self) -> Emit {
         let FnCtx {
             func,
@@ -859,7 +871,7 @@ impl FnEmit<'_, '_> {
             // A dead read is skipped by the per-inst path; an FP home stays
             // on that path too.
             let v = vid as super::super::ir::ValueId;
-            if super::ssa::emit_common::is_dead_pure(inst, v, alloc) {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
                 continue;
             }
             let dst = alloc.places.get(vid).copied().unwrap_or(Place::None);
@@ -1055,6 +1067,10 @@ impl FnEmit<'_, '_> {
         {
             super::encode::emit_endbr64(self.out.cx.code);
         }
+        self.out.cx.code.upper_dirty = self.upper.dirty_in[block_idx];
+        if self.upper.at_entry[block_idx] {
+            super::encode::emit_vzeroupper(self.out.cx.code);
+        }
         // A direct or library call whose result the block returns lowers as
         // `marshal; epilogue; jmp` in the terminator; see `detect_tail_call`.
         let tail_call = self.tail_calls[block_idx];
@@ -1099,6 +1115,9 @@ impl FnEmit<'_, '_> {
         v: super::super::ir::ValueId,
         tail_call: Option<TailCall<'_>>,
     ) -> Emit {
+        if self.upper.runs_wide.get(v as usize) == Some(&true) {
+            self.out.cx.code.upper_dirty = true;
+        }
         let FnCtx {
             func,
             alloc,
@@ -1117,7 +1136,13 @@ impl FnEmit<'_, '_> {
         }
         let bit = |u: u32| int_reg(place_of(alloc, u)).map_or(0u16, |r| 1 << r.0);
         let mut reads = 0u16;
-        inst.for_each_operand(|u| reads |= bit(u));
+        inst.for_each_operand(|u| {
+            reads |= bit(u);
+            // A load taken as the memory operand is addressed here.
+            if alloc.fp_mem_operand(u) {
+                func.insts[u as usize].for_each_operand(|w| reads |= bit(w));
+            }
+        });
         begin_inst_site(self.out.cx.code, plan, reads, bit(v));
         let lowered = self.lower_block_inst(block, v, tail_call);
         lowered.and(end_inst_site(self.out.cx.code))
@@ -1139,7 +1164,7 @@ impl FnEmit<'_, '_> {
         let inst = &func.insts[v as usize];
         let place = place_of(alloc, v);
         self.out.cx.code.begin_instruction();
-        if super::ssa::emit_common::inst_emits_nothing(inst, v, alloc) {
+        if super::ssa::emit_common::inst_emits_nothing(func, v, alloc) {
             return Ok(());
         }
         if self.param_prebatched[v as usize] {
@@ -1159,7 +1184,7 @@ impl FnEmit<'_, '_> {
         let branch_reads = matches!(block.terminator,
             Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } if cond == v);
         if self.out.cx.code.windows.on
-            && ((branch_reads && alloc.branch_fused.get(v as usize) == Some(&true))
+            && ((branch_reads && alloc.selection.branch_fused.get(v as usize) == Some(&true))
                 || matches!(
                     self.flag_steps.get(v as usize),
                     Some(Some(FlagStep::Sets { .. }))
@@ -1176,15 +1201,25 @@ impl FnEmit<'_, '_> {
         // A floating constant in an xmm register: +0.0 by a zeroing xor, the
         // rest by a load of a read-only literal of its precision.
         if let (Inst::Imm(bits), Place::FpReg(d)) = (inst, place)
-            && !alloc.imm_held.get(v as usize).copied().unwrap_or(false)
+            && !alloc.imm_held(v)
         {
             let code = &mut *self.out.cx.code;
             if *bits == 0 {
-                super::encode::emit_xorps(code, Reg(d), Reg(d));
+                if self.fcx.frame.wide_regs {
+                    super::encode::emit_vxorps_zero(code, Reg(d));
+                } else {
+                    super::encode::emit_xorps(code, Reg(d), Reg(d));
+                }
             } else {
-                let single = alloc.is_f32(v);
+                let single = func.is_f32(v);
                 let prefix = if single { 0xF3 } else { 0xF2 };
-                let field = super::encode::emit_sse_mov_rip(code, prefix, false, Reg(d));
+                let field = super::encode::emit_fp_mov_rip(
+                    code,
+                    prefix,
+                    false,
+                    Reg(d),
+                    self.fcx.frame.wide_regs,
+                );
                 self.out
                     .fp_literals
                     .push((field, *bits as u64, if single { 4 } else { 8 }));
@@ -1267,6 +1302,11 @@ impl FnEmit<'_, '_> {
         block: &super::super::ir::Block,
         tail_call: Option<TailCall<'_>>,
     ) -> Emit {
+        super::ssa::emit_common::record_term_src(
+            block,
+            self.out.cx.code.len(),
+            self.out.cx.ssa_line_rows,
+        );
         let FnCtx { alloc, frame, .. } = self.fcx;
         let plan = alloc.scratch_sites.as_ref().and_then(|sites| {
             let masks = &sites.masks;
@@ -1351,7 +1391,7 @@ impl FnEmit<'_, '_> {
                 }
                 Ok(())
             }
-            Terminator::Jmp(t) | Terminator::FallThrough(t) => self.jump_unless_next(block_idx, t),
+            Terminator::Jmp(t) => self.jump_unless_next(block_idx, t),
             Terminator::Bz {
                 cond,
                 target,
@@ -1687,46 +1727,31 @@ impl FnEmit<'_, '_> {
         Ok(())
     }
 
-    /// Materialize each jump table into the read-only blob: an address fixup
-    /// for the lea site, then one slot per entry (a 4-byte table-relative
-    /// difference, or the relocatable form's 8-byte absolute address).
+    /// Materialize each jump table into the read-only blob
+    /// ([`super::ssa::emit_common::lay_jump_tables`]); the lea site takes
+    /// an absolute 32-bit reference where the image is addressed so.
     fn materialize_jump_tables(&mut self, rodata: &mut super::RodataBuild) {
-        let width: usize = if self.abs_jump_tables { 8 } else { 4 };
-        for &(site, table) in &self.jump_table_fixups {
-            while !rodata.bytes.len().is_multiple_of(width) {
-                rodata.bytes.push(0);
-            }
-            let base = rodata.bytes.len() as u64;
-            if self.abs32_addrs {
-                self.out.abs_addr_refs.push(super::AbsAddrRef {
-                    field_offset: site,
-                    target: super::AbsAddrTarget::Rodata(base),
-                });
-            } else {
-                rodata.addr_fixups.push(super::RodataAddrFixup {
-                    code_offset: site,
-                    rodata_offset: base,
-                    part: crate::c5::codegen::AddrPart::Whole,
-                });
-            }
-            for (i, &t) in self.fcx.func.jump_tables[table as usize].iter().enumerate() {
-                let slot_offset = base + (i * width) as u64;
-                let text_offset = self.block_offsets[t as usize] as u64;
-                if self.abs_jump_tables {
-                    rodata.abs64.push(super::RodataAbs64 {
-                        slot_offset,
-                        text_offset,
+        let (abs32, out) = (self.abs32_addrs, &mut self.out);
+        let tables = &self.fcx.func.jump_tables;
+        let fixups = &self.jump_table_fixups;
+        let width = if self.abs_jump_tables { 8 } else { 4 };
+        super::ssa::emit_common::lay_jump_tables(
+            rodata,
+            fixups,
+            tables,
+            &self.block_offsets,
+            width,
+            |rodata, site, base| {
+                if abs32 {
+                    out.abs_addr_refs.push(super::AbsAddrRef {
+                        field_offset: site,
+                        target: super::AbsAddrTarget::Rodata(base),
                     });
                 } else {
-                    rodata.rel32.push(super::RodataRel32 {
-                        slot_offset,
-                        base_offset: base,
-                        text_offset,
-                    });
+                    super::ssa::emit_common::rodata_site_fixup(rodata, site, base);
                 }
-                rodata.bytes.resize(rodata.bytes.len() + width, 0);
-            }
-        }
+            },
+        );
     }
 }
 
@@ -2350,15 +2375,15 @@ fn emit_struct_stack_param_copy(
             match width {
                 4 => {
                     super::encode::emit_mov_r32_mem(code, Reg::R10, src_base, src);
-                    super::encode::emit_mov_mem32_r(code, dst_base, dst, Reg::R10);
+                    super::encode::emit_mov_mem_r32(code, dst_base, dst, Reg::R10);
                 }
                 2 => {
                     super::encode::emit_movzx_r_mem16(code, Reg::R10, src_base, src);
-                    super::encode::emit_mov_mem16_r(code, dst_base, dst, Reg::R10);
+                    super::encode::emit_mov_mem_r16(code, dst_base, dst, Reg::R10);
                 }
                 _ => {
                     super::encode::emit_movzx_r_mem8(code, Reg::R10, src_base, src);
-                    super::encode::emit_mov_mem8_r(code, dst_base, dst, Reg::R10);
+                    super::encode::emit_mov_mem_r8(code, dst_base, dst, Reg::R10);
                 }
             }
             o += width;
@@ -2420,7 +2445,7 @@ fn emit_struct_param_scatter(
 
 fn emit_return(
     code: &mut CodeBuf,
-    value: u32,
+    value: Option<u32>,
     alloc: &Allocation,
     frame: Frame,
     func: &FunctionSsa,
@@ -2431,9 +2456,10 @@ fn emit_return(
 ) -> Emit {
     // A return in registers moves its parts ahead of the restores: rax, rdx
     // and the xmm registers are not restored.
-    if let Some(Inst::AggParts { parts, fp_mask, .. }) = func.insts.get(value as usize) {
+    let returned = value.and_then(|v| func.insts.get(v as usize));
+    if let Some(Inst::AggParts { parts, fp_mask, .. }) = returned {
         let pair = (scratch(code, S0), scratch(code, S1));
-        emit_parts_return(code, parts, fp_mask, alloc, frame, pair)?;
+        emit_parts_return(code, parts, *fp_mask, alloc, frame, pair)?;
         emit_canary_check(code, frame, abi, extern_sites, extern_data_refs);
         restore_dynamic_sp(code, frame, alloc);
         restore_callee_saved(code, frame, alloc, ex);
@@ -2444,15 +2470,13 @@ fn emit_return(
     // (caller-saved, never in `gpr_used`) across the restore; any other
     // source moves into rax after it. The integer mirror of an FP return
     // into rax follows the restore too.
-    let return_place = if value != super::super::ir::NO_VALUE {
-        place_of(alloc, value)
-    } else {
-        Place::None
-    };
+    let return_place = value.map_or(Place::None, |v| place_of(alloc, v));
     // A register-returned aggregate (System V AMD64 3.2.3): `value` is its
     // address, staged through rcx; the eightbytes load into rax:rdx /
     // xmm0:xmm1, an x87 pair into st(0), while rsp is still below the object.
-    if let Some(ai) = func.ret_agg {
+    // A function that reaches its closing brace returns no value (C17
+    // 6.9.1p12) and has no object to load.
+    if let Some(ai) = func.ret_agg.filter(|_| value.is_some()) {
         let desc = &func.agg_descs[ai as usize];
         let eb_classes = reg_slot_classes(desc, abi, true);
         match return_place {
@@ -2518,9 +2542,7 @@ fn emit_return(
     // which `materialize_fp` reinterprets.
     let return_is_fp = func.ret_is_fp
         || matches!(return_place, Place::FpReg(_))
-        || (value != super::super::ir::NO_VALUE
-            && (value as usize) < func.insts.len()
-            && super::ssa::reg_alloc::produces_fp_result(&func.insts[value as usize]));
+        || returned.is_some_and(super::ssa::reg_alloc::produces_fp_result);
     let needs_staging = matches!(return_place, Place::IntReg(r) if alloc.gpr_used.contains(&r));
     // An integer return in a callee-saved register moves to rax before the
     // restore: rax is caller-saved, so one `mov` replaces the rcx staging.
@@ -2600,52 +2622,33 @@ fn wide_result(func: &FunctionSsa, abi: super::Abi) -> bool {
     })
 }
 
-/// A return in registers (System V AMD64 3.2.3): each part moves into its
-/// class's register, the integer parts as one parallel copy through
-/// `(hold, stage)`, the SSE parts through the FP scratch, and a constant's
-/// bit pattern crossing banks between the two.
+/// A return in registers (System V AMD64 3.2.3): the integer parts in rax
+/// and rdx, the SSE parts in xmm0 and xmm1
+/// ([`super::ssa::emit_common::emit_parts_return`]).
 fn emit_parts_return(
     code: &mut CodeBuf,
     parts: &[super::super::ir::ValueId],
-    fp_mask: &super::super::ir::FpMask,
+    fp_mask: u64,
     alloc: &Allocation,
     frame: Frame,
     (hold, stage): (Reg, Reg),
 ) -> Emit {
-    let regs = super::ssa::reg_alloc::agg_part_regs(
-        fp_mask,
-        parts.len(),
-        (&[Reg::RAX.0, Reg::RDX.0], &[Reg::XMM0.0, Reg::XMM0.0 + 1]),
+    let regs: (&[u8], &[u8]) = (&[Reg::RAX.0, Reg::RDX.0], &[Reg::XMM0.0, Reg::XMM0.0 + 1]);
+    let b = super::ssa::emit_common::X64Backend {
+        wide_regs: frame.wide_regs,
+    };
+    let scratch = (
+        (hold.0, stage.0),
+        (frame.fp_scratch[1], frame.fp_scratch[0]),
     );
-    let mut int_moves: Vec<PlaceMove> = Vec::new();
-    let mut fp_moves: Vec<(Place, Place, crate::c5::codegen::ssa::reg_alloc::VecWidth)> =
-        Vec::new();
-    let mut cross: Vec<(Reg, Reg)> = Vec::new();
-    for (&p, &(is_fp, r)) in parts.iter().zip(&regs) {
-        let src = place_of(alloc, p);
-        match (is_fp, src) {
-            (false, Place::IntReg(_) | Place::Spill(_)) => {
-                int_moves.push(PlaceMove::copy(src, Place::IntReg(r)));
-            }
-            (true, Place::FpReg(_) | Place::Spill(_)) => {
-                fp_moves.push((src, Place::FpReg(r), alloc.width(p)))
-            }
-            (true, Place::IntReg(s)) => cross.push((Reg(r), Reg(s))),
-            _ => return fail("AggParts: part not in a register or spill slot of its bank"),
-        }
-    }
-    super::ssa::emit_common::schedule_fp_place_moves(
-        &super::ssa::emit_common::X64Backend,
+    super::ssa::emit_common::emit_parts_return(
+        &b,
         code,
-        &mut fp_moves,
+        (parts, fp_mask, alloc),
         frame,
-        frame.fp_scratch[1],
-        frame.fp_scratch[0],
-    );
-    for (x, s) in cross {
-        emit_movq_xmm_r(code, x, s);
-    }
-    schedule_place_moves(code, &mut int_moves, frame, hold, stage)
+        regs,
+        scratch,
+    )
 }
 
 /// Frame teardown and `ret` after the canary check and the callee-saved
@@ -3131,5 +3134,102 @@ fn call_save(code: &mut CodeBuf, frame: Frame, s: &super::ssa::reg_alloc::CallSa
         (true, w, false) => {
             materialize_wide(code, w, slot, r, frame);
         }
+    }
+}
+
+/// The blocks that open with `vzeroupper` in a body holding 256-bit values:
+/// those entered from code that may have run a 256-bit instruction since a
+/// clear, with no 256-bit value live into them. The legacy SSE code after a
+/// vector loop then runs with the upper halves clean, which Zen 2 and Intel
+/// cores otherwise merge into each such instruction.
+/// Per block, whether it opens with `vzeroupper` and whether 256-bit code
+/// may have run since a clear when it is entered; per instruction, whether
+/// it runs 256-bit code.
+struct UpperClears {
+    at_entry: Vec<bool>,
+    dirty_in: Vec<bool>,
+    runs_wide: Vec<bool>,
+}
+
+fn upper_clears(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    wide_regs: bool,
+    plan: &super::ssa::block_plan::BlockPlan,
+) -> UpperClears {
+    use super::super::ir::{BlockId, ValueId};
+    use super::ssa::reg_alloc::VecWidth;
+    let n = func.blocks.len();
+    if !wide_regs {
+        return UpperClears {
+            at_entry: alloc::vec![false; n],
+            dirty_in: alloc::vec![false; n],
+            runs_wide: Vec::new(),
+        };
+    }
+    let wide = |v: ValueId| (alloc.wide.get(v as usize)).is_some_and(|&w| w >= VecWidth::V256);
+    let dirties = |i: usize| {
+        let inst = &func.insts[i];
+        let mut any = wide(i as ValueId);
+        inst.for_each_operand(|o| any |= wide(o));
+        any || match inst {
+            Inst::Simd { op, .. } | Inst::SimdVal { op, .. } => {
+                crate::c5::simd::get(*op).bytes >= 32
+            }
+            Inst::Mzero { .. } | Inst::Mcpy { .. } => true,
+            _ => false,
+        }
+    };
+    let inst_wide: Vec<bool> = (0..func.insts.len()).map(dirties).collect();
+    let runs_wide: Vec<bool> = (func.blocks.iter())
+        .map(|b| b.inst_range.clone().any(|i| inst_wide[i as usize]))
+        .collect();
+    let reads = super::ssa::operands::operands_read(func, &alloc.use_counts);
+    let live = super::ssa::liveness::BlockLiveness::compute_reading(func, &reads);
+    let wide_values: Vec<ValueId> = (0..func.insts.len() as ValueId)
+        .filter(|&v| wide(v))
+        .collect();
+    // A phi's value is in its register when the block is entered: the
+    // predecessors' edge moves put it there.
+    let wide_in: Vec<bool> = (0..n)
+        .map(|b| {
+            let phi = |i: u32| matches!(func.insts[i as usize], Inst::Phi { .. });
+            wide_values.iter().any(|&v| live.live_in(b as BlockId, v))
+                || (func.blocks[b].inst_range.clone()).any(|i| phi(i) && wide(i))
+        })
+        .collect();
+    let preds = super::ssa::mem2reg::predecessors(func);
+    // Dirty on exit: the block runs a 256-bit instruction, or it was entered
+    // dirty and does not clear. Each round only adds dirty edges.
+    let (mut clear, mut dirty_out) = (alloc::vec![false; n], alloc::vec![false; n]);
+    let mut entered_dirty = alloc::vec![false; n];
+    loop {
+        let mut changed = false;
+        for b in 0..n {
+            let dirty_in = preds[b].iter().any(|&p| dirty_out[p as usize]);
+            entered_dirty[b] = dirty_in;
+            let c = dirty_in && !wide_in[b];
+            let out = runs_wide[b] || (dirty_in && !c);
+            changed |= c != clear[b] || out != dirty_out[b];
+            (clear[b], dirty_out[b]) = (c, out);
+        }
+        if !changed {
+            break;
+        }
+    }
+    // A block the plan leaves out stands where its edges land: the clear
+    // goes there, which holds no 256-bit value either.
+    for b in 0..n {
+        let lands = plan.resolve(b as BlockId) as usize;
+        if clear[b] && plan.is_skipped(b) && !wide_in[lands] {
+            clear[lands] = true;
+        }
+        entered_dirty[lands] |= entered_dirty[b];
+    }
+    let dirty_in = (0..n).map(|b| entered_dirty[b] && !clear[b]).collect();
+    UpperClears {
+        at_entry: clear,
+        dirty_in,
+        runs_wide: inst_wide,
     }
 }

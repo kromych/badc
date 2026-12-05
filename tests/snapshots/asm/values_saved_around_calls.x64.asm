@@ -189,19 +189,17 @@ Disassembly of section .text:
                	testb	$0x1, %al
                	je	<addr>
                	movq	0x10(%rsp,%rax,8), %rcx
-               	leaq	-0x1(%rax), %rdi
-               	movq	0x10(%rsp,%rdi,8), %rdi
+               	movq	0x8(%rsp,%rax,8), %rdi
                	xorq	%rdi, %rcx
                	jmp	<addr>
                	movq	0x10(%rsp,%rax,8), %rdi
-               	leaq	-0x1(%rax), %r8
-               	movq	0x10(%rsp,%r8,8), %rcx
+               	movq	0x8(%rsp,%rax,8), %rcx
                	addq	%rdi, %rcx
                	jmp	<addr>
-               	nopw	(%rax,%rax)
                	testb	$0x7, %bl
                	jne	<addr>
                	movq	0x10(%rsp), %rdi
+               	nopl	(%rax)
                	callq	<addr>
                	movq	%rax, 0x10(%rsp)
                	jmp	<addr>

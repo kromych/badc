@@ -29,7 +29,19 @@
 //! symbol table, and `write` assembles the image.
 
 #![cfg(feature = "std")]
-#![allow(dead_code)]
+
+use crate::c5::object::elf_abi::{
+    EM_386, EM_AARCH64, EM_X86_64, ET_DYN, ET_EXEC, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_GNU_EH_FRAME,
+    PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_NOTE, PT_PHDR, PT_TLS, SHF_ALLOC, SHF_EXECINSTR,
+    SHF_GROUP, SHF_INFO_LINK, SHF_LINK_ORDER, SHF_MERGE, SHF_STRINGS, SHF_TLS, SHF_WRITE, SHN_ABS,
+    SHN_COMMON, SHN_UNDEF, SHT_GROUP, SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS, SHT_NOTE,
+    SHT_PREINIT_ARRAY, SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB, SHT_SYMTAB,
+    SHT_SYMTAB_SHNDX, SHT_X86_64_UNWIND, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC,
+    STT_GNU_IFUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION, STT_TLS, STV_DEFAULT, STV_HIDDEN,
+    STV_INTERNAL, STV_PROTECTED,
+};
+#[cfg(test)]
+use crate::c5::object::elf_abi::{SHT_FINI_ARRAY, SHT_INIT_ARRAY};
 
 mod copies;
 mod dynamic_sections;
@@ -77,137 +89,19 @@ pub(crate) use preempt::{Reach, reach};
 use sections::is_debug_section;
 
 // ELF constants.
-const SHT_PROGBITS: u32 = 1;
-
-const SHT_SYMTAB: u32 = 2;
-
-const SHT_STRTAB: u32 = 3;
-
-const SHT_RELA: u32 = 4;
 
 /// `R_*_NONE`: recorded under `--emit-relocs`, applies nothing.
 const R_NONE: u32 = 0;
 
-const SHT_NOTE: u32 = 7;
-
-const SHT_NOBITS: u32 = 8;
-
-const SHT_REL: u32 = 9;
-
-const SHT_INIT_ARRAY: u32 = 14;
-
-const SHT_FINI_ARRAY: u32 = 15;
-
-const SHT_PREINIT_ARRAY: u32 = 16;
-
-const SHT_GROUP: u32 = 17;
-
-const SHT_SYMTAB_SHNDX: u32 = 18;
-
-const SHT_RELR: u32 = 19;
-
 const SHT_LLVM_ADDRSIG: u32 = 0x6fff4c03;
-/// `.deplibs`, which only a link that searches default libraries reads.
-const SHT_LLVM_DEPENDENT_LIBRARIES: u32 = 0x6fff4c04;
-
-const SHT_X86_64_UNWIND: u32 = 0x7000_0001;
-
-const SHF_WRITE: u64 = 0x1;
-
-const SHF_ALLOC: u64 = 0x2;
-
-const SHF_EXECINSTR: u64 = 0x4;
-
-const SHF_MERGE: u64 = 0x10;
-
-const SHF_STRINGS: u64 = 0x20;
-
-const SHF_INFO_LINK: u64 = 0x40;
-
-const SHF_LINK_ORDER: u64 = 0x80;
-
-const SHF_GROUP: u64 = 0x200;
-
-const SHF_TLS: u64 = 0x400;
-
-const SHF_COMPRESSED: u64 = 0x800;
 
 const SHF_EXCLUDE: u64 = 0x8000_0000;
 
 const SHF_GNU_RETAIN: u64 = 0x0020_0000;
 
-const SHN_UNDEF: u16 = 0;
-
-const SHN_LORESERVE: u16 = 0xff00;
-
-const SHN_ABS: u16 = 0xfff1;
-
-const SHN_COMMON: u16 = 0xfff2;
-
-const SHN_XINDEX: u16 = 0xffff;
-
-const STB_LOCAL: u8 = 0;
-
-const STB_GLOBAL: u8 = 1;
-
-const STB_WEAK: u8 = 2;
-
-const STT_NOTYPE: u8 = 0;
-
-const STT_OBJECT: u8 = 1;
-
-const STT_FUNC: u8 = 2;
-
-const STT_SECTION: u8 = 3;
-
-const STT_FILE: u8 = 4;
-
 const STT_COMMON: u8 = 5;
 
-const STT_TLS: u8 = 6;
-
-const STT_GNU_IFUNC: u8 = 10;
-
-const STV_DEFAULT: u8 = 0;
-
-const STV_INTERNAL: u8 = 1;
-
-const STV_HIDDEN: u8 = 2;
-
-const STV_PROTECTED: u8 = 3;
-
-const PT_LOAD: u32 = 1;
-
-const PT_DYNAMIC: u32 = 2;
-
-const PT_INTERP: u32 = 3;
-
-const PT_PHDR: u32 = 6;
-
-const PT_NOTE: u32 = 4;
-const PT_TLS: u32 = 7;
-
-const PT_GNU_EH_FRAME: u32 = 0x6474e550;
-
-const PT_GNU_STACK: u32 = 0x6474e551;
-
 const PT_GNU_PROPERTY: u32 = 0x6474e553;
-
-const PF_X: u32 = 1;
-
-const PF_W: u32 = 2;
-
-const PF_R: u32 = 4;
-
-const ET_EXEC: u16 = 2;
-
-const ET_DYN: u16 = 3;
-
-const EM_386: u16 = 3;
-
-const EM_X86_64: u16 = 62;
-
-const EM_AARCH64: u16 = 183;
 
 /// ELF class an emulation's machine is linked at. Only i386 among the
 /// machines badc targets is ELF32.
@@ -235,25 +129,6 @@ struct Elf64Phdr {
     p_filesz: u64,
     p_memsz: u64,
     p_align: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Elf64Sym {
-    st_name: u32,
-    st_info: u8,
-    st_other: u8,
-    st_shndx: u16,
-    st_value: u64,
-    st_size: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Elf64Rela {
-    r_offset: u64,
-    r_info: u64,
-    r_addend: i64,
 }
 
 fn align_up(v: u64, align: u64) -> u64 {
@@ -296,9 +171,25 @@ pub struct SharedInput {
     pub as_needed: bool,
 }
 
+impl SharedInput {
+    /// The shared object in `bytes`, an operand of the link. One with no
+    /// `DT_SONAME` is recorded under `file_name`, as the dynamic loader
+    /// will look for it (System V gABI, "Shared Object Dependencies").
+    pub fn read(bytes: &[u8], file_name: &str, as_needed: bool) -> Result<Self, C5Error> {
+        let mut lib = super::object::read_dynamic_image(bytes)?;
+        if lib.soname.is_empty() {
+            lib.soname = file_name.into();
+        }
+        Ok(SharedInput { lib, as_needed })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LdsOptions {
     pub emit: LdsEmit,
+    /// Render the link map, for `-Map` and `--print-map`:
+    /// [`LdsResult::map`] is empty without it.
+    pub map: bool,
     /// `-shared` rather than `-pie`. Both emit `ET_DYN`; the two
     /// differ in the output kind a diagnostic names.
     pub shared: bool,
@@ -387,6 +278,9 @@ pub struct LdsOptions {
     /// where the link defines them.
     pub init_function: String,
     pub fini_function: String,
+    /// The `-dT` script an `INSERT` script augments; `None` takes the
+    /// built-in default script.
+    pub default_script: Option<String>,
 }
 
 /// An entry no symbol names, read as an address: in C's bases, `0x`
@@ -404,6 +298,7 @@ impl Default for LdsOptions {
     fn default() -> Self {
         LdsOptions {
             emit: LdsEmit::Exec,
+            map: false,
             shared: false,
             entry_override: None,
             max_page_size: 0x1000,
@@ -442,6 +337,7 @@ impl Default for LdsOptions {
             fix_cortex_a53_843419: false,
             init_function: String::from("_init"),
             fini_function: String::from("_fini"),
+            default_script: None,
         }
     }
 }
@@ -568,6 +464,10 @@ enum ChunkSrc {
     Bytes(Vec<u8>),
     /// Fill pattern applied over the range.
     Pad(Vec<u8>),
+    /// The architecture's padding, for a gap the script gave no fill for.
+    ArchPad {
+        code: bool,
+    },
     /// Zero-initialized area reserved for erratum workaround veneers,
     /// written after relocations settle the instruction bytes.
     Veneers,
@@ -627,7 +527,6 @@ struct ScriptSym {
 /// One input section's per-pass placement.
 #[derive(Clone, Copy, Default)]
 struct Placement {
-    out: usize,
     off: u64,
     placed: bool,
 }
@@ -687,6 +586,8 @@ struct DynReloc {
 
 pub struct LdsLinker<'a> {
     script: &'a LinkerScript,
+    /// Per merged `SECTIONS` item, whether an `INSERT` script added it.
+    overlay: Vec<bool>,
     objects: Vec<LdsObject>,
     opts: LdsOptions,
     machine: u16,
@@ -745,9 +646,6 @@ pub struct LdsLinker<'a> {
 
     /// Global symbol resolution: name -> defining (obj, sym index).
     globals: HashMap<String, (usize, usize)>,
-    /// Common symbols coalesced into a synthetic bss chunk:
-    /// name -> (insec index, offset, size, align).
-    commons: HashMap<String, (usize, u64)>,
     /// Every symbol the script assigns anywhere. A script assignment
     /// outranks a synthesized section bound whatever order the two
     /// reach the symbol table in.
@@ -764,6 +662,9 @@ pub struct LdsLinker<'a> {
     script_now: HashMap<String, ScriptSym>,
     script_prev: HashMap<String, ScriptSym>,
     dot: u64,
+    /// The end of the `SHF_TLS` sections placed so far in a run of them:
+    /// the next `.tbss` starts there, as `dot` does not advance past one.
+    tls_dot: Option<u64>,
     cur_out: Option<usize>,
     /// ld's dot-attachment state for assignments outside output
     /// sections: the last allocated output section visited, whether a
@@ -910,7 +811,21 @@ pub fn link_with_script(
     inputs: Vec<LdsObject>,
     opts: &LdsOptions,
 ) -> Result<LdsResult, C5Error> {
-    let mut linker = LdsLinker::new(script, inputs, opts.clone())?;
+    if script.has_insert() {
+        let base_text;
+        let base_src = match opts.default_script.as_deref() {
+            Some(t) => t,
+            None => {
+                base_text = super::default_script::default_script(opts.emit == LdsEmit::Dyn);
+                &base_text
+            }
+        };
+        let base = super::lds::parse_linker_script(base_src)?;
+        let (merged, overlay) = script.merge_inserts(&base)?;
+        let mut linker = LdsLinker::new(&merged, overlay, inputs, opts.clone())?;
+        return linker.run();
+    }
+    let mut linker = LdsLinker::new(script, Vec::new(), inputs, opts.clone())?;
     linker.run()
 }
 
@@ -929,6 +844,7 @@ struct FinalSym {
 impl<'a> LdsLinker<'a> {
     fn new(
         script: &'a LinkerScript,
+        overlay: Vec<bool>,
         mut objects: Vec<LdsObject>,
         opts: LdsOptions,
     ) -> Result<Self, C5Error> {
@@ -1044,6 +960,7 @@ impl<'a> LdsLinker<'a> {
         }
         let mut linker = LdsLinker {
             script,
+            overlay,
             objects,
             opts,
             machine,
@@ -1071,7 +988,6 @@ impl<'a> LdsLinker<'a> {
             outs: Vec::new(),
             stmts: Vec::new(),
             globals: HashMap::new(),
-            commons: HashMap::new(),
             script_assigned: HashSet::new(),
             visibility: HashMap::new(),
             variant_pcs: HashSet::new(),
@@ -1079,6 +995,7 @@ impl<'a> LdsLinker<'a> {
             script_now: HashMap::new(),
             script_prev: HashMap::new(),
             dot: 0,
+            tls_dot: None,
             cur_out: None,
             dot_section: None,
             prefer_next: false,
@@ -1317,7 +1234,16 @@ impl<'a> LdsLinker<'a> {
             if o.shtype == SHT_NOBITS {
                 continue;
             }
-            let mut buf = alloc::vec![0u8; o.size as usize];
+            let held = usize::try_from(o.size)
+                .ok()
+                .and_then(crate::c5::zeroed_bytes);
+            let mut buf = held.ok_or_else(|| {
+                let text = format!(
+                    "output section `{}' is {} bytes, more than this link can hold",
+                    o.name, o.size
+                );
+                link_err(Code::LIMIT, MODULE, &text)
+            })?;
             for (off, len, src) in &o.chunks {
                 let (off, len) = (*off as usize, *len as usize);
                 match src {
@@ -1336,6 +1262,9 @@ impl<'a> LdsLinker<'a> {
                                 buf[off + k] = pat[k % pat.len()];
                             }
                         }
+                    }
+                    ChunkSrc::ArchPad { code } => {
+                        layout::arch_fill(&mut buf[off..off + len], self.machine, *code);
                     }
                     ChunkSrc::Veneers => {}
                 }
@@ -1393,7 +1322,10 @@ impl<'a> LdsLinker<'a> {
 
         // Assemble the image.
         let image = self.write_image(&emit_order, &shndx_of_out, contents, phdrs, syms, entry)?;
-        let map = self.render_map(&emit_order);
+        let map = match self.opts.map {
+            true => self.render_map(&emit_order),
+            false => String::new(),
+        };
         Ok(LdsResult {
             image,
             map,

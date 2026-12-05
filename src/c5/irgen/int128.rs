@@ -113,9 +113,9 @@ impl<'a> Walker<'a> {
     /// to 64 bits, with its sign filling the high half (zero for an
     /// unsigned type or a pointer).
     pub(super) fn int128_widen(&mut self, b: &mut SsaBuilder, v: ValueId, ty: i64) -> Halves {
-        let low_ty = Ty::LongLong as i64 | (ty & UNSIGNED_BIT);
+        let low_ty = with_signedness_of(Ty::LongLong as i64, ty);
         let lo = self.convert_scalar_value(b, v, ty, low_ty);
-        let hi = if (ty & UNSIGNED_BIT) != 0 || is_pointer_ty(ty) {
+        let hi = if is_unsigned_ty(ty) || is_pointer_ty(ty) {
             b.imm(0)
         } else {
             b.binop_imm(BinOp::Shr, lo, 63)
@@ -135,7 +135,7 @@ impl<'a> Walker<'a> {
         if is_bool_scalar(to_ty) {
             return Self::int128_to_bool(b, pair);
         }
-        let low_ty = Ty::LongLong as i64 | UNSIGNED_BIT;
+        let low_ty = unsigned_ty(Ty::LongLong as i64);
         self.convert_scalar_value(b, pair.0, low_ty, to_ty)
     }
 
@@ -177,7 +177,7 @@ impl<'a> Walker<'a> {
     /// arithmetic `Shr`. The count reduces mod 128, matching the
     /// per-arch shifter's mod-64 rule one level up, and both count
     /// ranges are computed branchlessly and selected by mask.
-    /// Sub-shifts stay in [0,63] so every 64-bit shift is defined on
+    /// Sub-shifts stay in `[0,63]` so every 64-bit shift is defined on
     /// all backends: `x >> (64-t)` is written `(x >> (63-t)) >> 1`,
     /// which is 0 at `t = 0` as required.
     pub(super) fn int128_shift(b: &mut SsaBuilder, op: BinOp, a: Halves, count: ValueId) -> Halves {
@@ -595,7 +595,7 @@ impl<'a> Walker<'a> {
     /// One-based index of the most significant set bit of `x`, and 1
     /// for `x == 0`. A branchless binary search, the IR having no
     /// count-leading-zeros opcode; every step shifts by a value in
-    /// [0,63], so the per-arch mod-64 rule never applies.
+    /// `[0,63]`, so the per-arch mod-64 rule never applies.
     fn bit_length_64(b: &mut SsaBuilder, x: ValueId) -> ValueId {
         let mut len = b.imm(1);
         let mut cur = x;
@@ -953,7 +953,7 @@ impl<'a> Walker<'a> {
         ty: i64,
         op_ty: i64,
     ) -> Result<ValueId, WalkError> {
-        let signed = (ty & UNSIGNED_BIT) == 0;
+        let signed = !is_unsigned_ty(ty);
         self.int128_rmw(b, lhs, crate::c5::irgen::Yields::New, |this, b, a| {
             if !is_floating_scalar(op_ty) {
                 return this.int128_binary_pair(b, op, a, lhs, rhs);

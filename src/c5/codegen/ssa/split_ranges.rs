@@ -69,7 +69,6 @@ fn is_barrier(inst: &Inst) -> bool {
         Inst::Call { .. }
             | Inst::CallIndirect { .. }
             | Inst::CallExt { .. }
-            | Inst::TailExt(_)
             | Inst::InlineAsm { .. }
             | Inst::Intrinsic { .. }
             | Inst::Mcpy { .. }
@@ -136,12 +135,14 @@ fn plan(func: &FunctionSsa, alloc: &Allocation) -> Vec<Run> {
                 continue;
             }
             // A skipped instruction reads nothing (`spill_traffic` alike).
-            if matches!(inst, Inst::Phi { .. })
+            // An `AggParts` part is read at its call, a barrier, which
+            // names it in its `parts`.
+            if matches!(inst, Inst::Phi { .. } | Inst::AggParts { .. })
                 || super::emit_common::is_dead_pure_counts(func, inst, idx, &alloc.use_counts)
             {
                 continue;
             }
-            super::reg_alloc::for_each_operand(inst, |op| {
+            super::operands::for_each_operand(inst, |op| {
                 if op == NO_VALUE || op as usize >= n || !spilled(op) {
                     return;
                 }
@@ -205,11 +206,7 @@ fn apply(func: &mut FunctionSsa, runs: &[Run]) -> Undo {
                     value: r.src,
                     is_fp: r.is_fp,
                 },
-                is_f32: func
-                    .f32_values
-                    .get(r.src as usize)
-                    .copied()
-                    .unwrap_or(false),
+                is_f32: func.is_f32(r.src),
                 copy_of: None,
             }
         })
@@ -227,7 +224,8 @@ fn apply(func: &mut FunctionSsa, runs: &[Run]) -> Undo {
         runs.iter().map(|r| rewrite.remap[r.src as usize]).collect();
     let mut readers: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> = Default::default();
     for (i, inst) in func.insts.iter().enumerate() {
-        if matches!(inst, Inst::Phi { .. }) {
+        // An `AggParts` part keeps the value its call's `parts` names.
+        if matches!(inst, Inst::Phi { .. } | Inst::AggParts { .. }) {
             continue;
         }
         inst.for_each_operand(|op| {
@@ -291,7 +289,7 @@ fn plan_heads(func: &FunctionSsa, alloc: &Allocation) -> Vec<Head> {
             }
             // A read past the block's copy point is the copy's.
             let counted = end.is_none_or(|e| idx <= e);
-            super::reg_alloc::for_each_operand(inst, |op| {
+            super::operands::for_each_operand(inst, |op| {
                 if counted && (op as usize) < n && is_open[op as usize] {
                     reads[op as usize] += 1;
                 }
@@ -365,11 +363,7 @@ fn apply_heads(func: &mut FunctionSsa, heads: &[Head]) -> Undo {
                 value: h.src,
                 is_fp: h.is_fp,
             },
-            is_f32: func
-                .f32_values
-                .get(h.src as usize)
-                .copied()
-                .unwrap_or(false),
+            is_f32: func.is_f32(h.src),
             copy_of: None,
         })
         .collect();
@@ -400,11 +394,6 @@ fn apply_heads(func: &mut FunctionSsa, heads: &[Head]) -> Undo {
                 *op = copy[*op as usize];
             }
         };
-        if block.exit_acc != NO_VALUE {
-            let mut acc = block.exit_acc;
-            redirect(&mut acc);
-            block.exit_acc = acc;
-        }
         block.terminator.for_each_operand_mut(redirect);
     }
     undo
@@ -424,7 +413,12 @@ pub(super) fn spill_traffic(func: &FunctionSsa, alloc: &Allocation) -> u64 {
 
 /// [`spill_traffic`] per block.
 pub(super) fn spill_traffic_by_block(func: &FunctionSsa, alloc: &Allocation) -> Vec<u64> {
-    let weights = super::reg_alloc::block_weights(func);
+    let weights = &alloc.block_weights;
+    debug_assert_eq!(
+        weights.len(),
+        func.blocks.len(),
+        "an allocation of other blocks"
+    );
     let spilled = |v: ValueId| -> bool {
         v != NO_VALUE && matches!(alloc.places.get(v as usize), Some(Place::Spill(_)))
     };
@@ -456,7 +450,7 @@ pub(super) fn spill_traffic_by_block(func: &FunctionSsa, alloc: &Allocation) -> 
                 let moved = saves.len() + saves.iter().filter(|s| !s.stored).count();
                 *total = total.saturating_add(wb.saturating_mul(moved as u64));
             }
-            super::reg_alloc::for_each_operand(inst, |op| {
+            super::operands::for_each_operand(inst, |op| {
                 if spilled(op) {
                     *total = total.saturating_add(wb);
                 }
@@ -541,14 +535,15 @@ mod tests {
     use super::super::super::ir::{Block, LoadKind, StoreKind, Terminator};
     use super::super::reg_alloc::{RegBanks, with_pool_size_override};
     use super::*;
+    use crate::c5::ir::CallOperands;
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
-            insts,
-            blocks,
+            f32_values: vec![false; n].into(),
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..Default::default()
         }
     }
@@ -556,9 +551,9 @@ mod tests {
     fn block(range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         }
     }
 
@@ -585,14 +580,18 @@ mod tests {
     fn call_of(args: Vec<ValueId>) -> Inst {
         Inst::CallExt {
             binding_idx: 0,
-            args,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
+            call: CallOperands {
+                args,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return: false,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                ..Default::default()
+            }
+            .into(),
         }
     }
 
@@ -603,33 +602,24 @@ mod tests {
         places[0] = Place::Spill(0);
         Allocation {
             places,
-            fenv_access: false,
             spill_count: 1,
             gpr_used: Vec::new(),
             fp_used: Vec::new(),
             fp_scratch: RegBanks::for_target(Target::host()).fp_scratch,
             use_counts: vec![1; n],
+            block_weights: Vec::new(),
             last_use: vec![0; n],
-            cmp32: vec![false; n],
-            div32: vec![false; n],
-            count_nonzero: vec![false; n],
-            sxtw_source: vec![NO_VALUE; n],
-            sxtw_k: vec![0; n],
-            branch_fused: vec![false; n],
-            mask_tests: vec![false; n],
-            select_inc: vec![false; n],
-            imm_held: vec![false; n],
-            imm_store: vec![false; n],
-            call_set: alloc::collections::BTreeMap::new(),
-            select_set: alloc::collections::BTreeSet::new(),
-            stack_load: alloc::collections::BTreeMap::new(),
+            selection: crate::c5::codegen::ssa::reg_alloc::SelectionPlan::unfolded(n),
+            folded: crate::c5::codegen::ssa::reg_alloc::FoldedOperands {
+                imm_store: vec![false; n],
+                ..Default::default()
+            },
             fp_const: vec![false; n],
-            fp_mem_operand: alloc::collections::BTreeSet::new(),
             implicit_live: Vec::new(),
             hints: vec![None; n],
-            f32_values: vec![false; n],
-            high_observed: Vec::new(),
-            high_clear: Vec::new(),
+            emit_only: core::cell::OnceCell::new(),
+            high_clear: Vec::new().into(),
+            merge_at: Default::default(),
             wide: vec![crate::c5::codegen::ssa::reg_alloc::VecWidth::Scalar; n],
             asm_preserve: (u32::MAX, u32::MAX),
             call_saves: Vec::new(),
@@ -652,7 +642,7 @@ mod tests {
     fn two_uses_of_a_spilled_value_plan_one_run() {
         let f = func_with(
             vec![load(), store_of(0), store_of(0)],
-            vec![block(0..3, Terminator::Return(NO_VALUE))],
+            vec![block(0..3, Terminator::Return(None))],
         );
         let runs = plan(&f, &alloc_spilling_v0(3));
         assert_eq!(runs.len(), 1);
@@ -671,7 +661,7 @@ mod tests {
         };
         let f = func_with(
             vec![load(), store_of(0), sum],
-            vec![block(0..3, Terminator::Return(NO_VALUE))],
+            vec![block(0..3, Terminator::Return(None))],
         );
         let mut alloc = alloc_spilling_v0(3);
         assert_eq!(plan(&f, &alloc).len(), 1);
@@ -683,7 +673,7 @@ mod tests {
     fn a_single_use_plans_no_run() {
         let f = func_with(
             vec![load(), store_of(0)],
-            vec![block(0..2, Terminator::Return(NO_VALUE))],
+            vec![block(0..2, Terminator::Return(None))],
         );
         assert!(plan(&f, &alloc_spilling_v0(2)).is_empty());
     }
@@ -692,7 +682,7 @@ mod tests {
     fn a_value_in_a_register_plans_no_run() {
         let f = func_with(
             vec![load(), store_of(0), store_of(0)],
-            vec![block(0..3, Terminator::Return(NO_VALUE))],
+            vec![block(0..3, Terminator::Return(None))],
         );
         let mut alloc = alloc_spilling_v0(3);
         alloc.places[0] = Place::IntReg(1);
@@ -703,7 +693,7 @@ mod tests {
     fn a_call_between_two_uses_ends_the_run() {
         let f = func_with(
             vec![load(), store_of(0), call_of(Vec::new()), store_of(0)],
-            vec![block(0..4, Terminator::Return(NO_VALUE))],
+            vec![block(0..4, Terminator::Return(None))],
         );
         assert!(plan(&f, &alloc_spilling_v0(4)).is_empty());
     }
@@ -719,13 +709,13 @@ mod tests {
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
                 clobber_memory: false,
-                volatile: true,
+                basic: false,
             }),
             args: alloc::vec![0],
         };
         let f = func_with(
             vec![load(), store_of(0), asm, store_of(0), store_of(0)],
-            vec![block(0..5, Terminator::Return(NO_VALUE))],
+            vec![block(0..5, Terminator::Return(None))],
         );
         let runs = plan(&f, &alloc_spilling_v0(5));
         assert_eq!(runs.len(), 1);
@@ -752,7 +742,7 @@ mod tests {
             insts.clone(),
             vec![
                 block(0..2, Terminator::Jmp(1)),
-                block(2..3, Terminator::Return(NO_VALUE)),
+                block(2..3, Terminator::Return(None)),
             ],
         );
         let runs = plan(&chained, &alloc_spilling_v0(3));
@@ -770,7 +760,7 @@ mod tests {
                         fall_through: 1,
                     },
                 ),
-                block(2..3, Terminator::Return(NO_VALUE)),
+                block(2..3, Terminator::Return(None)),
                 block(3..3, Terminator::Jmp(1)),
             ],
         );
@@ -792,7 +782,7 @@ mod tests {
             vec![load(), store_of(0), phi, store_of(0)],
             vec![
                 block(0..2, Terminator::Jmp(1)),
-                block(2..4, Terminator::Return(NO_VALUE)),
+                block(2..4, Terminator::Return(None)),
             ],
         );
         let runs = plan(&f, &alloc_spilling_v0(4));
@@ -809,6 +799,50 @@ mod tests {
         assert_eq!(last_store, Some(cp[0]), "the in-block use takes the copy");
     }
 
+    fn parts_of(parts: Vec<ValueId>) -> Inst {
+        Inst::AggParts {
+            desc: 0,
+            parts,
+            fp_mask: 0,
+        }
+    }
+
+    /// An `AggParts` part is read at its call, which the call's `parts`
+    /// names, so two reads of a spilled value by one `AggParts` plan no run:
+    /// a copy there would end its range before the call moves the part.
+    #[test]
+    fn an_aggregate_part_is_no_use_ahead_of_its_call() {
+        let f = func_with(
+            vec![load(), parts_of(vec![0, 0]), store_of(0), store_of(0)],
+            vec![block(0..4, Terminator::Return(None))],
+        );
+        let runs = plan(&f, &alloc_spilling_v0(4));
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].first, runs[0].last), (2, 3));
+    }
+
+    /// An `AggParts` inside a run's window keeps reading the value its
+    /// call names; the run's other uses take the copy.
+    #[test]
+    fn an_aggregate_part_inside_the_window_is_not_rewritten() {
+        let mut f = func_with(
+            vec![load(), store_of(0), parts_of(vec![0]), store_of(0)],
+            vec![block(0..4, Terminator::Return(None))],
+        );
+        let runs = plan(&f, &alloc_spilling_v0(4));
+        assert_eq!(runs.len(), 1);
+        apply(&mut f, &runs);
+        let cp = copies(&f);
+        assert_eq!(cp.len(), 1);
+        for inst in &f.insts {
+            match inst {
+                Inst::AggParts { parts, .. } => assert_eq!(parts, &[0], "the part keeps v0"),
+                Inst::StoreLocal { value, .. } => assert_eq!(*value, cp[0]),
+                _ => {}
+            }
+        }
+    }
+
     /// The rewrite keeps the tape's order and every block's extent, so
     /// the leading phi run of a block stays leading.
     #[test]
@@ -821,7 +855,7 @@ mod tests {
             vec![load(), store_of(0), store_of(0), phi, store_of(3)],
             vec![
                 block(0..3, Terminator::Jmp(1)),
-                block(3..5, Terminator::Return(NO_VALUE)),
+                block(3..5, Terminator::Return(None)),
             ],
         );
         let runs = plan(&f, &alloc_spilling_v0(5));
@@ -838,7 +872,7 @@ mod tests {
     fn a_rejected_split_restores_the_function() {
         let f = func_with(
             vec![load(), store_of(0), store_of(0)],
-            vec![block(0..3, Terminator::Return(NO_VALUE))],
+            vec![block(0..3, Terminator::Return(None))],
         );
         let mut split = f.clone();
         let runs = plan(&f, &alloc_spilling_v0(3));
@@ -860,15 +894,17 @@ mod tests {
     fn the_traffic_metric_charges_every_copy() {
         let mut f = func_with(
             vec![load(), store_of(0), store_of(0)],
-            vec![block(0..3, Terminator::Return(NO_VALUE))],
+            vec![block(0..3, Terminator::Return(None))],
         );
-        let base = alloc_spilling_v0(3);
+        let mut base = alloc_spilling_v0(3);
+        base.block_weights = super::super::reg_alloc::block_weights(&f);
         assert_eq!(spill_traffic(&f, &base), 3, "def plus two reloads");
         let runs = plan(&f, &base);
         apply(&mut f, &runs);
         let mut alt = alloc_spilling_v0(4);
         alt.places[0] = Place::Spill(0);
         alt.places[1] = Place::IntReg(1);
+        alt.block_weights = super::super::reg_alloc::block_weights(&f);
         assert_eq!(spill_traffic(&f, &alt), 2, "def plus the copy");
     }
     /// A copy between a comparison and the branch it feeds writes no
@@ -901,12 +937,12 @@ mod tests {
                         fall_through: 2,
                     },
                 ),
-                block(5..5, Terminator::Return(NO_VALUE)),
-                block(5..5, Terminator::Return(NO_VALUE)),
+                block(5..5, Terminator::Return(None)),
+                block(5..5, Terminator::Return(None)),
             ],
         );
         let alloc = super::super::reg_alloc::allocate(&f, Target::host(), FixedRegs::NONE);
-        assert!(alloc.branch_fused[2], "the compare still fuses");
+        assert!(alloc.selection.branch_fused[2], "the compare still fuses");
     }
 
     /// Six values live across one call, so none may hold a caller-saved
@@ -954,7 +990,7 @@ mod tests {
             }
         }
         let n = insts.len() as u32;
-        func_with(insts, vec![block(0..n, Terminator::Return(NO_VALUE))])
+        func_with(insts, vec![block(0..n, Terminator::Return(None))])
     }
 
     fn split_once(cap: usize) -> (FunctionSsa, Allocation) {
@@ -1058,7 +1094,7 @@ mod tests {
             vec![load(), store_of(0), call_of(Vec::new()), store_of(0)],
             vec![
                 block(0..2, Terminator::Jmp(1)),
-                block(2..4, Terminator::Return(NO_VALUE)),
+                block(2..4, Terminator::Return(None)),
             ],
         );
         assert!(plan(&f, &alloc_spilling_v0(4)).is_empty());
@@ -1071,7 +1107,7 @@ mod tests {
     fn a_spilled_value_read_before_a_call_splits_its_head() {
         let mut f = func_with(
             vec![load(), store_of(0), call_of(alloc::vec![0]), store_of(0)],
-            vec![block(0..4, Terminator::Return(NO_VALUE))],
+            vec![block(0..4, Terminator::Return(None))],
         );
         let mut a = alloc_spilling_v0(4);
         a.use_counts[0] = 3;
@@ -1099,7 +1135,7 @@ mod tests {
             vec![load(), store_of(0), store_of(0), store_of(0)],
             vec![
                 block(0..3, Terminator::Jmp(1)),
-                block(3..4, Terminator::Return(NO_VALUE)),
+                block(3..4, Terminator::Return(None)),
             ],
         );
         let mut a = alloc_spilling_v0(4);
@@ -1119,12 +1155,12 @@ mod tests {
     fn a_head_needs_a_read_on_both_sides() {
         let f = func_with(
             vec![load(), call_of(Vec::new()), store_of(0)],
-            vec![block(0..3, Terminator::Return(NO_VALUE))],
+            vec![block(0..3, Terminator::Return(None))],
         );
         assert!(plan_heads(&f, &alloc_spilling_v0(3)).is_empty());
         let f = func_with(
             vec![load(), store_of(0), call_of(Vec::new())],
-            vec![block(0..3, Terminator::Return(NO_VALUE))],
+            vec![block(0..3, Terminator::Return(None))],
         );
         assert!(plan_heads(&f, &alloc_spilling_v0(3)).is_empty());
     }

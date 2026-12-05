@@ -50,18 +50,20 @@ fn assert_emits(src: &str, expected: &[u8], what: &str) {
 #[cfg(feature = "linker")]
 #[test]
 fn transfers_use_unaligned_moves() {
-    // movdqu (%rcx), %xmm15  f3 44 0f 6f 39
-    // movdqu %xmm15, (%rax)  f3 44 0f 7f 38
-    assert_emits(
-        "__m128i f(const __m128i *p) { return (__m128i)__builtin_ia32_loaddqu((const char *)p); }",
-        &[0xf3, 0x44, 0x0f, 0x6f],
-        "loaddqu",
-    );
-    assert_emits(
-        "void f(__m128i *p, __m128i a) { __builtin_ia32_storedqu((char *)p, a); }",
-        &[0xf3, 0x44, 0x0f, 0x7f],
-        "storedqu",
-    );
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // movdqu (%rcx), %xmm15  f3 44 0f 6f 39
+        // movdqu %xmm15, (%rax)  f3 44 0f 7f 38
+        assert_emits(
+            "__m128i f(const __m128i *p) { return (__m128i)__builtin_ia32_loaddqu((const char *)p); }",
+            &[0xf3, 0x44, 0x0f, 0x6f],
+            "loaddqu",
+        );
+        assert_emits(
+            "void f(__m128i *p, __m128i a) { __builtin_ia32_storedqu((char *)p, a); }",
+            &[0xf3, 0x44, 0x0f, 0x7f],
+            "storedqu",
+        );
+    })
 }
 
 #[cfg(feature = "linker")]
@@ -343,74 +345,77 @@ fn sse41_ops_emit_their_instruction() {
 #[cfg(feature = "linker")]
 #[test]
 fn element_access_uses_the_extract_and_insert_instructions() {
-    // Alone in this file, these encodings name a general register, which
-    // the `codegen_test` pressure knobs reallocate. The rest stage through
-    // the fixed xmm14/xmm15 pair and hold under them.
-    if std::env::var_os("BADC_MAX_GPR").is_some() || std::env::var_os("BADC_MAX_FPR").is_some() {
-        return;
-    }
-    // pextrw   $0x3, %xmm14, %r11d      66 45 0f c5 de 03
-    // pextrd   $0x2, %xmm14, %r11d      66 45 0f 3a 16 f3 02
-    // pinsrd   $0x1, %edx, %xmm15       66 44 0f 3a 22 fa 01
-    // pinsrw   $0x2, %edx, %xmm15       66 44 0f c4 fa 02
-    // pmovmskb %xmm14, %r11d            66 45 0f d7 de
-    assert_emits(
-        "int f(__m128i a) { return __builtin_ia32_vec_ext_v8hi(a, 3); }",
-        &[0x66, 0x45, 0x0f, 0xc5, 0xde, 0x03],
-        "pextrw",
-    );
-    assert_emits(
-        "int f(__m128i a) { return __builtin_ia32_vec_ext_v4si(a, 2); }",
-        &[0x66, 0x45, 0x0f, 0x3a, 0x16, 0xf3, 0x02],
-        "pextrd",
-    );
-    assert_emits(
-        "__m128i f(__m128i a, int x) { return (__m128i)__builtin_ia32_vec_set_v4si(a, x, 1); }",
-        &[0x66, 0x44, 0x0f, 0x3a, 0x22, 0xfa, 0x01],
-        "pinsrd",
-    );
-    // The word insert reads a 32-bit register, as the instruction does.
-    assert_emits(
-        "__m128i f(__m128i a, int x) { return (__m128i)__builtin_ia32_vec_set_v8hi(a, x, 2); }",
-        &[0x66, 0x44, 0x0f, 0xc4, 0xfa, 0x02],
-        "pinsrw",
-    );
-    // pextrb $0x3, %xmm14, %r11d   66 45 0f 3a 14 f3 03
-    // pextrq $0x1, %xmm14, %r11    66 4d 0f 3a 16 f3 01
-    // movq   %r11, (%rax)          4c 89 18, the quadword stored whole
-    // pinsrb $0x5, %edx, %xmm15    66 44 0f 3a 20 fa 05
-    // pinsrq $0x1, %rdx, %xmm15    66 4c 0f 3a 22 fa 01
-    assert_emits(
-        "int f(__m128i a) { return __builtin_ia32_vec_ext_v16qi(a, 3); }",
-        &[0x66, 0x45, 0x0f, 0x3a, 0x14, 0xf3, 0x03],
-        "pextrb",
-    );
-    assert_emits(
-        "long long f(__m128i a) { return __builtin_ia32_vec_ext_v2di(a, 1); }",
-        &[0x66, 0x4d, 0x0f, 0x3a, 0x16, 0xf3, 0x01, 0x4c, 0x89, 0x18],
-        "pextrq",
-    );
-    assert_emits(
-        "__m128i f(__m128i a, int x) { return (__m128i)__builtin_ia32_vec_set_v16qi(a, x, 5); }",
-        &[0x66, 0x44, 0x0f, 0x3a, 0x20, 0xfa, 0x05],
-        "pinsrb",
-    );
-    assert_emits(
-        "__m128i f(__m128i a, long long x) { return (__m128i)__builtin_ia32_vec_set_v2di(a, x, 1); }",
-        &[0x66, 0x4c, 0x0f, 0x3a, 0x22, 0xfa, 0x01],
-        "pinsrq",
-    );
-    assert_emits(
-        "int f(__m128i a) { return __builtin_ia32_pmovmskb128(a); }",
-        &[0x66, 0x45, 0x0f, 0xd7, 0xde],
-        "pmovmskb",
-    );
-    // pcmpeqq %xmm14, %xmm15   66 45 0f 38 29 fe
-    assert_emits(
-        "__m128i f(__m128i a, __m128i b) { return __builtin_ia32_pcmpeqq(a, b); }",
-        &[0x66, 0x45, 0x0f, 0x38, 0x29, 0xfe],
-        "pcmpeqq",
-    );
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // Alone in this file, these encodings name a general register, which
+        // the `codegen_test` pressure knobs reallocate. The rest stage through
+        // the fixed xmm14/xmm15 pair and hold under them.
+        if std::env::var_os("BADC_MAX_GPR").is_some() || std::env::var_os("BADC_MAX_FPR").is_some()
+        {
+            return;
+        }
+        // pextrw   $0x3, %xmm14, %r11d      66 45 0f c5 de 03
+        // pextrd   $0x2, %xmm14, %r11d      66 45 0f 3a 16 f3 02
+        // pinsrd   $0x1, %edx, %xmm15       66 44 0f 3a 22 fa 01
+        // pinsrw   $0x2, %edx, %xmm15       66 44 0f c4 fa 02
+        // pmovmskb %xmm14, %r11d            66 45 0f d7 de
+        assert_emits(
+            "int f(__m128i a) { return __builtin_ia32_vec_ext_v8hi(a, 3); }",
+            &[0x66, 0x45, 0x0f, 0xc5, 0xde, 0x03],
+            "pextrw",
+        );
+        assert_emits(
+            "int f(__m128i a) { return __builtin_ia32_vec_ext_v4si(a, 2); }",
+            &[0x66, 0x45, 0x0f, 0x3a, 0x16, 0xf3, 0x02],
+            "pextrd",
+        );
+        assert_emits(
+            "__m128i f(__m128i a, int x) { return (__m128i)__builtin_ia32_vec_set_v4si(a, x, 1); }",
+            &[0x66, 0x44, 0x0f, 0x3a, 0x22, 0xfa, 0x01],
+            "pinsrd",
+        );
+        // The word insert reads a 32-bit register, as the instruction does.
+        assert_emits(
+            "__m128i f(__m128i a, int x) { return (__m128i)__builtin_ia32_vec_set_v8hi(a, x, 2); }",
+            &[0x66, 0x44, 0x0f, 0xc4, 0xfa, 0x02],
+            "pinsrw",
+        );
+        // pextrb $0x3, %xmm14, %r11d   66 45 0f 3a 14 f3 03
+        // pextrq $0x1, %xmm14, %r11    66 4d 0f 3a 16 f3 01
+        // movq   %r11, (%rax)          4c 89 18, the quadword stored whole
+        // pinsrb $0x5, %edx, %xmm15    66 44 0f 3a 20 fa 05
+        // pinsrq $0x1, %rdx, %xmm15    66 4c 0f 3a 22 fa 01
+        assert_emits(
+            "int f(__m128i a) { return __builtin_ia32_vec_ext_v16qi(a, 3); }",
+            &[0x66, 0x45, 0x0f, 0x3a, 0x14, 0xf3, 0x03],
+            "pextrb",
+        );
+        assert_emits(
+            "long long f(__m128i a) { return __builtin_ia32_vec_ext_v2di(a, 1); }",
+            &[0x66, 0x4d, 0x0f, 0x3a, 0x16, 0xf3, 0x01, 0x4c, 0x89, 0x18],
+            "pextrq",
+        );
+        assert_emits(
+            "__m128i f(__m128i a, int x) { return (__m128i)__builtin_ia32_vec_set_v16qi(a, x, 5); }",
+            &[0x66, 0x44, 0x0f, 0x3a, 0x20, 0xfa, 0x05],
+            "pinsrb",
+        );
+        assert_emits(
+            "__m128i f(__m128i a, long long x) { return (__m128i)__builtin_ia32_vec_set_v2di(a, x, 1); }",
+            &[0x66, 0x4c, 0x0f, 0x3a, 0x22, 0xfa, 0x01],
+            "pinsrq",
+        );
+        assert_emits(
+            "int f(__m128i a) { return __builtin_ia32_pmovmskb128(a); }",
+            &[0x66, 0x45, 0x0f, 0xd7, 0xde],
+            "pmovmskb",
+        );
+        // pcmpeqq %xmm14, %xmm15   66 45 0f 38 29 fe
+        assert_emits(
+            "__m128i f(__m128i a, __m128i b) { return __builtin_ia32_pcmpeqq(a, b); }",
+            &[0x66, 0x45, 0x0f, 0x38, 0x29, 0xfe],
+            "pcmpeqq",
+        );
+    })
 }
 
 #[cfg(feature = "linker")]
@@ -457,20 +462,22 @@ fn aes_and_carryless_multiply_emit_their_instruction() {
 #[cfg(feature = "linker")]
 #[test]
 fn rdrand_reports_its_carry_flag() {
-    // rdrandl %r10d     41 0f c7 f2
-    // setb    %r10b     41 0f 92 c2
-    // movzbl  %r10b, %r10d   45 0f b6 d2
-    let bytes = emitted("int f(unsigned *p) { return __builtin_ia32_rdrand32_step(p); }");
-    for (needle, what) in [
-        (&[0x41u8, 0x0f, 0xc7, 0xf2][..], "rdrand"),
-        (&[0x41, 0x0f, 0x92, 0xc2][..], "setc"),
-        (&[0x45, 0x0f, 0xb6, 0xd2][..], "movzx"),
-    ] {
-        assert!(
-            bytes.windows(needle.len()).any(|w| w == needle),
-            "{what}: expected encoding {needle:02x?} not in the emitted code"
-        );
-    }
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // rdrandl %r10d     41 0f c7 f2
+        // setb    %r10b     41 0f 92 c2
+        // movzbl  %r10b, %r10d   45 0f b6 d2
+        let bytes = emitted("int f(unsigned *p) { return __builtin_ia32_rdrand32_step(p); }");
+        for (needle, what) in [
+            (&[0x41u8, 0x0f, 0xc7, 0xf2][..], "rdrand"),
+            (&[0x41, 0x0f, 0x92, 0xc2][..], "setc"),
+            (&[0x45, 0x0f, 0xb6, 0xd2][..], "movzx"),
+        ] {
+            assert!(
+                bytes.windows(needle.len()).any(|w| w == needle),
+                "{what}: expected encoding {needle:02x?} not in the emitted code"
+            );
+        }
+    })
 }
 
 /// The bundled headers reach the same instructions through the `_mm_*`
@@ -478,52 +485,54 @@ fn rdrand_reports_its_carry_flag() {
 #[cfg(feature = "linker")]
 #[test]
 fn the_bundled_headers_reach_the_instructions() {
-    use crate::{NativeOptions, Target};
-    let src = "#include <x86intrin.h>\n\
-         __m128i f(const __m128i *p, __m128i k) {\n\
-             __m128i v = _mm_loadu_si128(p);\n\
-             v = _mm_xor_si128(v, k);\n\
-             v = _mm_shuffle_epi32(v, _MM_SHUFFLE(0, 3, 2, 1));\n\
-             v = _mm_slli_epi32(v, 5);\n\
-             v = _mm_srai_epi16(v, 3);\n\
-             v = _mm_srli_si128(v, 2);\n\
-             v = _mm_madd_epi16(v, k);\n\
-             v = _mm_packus_epi16(v, k);\n\
-             v = _mm_unpacklo_epi8(v, k);\n\
-             v = _mm_insert_epi16(v, _mm_movemask_epi8(k), 3);\n\
-             v = _mm_aesenc_si128(v, k);\n\
-             v = _mm_clmulepi64_si128(v, k, 0x10);\n\
-             return _mm_shuffle_epi8(v, k);\n\
-         }\n\
-         int main(void) { return 0; }";
-    let program = crate::Compiler::with_target(src.to_string(), Target::LinuxX64)
-        .compile()
-        .expect("the bundled x86 intrinsic headers must compile for an x86 target");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
-        &program,
-        Target::LinuxX64,
-        NativeOptions::default(),
-    )
-    .expect("emit_native for linux-x64");
-    for (needle, what) in [
-        (&[0x66u8, 0x45, 0x0f, 0xef, 0xfe][..], "pxor"),
-        (&[0x66, 0x45, 0x0f, 0x70, 0xfe, 0x39][..], "pshufd"),
-        (&[0x66, 0x41, 0x0f, 0x72, 0xf7, 0x05][..], "pslld $5"),
-        (&[0x66, 0x41, 0x0f, 0x71, 0xe7, 0x03][..], "psraw $3"),
-        (&[0x66, 0x41, 0x0f, 0x73, 0xdf, 0x02][..], "psrldq $2"),
-        (&[0x66, 0x45, 0x0f, 0xf5, 0xfe][..], "pmaddwd"),
-        (&[0x66, 0x45, 0x0f, 0x67, 0xfe][..], "packuswb"),
-        (&[0x66, 0x45, 0x0f, 0x60, 0xfe][..], "punpcklbw"),
-        (&[0x66, 0x45, 0x0f, 0xd7, 0xde][..], "pmovmskb"),
-        (&[0x66, 0x45, 0x0f, 0x38, 0xdc, 0xfe][..], "aesenc"),
-        (&[0x66, 0x45, 0x0f, 0x3a, 0x44, 0xfe, 0x10][..], "pclmulqdq"),
-        (&[0x66, 0x45, 0x0f, 0x38, 0x00, 0xfe][..], "pshufb"),
-    ] {
-        assert!(
-            bytes.windows(needle.len()).any(|w| w == needle),
-            "{what}: expected encoding {needle:02x?} not in the emitted code"
-        );
-    }
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::{NativeOptions, Target};
+        let src = "#include <x86intrin.h>\n\
+             __m128i f(const __m128i *p, __m128i k) {\n\
+                 __m128i v = _mm_loadu_si128(p);\n\
+                 v = _mm_xor_si128(v, k);\n\
+                 v = _mm_shuffle_epi32(v, _MM_SHUFFLE(0, 3, 2, 1));\n\
+                 v = _mm_slli_epi32(v, 5);\n\
+                 v = _mm_srai_epi16(v, 3);\n\
+                 v = _mm_srli_si128(v, 2);\n\
+                 v = _mm_madd_epi16(v, k);\n\
+                 v = _mm_packus_epi16(v, k);\n\
+                 v = _mm_unpacklo_epi8(v, k);\n\
+                 v = _mm_insert_epi16(v, _mm_movemask_epi8(k), 3);\n\
+                 v = _mm_aesenc_si128(v, k);\n\
+                 v = _mm_clmulepi64_si128(v, k, 0x10);\n\
+                 return _mm_shuffle_epi8(v, k);\n\
+             }\n\
+             int main(void) { return 0; }";
+        let program = crate::Compiler::with_target(src.to_string(), Target::LinuxX64)
+            .compile()
+            .expect("the bundled x86 intrinsic headers must compile for an x86 target");
+        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+            &program,
+            Target::LinuxX64,
+            NativeOptions::default(),
+        )
+        .expect("emit_native for linux-x64");
+        for (needle, what) in [
+            (&[0x66u8, 0x45, 0x0f, 0xef, 0xfe][..], "pxor"),
+            (&[0x66, 0x45, 0x0f, 0x70, 0xfe, 0x39][..], "pshufd"),
+            (&[0x66, 0x41, 0x0f, 0x72, 0xf7, 0x05][..], "pslld $5"),
+            (&[0x66, 0x41, 0x0f, 0x71, 0xe7, 0x03][..], "psraw $3"),
+            (&[0x66, 0x41, 0x0f, 0x73, 0xdf, 0x02][..], "psrldq $2"),
+            (&[0x66, 0x45, 0x0f, 0xf5, 0xfe][..], "pmaddwd"),
+            (&[0x66, 0x45, 0x0f, 0x67, 0xfe][..], "packuswb"),
+            (&[0x66, 0x45, 0x0f, 0x60, 0xfe][..], "punpcklbw"),
+            (&[0x66, 0x45, 0x0f, 0xd7, 0xde][..], "pmovmskb"),
+            (&[0x66, 0x45, 0x0f, 0x38, 0xdc, 0xfe][..], "aesenc"),
+            (&[0x66, 0x45, 0x0f, 0x3a, 0x44, 0xfe, 0x10][..], "pclmulqdq"),
+            (&[0x66, 0x45, 0x0f, 0x38, 0x00, 0xfe][..], "pshufb"),
+        ] {
+            assert!(
+                bytes.windows(needle.len()).any(|w| w == needle),
+                "{what}: expected encoding {needle:02x?} not in the emitted code"
+            );
+        }
+    })
 }
 
 /// The interpreter reads the same table as the emit, including the
@@ -2041,61 +2050,63 @@ fn the_table_is_well_formed() {
 #[cfg(feature = "linker")]
 #[test]
 fn floating_rows_emit_their_instruction() {
-    const PS: &str = "typedef float __v4sf __attribute__((vector_size(16))); ";
-    for (src, expected, what) in [
-        (
-            "__v4sf f(__v4sf a, __v4sf b) { return __builtin_ia32_addps(a, b); }",
-            &[0x45, 0x0f, 0x58, 0xfe][..],
-            "addps",
-        ),
-        (
-            "__v4sf f(__v4sf a, __v4sf b) { return __builtin_ia32_minss(a, b); }",
-            &[0xf3, 0x45, 0x0f, 0x5d, 0xfe],
-            "minss",
-        ),
-        (
-            "__v2df f(__v2df a, __v2df b) { return __builtin_ia32_divpd(a, b); }",
-            &[0x66, 0x45, 0x0f, 0x5e, 0xfe],
-            "divpd",
-        ),
-        (
-            "__v2df f(__v2df a) { return __builtin_ia32_sqrtpd(a); }",
-            &[0x66, 0x45, 0x0f, 0x51, 0xfe],
-            "sqrtpd",
-        ),
-        (
-            "__v4sf f(__v4sf a, __v4sf b) { return __builtin_ia32_cmpps(a, b, 6); }",
-            &[0x45, 0x0f, 0xc2, 0xfe, 0x06],
-            "cmpps",
-        ),
-        (
-            "__v2df f(__v2df a, __v2df b) { return __builtin_ia32_cmpsd(a, b, 3); }",
-            &[0xf2, 0x45, 0x0f, 0xc2, 0xfe, 0x03],
-            "cmpsd",
-        ),
-        (
-            "__v4si f(__v4sf a) { return __builtin_ia32_cvttps2dq(a); }",
-            &[0xf3, 0x45, 0x0f, 0x5b, 0xfe],
-            "cvttps2dq",
-        ),
-        (
-            "int f(__v2df a) { return __builtin_ia32_cvtsd2si(a); }",
-            &[0xf2, 0x45, 0x0f, 0x2d, 0xde],
-            "cvtsd2si",
-        ),
-        (
-            "long long f(__v4sf a) { return __builtin_ia32_cvttss2si64(a); }",
-            &[0xf3, 0x4d, 0x0f, 0x2c, 0xde],
-            "cvttss2si64",
-        ),
-        (
-            "__v4si f(__v4sf a) { return __builtin_ia32_cvtps2udq128(a); }",
-            &[0x62, 0x51, 0x7c, 0x08, 0x79, 0xfe],
-            "vcvtps2udq",
-        ),
-    ] {
-        assert_emits(&format!("{PS}{src}"), expected, what);
-    }
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        const PS: &str = "typedef float __v4sf __attribute__((vector_size(16))); ";
+        for (src, expected, what) in [
+            (
+                "__v4sf f(__v4sf a, __v4sf b) { return __builtin_ia32_addps(a, b); }",
+                &[0x45, 0x0f, 0x58, 0xfe][..],
+                "addps",
+            ),
+            (
+                "__v4sf f(__v4sf a, __v4sf b) { return __builtin_ia32_minss(a, b); }",
+                &[0xf3, 0x45, 0x0f, 0x5d, 0xfe],
+                "minss",
+            ),
+            (
+                "__v2df f(__v2df a, __v2df b) { return __builtin_ia32_divpd(a, b); }",
+                &[0x66, 0x45, 0x0f, 0x5e, 0xfe],
+                "divpd",
+            ),
+            (
+                "__v2df f(__v2df a) { return __builtin_ia32_sqrtpd(a); }",
+                &[0x66, 0x45, 0x0f, 0x51, 0xfe],
+                "sqrtpd",
+            ),
+            (
+                "__v4sf f(__v4sf a, __v4sf b) { return __builtin_ia32_cmpps(a, b, 6); }",
+                &[0x45, 0x0f, 0xc2, 0xfe, 0x06],
+                "cmpps",
+            ),
+            (
+                "__v2df f(__v2df a, __v2df b) { return __builtin_ia32_cmpsd(a, b, 3); }",
+                &[0xf2, 0x45, 0x0f, 0xc2, 0xfe, 0x03],
+                "cmpsd",
+            ),
+            (
+                "__v4si f(__v4sf a) { return __builtin_ia32_cvttps2dq(a); }",
+                &[0xf3, 0x45, 0x0f, 0x5b, 0xfe],
+                "cvttps2dq",
+            ),
+            (
+                "int f(__v2df a) { return __builtin_ia32_cvtsd2si(a); }",
+                &[0xf2, 0x45, 0x0f, 0x2d, 0xde],
+                "cvtsd2si",
+            ),
+            (
+                "long long f(__v4sf a) { return __builtin_ia32_cvttss2si64(a); }",
+                &[0xf3, 0x4d, 0x0f, 0x2c, 0xde],
+                "cvttss2si64",
+            ),
+            (
+                "__v4si f(__v4sf a) { return __builtin_ia32_cvtps2udq128(a); }",
+                &[0x62, 0x51, 0x7c, 0x08, 0x79, 0xfe],
+                "vcvtps2udq",
+            ),
+        ] {
+            assert_emits(&format!("{PS}{src}"), expected, what);
+        }
+    })
 }
 
 /// A floating-point row computes in the interpreter's floating-point

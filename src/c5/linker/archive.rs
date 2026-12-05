@@ -1285,3 +1285,30 @@ mod tests {
         }
     }
 }
+
+/// Offer the `members` of an archive span, in order, to `pull` until a
+/// pass joins none and `stalled` adds no name to ask for: the rescan a SysV
+/// or ELF link makes of an archive or a group. `pull(i)` joins member `i`
+/// when it defines a name the link still needs -- any non-local definition
+/// (gABI, Symbol Table) -- and says whether it did; a joined member is not
+/// offered again. Both see the link's `state`.
+pub fn rescan_members<S, E>(
+    members: usize,
+    state: &mut S,
+    mut pull: impl FnMut(&mut S, usize) -> Result<bool, E>,
+    mut stalled: impl FnMut(&mut S) -> bool,
+) -> Result<(), E> {
+    let mut joined = alloc::vec![false; members];
+    loop {
+        let mut progress = false;
+        for (i, joined) in joined.iter_mut().enumerate() {
+            if !*joined && pull(state, i)? {
+                *joined = true;
+                progress = true;
+            }
+        }
+        if !progress && !stalled(state) {
+            return Ok(());
+        }
+    }
+}

@@ -72,17 +72,6 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x20, [sp], #0x30
                	ret
-               	lsl	x1, x0, #16
-               	and	x1, x1, #0xffff
-               	sub	x2, x1, #0x10, lsl #12  // =0x10000
-               	tst	x1, #0x8000
-               	csel	x1, x2, x1, ne
-               	sxth	x1, w1
-               	cbz	w1, <addr>
-               	mov	x0, #0x9                // =9
-               	ldp	x29, x30, [sp, #0x20]
-               	ldr	x20, [sp], #0x30
-               	ret
                	lsl	x0, x0, #15
                	and	x0, x0, #0xffff
                	sub	x1, x0, #0x10, lsl #12  // =0x10000

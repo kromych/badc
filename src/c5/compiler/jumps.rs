@@ -63,6 +63,16 @@ pub(super) struct Jumps {
     switches: Vec<JumpPoint>,
 }
 
+/// Where [`Jumps`] stands, for a rewound parse: the lengths of its lists
+/// and of the open scopes' barrier lists, and the first label id the parse
+/// may allocate.
+#[derive(Clone)]
+pub(super) struct JumpsMark {
+    lens: [usize; 3],
+    open: Vec<(u32, usize)>,
+    first_label: LabelId,
+}
+
 /// The reason a variable-length array's scope admits no jump into it.
 pub(super) const VM_TYPE: &str = "a variably modified type";
 
@@ -111,6 +121,34 @@ impl Compiler {
                 })
                 .collect(),
         )
+    }
+
+    pub(super) fn mark_jumps(&self) -> JumpsMark {
+        let j = &self.jumps;
+        let open = (self.cleanup_scopes.iter())
+            .map(|s| (s.id, j.scopes[s.id as usize].decls.len()))
+            .collect();
+        JumpsMark {
+            lens: [j.scopes.len(), j.pending.len(), j.switches.len()],
+            open,
+            first_label: self.ast.goto_targets.len() as LabelId,
+        }
+    }
+
+    /// Drop the scopes, jumps and labels a rewound parse recorded; a label
+    /// it defined that was named before `m` is defined again by the parse
+    /// that follows.
+    pub(super) fn rewind_jumps(&mut self, m: JumpsMark) {
+        let j = &mut self.jumps;
+        let [scopes, pending, switches] = m.lens;
+        j.scopes.truncate(scopes);
+        j.pending.truncate(pending);
+        j.switches.truncate(switches);
+        for (id, decls) in m.open {
+            j.scopes[id as usize].decls.truncate(decls);
+        }
+        j.labels.split_off(&m.first_label);
+        j.label_addrs.split_off(&m.first_label);
     }
 
     pub(super) fn note_label(&mut self, label: LabelId) {

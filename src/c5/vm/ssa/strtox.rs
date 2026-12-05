@@ -496,8 +496,13 @@ fn store_end(mem: &mut Memory, endptr: i64, s: i64, used: usize) -> Result<(), C
     if endptr == 0 {
         return Ok(());
     }
-    mem.check_data_access(endptr as usize, 8, AccessKind::Write)?;
-    store_to_memory(mem, endptr as usize, s + used as i64, StoreKind::I64)
+    mem.check_data_access(super::host_index(endptr), 8, AccessKind::Write)?;
+    store_to_memory(
+        mem,
+        super::host_index(endptr),
+        s + used as i64,
+        StoreKind::I64,
+    )
 }
 
 /// `strtol` and its siblings in a `bits`-wide type: the value, `errno`

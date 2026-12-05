@@ -33,26 +33,12 @@ Disassembly of section .text:
                	ret
 
 <keep_gpr>:
-               	stp	x20, x21, [sp, #-0x40]!
-               	stp	x22, x23, [sp, #0x10]
-               	str	x24, [sp, #0x20]
-               	stp	x29, x30, [sp, #0x30]
-               	add	x29, sp, #0x30
-               	mov	x20, x0
-               	mov	x23, x3
-               	mov	x22, x2
-               	mov	x21, x1
-               	mul	x0, x22, x23
-               	madd	x24, x20, x21, x0
-               	bl	<addr>
-               	add	x0, x24, x20
-               	add	x0, x0, x21
-               	add	x0, x0, x22
-               	add	x0, x0, x23
-               	ldp	x29, x30, [sp, #0x30]
-               	ldr	x24, [sp, #0x20]
-               	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x40
+               	mul	x4, x2, x3
+               	madd	x4, x0, x1, x4
+               	add	x0, x4, x0
+               	add	x0, x0, x1
+               	add	x0, x0, x2
+               	add	x0, x0, x3
                	ret
 
 <sv8>:

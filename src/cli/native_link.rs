@@ -36,6 +36,18 @@ use super::stats::LinkStats;
 /// directory + `_tls_index`, the Mach-O TLV descriptors and code
 /// signature. `--jit` / `--interp` and `-c` / `--ar` take their own paths.
 pub(crate) fn link_image(cli: &Cli, inputs: Inputs, stdin: &StdinSource) {
+    link_image_with_prebuilt(cli, inputs, stdin, Vec::new(), None);
+}
+
+/// [`link_image`] with `prebuilt` objects linked ahead of the inputs, and
+/// `default_first_source` naming the image when no source does.
+pub(crate) fn link_image_with_prebuilt(
+    cli: &Cli,
+    inputs: Inputs,
+    stdin: &StdinSource,
+    prebuilt: Vec<badc::NativeObject>,
+    default_first_source: Option<&str>,
+) {
     let Inputs {
         sources,
         ordered,
@@ -146,8 +158,12 @@ pub(crate) fn link_image(cli: &Cli, inputs: Inputs, stdin: &StdinSource) {
     let entry_root = freestanding_entry
         .clone()
         .or_else(|| entry_override.clone());
-    // Link order: the startup runtime where crt1.o stands, then the inputs.
+    // Link order: the startup runtime where crt1.o stands, the prebuilt
+    // objects, then the inputs.
     let mut slots = vec![Slot::Fixed(Vec::new())];
+    if !prebuilt.is_empty() {
+        slots.push(Slot::Fixed(prebuilt));
+    }
     let mut source_slots = vec![0; sources.len()];
     // Compiled resource files, which link.exe takes for the image's `.rsrc`.
     let mut resources = Vec::new();
@@ -310,7 +326,9 @@ pub(crate) fn link_image(cli: &Cli, inputs: Inputs, stdin: &StdinSource) {
             inclusions: &archive_inclusions,
             entry: entry_override.as_deref(),
             subsystem: subsystem_override,
-            first_source: sources.first().map(|s| s.as_str()).unwrap_or("a"),
+            first_source: default_first_source
+                .or_else(|| sources.first().map(|s| s.as_str()))
+                .unwrap_or("a"),
             resources: &resources,
             library: def_image_name.as_deref(),
         },
@@ -345,7 +363,23 @@ pub(crate) fn embedded_compile_options(cli: &Cli, label: &str) -> badc::CompileO
         translation_time: cli.front.translation_time,
         ..Default::default()
     };
-    front.compile_options(label)
+    // The target as the user's units see it: a runtime source tests the
+    // macros these settings predefine, and is emitted under them.
+    (front.compile_options(label))
+        .with_no_fp_regs(cli.codegen.no_fp_regs)
+        .with_x86_features(cli.codegen.x86_features)
+        .with_elf_class(cli.codegen.elf_class)
+        .with_code_model(cli.codegen.code_model)
+}
+
+/// Whether `e` failed a compile only for computing with the FP registers
+/// `-mno-sse` / `-mgeneral-regs-only` withhold.
+fn needs_withheld_fp(e: &badc::C5Error) -> bool {
+    let badc::C5Error::Compile(diags) = e else {
+        return false;
+    };
+    let mut errors = diags.iter().filter(|d| d.level == badc::diag::Level::Error);
+    errors.clone().next().is_some() && errors.all(|d| d.code == badc::diag::Code::GENERAL_REGS_ONLY)
 }
 
 /// The sources the driver compiles itself: the startup runtime, and the
@@ -524,10 +558,17 @@ impl EmbeddedSources<'_> {
         });
         let mut members = Vec::new();
         for ((label, _), bytes) in sources.into_iter().zip(compiled) {
-            let bytes = bytes.unwrap_or_else(|e| {
-                eprint_error("", &e);
-                std::process::exit(1);
-            });
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
+                // A source that needs the FP registers the image withholds
+                // is no member: an image needing one of its symbols finds
+                // that symbol undefined.
+                Err(e) if needs_withheld_fp(&e) => continue,
+                Err(e) => {
+                    eprint_error("", &e);
+                    std::process::exit(1);
+                }
+            };
             match badc::parse_native_elf(&bytes) {
                 Ok(mut o) => {
                     o.source = label;
@@ -1044,54 +1085,62 @@ impl Selection {
 
     /// Pull the members of the archives at `span` that define a name
     /// still undefined, until a pass over all of them pulls none. A
-    /// member is pulled on its strong section-resident definitions and its
-    /// COFF alias weak externals, and read first when the archive's index
-    /// lists a name still undefined.
+    /// member is pulled on its non-local definitions, global or weak and
+    /// absolute ones included (gABI, Symbol Table), and its COFF alias
+    /// weak externals, and read first when the archive's index lists a
+    /// name still undefined.
     fn pull(&mut self, slots: &mut [Slot], span: &[usize]) {
-        loop {
-            let mut progress = false;
-            for &k in span {
-                let Slot::Lazy { members, pulled } = &mut slots[k] else {
-                    continue;
-                };
-                for member in members.iter_mut() {
-                    member.read_if(self.target, |n| self.undefined.contains_key(n));
-                    let wanted = member.object().and_then(|o| {
-                        let defined = o.symbols.iter().find_map(|s| {
-                            (s.binding == 1
-                                && !matches!(
-                                    s.section,
-                                    badc::NativeSymSection::Undef | badc::NativeSymSection::Abs
-                                )
-                                && self.undefined.contains_key(&s.name))
-                            .then(|| s.name.clone())
-                        });
-                        let aliased = || {
-                            (o.weak_aliases.iter())
-                                .find(|n| self.undefined.contains_key(*n))
-                                .cloned()
-                        };
-                        defined.or_else(aliased)
-                    });
-                    if let Some(symbol) = wanted {
-                        let Member::Read(o) = core::mem::replace(member, Member::Pulled) else {
-                            unreachable!("a wanted member is read")
-                        };
-                        self.inclusions.push(badc::ArchiveInclusion {
-                            member: o.source.clone(),
-                            referenced_by: self.undefined.get(&symbol).cloned().unwrap_or_default(),
-                            symbol,
-                        });
-                        self.account(&o);
-                        pulled.push(*o);
-                        progress = true;
-                    }
-                }
-            }
-            if !progress && !self.take_alternates() {
-                return;
-            }
-        }
+        let at: Vec<(usize, usize)> = (span.iter())
+            .filter_map(|&k| match &slots[k] {
+                Slot::Lazy { members, .. } => Some((k, members.len())),
+                _ => None,
+            })
+            .flat_map(|(k, n)| (0..n).map(move |i| (k, i)))
+            .collect();
+        let Ok(()) = badc::rescan_members(
+            at.len(),
+            &mut (self, slots),
+            |(sel, slots), m| Ok::<_, core::convert::Infallible>(sel.pull_member(slots, at[m])),
+            |(sel, _)| sel.take_alternates(),
+        );
+    }
+
+    /// Pull member `i` of the lazy slot `k` if it defines a name still
+    /// undefined, reading it first when its index names one.
+    fn pull_member(&mut self, slots: &mut [Slot], (k, i): (usize, usize)) -> bool {
+        let Slot::Lazy { members, pulled } = &mut slots[k] else {
+            return false;
+        };
+        let member = &mut members[i];
+        member.read_if(self.target, |n| self.undefined.contains_key(n));
+        let wanted = member.object().and_then(|o| {
+            let defined = o.symbols.iter().find_map(|s| {
+                (s.binding != 0
+                    && s.section != badc::NativeSymSection::Undef
+                    && self.undefined.contains_key(&s.name))
+                .then(|| s.name.clone())
+            });
+            let aliased = || {
+                (o.weak_aliases.iter())
+                    .find(|n| self.undefined.contains_key(*n))
+                    .cloned()
+            };
+            defined.or_else(aliased)
+        });
+        let Some(symbol) = wanted else {
+            return false;
+        };
+        let Member::Read(o) = core::mem::replace(member, Member::Pulled) else {
+            unreachable!("a wanted member is read")
+        };
+        self.inclusions.push(badc::ArchiveInclusion {
+            member: o.source.clone(),
+            referenced_by: self.undefined.get(&symbol).cloned().unwrap_or_default(),
+            symbol,
+        });
+        self.account(&o);
+        pulled.push(*o);
+        true
     }
 
     /// Undefined names with an alternate ask for it once the archives stall.
@@ -1637,7 +1686,7 @@ fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
         .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
         .map(|p| p.to_string_lossy().into_owned());
     let write_result = badc::write_native_image_and_pdb(
-        &merged,
+        &mut merged,
         &plt,
         entry_name,
         image.subsystem,

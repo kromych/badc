@@ -136,6 +136,8 @@ pub(super) struct X64Insn {
     pub(super) disp: i64,
     /// A VEX-encoded instruction (C4 / C5 prefix).
     pub(super) vex: bool,
+    /// Its VEX.L: a 256-bit operation.
+    pub(super) l256: bool,
 }
 
 impl X64Insn {
@@ -207,6 +209,7 @@ pub(super) fn x64_insns(code: &[u8]) -> Vec<X64Insn> {
         let mut op = u16::from(code[i]);
         i += 1;
         let vex = matches!(op, 0xC4 | 0xC5);
+        let mut l256 = false;
         if op == 0x0F {
             op = 0x0F00 | u16::from(code[i]);
             i += 1;
@@ -220,9 +223,11 @@ pub(super) fn x64_insns(code: &[u8]) -> Vec<X64Insn> {
             let (rxb, map, w) = if op == 0xC4 {
                 let (b1, b2) = (code[i], code[i + 1]);
                 i += 2;
+                l256 = b2 & 4 != 0;
                 (!b1 >> 5, b1 & 0x1F, b2 >> 7)
             } else {
                 i += 1;
+                l256 = code[i - 1] & 4 != 0;
                 ((!code[i - 1] >> 5) & 4, 1, 0)
             };
             rex = 0x40 | (w << 3) | (rxb & 7);
@@ -341,6 +346,7 @@ pub(super) fn x64_insns(code: &[u8]) -> Vec<X64Insn> {
             imm,
             disp,
             vex,
+            l256,
         });
     }
     assert_eq!(i, code.len(), "x86-64 walk overran the function");
@@ -485,8 +491,23 @@ fn floating_invariants_move_unless_fenv_access_is_on() {
         double third_on(void) { double a = 1.0, b = 3.0; return a / b; }\n\
         void unread_on(double x) { double q = x / 0.0; (void)q; }\n";
     let mut m = Misses::default();
-    // `mulsd` / `vmulsd` of two registers, `cvtsi2sd`, `divsd` / `vdivsd`.
-    let x_mul = |i: &X64Insn| i.op == 0x0F59 && i.reg_form();
+    let x_obj = object_at(SRC, Target::LinuxX64, true);
+    // Scalar `mulsd` / `vmulsd` (`0xF2` / `VEX.pp == 3`, distinct from packed
+    // `vmulpd` `VEX.pp == 1` in vectorized loops), `cvtsi2sd`, `divsd` / `vdivsd`.
+    let x_scalar_mul = |bytes: &[u8], i: &X64Insn| {
+        i.op == 0x0F59
+            && i.reg_form()
+            && if i.vex {
+                let pp = if bytes[i.at] == 0xC5 {
+                    bytes[i.at + 1] & 3
+                } else {
+                    bytes[i.at + 2] & 3
+                };
+                pp == 3
+            } else {
+                bytes[i.at] == 0xF2
+            }
+    };
     let x_cvt = |i: &X64Insn| i.op == 0x0F2A;
     let x_div = |i: &X64Insn| i.op == 0x0F5E;
     // FMUL of the two parameters `d0 * d1`, SCVTF from a 64-bit register and
@@ -497,10 +518,12 @@ fn floating_invariants_move_unless_fenv_access_is_on() {
     let a_div = |w: u32| w & 0xFFE0_FC00 == 0x1E60_1800;
     for (suffix, on) in [("", false), ("_on", true)] {
         let f = format!("f{suffix}");
-        let insns = x64(SRC, &f);
-        m.expect(x64_in_loop(&insns, x_mul) == on, || {
-            format!("x86-64 {f}: {insns:x?}")
-        });
+        let f_bytes = function_bytes(&x_obj, &f);
+        let insns = x64_insns(&f_bytes);
+        m.expect(
+            x64_in_loop(&insns, |i| x_scalar_mul(&f_bytes, i)) == on,
+            || format!("x86-64 {f}: {insns:x?}"),
+        );
         let ws = a64(SRC, &f);
         m.expect(a64_in_loop(&ws, a_mul) == on, || {
             format!("aarch64 {f}: {ws:08x?}")
@@ -1032,6 +1055,21 @@ fn compound_division_by_a_constant_takes_no_divide() {
         });
     }
     m.finish();
+}
+
+/// Above half the range the quotient is a comparison, and the remainder
+/// reads it (C17 6.5.5p6): the comparison the remainder's lowering writes
+/// takes the 32-bit form the quotient's has, so the two are one.
+#[test]
+fn quotient_and_remainder_by_a_large_divisor_share_a_compare() {
+    const SRC: &str = "unsigned both(const unsigned *p) {\n\
+        unsigned x = *p; return x / 2147483649u ^ x % 2147483649u; }\n";
+    let ws = a64(SRC, "both");
+    // `cmp`: `subs` into the zero register, of a register or an immediate.
+    let compares = (ws.iter())
+        .filter(|&&w| w & 0x7F20_001F == 0x6B00_001F || w & 0x7F00_001F == 0x7100_001F)
+        .count();
+    assert_eq!(compares, 1, "aarch64: {ws:08x?}");
 }
 
 /// Every 128-bit division form steps by one `div` on x86-64 and by two
@@ -1609,7 +1647,7 @@ fn a_signed_char_binding_is_told_from_one_without_a_prototype() {
 #[test]
 fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
     use crate::c5::codegen::return_rides_low_word;
-    use crate::c5::compiler::types::{PLAIN_CHAR_BIT, UNSIGNED_BIT, void_ty};
+    use crate::c5::compiler::types::{unsigned_ty, void_ty};
     use crate::c5::token::Ty;
     let targets = [
         Target::LinuxX64,
@@ -1619,13 +1657,16 @@ fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
     ];
     for target in targets {
         assert!(return_rides_low_word(
-            Ty::Char as i64 | PLAIN_CHAR_BIT,
+            crate::c5::compiler::types::plain_char_ty(true),
             target
         ));
         for ty in [Ty::Bool, Ty::Char, Ty::Short, Ty::Int] {
             assert!(return_rides_low_word(ty as i64, target), "{ty:?}");
-            assert!(return_rides_low_word(ty as i64 | UNSIGNED_BIT, target));
-            assert!(!return_rides_low_word(ty as i64 + Ty::Ptr as i64, target));
+            assert!(return_rides_low_word(unsigned_ty(ty as i64), target));
+            assert!(!return_rides_low_word(
+                crate::c5::compiler::types::add_ptr_level(ty as i64),
+                target
+            ));
         }
         for ty in [Ty::LongLong, Ty::Float, Ty::Double] {
             assert!(!return_rides_low_word(ty as i64, target), "{ty:?}");
@@ -1633,7 +1674,7 @@ fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
         let long = target.is_windows();
         assert_eq!(return_rides_low_word(Ty::Long as i64, target), long);
         assert_eq!(
-            return_rides_low_word(Ty::Long as i64 | UNSIGNED_BIT, target),
+            return_rides_low_word(unsigned_ty(Ty::Long as i64), target),
             long
         );
         assert!(!return_rides_low_word(void_ty(), target));
@@ -5734,7 +5775,6 @@ fn compile_growth(
     optimize: bool,
 ) -> f64 {
     use super::thread_cpu_time;
-    use core::time::Duration;
     let (a, b) = (source(small), source(large));
     let times = (large / small) as u32;
     let cost = |src: &str, reps: u32| {
@@ -5744,59 +5784,656 @@ fn compile_growth(
         }
         thread_cpu_time() - start
     };
-    let (mut ta, mut tb) = (Duration::ZERO, Duration::ZERO);
-    for _ in 0..4 {
-        ta += cost(&a, times);
-        tb += cost(&b, 1);
-    }
-    assert!(!ta.is_zero(), "no measurable compile time to compare");
-    tb.as_secs_f64() * f64::from(times) / ta.as_secs_f64()
+    super::cpu_growth((8, times), || cost(&a, times), || cost(&b, 1))
 }
 
-/// Branches on a merged constant whose value is also read past the
-/// branch: threading each predecessor past its merge places a phi where
-/// the value's two definitions meet. The placed phis take one tape rewrite
-/// per pass, not one each, so eight times the branches take under 24 times
-/// the compile's thread CPU time at `-O`.
-#[test]
+/// The tests that time a pass against a larger input; the test runner
+/// runs them apart from the rest, one at a time.
 #[cfg(not(debug_assertions))]
-fn many_rethreaded_branches_take_one_tape_rewrite() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let mut src = String::from("int f(int a, int b) {\n    int s = 0;\n");
-        for i in 0..n {
-            let _ = writeln!(
-                src,
-                "    {{ int c = a > {i} ? 1 : 2; if (b) c = 3; \
-                 if (c == 1) s += {i}; else s -= {i}; s ^= c; }}"
+mod scaling {
+    use super::*;
+
+    /// A local array costs the compile the same whatever its size: the frame
+    /// is packed over ranges of cells. One array is live through the function
+    /// and two in disjoint scopes share storage at `-O`. 4,096 times the
+    /// arrays take under 4 times the compile's thread CPU time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_local_array_costs_the_same_whatever_its_size() {
+        use super::super::thread_cpu_time;
+        let source = |bytes: usize| {
+            alloc::format!(
+                "int g(char *);\nint f(int i) {{\n    char big[{bytes}];\n    big[i] = 1;\n    \
+                 int r = big[i / 2];\n    {{ char a[{bytes}]; a[i] = 2; r += g(a); }}\n    \
+                 {{ char b[{bytes}]; b[i] = 3; r += g(b); }}\n    return r;\n}}\n"
+            )
+        };
+        let (small, large) = (source(1 << 12), source(1 << 24));
+        for optimize in [false, true] {
+            let cost = |src: &str| {
+                let start = thread_cpu_time();
+                for _ in 0..8 {
+                    object_at(src, Target::LinuxX64, optimize);
+                }
+                thread_cpu_time() - start
+            };
+            let growth = super::super::cpu_growth((8, 1), || cost(&small), || cost(&large));
+            assert!(
+                growth < 4.0,
+                "4,096x the arrays took {growth:.1}x the CPU time (optimize: {optimize})"
             );
         }
-        src + "    return s;\n}\n"
-    };
-    let growth = compile_growth(source, (250, 2000), true);
+    }
+
+    /// Branches on a merged constant whose value is also read past the
+    /// branch: threading each predecessor past its merge places a phi where
+    /// the value's two definitions meet. The placed phis take one tape rewrite
+    /// per pass, not one each, so eight times the branches take under 24 times
+    /// the compile's thread CPU time at `-O`.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn many_rethreaded_branches_take_one_tape_rewrite() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("int f(int a, int b) {\n    int s = 0;\n");
+            for i in 0..n {
+                let _ = writeln!(
+                    src,
+                    "    {{ int c = a > {i} ? 1 : 2; if (b) c = 3; \
+                     if (c == 1) s += {i}; else s -= {i}; s ^= c; }}"
+                );
+            }
+            src + "    return s;\n}\n"
+        };
+        let growth = compile_growth(source, (250, 2000), true);
+        assert!(
+            growth < 24.0,
+            "8x the branches took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// A block of thousands of scalar locals, each stored once and read once.
+    /// The walker finds a local's cached load by its slot, and the x86-64
+    /// emitter counts the flag-setting instructions ahead of a store as it
+    /// walks the block, where each searched a list as long as the block. Eight
+    /// times the locals take under 24 times the compile's thread CPU time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_wide_block_of_scalars_takes_no_search_per_local() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("int g(int *p) {\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    int v{i} = p[{i}] * {};", i % 7 + 3);
+            }
+            src.push_str("    int s = 0;\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    s += v{i};");
+            }
+            src + "    return s;\n}\n"
+        };
+        let growth = compile_growth(source, (1000, 8000), false);
+        assert!(
+            growth < 24.0,
+            "8x the locals took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// Thousands of stores through one pointer, most past the displacement an
+    /// access folds, so each has an address value of its own. The forwarding
+    /// table finds the locations a store can overlap by their address form's
+    /// constant, where it asked the alias analysis about every location it
+    /// held. Eight times the stores take under 24 times the compile's thread
+    /// CPU time at `-O`.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn many_stores_through_a_pointer_ask_only_of_the_bytes_near_them() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("void init(int *p, int a) {\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    p[{}] = a + {i};", 5000 + i);
+            }
+            src + "}\n"
+        };
+        let growth = compile_growth(source, (1000, 8000), true);
+        assert!(
+            growth < 24.0,
+            "8x the stores took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// A switch of thousands of cases. The parser finds a label's overlap in
+    /// the ranges ordered by start, the walker a case's block by its value,
+    /// and the successors of a jump table drop repeated targets through a
+    /// set, where each searched every earlier label or target. Eight times
+    /// the cases take under 24 times the compile's thread CPU time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_switch_of_many_cases_takes_no_search_per_case() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("int f(int x) {\n    switch (x) {\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    case {i}: return {};", i * 7 % 1000);
+            }
+            src + "    }\n    return -1;\n}\n"
+        };
+        for optimize in [false, true] {
+            let growth = compile_growth(source, (2000, 16000), optimize);
+            assert!(growth < 24.0, "8x the cases took {growth:.1}x the CPU time");
+        }
+    }
+
+    /// A `||` of thousands of operands. The parser's integer fold and the
+    /// walker's branch prediction keep what they found for an operand, where
+    /// each asked again about the whole left operand at every operator after
+    /// it. Eight times the operands take under 24 times the compile's thread
+    /// CPU time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_long_logical_chain_folds_each_operand_once() {
+        let source = |n: usize| {
+            let terms: Vec<String> = (0..n).map(|i| format!("p[{}]", i % 4000)).collect();
+            format!("int f(int *p) {{ return {}; }}\n", terms.join(" || "))
+        };
+        // The tree is as deep as the chain: the walk takes the driver's stack.
+        let growth = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || compile_growth(source, (500, 4000), false))
+            .expect("spawn the compile thread")
+            .join()
+            .expect("join the compile thread");
+        assert!(
+            growth < 24.0,
+            "8x the operands took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// Thousands of adjacent string literals: a text written a line a
+    /// literal. Each part is a token, and the lexer surveyed the rest of the
+    /// run at each for an encoding prefix; it remembers a run it found none
+    /// in. Eight times the parts take under 24 times the compile's thread CPU
+    /// time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn adjacent_string_literals_are_surveyed_once_a_run() {
+        let source = |n: usize| {
+            let parts: Vec<String> = (0..n)
+                .map(|i| format!("\"line {i} of the text\\n\""))
+                .collect();
+            format!("const char *text = {};\n", parts.join("\n    "))
+        };
+        let growth = compile_growth(source, (2000, 16000), false);
+        assert!(growth < 24.0, "8x the parts took {growth:.1}x the CPU time");
+    }
+
+    /// `s->n->n->...`, thousands of links. Lowering a link asks what
+    /// alignment the object it reaches has and whether it is volatile, each
+    /// through the chain under it; the walker keeps both answers, where every
+    /// link walked the whole chain again. Eight times the links take under 24
+    /// times the compile's thread CPU time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_member_chain_asks_about_each_link_once() {
+        let source = |n: usize| {
+            format!(
+                "struct S {{ struct S *n; int v; }};\nint f(struct S *s) {{ return s{}->v; }}\n",
+                "->n".repeat(n)
+            )
+        };
+        // The tree is as deep as the chain: the walk takes the driver's stack.
+        let growth = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || compile_growth(source, (2000, 16000), false))
+            .expect("spawn the compile thread")
+            .join()
+            .expect("join the compile thread");
+        assert!(growth < 24.0, "8x the links took {growth:.1}x the CPU time");
+    }
+
+    /// Run-once loops: threading each loop's entry past its test retires the
+    /// loop, whose phis' readers then read the entry values. The pass goes on
+    /// past each retired loop, so eight times the loops take under 24 times
+    /// the compile's thread CPU time at `-O`.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn many_retired_run_once_loops_take_one_threading_pass() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("int f(int a) {\n    int s = 0;\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    for (int done = 0; !done; done = 1) s += a + {i};");
+            }
+            src + "    return s;\n}\n"
+        };
+        let growth = compile_growth(source, (250, 2000), true);
+        assert!(growth < 24.0, "8x the loops took {growth:.1}x the CPU time");
+    }
+
+    /// The -O0 slot coalescing of a block with thousands of vectors live at
+    /// once builds its interference a word of 64 bits at a time and colors
+    /// each object through the shorter of its row and the row's complement.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn slot_coalescing_a_wide_block_is_not_quadratic() {
+        let growth = wide_block_growth(
+            false,
+            (250, 2000),
+            |_| {},
+            |f| {
+                crate::c5::codegen::ssa::slot_coalesce::run(
+                    core::slice::from_mut(f),
+                    false,
+                    Default::default(),
+                );
+            },
+        );
+        assert!(
+            growth < 32.0,
+            "8x the vectors took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// The vector-slot promotion of a block with thousands of vector objects
+    /// looks each object up rather than scanning every multi-cell object.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn vector_slots_of_a_wide_block_are_not_quadratic() {
+        let growth = wide_block_growth(
+            true,
+            (250, 4000),
+            |_| {},
+            |f| {
+                crate::c5::codegen::ssa::vector_slots::run(f);
+            },
+        );
+        assert!(
+            growth < 64.0,
+            "16x the vectors took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// A chain of loads from a constant table, each indexed by the one
+    /// before, folds in one sweep: a load whose index a folded load gives
+    /// folds in the same sweep, so eight times the chain takes under 24 times
+    /// the compile's thread CPU time at `-O`, and the function returns a
+    /// constant.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_chain_of_constant_table_loads_folds_in_one_sweep() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let table: Vec<String> = (0..=n).map(|i| ((i + 1) % (n + 1)).to_string()).collect();
+            let mut src = alloc::format!(
+                "static const int t[{}] = {{{}}};\nint f(void) {{\n    int v = t[0];\n",
+                n + 1,
+                table.join(",")
+            );
+            for _ in 0..n {
+                let _ = writeln!(src, "    v = t[v];");
+            }
+            src + "    return v;\n}\n"
+        };
+        let growth = compile_growth(source, (125, 1000), true);
+        assert!(growth < 24.0, "8x the chain took {growth:.1}x the CPU time");
+        let loads = x64(&source(1000), "f")
+            .iter()
+            .filter(|i| i.op == 0x8B)
+            .count();
+        assert_eq!(loads, 0, "every load folds");
+    }
+
+    /// A function calling an always-inline body of two blocks many times: the
+    /// splices of a round take one rebuild of the caller, not one each, so
+    /// eight times the calls take under 24 times the compile's thread CPU time
+    /// at `-O0`, where only the mandatory splices run.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn many_multi_block_splices_compile_in_time_linear_in_their_number() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut s = String::from(
+                "static inline __attribute__((always_inline)) int helper(int x) \
+                 { if (x > 3) return x * 2; return x + 1; }\n\
+                 int f(int a) {\n    int s = 0;\n",
+            );
+            for i in 0..n {
+                let _ = writeln!(s, "    s += helper(a + {i});");
+            }
+            s + "    return s;\n}\n"
+        };
+        let growth = compile_growth(source, (250, 2000), false);
+        assert!(growth < 24.0, "8x the calls took {growth:.1}x the CPU time");
+        let calls = (x64_at(&source(2000), "f", false).iter())
+            .filter(|i| i.op == 0xE8)
+            .count();
+        assert_eq!(calls, 0, "every call is spliced");
+    }
+
+    /// A function of conditional updates, each a branch if-conversion turns
+    /// into a select: the conversions take one sweep and one tape rewrite,
+    /// not a pass over the function each, so eight times the updates take
+    /// under 24 times the compile's thread CPU time at `-O`.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn many_convertible_branches_compile_in_time_linear_in_their_number() {
+        use core::fmt::Write;
+        const N: usize = 3000;
+        let source = |n: usize| {
+            let mut src = String::from("long f(long a, long b) {\n    long x = 0;\n");
+            for i in 0..n {
+                let _ = if i % 2 == 1 {
+                    writeln!(src, "    if (a > {i}) x += {};", i % 7 + 1)
+                } else {
+                    writeln!(src, "    if (b < {i}) x -= {};", i % 5 + 1)
+                };
+            }
+            src + "    return x;\n}\n"
+        };
+        let growth = compile_growth(source, (N / 8, N), true);
+        assert!(
+            growth < 24.0,
+            "8x the updates took {growth:.1}x the CPU time"
+        );
+        let cmov = |i: &&X64Insn| matches!(i.op, 0x0F40..=0x0F4F);
+        assert_eq!(x64(&source(N), "f").iter().filter(cmov).count(), N);
+    }
+}
+
+/// A function of thousands of statements, each with a local of its own
+/// that a few of its blocks read and write. A local is live in those
+/// blocks alone, so the frame-slot liveness takes a list of slots a block,
+/// where a bit a slot in every block was 2.2 GB for 16,000 statements; a
+/// debug build checks the lists against those rows.
+#[test]
+fn block_scoped_locals_take_live_lists_at_o0() {
+    use crate::c5::codegen::ssa::slot_coalesce::LISTED;
+    use core::fmt::Write;
+    let mut src = String::from("int f(int a, int b) {\n    int s = 0;\n");
+    for i in 0..4500 {
+        let _ = writeln!(
+            src,
+            "    {{ int c = a > {i} ? 1 : 2; if (b) c = 3; \
+             if (c == 1) s += {i}; else s -= {i}; s ^= c; }}"
+        );
+    }
+    src.push_str("    return s;\n}\n");
+    let before = LISTED.with(|n| n.get());
+    assert!(!object_at(&src, Target::LinuxX64, false).is_empty());
+    assert_eq!(LISTED.with(|n| n.get()) - before, 1);
+}
+
+/// 18,000 scalar locals at function scope, more than the slot interference
+/// matrix is built for: 9,000 read once more at the end, 9,000 written and
+/// read at once. Colored by spans, the first keep their values across every
+/// other store, and the sums match a loop's.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64"),
+))]
+#[test]
+fn locals_colored_by_spans_keep_their_values() {
+    use crate::c5::codegen::ssa::slot_coalesce::SPANNED;
+    use crate::{Compiler, NativeOptions, jit_run_with_options};
+    let each = |line: &dyn Fn(usize) -> String| (1000..10000).map(line).collect::<String>();
+    let src = format!(
+        "static long unrolled(const long *p) {{\n    long r = 0, s = 0;\n{}{}{}{}\
+         \x20   return r * 31 + s;\n}}\n\
+         static long looped(const long *p) {{\n    long r = 0, s = 0;\n\
+         \x20   for (long k = 1000; k < 10000; k++) {{\n\
+         \x20       long a = p[k & 63] + k;\n        long t = a * 3;\n\
+         \x20       r += t ^ k;\n        s += a;\n    }}\n    return r * 31 + s;\n}}\n\
+         int main(void) {{\n    long p[64];\n\
+         \x20   for (int i = 0; i < 64; i++) p[i] = i * 7 + 1;\n\
+         \x20   return unrolled(p) != looped(p);\n}}\n",
+        each(&|k| format!("    long a{k} = p[{k} & 63] + {k};\n")),
+        each(&|k| format!("    long t{k};\n")),
+        each(&|k| format!("    t{k} = a{k} * 3; r += t{k} ^ {k};\n")),
+        each(&|k| format!("    s += a{k};\n")),
+    );
+    let program = Compiler::new(src).compile().expect("compile");
+    let before = SPANNED.with(|n| n.get());
+    let args = ["p".to_string()];
+    let exit = jit_run_with_options(&program, &args, NativeOptions::new(), &mut |_| {});
+    assert_eq!(SPANNED.with(|n| n.get()) - before, 1, "colored by spans");
+    assert_eq!(exit.expect("run"), 0);
+}
+
+/// Thousands of loops one after another. For each, the invariant-code
+/// motion asks which blocks lie between a hoist's destination and the
+/// loop's header: it walks back from the header and ahead only through
+/// what that reached, so the walks stay in the loop's own blocks, where
+/// each covered the rest of the function.
+#[test]
+fn the_blocks_between_a_hoist_and_its_loop_are_found_inside_the_loop() {
+    use crate::c5::codegen::ssa::licm::BETWEEN_VISITS;
+    use core::fmt::Write;
+    const LOOPS: u64 = 1000;
+    let mut src = String::from("int f(int *p, int n) {\n    int s = 0;\n");
+    for i in 0..LOOPS {
+        let _ = writeln!(
+            src,
+            "    for (int i = 0; i < n; i++) s += p[i] * {};",
+            i + 1
+        );
+    }
+    src.push_str("    return s;\n}\n");
+    let before = BETWEEN_VISITS.with(|n| n.get());
+    assert!(!object_at(&src, Target::LinuxX64, true).is_empty());
+    let visited = BETWEEN_VISITS.with(|n| n.get()) - before;
     assert!(
-        growth < 24.0,
-        "8x the branches took {growth:.1}x the CPU time"
+        (1..=32 * LOOPS).contains(&visited),
+        "{visited} blocks visited for {LOOPS} loops"
     );
 }
 
-/// Run-once loops: threading each loop's entry past its test retires the
-/// loop, whose phis' readers then read the entry values. The pass goes on
-/// past each retired loop, so eight times the loops take under 24 times
-/// the compile's thread CPU time at `-O`.
+/// `&&` under `__builtin_expect` is a line of merges, each feeding the
+/// next, that threads from its last link to its first. The scan went
+/// forward only, so each link took a pass of its own and the analyses
+/// built for it: 4,000 links took 7.7 s at -O. The scan returns to a
+/// threaded predecessor, and the passes do not grow with the chain.
+#[test]
+fn a_chain_of_merges_threads_in_one_pass() {
+    use crate::c5::codegen::passes::thread_phi_branches::PASSES;
+    let passes = |n: usize| {
+        let terms: Vec<String> = (0..n).map(|i| format!("p[{i}]")).collect();
+        let src = format!(
+            "int g(void);\nint f(int *p) {{ if (__builtin_expect({}, 1)) return g(); return 0; }}\n",
+            terms.join(" && ")
+        );
+        PASSES.with(|c| c.set(0));
+        object_at(&src, Target::LinuxX64, true);
+        PASSES.with(|c| c.get())
+    };
+    let (short, long) = (passes(8), passes(64));
+    assert!(
+        long <= short + 2,
+        "{short} passes for 8 links, {long} for 64"
+    );
+}
+
+/// A line of blocks, each reached by the one before it alone, hands store
+/// forwarding's tables along. Each block copied what the last one ended
+/// with, a copy that grew with the line: 8,000 `&&` operands took 1.55 s
+/// at -O and take 0.31 s. The copies left are those of a block with two
+/// heirs, and do not grow with the line.
+#[test]
+fn a_line_of_blocks_hands_its_forwarding_state_along() {
+    use crate::c5::codegen::passes::store_forward::STATE_COPIES;
+    let copies = |n: usize| {
+        let terms: Vec<String> = (0..n).map(|i| format!("p[{i}]")).collect();
+        let src = format!(
+            "int g(void);\nint f(int *p) {{ if (__builtin_expect({}, 1)) return g(); return 0; }}\n",
+            terms.join(" && ")
+        );
+        STATE_COPIES.with(|c| c.set(0));
+        object_at(&src, Target::LinuxX64, true);
+        STATE_COPIES.with(|c| c.get())
+    };
+    let (short, long) = (copies(8), copies(64));
+    assert!(
+        long <= short + 2,
+        "{short} copies for 8 links, {long} for 64"
+    );
+}
+
+/// A switch whose cases all reach one merge gives it a predecessor a label
+/// and a phi a variable. Walked for each edge, its lists cost the square of
+/// the labels (8,000 of 16 variables: 20.2 s at -O, now 3.74 s); the entries
+/// searched, read, and asked about grow with the labels.
+#[test]
+fn a_wide_merge_is_not_walked_for_each_edge() {
+    use crate::c5::codegen::passes::split_crit_edges::PHI_ENTRIES_READ;
+    use crate::c5::codegen::ssa::loop_saves::PREDS_ASKED;
+    use crate::c5::codegen::ssa::mem2reg::INCOMING_SEARCHES;
+    const VARS: usize = 16;
+    let counts = |n: usize| {
+        let vars: Vec<String> = (0..VARS).map(|j| format!("v{j}")).collect();
+        let mut src = format!("int f(int x) {{\n    int {} = 0;\n", vars.join(" = 0, "));
+        src += "    switch (x) {\n";
+        for i in 0..n {
+            let sets: Vec<String> = (vars.iter().enumerate())
+                .map(|(j, v)| format!("{v} = {};", i * (j + 3) % 1000))
+                .collect();
+            src += &format!("    case {}: {} break;\n", i * 1000 + i % 7, sets.join(" "));
+        }
+        src += &format!("    }}\n    return {};\n}}\n", vars.join(" ^ "));
+        let counters = [&INCOMING_SEARCHES, &PHI_ENTRIES_READ, &PREDS_ASKED];
+        counters.iter().for_each(|c| c.with(|c| c.set(0)));
+        object_at(&src, Target::LinuxX64, true);
+        counters.map(|c| c.with(|c| c.get()))
+    };
+    let (short, long) = (counts(64), counts(512));
+    for (what, (s, l)) in ["searched", "read", "asked"]
+        .iter()
+        .zip(short.iter().zip(long))
+    {
+        assert!(
+            *s > 0 || *what == "searched",
+            "nothing {what} for 64 labels"
+        );
+        assert!(
+            l <= 16 * s.max(&64),
+            "{s} {what} for 64 labels, {l} for 512"
+        );
+    }
+}
+
+/// `n` values a loop rotates in threes and folds; `arrays` does it in memory.
+#[cfg(any(
+    not(debug_assertions),
+    all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64"),
+))]
+fn values_carried_around_a_loop(n: usize) -> String {
+    let mut s = String::from("static unsigned long carried(const unsigned long *p, int n) {\n");
+    for k in 0..n {
+        s += &format!("    unsigned long a{k} = {};\n", k * 3 + 1);
+    }
+    s += "    for (int i = 0; i < n; i++) {\n";
+    for k in (0..n).step_by(3) {
+        s += &format!(
+            "        {{ unsigned long t = a{k}; a{k} = a{} + p[i & 15]; a{} = a{} ^ t; a{} = t + i; }}\n",
+            k + 1,
+            k + 1,
+            k + 2,
+            k + 2
+        );
+    }
+    s += "    }\n    unsigned long r = 0;\n";
+    for k in 0..n {
+        s += &format!("    r = r * 31 + a{k};\n");
+    }
+    s += "    return r;\n}\n";
+    s += &format!(
+        "static unsigned long arrays(const unsigned long *p, int n) {{\n\
+         \x20   static unsigned long a[{n}];\n\
+         \x20   for (int k = 0; k < {n}; k++) a[k] = k * 3 + 1;\n\
+         \x20   for (int i = 0; i < n; i++)\n\
+         \x20       for (int k = 0; k < {n}; k += 3) {{\n\
+         \x20           unsigned long t = a[k]; a[k] = a[k + 1] + p[i & 15];\n\
+         \x20           a[k + 1] = a[k + 2] ^ t; a[k + 2] = t + i;\n\
+         \x20       }}\n\
+         \x20   unsigned long r = 0;\n\
+         \x20   for (int k = 0; k < {n}; k++) r = r * 31 + a[k];\n\
+         \x20   return r;\n}}\n\
+         int main(void) {{\n    unsigned long p[16];\n\
+         \x20   for (int i = 0; i < 16; i++) p[i] = i * 0x9e3779b9ul + 7;\n\
+         \x20   return carried(p, 5) != arrays(p, 5);\n}}\n"
+    );
+    s
+}
+
+/// Past 1,024 values live at once, a loop's phis and their incomes take
+/// slots ahead of the coloring, and come out as an array version has them.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64"),
+))]
+#[test]
+fn values_carried_around_a_loop_keep_their_values_out_of_the_graph() {
+    use crate::c5::codegen::ssa::reg_alloc::PHIS_CROWDED;
+    use crate::{Compiler, NativeOptions, jit_run_with_options};
+    let src = values_carried_around_a_loop(1500);
+    let program = Compiler::new(src).compile().expect("compile");
+    PHIS_CROWDED.with(|c| c.set(0));
+    let opts = NativeOptions::new().with_optimize();
+    let exit = jit_run_with_options(&program, &["p".to_string()], opts, &mut |_| {});
+    assert!(PHIS_CROWDED.with(|c| c.get()) > 0, "no phi left the graph");
+    assert_eq!(exit.expect("run"), 0);
+}
+
+/// A loop carrying thousands of values had an edge for each pair (4,000:
+/// 5.46 s, 1.9 GB). Four times the values list at most eight times the pairs.
 #[test]
 #[cfg(not(debug_assertions))]
-fn many_retired_run_once_loops_take_one_threading_pass() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let mut src = String::from("int f(int a) {\n    int s = 0;\n");
-        for i in 0..n {
-            let _ = writeln!(src, "    for (int done = 0; !done; done = 1) s += a + {i};");
-        }
-        src + "    return s;\n}\n"
+fn the_graph_of_a_loop_grows_with_the_values_it_carries() {
+    use crate::c5::codegen::ssa::liveness::INTERFERENCE_PAIRS;
+    let pairs = |n: usize| {
+        INTERFERENCE_PAIRS.with(|c| c.set(0));
+        object_at(&values_carried_around_a_loop(n), Target::LinuxX64, true);
+        INTERFERENCE_PAIRS.with(|c| c.get())
     };
-    let growth = compile_growth(source, (250, 2000), true);
-    assert!(growth < 24.0, "8x the loops took {growth:.1}x the CPU time");
+    let (short, long) = (pairs(1200), pairs(4800));
+    assert!(
+        long <= 8 * short,
+        "{short} pairs for 1,200 values, {long} for 4,800"
+    );
+}
+
+/// With more live values than x86-64 has registers, sites starve for scratch
+/// and the allocator colors in rounds. A round repeats the coloring alone:
+/// 12 colorings here, which took 12 analyses and take 1.
+#[test]
+fn scratch_rounds_color_over_one_analysis() {
+    use crate::c5::codegen::ssa::reg_alloc::ROUND_WORK;
+    let vars: Vec<String> = (0..64).map(|j| format!("v{j}")).collect();
+    let mut src = format!("int f(int x) {{\n    int {} = 0;\n", vars.join(" = 0, "));
+    src += "    switch (x) {\n";
+    for i in 0..250 {
+        let sets: Vec<String> = (vars.iter().enumerate())
+            .map(|(j, v)| format!("{v} = {};", i * (j + 3) % 1000))
+            .collect();
+        src += &format!("    case {}: {} break;\n", i * 1000 + i % 7, sets.join(" "));
+    }
+    src += &format!("    }}\n    return {};\n}}\n", vars.join(" ^ "));
+    ROUND_WORK.with(|c| c.set((0, 0)));
+    object_at(&src, Target::LinuxX64, true);
+    let (analyses, colorings) = ROUND_WORK.with(|c| c.get());
+    assert!(
+        analyses <= 4 && colorings >= 2 * analyses,
+        "{analyses} analyses, {colorings} colorings"
+    );
 }
 
 /// A call drops the operand-free values of the block's value cache, and
@@ -5848,10 +6485,8 @@ fn wide_vectors(n: usize) -> String {
 }
 
 /// How much more thread CPU time `pass` takes over the walked `wide` of
-/// `large` vectors than of `small`, each after `prep`: rounds interleave
-/// the two sizes and are summed, the small one run `large / small` times a
-/// round, so linear work comes out near that ratio and work quadratic in
-/// the block near its square.
+/// `large` vectors than of `small`, each after `prep`: [`super::cpu_growth`]
+/// of the pass alone, the small one run `large / small` times a round.
 #[cfg(not(debug_assertions))]
 fn wide_block_growth(
     optimize: bool,
@@ -5890,56 +6525,7 @@ fn wide_block_growth(
         }
         total
     };
-    let (mut s, mut l) = (Duration::ZERO, Duration::ZERO);
-    for _ in 0..ROUNDS {
-        s += cost(&small, batch);
-        l += cost(&large, 1);
-    }
-    assert!(!s.is_zero(), "no measurable cost to compare");
-    l.as_secs_f64() * f64::from(batch) / s.as_secs_f64()
-}
-
-/// The -O0 slot coalescing of a block with thousands of vectors live at
-/// once builds its interference a word of 64 bits at a time and colors
-/// each object through the shorter of its row and the row's complement.
-#[test]
-#[cfg(not(debug_assertions))]
-fn slot_coalescing_a_wide_block_is_not_quadratic() {
-    let growth = wide_block_growth(
-        false,
-        (250, 2000),
-        |_| {},
-        |f| {
-            crate::c5::codegen::ssa::slot_coalesce::run(
-                core::slice::from_mut(f),
-                false,
-                Default::default(),
-            );
-        },
-    );
-    assert!(
-        growth < 32.0,
-        "8x the vectors took {growth:.1}x the CPU time"
-    );
-}
-
-/// The vector-slot promotion of a block with thousands of vector objects
-/// looks each object up rather than scanning every multi-cell object.
-#[test]
-#[cfg(not(debug_assertions))]
-fn vector_slots_of_a_wide_block_are_not_quadratic() {
-    let growth = wide_block_growth(
-        true,
-        (250, 4000),
-        |_| {},
-        |f| {
-            crate::c5::codegen::ssa::vector_slots::run(f);
-        },
-    );
-    assert!(
-        growth < 64.0,
-        "16x the vectors took {growth:.1}x the CPU time"
-    );
+    super::cpu_growth((ROUNDS, batch), || cost(&small, batch), || cost(&large, 1))
 }
 
 /// Splitting a block's objects finds the ones nothing reads through sets
@@ -6004,92 +6590,6 @@ fn threaded_edges_settle_reachability_per_component() {
             "{N} sites took {visits} block visits: reachability is walked per edge"
         );
     }
-}
-
-/// A chain of loads from a constant table, each indexed by the one
-/// before, folds in one sweep: a load whose index a folded load gives
-/// folds in the same sweep, so eight times the chain takes under 24 times
-/// the compile's thread CPU time at `-O`, and the function returns a
-/// constant.
-#[test]
-#[cfg(not(debug_assertions))]
-fn a_chain_of_constant_table_loads_folds_in_one_sweep() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let table: Vec<String> = (0..=n).map(|i| ((i + 1) % (n + 1)).to_string()).collect();
-        let mut src = alloc::format!(
-            "static const int t[{}] = {{{}}};\nint f(void) {{\n    int v = t[0];\n",
-            n + 1,
-            table.join(",")
-        );
-        for _ in 0..n {
-            let _ = writeln!(src, "    v = t[v];");
-        }
-        src + "    return v;\n}\n"
-    };
-    let growth = compile_growth(source, (125, 1000), true);
-    assert!(growth < 24.0, "8x the chain took {growth:.1}x the CPU time");
-    let loads = x64(&source(1000), "f")
-        .iter()
-        .filter(|i| i.op == 0x8B)
-        .count();
-    assert_eq!(loads, 0, "every load folds");
-}
-
-/// A function calling an always-inline body of two blocks many times: the
-/// splices of a round take one rebuild of the caller, not one each, so
-/// eight times the calls take under 24 times the compile's thread CPU time
-/// at `-O0`, where only the mandatory splices run.
-#[test]
-#[cfg(not(debug_assertions))]
-fn many_multi_block_splices_compile_in_time_linear_in_their_number() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let mut s = String::from(
-            "static inline __attribute__((always_inline)) int helper(int x) \
-             { if (x > 3) return x * 2; return x + 1; }\n\
-             int f(int a) {\n    int s = 0;\n",
-        );
-        for i in 0..n {
-            let _ = writeln!(s, "    s += helper(a + {i});");
-        }
-        s + "    return s;\n}\n"
-    };
-    let growth = compile_growth(source, (250, 2000), false);
-    assert!(growth < 24.0, "8x the calls took {growth:.1}x the CPU time");
-    let calls = (x64_at(&source(2000), "f", false).iter())
-        .filter(|i| i.op == 0xE8)
-        .count();
-    assert_eq!(calls, 0, "every call is spliced");
-}
-
-/// A function of conditional updates, each a branch if-conversion turns
-/// into a select: the conversions take one sweep and one tape rewrite,
-/// not a pass over the function each, so eight times the updates take
-/// under 24 times the compile's thread CPU time at `-O`.
-#[test]
-#[cfg(not(debug_assertions))]
-fn many_convertible_branches_compile_in_time_linear_in_their_number() {
-    use core::fmt::Write;
-    const N: usize = 3000;
-    let source = |n: usize| {
-        let mut src = String::from("long f(long a, long b) {\n    long x = 0;\n");
-        for i in 0..n {
-            let _ = if i % 2 == 1 {
-                writeln!(src, "    if (a > {i}) x += {};", i % 7 + 1)
-            } else {
-                writeln!(src, "    if (b < {i}) x -= {};", i % 5 + 1)
-            };
-        }
-        src + "    return x;\n}\n"
-    };
-    let growth = compile_growth(source, (N / 8, N), true);
-    assert!(
-        growth < 24.0,
-        "8x the updates took {growth:.1}x the CPU time"
-    );
-    let cmov = |i: &&X64Insn| matches!(i.op, 0x0F40..=0x0F4F);
-    assert_eq!(x64(&source(N), "f").iter().filter(cmov).count(), N);
 }
 
 /// A computed-goto dispatch is a cycle entered at every label, no natural
@@ -6670,6 +7170,74 @@ fn a_borrowed_scratch_is_not_reloaded_to_be_stored_back() {
             "r{r} reloaded from [rsp + {d:#x}] and stored back at {:#x}: {insns:x?}",
             w[0].at
         );
+    }
+}
+
+/// x86-64: the scalar code after a vectorized loop runs with the upper
+/// halves clean. With them dirty, Zen 2 and Intel cores merge them into each
+/// legacy SSE instruction: a run of `movsd` / `addsd` / `mulsd` took 150 ms
+/// against 23 on a Ryzen 7 3700X. In layout order no legacy SSE instruction
+/// follows a 256-bit one without a `vzeroupper` between them.
+#[test]
+fn the_code_after_a_vector_loop_runs_with_the_upper_halves_clean() {
+    const SRC: &str = "double f(double *a, int n, double x) {\n\
+        for (int i = 0; i < n; i++) a[i] *= x;\n\
+        double s = 0.0;\n\
+        for (int i = 0; i < n; i++) s += a[i] / (double)(i + 1);\n\
+        return s;\n}\n";
+    for target in [Target::LinuxX64, Target::WindowsX64] {
+        let insns = x64_insns(&function_bytes(&object_at(SRC, target, true), "f"));
+        assert!(insns.iter().any(|i| i.l256), "{target:?}: no 256-bit loop");
+        let mut dirty = None;
+        for i in &insns {
+            if i.vex && i.op == 0x0F77 {
+                dirty = None;
+            } else if i.l256 {
+                dirty = Some(i.at);
+            } else if let Some(at) = dirty
+                && !i.vex
+                && matches!(i.op, 0x0F10..=0x0F17 | 0x0F28..=0x0F2F | 0x0F51..=0x0F7F)
+            {
+                panic!(
+                    "{target:?}: legacy SSE at {:#x} after the 256-bit {at:#x}",
+                    i.at
+                );
+            }
+        }
+    }
+}
+
+/// x86-64: a vector loop's accumulator is a phi of 256 bits, which its
+/// predecessors' edge moves have set when the loop header is entered: no
+/// `vzeroupper` stands inside a loop running 256-bit code, where it would
+/// clear the upper lanes of the running sum on every iteration.
+#[test]
+fn no_upper_clear_falls_inside_a_vector_loop() {
+    const SRC: &str = "int sum(const int *a, int n) {\n\
+        int s = 0;\n\
+        for (int i = 0; i < n; i++) s += a[i];\n\
+        return s;\n}\n";
+    for target in [Target::LinuxX64, Target::WindowsX64] {
+        let insns = x64_insns(&function_bytes(&object_at(SRC, target, true), "sum"));
+        assert!(insns.iter().any(|i| i.l256), "{target:?}: no 256-bit code");
+        for back in insns
+            .iter()
+            .filter(|i| (i.is_jcc() || i.is_jmp()) && i.target() < i.at)
+        {
+            let body = insns
+                .iter()
+                .filter(|i| (back.target()..back.at).contains(&i.at));
+            let (wide, clear) = body.fold((false, None), |(w, c), i| {
+                (w || i.l256, c.or((i.vex && i.op == 0x0F77).then_some(i.at)))
+            });
+            assert!(
+                !(wide && clear.is_some()),
+                "{target:?}: vzeroupper at {:#x} in the 256-bit loop {:#x}..{:#x}",
+                clear.unwrap_or(0),
+                back.target(),
+                back.at
+            );
+        }
     }
 }
 
@@ -9983,8 +10551,7 @@ fn no_section_reference_lands_ahead_of_a_mergeable_element() {
     const SRC: &str = "double scale(double x) { return x * 3.14159 + 0.1; }\n\
 float shrink(float x) { return x * 0.3f; }\n";
     use crate::c5::linker::relocatable::{EtSymRef, parse_et_rel};
-    const SHF_MERGE: u64 = 0x10;
-    const STT_SECTION: u8 = 3;
+    use crate::c5::object::elf_abi::{SHF_MERGE, STT_SECTION};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let obj = parse_et_rel(&object_at(SRC, target, true), "a.o").expect("parse");
         let mut literal_refs = 0;
@@ -10101,14 +10668,33 @@ fn a_shared_scaled_index_folds_into_every_access() {
 void fscale(double *a, const double *b, double x, int n) {\n\
     for (int i = 0; i < n; i++) a[i] = b[i] * x;\n\
 }\n";
+    let scalar_obj = |target: Target| {
+        let program = crate::Compiler::with_options(
+            SRC.to_string(),
+            target,
+            crate::CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let opts = crate::NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            vectorize_loops: false,
+            ..crate::NativeOptions::new().with_optimize()
+        };
+        crate::emit_native_with_options(&program, target, opts).expect("emit")
+    };
+    let x_obj = scalar_obj(Target::LinuxX64);
+    let a_obj = scalar_obj(Target::LinuxAarch64);
     for name in ["icopy", "fscale"] {
-        let insns = x64(SRC, name);
+        let insns = x64_insns(&function_bytes(&x_obj, name));
         // `shl` by an immediate, or an `add` / `lea` forming an address.
         let shl =
             |i: &X64Insn| matches!(i.op, 0xC1 | 0xD1) && i.modrm.is_some_and(|m| (m >> 3) & 7 == 4);
         assert!(!insns.iter().any(shl), "{name}: {insns:x?}");
         assert!(!insns.iter().any(|i| i.op == 0x8D), "{name}: {insns:x?}");
-        let ws = a64(SRC, name);
+        let ws = function_words(&a_obj, name);
         // `lsl Xd, Xn, #k` is `ubfm`; a register-offset access carries the scale.
         let lsl = |w: &u32| w & 0xFFC0_0000 == 0xD340_0000;
         assert!(!ws.iter().any(lsl), "{name}: {ws:08x?}");
@@ -10497,4 +11083,964 @@ double one(const double *x) { double t = x[0]; return reals(1, 2, 3, 4, 5, 6, 7,
     let insns = x64(SRC, "one");
     let moves = |i: &&X64Insn| i.op == 0x0F28 && i.reg_form();
     assert_eq!(insns.iter().filter(moves).count(), 0, "{insns:x?}");
+}
+
+/// Straight-line (SLP) vectorization pairs aligned 64-byte `body` structs'
+/// adjacent `x`/`y` and `vx`/`vy` double lanes into `V128` loads, FMAs, and
+/// stores on both targets without extra `mov.16b` copies on AArch64, while
+/// skipping 2-lane SLP on odd-stride 56-byte array elements that would split
+/// cache lines across consecutive elements.
+#[test]
+fn slp_pairs_nbody_velocity_and_position_updates_on_both_targets() {
+    const SRC: &str = "struct body { double x, y, z, pad, vx, vy, vz, mass; };\n\
+double sqrt(double);\n\
+void advance(struct body *b, int n, double dt) {\n\
+    for (int i = 0; i < n; i++) {\n\
+        struct body *bi = &b[i];\n\
+        for (int j = i + 1; j < n; j++) {\n\
+            struct body *bj = &b[j];\n\
+            double dx = bi->x - bj->x, dy = bi->y - bj->y, dz = bi->z - bj->z;\n\
+            double d2 = dx * dx + dy * dy + dz * dz;\n\
+            double mag = dt / (d2 * sqrt(d2));\n\
+            double mi = bi->mass * mag, mj = bj->mass * mag;\n\
+            bi->vx -= dx * mj; bi->vy -= dy * mj; bi->vz -= dz * mj;\n\
+            bj->vx += dx * mi; bj->vy += dy * mi; bj->vz += dz * mi;\n\
+        }\n\
+    }\n\
+    for (int i = 0; i < n; i++) {\n\
+        b[i].x += dt * b[i].vx;\n\
+        b[i].y += dt * b[i].vy;\n\
+        b[i].z += dt * b[i].vz;\n\
+    }\n\
+}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let dump = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+            usize::MAX,
+            usize::MAX,
+            || ssa_dump_for(SRC, "advance", target, true),
+        );
+        let v128_stores = dump
+            .lines()
+            .filter(|l| l.contains("Store {") && l.contains("kind=V128"))
+            .count();
+        // `bi->vxy`, `bj->vxy`, and `b[i].xy` each become one `V128` store.
+        assert_eq!(v128_stores, 3, "{target:?}\n{dump}");
+        // Shared `[dx, dy]` is computed once as a 16-byte `Fsub` `VecBinop`.
+        let fsub_vec = dump
+            .lines()
+            .filter(|l| l.contains("VecBinop { op=Fsub, lane=F64, bytes=16"))
+            .count();
+        assert_eq!(fsub_vec, 1, "{target:?}\n{dump}");
+    }
+    // Odd 56-byte element stride (`56 % 16 != 0`) keeps 2-lane stores scalar.
+    const ODD_STRIDE_SRC: &str = "struct body_odd { double x, y, z, vx, vy, vz, mass; };\n\
+void step_odd(struct body_odd *b, int n, double dt) {\n\
+    for (int i = 0; i < n; i++) {\n\
+        b[i].x += dt * b[i].vx;\n\
+        b[i].y += dt * b[i].vy;\n\
+        b[i].z += dt * b[i].vz;\n\
+    }\n\
+}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let odd_dump = ssa_dump_for(ODD_STRIDE_SRC, "step_odd", target, true);
+        assert!(
+            !odd_dump.contains("kind=V128"),
+            "odd 56-byte stride must stay scalar on {target:?}:\n{odd_dump}"
+        );
+    }
+    // On AArch64, the accumulating `fmla` / `fmls` rows coalesce their
+    // destination with the loaded `V128` accumulator, emitting zero `orr`
+    // (`mov.16b`) register copies.
+    let words = a64(SRC, "advance");
+    let mov_v16b = words
+        .iter()
+        .filter(|&&w| (w & 0xFFE0_FC00) == 0x4EA0_1C00)
+        .count();
+    assert_eq!(mov_v16b, 0, "unexpected mov.16b in advance: {words:08x?}");
+
+    // On x86-64 (AVX2 baseline), four adjacent `double` lanes pair into one
+    // 32-byte `V256` load, add, and store.
+    const QUAD_F64: &str = "struct d4 { double a, b, c, d; };\n\
+void add4(struct d4 *restrict r, const struct d4 *restrict x, const struct d4 *restrict y) {\n\
+    r->a = x->a + y->a; r->b = x->b + y->b;\n\
+    r->c = x->c + y->c; r->d = x->d + y->d;\n\
+}\n";
+    let x64_dump = ssa_dump_for(QUAD_F64, "add4", Target::LinuxX64, true);
+    assert!(
+        x64_dump.contains("Store {") && x64_dump.contains("kind=V256"),
+        "expected V256 store on x86-64:\n{x64_dump}"
+    );
+}
+
+/// End-to-end execution check for SLP across `double`, `float`, `int`,
+/// narrow `short` C integer promotion (`(a + b) >> 3`), and intervening
+/// aliasing stores.
+#[test]
+fn slp_preserves_semantics_across_lanes_promotions_and_aliasing() {
+    const SRC: &str = "struct pair { double x, y; };\n\
+struct quadf { float a, b, c, d; };\n\
+struct quadi { int a, b, c, d; };\n\
+__attribute__((noinline)) void step_pair(struct pair *restrict p, const struct pair *restrict q, double k) {\n\
+    p->x -= (p->x - q->x) * k;\n\
+    p->y -= (p->y - q->y) * k;\n\
+}\n\
+__attribute__((noinline)) void quad_f32(struct quadf *restrict out, const struct quadf *restrict x, const struct quadf *restrict y) {\n\
+    out->a = -(x->a * y->a);\n\
+    out->b = -(x->b * y->b);\n\
+    out->c = -(x->c * y->c);\n\
+    out->d = -(x->d * y->d);\n\
+}\n\
+__attribute__((noinline)) void quad_i32(struct quadi *restrict out, const struct quadi *restrict x, const struct quadi *restrict y) {\n\
+    out->a = (x->a + y->a) << 2;\n\
+    out->b = (x->b + y->b) << 2;\n\
+    out->c = (x->c + y->c) << 2;\n\
+    out->d = (x->d + y->d) << 2;\n\
+}\n\
+__attribute__((noinline)) void narrow_promo(short *restrict out, const short *restrict x, const short *restrict y) {\n\
+    out[0] = (short)((x[0] + y[0]) >> 3);\n\
+    out[1] = (short)((x[1] + y[1]) >> 3);\n\
+    out[2] = (short)((x[2] + y[2]) >> 3);\n\
+    out[3] = (short)((x[3] + y[3]) >> 3);\n\
+    out[4] = (short)((x[4] + y[4]) >> 3);\n\
+    out[5] = (short)((x[5] + y[5]) >> 3);\n\
+    out[6] = (short)((x[6] + y[6]) >> 3);\n\
+    out[7] = (short)((x[7] + y[7]) >> 3);\n\
+}\n\
+__attribute__((noinline)) void may_alias(struct pair *p, struct pair *q) {\n\
+    p->x = p->x + 1.0;\n\
+    q->y = 99.0;\n\
+    p->y = p->y + 2.0;\n\
+}\n\
+int main(void) {\n\
+    struct pair p = { 10.0, 20.0 }, q = { 2.0, 4.0 };\n\
+    step_pair(&p, &q, 0.5);\n\
+    if (p.x != 6.0 || p.y != 12.0) return 1;\n\
+    struct quadf xf = { 1.5f, -2.0f, 3.0f, 4.5f }, yf = { 2.0f, 3.0f, -4.0f, 2.0f }, of;\n\
+    quad_f32(&of, &xf, &yf);\n\
+    if (of.a != -3.0f || of.b != 6.0f || of.c != 12.0f || of.d != -9.0f) return 2;\n\
+    struct quadi xi = { 1, -5, 10, 100 }, yi = { 2, 3, -4, 25 }, oi;\n\
+    quad_i32(&oi, &xi, &yi);\n\
+    if (oi.a != 12 || oi.b != -8 || oi.c != 24 || oi.d != 500) return 3;\n\
+    short xs[8] = { 20000, -20000, 100, 7, 30000, -30000, 0, 15 };\n\
+    short ys[8] = { 20000, -20000, 28, 9, 30000, -30000, 8, 1 };\n\
+    short os[8];\n\
+    narrow_promo(os, xs, ys);\n\
+    if (os[0] != 5000 || os[1] != -5000 || os[4] != 7500 || os[5] != -7500) return 4;\n\
+    struct pair same = { 1.0, 2.0 };\n\
+    may_alias(&same, &same);\n\
+    if (same.x != 2.0 || same.y != 101.0) return 5;\n\
+    return 0;\n\
+}\n";
+    let program = crate::Compiler::with_options(
+        SRC.to_string(),
+        Target::host(),
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let status = crate::jit_run_with_options(
+        &program,
+        &[],
+        crate::NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .expect("jit_run_with_options");
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn loop_vec_vectorizes_counted_array_loops_on_both_targets() {
+    const SRC: &str = "\
+void add_restrict(float *restrict a, const float *restrict b, const float *restrict c, int n) {
+    for (int i = 0; i < n; i++) a[i] = b[i] + c[i];
+}
+void add_may_alias(float *a, const float *b, const float *c, int n) {
+    for (int i = 0; i < n; i++) a[i] = b[i] + c[i];
+}
+";
+    // x86-64: `add_restrict` emits 256-bit `vaddps %ymm` (`VEX.L == 1`, `op == 0x0F58`)
+    // with no `setbe` (`0x0F96`) runtime overlap checks; `add_may_alias` emits both.
+    let x_obj = object_at(SRC, Target::LinuxX64, true);
+    let r_bytes = function_bytes(&x_obj, "add_restrict");
+    let r_insns = x64_insns(&r_bytes);
+    let is_ymm_addps = |bytes: &[u8], i: &X64Insn| {
+        i.vex
+            && i.op == 0x0F58
+            && match bytes[i.at] {
+                0xC5 => bytes[i.at + 1] & 4 != 0,
+                _ => bytes[i.at + 2] & 4 != 0,
+            }
+    };
+    assert!(
+        r_insns.iter().any(|i| is_ymm_addps(&r_bytes, i)),
+        "expected ymm vaddps in add_restrict: {r_insns:x?}"
+    );
+    assert!(
+        !r_insns.iter().any(|i| i.op == 0x0F96),
+        "restrict parameters must need no runtime overlap check: {r_insns:x?}"
+    );
+    let m_bytes = function_bytes(&x_obj, "add_may_alias");
+    let m_insns = x64_insns(&m_bytes);
+    assert!(
+        m_insns.iter().any(|i| is_ymm_addps(&m_bytes, i)),
+        "expected ymm vaddps in add_may_alias: {m_insns:x?}"
+    );
+    assert!(
+        m_insns.iter().any(|i| i.op == 0x0F96),
+        "expected runtime overlap check in add_may_alias: {m_insns:x?}"
+    );
+
+    // AArch64: `fadd v.4s` (`0x4E20_D400`) + 128-bit `ldr q` / `str q` (`size == 0, opc >= 2`),
+    // and no `cset ls` (`0x9A9F_87E0`) in `add_restrict`.
+    let a_obj = object_at(SRC, Target::LinuxAarch64, true);
+    let r_ws = function_words(&a_obj, "add_restrict");
+    assert!(
+        r_ws.iter().any(|&w| (w & 0xFFE0_FC00) == 0x4E20_D400),
+        "expected fadd.4s in AArch64 add_restrict: {r_ws:08x?}"
+    );
+    assert!(
+        !r_ws.iter().any(|&w| (w & 0xFFFF_FFE0) == 0x9A9F_87E0),
+        "restrict parameters must need no cset ls overlap check on AArch64: {r_ws:08x?}"
+    );
+    let m_ws = function_words(&a_obj, "add_may_alias");
+    assert!(
+        m_ws.iter().any(|&w| (w & 0xFFE0_FC00) == 0x4E20_D400),
+        "expected fadd.4s in AArch64 add_may_alias: {m_ws:08x?}"
+    );
+    assert!(
+        m_ws.iter().any(|&w| (w & 0xFFFF_FFE0) == 0x9A9F_87E0),
+        "expected runtime overlap check in AArch64 add_may_alias: {m_ws:08x?}"
+    );
+}
+
+#[test]
+fn loop_vec_preserves_semantics_across_trip_counts_and_overlap() {
+    const SRC: &str = "\
+__attribute__((noinline)) void saxpy(float *a, const float *b, float s, int n) {
+    for (int i = 0; i < n; i++) a[i] = a[i] + s * b[i];
+}
+__attribute__((noinline)) void copy_add1(int *dst, const int *src, int n) {
+    for (int i = 0; i < n; i++) dst[i] = src[i] + 1;
+}
+__attribute__((noinline)) void subrange_u16(unsigned short *dst, const unsigned short *src, int lo, int hi) {
+    for (int i = lo; i < hi; i++) dst[i] = (unsigned short)(src[i] * 3u + 5u);
+}
+__attribute__((noinline)) void narrow_shr(short *dst, const short *a, const short *b, int n) {
+    for (int i = 0; i < n; i++) dst[i] = (short)((a[i] + b[i]) >> 2);
+}
+__attribute__((noinline)) int loop_ret_iv(int *a, int n) {
+    int i;
+    for (i = 0; i < n; i++) a[i] = 42;
+    return i;
+}
+int main(void) {
+    int trips[] = { -5, 0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65 };
+    for (int ti = 0; ti < 16; ti++) {
+        int n = trips[ti];
+        float a[70], b[70], ref[70];
+        for (int k = 0; k < 70; k++) {
+            a[k] = (float)(k * 2 - 10);
+            ref[k] = a[k];
+            b[k] = (float)(k + 3) * 0.25f;
+        }
+        saxpy(a, b, 2.0f, n);
+        for (int i = 0; i < n; i++) ref[i] = ref[i] + 2.0f * b[i];
+        for (int k = 0; k < 70; k++) {
+            if (a[k] != ref[k]) return 10 + ti;
+        }
+    }
+    /* Forward overlap `dst = buf + 1, src = buf` MUST execute sequentially (recurrence!). */
+    int buf[40], ref_buf[40];
+    for (int k = 0; k < 40; k++) buf[k] = ref_buf[k] = k + 1;
+    copy_add1(buf + 1, buf, 35);
+    for (int i = 0; i < 35; i++) ref_buf[i + 1] = ref_buf[i] + 1;
+    for (int k = 0; k < 40; k++) {
+        if (buf[k] != ref_buf[k]) return 40;
+    }
+    /* Non-zero start index on narrow unsigned lanes. */
+    unsigned short us_s[40], us_d[40];
+    for (int k = 0; k < 40; k++) { us_s[k] = (unsigned short)(k * 1000u); us_d[k] = 77; }
+    subrange_u16(us_d, us_s, 3, 36);
+    for (int k = 0; k < 40; k++) {
+        unsigned short exp = (k >= 3 && k < 36) ? (unsigned short)(us_s[k] * 3u + 5u) : 77;
+        if (us_d[k] != exp) return 50;
+    }
+    /* Narrow signed promotion overflow before right-shift must NOT wrap in 16 bits. */
+    short sa[20], sb[20], sd[20];
+    for (int k = 0; k < 20; k++) { sa[k] = 20000; sb[k] = 20000; sd[k] = 0; }
+    narrow_shr(sd, sa, sb, 20);
+    for (int k = 0; k < 20; k++) {
+        if (sd[k] != 10000) return 60;
+    }
+    /* Live-out IV value across negative, exact-multiple, and remainder trip counts. */
+    int tmp[20];
+    if (loop_ret_iv(tmp, -3) != 0) return 70;
+    if (loop_ret_iv(tmp, 16) != 16) return 71;
+    if (loop_ret_iv(tmp, 19) != 19) return 72;
+    return 0;
+}
+";
+    let program = crate::Compiler::with_options(
+        SRC.to_string(),
+        Target::host(),
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let status = crate::jit_run_with_options(
+        &program,
+        &[],
+        crate::NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .expect("jit_run_with_options");
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn loop_vec_reduces_integers_and_spectral_norm_and_blends_selects_on_both_targets() {
+    const SRC: &str = "\
+double mul_a_row(const double *u, int i, int n) {
+    double sum = 0.0;
+    for (int j = 0; j < n; j++) {
+        sum += u[j] / (double)(((i + j) * (i + j + 1)) / 2 + i + 1);
+    }
+    return sum;
+}
+int sum_i32(const int *a, int n) {
+    int s = 0;
+    for (int i = 0; i < n; i++) s += a[i];
+    return s;
+}
+void blend_gt(
+    int *restrict out,
+    const int *restrict a,
+    const int *restrict b,
+    const int *restrict x,
+    const int *restrict y,
+    int n
+) {
+    for (int i = 0; i < n; i++) {
+        int xv = x[i], yv = y[i];
+        out[i] = a[i] > b[i] ? xv : yv;
+    }
+}
+";
+    let is_vex_ymm = |bytes: &[u8], i: &X64Insn| {
+        i.vex
+            && match bytes[i.at] {
+                0xC5 => bytes[i.at + 1] & 4 != 0,
+                _ => bytes[i.at + 2] & 4 != 0,
+            }
+    };
+
+    let x_obj = object_at(SRC, Target::LinuxX64, true);
+
+    // `spectral_norm` inner row: 4-wide `vdivpd %ymm` (`op == 0x0F5E`).
+    let mul_bytes = function_bytes(&x_obj, "mul_a_row");
+    let mul_insns = x64_insns(&mul_bytes);
+    assert!(
+        mul_insns
+            .iter()
+            .any(|i| is_vex_ymm(&mul_bytes, i) && i.op == 0x0F5E),
+        "expected ymm vdivpd in mul_a_row: {mul_insns:x?}"
+    );
+    let mul_a64 = a64(SRC, "mul_a_row");
+    // AArch64: `fdiv v.2d` (`0x6E60_FC00`) + `scvtf v.2d` (`0x4E61_D800`).
+    assert!(
+        mul_a64.iter().any(|&w| (w & 0xFFE0_FC00) == 0x6E60_FC00),
+        "expected fdiv.2d in mul_a_row: {mul_a64:08x?}"
+    );
+    assert!(
+        mul_a64.iter().any(|&w| (w & 0xFFFF_FC00) == 0x4E61_D800),
+        "expected scvtf.2d in mul_a_row: {mul_a64:08x?}"
+    );
+
+    // Associative integer reduction: `vpaddd %ymm` (`op == 0x0FFE`) on x86-64;
+    // `add v.4s` (`0x4EA0_8400`) + `addv s, v.4s` (`0x4EB1_B800`) on AArch64.
+    let sum_bytes = function_bytes(&x_obj, "sum_i32");
+    let sum_insns = x64_insns(&sum_bytes);
+    assert!(
+        sum_insns
+            .iter()
+            .any(|i| is_vex_ymm(&sum_bytes, i) && i.op == 0x0FFE),
+        "expected ymm vpaddd in sum_i32: {sum_insns:x?}"
+    );
+    let sum_a64 = a64(SRC, "sum_i32");
+    assert!(
+        sum_a64.iter().any(|&w| (w & 0xFFE0_FC00) == 0x4EA0_8400),
+        "expected add.4s in sum_i32: {sum_a64:08x?}"
+    );
+    assert!(
+        sum_a64.iter().any(|&w| (w & 0xFFFF_FC00) == 0x4EB1_B800),
+        "expected addv.4s in sum_i32: {sum_a64:08x?}"
+    );
+
+    // `Select` blend: `vpcmpgtd %ymm` (`0x0F66`) + `vpblendvb %ymm` (`0x3A4C`) on x86-64;
+    // `cmgt v.4s` (`0x4EA0_3400`) + `bsl v.16b` (`0x6E60_1C00`) on AArch64.
+    let blend_bytes = function_bytes(&x_obj, "blend_gt");
+    let blend_insns = x64_insns(&blend_bytes);
+    assert!(
+        blend_insns
+            .iter()
+            .any(|i| is_vex_ymm(&blend_bytes, i) && i.op == 0x0F66),
+        "expected ymm vpcmpgtd in blend_gt: {blend_insns:x?}"
+    );
+    assert!(
+        blend_insns
+            .iter()
+            .any(|i| is_vex_ymm(&blend_bytes, i) && i.op == 0x3A4C),
+        "expected ymm vpblendvb in blend_gt: {blend_insns:x?}"
+    );
+    let blend_a64 = a64(SRC, "blend_gt");
+    assert!(
+        blend_a64.iter().any(|&w| (w & 0xFFE0_FC00) == 0x4EA0_3400),
+        "expected cmgt.4s in blend_gt: {blend_a64:08x?}"
+    );
+    assert!(
+        blend_a64.iter().any(|&w| (w & 0xFFE0_FC00) == 0x6E60_1C00),
+        "expected bsl.16b in blend_gt: {blend_a64:08x?}"
+    );
+}
+
+#[test]
+fn loop_vec_preserves_reduction_select_and_iv_step_semantics() {
+    const SRC: &str = "\
+__attribute__((noinline)) void mul_a(const double *u, double *v, int n) {
+    for (int i = 0; i < n; i++) {
+        double sum = 0.0;
+        for (int j = 0; j < n; j++) {
+            sum += u[j] / (double)(((i + j) * (i + j + 1)) / 2 + i + 1);
+        }
+        v[i] = sum;
+    }
+}
+__attribute__((noinline)) void mul_at(const double *u, double *v, int n) {
+    for (int i = 0; i < n; i++) {
+        double sum = 0.0;
+        for (int j = 0; j < n; j++) {
+            sum += u[j] / (double)(((i + j) * (i + j + 1)) / 2 + j + 1);
+        }
+        v[i] = sum;
+    }
+}
+static void mul_ata(const double *u, double *v, double *tmp, int n) {
+    mul_a(u, tmp, n);
+    mul_at(tmp, v, n);
+}
+
+__attribute__((noinline)) int red_add_i32(const int *a, int n, int init) {
+    int s = init;
+    for (int i = 0; i < n; i++) s += a[i];
+    return s;
+}
+__attribute__((noinline)) short red_add_i16(const short *a, int n, short init) {
+    short s = init;
+    for (int i = 0; i < n; i++) s = (short)(s + a[i]);
+    return s;
+}
+__attribute__((noinline)) unsigned int red_xor_u32(const unsigned int *a, int n, unsigned int init) {
+    unsigned int s = init;
+    for (int i = 0; i < n; i++) s ^= a[i];
+    return s;
+}
+__attribute__((noinline)) unsigned int red_and_u32(const unsigned int *a, int n, unsigned int init) {
+    unsigned int s = init;
+    for (int i = 0; i < n; i++) s &= a[i];
+    return s;
+}
+__attribute__((noinline)) long long red_or_i64(const long long *a, int n, long long init) {
+    long long s = init;
+    for (int i = 0; i < n; i++) s |= a[i];
+    return s;
+}
+__attribute__((noinline)) double red_dot_f64(const double *a, const double *b, int n, double init) {
+    double s = init;
+    for (int i = 0; i < n; i++) s += a[i] * b[i];
+    return s;
+}
+
+__attribute__((noinline)) void sel_s32(int *restrict out, const int *restrict a, const int *restrict b, const int *restrict x, const int *restrict y, int n) {
+    for (int i = 0; i < n; i++) {
+        int xv = x[i], yv = y[i];
+        out[i] = a[i] < b[i] ? xv : yv;
+    }
+}
+__attribute__((noinline)) void sel_u32(unsigned int *restrict out, const unsigned int *restrict a, const unsigned int *restrict b, const unsigned int *restrict x, const unsigned int *restrict y, int n) {
+    for (int i = 0; i < n; i++) {
+        unsigned int xv = x[i], yv = y[i];
+        out[i] = a[i] > b[i] ? xv : yv;
+    }
+}
+__attribute__((noinline)) void sel_f32(float *restrict out, const float *restrict a, const float *restrict b, const float *restrict x, const float *restrict y, int n) {
+    for (int i = 0; i < n; i++) {
+        float xv = x[i], yv = y[i];
+        out[i] = a[i] <= b[i] ? xv : yv;
+    }
+}
+__attribute__((noinline)) void sel_mask(int *restrict out, const int *restrict m, const int *restrict x, const int *restrict y, int n) {
+    for (int i = 0; i < n; i++) {
+        int xv = x[i], yv = y[i];
+        out[i] = m[i] ? xv : yv;
+    }
+}
+__attribute__((noinline)) void iv_step_zero(int *restrict out, int n) {
+    for (int i = 0; i < n; i++) out[i] = i * 3 - 5;
+}
+__attribute__((noinline)) void iv_step_nonzero(int *restrict out, int lo, int hi) {
+    for (int i = lo; i < hi; i++) out[i - lo] = i * 5 + 11;
+}
+
+int main(void) {
+    /* 1. Spectral norm(100) check against its nine-decimal value 1.274219991. */
+    double u[100], v[100], tmp[100];
+    for (int i = 0; i < 100; i++) u[i] = 1.0;
+    for (int step = 0; step < 10; step++) {
+        mul_ata(u, v, tmp, 100);
+        mul_ata(v, u, tmp, 100);
+    }
+    double vbv = red_dot_f64(u, v, 100, 0.0);
+    double vv = red_dot_f64(v, v, 100, 0.0);
+    /* |sqrt(x) - 1.274219991| <= 1e-9, squared: no libm on Linux. */
+    double x = vbv / vv;
+    if (x < 1.274219990 * 1.274219990 || x > 1.274219992 * 1.274219992) return 10;
+
+    /* 2. Associative integer reductions across negative, exact, and remainder counts. */
+    int ia[70];
+    short sa[70];
+    unsigned int ua[70], uand[70];
+    long long la[70];
+    for (int k = 0; k < 70; k++) {
+        ia[k] = (k * 17) - 300;
+        sa[k] = (short)((k * 131) - 2000);
+        ua[k] = (unsigned int)(0x9E3779B9u * (unsigned int)(k + 1));
+        uand[k] = 0xFFFFFF00u | (unsigned int)((k % 3 == 0) ? 0xFFu : 0x5Au);
+        la[k] = 1LL << (k % 61);
+    }
+    int lens[10] = { -3, 0, 1, 3, 4, 7, 8, 16, 33, 65 };
+    for (int t = 0; t < 10; t++) {
+        int n = lens[t];
+        int exp_i = 42;
+        short exp_s = -19;
+        unsigned int exp_x = 0xCAFEBABEu;
+        unsigned int exp_a = 0xDEADBEEFu;
+        long long exp_o = 0x102030405LL;
+        for (int i = 0; i < n; i++) {
+            exp_i += ia[i];
+            exp_s = (short)(exp_s + sa[i]);
+            exp_x ^= ua[i];
+            exp_a &= uand[i];
+            exp_o |= la[i];
+        }
+        if (red_add_i32(ia, n, 42) != exp_i) return 20;
+        if (red_add_i16(sa, n, -19) != exp_s) return 21;
+        if (red_xor_u32(ua, n, 0xCAFEBABEu) != exp_x) return 22;
+        if (red_and_u32(uand, n, 0xDEADBEEFu) != exp_a) return 23;
+        if (red_or_i64(la, n, 0x102030405LL) != exp_o) return 24;
+    }
+
+    /* 3. Signed, unsigned (high-bit), float, and bare-mask Select blends. */
+    int s_out[37], s_x[37], s_y[37], s_m[37];
+    unsigned int u_out[37], u_a[37], u_b[37], u_x[37], u_y[37];
+    float f_out[37], f_a[37], f_b[37], f_x[37], f_y[37];
+    for (int k = 0; k < 37; k++) {
+        s_x[k] = 1000 + k;
+        s_y[k] = -1000 - k;
+        s_m[k] = (k % 3) == 1 ? 0 : (k - 18);
+        u_a[k] = (k & 1) ? (0x80000000u + (unsigned int)k) : (unsigned int)k;
+        u_b[k] = 50u;
+        u_x[k] = 0x11110000u + (unsigned int)k;
+        u_y[k] = 0x22220000u + (unsigned int)k;
+        f_a[k] = (float)(k - 18) * 0.5f;
+        f_b[k] = -1.25f;
+        f_x[k] = (float)k + 0.25f;
+        f_y[k] = -(float)k - 0.5f;
+    }
+    sel_s32(s_out, ia, ia + 5, s_x, s_y, 37);
+    sel_u32(u_out, u_a, u_b, u_x, u_y, 37);
+    sel_f32(f_out, f_a, f_b, f_x, f_y, 37);
+    for (int k = 0; k < 37; k++) {
+        if (s_out[k] != (ia[k] < ia[k + 5] ? s_x[k] : s_y[k])) return 30;
+        if (u_out[k] != (u_a[k] > u_b[k] ? u_x[k] : u_y[k])) return 31;
+        if (f_out[k] != (f_a[k] <= f_b[k] ? f_x[k] : f_y[k])) return 32;
+    }
+    sel_mask(s_out, s_m, s_x, s_y, 37);
+    for (int k = 0; k < 37; k++) {
+        if (s_out[k] != (s_m[k] ? s_x[k] : s_y[k])) return 33;
+    }
+
+    /* 4. Vector IV step phis from zero and non-zero signed initial bounds. */
+    int iv0[35], ivn[35];
+    iv_step_zero(iv0, 35);
+    iv_step_nonzero(ivn, -7, 28);
+    for (int k = 0; k < 35; k++) {
+        if (iv0[k] != k * 3 - 5) return 40;
+        if (ivn[k] != (k - 7) * 5 + 11) return 41;
+    }
+    return 0;
+}
+";
+    let program = crate::Compiler::with_options(
+        SRC.to_string(),
+        Target::host(),
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let status = crate::jit_run_with_options(
+        &program,
+        &[],
+        crate::NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .expect("jit_run_with_options");
+    assert_eq!(status, 0);
+}
+
+/// C17 6.7.3.1p3: `q + d`, with `d` chosen by `q + 2 == p`, is based on the
+/// restrict parameter `p`, so the store through `*p` may change `q[d]`. gcc
+/// and clang at -O2 forward the earlier store to `q[d]` instead.
+#[test]
+fn an_index_chosen_by_comparing_with_a_restrict_parameter_is_based_on_it() {
+    const SRC: &str = "\
+__attribute__((noinline)) int based_on(int *restrict p, int *q, int *side) {
+    int d = 0;
+    if (q + 2 == p) {
+        *side = 1;
+        d = 2;
+    }
+    q[d] = 1;
+    *p = 2;
+    return q[d];
+}
+int main(void) {
+    int buf[4] = { 0, 0, 0, 0 };
+    int side = 0;
+    return based_on(&buf[2], &buf[0], &side) != 2 || side != 1;
+}
+";
+    let program = crate::Compiler::with_options(
+        SRC.to_string(),
+        Target::host(),
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let status = crate::jit_run_with_options(
+        &program,
+        &[],
+        crate::NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .expect("jit_run_with_options");
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
+
+    const FIX_SLP: &str = include_str!("../../../tests/fixtures/c/vectorize_slp_lanes.c");
+    const FIX_ARR: &str = include_str!("../../../tests/fixtures/c/vectorize_loop_arrays.c");
+    const FIX_RED: &str = include_str!("../../../tests/fixtures/c/vectorize_loop_reduce_select.c");
+
+    let dump_unit = |src: &str, target: Target, vec_on: bool| -> String {
+        let program = Compiler::with_options(
+            src.to_string(),
+            target,
+            CompileOptions::default().with_optimize(true),
+        )
+        .compile()
+        .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            vectorize_loops: vec_on,
+            vectorize_slp: vec_on,
+            ..NativeOptions::new().with_optimize().with_dump_ssa()
+        };
+        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+            crate::c5::codegen::lower_for(&program, target, opts)
+        })
+        .unwrap_or_else(|e| panic!("lower ({target:?}, vec={vec_on}): {e:?}"))
+        .ssa_dump
+    };
+
+    let fn_body = |dump: &str, name: &str| -> String {
+        let head = format!("; name={name}\n");
+        let start = dump
+            .find(&head)
+            .unwrap_or_else(|| panic!("missing function {name} in SSA dump"))
+            + head.len();
+        let rest = &dump[start..];
+        rest.split("\n; ").next().unwrap_or(rest).to_string()
+    };
+
+    let has_vector_ops = |body: &str| -> bool {
+        body.contains("kind=V128")
+            || body.contains("kind=V256")
+            || body.contains("kind=V512")
+            || body.contains("VecBinop {")
+            || body.contains("SimdVal {")
+    };
+
+    let fixtures: &[(&str, &str, &[&str], &[&str])] = &[
+        (
+            "vectorize_slp_lanes.c",
+            FIX_SLP,
+            &[
+                "pair_fma_f64",
+                "quad_add_f64",
+                "quad_shift_i32",
+                "oct_shl_promo_i16",
+                "copy_ptrs_and_store",
+            ],
+            &["oct_shr_promo_i16"],
+        ),
+        (
+            "vectorize_loop_arrays.c",
+            FIX_ARR,
+            &[
+                "add_f32_restrict",
+                "scale_bias_f64_may_alias",
+                "sdiv_pow2_i32",
+                "header_iv_extend",
+                "global_step4_i32",
+            ],
+            &[
+                "zext_iv_high_bits",
+                "i32_cast_cond_wrap",
+                "cmp32_long_bound",
+                "global_overlap_i32",
+                "scratch_flip_i32",
+            ],
+        ),
+        (
+            "vectorize_loop_reduce_select.c",
+            FIX_RED,
+            &[
+                "sum_i32",
+                "xor_u32",
+                "ordered_row_f64",
+                "blend_gt_s32",
+                "blend_hi_u32",
+                "iv_affine_i32",
+                "count_zero_u8",
+                "sum_u8_to_i64",
+                "horner_deg4_f64",
+            ],
+            &[],
+        ),
+    ];
+
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for &(label, src, must_vec, must_stay_scalar) in fixtures {
+            let scalar_dump = dump_unit(src, target, false);
+            assert!(
+                !has_vector_ops(&scalar_dump),
+                "{label} ({target:?}) must emit zero vector ops when vectorization is off:\n{scalar_dump}"
+            );
+
+            let vec_dump = dump_unit(src, target, true);
+            for &fn_name in must_vec {
+                let body = fn_body(&vec_dump, fn_name);
+                assert!(
+                    has_vector_ops(&body),
+                    "{label}::{fn_name} ({target:?}) expected vectorization at -O:\n{body}"
+                );
+            }
+            for &fn_name in must_stay_scalar {
+                let body = fn_body(&vec_dump, fn_name);
+                assert!(
+                    !has_vector_ops(&body),
+                    "{label}::{fn_name} ({target:?}) must stay scalar at -O:\n{body}"
+                );
+            }
+        }
+    }
+
+    for &(label, src, _, _) in fixtures {
+        let program = Compiler::with_options(
+            src.to_string(),
+            Target::host(),
+            CompileOptions::default().with_optimize(true),
+        )
+        .compile()
+        .unwrap_or_else(|e| panic!("compile {label}: {e}"));
+        let status = crate::jit_run_with_options(
+            &program,
+            &[],
+            NativeOptions::new().with_optimize(),
+            &mut |_| {},
+        )
+        .unwrap_or_else(|e| panic!("jit {label}: {e}"));
+        assert_eq!(status, 0, "{label} returned non-zero status {status}");
+    }
+}
+
+#[test]
+fn vectorize_adversarial_edge_cases_preserve_relocations_avx512_and_semantics() {
+    use crate::c5::linker::relocatable::parse_et_rel;
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, X86Features};
+
+    // 1. Nested `restrict` inside a `sizeof(function-pointer)` array bound does not leak
+    //    `declarator_outer_restrict` onto an enclosing non-pointer parameter/local.
+    const RESTRICT_SCOPE_SRC: &str = "\
+int nested_restrict_bound(int a[sizeof(void (*)(int *restrict p))], int *b, int n) {
+    for (int i = 0; i < n; i++) a[i] = b[i] + 1;
+    return a[0];
+}
+int main(void) {
+    int buf[20];
+    for (int i = 0; i < 20; i++) buf[i] = i * 2;
+    nested_restrict_bound(buf + 1, buf, 16);
+    int ref[20];
+    for (int i = 0; i < 20; i++) ref[i] = i * 2;
+    for (int i = 0; i < 16; i++) ref[i + 1] = ref[i] + 1;
+    for (int i = 0; i < 20; i++) if (buf[i] != ref[i]) return i + 1;
+    return 0;
+}
+";
+    let scope_prog = Compiler::with_options(
+        RESTRICT_SCOPE_SRC.to_string(),
+        Target::host(),
+        CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile restrict scope");
+    let scope_rc = crate::jit_run_with_options(
+        &scope_prog,
+        &[],
+        NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .expect("jit restrict scope");
+    assert_eq!(scope_rc, 0);
+
+    // 2. Cloned `ImmData(0)` for an external array in `vec_pre` preserves its
+    //    external symbol relocation rather than resolving to local `.data + 0`.
+    const EXT_SRC: &str = "\
+int unrelated_local_global = 99;
+extern int ext_arr[64];
+void write_ext(const int *restrict src, int n) {
+    for (int i = 0; i < n; i++) ext_arr[i] = src[i] + 1;
+}
+";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let obj = parse_et_rel(&object_at(EXT_SRC, target, true), "ext.o").expect("parse ext.o");
+        let ext_relocs = obj
+            .sections
+            .iter()
+            .filter(|s| s.name == ".text")
+            .flat_map(|s| &s.relocs)
+            .filter(|r| obj.symbols[r.sym as usize].name == "ext_arr")
+            .count();
+        // Both the vectorized loop preheader and the scalar remainder reference `ext_arr`.
+        assert!(
+            ext_relocs >= 2,
+            "{target:?}: expected >=2 relocations against ext_arr, got {ext_relocs}"
+        );
+        let bad_data_relocs = obj
+            .sections
+            .iter()
+            .filter(|s| s.name == ".text")
+            .flat_map(|s| &s.relocs)
+            .filter(|r| {
+                let name = &obj.symbols[r.sym as usize].name;
+                name == ".data" || name == "unrelated_local_global"
+            })
+            .count();
+        assert_eq!(
+            bad_data_relocs, 0,
+            "{target:?}: unexpected local .data relocation"
+        );
+    }
+
+    // 3. `-march=x86-64-v4` 64-byte all-ones `VecConst` (`-1` / inverted `Select` mask)
+    //    emits EVEX `vpternlogd` cleanly without failing emission, and extreme opposing
+    //    `i64` displacements do not overflow `check_memory_deps`.
+    const AVX512_AND_DISP_SRC: &str = "\
+void sub_one_avx512(int *restrict a, const int *restrict b, int n) {
+    for (int i = 0; i < n; i++) a[i] = b[i] - 1;
+}
+void sel_ne_avx512(
+    int *restrict out,
+    const int *restrict a,
+    const int *restrict b,
+    const int *restrict x,
+    const int *restrict y,
+    int n
+) {
+    for (int i = 0; i < n; i++) {
+        int xv = x[i], yv = y[i];
+        out[i] = a[i] != b[i] ? xv : yv;
+    }
+}
+void huge_disp_diff(char *p, int n) {
+    for (int i = 0; i < n; i++) {
+        *(p + 0x5000000000000000LL + i) = *(p - 0x5000000000000000LL + i) + 1;
+    }
+}
+";
+    let program = Compiler::with_options(
+        AVX512_AND_DISP_SRC.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile avx512");
+    let mut v4_features = X86Features::NONE;
+    v4_features.enable("avx512bw");
+    v4_features.enable("avx512vl");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        x86_features: v4_features,
+        ..NativeOptions::new().with_optimize()
+    };
+    let bytes = crate::emit_native_with_options(&program, Target::LinuxX64, opts)
+        .expect("emit x86-64-v4 object");
+    assert!(!bytes.is_empty());
+
+    // 4. A vectorized `V256` loop mixing 128-bit `i32` index shifts/converts/shuffles
+    //    with 256-bit `f64` vectors emits VEX forms throughout the vectorized loop
+    //    and outer-loop preheader/store (`!i.vex` legacy SSE would stall on upper-YMM
+    //    state transitions).
+    const MIXED_V256_SRC: &str = "\
+void eval_a(const double *restrict u, double *restrict au, int n) {
+    for (int i = 0; i < n; i++) {
+        double s = 0.0;
+        for (int j = 0; j < n; j++) {
+            s += u[j] / (double)(((i + j) * (i + j + 1)) / 2 + i + 1);
+        }
+        au[i] = s;
+    }
+}
+";
+    let insns = x64(MIXED_V256_SRC, "eval_a");
+    let vec_loop = (insns.iter().enumerate())
+        .find_map(|(k, b)| {
+            if b.is_jcc() && b.target() <= b.at {
+                let top = insns.iter().position(|i| i.at == b.target())?;
+                let slice = &insns[top..=k];
+                slice
+                    .iter()
+                    .any(|i| i.vex && i.op == 0x0F5E)
+                    .then_some(slice)
+            } else {
+                None
+            }
+        })
+        .expect("vectorized vdivpd loop");
+    let legacy_sse_in_vec = vec_loop.iter().any(|i| {
+        !i.vex
+            && matches!(
+                i.op,
+                0x0F10 | 0x0F11 | 0x0F28 | 0x0F29 | 0x0F57 | 0x0F70 | 0x0F72 | 0x0F73 | 0x0FE6
+            )
+    });
+    assert!(
+        !legacy_sse_in_vec,
+        "legacy non-VEX SSE inside V256 loop: {vec_loop:x?}"
+    );
 }

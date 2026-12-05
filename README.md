@@ -1,4 +1,4 @@
-# `badc` ([performance](https://badc.dev/performance/))
+# `badc` ([performance](https://badc.dev/performance/), [playground](https://badc.dev/playground/))
 
 [![CI](https://github.com/kromych/badc/actions/workflows/ci.yml/badge.svg)](https://github.com/kromych/badc/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/kromych/badc?sort=semver&display_name=tag)](https://github.com/kromych/badc/releases/latest)
@@ -21,7 +21,7 @@ From any host, `badc` builds native images for five targets: macOS on ARM64,
 Linux on ARM64 and x86-64, and Windows on ARM64 and x86-64. It has its own
 preprocessor, assembler, linker, archiver, and debug-info writers (DWARF and
 PDB), as well as an in-process JIT and an SSA interpreter. CI runs more than
-80 jobs and more than 5,000 tests on every pull request and every push to
+90 jobs and more than 6,500 tests on every pull request and every push to
 `master`. The tests run a second time with the register allocator held to two
 registers per bank; programs must give the same result in the interpreter and
 natively; the SSA and the x86-64 and ARM64 assembly of every test fixture are
@@ -58,13 +58,21 @@ exercises.
 * _Language interpreters_: [Python](./demos/python/) 3.15 on all five
   targets, [Lua](./demos/lua/), [QuickJS](./demos/quickjs/),
   [Tcl](./demos/tcl/).
+* _Language frontends_: [Modula-2](./src/m2/README.md) (ISO, PIM, gm2),
+  [Hare](./src/hare/README.md) and [C3](./src/c3/README.md), each behind an
+  opt-in feature (`modula2`, `hare`, `c3`); each README says how to enable and
+  run the frontend and what it implements. Their demos
+  ([Modula-2](./demos/modula2/), [Hare](./demos/hare/), [C3](./demos/c3/)) build
+  and run various real-world codebases and tests.
 * _Systems software_: [SQLite](./demos/sqlite3/), [curl](./demos/curl/),
   [QEMU](./demos/qemu/). QEMU is over a thousand units per target, linked by
   badc's own linker. The badc-built `qemu-system-aarch64` and
   `qemu-system-x86_64` boot Linux through UEFI firmware to a shell under TCG.
-* _Toolchains_: [chibicc](./demos/chibicc/), [TinyCC](./demos/tinycc/), and
-  the [nasm](./demos/nasm/) and [yasm](./demos/yasm/) assemblers, each run
-  against its own test suite.
+* _Toolchains_: [chibicc](./demos/chibicc/), [TinyCC](./demos/tinycc/),
+  [Hare](./demos/hare/) (`harec` 0.26.3 and QBE 1.3, assembling and linking
+  Hare's test suite and driver with badc's own assembler and linker), and the
+  [nasm](./demos/nasm/) and [yasm](./demos/yasm/) assemblers, each run against
+  its own test suite.
 * _Firmware and kernels_:
   * [edk2](./demos/edk2/): badc builds the OVMF and AAVMF UEFI firmware from
     source, and the CI boots run under that firmware.
@@ -150,10 +158,22 @@ exit(0) cycle = 11152710
 * [`--interp` and `--jit`](./doc/interpreter.md): running C without writing
   an image, and the interpreter's pointer checks.
 * [Library and `no_std`](./doc/library-and-no-std.md): using badc from Rust.
+* [Additional frontends](./doc/additional-frontends.md): Modula-2, Hare and C3
+  -- enabling, running, mixing with C, what is checked, and the limits.
+  * [Modula-2 frontend](./src/m2/README.md): the opt-in ISO/IEC 10514-1 and
+    PIM Modula-2 front end (`--features modula2`), its bundled library, and
+    calls between Modula-2 and C.
+  * [Hare frontend](./src/hare/README.md): the opt-in Hare 0.26.3 frontend
+    (`--features hare`, `badc --hare`), its `build`/`run`/`test` driver for
+    programs of many modules, and the Hare toolchain it builds.
+  * [C3 frontend](./src/c3/README.md): the opt-in C3 frontend
+    (`--features c3`), which compiles `.c3` and `.c3i` sources beside C.
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.
 * [Performance](https://badc.dev/performance/): CI's benchmark results.
+* [Playground](https://badc.dev/playground/): badc compiled to WebAssembly,
+  compiling, running and linking in the browser ([source](./playground/)).
 * [Contributing](./CONTRIBUTING.md): what a pull request needs to be merged.
 
 ## Disclaimer

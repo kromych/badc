@@ -47,13 +47,19 @@ Disassembly of section .text:
                	jl	<addr>
                	xorl	%eax, %eax
                	movq	%rax, %rbx
-               	movl	0x20(%rsp,%rax,4), %ecx
-               	addq	%rcx, %rbx
-               	incq	%rax
-               	nopw	(%rax,%rax)
+               	movl	0x20(%rsp,%rax,4), %edx
+               	addq	%rbx, %rdx
+               	movl	0x24(%rsp,%rax,4), %esi
+               	addq	%rsi, %rdx
+               	movl	0x28(%rsp,%rax,4), %esi
+               	addq	%rsi, %rdx
+               	movl	0x2c(%rsp,%rax,4), %ecx
+               	leaq	(%rdx,%rcx), %rbx
+               	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jl	<addr>
                	movl	%ebx, (%r14)
+               	nopl	(%rax)
                	testl	%r12d, %r12d
                	jg	<addr>
                	movq	%rbx, %rax
@@ -65,6 +71,7 @@ Disassembly of section .text:
                	retq
                	leaq	-0x1(%r12), %rsi
                	movq	%r14, %rdi
+               	nop
                	callq	<addr>
                	addq	%rbx, %rax
                	popq	%rbx

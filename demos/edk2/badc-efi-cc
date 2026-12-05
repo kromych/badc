@@ -9,6 +9,10 @@
 # shim that omits the int_leastN_t types badc's <stdatomic.h> needs, so the
 # C11 path fails to build. UEFI firmware is single-threaded, so signaling
 # no C11 atomics routes OpenSSL to its non-atomic refcount fallback.
+#
+# -fno-tree-vectorize: badc assumes x86-64-v3, and at -O its vectorizers
+# use the AVX registers, which the firmware does not enable before PEI
+# runs: a vector instruction there is an invalid opcode.
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 exec python3 "$here/badc_cc.py" --target=windows-x64 --freestanding \
-  -D__STDC_NO_ATOMICS__ -include "$here/badc_efi_compat.h" "$@"
+  -fno-tree-vectorize -D__STDC_NO_ATOMICS__ -include "$here/badc_efi_compat.h" "$@"

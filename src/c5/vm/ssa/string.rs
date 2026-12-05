@@ -295,7 +295,7 @@ pub(super) fn call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<
 fn run(name: &str, args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
     let libc = Libc::of(mem.target);
     let p = |i| ptr(name, args, i);
-    let n = |i| arg(name, args, i).map(|v| v as u64 as usize);
+    let n = |i| arg(name, args, i).map(|v| super::host_index_u64(v as u64));
     let at = |base: usize, off: Option<usize>| off.map_or(0, |o| (base + o) as i64);
     Ok(match name {
         "strlen" => mem.c_strlen(p(0)?)? as i64,
@@ -424,7 +424,7 @@ fn run(name: &str, args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
             bytes.push(0);
             let d = guest_alloc(mem, Some(bytes.len() as u64));
             if d != 0 {
-                mem.write_bytes(d as usize, &bytes)?;
+                mem.write_bytes(super::host_index(d), &bytes)?;
             }
             d
         }
@@ -439,10 +439,10 @@ fn run(name: &str, args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
             let start = match (s, save) {
                 (0, Some(slot)) => {
                     mem.check_data_access(slot, 8, AccessKind::Read)?;
-                    super::load_from_memory(mem, slot, super::LoadKind::I64)? as usize
+                    super::host_index(super::load_from_memory(mem, slot, super::LoadKind::I64)?)
                 }
                 (0, None) => mem.strtok_next,
-                (s, _) => s as usize,
+                (s, _) => super::host_index(s),
             };
             if start == 0 {
                 return Ok(0);
@@ -457,7 +457,8 @@ fn run(name: &str, args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
         "strsep" => {
             let slot = p(0)?;
             mem.check_data_access(slot, 8, AccessKind::Read)?;
-            let start = super::load_from_memory(mem, slot, super::LoadKind::I64)? as usize;
+            let start =
+                super::host_index(super::load_from_memory(mem, slot, super::LoadKind::I64)?);
             if start == 0 {
                 return Ok(0);
             }

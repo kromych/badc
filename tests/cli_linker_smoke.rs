@@ -195,6 +195,242 @@ fn a_comdat_group_in_two_objects_links_once() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// A shared object named on the command line takes part in a script link
+/// as it does in any other: it resolves the references it defines and is
+/// recorded as a dependency (System V gABI, "Dynamic Linking"). The
+/// driver's script link dropped the operand, so the link failed with an
+/// undefined reference.
+#[test]
+fn a_shared_library_operand_takes_part_in_a_script_link() {
+    let dir = tempdir("script-link-shared");
+    let lib_src = write_source(&dir, "u.c", "int usym(void) { return 3; }\n");
+    let unit_src = write_source(
+        &dir,
+        "n.s",
+        "\t.text\n\t.globl _start\n_start:\tcall usym@PLT\n\tret\n",
+    );
+    let script = write_source(
+        &dir,
+        "s.lds",
+        "SECTIONS { . = 0x400000; .text : { *(.text*) } .data : { *(.data*) } }\n",
+    );
+    let (lib, unit, image) = (dir.join("libu.so"), dir.join("n.o"), dir.join("t.elf"));
+    let target = ["-q", "-w", "--target=linux-x64"];
+    run(
+        Command::new(badc())
+            .args(target)
+            .arg("-shared")
+            .arg(&lib_src)
+            .arg("-o")
+            .arg(&lib),
+        "build the shared library",
+    );
+    run(
+        Command::new(badc())
+            .args(target)
+            .arg("-c")
+            .arg(&unit_src)
+            .arg("-o")
+            .arg(&unit),
+        "assemble the unit",
+    );
+    run(
+        Command::new(badc())
+            .args(target)
+            .arg("-T")
+            .arg(&script)
+            .args([&unit, &lib])
+            .arg("-o")
+            .arg(&image),
+        "link under the script",
+    );
+    let bytes = std::fs::read(&image).expect("read the image");
+    let (tags, dynstr) = elf_dynamic_tags(&bytes);
+    const DT_NEEDED: u64 = 1;
+    let needed: Vec<&str> = (tags.iter().filter(|t| t.0 == DT_NEEDED))
+        .map(|t| {
+            let at = dynstr + t.1 as usize;
+            let end = at + bytes[at..].iter().position(|&b| b == 0).unwrap();
+            std::str::from_utf8(&bytes[at..end]).unwrap()
+        })
+        .collect();
+    assert_eq!(needed, ["libu.so"]);
+}
+
+/// `n_sect` numbers a Mach-O image's sections in one byte
+/// (`<mach-o/nlist.h>`, `MAX_SECT`). An image of more sections was written
+/// with wrapped counts and indices, which the loader killed; it is refused,
+/// and the most the writer can number links.
+#[test]
+fn a_mach_o_image_of_more_sections_than_n_sect_numbers_is_refused() {
+    let dir = tempdir("macho-sections");
+    let unit = |sections: usize| {
+        let mut src = String::new();
+        for i in 0..sections {
+            src += &format!("__attribute__((section(\"s{i}\"), used)) int v{i} = {i};\n");
+        }
+        src + "__thread int t = 3;\nstatic int z[100];\n\
+               int main(void) { z[5] = t; return z[5] + v0 - 3; }\n"
+    };
+    let link = |sections: usize| {
+        let src = write_source(&dir, &format!("m{sections}.c"), &unit(sections));
+        Command::new(badc())
+            .args(["-q", "-g", "--target=macos-aarch64"])
+            .arg(&src)
+            .arg("-o")
+            .arg(dir.join(format!("m{sections}")))
+            .output()
+            .expect("badc")
+    };
+    let most = link(239);
+    assert!(
+        most.status.success(),
+        "{}",
+        String::from_utf8_lossy(&most.stderr)
+    );
+    let past = link(240);
+    let stderr = String::from_utf8_lossy(&past.stderr);
+    assert!(
+        !past.status.success()
+            && stderr.contains("240 named sections")
+            && stderr.contains("[B4002]"),
+        "{stderr}"
+    );
+}
+
+/// `ar x` writes a member to a file of the current directory named by the
+/// last component of its name (POSIX `ar`, OPERANDS): a GNU short name, a BSD
+/// `#1/` name and a GNU long name, with `..` components or absolute, land
+/// beside one another and nowhere else, and a name with no last component
+/// is refused. Each was written to the path its name spelled.
+#[test]
+fn ar_x_writes_each_member_under_the_last_component_of_its_name() {
+    let dir = tempdir("ar-x-names");
+    let (work, outside) = (dir.join("work"), dir.join("outside"));
+    for d in [&work, &outside] {
+        std::fs::create_dir_all(d).expect("create a directory");
+    }
+    let header = |name: &str, size: usize| {
+        format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 644).into_bytes()
+    };
+    let member = |name: &str, body: &[u8]| {
+        let mut m = header(name, body.len());
+        m.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            m.push(b'\n');
+        }
+        m
+    };
+    let archive = |members: &[Vec<u8>]| [b"!<arch>\n".to_vec(), members.concat()].concat();
+    let absolute = format!("{}/absolute.txt", outside.display());
+    let long_names = format!("../outside/long_relative_name.txt/\n{absolute}/\n");
+    let second = long_names.find('\n').unwrap() + 1;
+    let bsd_name = "../outside/bsd.txt\0\0";
+    let archives = [
+        ("short.a", archive(&[member("../outside/s/", b"short")])),
+        (
+            "bsd.a",
+            archive(&[member(
+                &format!("#1/{}", bsd_name.len()),
+                &[bsd_name.as_bytes(), b"bsd"].concat(),
+            )]),
+        ),
+        (
+            "long.a",
+            archive(&[
+                member("//", long_names.as_bytes()),
+                member("/0", b"relative"),
+                member(&format!("/{second}"), b"absolute"),
+            ]),
+        ),
+    ];
+    for (name, bytes) in &archives {
+        std::fs::write(dir.join(name), bytes).expect("write an archive");
+        run(
+            Command::new(badc())
+                .args(["--ar", "x"])
+                .arg(dir.join(name))
+                .current_dir(&work),
+            "extract",
+        );
+    }
+    let read = |name: &str| std::fs::read(work.join(name)).ok();
+    assert_eq!(read("s").as_deref(), Some(&b"short"[..]));
+    assert_eq!(read("bsd.txt").as_deref(), Some(&b"bsd"[..]));
+    assert_eq!(
+        read("long_relative_name.txt").as_deref(),
+        Some(&b"relative"[..])
+    );
+    assert_eq!(read("absolute.txt").as_deref(), Some(&b"absolute"[..]));
+    let escaped: Vec<_> = std::fs::read_dir(&outside)
+        .expect("list")
+        .flatten()
+        .collect();
+    assert!(
+        escaped.is_empty(),
+        "written outside the directory: {escaped:?}"
+    );
+    std::fs::write(dir.join("dots.a"), archive(&[member("../", b"none")])).expect("write");
+    let refused = Command::new(badc())
+        .args(["--ar", "x"])
+        .arg(dir.join("dots.a"))
+        .current_dir(&work)
+        .output()
+        .expect("badc");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && stderr.contains("names no file"),
+        "{stderr}"
+    );
+}
+
+/// A displaced `GRP_COMDAT` group goes with what its sections hold (System V
+/// gABI, "Section Groups"): its relocations, so a symbol only the displaced
+/// copy names is no undefined reference, and its `.init_array` entry, so the
+/// kept constructor runs once. The link applied both.
+#[test]
+fn a_displaced_comdat_group_takes_its_relocations_and_constructor_with_it() {
+    let dir = tempdir("displaced-group");
+    let group = |value: u32, extra: &str| {
+        format!(
+            "\t.section .text.f,\"axG\",@progbits,f,comdat\n\
+             \t.globl f\nf:\tmovl ${value:#x}, %eax\n{extra}\tret\n\
+             \t.section .init_array.f,\"awG\",@init_array,f,comdat\n\
+             \t.p2align 3\n\t.quad f\n"
+        )
+    };
+    let kept = group(0x1111_1111, "")
+        + "\t.text\n\t.globl main\nmain:\tcall f\n\txorl %eax, %eax\n\tret\n";
+    let lost = group(0x2222_2222, "\tcall only_in_the_displaced_copy\n");
+    let mut objects = Vec::new();
+    for (name, text) in [("kept.s", kept), ("lost.s", lost)] {
+        let src = write_source(&dir, name, &text);
+        let obj = src.with_extension("o");
+        run(
+            Command::new(badc())
+                .args(["-q", "--target=linux-x64", "-c"])
+                .arg(&src)
+                .arg("-o")
+                .arg(&obj),
+            "assemble a group",
+        );
+        objects.push(obj);
+    }
+    let image = dir.join("prog");
+    run(
+        Command::new(badc())
+            .args(["-q", "--target=linux-x64"])
+            .args(&objects)
+            .arg("-o")
+            .arg(&image),
+        "link the kept and the displaced group",
+    );
+    let (tags, _) = elf_dynamic_tags(&std::fs::read(&image).expect("read the image"));
+    const DT_INIT_ARRAYSZ: u64 = 27;
+    let size = tags.iter().find(|t| t.0 == DT_INIT_ARRAYSZ).map(|t| t.1);
+    assert_eq!(size, Some(8), "one constructor entry");
+}
+
 /// A header's `selectany` object and, on Windows, its inline function with a
 /// non-`inline` prototype (C99 6.7.4p7) link to one definition from two units;
 /// elsewhere the link reports the function twice defined.
@@ -1408,6 +1644,58 @@ fn archive_members_are_pulled_on_demand() {
         "exit code mismatch: stderr={:?}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// Build `libt.a` from `members`, link `main` against it, and run it.
+fn link_with_archive(tag: &str, members: &[(&str, &str)], main: &str) -> Option<i32> {
+    let dir = tempdir(tag);
+    let mut ar = Command::new(badc());
+    ar.arg("--ar")
+        .arg("-o")
+        .arg(dir.join("libt.a"))
+        .current_dir(&dir);
+    for (name, src) in members {
+        write_source(&dir, name, src);
+        ar.arg(dir.join(name));
+    }
+    run(&mut ar, "build archive");
+    write_source(&dir, "main.c", main);
+    let exe = dir.join("prog");
+    run(
+        Command::new(badc())
+            .arg("-o")
+            .arg(&exe)
+            .arg(dir.join("main.c"))
+            .arg(dir.join("libt.a"))
+            .current_dir(&dir),
+        "link against the archive",
+    );
+    Command::new(&exe).output().expect("run prog").status.code()
+}
+
+/// gABI, Symbol Table: a member is extracted for a name still undefined
+/// that it defines globally or weakly, as GNU ld 2.47 extracts it.
+#[test]
+fn archive_members_are_pulled_for_weak_definitions() {
+    let code = link_with_archive(
+        "archive-weak-def",
+        &[("w.c", "__attribute__((weak)) int foo(void) { return 7; }\n")],
+        "extern int foo(void);\nint main(void) { return foo(); }\n",
+    );
+    assert_eq!(code, Some(7));
+}
+
+/// An absolute definition is a definition: GNU ld 2.47 extracts the
+/// member that sets one.
+#[cfg(target_os = "linux")]
+#[test]
+fn archive_members_are_pulled_for_absolute_definitions() {
+    let code = link_with_archive(
+        "archive-abs-def",
+        &[("a.c", "__asm__(\".globl absym\\n.set absym, 0x20\");\n")],
+        "extern char absym[];\nint main(void) { return (int)(long)absym; }\n",
+    );
+    assert_eq!(code, Some(0x20));
 }
 
 /// gcc's and GNU ld's `-u <symbol>`: the archive member defining the
@@ -7668,6 +7956,33 @@ fn a_ucrt_program_starts_with_the_legacy_wide_specifiers() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// On a Windows host `__security_cookie` is set before `main`, as the C
+/// runtime's `__security_init_cookie` sets it from its entry point: a
+/// `/GS` frame of a linked object compares its canary with a value that
+/// is not the link-time default, and whose top 16 bits are zero.
+#[cfg(windows)]
+#[test]
+fn the_security_cookie_is_set_before_main() {
+    let dir = tempdir("pe-security-cookie");
+    write_source(
+        &dir,
+        "c.c",
+        "extern unsigned long long __security_cookie;\n\
+         int main(void) {\n\
+         return __security_cookie != 0x2B992DDFA232ULL && __security_cookie >> 48 == 0 ? 0 : 1; }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["c.c", "-o", "c.exe"])
+            .current_dir(&dir),
+        "build the program",
+    );
+    let status = Command::new(dir.join("c.exe"))
+        .status()
+        .expect("run the image");
+    assert_eq!(status.code(), Some(0));
+}
+
 /// MSVC's `#pragma section` declares a section and `__declspec(allocate)`
 /// places an object in it, which the image keeps as its own section under
 /// the name's first eight bytes, as link.exe writes it.
@@ -7877,7 +8192,7 @@ fn code_seg_and_alloc_text_place_functions_in_code_sections() {
     }
 }
 
-/// GNU as's `.seh_*` directives in a `.s` unit give its function a PE
+/// The `.seh_*` directives in a `.s` unit give its function a PE
 /// unwind row, on x64 and arm64, so an exception raised past the
 /// function's frame reaches a handler beyond it; the `.def` / `.scl` /
 /// `.type` / `.endef` block gcc writes for the symbol is accepted.
@@ -11275,6 +11590,72 @@ int main(void) {\n\
     return 0;\n\
 }\n";
 
+// A program calling libgcc's __int128 shift, multiply, negate, compare and
+// bit-count helpers through their prototypes, as a gcc object does. The
+// expected values are computed apart from badc's own arithmetic.
+#[cfg(not(windows))]
+const TI_INTEGER_SRC: &str = "\
+typedef unsigned __int128 u128; typedef __int128 s128; typedef unsigned long long u64;\n\
+extern s128 __ashlti3(s128, int);\n\
+extern s128 __ashrti3(s128, int);\n\
+extern s128 __lshrti3(s128, int);\n\
+extern s128 __multi3(s128, s128);\n\
+extern s128 __negti2(s128);\n\
+extern int __cmpti2(s128, s128);\n\
+extern int __ucmpti2(u128, u128);\n\
+extern int __clzti2(u128);\n\
+extern int __ctzti2(u128);\n\
+extern int __ffsti2(s128);\n\
+extern int __popcountti2(u128);\n\
+extern int __parityti2(u128);\n\
+#define W(h, l) (((u128)(h) << 64) | (u64)(l))\n\
+int main(void) {\n\
+    u128 n = W(0x0123456789abcdefULL, 0xfedcba987654321fULL);\n\
+    s128 m = -(s128)n;\n\
+    if ((u128)__ashlti3((s128)n, 67) != W(0xf6e5d4c3b2a190f8ULL, 0)) return 1;\n\
+    if ((u128)__ashlti3((s128)n, 0) != n) return 2;\n\
+    if ((u128)__ashrti3(m, 5) != W(0xfff6e5d4c3b2a190ULL, 0x80091a2b3c4d5e6fULL)) return 3;\n\
+    if (__ashrti3(m, 127) != -1) return 4;\n\
+    if ((u128)__lshrti3(m, 77) != W(0, 0x0007f6e5d4c3b2a1ULL)) return 5;\n\
+    if ((u128)__lshrti3(m, 64) != W(0, 0xfedcba9876543210ULL)) return 6;\n\
+    if ((u128)__multi3((s128)n, (s128)W(0x0000000100000001ULL, 3))\n\
+        != W(0x789abcee13579beeULL, 0xfc962fc962fc965dULL)) return 7;\n\
+    if ((u128)__negti2((s128)n) != W(0xfedcba9876543210ULL, 0x0123456789abcde1ULL)) return 8;\n\
+    if (__cmpti2(m, (s128)n) != 0 || __cmpti2(m, m) != 1 || __cmpti2((s128)n, m) != 2) return 9;\n\
+    if (__ucmpti2((u128)m, n) != 2 || __ucmpti2(n, (u128)m) != 0) return 10;\n\
+    if (__clzti2(n) != 7 || __clzti2(1) != 127 || __ctzti2(n) != 0) return 11;\n\
+    if (__ctzti2(W(8, 0)) != 67 || __ffsti2(0) != 0 || __ffsti2((s128)W(8, 0)) != 68) return 12;\n\
+    if (__popcountti2(n) != 68 || __parityti2(n) != 0 || __parityti2(W(1, 6)) != 1) return 13;\n\
+    return 0;\n\
+}\n";
+
+// The embedded compiler-rt object supplies them on demand, with libgcc's
+// results.
+#[cfg(not(windows))]
+#[test]
+fn int128_integer_helpers_resolve_on_demand() {
+    let dir = tempdir("ti-integer");
+    let src = write_source(&dir, "m.c", TI_INTEGER_SRC);
+    let exe = dir.join("m");
+    run(
+        Command::new(badc())
+            .arg("-o")
+            .arg(&exe)
+            .arg(&src)
+            .current_dir(&dir),
+        "link the __int128 integer helpers",
+    );
+    let out = Command::new(&exe)
+        .output()
+        .expect("run the __int128 integer helpers");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "an __int128 helper disagrees with libgcc: stderr={:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 // The embedded compiler-rt object supplies the __int128 division helpers a
 // program references, with libgcc's results.
 #[cfg(not(windows))]
@@ -14363,6 +14744,48 @@ fn variadic_aggregates_cross_the_system_compiler_boundary() {
         common,
         "big, named128, named_pair, named_hfa, named_stack",
     );
+}
+
+// A packed aggregate passed through `...` crosses the system compiler
+// boundary both ways. System V AMD64 3.2.3 sends an aggregate with an
+// unaligned field to memory whatever its size; one of at most eight bytes
+// rode in a general-purpose register at a variadic call, so the callee read
+// the stack past it. AAPCS64 has no such class.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn variadic_packed_aggregates_cross_the_system_compiler_boundary() {
+    let Some(cc) = host_cc() else {
+        eprintln!(
+            "skipping variadic_packed_aggregates_cross_the_system_compiler_boundary: \
+             no system C compiler"
+        );
+        return;
+    };
+    let common = "#include <stdarg.h>\n\
+        typedef long long ll;\n\
+        struct in { unsigned short s; int i; } __attribute__((packed));\n\
+        struct odd { char c; struct in n; };\n\
+        struct pk { char c; int i; } __attribute__((packed));\n\
+        struct pd { char c; double d; } __attribute__((packed));\n\
+        static ll packed(int n, ...)\n\
+        { va_list ap; va_start(ap, n);\n\
+          struct odd o = va_arg(ap, struct odd); struct pk p = va_arg(ap, struct pk);\n\
+          struct pd q = va_arg(ap, struct pd); ll t = va_arg(ap, ll); va_end(ap);\n\
+          return o.c + o.n.s * 10 + o.n.i * 100 + p.c * 1000 + p.i * 10000\n\
+            + (ll)(q.d * 4) * 100000 + q.c * 3 + t * 7 + n; }\n\
+        static ll packed_after(ll r0, ll r1, ll r2, ll r3, ll r4, ...)\n\
+        { va_list ap; va_start(ap, r4);\n\
+          struct pk p = va_arg(ap, struct pk); ll t = va_arg(ap, ll);\n\
+          struct odd o = va_arg(ap, struct odd); va_end(ap);\n\
+          return p.c + p.i * 10 + t * 100 + o.c * 1000 + o.n.s * 10000 + o.n.i * 100000\n\
+            + r0 + r4; }\n\
+        struct fns { ll (*packed)(int, ...); ll (*packed_after)(ll, ll, ll, ll, ll, ...); };\n\
+        static int drive(const struct fns *f, int base)\n\
+        { struct odd o = { 1, { 2, 3 } }; struct pk p = { 4, 5 }; struct pd q = { 6, 1.5 };\n\
+          if (f->packed(9, o, p, q, 8LL) != 654404) return base + 1;\n\
+          if (f->packed_after(1, 0, 0, 0, 7, p, 6LL, o) != 321662) return base + 2;\n\
+          return 0; }\n";
+    drive_across_the_system_compiler(&cc, "va-packed-interop", common, "packed, packed_after");
 }
 
 // `va_arg` of an aggregate with floating-point members crosses the system
@@ -21125,8 +21548,7 @@ fn aarch64_low12_references_sharing_one_adrp_are_all_patched() {
     // serving several in-page references at -O2. Assembling and linking
     // the sequence through the driver must patch every in-page site.
     //
-    // The instruction forms are GNU ld 2.46.1's for the same two objects
-    // from GNU as 2.46.1, whose `.o` bytes badc's assembler reproduces.
+    // The instruction forms are GNU ld 2.46.1's for the same two sources.
     // Each field is checked against `gdata`'s own in-page offset, so a
     // site left unpatched fails whatever the data layout is.
     let dir = tempdir("a64-shared-adrp");
@@ -22803,8 +23225,8 @@ fn gc_sections_drops_unreachable_named_sections() {
 }
 
 // AArch64 input-section alignment and the MOVW group relocations.
-// Every golden here was measured against GNU as 2.46.1 + GNU ld
-// 2.46.1 on linux-aarch64; the cross-target links run on any host.
+// Every golden here was measured against GNU ld 2.46.1 on
+// linux-aarch64; the cross-target links run on any host.
 mod aarch64_link {
     use super::{badc, run, tempdir};
     use std::path::{Path, PathBuf};
@@ -23814,6 +24236,212 @@ fn a_malformed_archive_is_not_reported_as_an_internal_error() {
         !stderr.contains("internal compiler error"),
         "a malformed input is not badc's fault: {stderr}"
     );
+}
+
+/// An ELF64 file with `sh_addralign` of the section named `name` set to
+/// `align`, or with the first `SHT_RELA` entry naming symbol `sym`.
+fn elf_with_field(bytes: &[u8], name: &str, align: Option<u64>, sym: Option<u32>) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let rd16 = |o: usize| u16::from_le_bytes([bytes[o], bytes[o + 1]]) as usize;
+    let rd32 = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
+    let rd64 = |o: usize| u64::from_le_bytes(bytes[o..o + 8].try_into().unwrap()) as usize;
+    let (shoff, shentsize, shnum, shstrndx) = (rd64(0x28), rd16(0x3a), rd16(0x3c), rd16(0x3e));
+    let names = rd64(shoff + shstrndx * shentsize + 0x18);
+    let mut patched = false;
+    for i in 0..shnum {
+        let sh = shoff + i * shentsize;
+        let at = names + rd32(sh);
+        let end = at + bytes[at..].iter().position(|&b| b == 0).unwrap();
+        if let (Some(align), true) = (align, &bytes[at..end] == name.as_bytes()) {
+            out[sh + 0x30..sh + 0x38].copy_from_slice(&align.to_le_bytes());
+            patched = true;
+        }
+        // SHT_RELA: r_info's high half is the symbol index.
+        if let (Some(sym), 4, false) = (sym, rd32(sh + 4), patched) {
+            let entry = rd64(sh + 0x18);
+            out[entry + 12..entry + 16].copy_from_slice(&sym.to_le_bytes());
+            patched = true;
+        }
+    }
+    assert!(patched, "no field to patch in the object");
+    out
+}
+
+/// A section alignment that is not a power of two (ELF gABI, "Sections")
+/// or is wider than the linker places, and a relocation naming a symbol
+/// the table does not hold, are reported in every link mode: the hosted
+/// link, the linker-script link, and a shared library read for a copy
+/// relocation. Each was a panic or an allocation the size of the field.
+#[test]
+fn a_bad_alignment_or_relocation_symbol_fails_the_link_with_a_diagnostic() {
+    let dir = tempdir("malformed-fields");
+    let compile = |name: &str, body: &str, opts: &[&str]| {
+        let src = write_source(&dir, &format!("{name}.c"), body);
+        let out = dir.join(format!("{name}.o"));
+        let mut cmd = Command::new(badc());
+        cmd.args(["-q", "--target=linux-x64"]).args(opts);
+        run(cmd.arg(&src).arg("-o").arg(&out), "compile");
+        std::fs::read(&out).expect("read the object")
+    };
+    let unit = compile(
+        "m",
+        "extern int ext(int);\nint g = 5;\nint main(void) { return ext(g); }\n",
+        &["-c"],
+    );
+    let lib = compile(
+        "lib",
+        "int shared = 5;\nint ext(int x) { return x + shared; }\n",
+        &["-shared"],
+    );
+    let user = compile(
+        "user",
+        "extern int shared;\nint main(void) { return shared - 5; }\n",
+        &["-fno-pic", "-c"],
+    );
+    let script = write_source(
+        &dir,
+        "t.lds",
+        "ENTRY(main) SECTIONS { . = 0x400000; .text : { *(.text*) } .data : { *(.data*) } }\n",
+    );
+    let wide = "exceeds 0x10000000, the widest alignment the linker places a section on";
+    let odd = "is not a power of two";
+    let stray = "names symbol 1048575; the symbol table has";
+    let cases = [
+        (".text", Some(1u64 << 63), None, wide, "[B4002]"),
+        (".data", Some(1 << 29), None, wide, "[B4002]"),
+        (".text", Some(3), None, odd, "[B6014]"),
+        ("", None, Some(0xfffffu32), stray, "[B6014]"),
+    ];
+    let link = |inputs: &[&Path], opts: &[&str]| {
+        let mut cmd = Command::new(badc());
+        cmd.args(["-q", "--target=linux-x64"])
+            .args(opts)
+            .args(inputs);
+        let result = cmd.arg("-o").arg(dir.join("out")).output().expect("badc");
+        (
+            result.status.success(),
+            String::from_utf8_lossy(&result.stderr).into_owned(),
+        )
+    };
+    let bad = dir.join("bad.o");
+    for (section, align, sym, want, code) in cases {
+        std::fs::write(&bad, elf_with_field(&unit, section, align, sym)).expect("write");
+        let script_opt = script.to_str().expect("utf-8 path");
+        for opts in [
+            &["-shared"][..],
+            &["-T", script_opt],
+            &["-shared", "-T", script_opt],
+        ] {
+            let (ok, stderr) = link(&[&bad], opts);
+            assert!(
+                !ok && stderr.contains(want) && stderr.contains(code),
+                "{section} {align:?} {sym:?} under {opts:?}: {stderr}"
+            );
+            assert!(
+                !stderr.contains("internal compiler error") && !stderr.contains("panicked"),
+                "{opts:?}: {stderr}"
+            );
+        }
+    }
+    // e_shnum 0 defers the count to section header 0's sh_size (ELF gABI,
+    // "ELF Header"); the table it describes lies in the file.
+    let mut counted = unit.clone();
+    let shoff = u64::from_le_bytes(counted[0x28..0x30].try_into().unwrap()) as usize;
+    counted[0x3c..0x3e].copy_from_slice(&0u16.to_le_bytes());
+    counted[shoff + 0x20..shoff + 0x28].copy_from_slice(&(1u64 << 60).to_le_bytes());
+    std::fs::write(&bad, counted).expect("write");
+    let (ok, stderr) = link(&[&bad], &["-T", script.to_str().expect("utf-8 path")]);
+    assert!(
+        !ok && stderr.contains("section header table runs past end of file"),
+        "a section count past the file: {stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    // The shared library's `.data` holds the object a copy relocation takes.
+    let (user_o, lib_so) = (dir.join("user.o"), dir.join("libbad.so"));
+    std::fs::write(&user_o, &user).expect("write");
+    for (align, want, code) in [
+        ((1u64 << 63) + 1, odd, "[B6014]"),
+        (1 << 40, wide, "[B4002]"),
+    ] {
+        std::fs::write(&lib_so, elf_with_field(&lib, ".data", Some(align), None)).expect("write");
+        let (ok, stderr) = link(&[&user_o, &lib_so], &["-no-pie"]);
+        assert!(
+            !ok && stderr.contains(want) && stderr.contains(code),
+            "shared library alignment {align:#x}: {stderr}"
+        );
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+    std::fs::write(&lib_so, &lib).expect("write");
+    let (ok, stderr) = link(&[&user_o, &lib_so], &["-no-pie"]);
+    assert!(ok, "the unpatched library links: {stderr}");
+}
+
+/// What an object's contents make impossible is the object's fault: a
+/// relocation naming the null symbol, and a `.tbss` whose size takes the
+/// thread's block past what a thread-pointer offset reaches. The first was
+/// reported as an internal compiler error; the second sized the
+/// thread-local template, which holds no bytes for zero fill now, and
+/// panicked on the allocation.
+#[test]
+fn an_impossible_relocation_or_tls_size_is_the_inputs_error() {
+    let dir = tempdir("malformed-records");
+    let src = write_source(
+        &dir,
+        "m.c",
+        "extern int ext(int);\n_Thread_local char z[64];\n\
+         int main(void) { z[1] = 1; return ext(z[1]); }\n",
+    );
+    let obj = dir.join("m.o");
+    run(
+        Command::new(badc())
+            .args(["-q", "--target=linux-x64", "-c"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj),
+        "compile",
+    );
+    let unit = std::fs::read(&obj).expect("read the object");
+    let null_symbol = elf_with_field(&unit, "", None, Some(0));
+    let mut huge_tbss = unit.clone();
+    let rd = |o: usize, n: usize| {
+        let mut v = [0u8; 8];
+        v[..n].copy_from_slice(&unit[o..o + n]);
+        u64::from_le_bytes(v) as usize
+    };
+    let (shoff, shentsize, shnum, shstrndx) = (rd(0x28, 8), rd(0x3a, 2), rd(0x3c, 2), rd(0x3e, 2));
+    let names = rd(shoff + shstrndx * shentsize + 0x18, 8);
+    let tbss = (0..shnum)
+        .map(|i| shoff + i * shentsize)
+        .find(|&sh| unit[names + rd(sh, 4)..].starts_with(b".tbss\0"))
+        .expect("a .tbss section");
+    huge_tbss[tbss + 0x20..tbss + 0x28].copy_from_slice(&(u64::MAX - 255).to_le_bytes());
+    let bad = dir.join("bad.o");
+    for (bytes, want, code) in [
+        (null_symbol, "unnamed UNDEF symbol", "[B6014]"),
+        (
+            huge_tbss,
+            "zero-initialized thread-local storage",
+            "[B4002]",
+        ),
+    ] {
+        std::fs::write(&bad, bytes).expect("write");
+        let result = Command::new(badc())
+            .args(["-q", "--target=linux-x64", "-shared"])
+            .arg(&bad)
+            .arg("-o")
+            .arg(dir.join("out"))
+            .output()
+            .expect("badc");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains(want) && stderr.contains(code),
+            "{want}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("internal compiler error") && !stderr.contains("panicked"),
+            "{stderr}"
+        );
+    }
 }
 
 /// `symbol -> version` for every undefined dynamic symbol an ELF64

@@ -112,7 +112,7 @@ impl VmUnit {
                 continue;
             }
             let def = if s.is_fun_entity() && !s.is_alias {
-                Def::Code(s.val as usize)
+                Def::Code(super::host_index(s.val))
             } else if s.class == Token::Glo as i64 && s.is_thread_local {
                 Def::Tls(s.val.max(0) as u64)
             } else if s.class == Token::Glo as i64 {
@@ -164,7 +164,7 @@ impl VmUnit {
             .iter()
             .chain(&self.program.tls_code_relocs);
         for r in code_relocs {
-            if let Some(name) = self.imports.get(&(r.target_ent_pc as usize)) {
+            if let Some(name) = self.imports.get(&super::host_index_u64(r.target_ent_pc)) {
                 names.insert(name);
             }
         }
@@ -221,7 +221,7 @@ fn pull_members(
             .cloned(),
     );
     let mut units = alloc::vec![user];
-    if undefined.is_empty() {
+    if undefined.is_empty() && !sources.has_extra_programs() {
         return Ok(units);
     }
     let members = sources.members()?;
@@ -327,8 +327,16 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
             Def::Tls(off) => (off + b.tls) as i64,
         }
     };
-    let tls_block = (data as usize).next_multiple_of(tls_align);
-    let mut image = alloc::vec![0u8; tls_block + tls as usize];
+    let tls_block = super::host_index_u64(data).next_multiple_of(tls_align);
+    let image_len = tls_block + super::host_index_u64(tls);
+    let mut image = crate::c5::zeroed_bytes(image_len).ok_or_else(|| {
+        C5Error::hard(
+            crate::c5::diag::Code::LIMIT,
+            alloc::format!(
+                "the program's static storage is {image_len} bytes, more than this run can hold"
+            ),
+        )
+    })?;
     let stdio = ssa::reserve_stdio(&mut image);
     let mut out = Linked {
         funcs: Vec::new(),
@@ -349,7 +357,7 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
             (!internal.contains(name)).then_some((unit, def))
         };
         let code = |name: &str| match resolve(name) {
-            Some((unit, def @ Def::Code(_))) => Some(address(unit, def) as usize),
+            Some((unit, def @ Def::Code(_))) => Some(super::host_index(address(unit, def))),
             _ => None,
         };
         // Own references move with the unit; the others bind by name.
@@ -396,7 +404,7 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
                     Some((unit, def @ Def::Data(_))) if !tls => Inst::ImmData(address(unit, def)),
                     Some((unit, def @ Def::Tls(_))) if tls => Inst::TlsAddr(address(unit, def)),
                     Some((unit, def @ Def::Code(_))) if !tls => {
-                        Inst::ImmCode(address(unit, def) as usize)
+                        Inst::ImmCode(super::host_index(address(unit, def)))
                     }
                     _ => match bound_object(&u, stdio, name) {
                         Some(at) if !tls => Inst::ImmData(at),
@@ -425,7 +433,7 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
                     Inst::TlsAddr(off) => *off += b.tls as i64,
                     Inst::ParentLocalAddr { parent, .. } => *parent += b.pc,
                     Inst::CallExt { binding_idx, .. } => *binding_idx += b.binding,
-                    Inst::ImmExtCode(idx) | Inst::TailExt(idx) => *idx += b.binding,
+                    Inst::ImmExtCode(idx) => *idx += b.binding,
                     _ => {}
                 }
             }
@@ -450,7 +458,7 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
         // A slot naming a C-library binding holds `Inst::ImmExtCode`'s value.
         let program = &u.program;
         let slot_value = |r: &crate::c5::program::CodeReloc| -> Result<u64, C5Error> {
-            let pc = r.target_ent_pc as usize;
+            let pc = super::host_index_u64(r.target_ent_pc);
             let binding = program
                 .sys_trampolines
                 .iter()
@@ -466,7 +474,7 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
             };
             Ok(raw.wrapping_add_signed(r.addend))
         };
-        let at = b.data as usize;
+        let at = super::host_index_u64(b.data);
         image[at..at + program.data.len()].copy_from_slice(&program.data);
         let put = |image: &mut [u8], off: usize, v: u64| {
             image[off..off + 8].copy_from_slice(&v.to_le_bytes());
@@ -476,13 +484,17 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
             for r in &program.data_relocs {
                 put(
                     &mut image,
-                    at + r.data_offset as usize,
+                    at + super::host_index_u64(r.data_offset),
                     r.target_offset + b.data,
                 );
             }
         }
         for r in &program.code_relocs {
-            put(&mut image, at + r.data_offset as usize, slot_value(r)?);
+            put(
+                &mut image,
+                at + super::host_index_u64(r.data_offset),
+                slot_value(r)?,
+            );
         }
         // A slot naming a weak object nothing defines holds the null
         // address plus its offset, as a link fills it.
@@ -500,24 +512,28 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
             };
             put(
                 &mut image,
-                at + r.data_offset as usize,
+                at + super::host_index_u64(r.data_offset),
                 value.wrapping_add_signed(r.addend),
             );
         }
         // The unit's thread-local template, at its offset in the block.
-        let tls_at = tls_block + b.tls as usize;
+        let tls_at = tls_block + super::host_index_u64(b.tls);
         image[tls_at..tls_at + program.tls_data.len()].copy_from_slice(&program.tls_data);
         if b.data != 0 {
             for r in &program.tls_data_relocs {
                 put(
                     &mut image,
-                    tls_at + r.data_offset as usize,
+                    tls_at + super::host_index_u64(r.data_offset),
                     r.target_offset + b.data,
                 );
             }
         }
         for r in &program.tls_code_relocs {
-            put(&mut image, tls_at + r.data_offset as usize, slot_value(r)?);
+            put(
+                &mut image,
+                tls_at + super::host_index_u64(r.data_offset),
+                slot_value(r)?,
+            );
         }
         for f in &program.init_funcs {
             inits.push((f.priority, f.is_destructor, f.ent_pc + b.pc));
@@ -530,7 +546,7 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
     // the label's block, which `GotoIndirect` decodes.
     for (func_idx, f) in out.funcs.iter().enumerate() {
         for r in &f.label_data_relocs {
-            let off = r.data_offset as usize;
+            let off = super::host_index_u64(r.data_offset);
             let runtime = ssa::code_position(func_idx, r.block as usize, 0) as u64;
             image[off..off + 8].copy_from_slice(&runtime.to_le_bytes());
         }

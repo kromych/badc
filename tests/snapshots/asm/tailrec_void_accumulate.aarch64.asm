@@ -13,7 +13,7 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<accumulate>:
+<main>:
                	adrp	x1, <page>
                	mov	x0, #0x64               // =100
                	ldr	x2, [x1, #0x20]
@@ -21,18 +21,10 @@ Disassembly of section .text:
                	str	x2, [x1, #0x20]
                	sub	x0, x0, #0x1
                	cbnz	w0, <addr>
-               	ret
-
-<main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	mov	x0, #0x64               // =100
-               	bl	<addr>
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
                	mov	x17, #0x13ba            // =5050
                	cmp	x0, x17
                	mov	x17, #0x1               // =1
                	csel	x0, xzr, x17, eq
-               	ldp	x29, x30, [sp], #0x10
                	ret

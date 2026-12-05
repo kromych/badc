@@ -1,30 +1,34 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 use crate::c5::ir::{BinOp, LoadKind, ValueId};
 use alloc::vec;
 
 fn call(target_pc: usize) -> Inst {
     Inst::Call {
         target_pc,
-        args: Vec::new(),
-        fixed_args: 0,
-        fp_return: false,
-        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-        low_word_args: 0,
-        arg_widths: crate::c5::ir::ArgWidths::default(),
-        callee_conv: crate::c5::codegen::CallConv::Target,
-        arg_aggs: Vec::new(),
-        ret_agg: None,
-        ret_slot_local: 0,
-        parts: Vec::new(),
+        call: CallOperands {
+            args: Vec::new(),
+            fixed_args: 0,
+            fp_return: false,
+            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+            low_word_args: 0,
+            arg_widths: crate::c5::ir::ArgWidths::default(),
+            callee_conv: crate::c5::codegen::CallConv::Target,
+            arg_aggs: Vec::new(),
+            ret_agg: None,
+            ret_slot_local: 0,
+            parts: Vec::new(),
+        }
+        .into(),
     }
 }
 
 fn block(range: core::ops::Range<u32>, terminator: Terminator) -> Block {
     Block {
         start_pc: 0,
+        term_src: Default::default(),
         inst_range: range,
         terminator,
-        exit_acc: NO_VALUE,
     }
 }
 
@@ -33,9 +37,9 @@ fn func(ent_pc: usize, insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         name: alloc::format!("f{ent_pc}"),
         ent_pc,
         inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-        f32_values: vec![false; insts.len()],
-        insts,
-        blocks,
+        f32_values: vec![false; insts.len()].into(),
+        insts: insts.into(),
+        blocks: blocks.into(),
         ..FunctionSsa::default()
     }
 }
@@ -52,7 +56,7 @@ fn returns_call_plus_one(ent_pc: usize, target: usize) -> FunctionSsa {
                 rhs_imm: 1,
             },
         ],
-        vec![block(0..2, Terminator::Return(1))],
+        vec![block(0..2, Terminator::Return(Some(1)))],
     )
 }
 
@@ -104,14 +108,18 @@ fn a_library_binding_that_does_not_return_ends_its_block() {
     let mut f = returns_call_plus_one(10, 0);
     f.insts[0] = Inst::CallExt {
         binding_idx: 7,
-        args: Vec::new(),
-        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-        low_word_args: 0,
-        arg_widths: crate::c5::ir::ArgWidths::default(),
-        fp_return: false,
-        arg_aggs: Vec::new(),
-        ret_agg: None,
-        ret_slot_local: 0,
+        call: CallOperands {
+            args: Vec::new(),
+            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+            low_word_args: 0,
+            arg_widths: crate::c5::ir::ArgWidths::default(),
+            fp_return: false,
+            arg_aggs: Vec::new(),
+            ret_agg: None,
+            ret_slot_local: 0,
+            ..Default::default()
+        }
+        .into(),
     };
     let mut funcs = vec![f];
     seal_all(&mut funcs, known(&[], &[], &[7]), false);
@@ -208,7 +216,7 @@ fn a_merge_past_the_sealed_call_keeps_its_other_incomes() {
         ),
         block(1..3, Terminator::Jmp(3)),
         block(3..4, Terminator::Jmp(3)),
-        block(4..5, Terminator::Return(4)),
+        block(4..5, Terminator::Return(Some(4))),
     ];
     let mut funcs = vec![func(10, insts, blocks)];
     seal_all(&mut funcs, known(&[40], &[], &[]), true);

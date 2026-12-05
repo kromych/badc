@@ -8,7 +8,10 @@ machine expects (QEMU_EFI-pflash.raw / QEMU_VARS-pflash.raw). The
 images land in --out (default: <work>/fv); the qemu / edk2 demos boot
 through them via the BADC_QEMU_OVMF_* / AAVMF_* overrides.
 
-Host requirements: git, gcc, make, nasm, iasl, python3, uuid headers
+The edk2 tree is the tag's, with its submodules, from the vendor-deps
+mirror (`scripts/vendor_deps/build_edk2_tree.py` packs it).
+
+Host requirements: gcc, make, nasm, iasl, python3, uuid headers
 (Debian/Ubuntu: nasm acpica-tools uuid-dev; Fedora: nasm acpica-tools
 libuuid-devel). The aarch64 build runs natively on an AArch64 host;
 cross-building needs gcc-aarch64-linux-gnu with GCC5_AARCH64_PREFIX
@@ -20,24 +23,21 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
-EDK2_URL = "https://github.com/tianocore/edk2.git"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts" / "vendor_deps"))
+import _fetch  # noqa: E402
+
 # A recent stable tag (quarterly cadence). The latest at the time of
 # writing is edk2-stable202605; this pin trails it by two quarters for
 # shakeout and is the version distros package.
 EDK2_TAG = "edk2-stable202508"
-# Submodules the firmware DSCs need; absent names (older/newer tags)
-# are skipped.
-SUBMODULES = (
-    "CryptoPkg/Library/OpensslLib/openssl",
-    "CryptoPkg/Library/MbedTlsLib/mbedtls",
-    "MdeModulePkg/Library/BrotliCustomDecompressLib/brotli",
-    "BaseTools/Source/C/BrotliCompress/brotli",
-    "MdePkg/Library/MipiSysTLib/mipisyst",
-    "MdePkg/Library/BaseFdtLib/libfdt",
-    "SecurityPkg/DeviceSecurity/SpdmLib/libspdm",
-)
+# The tag's tree with the submodules the firmware DSCs read.
+RELEASE_TAG = "vendor-deps-v1"
+TREE_ASSET = "edk2-tree-202508-2247f58d.tar.xz"
+TREE_SHA256 = "2247f58da0893bf608b0d64f2e3f65644fd854a7157167095f9086afed80d9da"
 
 # platform -> (edk2 build -a, DSC, Build/<dir>, {output image: is-pflash-padded})
 PFLASH_BYTES = 64 * 1024 * 1024
@@ -64,6 +64,23 @@ def run(cmd, cwd=None, env=None):
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
 
 
+def ensure_tree(work: Path) -> Path:
+    """`work/edk2`: the vendored tree of `EDK2_TAG`, extracted once."""
+    src = work / "edk2"
+    stamp = src / ".vendored"
+    if stamp.is_file() and stamp.read_text() == TREE_ASSET:
+        return src
+    work.mkdir(parents=True, exist_ok=True)
+    archive = work / TREE_ASSET
+    _fetch.fetch_and_verify(RELEASE_TAG, TREE_ASSET, archive, TREE_SHA256, print)
+    if src.exists():
+        shutil.rmtree(src)
+    with tarfile.open(archive, "r:xz") as tf:
+        tf.extractall(work, filter="tar")
+    stamp.write_text(TREE_ASSET)
+    return src
+
+
 def pad_to(src: Path, dst: Path, size: int) -> None:
     data = src.read_bytes()
     if len(data) > size:
@@ -82,21 +99,12 @@ def main() -> int:
     plat = PLATFORMS[args.platform]
     work: Path = args.work
     out: Path = args.out or (work / "fv")
-    src = work / "edk2"
-
-    for tool in ("git", "gcc", "make", "nasm", "iasl"):
+    for tool in ("gcc", "make", "nasm", "iasl"):
         if shutil.which(tool) is None:
             print(f"error: `{tool}` not on PATH", file=sys.stderr)
             return 1
 
-    work.mkdir(parents=True, exist_ok=True)
-    if not (src / ".git").exists():
-        run(["git", "clone", "--depth", "1", "--branch", EDK2_TAG,
-             EDK2_URL, str(src)])
-    for sub in SUBMODULES:
-        if (src / sub).exists():
-            run(["git", "submodule", "update", "--init", "--depth", "1",
-                 sub], cwd=src)
+    src = ensure_tree(work)
 
     run(["make", "-C", "BaseTools", f"-j{args.jobs}"], cwd=src)
 

@@ -36,10 +36,10 @@ use super::Compiler;
 use super::diag::Category;
 use super::enum_conversion::{common_enum, original_enum};
 use super::types::{
-    LONG_DOUBLE_BIT, UNSIGNED_BIT, add_ptr_level, integer_promote, is_floating_scalar,
-    is_floating_ty, is_long_double_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty,
-    is_unsigned_ty, is_void_ty, narrow_const_int, pointee_ty, strip_unsigned, struct_id_of,
-    struct_ptr_depth, unqualified_version_ty, void_ty,
+    add_ptr_level, integer_promote, is_floating_scalar, is_floating_ty, is_long_double_ty,
+    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty, long_double_ty,
+    narrow_const_int, pointee_ty, signed_ty, strip_unsigned, struct_id_of, struct_ptr_depth,
+    unqualified_version_ty, unsigned_ty, void_ty,
 };
 
 /// Compile-time arithmetic value of a constant expression. Integer
@@ -251,7 +251,7 @@ impl ConstVal {
         match self {
             ConstVal::Int { ty, .. } => ty,
             ConstVal::Float { .. } => Ty::Int as i64,
-            ConstVal::Addr(_) => Ty::Ptr as i64,
+            ConstVal::Addr(_) => add_ptr_level(Ty::Char as i64),
         }
     }
 
@@ -286,7 +286,7 @@ impl ConstVal {
         let ty = if strip_unsigned(ty) == Ty::Float as i64 {
             Ty::Float as i64
         } else if is_long_double_ty(ty) {
-            Ty::Double as i64 | LONG_DOUBLE_BIT
+            long_double_ty()
         } else {
             Ty::Double as i64
         };
@@ -943,13 +943,53 @@ impl Compiler {
     /// the current token is the operand's first; on return the closing
     /// `)` is consumed. The operand is unevaluated: the fold is
     /// discarded, the lexer is repositioned past the operand, and a fold
-    /// error reports 0 rather than propagating. A symbol-relative address
-    /// is fixed only at link time and a compound literal denotes an object
-    /// (C99 6.5.2.5p4), so neither is a constant value and both answer 0;
-    /// the address of a string literal, cast or not, answers 1, and an
-    /// address inside one 0.
+    /// error reports 0 rather than propagating.
     pub(super) fn eval_constant_p_operand(&mut self) -> Result<i64, C5Error> {
-        let snap = self.lex.snapshot();
+        let start = self.mark_parse();
+        let is_const = self.fold_constant_p();
+        // What the fold staged goes; what it reported stays, as no parse
+        // reads the operand again. The skip past it stages nothing either.
+        self.rewind_parse_keeping_reports(start);
+        self.skip_staging_nothing(Self::skip_balanced_to_comma)?;
+        if self.lex.tk != ')' {
+            return Err(
+                self.compile_err(Code::SYNTAX, "`)` expected to close `__builtin_constant_p`")
+            );
+        }
+        self.next()?;
+        Ok(i64::from(is_const))
+    }
+
+    /// [`Self::eval_constant_p_operand`] entered at the `(`, so that what
+    /// lexing the operand's first token staged goes with the rest.
+    fn eval_constant_p_parenthesized(&mut self) -> Result<i64, C5Error> {
+        let start = self.mark_parse();
+        self.next()?; // `(`
+        let is_const = self.fold_constant_p();
+        self.rewind_parse_keeping_reports(start);
+        self.skip_staging_nothing(Self::skip_balanced_group)?;
+        Ok(i64::from(is_const))
+    }
+
+    /// Run `skip` over tokens no parse reads and keep only where it ends.
+    fn skip_staging_nothing(
+        &mut self,
+        skip: impl FnOnce(&mut Self) -> Result<(), C5Error>,
+    ) -> Result<(), C5Error> {
+        let mark = self.mark_parse();
+        skip(self)?;
+        let past = self.lex.snapshot();
+        self.rewind_parse(mark);
+        self.restore_lex(past);
+        Ok(())
+    }
+
+    /// Whether the operand at the lexer folds to a constant value. A
+    /// symbol-relative address is fixed only at link time and a compound
+    /// literal denotes an object (C99 6.5.2.5p4), so neither is a constant
+    /// value; the address of a string literal, cast or not, is, and an
+    /// address inside one is not.
+    fn fold_constant_p(&mut self) -> bool {
         let saved = (
             self.pending.const_expr_nonconst,
             self.pending.const_expr_compound_literal,
@@ -967,15 +1007,7 @@ impl Compiler {
             self.pending.const_expr_nonconst,
             self.pending.const_expr_compound_literal,
         ) = saved;
-        self.restore_lex(snap);
-        self.skip_balanced_to_comma()?;
-        if self.lex.tk != ')' {
-            return Err(
-                self.compile_err(Code::SYNTAX, "`)` expected to close `__builtin_constant_p`")
-            );
-        }
-        self.next()?;
-        Ok(if is_const { 1 } else { 0 })
+        is_const
     }
 
     /// Fold a bit / byte builtin with a constant argument. Covers the
@@ -1051,17 +1083,17 @@ impl Compiler {
             }
             Intrinsic::Bswap16 => ConstVal::Int {
                 val: (arg as u16).swap_bytes() as i128,
-                ty: Ty::Short as i64 | UNSIGNED_BIT,
+                ty: unsigned_ty(Ty::Short as i64),
                 enumeration: None,
             },
             Intrinsic::Bswap32 => ConstVal::Int {
                 val: (arg as u32).swap_bytes() as i128,
-                ty: Ty::Int as i64 | UNSIGNED_BIT,
+                ty: unsigned_ty(Ty::Int as i64),
                 enumeration: None,
             },
             Intrinsic::Bswap64 => ConstVal::Int {
                 val: (arg as u64).swap_bytes() as i128,
-                ty: Ty::LongLong as i64 | UNSIGNED_BIT,
+                ty: unsigned_ty(Ty::LongLong as i64),
                 enumeration: None,
             },
             _ => unreachable!("filtered to is_int_bit_unary / is_bswap above"),
@@ -1577,7 +1609,7 @@ impl Compiler {
         let ty = if self.lex.float_suffix_f32 {
             Ty::Float as i64
         } else if self.lex.float_suffix_long {
-            Ty::Double as i64 | LONG_DOUBLE_BIT
+            long_double_ty()
         } else {
             Ty::Double as i64
         };
@@ -1632,7 +1664,7 @@ impl Compiler {
                 root: ConstRoot::Label(label),
                 elem_size: 1,
                 pointee: None,
-                ty: add_ptr_level(super::types::void_ty()),
+                ty: self.ptr_level(super::types::void_ty()),
                 function: false,
             }));
         }
@@ -1760,8 +1792,7 @@ impl Compiler {
                     self.compile_err(Code::SYNTAX, "`(` expected after `__builtin_constant_p`")
                 );
             }
-            self.next()?;
-            let v = self.eval_constant_p_operand()?;
+            let v = self.eval_constant_p_parenthesized()?;
             return Ok(ConstVal::int(v));
         }
         if self.lex.tk == Token::Id
@@ -1835,11 +1866,11 @@ impl Compiler {
             // An integer base is `n[p]` only where the read through `p`
             // folds; otherwise the `[` is left to the enclosing grammar, as
             // in the designation `&0[m]`.
-            let (cp, nonconst) = (self.init_checkpoint(), self.pending.const_expr_nonconst);
+            let (cp, nonconst) = (self.mark_parse(), self.pending.const_expr_nonconst);
             match self.parse_const_subscript(v) {
                 Ok(r) => v = r,
                 Err(_) => {
-                    self.restore_init_checkpoint(cp);
+                    self.rewind_parse(cp);
                     self.pending.const_expr_nonconst = nonconst;
                     break;
                 }
@@ -1942,16 +1973,15 @@ impl Compiler {
         if class != 0 && class != Token::Fun as i64 && class != Token::Sys as i64 {
             return Ok(None);
         }
-        let snap = self.lex.snapshot();
-        let data_len = self.data.len();
+        let snap = self.mark_parse();
         self.next()?;
         if self.lex.tk != '(' {
-            self.restore_lex(snap);
+            self.rewind_parse(snap.clone());
             return Ok(None);
         }
         self.next()?;
         if self.lex.tk != '"' {
-            self.restore_lex(snap);
+            self.rewind_parse(snap.clone());
             return Ok(None);
         }
         // The lexer stages the literal (adjacent ones already glued) into
@@ -1959,7 +1989,7 @@ impl Compiler {
         // staged only to be counted here, so the storage is reclaimed.
         let addr = self.take_concat_string_literal()?;
         if self.lex.tk != ')' {
-            self.rewind_speculation(snap, data_len);
+            self.rewind_parse(snap.clone());
             return Ok(None);
         }
         self.next()?;
@@ -1969,7 +1999,7 @@ impl Compiler {
             n += 1;
             p += 1;
         }
-        self.truncate_data(data_len);
+        self.truncate_data(snap.data);
         Ok(Some(ConstVal::Int {
             val: n,
             ty: self.size_t_ty(),
@@ -2002,23 +2032,22 @@ impl Compiler {
         if class != 0 && class != Token::Fun as i64 && class != Token::Sys as i64 {
             return Ok(None);
         }
-        let snap = self.lex.snapshot();
-        let data_len = self.data.len();
+        let snap = self.mark_parse();
         let nonconst = self.pending.const_expr_nonconst;
         match self.try_take_string_compare_args(counted)? {
             Some((a, alen, b, blen, n)) => {
                 let r = compare_literal_bytes(&self.data, (a, alen), (b, blen), n, stop_at_nul);
                 // The literals were staged only to be read here.
-                self.truncate_data(data_len);
+                self.truncate_data(snap.data);
                 if r.is_none() {
                     self.pending.const_expr_nonconst = nonconst;
-                    self.restore_lex(snap);
+                    self.rewind_parse(snap.clone());
                 }
                 Ok(r)
             }
             None => {
                 self.pending.const_expr_nonconst = nonconst;
-                self.rewind_speculation(snap, data_len);
+                self.rewind_parse(snap.clone());
                 Ok(None)
             }
         }
@@ -2086,15 +2115,15 @@ impl Compiler {
     /// `unsigned long long` on LLP64.
     pub(super) fn size_t_ty(&self) -> i64 {
         if self.target.is_windows() {
-            Ty::LongLong as i64 | UNSIGNED_BIT
+            unsigned_ty(Ty::LongLong as i64)
         } else {
-            Ty::Long as i64 | UNSIGNED_BIT
+            unsigned_ty(Ty::Long as i64)
         }
     }
 
     /// The `ptrdiff_t` type tag: the signed type of `size_t`'s width.
     pub(super) fn ptrdiff_t_ty(&self) -> i64 {
-        self.size_t_ty() & !UNSIGNED_BIT
+        signed_ty(self.size_t_ty())
     }
 
     /// Evaluate the operand of a unary `&` in a constant expression to the
@@ -2134,7 +2163,7 @@ impl Compiler {
             root: d.root,
             elem_size,
             pointee: (!d.function).then_some(d.ty),
-            ty: add_ptr_level(d.ty),
+            ty: self.ptr_level(d.ty),
             function: d.function,
         })
     }
@@ -2328,7 +2357,7 @@ impl Compiler {
             root: ConstRoot::Data(sym),
             elem_size: span * elem_size,
             pointee: innermost.then_some(elem_ty),
-            ty: add_ptr_level(row),
+            ty: self.ptr_level(row),
             function: false,
         })
     }
@@ -2421,11 +2450,10 @@ impl Compiler {
         if name.dims.is_empty() || self.lex.tk != ')' {
             return Ok(false);
         }
-        let snap = self.lex.snapshot();
-        let staged = self.data.len();
+        let snap = self.mark_parse();
         self.next()?;
         let hit = self.lex.tk == '{';
-        self.rewind_speculation(snap, staged);
+        self.rewind_parse(snap.clone());
         Ok(hit)
     }
 
@@ -2445,7 +2473,7 @@ impl Compiler {
             self.reject_automatic_compound_literal_root(inner.root)?;
             return Ok(ConstDesig {
                 value: inner.value,
-                ty: inner.ty + Ty::Ptr as i64,
+                ty: self.ptr_level(inner.ty),
                 is_lvalue: false,
                 root: inner.root,
                 function: inner.function,
@@ -2552,14 +2580,14 @@ impl Compiler {
             // Parenthesized designation: parentheses are transparent. An
             // operand that is no designation, such as pointer arithmetic,
             // folds as a value: the pointer it yields designates.
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             if let Ok(inner) = self.parse_const_designation()
                 && self.lex.tk == ')'
             {
                 self.next()?;
                 return Ok(inner);
             }
-            self.restore_init_checkpoint(cp);
+            self.rewind_parse(cp);
             let v = self.parse_const_expr_comma_val()?;
             if self.lex.tk != ')' {
                 return Err(self.compile_err_at(
@@ -2573,7 +2601,7 @@ impl Compiler {
                 ConstVal::Addr(a) => match a.pointee {
                     Some(p) => Ok(ConstDesig {
                         value: a.value,
-                        ty: p + Ty::Ptr as i64,
+                        ty: self.ptr_level(p),
                         is_lvalue: false,
                         root: a.root,
                         function: false,
@@ -2749,7 +2777,7 @@ impl Compiler {
             root: ConstRoot::Data(sym),
             elem_size: (self.size_of_type(elem_ty) as i64).max(1),
             pointee: Some(elem_ty),
-            ty: add_ptr_level(elem_ty),
+            ty: self.ptr_level(elem_ty),
             function: false,
         }
     }
@@ -2819,40 +2847,30 @@ impl Compiler {
     /// for any other shape: no chain to a non-pointer, a chain ending at an
     /// array, aggregate or `long double`, an index outside the object, or
     /// bytes a relocation patches other than a whole address.
-    fn try_fold_const_object_read(&mut self) -> Result<Option<ConstVal>, C5Error> {
-        let idx = self.lex.curr_id_idx;
-        let s = &self.symbols[idx];
-        // A block-scope static is complete at its declaration; a file-scope
-        // object without an initializer yet may still receive one.
-        let initialized = s.has_initializer || s.entity_record.is_some();
-        if s.class != Token::Glo as i64
-            || !s.storage_is_const
-            || !initialized
-            || s.runtime_initialized
-            || s.is_extern_decl
-        {
-            return Ok(None);
-        }
+    /// Walk a `[i]` / `.field` member chain rooted at `(off, ty, dims)` in
+    /// `self.object_image(tls)` and read the resulting scalar value. Returns
+    /// `Ok(None)` when the chain fails to resolve to a foldable scalar.
+    fn walk_const_member_chain(
+        &mut self,
+        mut off: i64,
+        mut ty: i64,
+        mut dims: alloc::vec::Vec<i64>,
+        mut function: bool,
+        tls: bool,
+        require_step_for_non_ptr: bool,
+    ) -> Result<Option<ConstVal>, C5Error> {
         let dims_of = |dims: &[i64], size: i64| match (dims.is_empty(), size) {
             (false, _) => dims.to_vec(),
             (true, 0) => alloc::vec::Vec::new(),
             (true, n) => alloc::vec![n],
         };
-        let (mut off, mut ty, tls) = (s.val, s.type_, s.is_thread_local);
-        let mut function = s.fn_ptr_indirection == 1;
-        let mut dims = dims_of(&s.array_dims, s.array_size);
-        let cp = self.init_checkpoint();
-        self.next()?;
-        let mut steps = 0;
-        // The last member read, when it is a bit-field: its bit offset,
-        // width and storage-unit size in bytes at `off`.
+        let mut steps = 0usize;
         let mut bits: Option<(u32, u32, usize)> = None;
         loop {
             if self.lex.tk == Token::Brak && !dims.is_empty() {
                 self.next()?;
                 let n = self.parse_const_expr_cond_val()?.as_int();
                 if self.lex.tk != ']' || n < 0 || n >= dims[0] {
-                    self.restore_init_checkpoint(cp);
                     return Ok(None);
                 }
                 self.next()?;
@@ -2870,7 +2888,7 @@ impl Compiler {
                 } else {
                     None
                 };
-                let field = field.map(|f| {
+                let Some((f_off, f_ty, f_dims, f_bits, f_fn)) = field.map(|f| {
                     let b = (f.bit_width > 0).then_some((
                         f.bit_offset,
                         f.bit_width,
@@ -2883,9 +2901,7 @@ impl Compiler {
                         b,
                         f.fn_ptr_indirection == 1,
                     )
-                });
-                let Some((f_off, f_ty, f_dims, f_bits, f_fn)) = field else {
-                    self.restore_init_checkpoint(cp);
+                }) else {
                     return Ok(None);
                 };
                 (off, ty, dims, bits, function) = (off + f_off, f_ty, f_dims, f_bits, f_fn);
@@ -2897,8 +2913,7 @@ impl Compiler {
         }
         let size = self.size_of_type(ty);
         let scalar = is_pointer_ty(ty) || (!is_struct_ty(ty) && !is_long_double_ty(ty));
-        // A bare name reads through the scalar path above, except a pointer.
-        let read = if (steps == 0 && !is_pointer_ty(ty))
+        let read = if (require_step_for_non_ptr && steps == 0 && !is_pointer_ty(ty))
             || !dims.is_empty()
             || !scalar
             || !(1..=8).contains(&size)
@@ -2911,8 +2926,51 @@ impl Compiler {
         } else {
             self.read_const_slot(tls, off as usize, size, (ty, function))
         };
-        let Some(v) = read else {
-            self.restore_init_checkpoint(cp);
+        Ok(read)
+    }
+
+    /// Fold a `.field` / `[i]` member chain starting from a staged constant
+    /// struct in `self.data` (e.g. a struct-returning `constexpr` call).
+    fn fold_staged_struct_member(&mut self, off: i64, ty: i64) -> Result<ConstVal, C5Error> {
+        self.walk_const_member_chain(off, ty, alloc::vec::Vec::new(), false, false, false)?
+            .ok_or_else(|| {
+                self.compile_err(
+                    Code::CONSTANT_EXPRESSION,
+                    "struct member cannot be folded as a constant scalar",
+                )
+            })
+    }
+
+    fn try_fold_const_object_read(&mut self) -> Result<Option<ConstVal>, C5Error> {
+        let idx = self.lex.curr_id_idx;
+        let s = &self.symbols[idx];
+        let (off, ty, tls) = if s.class == Token::Loc as i64
+            && s.is_constexpr
+            && let Some(img_off) = s.constexpr_image_offset
+        {
+            (img_off as i64, s.type_, false)
+        } else {
+            let initialized = s.has_initializer || s.entity_record.is_some();
+            if s.class != Token::Glo as i64
+                || !s.storage_is_const
+                || !initialized
+                || s.runtime_initialized
+                || s.is_extern_decl
+            {
+                return Ok(None);
+            }
+            (s.val, s.type_, s.is_thread_local)
+        };
+        let function = s.fn_ptr_indirection == 1;
+        let dims = match (s.array_dims.is_empty(), s.array_size) {
+            (false, _) => s.array_dims.clone(),
+            (true, 0) => alloc::vec::Vec::new(),
+            (true, n) => alloc::vec![n],
+        };
+        let cp = self.mark_parse();
+        self.next()?;
+        let Some(v) = self.walk_const_member_chain(off, ty, dims, function, tls, true)? else {
+            self.rewind_parse(cp);
             return Ok(None);
         };
         self.symbols[idx].binding.was_referenced = true;
@@ -2994,7 +3052,7 @@ impl Compiler {
     /// pointer-wide slot of `size` bytes of type `ty` stores: a data
     /// object's or a function's, relative to the symbol it was taken from.
     fn relocated_address_at(&self, at: usize, size: usize, ty: i64) -> Option<ConstAddr> {
-        if size != self.size_of_type(Ty::Ptr as i64) {
+        if size != self.size_of_type(add_ptr_level(Ty::Char as i64)) {
             return None;
         }
         let at = at as u64;
@@ -3276,22 +3334,27 @@ impl Compiler {
                 .const_int_of(v as i128, ty)
                 .with_enumeration(enumeration));
         }
-        // A block-scope `const` scalar arithmetic object with a recorded
-        // constant initializer folds to that value in the folding
-        // contexts (case labels, `static_assert`; see `const_object_fold`).
-        if self.const_object_fold > 0 && self.lex.tk == Token::Id {
+        // A block-scope `constexpr` scalar folds unconditionally in every
+        // constant-expression context (C23 6.6p8); a plain `const` scalar
+        // arithmetic local folds only in the folding contexts (`const_object_fold`).
+        if self.lex.tk == Token::Id {
             let idx = self.lex.curr_id_idx;
             let sym = &self.symbols[idx];
             if sym.class == Token::Loc as i64
+                && (sym.is_constexpr || self.const_object_fold > 0)
                 && let Some(v) = sym.const_object_value
             {
                 let ty = sym.type_;
+                let function = sym.fn_ptr_indirection == 1;
                 // A folded reference reads the object's value: keep the
                 // unused-binding report quiet even though no load emits.
                 self.symbols[idx].binding.was_referenced = true;
                 self.symbols[idx].binding.was_read = true;
                 self.next()?;
                 return Ok(match v {
+                    crate::c5::symbol::ConstObjectValue::Int(i) if is_pointer_ty(ty) => {
+                        self.const_pointer_of(i as i128, ty, function)
+                    }
                     crate::c5::symbol::ConstObjectValue::Int(i) => self.const_int_of(i as i128, ty),
                     crate::c5::symbol::ConstObjectValue::FloatBits(b) => {
                         ConstVal::float(f64::from_bits(b), ty)
@@ -3328,6 +3391,46 @@ impl Compiler {
             && let Some(v) = self.try_fold_const_object_read()?
         {
             return Ok(v);
+        }
+        // CTFE: a call to a `constexpr` function in a constant expression.
+        if self.lex.tk == Token::Id && self.const_unevaluated == 0 {
+            let idx = self.lex.curr_id_idx;
+            if self.symbols[idx].class == Token::Fun as i64 && self.symbols[idx].is_constexpr {
+                let snap = self.lex.snapshot();
+                self.next()?;
+                if self.lex.tk == '(' {
+                    self.next()?;
+                    let mut args = alloc::vec::Vec::new();
+                    if self.lex.tk != ')' {
+                        loop {
+                            args.push(self.parse_const_expr_cond_val()?);
+                            if self.lex.tk == ',' {
+                                self.next()?;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if self.lex.tk != ')' {
+                        return Err(self.compile_err(
+                            Code::SYNTAX,
+                            "close parenthesis expected in `constexpr` call",
+                        ));
+                    }
+                    self.next()?;
+                    let mut res = self.eval_ctfe_call(idx, &args)?;
+                    // Support `.field` / `[i]` chains on a struct-returning
+                    // `constexpr` call (`make_point(3, 4).x`).
+                    if let ConstVal::Addr(a) = res
+                        && is_struct_value_ty(a.ty)
+                        && self.lex.tk == Token::Dot
+                    {
+                        res = self.fold_staged_struct_member(a.value, a.ty)?;
+                    }
+                    return Ok(res);
+                }
+                self.restore_lex(snap);
+            }
         }
         // A function designator or an array object decays to its address
         // (C99 6.3.2.1p3/p4): a non-null symbol-relative address constant.
@@ -3372,7 +3475,7 @@ impl Compiler {
                     });
                     let elem_size = pointee.map_or(1, |p| (self.size_of_type(p) as i64).max(1));
                     // A function designator's flat tag is its return type.
-                    let ty = add_ptr_level(pointee.unwrap_or(self.symbols[idx].type_));
+                    let ty = self.ptr_level(pointee.unwrap_or(self.symbols[idx].type_));
                     return Ok(ConstVal::Addr(ConstAddr {
                         value: self.symbols[idx].val,
                         root: ConstRoot::code_or_data(idx, is_fn),

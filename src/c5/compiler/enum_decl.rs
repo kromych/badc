@@ -23,7 +23,7 @@ use super::super::error::C5Error;
 use super::super::symbol::{FnParams, FnType};
 use super::super::token::{Token, Ty};
 use super::types::{
-    UNSIGNED_BIT, enum_id_of, enum_ty, is_pointer_ty, rebase_enum_placeholder, struct_ty_for,
+    enum_id_of, enum_ty, is_pointer_ty, rebase_enum_placeholder, struct_ty_for, unsigned_ty,
 };
 use super::{Compiler, EnumDef};
 
@@ -96,9 +96,9 @@ fn enum_compatible_ty(min: i64, max: i64, wide: i64) -> i64 {
             wide
         }
     } else if max <= u32::MAX as i64 {
-        Ty::Int as i64 | UNSIGNED_BIT
+        unsigned_ty(Ty::Int as i64)
     } else {
-        wide | UNSIGNED_BIT
+        unsigned_ty(wide)
     }
 }
 
@@ -138,6 +138,19 @@ impl Compiler {
         };
         packed = self.skip_attribute_specifiers()? || packed;
         if self.lex.tk == '{' {
+            // Read again after a rewind: in the scope that holds its
+            // enumerators the type the first reading made; where that scope
+            // closed, the same entry, completed again with its enumerators.
+            let reread = self.reread_tag_body();
+            if let Some((id, true)) = reread
+                && let Some(underlying) = self.structs[id].enum_underlying
+                && (tag_name.is_some() || self.enumerators_visible(id))
+            {
+                self.skip_reread_tag_body();
+                self.skip_attribute_specifiers()?;
+                return Ok((enum_ty(underlying, id), None));
+            }
+            let at = self.lex.tok_start();
             if let Some(name) = &tag_name
                 && let Some(id) = self.find_tag_in_current_scope(name)
                 && self.structs[id].enum_underlying.is_some()
@@ -149,20 +162,28 @@ impl Compiler {
             // The tag's scope begins before the list (C99 6.2.1p7). An
             // untagged enumeration is a type of its own all the same
             // (6.7.2.2p4), on an entry no tag names.
-            let id = match &tag_name {
-                Some(name) => self.define_enum_tag(name)?,
-                None => {
+            let id = match (&tag_name, reread) {
+                (_, Some((id, _))) => {
+                    if let Some(name) = &tag_name {
+                        self.tag_scopes.bind(name, id);
+                    }
+                    self.structs[id].enum_underlying = None;
+                    id
+                }
+                (Some(name), None) => self.define_enum_tag(name)?,
+                (None, None) => {
                     self.structs
                         .push(super::StructDef::incomplete_tag("", false, true));
                     self.structs.len() - 1
                 }
             };
             let (min, max, captured, constants) = self.parse_enum_body(id)?;
+            self.record_tag_body(at, id);
             // An attribute after the closing brace binds to the enum type
             // (`enum E { ... } __attribute__((packed))`).
             packed = self.skip_attribute_specifiers()? || packed;
             let underlying = self.enum_underlying_ty(min, max, packed)?;
-            if !captured.is_empty() {
+            if !captured.is_empty() && reread.is_none() {
                 self.enums.push(EnumDef {
                     name: tag_name.unwrap_or_default(),
                     constants: captured,
@@ -310,6 +331,12 @@ impl Compiler {
         Ok((enum_ty(underlying, id), None))
     }
 
+    /// Whether an enumerator of the enumeration `id` is in scope.
+    fn enumerators_visible(&self, id: usize) -> bool {
+        (self.symbols.iter())
+            .any(|s| s.class == Token::Num as i64 && s.enumeration == Some(id as u32))
+    }
+
     /// The tag entry an enum definition completes: a declaration of the tag
     /// in the current scope, or a fresh one that hides any outer tag.
     fn define_enum_tag(&mut self, name: &str) -> Result<usize, C5Error> {
@@ -388,13 +415,13 @@ impl Compiler {
     fn packed_enum_underlying_ty(min: i64, max: i64, wide: i64) -> i64 {
         if min >= 0 {
             if max <= 0xFF {
-                Ty::Char as i64 | UNSIGNED_BIT
+                unsigned_ty(Ty::Char as i64)
             } else if max <= 0xFFFF {
-                Ty::Short as i64 | UNSIGNED_BIT
+                unsigned_ty(Ty::Short as i64)
             } else if max <= 0xFFFF_FFFF {
-                Ty::Int as i64 | UNSIGNED_BIT
+                unsigned_ty(Ty::Int as i64)
             } else {
-                wide | UNSIGNED_BIT
+                unsigned_ty(wide)
             }
         } else if min >= -128 && max <= 127 {
             Ty::Char as i64

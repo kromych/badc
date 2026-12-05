@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use super::prune_unreachable;
 use crate::c5::codegen::Target;
-use crate::c5::codegen::ssa::mem2reg::predecessors;
+use crate::c5::codegen::ssa::mem2reg::{Preds, predecessors};
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
 use crate::c5::ir::{
     BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId, is_comparison_op,
@@ -64,7 +64,7 @@ fn live_values(func: &FunctionSsa, uses: &[u32], b: BlockId) -> Vec<ValueId> {
 /// work may run unconditionally.
 fn arm_join(
     func: &FunctionSsa,
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     uses: &[u32],
     head: BlockId,
     b: BlockId,
@@ -107,7 +107,7 @@ struct Conversion {
 /// them go into the tape in one insertion.
 fn convert_all(func: &mut FunctionSsa, target: Target) -> bool {
     let preds = predecessors(func);
-    let uses = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(func);
+    let uses = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     let mut converted = alloc::vec![false; func.blocks.len()];
     let mut plan: Vec<Conversion> = Vec::new();
     for head in 0..func.blocks.len() as BlockId {
@@ -115,9 +115,6 @@ fn convert_all(func: &mut FunctionSsa, target: Target) -> bool {
             converted[head as usize] = true;
             let block = &mut func.blocks[head as usize];
             block.terminator = Terminator::Jmp(c.join);
-            if block.exit_acc == c.cond {
-                block.exit_acc = NO_VALUE;
-            }
             plan.push(c);
         }
     }
@@ -128,11 +125,16 @@ fn convert_all(func: &mut FunctionSsa, target: Target) -> bool {
     true
 }
 
+/// Whether `preds` are `a` and `b`, in either order, and no other.
+fn only_preds(preds: &[BlockId], a: BlockId, b: BlockId) -> bool {
+    matches!(*preds, [p, q] if [p, q] == [a, b] || [p, q] == [b, a])
+}
+
 /// The conversion of the branch ending `head`, when it qualifies.
 fn qualify(
     func: &FunctionSsa,
     target: Target,
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     uses: &[u32],
     converted: &[bool],
     head: BlockId,
@@ -162,11 +164,7 @@ fn qualify(
         (_, Some(k)) if k == on_true => (alloc::vec![on_false], k, head, on_false),
         _ => return None,
     };
-    let mut join_preds = preds[join as usize].clone();
-    join_preds.sort_unstable();
-    let mut want = alloc::vec![from_true, from_false];
-    want.sort_unstable();
-    if join_preds != want || join == head {
+    if !only_preds(&preds[join as usize], from_true, from_false) || join == head {
         return None;
     }
     let jrange = func.blocks[join as usize].inst_range.clone();
@@ -281,7 +279,7 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
             ins.push(Insertion {
                 at,
                 inst,
-                is_f32: func.f32_values.get(v as usize).copied().unwrap_or(false),
+                is_f32: func.is_f32(v),
                 copy_of: Some(v),
             });
         }
@@ -296,7 +294,7 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
                     b: mapped(b),
                     kind,
                 },
-                is_f32: func.f32_values.get(phi as usize).copied().unwrap_or(false),
+                is_f32: func.is_f32(phi),
                 copy_of: None,
             });
         }
@@ -327,9 +325,6 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
         }
     }
     for block in func.blocks.iter_mut() {
-        if block.exit_acc != NO_VALUE {
-            redirect(&mut block.exit_acc);
-        }
         block.terminator.for_each_operand_mut(redirect);
     }
 }
@@ -339,12 +334,21 @@ mod tests {
     use super::*;
     use crate::c5::ir::{Block, InstSrc};
 
+    /// A join has its two arms as predecessors, in either order, and no third.
+    #[test]
+    fn a_join_has_its_two_arms_and_no_other_predecessor() {
+        assert!(only_preds(&[4, 7], 4, 7) && only_preds(&[7, 4], 4, 7));
+        for preds in [&[4][..], &[4, 4], &[4, 7, 9], &[4, 9], &[]] {
+            assert!(!only_preds(preds, 4, 7), "{preds:?}");
+        }
+    }
+
     fn block(inst_range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range,
             terminator,
-            exit_acc: NO_VALUE,
         }
     }
 
@@ -390,8 +394,8 @@ mod tests {
         let n = insts.len();
         let mut f = FunctionSsa {
             inst_src: alloc::vec![InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
-            insts,
+            f32_values: alloc::vec![false; n].into(),
+            insts: insts.into(),
             blocks: alloc::vec![
                 block(
                     0..3,
@@ -403,8 +407,9 @@ mod tests {
                 ),
                 block(3..5, Terminator::Jmp(3)),
                 block(5..7, Terminator::Jmp(3)),
-                block(7..9, Terminator::Return(7)),
-            ],
+                block(7..9, Terminator::Return(Some(7))),
+            ]
+            .into(),
             ..Default::default()
         };
         run(core::slice::from_mut(&mut f), Target::LinuxAarch64);

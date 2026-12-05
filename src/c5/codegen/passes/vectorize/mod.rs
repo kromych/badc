@@ -1,0 +1,61 @@
+//! Loop and straight-line (SLP) auto-vectorization over the shared SIMD rows.
+
+pub(crate) mod loop_vec;
+pub(crate) mod slp;
+pub(crate) mod target_ops;
+
+use crate::c5::codegen::FixedRegs;
+use crate::c5::ir::{FunctionSsa, Terminator};
+use crate::c5::{Target, X86Features};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Options {
+    pub target: Target,
+    pub x86_features: X86Features,
+    pub fixed_regs: FixedRegs,
+    pub strict_align: bool,
+    pub no_fp_regs: bool,
+    pub loops: bool,
+    pub slp: bool,
+}
+
+pub(crate) fn run(funcs: &mut [FunctionSsa], opts: Options, objects: &[(i64, i64)]) {
+    if opts.no_fp_regs || (!opts.loops && !opts.slp) {
+        return;
+    }
+    if !opts.target.is_aarch64() && !opts.target.is_x86_64() {
+        return;
+    }
+    for func in funcs.iter_mut() {
+        if !eligible(func) {
+            continue;
+        }
+        if opts.loops {
+            let n = loop_vec::run_one(func, &opts, objects);
+            log_vec("loop", &func.name, n);
+        }
+        if opts.slp {
+            let n = slp::run_one(func, &opts, objects);
+            log_vec("slp", &func.name, n);
+        }
+    }
+}
+
+#[inline]
+fn log_vec(_pass: &str, _name: &str, _count: usize) {
+    #[cfg(feature = "codegen_test")]
+    if _count > 0 && std::env::var("BADC_LOG_VEC").is_ok() {
+        eprintln!("[vec:{_pass}] {_name}: {_count}");
+    }
+}
+
+fn eligible(func: &FunctionSsa) -> bool {
+    !func.general_regs_only
+        && !func.fenv_access
+        && !func.has_seh()
+        && !func.has_returns_twice_call
+        && !func
+            .blocks
+            .iter()
+            .any(|b| matches!(b.terminator, Terminator::AsmGoto { .. }))
+}

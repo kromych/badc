@@ -15,7 +15,9 @@
 //! ensures. An instruction's effect on memory is unknown unless listed.
 
 use crate::c5::codegen::passes::value_range::{self, Ranges};
-use crate::c5::ir::{BinOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, ValueId};
+use crate::c5::ir::{
+    BinOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
+};
 use crate::c5::op::Intrinsic;
 use alloc::vec::Vec;
 
@@ -98,6 +100,25 @@ pub(crate) struct Access {
     form: Form,
     width: u64,
     block: BlockId,
+    base_addr: Option<ValueId>,
+    is_write: bool,
+}
+
+impl Access {
+    /// The terms of the address, without its constant. Two accesses of
+    /// equal terms are apart or not by their constants and widths alone.
+    pub(crate) fn terms(&self) -> &[(Term, i64)] {
+        &self.form.terms
+    }
+
+    /// The constant of the address.
+    pub(crate) fn constant(&self) -> i64 {
+        self.form.c
+    }
+
+    pub(crate) fn width(&self) -> u64 {
+        self.width
+    }
 }
 
 impl Access {
@@ -112,6 +133,13 @@ impl Access {
 pub(crate) enum Effect {
     None,
     Write(Access),
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SweepRel {
+    Disjoint,
+    SameObjectDiff(i128),
     Unknown,
 }
 
@@ -144,6 +172,7 @@ pub(crate) struct Alias<'o> {
     /// Per value: an `ImmData` another unit's symbol resolves, whose
     /// offset is not a position in this image.
     bound: Vec<bool>,
+    restrict_sets: Vec<(u32, Vec<bool>)>,
     ranges: Option<Ranges>,
 }
 
@@ -155,9 +184,11 @@ impl<'o> Alias<'o> {
                 *b = true;
             }
         }
+        let restrict_sets = build_restrict_sets(func);
         Alias {
             objects,
             bound,
+            restrict_sets,
             ranges: None,
         }
     }
@@ -236,7 +267,7 @@ impl<'o> Alias<'o> {
     /// The bytes instruction `v` of `block` reads or writes: a
     /// non-volatile load or store, through a pointer or of a frame slot.
     pub(crate) fn access(&self, func: &FunctionSsa, v: ValueId, block: BlockId) -> Option<Access> {
-        let (form, width) = match *func.insts.get(v as usize)? {
+        let (form, width, base_addr, is_write) = match *func.insts.get(v as usize)? {
             Inst::Load {
                 addr,
                 disp,
@@ -246,6 +277,8 @@ impl<'o> Alias<'o> {
             } => (
                 self.form(func, addr, MAX_DEPTH).offset(disp as i64),
                 kind.bytes(),
+                Some(addr),
+                false,
             ),
             Inst::Store {
                 addr,
@@ -256,28 +289,38 @@ impl<'o> Alias<'o> {
             } => (
                 self.form(func, addr, MAX_DEPTH).offset(disp as i64),
                 kind.bytes(),
+                Some(addr),
+                true,
             ),
             Inst::LoadIndexed {
                 base,
                 index,
                 index_ext,
                 scale,
+                disp,
                 kind,
                 ..
             } => (
-                self.indexed(func, base, index, index_ext, scale),
+                self.indexed(func, base, index, index_ext, scale)
+                    .offset(disp as i64),
                 kind.bytes(),
+                Some(base),
+                false,
             ),
             Inst::StoreIndexed {
                 base,
                 index,
                 index_ext,
                 scale,
+                disp,
                 kind,
                 ..
             } => (
-                self.indexed(func, base, index, index_ext, scale),
+                self.indexed(func, base, index, index_ext, scale)
+                    .offset(disp as i64),
                 kind.bytes(),
+                Some(base),
+                true,
             ),
             Inst::LoadLocal {
                 off,
@@ -287,6 +330,8 @@ impl<'o> Alias<'o> {
             } => (
                 Form::term(Term::Slot(off)).offset(disp as i64),
                 kind.bytes(),
+                None,
+                false,
             ),
             Inst::StoreLocal {
                 off,
@@ -297,6 +342,8 @@ impl<'o> Alias<'o> {
             } => (
                 Form::term(Term::Slot(off)).offset(disp as i64),
                 kind.bytes(),
+                None,
+                true,
             ),
             _ => return None,
         };
@@ -304,7 +351,28 @@ impl<'o> Alias<'o> {
             form,
             width: width as u64,
             block,
+            base_addr,
+            is_write,
         })
+    }
+
+    /// The `width` bytes starting at `addr + disp`, read or written in `block`.
+    pub(crate) fn slice(
+        &self,
+        func: &FunctionSsa,
+        addr: ValueId,
+        disp: i64,
+        width: u64,
+        block: BlockId,
+        is_write: bool,
+    ) -> Access {
+        Access {
+            form: self.form(func, addr, MAX_DEPTH).offset(disp),
+            width,
+            block,
+            base_addr: Some(addr),
+            is_write,
+        }
     }
 
     /// `base + index * scale`, the index read as `index_ext` says.
@@ -418,8 +486,15 @@ impl<'o> Alias<'o> {
         }
     }
 
-    /// Whether `a` and `b` touch no common byte.
+    /// Whether `a` and `b` touch no common byte (C17 6.7.3.1p4 applies to
+    /// `restrict` parameters only when at least one access modifies its object).
     pub(crate) fn disjoint(&mut self, func: &FunctionSsa, a: &Access, b: &Access) -> bool {
+        if (a.is_write || b.is_write)
+            && !self.restrict_sets.is_empty()
+            && (self.is_restrict_apart(func, a, b) || self.is_restrict_apart(func, b, a))
+        {
+            return true;
+        }
         let diff = a.form.plus(&b.form.clone().scale(-1));
         let lo = 1 - a.width as i128;
         let hi = b.width as i128 - 1;
@@ -500,6 +575,302 @@ impl<'o> Alias<'o> {
         let size = (end - start) as i128;
         sum_bounds(a.form.c, &span).is_some_and(|(lo, hi)| lo >= 0 && hi + a.width as i128 <= size)
     }
+
+    pub(crate) fn sweep_rel(
+        &self,
+        func: &FunctionSsa,
+        (ba, disp_a, block_a, write_a): (ValueId, i64, BlockId, bool),
+        (bb, disp_b, block_b, write_b): (ValueId, i64, BlockId, bool),
+    ) -> SweepRel {
+        let peel = |mut v: ValueId, mut off: i128| -> (ValueId, i128) {
+            for _ in 0..MAX_DEPTH {
+                match func.insts.get(v as usize) {
+                    Some(&Inst::Copy {
+                        value,
+                        is_fp: false,
+                    }) => v = value,
+                    Some(&Inst::BinopI {
+                        op: BinOp::Add,
+                        lhs,
+                        rhs_imm,
+                    }) => {
+                        off += i128::from(rhs_imm);
+                        v = lhs;
+                    }
+                    Some(&Inst::BinopI {
+                        op: BinOp::Sub,
+                        lhs,
+                        rhs_imm,
+                    }) => {
+                        off -= i128::from(rhs_imm);
+                        v = lhs;
+                    }
+                    _ => break,
+                }
+            }
+            (v, off)
+        };
+        let (ra, oa) = peel(ba, i128::from(disp_a));
+        let (rb, ob) = peel(bb, i128::from(disp_b));
+        if ra == rb {
+            return SweepRel::SameObjectDiff(ob - oa);
+        }
+        match (func.insts.get(ra as usize), func.insts.get(rb as usize)) {
+            (Some(&Inst::LocalAddr(sa)), Some(&Inst::LocalAddr(sb))) => {
+                return if sa == sb {
+                    SweepRel::SameObjectDiff(ob - oa)
+                } else {
+                    SweepRel::Disjoint
+                };
+            }
+            (Some(&Inst::LocalAddr(_)), Some(&Inst::ImmData(_)))
+            | (Some(&Inst::ImmData(_)), Some(&Inst::LocalAddr(_))) => {
+                return SweepRel::Disjoint;
+            }
+            (Some(&Inst::ImmData(ka)), Some(&Inst::ImmData(kb)))
+                if !self.bound.get(ra as usize).copied().unwrap_or(true)
+                    && !self.bound.get(rb as usize).copied().unwrap_or(true) =>
+            {
+                if let (Some(obj_a), Some(obj_b)) = (self.object_of(ka), self.object_of(kb)) {
+                    return if obj_a != obj_b {
+                        SweepRel::Disjoint
+                    } else {
+                        SweepRel::SameObjectDiff((i128::from(kb) + ob) - (i128::from(ka) + oa))
+                    };
+                }
+            }
+            _ => {}
+        }
+        if (write_a || write_b) && !self.restrict_sets.is_empty() {
+            let sa = self.slice(func, ba, disp_a, 1, block_a, write_a);
+            let sb = self.slice(func, bb, disp_b, 1, block_b, write_b);
+            if self.is_restrict_apart(func, &sa, &sb) || self.is_restrict_apart(func, &sb, &sa) {
+                return SweepRel::Disjoint;
+            }
+        }
+        SweepRel::Unknown
+    }
+
+    /// Whether `r`'s base address lies in an address-only `restrict` parameter
+    /// closure `S_p` (C17 6.7.3.1p3-4) while `other` has an independent base
+    /// and no term in `S_p`.
+    fn is_restrict_apart(&self, func: &FunctionSsa, r: &Access, other: &Access) -> bool {
+        let Some(r_addr) = r.base_addr else {
+            return false;
+        };
+        let Some(&(p_idx, ref in_s)) = self
+            .restrict_sets
+            .iter()
+            .find(|(_, s)| s.get(r_addr as usize).copied().unwrap_or(false))
+        else {
+            return false;
+        };
+        if other
+            .base_addr
+            .is_some_and(|oa| in_s.get(oa as usize).copied().unwrap_or(false))
+        {
+            return false;
+        }
+        let is_ptr_val = |v: ValueId| {
+            matches!(
+                func.insts.get(v as usize),
+                Some(
+                    Inst::Load {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::LoadLocal {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::LoadIndexed {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::ParamRef {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::Call { .. }
+                        | Inst::CallExt { .. }
+                        | Inst::CallIndirect { .. }
+                )
+            )
+        };
+        let in_other_restrict = |v: ValueId| {
+            self.restrict_sets.iter().any(|&(q_idx, ref sq)| {
+                q_idx != p_idx && sq.get(v as usize).copied().unwrap_or(false)
+            })
+        };
+        let mut has_other_base = false;
+        for &(t, k) in &other.form.terms {
+            match t {
+                Term::Object(_) | Term::DataAt(_) | Term::Slot(_) => {
+                    if k != 1 || has_other_base {
+                        return false;
+                    }
+                    has_other_base = true;
+                }
+                Term::Value(v) if is_ptr_val(v) || in_other_restrict(v) => {
+                    if in_s.get(v as usize).copied().unwrap_or(false) || k != 1 || has_other_base {
+                        return false;
+                    }
+                    let valid_base = match func.insts.get(v as usize) {
+                        Some(&Inst::ParamRef {
+                            idx,
+                            kind: LoadKind::I64,
+                        }) => idx != p_idx,
+                        _ => in_other_restrict(v),
+                    };
+                    if !valid_base {
+                        return false;
+                    }
+                    has_other_base = true;
+                }
+                Term::Value(u) | Term::Ext(u, _) => {
+                    if in_s.get(u as usize).copied().unwrap_or(false) {
+                        return false;
+                    }
+                }
+            }
+        }
+        has_other_base
+    }
+}
+
+/// For each `restrict`-qualified pointer parameter `p` whose derived values in
+/// `func` never escape, compare, or cancel (every value derived from `p` has
+/// the runtime form `p + delta` and feeds only memory address operands), build
+/// the boolean membership mask of `p`'s address-only closure `S_p`.
+fn build_restrict_sets(func: &FunctionSsa) -> Vec<(u32, Vec<bool>)> {
+    let mut mask = func.restrict_params;
+    if mask == 0 {
+        return Vec::new();
+    }
+    let n = func.insts.len();
+    let mut out = Vec::new();
+    while mask != 0 {
+        let p_idx = mask.trailing_zeros();
+        mask &= mask - 1;
+        let mut in_s = alloc::vec![false; n];
+        let mut any_seed = false;
+        for (v, inst) in func.insts.iter().enumerate() {
+            if matches!(
+                *inst,
+                Inst::ParamRef {
+                    idx,
+                    kind: LoadKind::I64,
+                } if idx == p_idx
+            ) {
+                in_s[v] = true;
+                any_seed = true;
+            }
+        }
+        if !any_seed {
+            continue;
+        }
+        loop {
+            let mut changed = false;
+            for (u, inst) in func.insts.iter().enumerate() {
+                if in_s[u]
+                    || matches!(
+                        inst,
+                        Inst::Load { .. }
+                            | Inst::LoadIndexed { .. }
+                            | Inst::Store { .. }
+                            | Inst::StoreIndexed { .. }
+                    )
+                {
+                    continue;
+                }
+                let mut touches = false;
+                inst.for_each_operand(|op| {
+                    if op != NO_VALUE && in_s.get(op as usize).copied().unwrap_or(false) {
+                        touches = true;
+                    }
+                });
+                if touches {
+                    in_s[u] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let is_s = |v: ValueId| v != NO_VALUE && in_s.get(v as usize).copied().unwrap_or(false);
+        let mut valid = true;
+        for (u, inst) in func.insts.iter().enumerate() {
+            let ok = if in_s[u] {
+                match *inst {
+                    Inst::ParamRef {
+                        idx,
+                        kind: LoadKind::I64,
+                    } => idx == p_idx,
+                    Inst::Copy {
+                        value,
+                        is_fp: false,
+                    } => is_s(value),
+                    Inst::BinopI {
+                        op: BinOp::Add | BinOp::Sub,
+                        lhs,
+                        ..
+                    } => is_s(lhs),
+                    Inst::Binop {
+                        op: BinOp::Add,
+                        lhs,
+                        rhs,
+                    } => is_s(lhs) ^ is_s(rhs),
+                    Inst::Binop {
+                        op: BinOp::Sub,
+                        lhs,
+                        rhs,
+                    } => is_s(lhs) && !is_s(rhs),
+                    Inst::ShiftOp {
+                        op: BinOp::Add | BinOp::Sub,
+                        lhs,
+                        rhs,
+                        shift: BinOp::Shl,
+                        ..
+                    } => is_s(lhs) && !is_s(rhs),
+                    Inst::MulAdd { a, b, c, .. } => is_s(c) && !is_s(a) && !is_s(b),
+                    Inst::Phi {
+                        ref incoming,
+                        kind: LoadKind::I64,
+                    } => !incoming.is_empty() && incoming.iter().all(|&(_, inc)| is_s(inc)),
+                    _ => false,
+                }
+            } else {
+                match *inst {
+                    Inst::Load { .. } => true,
+                    Inst::Store { value, .. } => !is_s(value),
+                    Inst::LoadIndexed { index, .. } => !is_s(index),
+                    Inst::StoreIndexed { index, value, .. } => !is_s(index) && !is_s(value),
+                    _ => true,
+                }
+            };
+            if !ok {
+                valid = false;
+                break;
+            }
+        }
+        if valid {
+            for blk in &func.blocks {
+                let mut term_bad = false;
+                if !matches!(blk.terminator, Terminator::Return(_)) {
+                    blk.terminator.for_each_operand(|op| {
+                        if is_s(op) {
+                            term_bad = true;
+                        }
+                    });
+                }
+                if term_bad {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if valid {
+            out.push((p_idx, in_s));
+        }
+    }
+    out
 }
 
 /// The product of two forms one of which is a constant.
@@ -566,14 +937,15 @@ mod tests {
         let n = insts.len() as u32;
         FunctionSsa {
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
-            f32_values: alloc::vec![false; n as usize],
-            insts,
+            f32_values: alloc::vec![false; n as usize].into(),
+            insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
-                terminator: Terminator::Return(0),
-                exit_acc: crate::c5::ir::NO_VALUE,
-            }],
+                terminator: Terminator::Return(Some(0)),
+            }]
+            .into(),
             ..Default::default()
         }
     }
@@ -699,6 +1071,7 @@ mod tests {
             index,
             index_ext,
             scale: 4,
+            disp: 0,
             value: 0,
             kind: StoreKind::I32,
             abs_base: false,
@@ -818,7 +1191,7 @@ mod tests {
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
                 clobber_memory,
-                volatile: false,
+                basic: false,
             }),
             args: Vec::new(),
         };
@@ -920,5 +1293,89 @@ mod tests {
                 f.insts[v as usize]
             );
         }
+    }
+
+    /// A `restrict`-qualified pointer parameter is disjoint from another
+    /// parameter, a file-scope object, and a frame slot, provided the other
+    /// address's index terms do not depend on the `restrict` parameter.
+    #[test]
+    fn restrict_pointer_parameters_disambiguate_independent_bases() {
+        let mut f = func(alloc::vec![
+            param(0), // 0: a (restrict)
+            param(1), // 1: b
+            Inst::ParamRef {
+                // 2: i
+                idx: 2,
+                kind: LoadKind::I32,
+            },
+            binop_i(BinOp::Shl, 2, 3), // 3: i * 8
+            add(0, 3),                 // 4: a + i*8
+            add(1, 3),                 // 5: b + i*8
+            Inst::Store {
+                // 6: a[i] = i
+                addr: 4,
+                disp: 0,
+                value: 2,
+                kind: StoreKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+            load(5, 0),          // 7: b[i]
+            Inst::ImmData(80),   // 8: &glob
+            load(8, 0),          // 9: glob
+            Inst::LocalAddr(-2), // 10: &slot
+            load(10, 0),         // 11: slot
+            // Derived expression `b + (a - b)` DOES depend on `a`:
+            Inst::Binop {
+                // 12: a - b
+                op: BinOp::Sub,
+                lhs: 0,
+                rhs: 1,
+            },
+            add(1, 12),  // 13: b + (a - b)
+            load(13, 0), // 14: *(b + (a - b))
+        ]);
+        // Without `restrict`, `a[i]` and `b[i]` may alias.
+        assert!(!apart(&f, 6, 7));
+        // Mark parameter 0 (`a`) as `restrict`.
+        f.restrict_params = 1 << 0;
+        assert!(apart(&f, 6, 7));
+        assert!(apart(&f, 6, 9));
+        assert!(apart(&f, 6, 11));
+        assert!(!apart(&f, 6, 14));
+        // C17 6.7.3.1p4: two read-only accesses may alias even under `restrict`.
+        assert!(!apart(&f, 7, 14));
+
+        // If `p` is compared (`p == q`) or canceled (`b - p`), `p` is not
+        // address-only, so `restrict` disambiguation declines conservatively.
+        let mut f_cmp = func(alloc::vec![
+            param(0), // 0: p (restrict)
+            param(1), // 1: q
+            Inst::Binop {
+                op: BinOp::Eq,
+                lhs: 0,
+                rhs: 1,
+            },
+            store(0, 0, StoreKind::I64), // 3: *p = ...
+            load(1, 0),                  // 4: *q
+        ]);
+        f_cmp.restrict_params = 1 << 0;
+        assert!(!apart(&f_cmp, 3, 4));
+
+        let mut f_cancel = func(alloc::vec![
+            param(0), // 0: p (restrict)
+            param(1), // 1: g
+            Inst::Binop {
+                op: BinOp::Sub,
+                lhs: 1,
+                rhs: 0,
+            }, // 2: g - p
+            add(0, 2), // 3: p + (g - p)
+            store(1, 0, StoreKind::I64), // 4: *g = ...
+            store(3, 0, StoreKind::I64), // 5: *(p + (g - p)) = ...
+        ]);
+        f_cancel.restrict_params = 1 << 0;
+        assert!(!apart(&f_cancel, 4, 5));
     }
 }

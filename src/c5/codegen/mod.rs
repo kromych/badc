@@ -5,9 +5,9 @@
 //!
 //! ## Pipeline
 //!
-//! [`Program`] -> [`ssa_shadow::produce_ssa_funcs`] (per-function
+//! [`Program`] -> [`ssa::shadow::produce_ssa_funcs`] (per-function
 //! SSA + CFG, sourced from the walker / cached `user_ssa_funcs`) ->
-//! [`ssa_alloc::allocate`] (graph-coloring register allocation) ->
+//! [`ssa::reg_alloc::allocate`] (graph-coloring register allocation) ->
 //! per-arch SSA emit (`ssa_emit_aarch64` / `ssa_emit_x86_64`) ->
 //! raw machine code -> per-OS image writer -> bytes on disk.
 //!
@@ -49,6 +49,7 @@ pub(crate) mod magic;
 pub(crate) mod map_syms;
 pub(crate) mod passes;
 pub(crate) mod ssa;
+pub use ssa::reg_alloc::{AllocationStats, allocation_stats};
 pub(crate) mod x86_64;
 
 /// The link tests check the emitter's recorded unwind steps against it.
@@ -87,6 +88,8 @@ pub(crate) fn require_whole_addr(part: AddrPart, label: &str) -> Result<(), erro
     )))
 }
 
+#[cfg(test)]
+pub(crate) use jit::FAIL_ONCE_PLACED;
 #[cfg(feature = "linker")]
 pub use jit::jit_run_with_sources;
 pub use jit::{JitModule, jit_load, jit_run, jit_run_with_options};
@@ -484,24 +487,47 @@ impl Target {
     /// The target `--target=...` names, or the host when the flag is
     /// absent; `None` for a spelling no target takes.
     pub fn parse(spec: Option<&str>) -> Option<Self> {
+        let Some(spec) = spec else {
+            return Some(Target::host());
+        };
         match spec {
-            None => Some(Target::host()),
-            Some("macos-aarch64") | Some("aarch64-apple-darwin") => Some(Target::MacOSAarch64),
-            Some("linux-aarch64") | Some("aarch64-unknown-linux-gnu") => Some(Target::LinuxAarch64),
-            Some("linux-x64") | Some("linux-x86-64") | Some("x86_64-unknown-linux-gnu") => {
-                Some(Target::LinuxX64)
+            "macos-aarch64" | "aarch64-apple-darwin" | "arm64-apple-darwin" => {
+                Some(Target::MacOSAarch64)
             }
-            Some("windows-x64")
-            | Some("windows-x86-64")
-            | Some("x86_64-pc-windows-gnu")
-            | Some("x86_64-pc-windows-msvc") => Some(Target::WindowsX64),
-            Some("windows-arm64")
-            | Some("windows-aarch64")
-            | Some("aarch64-pc-windows-gnullvm")
-            | Some("aarch64-pc-windows-msvc") => Some(Target::WindowsAarch64),
-            Some(_) => None,
+            "linux-aarch64" | "aarch64-unknown-linux-gnu" => Some(Target::LinuxAarch64),
+            "linux-x64" | "linux-x86-64" | "x86_64-unknown-linux-gnu" => Some(Target::LinuxX64),
+            "windows-x64"
+            | "windows-x86-64"
+            | "x86_64-pc-windows-gnu"
+            | "x86_64-pc-windows-msvc" => Some(Target::WindowsX64),
+            "windows-arm64"
+            | "windows-aarch64"
+            | "aarch64-pc-windows-gnullvm"
+            | "aarch64-pc-windows-msvc" => Some(Target::WindowsAarch64),
+            _ if is_versioned_macos_aarch64_triple(spec) => Some(Target::MacOSAarch64),
+            _ => None,
         }
     }
+}
+
+/// Clang's versioned Darwin triples (`aarch64-apple-macosx12.0.0`,
+/// `arm64-apple-macos14`, `aarch64-apple-darwin24.1`, etc.).
+fn is_versioned_macos_aarch64_triple(spec: &str) -> bool {
+    const PREFIXES: [&str; 6] = [
+        "aarch64-apple-macosx",
+        "aarch64-apple-macos",
+        "aarch64-apple-darwin",
+        "arm64-apple-macosx",
+        "arm64-apple-macos",
+        "arm64-apple-darwin",
+    ];
+    PREFIXES.iter().any(|p| {
+        spec.strip_prefix(p).is_some_and(|v| {
+            v.is_empty()
+                || (v.as_bytes()[0].is_ascii_digit()
+                    && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        })
+    })
 }
 
 /// ELF machine type discriminator -- which instruction set the
@@ -1442,14 +1468,6 @@ pub(crate) struct ResolvedImport {
     /// undefined, and a downstream 64-bit comparison against a negative
     /// literal sees garbage.
     pub return_type_tag: Option<i64>,
-    /// Per-fixed-parameter type tags from the prototype. Carried
-    /// from `Binding::param_types`; the DWARF emitter
-    /// uses these to give every PLT trampoline a
-    /// `DW_TAG_subprogram` with `DW_TAG_formal_parameter`
-    /// children typed accurately so gdb / lldb show the
-    /// signature in `bt`. Empty when the parser hasn't seen the
-    /// prototype.
-    pub param_types: Vec<i64>,
 }
 
 impl ResolvedImport {
@@ -1634,7 +1652,6 @@ impl ResolvedImports {
             prototyped: false,
             fixed_args: 4,
             return_type_tag: None,
-            param_types: Vec::new(),
         });
     }
 
@@ -1715,7 +1732,6 @@ impl ResolvedImports {
             prototyped: b.prototyped,
             fixed_args: b.fixed_args,
             return_type_tag: b.return_type_tag,
-            param_types: b.param_types.clone(),
         });
         Ok(())
     }
@@ -1744,7 +1760,6 @@ impl ResolvedImports {
             prototyped: true,
             fixed_args: 1,
             return_type_tag: Some(crate::c5::compiler::types::void_ty()),
-            param_types: alloc::vec![super::token::Ty::Int as i64],
         });
     }
 
@@ -1886,7 +1901,6 @@ impl ResolvedImports {
                 prototyped: b.prototyped,
                 fixed_args: b.fixed_args,
                 return_type_tag: b.return_type_tag,
-                param_types: b.param_types.clone(),
             });
         }
 
@@ -2202,6 +2216,109 @@ pub struct ExportForm {
     pub private: bool,
 }
 
+/// A map from PC to the native offset its code starts at, read as the
+/// table the lowering fills: `usize::MAX` where a PC in range has none.
+/// The lowering's PCs are dense, so its map is that table. A link's PCs are
+/// offsets into the merged code, of which only the function entries and
+/// the relocation targets are named, so its map holds those alone.
+#[derive(Debug, Clone)]
+pub(crate) enum PcMap {
+    Table(Vec<usize>),
+    Sparse {
+        len: usize,
+        at: hashbrown::HashMap<usize, usize>,
+    },
+}
+
+impl Default for PcMap {
+    fn default() -> Self {
+        PcMap::Table(Vec::new())
+    }
+}
+
+impl From<Vec<usize>> for PcMap {
+    fn from(table: Vec<usize>) -> Self {
+        PcMap::Table(table)
+    }
+}
+
+impl FromIterator<usize> for PcMap {
+    fn from_iter<I: IntoIterator<Item = usize>>(iter: I) -> Self {
+        PcMap::Table(iter.into_iter().collect())
+    }
+}
+
+impl PcMap {
+    /// An empty map that holds only the entries set.
+    pub(crate) fn sparse() -> Self {
+        PcMap::Sparse {
+            len: 0,
+            at: hashbrown::HashMap::new(),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            PcMap::Table(t) => t.len(),
+            PcMap::Sparse { len, .. } => *len,
+        }
+    }
+
+    pub(crate) fn get(&self, pc: usize) -> Option<&usize> {
+        match self {
+            PcMap::Table(t) => t.get(pc),
+            PcMap::Sparse { len, at } => (pc < *len).then(|| at.get(&pc).unwrap_or(&usize::MAX)),
+        }
+    }
+
+    pub(crate) fn last(&self) -> Option<&usize> {
+        self.get(self.len().checked_sub(1)?)
+    }
+
+    /// Append an entry for the PC `len()`.
+    pub(crate) fn push(&mut self, native: usize) {
+        match self {
+            PcMap::Table(t) => t.push(native),
+            PcMap::Sparse { len, at } => {
+                at.insert(*len, native);
+                *len += 1;
+            }
+        }
+    }
+
+    /// Set `pc`'s entry, extending the map to hold it.
+    pub(crate) fn set(&mut self, pc: usize, native: usize) {
+        match self {
+            PcMap::Table(t) => {
+                if t.len() <= pc {
+                    t.resize(pc + 1, usize::MAX);
+                }
+                t[pc] = native;
+            }
+            PcMap::Sparse { len, at } => {
+                *len = (*len).max(pc + 1);
+                at.insert(pc, native);
+            }
+        }
+    }
+
+    /// Extend the map to `len` PCs, the new ones without an entry.
+    pub(crate) fn extend_to(&mut self, new_len: usize) {
+        match self {
+            PcMap::Table(t) if t.len() < new_len => t.resize(new_len, usize::MAX),
+            PcMap::Sparse { len, .. } => *len = (*len).max(new_len),
+            PcMap::Table(_) => {}
+        }
+    }
+}
+
+impl core::ops::Index<usize> for PcMap {
+    type Output = usize;
+    fn index(&self, pc: usize) -> &usize {
+        self.get(pc).expect("a PC the map holds")
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Build {
     /// What the lowering's sink reported, at the level each row
@@ -2291,8 +2408,7 @@ pub(crate) struct Build {
     pub entry_offset: usize,
     /// Each entry records a placeholder reference (adrp + ldr) the
     /// codegen left for the image writer to patch with the resolved
-    /// address of the matching __got slot. See [`aarch64::IMPORTS`] for
-    /// the symbol order; the writer relies on the same indexing.
+    /// address of the __got slot of import `import_index`.
     pub got_fixups: Vec<GotFixup>,
     /// Each entry records an `adrp + add` placeholder pair the codegen
     /// left for a load-of-data-address sequence. The writer patches it
@@ -2331,7 +2447,7 @@ pub(crate) struct Build {
     /// `usize::MAX` for indices that aren't a recognized PC. The
     /// last entry is the total code length, so `[i+1] - [i]` gives
     /// the byte length covered between PCs `i` and `i+1`.
-    pub pc_to_native: Vec<usize>,
+    pub pc_to_native: PcMap,
     /// `ent_pc` of every function the lowering emitted, in
     /// lowering (= emission) order. The DWARF builder iterates
     /// this to produce one `Subprog` per function.
@@ -2654,12 +2770,6 @@ pub(crate) struct Build {
     /// entry; the executable writers do not map them (TODO: alloc
     /// sections in direct executables).
     pub asm_sections: Vec<crate::c5::asm::AsmSection>,
-    /// Per-function map from a declared local's original frame slot to the
-    /// new slot it was coalesced onto, keyed by `ent_pc`. The slot-coalescing
-    /// pass compacts the frame regardless of debug info; the debug-info
-    /// emitter consults this so a surviving local's `DW_OP_fbreg` location
-    /// uses its post-coalesce offset. Slots coalesced onto shared storage are
-    /// recorded in `promoted_local_slots` (empty location) instead.
     /// Bytes the frame reserves between the frame base and the locals, by
     /// `ent_pc`: the stack-protector region and the Win64 x86_64 save block.
     /// Every local slot sits that much lower, so the debug-info emitter
@@ -2676,8 +2786,12 @@ pub(crate) struct Build {
     /// or `None` past a realignment, which leaves it no frame-base offset.
     pub region_frame_offsets:
         alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<i64, Option<i64>>>,
-    pub coalesced_slot_remap:
-        alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<i64, i64>>,
+    /// Where slot coalescing moved each function's original frame slots,
+    /// by `ent_pc`. The pass compacts the frame regardless of debug info;
+    /// the debug-info emitter consults this so a surviving local's
+    /// `DW_OP_fbreg` location uses its post-coalesce offset, and a local on
+    /// shared storage takes an empty location.
+    pub coalesced_slot_remap: ssa::slot_coalesce::CoalesceDwarf,
     /// Per-function x86_64 unwind descriptors, in emission order. The
     /// PE writer turns each into a `RUNTIME_FUNCTION` + `UNWIND_INFO`
     /// pair so `RtlVirtualUnwind` can recover the caller's RIP/RSP/RBP
@@ -2723,9 +2837,69 @@ pub(crate) struct Build {
     /// rest of the stream is instructions, so the AArch64 mapping symbols
     /// follow from this.
     pub text_data_ranges: Vec<(usize, usize)>,
+    /// Lookups of [`Self::fn_unwind`], [`Self::a64_unwind`] and
+    /// [`Self::early_returns`] by function.
+    pub(crate) lookups: Lookups,
+}
+
+/// `list` by the text offset each record's function begins at. The first
+/// record of an offset stands, as a search in list order finds it.
+pub(crate) fn by_begin<T>(list: &[T], begin: impl Fn(&T) -> u32) -> hashbrown::HashMap<u32, &T> {
+    let mut index = hashbrown::HashMap::with_capacity(list.len());
+    for record in list {
+        index.entry(begin(record)).or_insert(record);
+    }
+    index
+}
+
+/// A [`by_begin`] index of one of a [`Build`]'s lists, as positions, built
+/// by the first lookup: the list is complete by then.
+#[derive(Debug, Default)]
+pub(crate) struct ByBegin(core::cell::OnceCell<(usize, hashbrown::HashMap<u32, u32>)>);
+
+impl ByBegin {
+    fn find<'a, T>(&self, list: &'a [T], at: usize, begin: impl Fn(&T) -> u32) -> Option<&'a T> {
+        let (len, index) = self.0.get_or_init(|| {
+            let mut index = hashbrown::HashMap::with_capacity(list.len());
+            for (i, record) in list.iter().enumerate() {
+                index.entry(begin(record)).or_insert(i as u32);
+            }
+            (list.len(), index)
+        });
+        assert_eq!(
+            *len,
+            list.len(),
+            "a record list changed after its first lookup"
+        );
+        let at = u32::try_from(at).ok()?;
+        index.get(&at).map(|&i| &list[i as usize])
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Lookups {
+    fn_unwind: ByBegin,
+    a64_unwind: ByBegin,
+    early_returns: ByBegin,
 }
 
 impl Build {
+    /// The x86-64 unwind record of the function that begins at text offset
+    /// `at`.
+    pub(crate) fn fn_unwind_at(&self, at: usize) -> Option<&FnUnwind> {
+        (self.lookups.fn_unwind).find(&self.fn_unwind, at, |u| u.begin)
+    }
+
+    /// The arm64 unwind record of the function that begins at `at`.
+    pub(crate) fn a64_unwind_at(&self, at: usize) -> Option<&A64Unwind> {
+        (self.lookups.a64_unwind).find(&self.a64_unwind, at, |u| u.begin)
+    }
+
+    /// The early return of the function that begins at `at`.
+    pub(crate) fn early_return_at(&self, at: usize) -> Option<&EarlyReturn> {
+        (self.lookups.early_returns).find(&self.early_returns, at, |e| e.begin)
+    }
+
     /// The size of the thread-local block: the template and the
     /// zero-filled storage past it.
     pub fn tls_len(&self) -> usize {
@@ -3273,7 +3447,7 @@ pub(crate) struct GotFixup {
     pub instr_offset: usize,
     /// Fields of the reference this record covers.
     pub part: AddrPart,
-    /// Index into [`aarch64::IMPORTS`].
+    /// The import whose __got slot the reference loads.
     pub import_index: usize,
     /// True when the site is a data-import reference that must read
     /// the IAT slot's value rather than branch to a call thunk. On
@@ -4279,7 +4453,6 @@ impl DataImportSlots {
             prototyped: false,
             fixed_args: 0,
             return_type_tag: None,
-            param_types: Vec::new(),
         });
         self.slots.insert(name.into(), i);
         i
@@ -4876,6 +5049,14 @@ pub struct NativeOptions {
     /// `-funroll-loops` / `-fno-unroll-loops`: whether `-O` fully unrolls
     /// a constant-trip loop.
     pub unroll_loops: bool,
+    /// `-ftree-loop-vectorize` / `-fno-tree-loop-vectorize` (and
+    /// `-ftree-vectorize` / `-fno-tree-vectorize`): whether `-O` vectorizes
+    /// counted loops.
+    pub vectorize_loops: bool,
+    /// `-ftree-slp-vectorize` / `-fno-tree-slp-vectorize` (and
+    /// `-ftree-vectorize` / `-fno-tree-vectorize`): whether `-O` pairs
+    /// isomorphic straight-line scalar lanes into SIMD operations.
+    pub vectorize_slp: bool,
     /// Position-independent relocatable output (`-fPIC` / `-fpic`).
     /// A switch table then emits in the label-difference form the
     /// final images use -- no absolute relocation reaches the object,
@@ -4945,6 +5126,11 @@ pub struct NativeOptions {
     pub branches_within_32b: Option<bool>,
     /// Leave the program, the lowering and dead bodies unfreed to the process exit.
     pub freed_by_exit: bool,
+    /// The executable's loading form, which a direct `Executable` emission
+    /// takes from here as a link takes it from `ImageOptions::exec_form`.
+    pub exec_form: ExecForm,
+    /// A Mach-O image's container options, as `ImageOptions::mach_o`.
+    pub mach_o: MachOImageOptions,
     /// `-fpatchable-function-entry=N,M`: the NOP area at every function
     /// entry. A function's own `patchable_function_entry` attribute
     /// replaces it.
@@ -5434,6 +5620,8 @@ impl NativeOptions {
             red_zone: true,
             no_plt: false,
             unroll_loops: true,
+            vectorize_loops: true,
+            vectorize_slp: true,
             pic: false,
             pie: false,
             pic_link: false,
@@ -5446,6 +5634,15 @@ impl NativeOptions {
             min_function_alignment: 1,
             branches_within_32b: None,
             freed_by_exit: false,
+            exec_form: ExecForm::Pie,
+            mach_o: MachOImageOptions {
+                bundle: false,
+                flat_namespace: false,
+                sdk: None,
+                min_os: None,
+                header_pad: 0,
+                header_pad_max_install_names: false,
+            },
             patchable_function_entry: PatchableEntry::NONE,
             profiling: Profiling::OFF,
             in_process: false,
@@ -5627,7 +5824,7 @@ pub(crate) fn print_ssa_dump(dump: &str) {
     let _ = dump;
 }
 
-/// [`lower_for`] with the SSA bodies supplied instead of walked. Used by
+/// `lower_for` with the SSA bodies supplied instead of walked. Used by
 /// the compaction retry, whose bodies are the post-inline ones the
 /// dropped-data report was derived from; the ASTs still describe the
 /// pre-inline program and cannot be re-walked against the new `.data`.
@@ -6151,8 +6348,8 @@ pub(crate) struct Abi {
     /// `variadic_on_stack` (Apple's all-stack flavor).
     pub variadic_int_only: bool,
     /// Win64 places each arg in the register at its argument
-    /// position (arg 0 -> int_arg_regs[0] / xmm0, arg 1 ->
-    /// int_arg_regs[1] / xmm1, ...) -- the type of arg 1 doesn't
+    /// position (arg 0 -> `int_arg_regs[0]` / xmm0, arg 1 ->
+    /// `int_arg_regs[1]` / xmm1, ...) -- the type of arg 1 doesn't
     /// shift arg 2's register. SysV / AAPCS64 instead advance
     /// independent int and FP counters, so an FP arg in the
     /// middle of an int sequence doesn't burn an int reg slot.
@@ -6251,6 +6448,14 @@ impl Abi {
     /// floating-point register existed.
     pub(crate) fn win_arm64_variadic(self) -> bool {
         matches!(self.arch, Arch::Aarch64) && self.variadic_int_only
+    }
+
+    /// True when the thread's stack bounds are the TEB's `NT_TIB`
+    /// `StackBase` and `StackLimit`, which stack probes and unwinding check
+    /// the stack pointer against: the Windows targets, the ones with a
+    /// Win64 shadow space or the Microsoft ARM64 variadic convention.
+    pub(crate) fn teb_stack_bounds(self) -> bool {
+        self.shadow_space > 0 || self.win_arm64_variadic()
     }
 }
 

@@ -13,6 +13,10 @@
 //! names ([`crate::c5::mach_o_name::name`]), which the writer spells
 //! back.
 
+use crate::c5::object::elf_abi::{
+    STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STV_DEFAULT, STV_HIDDEN,
+};
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -29,7 +33,7 @@ use super::link_err;
 use super::object::{
     CompactUnwindEntry, EhFrameInput, EhFrameInputField, InitTable, InitTarget, InputSection,
     NativeInitFunc, NativeMachine, NativeObject, NativeReloc, NativeSymSection, NativeSymbol,
-    STT_FUNC, STT_NOTYPE, STT_OBJECT, SectionFamily, SymRef,
+    SectionFamily, SymRef,
 };
 use crate::c5::diag::Code;
 
@@ -80,12 +84,6 @@ const ARM64_RELOC_GOT_LOAD_PAGEOFF12: u8 = 6;
 const ARM64_RELOC_ADDEND: u8 = 10;
 
 const R_SCATTERED: u32 = 0x8000_0000;
-
-const STB_LOCAL: u8 = 0;
-const STB_GLOBAL: u8 = 1;
-const STB_WEAK: u8 = 2;
-const STV_DEFAULT: u8 = 0;
-const STV_HIDDEN: u8 = 2;
 
 /// True when `bytes` is a 64-bit little-endian Mach-O relocatable.
 /// A Mach-O image (`MH_EXECUTE` / `MH_DYLIB`) and a fat archive both
@@ -501,11 +499,19 @@ pub fn parse_native_mach_o(bytes: &[u8]) -> Result<NativeObject, C5Error> {
     for s in &mut sects {
         let has_relocs = s.nreloc != 0;
         s.family = classify(s, has_relocs)?;
-        if s.align > 32 {
+        // The field is an exponent. The loader slides an image by whole
+        // pages, so a loaded section keeps no alignment past one.
+        let page = crate::c5::layout::MACHO_PAGE_SIZE;
+        if s.family != SectionFamily::Discard && s.align > page.trailing_zeros() {
             return Err(link_err(
-                Code::MALFORMED_INPUT,
+                Code::LIMIT,
                 MODULE,
-                &format!("section `{}` requests 2^{} alignment", s.label(), s.align,),
+                &format!(
+                    "section `{}` requests 2^{} alignment, which exceeds the {page}-byte page \
+                     the loader slides an image by",
+                    s.label(),
+                    s.align,
+                ),
             ));
         }
     }
@@ -1316,6 +1322,7 @@ fn translate_relocs(
                 .extend(init_entries.into_iter().map(|(_, offset)| NativeInitFunc {
                     table: table.clone(),
                     target: InitTarget::Text(offset),
+                    comdat: None,
                 }));
         }
     }

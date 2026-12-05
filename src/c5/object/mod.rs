@@ -34,6 +34,7 @@ pub(crate) mod dwarf_reloc;
 pub(crate) mod eh_frame;
 #[cfg(feature = "native-emit")]
 pub(crate) mod elf;
+pub(crate) mod elf_abi;
 pub(crate) mod elf_class;
 #[cfg(feature = "native-emit")]
 pub(crate) mod elf_reloc;
@@ -185,6 +186,11 @@ pub struct NativeEmit {
     /// The assembly listing of a relocatable object under
     /// [`NativeOptions::listing`], empty otherwise.
     pub listing: alloc::string::String,
+    /// Per line of `listing`, the source position of the instruction it
+    /// shows: an index into `listing_files` and a line number.
+    pub listing_lines: Vec<Option<(u32, u32)>>,
+    /// The source files `listing_lines` names: `Program::source_files`.
+    pub listing_files: Vec<alloc::string::String>,
 }
 
 /// A linked image and the program database its debug directory names.
@@ -451,7 +457,7 @@ fn resolve_single_tu_extern_refs(
     }
     build.user_extern_data_refs = kept_data;
 
-    bind_label_calls(build, asm_labels, machine == Machine::Aarch64);
+    bind_label_calls(build, asm_labels, defs, machine == Machine::Aarch64);
     for site in core::mem::take(&mut build.user_extern_call_sites) {
         if !weak_names.contains(site.symbol_name.as_str()) {
             return Err(undefined(&site.symbol_name));
@@ -511,7 +517,10 @@ pub fn emit_native_reporting(
 ) -> Result<NativeEmit, C5Error> {
     let output_kind = options.output_kind;
     let freed_by_exit = options.freed_by_exit;
+    let (exec_form, mach_o) = (options.exec_form, options.mach_o);
     let (compacted, bss_size, mut build) = compact_and_lower(program, target, options)?;
+    build.exec_form = exec_form;
+    build.mach_o = mach_o;
     let ssa_dump = core::mem::take(&mut build.ssa_dump);
     let program = &compacted;
     build.bss_size = bss_size;
@@ -554,7 +563,7 @@ pub fn emit_native_reporting(
     }
     let diagnostics = core::mem::take(&mut build.diagnostics);
     #[cfg(feature = "listing")]
-    let (image, listing) = match build.listing.take() {
+    let (image, listing, listing_lines) = match build.listing.take() {
         Some(mut l) if output_kind == OutputKind::Relocatable => {
             let machine = match target {
                 Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
@@ -567,19 +576,25 @@ pub fn emit_native_reporting(
                 target,
                 Some(&mut l),
             )?;
-            let text = crate::c5::codegen::listing::render(&l, program, &build);
-            (image, text)
+            let rendered = crate::c5::codegen::listing::render(&l, program, &build);
+            (image, rendered.text, rendered.sources)
         }
         _ => (
             write_for(program, &build, target)?,
-            alloc::string::String::new(),
+            Default::default(),
+            Vec::new(),
         ),
     };
     #[cfg(not(feature = "listing"))]
-    let (image, listing) = (
+    let (image, listing, listing_lines) = (
         write_for(program, &build, target)?,
-        alloc::string::String::new(),
+        Default::default(),
+        Vec::new(),
     );
+    let listing_files = match listing_lines.is_empty() {
+        true => Vec::new(),
+        false => program.source_files.clone(),
+    };
     if freed_by_exit {
         core::mem::forget(build);
         core::mem::forget(compacted);
@@ -589,6 +604,8 @@ pub fn emit_native_reporting(
         diagnostics,
         ssa_dump,
         listing,
+        listing_lines,
+        listing_files,
     })
 }
 
@@ -1001,12 +1018,13 @@ pub(crate) mod test_support {
             got_fixups: Vec::new(),
             data_fixups: Vec::new(),
             func_fixups: Vec::new(),
-            pc_to_native: Vec::new(),
+            pc_to_native: Default::default(),
             func_ent_pcs: Vec::new(),
             func_ends: Vec::new(),
             patchable_entries: Vec::new(),
             mcount_sites: Vec::new(),
             early_returns: Vec::new(),
+            lookups: Default::default(),
             func_names: Vec::new(),
             func_prologue_native: BTreeMap::new(),
             promoted_local_slots: BTreeMap::new(),

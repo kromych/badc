@@ -733,15 +733,30 @@ Disassembly of section .text:
                	add	x2, x2, <lo12>
                	mov	x0, x1
                	str	x0, [x2, x0, lsl #3]
-               	add	x0, x0, #0x1
+               	add	x3, x0, #0x1
+               	str	x3, [x2, x3, lsl #3]
+               	add	x3, x0, #0x2
+               	str	x3, [x2, x3, lsl #3]
+               	add	x3, x0, #0x3
+               	str	x3, [x2, x3, lsl #3]
+               	add	x0, x0, #0x4
                	cmp	w0, #0xb4
                	b.lt	<addr>
                	mov	x0, #0x0                // =0
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
-               	ldr	x3, [x2, x0, lsl #3]
-               	add	x0, x0, #0x1
-               	madd	x1, x3, x0, x1
+               	ldr	x4, [x2, x0, lsl #3]
+               	add	x3, x0, #0x1
+               	madd	x4, x4, x3, x1
+               	ldr	x3, [x2, x3, lsl #3]
+               	add	x1, x0, #0x2
+               	madd	x3, x3, x1, x4
+               	ldr	x4, [x2, x1, lsl #3]
+               	add	x1, x0, #0x3
+               	madd	x3, x4, x1, x3
+               	ldr	x1, [x2, x1, lsl #3]
+               	add	x0, x0, #0x4
+               	madd	x1, x1, x0, x3
                	cmp	w0, #0xb4
                	b.lt	<addr>
                	add	x20, x1, #0xa

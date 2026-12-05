@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
-use super::fixture_tables::{BADC_FIXTURES, NATIVE_ELF_X64_FIXTURES};
+use super::fixture_tables::{BADC_FIXTURES, NATIVE_ELF_X64_FIXTURES, at_level};
 use crate::{Compiler, NativeOptions, Target, emit_native, emit_native_with_options};
 
 #[derive(Debug)]
@@ -25,8 +25,13 @@ enum RunOutcome {
 }
 
 impl RunOutcome {
+    /// A negative status is the signal that ends the program.
     fn matches(&self, expected: i32) -> bool {
-        matches!(self, RunOutcome::Exit(c) if *c == expected)
+        match *self {
+            RunOutcome::Exit(c) => c == expected,
+            RunOutcome::Signal(s) => expected < 0 && s == -expected,
+            _ => false,
+        }
     }
 }
 
@@ -525,11 +530,14 @@ fn string_extensions_join_the_linux_link() {
 
 #[test]
 fn fixture_parity() {
-    let failures = super::parity_failures(NATIVE_ELF_X64_FIXTURES, |name, expected| {
-        let outcome = build_and_run_fixture(name);
-        (!outcome.matches(*expected))
-            .then(|| format!("{name}: expected exit {expected}, got {outcome:?}"))
-    });
+    let failures = super::parity_failures(
+        &at_level(NATIVE_ELF_X64_FIXTURES, false),
+        |name, expected| {
+            let outcome = build_and_run_fixture(name);
+            (!outcome.matches(*expected))
+                .then(|| format!("{name}: expected exit {expected}, got {outcome:?}"))
+        },
+    );
     assert!(
         failures.is_empty(),
         "{} of {} ELF fixtures regressed:\n  {}",
@@ -557,7 +565,7 @@ fn inline_asm_align_beyond_section_default_accepted() {
     let rd_u64 = |o: usize| u64::from_le_bytes(bytes[o..o + 8].try_into().unwrap());
     let e_phoff = rd_u64(0x20) as usize;
     let e_phnum = rd_u16(0x38) as usize;
-    const PF_X: u32 = 1;
+    use crate::c5::object::elf_abi::PF_X;
     let mut exec_seen = false;
     for i in 0..e_phnum {
         let ph = e_phoff + i * 56;
@@ -581,11 +589,9 @@ fn inline_asm_align_beyond_section_default_accepted() {
 /// host glibc actually resolves a versioned default.
 #[test]
 fn versioned_import_emits_gnu_version_section_headers() {
-    const SHT_STRTAB: u32 = 3;
-    const SHT_DYNAMIC: u32 = 6;
-    const SHT_DYNSYM: u32 = 11;
-    const SHT_GNU_VERNEED: u32 = 0x6fff_fffe;
-    const SHT_GNU_VERSYM: u32 = 0x6fff_ffff;
+    use crate::c5::object::elf_abi::{
+        SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERNEED, SHT_GNU_VERSYM, SHT_STRTAB,
+    };
     let src = super::load_fixture("elf_symbol_version_default.c");
     let program = Compiler::new(super::with_prelude(&src))
         .compile()
@@ -653,7 +659,7 @@ fn versioned_import_emits_gnu_version_section_headers() {
     // function symbols (e.g. `main`) must name the shifted .text index,
     // not the pre-shift one, or a debugger / objdump attributes them to
     // the wrong section.
-    const SHT_SYMTAB: u32 = 2;
+    use crate::c5::object::elf_abi::SHT_SYMTAB;
     let text_idx = (0..e_shnum)
         .find(|&i| sh_type(i) == 1 && name_at(sh_name(i)) == ".text") // SHT_PROGBITS
         .expect(".text section present") as u16;
@@ -697,19 +703,51 @@ fn atoi_negative_sign_extends() {
 
 #[test]
 fn fixture_parity_native_optimized() {
-    let opts = NativeOptions::new().with_optimize();
-    let failures = super::parity_failures(NATIVE_ELF_X64_FIXTURES, |name, expected| {
-        let outcome = build_and_run_fixture_with_options(name, opts.clone(), "-O");
-        (!outcome.matches(*expected))
-            .then(|| format!("{name} (-O): expected exit {expected}, got {outcome:?}"))
-    });
+    parity_under("-O", true, None);
+}
+
+/// The fixtures at both levels the way [`super::crowded`] compiles.
+#[test]
+fn fixture_parity_with_values_crowded_out() {
+    parity_under("-O0c", false, Some((4, 6)));
+    parity_under("-Oc", true, Some((4, 6)));
+}
+
+/// Every fixture at -O0 or -O, built under `label`, with the crowd bounds
+/// of `crowd` when it gives them.
+fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize)>) {
+    let failures = failures_under(NATIVE_ELF_X64_FIXTURES, label, optimize, crowd);
     assert!(
         failures.is_empty(),
-        "{} of {} ELF/x64 fixtures regressed under -O:\n  {}",
+        "{} of {} ELF/x64 fixtures regressed under {label}:\n  {}",
         failures.len(),
         NATIVE_ELF_X64_FIXTURES.len(),
         failures.join("\n  ")
     );
+}
+
+/// The failures of `corpus` at -O0 or -O, built under `label`, with the
+/// crowd bounds of `crowd` when it gives them.
+fn failures_under(
+    corpus: &[(&str, i32)],
+    label: &'static str,
+    optimize: bool,
+    crowd: Option<(usize, usize)>,
+) -> Vec<String> {
+    let corpus = &at_level(corpus, optimize);
+    let opts = match optimize {
+        true => NativeOptions::new().with_optimize(),
+        false => NativeOptions::default(),
+    };
+    super::parity_failures(corpus, |name, expected| {
+        let build = || build_and_run_fixture_with_options(name, opts.clone(), label);
+        let outcome = match crowd {
+            Some(bounds) => super::crowded(bounds, build),
+            None => build(),
+        };
+        (!outcome.matches(*expected))
+            .then(|| format!("{name} ({label}): expected exit {expected}, got {outcome:?}"))
+    })
 }
 
 /// Under -mno-red-zone, a frame with no pointer keeps the registers its
@@ -1426,7 +1464,6 @@ fn foreign_caller_r13_preserved() {
 /// callee meet badc's at -O0 and -O. Each went through memory.
 #[test]
 fn ymm_vectors_cross_calls_with_cc() {
-    use crate::{CompileOptions, OutputKind};
     let Some(cc) = host_cc() else {
         eprintln!("skipping ymm_vectors_cross_calls_with_cc: no system C compiler");
         return;
@@ -1456,13 +1493,66 @@ int main(void) {\n\
         return 1;\n\
     return badc_calls(5) == (5 + 1 + 20) + (5 + 4 + 20) * 1000 ? 0 : 2;\n\
 }\n";
+    ymm_units_agree_with_cc(&cc, BADC, MAIN);
+}
+
+/// A structure or union whose only member is a 32-byte vector is that
+/// vector to the calling convention (System V AMD64 3.2.3: SSE and three
+/// SSEUP eightbytes), nested or not, and one of eight floats is MEMORY.
+/// The wrappers went through memory, where a cc-compiled `-mavx2` unit
+/// does not look.
+#[test]
+fn structures_of_one_ymm_vector_cross_calls_with_cc() {
+    let Some(cc) = host_cc() else {
+        eprintln!(
+            "skipping structures_of_one_ymm_vector_cross_calls_with_cc: no system C compiler"
+        );
+        return;
+    };
+    const TYPES: &str = "typedef float v8sf __attribute__((vector_size(32)));\n\
+typedef double v4df __attribute__((vector_size(32)));\n\
+typedef struct { v8sf v; } S;\n\
+typedef union { v4df v; } U;\n\
+typedef struct { S s; } N;\n\
+typedef struct { float f[8]; } A;\n";
+    const BADC: &str = "S badc_s(S a, int k, U b, N c, A d, S e) {\n\
+    S r; r.v = a.v + c.s.v + e.v; r.v[0] += k + (float)b.v[3] + d.f[5]; return r;\n\
+}\n\
+extern U cc_u(U a, S b, double x);\n\
+double badc_calls(double x) {\n\
+    U a; a.v = (v4df){1, 2, 3, 4};\n\
+    S b; b.v = (v8sf){1, 2, 3, 4, 5, 6, 7, 8};\n\
+    U r = cc_u(a, b, x);\n\
+    return r.v[0] + r.v[3] * 100;\n\
+}\n";
+    const MAIN: &str = "extern S badc_s(S a, int k, U b, N c, A d, S e);\n\
+extern double badc_calls(double x);\n\
+U cc_u(U a, S b, double x) { U r; r.v = a.v * 2; r.v[0] += b.v[7] + x; return r; }\n\
+int main(void) {\n\
+    S a, e; N c; U b; A d;\n\
+    for (int i = 0; i < 8; i++) {\n\
+        a.v[i] = i; c.s.v[i] = 10 * i; e.v[i] = 100 * i; d.f[i] = 1000 + i;\n\
+    }\n\
+    for (int i = 0; i < 4; i++) b.v[i] = 0.5 + i;\n\
+    S r = badc_s(a, 7, b, c, d, e);\n\
+    if (r.v[0] != 1015.5f || r.v[1] != 111 || r.v[7] != 777) return 1;\n\
+    return badc_calls(0.25) == 810.25 ? 0 : 2;\n\
+}\n";
+    let (badc_unit, main_unit) = (format!("{TYPES}{BADC}"), format!("{TYPES}{MAIN}"));
+    ymm_units_agree_with_cc(&cc, &badc_unit, &main_unit);
+}
+
+/// Build `badc_unit` with badc at -O0 and -O and `main_unit` with the
+/// system compiler under `-mavx2`, link each pair, and run it to exit 0.
+fn ymm_units_agree_with_cc(cc: &std::ffi::OsStr, badc_unit: &str, main_unit: &str) {
+    use crate::{CompileOptions, OutputKind};
     let dir = super::unique_temp_path("badc-elf64-ymm", "dir", "");
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let main_path = dir.join("main.c");
-    std::fs::write(&main_path, MAIN).expect("write main");
+    std::fs::write(&main_path, main_unit).expect("write main");
     for optimize in [false, true] {
         let prog = Compiler::with_options(
-            BADC.to_string(),
+            badc_unit.to_string(),
             Target::LinuxX64,
             CompileOptions::default()
                 .with_no_entry_point(true)
@@ -1483,7 +1573,7 @@ int main(void) {\n\
         let obj_path = dir.join(format!("badc{}.o", u8::from(optimize)));
         let exe_path = dir.join(format!("ymm{}", u8::from(optimize)));
         std::fs::write(&obj_path, &obj).expect("write badc object");
-        let status = Command::new(&cc)
+        let status = Command::new(cc)
             .args(["-O2", "-mavx2"])
             .arg(&main_path)
             .arg(&obj_path)

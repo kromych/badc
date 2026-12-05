@@ -19,6 +19,15 @@
 //! special-cases them in intrinsics but the trait hides whether they map
 //! to host streams, in-memory buffers, or are just refused.
 
+/// Whether the platform's `std` reads a clock. `wasm32-unknown-unknown`'s
+/// does not: `SystemTime::now` and `Instant::now` panic there, so a time is
+/// the embedder's to supply.
+pub(crate) const STD_HAS_CLOCK: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
+
+/// Whether the platform's `std` starts threads. `wasm32-unknown-unknown`'s
+/// does not: `thread::spawn` panics there.
+pub(crate) const STD_HAS_THREADS: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
+
 use alloc::string::String;
 
 /// Whether [`Host::setenv`] should replace an existing value.
@@ -133,12 +142,22 @@ mod std_host {
     use std::io::{Read, Write as IoWrite};
 
     /// Default [`Host`] impl, available when the `std` feature is on
-    /// (the default). File IO and env access go through `std::fs` /
-    /// `std::env`; stdio goes through `std::io::{stdin, stdout, stderr}`.
+    /// (the default). File IO goes through `std::fs` and stdio through
+    /// `std::io::{stdin, stdout, stderr}`. The guest reads the process
+    /// environment and writes its own overlay of it, so a guest run never
+    /// changes the environment of the process that hosts it.
     pub struct StdHost {
         fd_table: HashMap<i64, File>,
         next_fd: i64,
         started: std::time::Instant,
+        /// The handles the loader returned and has not closed, each with
+        /// the opens it stands for. A program's `dlsym` and `dlclose` name
+        /// one of these: the host loader dereferences what it is given.
+        libraries: HashMap<i64, u32>,
+        /// The failure of a call refused here, for the next `dlerror`.
+        loader_error: Option<String>,
+        /// The variables the guest set, over the process environment.
+        env: HashMap<String, String>,
     }
 
     impl Default for StdHost {
@@ -149,11 +168,51 @@ mod std_host {
                 fd_table: HashMap::new(),
                 next_fd: 3,
                 started: std::time::Instant::now(),
+                libraries: HashMap::new(),
+                loader_error: None,
+                env: HashMap::new(),
             }
         }
     }
 
+    /// The handles `dlsym` takes that no `dlopen` returns: `RTLD_DEFAULT`
+    /// and `RTLD_NEXT`, and on macOS `RTLD_SELF` and `RTLD_MAIN_ONLY`.
+    #[cfg(target_os = "macos")]
+    const PSEUDO_HANDLES: &[i64] = &[-1, -2, -3, -5];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    const PSEUDO_HANDLES: &[i64] = &[0, -1];
+    #[cfg(windows)]
+    const PSEUDO_HANDLES: &[i64] = &[];
+
     impl StdHost {
+        /// Record a handle the loader returned.
+        fn opened(&mut self, handle: i64) -> i64 {
+            if handle != 0 {
+                *self.libraries.entry(handle).or_insert(0) += 1;
+            }
+            handle
+        }
+
+        /// Whether `handle` is one the loader returned and has not closed
+        /// (POSIX `dlsym`: a handle "returned from a call to dlopen()").
+        fn is_open(&mut self, handle: i64, call: &str) -> bool {
+            let open = self.libraries.contains_key(&handle);
+            if !open {
+                self.loader_error = Some(format!("{call}: invalid handle {handle:#x}"));
+            }
+            open
+        }
+
+        /// Drop one open of `handle`.
+        fn closed(&mut self, handle: i64) {
+            if let Some(opens) = self.libraries.get_mut(&handle) {
+                *opens -= 1;
+                if *opens == 0 {
+                    self.libraries.remove(&handle);
+                }
+            }
+        }
+
         fn install(&mut self, file: File) -> i64 {
             let fd = self.next_fd;
             self.next_fd += 1;
@@ -289,16 +348,12 @@ mod std_host {
         }
 
         fn getenv(&mut self, name: &str) -> Option<String> {
-            std::env::var(name).ok()
+            (self.env.get(name).cloned()).or_else(|| std::env::var(name).ok())
         }
 
         fn setenv(&mut self, name: &str, value: &str, overwrite: Overwrite) {
-            if overwrite == Overwrite::Force || std::env::var(name).is_err() {
-                // SAFETY: env mutation is process-global; tests must
-                // serialize via a Mutex on the variable name. The
-                // 2024 edition flags this as unsafe to surface that
-                // exposure.
-                unsafe { std::env::set_var(name, value) };
+            if overwrite == Overwrite::Force || self.getenv(name).is_none() {
+                self.env.insert(String::from(name), String::from(value));
             }
         }
 
@@ -328,9 +383,13 @@ mod std_host {
                         // mirror that with a 0 handle.
                         Err(_) => return 0,
                     };
-                    unsafe { dlopen(cs.as_ptr(), flags_c) as i64 }
+                    let handle = unsafe { dlopen(cs.as_ptr(), flags_c) as i64 };
+                    self.opened(handle)
                 }
-                None => unsafe { dlopen(std::ptr::null(), flags_c) as i64 },
+                None => {
+                    let handle = unsafe { dlopen(std::ptr::null(), flags_c) as i64 };
+                    self.opened(handle)
+                }
             }
         }
 
@@ -346,6 +405,9 @@ mod std_host {
                 Ok(cs) => cs,
                 Err(_) => return 0,
             };
+            if !PSEUDO_HANDLES.contains(&handle) && !self.is_open(handle, "dlsym") {
+                return 0;
+            }
             unsafe { dlsym(handle as *mut _, cs.as_ptr()) as i64 }
         }
 
@@ -354,6 +416,10 @@ mod std_host {
             unsafe extern "C" {
                 fn dlclose(handle: *mut std::os::raw::c_void) -> std::os::raw::c_int;
             }
+            if !self.is_open(handle, "dlclose") {
+                return -1;
+            }
+            self.closed(handle);
             unsafe { dlclose(handle as *mut _) as i64 }
         }
 
@@ -361,6 +427,9 @@ mod std_host {
         fn dlerror(&mut self) -> Option<String> {
             unsafe extern "C" {
                 fn dlerror() -> *const std::os::raw::c_char;
+            }
+            if let Some(refused) = self.loader_error.take() {
+                return Some(refused);
             }
             let ptr = unsafe { dlerror() };
             if ptr.is_null() {
@@ -400,9 +469,13 @@ mod std_host {
                         Ok(cs) => cs,
                         Err(_) => return 0,
                     };
-                    unsafe { LoadLibraryA(cs.as_ptr()) as i64 }
+                    let handle = unsafe { LoadLibraryA(cs.as_ptr()) as i64 };
+                    self.opened(handle)
                 }
-                None => unsafe { GetModuleHandleA(std::ptr::null()) as i64 },
+                None => {
+                    let handle = unsafe { GetModuleHandleA(std::ptr::null()) as i64 };
+                    self.opened(handle)
+                }
             }
         }
 
@@ -415,7 +488,7 @@ mod std_host {
                     name: *const std::os::raw::c_char,
                 ) -> *mut std::os::raw::c_void;
             }
-            if handle == 0 {
+            if !PSEUDO_HANDLES.contains(&handle) && !self.is_open(handle, "dlsym") {
                 return 0;
             }
             let cs = match std::ffi::CString::new(name) {
@@ -431,17 +504,43 @@ mod std_host {
             unsafe extern "system" {
                 fn FreeLibrary(h: Hmodule) -> std::os::raw::c_int;
             }
-            if handle == 0 {
+            if !self.is_open(handle, "dlclose") {
                 return -1;
             }
+            self.closed(handle);
             // FreeLibrary returns nonzero on success, zero on
             // failure -- the inverse of POSIX dlclose. Translate.
             let r = unsafe { FreeLibrary(handle as Hmodule) };
             if r != 0 { 0 } else { -1 }
         }
 
+        #[cfg(not(any(unix, windows)))]
+        fn dlopen(&mut self, _path: Option<&str>, _flags: i64) -> i64 {
+            self.loader_error = Some(String::from("dlopen: the platform has no dynamic loader"));
+            0
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        fn dlsym(&mut self, _handle: i64, name: &str) -> i64 {
+            self.loader_error = Some(format!("dlsym: {name}: the platform has no dynamic loader"));
+            0
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        fn dlclose(&mut self, _handle: i64) -> i64 {
+            -1
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        fn dlerror(&mut self) -> Option<String> {
+            self.loader_error.take()
+        }
+
         #[cfg(windows)]
         fn dlerror(&mut self) -> Option<String> {
+            if let Some(refused) = self.loader_error.take() {
+                return Some(refused);
+            }
             unsafe extern "system" {
                 fn GetLastError() -> u32;
                 fn FormatMessageA(
@@ -483,3 +582,28 @@ mod std_host {
 
 #[cfg(feature = "std")]
 pub use std_host::StdHost;
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::{Host, Overwrite, StdHost};
+
+    /// A guest's `setenv` writes its host's overlay: its own `getenv` sees
+    /// the value, the process environment and another host do not, and a
+    /// set that does not overwrite keeps what the process holds.
+    #[test]
+    fn setenv_writes_the_hosts_overlay_not_the_process() {
+        let name = "BADC_STDHOST_OVERLAY_PROBE";
+        let mut a = StdHost::default();
+        a.setenv(name, "1", Overwrite::Skip);
+        assert_eq!(a.getenv(name).as_deref(), Some("1"));
+        a.setenv(name, "2", Overwrite::Skip);
+        assert_eq!(a.getenv(name).as_deref(), Some("1"));
+        a.setenv(name, "3", Overwrite::Force);
+        assert_eq!(a.getenv(name).as_deref(), Some("3"));
+        assert!(std::env::var(name).is_err());
+        assert_eq!(StdHost::default().getenv(name), None);
+        let path = std::env::var("PATH").ok();
+        a.setenv("PATH", "/nowhere", Overwrite::Skip);
+        assert_eq!(a.getenv("PATH"), path);
+    }
+}

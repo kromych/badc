@@ -1,0 +1,415 @@
+//! Host C ABI classification for C3 aggregate parameters and return values.
+//!
+//! Builds `c5::ir::AggDesc` descriptors matching `badc`'s native backends
+//! (AAPCS64, System V AMD64, and Microsoft x64) so C3 `extern fn` calls,
+//! `@export` / `@cname` definitions, internal functions, and function pointers
+//! share the platform C ABI uniformly across VM, JIT, and native codegen.
+
+use alloc::vec::Vec;
+
+use crate::Target;
+use crate::c5::codegen::abi_classify::{
+    AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate, is_abi_vector_width,
+};
+use crate::c5::ir::AggDesc;
+
+use crate::c3::types::{TypeId, TypeKind, TypeTable};
+
+#[derive(Debug, Clone)]
+pub(crate) enum C3ReturnAbi {
+    /// Void or scalar return (integer, pointer, float, double, enum, fault, typeid).
+    Scalar,
+    /// Returned via hidden caller-supplied pointer as argument 0 (SysV MEMORY / Win64).
+    OutPtr,
+    /// Returned by value in target ABI result registers (GP, FP/HFA, or vector).
+    Regs(AggDesc),
+    /// Returned via AAPCS64 indirect-result register (`x8`) without shifting arg 0.
+    Indirect(AggDesc),
+}
+
+impl C3ReturnAbi {
+    pub(crate) fn is_out_ptr(&self) -> bool {
+        matches!(self, C3ReturnAbi::OutPtr)
+    }
+
+    pub(crate) fn agg_desc(&self) -> Option<&AggDesc> {
+        match self {
+            C3ReturnAbi::Regs(d) | C3ReturnAbi::Indirect(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_indirect(&self) -> bool {
+        matches!(self, C3ReturnAbi::Indirect(_))
+    }
+}
+
+/// Build the host-ABI `AggDesc` for any C3 aggregate type.
+pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> AggDesc {
+    let ut = types.underlying_repr(ty);
+    let size = if matches!(target, Target::MacOSAarch64 | Target::WindowsAarch64)
+        && is_empty_struct(types, ut)
+    {
+        0
+    } else {
+        types.size_of(ut) as u32
+    };
+    let align = types.align_of(ut).max(1) as u32;
+    let member_align = member_align_of(types, ut);
+    let mut fields = Vec::new();
+    if size <= 64 {
+        flatten_type_fields(types, target, ut, 0, true, 0, &mut fields);
+    }
+    let homogeneous = if size <= 64 {
+        homogeneous_aggregate(types, target, ut)
+    } else {
+        None
+    };
+    let vector = types.is_vector(ut);
+    AggDesc {
+        size,
+        align,
+        member_align,
+        fields,
+        homogeneous,
+        vector,
+    }
+}
+
+/// Classify a by-value parameter of type `ty` under `target`'s host C ABI.
+/// Returns `Some(desc)` when the aggregate is marshaled via `param_aggs`/`arg_aggs`,
+/// or `None` when it is scalar or passed by reference (`c3_passes_by_reference`).
+pub(crate) fn c3_param_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> Option<AggDesc> {
+    if !types.is_aggregate(ty) {
+        return None;
+    }
+    if !matches!(
+        target,
+        Target::MacOSAarch64
+            | Target::LinuxAarch64
+            | Target::WindowsAarch64
+            | Target::LinuxX64
+            | Target::WindowsX64
+    ) {
+        return None;
+    }
+    let desc = build_agg_desc(types, target, ty);
+    if desc.homogeneous.is_none() {
+        if target == Target::WindowsX64 {
+            if !matches!(desc.size, 1 | 2 | 4 | 8) {
+                return None;
+            }
+        } else if desc.size > 16 && target != Target::LinuxX64 {
+            return None;
+        }
+    }
+    Some(desc)
+}
+
+/// Whether `ty` is passed by the address of a caller-allocated copy under `target`'s C ABI.
+pub(crate) fn c3_passes_by_reference(
+    types: &TypeTable,
+    target: Target,
+    ty: TypeId,
+    variadic: bool,
+) -> bool {
+    if !types.is_aggregate(ty) {
+        return false;
+    }
+    let size = types.size_of(ty);
+    let homogeneous = || homogeneous_aggregate(types, target, ty).is_some();
+    match target {
+        Target::LinuxAarch64 | Target::MacOSAarch64 => size > 16 && !homogeneous(),
+        Target::WindowsAarch64 => size > 16 && (variadic || !homogeneous()),
+        Target::WindowsX64 => !matches!(size, 1 | 2 | 4 | 8),
+        _ => false,
+    }
+}
+
+/// Classify how a function returning `ty` returns its value under `target`'s C ABI.
+pub(crate) fn c3_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> C3ReturnAbi {
+    if ty == TypeId::VOID || !types.is_aggregate(ty) {
+        return C3ReturnAbi::Scalar;
+    }
+    let aarch64 = target.is_aarch64();
+    let win64 = target == Target::WindowsX64;
+    if !aarch64 && !matches!(target, Target::LinuxX64 | Target::WindowsX64) {
+        return C3ReturnAbi::OutPtr;
+    }
+    let desc = build_agg_desc(types, target, ty);
+    if desc.homogeneous.is_some() {
+        return C3ReturnAbi::Regs(desc);
+    }
+    if win64 {
+        if matches!(desc.size, 1 | 2 | 4 | 8) {
+            C3ReturnAbi::Regs(desc)
+        } else {
+            C3ReturnAbi::OutPtr
+        }
+    } else if !aarch64 {
+        match classify_aggregate(&desc, target.abi(), true) {
+            AggClass::ReturnIndirect => C3ReturnAbi::OutPtr,
+            _ => C3ReturnAbi::Regs(desc),
+        }
+    } else if desc.size <= 16 {
+        C3ReturnAbi::Regs(desc)
+    } else {
+        C3ReturnAbi::Indirect(desc)
+    }
+}
+
+fn is_empty_struct(types: &TypeTable, ty: TypeId) -> bool {
+    is_empty_struct_rec(types, ty, 0)
+}
+
+fn is_empty_struct_rec(types: &TypeTable, ty: TypeId, depth: u32) -> bool {
+    if depth >= 32 {
+        return false;
+    }
+    let ut = types.underlying_repr(ty);
+    match &types.get(ut).kind {
+        TypeKind::Struct(s) => s
+            .fields
+            .iter()
+            .all(|f| is_empty_struct_rec(types, f.ty, depth + 1)),
+        TypeKind::Array { elem, len } => *len == 0 || is_empty_struct_rec(types, *elem, depth + 1),
+        _ => false,
+    }
+}
+
+fn member_align_of(types: &TypeTable, ty: TypeId) -> u32 {
+    let ut = types.underlying_repr(ty);
+    match &types.get(ut).kind {
+        TypeKind::Struct(s) => {
+            if s.packed {
+                1
+            } else {
+                s.fields
+                    .iter()
+                    .map(|f| types.align_of(f.ty))
+                    .max()
+                    .unwrap_or(1)
+                    .clamp(1, s.align.max(1)) as u32
+            }
+        }
+        TypeKind::Array { elem, .. } => types.align_of(*elem).max(1) as u32,
+        _ => types.align_of(ut).max(1) as u32,
+    }
+}
+
+fn scalar_kind_of(types: &TypeTable, ty: TypeId) -> ScalarKind {
+    let ut = types.underlying_repr(ty);
+    match types.get(ut).kind {
+        TypeKind::Float { bits: 32, .. } => ScalarKind::F32,
+        TypeKind::Float { bits: 64, .. } => ScalarKind::F64,
+        _ => ScalarKind::Int,
+    }
+}
+
+fn flatten_type_fields(
+    types: &TypeTable,
+    target: Target,
+    ty: TypeId,
+    base_off: u32,
+    checked: bool,
+    depth: u32,
+    out: &mut Vec<FlatField>,
+) {
+    if depth >= 32 || out.len() >= 64 || base_off > 64 {
+        return;
+    }
+    let ut = types.underlying_repr(ty);
+    let bound = |align: u32| if checked { align } else { 1 };
+    match &types.get(ut).kind {
+        TypeKind::Vector { elem, len } => {
+            let elem = *elem;
+            let len = (*len).min(64) as u32;
+            let sz = types.size_of(ut) as u32;
+            let ek = scalar_kind_of(types, elem);
+            let single_fp_vector = len == 1 && ek.is_fp_scalar();
+            let whole = is_abi_vector_width(sz) || (sz == 32 && target == Target::LinuxX64);
+            if whole {
+                out.push(FlatField {
+                    offset: base_off,
+                    size: sz,
+                    kind: ScalarKind::Vector,
+                    align: bound(sz.clamp(1, 16)),
+                    single_fp_vector,
+                });
+                return;
+            }
+            let esz = types.size_of(elem).max(1) as u32;
+            for i in 0..len {
+                if out.len() >= 64 {
+                    break;
+                }
+                flatten_type_fields(
+                    types,
+                    target,
+                    elem,
+                    base_off.saturating_add(i.saturating_mul(esz)),
+                    checked && i == 0,
+                    depth + 1,
+                    out,
+                );
+            }
+        }
+        TypeKind::Struct(s) => {
+            let packed = s.packed;
+            let fields: Vec<(u64, TypeId)> = s.fields.iter().map(|f| (f.offset, f.ty)).collect();
+            for (foff, fty) in fields {
+                if out.len() >= 64 {
+                    break;
+                }
+                flatten_type_fields(
+                    types,
+                    target,
+                    fty,
+                    base_off.saturating_add(foff.min(u64::from(u32::MAX)) as u32),
+                    checked && !packed,
+                    depth + 1,
+                    out,
+                );
+            }
+        }
+        TypeKind::Array { elem, len } => {
+            let elem = *elem;
+            let len = (*len).min(64) as u32;
+            let esz = types.size_of(elem) as u32;
+            for i in 0..len {
+                if out.len() >= 64 {
+                    break;
+                }
+                flatten_type_fields(
+                    types,
+                    target,
+                    elem,
+                    base_off.saturating_add(i.saturating_mul(esz)),
+                    checked && i == 0,
+                    depth + 1,
+                    out,
+                );
+            }
+        }
+        TypeKind::Slice(_) | TypeKind::Any | TypeKind::Interface(_) => {
+            out.push(FlatField {
+                offset: base_off,
+                size: 8,
+                kind: ScalarKind::Int,
+                align: bound(8),
+                single_fp_vector: false,
+            });
+            out.push(FlatField {
+                offset: base_off + 8,
+                size: 8,
+                kind: ScalarKind::Int,
+                align: bound(8),
+                single_fp_vector: false,
+            });
+        }
+        TypeKind::Int { bits: 128, .. } => {
+            out.push(FlatField {
+                offset: base_off,
+                size: 8,
+                kind: ScalarKind::Int,
+                align: bound(16),
+                single_fp_vector: false,
+            });
+            out.push(FlatField {
+                offset: base_off + 8,
+                size: 8,
+                kind: ScalarKind::Int,
+                align: bound(8),
+                single_fp_vector: false,
+            });
+        }
+        TypeKind::Optional(inner) => {
+            let inner = *inner;
+            if inner != TypeId::VOID {
+                flatten_type_fields(types, target, inner, base_off, checked, depth + 1, out);
+            }
+            let foff = types.optional_fault_offset(ut) as u32;
+            out.push(FlatField {
+                offset: base_off.saturating_add(foff),
+                size: 8,
+                kind: ScalarKind::Int,
+                align: bound(8),
+                single_fp_vector: false,
+            });
+        }
+        TypeKind::Void => {}
+        _ => {
+            let sz = types.size_of(ut).max(1) as u32;
+            out.push(FlatField {
+                offset: base_off,
+                size: sz,
+                kind: scalar_kind_of(types, ut),
+                align: bound(sz.clamp(1, 16)),
+                single_fp_vector: false,
+            });
+        }
+    }
+}
+
+fn homogeneous_aggregate(
+    types: &TypeTable,
+    target: Target,
+    ty: TypeId,
+) -> Option<HomogeneousAggregate> {
+    if !target.is_aarch64() {
+        return None;
+    }
+    let (base, count) = homogeneous_elements(types, ty, 0)?;
+    let (kind, width) = base?;
+    HomogeneousAggregate::new(kind, width, count)
+}
+
+fn homogeneous_elements(
+    types: &TypeTable,
+    ty: TypeId,
+    depth: u32,
+) -> Option<(Option<(ScalarKind, u32)>, u32)> {
+    if depth >= 32 {
+        return None;
+    }
+    let ut = types.underlying_repr(ty);
+    match &types.get(ut).kind {
+        TypeKind::Vector { .. } => {
+            let width = types.size_of(ut) as u32;
+            HomogeneousAggregate::is_base(ScalarKind::Vector, width)
+                .then_some((Some((ScalarKind::Vector, width)), 1))
+        }
+        TypeKind::Struct(s) => {
+            if s.fields.is_empty() {
+                return Some((None, 0));
+            }
+            let is_union = s.is_union;
+            let total_size = s.size;
+            let field_tys: Vec<TypeId> = s.fields.iter().map(|f| f.ty).collect();
+            let (mut base, mut count) = (None, 0u32);
+            for fty in field_tys {
+                let (kind, n) = homogeneous_elements(types, fty, depth + 1)?;
+                if kind.is_some() && base.is_some() && kind != base {
+                    return None;
+                }
+                base = base.or(kind);
+                count = if is_union {
+                    count.max(n)
+                } else {
+                    count.saturating_add(n)
+                };
+            }
+            let width = base.map_or(0, |(_, w)| w);
+            (total_size == u64::from(count) * u64::from(width)).then_some((base, count))
+        }
+        TypeKind::Array { elem, len } => {
+            let (kind, n) = homogeneous_elements(types, *elem, depth + 1)?;
+            let count = n.saturating_mul(u32::try_from(*len).unwrap_or(u32::MAX));
+            let width = kind.map_or(0, |(_, w)| w);
+            (types.size_of(ut) == u64::from(count) * u64::from(width)).then_some((kind, count))
+        }
+        TypeKind::Float { bits: 32, .. } => Some((Some((ScalarKind::F32, 4)), 1)),
+        TypeKind::Float { bits: 64, .. } => Some((Some((ScalarKind::F64, 8)), 1)),
+        _ => None,
+    }
+}

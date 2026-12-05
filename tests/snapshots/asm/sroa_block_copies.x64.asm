@@ -70,7 +70,7 @@ Disassembly of section .text:
                	andq	%rsi, %rax
                	orq	$0x5, %rax
                	movq	%rax, (%rdi)
-               	movl	%eax, %eax
+               	movl	$0x5, %eax
                	retq
 
 <bitfield_copy>:
@@ -245,8 +245,7 @@ Disassembly of section .text:
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%rax, %rsp
-               	leaq	-0x1(%rsi), %rcx
-               	movb	$0x3, (%rax,%rcx)
+               	movb	$0x3, -0x1(%rax,%rsi)
                	movq	(%rdi), %rax
                	movq	0x8(%rdi), %rcx
                	addq	$0x3, %rcx
@@ -439,8 +438,6 @@ Disassembly of section .text:
                	orq	$0x9, %rsi
                	leaq	0x20(%rsp), %rdi
                	callq	<addr>
-               	cmpq	$0x5, %rax
-               	jne	<addr>
                	movl	0x20(%rsp), %eax
                	cmpl	$0x5, %eax
                	je	<addr>

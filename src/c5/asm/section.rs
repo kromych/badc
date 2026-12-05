@@ -70,7 +70,7 @@ pub(crate) enum AsmSectionValue {
         /// assembled, which makes the field PC-relative.
         minus: Option<alloc::string::String>,
     },
-    /// `sym@OP + addend`: a field the gas relocation operator relocates.
+    /// `sym@OP + addend`: a field the relocation operator relocates.
     RelocOp {
         name: alloc::string::String,
         addend: i64,
@@ -101,7 +101,7 @@ pub(crate) enum AsmSectionItem {
     },
     /// `.org n[, fill]`: pad to section offset `n` with `fill`, zero by
     /// default.
-    Org(u32, u8),
+    Org(u64, u8),
     /// `.org label + expr[, fill]`: pad to a section-local label's offset plus
     /// a constant expression (`.org 2b + %c3`, a table entry padded to its
     /// size).
@@ -390,11 +390,60 @@ pub(crate) struct AsmSectionBlock {
 }
 
 /// A `G` section's group: its signature name, and whether the `comdat`
-/// linkage makes it a `GRP_COMDAT` group.
+/// linkage makes it a `GRP_COMDAT` group. `selection` is the COFF COMDAT
+/// selection the COFF form of the directive names, `None` for the ELF form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AsmSectionGroup {
     pub name: alloc::string::String,
     pub comdat: bool,
+    pub selection: Option<ComdatSelection>,
+}
+
+/// A COFF COMDAT selection (PE/COFF, "COMDAT Sections"), as the COFF form
+/// `.section NAME, "FLAGS", SELECTION, SYMBOL` spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComdatSelection {
+    /// `IMAGE_COMDAT_SELECT_NODUPLICATES`.
+    OneOnly,
+    /// `IMAGE_COMDAT_SELECT_ANY`.
+    Discard,
+    /// `IMAGE_COMDAT_SELECT_SAME_SIZE`.
+    SameSize,
+    /// `IMAGE_COMDAT_SELECT_EXACT_MATCH`.
+    SameContents,
+    /// `IMAGE_COMDAT_SELECT_ASSOCIATIVE`: kept with the section of `SYMBOL`.
+    Associative,
+    /// `IMAGE_COMDAT_SELECT_LARGEST`.
+    Largest,
+    /// `IMAGE_COMDAT_SELECT_NEWEST`.
+    Newest,
+}
+
+impl ComdatSelection {
+    pub(crate) fn keyword(self) -> &'static str {
+        match self {
+            Self::OneOnly => "one_only",
+            Self::Discard => "discard",
+            Self::SameSize => "same_size",
+            Self::SameContents => "same_contents",
+            Self::Associative => "associative",
+            Self::Largest => "largest",
+            Self::Newest => "newest",
+        }
+    }
+
+    pub(crate) fn from_keyword(word: &str) -> Option<Self> {
+        Some(match word {
+            "one_only" => Self::OneOnly,
+            "discard" => Self::Discard,
+            "same_size" => Self::SameSize,
+            "same_contents" => Self::SameContents,
+            "associative" => Self::Associative,
+            "largest" => Self::Largest,
+            "newest" => Self::Newest,
+            _ => return None,
+        })
+    }
 }
 
 impl AsmSectionBlock {
@@ -467,14 +516,14 @@ pub(crate) enum AsmRelocKind {
     /// `.reloc`: the ELF relocation type is named in the source, and the
     /// section deposits no field for it.
     Explicit(u32),
-    /// A field a gas relocation operator names (`sym@GOTPCREL`); the object
+    /// A field a relocation operator names (`sym@GOTPCREL`); the object
     /// writer picks the type for the psABI and the field's width.
     Op { op: AsmRelocOp, relax: AsmGotRelax },
 }
 
 impl AsmRelocKind {
     /// Whether the field reaches the symbol itself rather than an address,
-    /// so the relocation names the symbol, never its section: a gas
+    /// so the relocation names the symbol, never its section: a relocation
     /// operator's, or an aarch64 GOT access, whose addend would offset the
     /// slot.
     pub(crate) fn names_own_symbol(self) -> bool {
@@ -514,7 +563,7 @@ pub(crate) fn relax_a64_got(
     }
 }
 
-/// A gas x86 relocation operator written on a symbol (`sym@PLT`).
+/// An x86 relocation operator written on a symbol (`sym@PLT`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AsmRelocOp {
     Plt,
@@ -541,7 +590,7 @@ pub(crate) enum AsmGotRelax {
 /// `sym@OP...`: the expression without its relocation operator, and the
 /// operator, read in either case.
 pub(crate) fn split_reloc_op(expr: &str) -> Option<(alloc::string::String, AsmRelocOp)> {
-    let at = expr.find('@')?;
+    let at = super::find_unquoted_byte(expr, b'@')?;
     let after = &expr[at + 1..];
     let end = after
         .find(|c: char| !c.is_ascii_alphanumeric())
@@ -852,6 +901,23 @@ pub(crate) struct AsmSection {
 /// Offset marking a `.globl` seen before its label definition.
 pub(crate) const PENDING_LABEL: u32 = u32::MAX;
 
+/// The most bytes a section holds: a label's and a relocation's offset have
+/// 32 bits, and the last value is [`PENDING_LABEL`].
+pub(crate) const MAX_SECTION_BYTES: i64 = PENDING_LABEL as i64 - 1;
+
+/// `Err` for a section that would hold `bytes`, when that is past
+/// [`MAX_SECTION_BYTES`]. A count or a location counter is checked here
+/// before anything is laid out for it.
+pub(crate) fn check_section_size(bytes: i64) -> Result<(), alloc::string::String> {
+    if (0..=MAX_SECTION_BYTES).contains(&bytes) {
+        return Ok(());
+    }
+    Err(alloc::format!(
+        "inline asm: the section would hold {bytes:#x} bytes, past the {MAX_SECTION_BYTES:#x} \
+         a 32-bit section offset addresses"
+    ))
+}
+
 /// ELF symbol type set by a section's `.type name, @function|@object`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum AsmSymType {
@@ -927,9 +993,11 @@ pub(crate) struct AsmSectionLabel {
 /// leave the appended bytes / relocs / labels in a pre-existing section.
 pub(crate) struct AsmSectionsSnapshot {
     pub(crate) len: usize,
-    /// The declarations verbatim: a merge onto an entry that predates the
-    /// snapshot is not undone by a length truncation.
-    pub(crate) decls: alloc::vec::Vec<AsmSymDecl>,
+    /// The declarations and the length of the log of their earlier
+    /// values: a merge onto an entry that predates the snapshot is not
+    /// undone by a length truncation.
+    pub(crate) decls: usize,
+    pub(crate) decl_log: usize,
     /// Recorded `.cfi_*` directives at the snapshot, so a re-laid-out
     /// function does not describe its frame twice.
     pub(crate) cfi: usize,

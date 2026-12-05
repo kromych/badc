@@ -11,12 +11,14 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::GRP_COMDAT;
+
 use alloc::format;
 use alloc::vec::Vec;
 use hashbrown::{HashMap, HashSet};
 
 use super::link_err;
-use super::object::NativeObject;
+use super::object::{NativeObject, NativeReloc, SectionFamily};
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
 
@@ -25,8 +27,6 @@ pub(crate) const IMAGE_COMDAT_SELECT_ANY: u8 = 2;
 const IMAGE_COMDAT_SELECT_SAME_SIZE: u8 = 3;
 const IMAGE_COMDAT_SELECT_EXACT_MATCH: u8 = 4;
 const IMAGE_COMDAT_SELECT_LARGEST: u8 = 6;
-
-pub const GRP_COMDAT: u32 = 1;
 
 /// `(object index, section index within that object)`.
 pub type SecId = (usize, usize);
@@ -59,6 +59,41 @@ pub struct CoffSelection {
     pub members: HashSet<(usize, u32)>,
     /// The sections of the groups another group of their key displaced.
     pub dropped: HashSet<(usize, u32)>,
+    /// The bytes those sections hold of each object's family blobs, as
+    /// ascending `(start, end)` ranges.
+    spans: HashMap<(usize, u8), Vec<(u64, u64)>>,
+    /// The displaced groups, as `(object, index in its groups)`.
+    lost: HashSet<(usize, u32)>,
+}
+
+impl CoffSelection {
+    /// Whether another group displaced `unit`'s group `group`.
+    pub fn lost(&self, unit: usize, group: u32) -> bool {
+        self.lost.contains(&(unit, group))
+    }
+
+    /// The ranges of `unit`'s `family` blob that displaced groups hold.
+    pub fn displaced(&self, unit: usize, family: SectionFamily) -> Vec<(u64, u64)> {
+        (self.spans.get(&(unit, family as u8)).cloned()).unwrap_or_default()
+    }
+}
+
+/// Whether `offset` lies in one of the ascending `spans`.
+pub fn in_spans(spans: &[(u64, u64)], offset: u64) -> bool {
+    let after = spans.partition_point(|&(start, _)| start <= offset);
+    after > 0 && offset < spans[after - 1].1
+}
+
+/// The relocations of `relocs` whose site is outside `displaced`: a
+/// discarded group's sections go with their relocations (System V gABI,
+/// "Section Groups"; PE/COFF specification 5.5.6).
+pub fn live<'a>(
+    relocs: &'a [NativeReloc],
+    displaced: &'a [(u64, u64)],
+) -> impl Iterator<Item = &'a NativeReloc> {
+    relocs
+        .iter()
+        .filter(move |r| !in_spans(displaced, r.offset))
 }
 
 /// Select one COFF COMDAT group per key over `objs` in link order (PE/COFF
@@ -117,11 +152,23 @@ pub fn select_coff(objs: &[NativeObject]) -> Result<CoffSelection, C5Error> {
             let replaces = p.selection == IMAGE_COMDAT_SELECT_LARGEST && g.size > p.size;
             let (lose, lose_group) = if replaces { (pi, pg) } else { (oi, gi) };
             let lost = &objs[lose].comdats[lose_group];
+            out.lost.insert((lose, lose_group as u32));
             out.dropped.extend(lost.sections.iter().map(|&s| (lose, s)));
+            for s in lost
+                .sections
+                .iter()
+                .filter_map(|&s| objs[lose].sections.get(s as usize))
+            {
+                let held = out.spans.entry((lose, s.family as u8)).or_default();
+                held.push((s.offset, s.offset + s.size));
+            }
             if replaces {
                 kept.insert(&g.key, (oi, gi));
             }
         }
+    }
+    for held in out.spans.values_mut() {
+        held.sort_unstable();
     }
     Ok(out)
 }

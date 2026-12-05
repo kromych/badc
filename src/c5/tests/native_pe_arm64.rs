@@ -26,7 +26,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::fixture_tables::{BADC_FIXTURES, NATIVE_PE_ARM64_FIXTURES};
+use super::fixture_tables::{BADC_FIXTURES, NATIVE_PE_ARM64_FIXTURES, at_level};
 use crate::{Compiler, NativeOptions, Target};
 
 /// On Windows we run the binary directly; on Linux we go through
@@ -729,7 +729,7 @@ fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &
     let src =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let stem = name.trim_end_matches(".c");
-    build_and_run_with_options(&src, &format!("fixture-{stem}{suffix}"), &[name], opts)
+    build_and_run_with_options(&src, &format!("fixture-{stem}{suffix}"), &[], opts)
 }
 
 #[test]
@@ -738,11 +738,14 @@ fn fixture_parity() {
         eprintln!("skip fixture_parity: no PE runner on this host");
         return;
     }
-    let failures = super::parity_failures(NATIVE_PE_ARM64_FIXTURES, |name, expected| {
-        let outcome = build_and_run_fixture(name);
-        (!outcome.matches(*expected))
-            .then(|| format!("{name}: expected {expected}, got {outcome:?}"))
-    });
+    let failures = super::parity_failures(
+        &at_level(NATIVE_PE_ARM64_FIXTURES, false),
+        |name, expected| {
+            let outcome = build_and_run_fixture(name);
+            (!outcome.matches(*expected))
+                .then(|| format!("{name}: expected {expected}, got {outcome:?}"))
+        },
+    );
     assert!(
         failures.is_empty(),
         "{} of {} PE/aarch64 fixtures regressed:\n  {}",
@@ -754,23 +757,55 @@ fn fixture_parity() {
 
 #[test]
 fn fixture_parity_native_optimized() {
+    parity_under("-O", true, None);
+}
+
+/// The fixtures at both levels the way [`super::crowded`] compiles.
+#[test]
+fn fixture_parity_with_values_crowded_out() {
+    parity_under("-O0c", false, Some((4, 6)));
+    parity_under("-Oc", true, Some((4, 6)));
+}
+
+/// Every fixture at -O0 or -O, built under `label`, with the crowd bounds
+/// of `crowd` when it gives them.
+fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize)>) {
     if !host_can_run_pe() {
-        eprintln!("skip fixture_parity_native_optimized: no PE runner on this host");
+        eprintln!("skip fixture parity ({label}): no PE runner on this host");
         return;
     }
-    let opts = NativeOptions::new().with_optimize();
-    let failures = super::parity_failures(NATIVE_PE_ARM64_FIXTURES, |name, expected| {
-        let outcome = build_and_run_fixture_with_options(name, opts.clone(), "-O");
-        (!outcome.matches(*expected))
-            .then(|| format!("{name} (-O): expected {expected}, got {outcome:?}"))
-    });
+    let failures = failures_under(NATIVE_PE_ARM64_FIXTURES, label, optimize, crowd);
     assert!(
         failures.is_empty(),
-        "{} of {} PE/aarch64 fixtures regressed under -O:\n  {}",
+        "{} of {} PE/aarch64 fixtures regressed under {label}:\n  {}",
         failures.len(),
         NATIVE_PE_ARM64_FIXTURES.len(),
         failures.join("\n  ")
     );
+}
+
+/// The failures of `corpus` at -O0 or -O, built under `label`, with the
+/// crowd bounds of `crowd` when it gives them.
+fn failures_under(
+    corpus: &[(&str, i32)],
+    label: &'static str,
+    optimize: bool,
+    crowd: Option<(usize, usize)>,
+) -> Vec<String> {
+    let corpus = &at_level(corpus, optimize);
+    let opts = match optimize {
+        true => NativeOptions::new().with_optimize(),
+        false => NativeOptions::default(),
+    };
+    super::parity_failures(corpus, |name, expected| {
+        let build = || build_and_run_fixture_with_options(name, opts.clone(), label);
+        let outcome = match crowd {
+            Some(bounds) => super::crowded(bounds, build),
+            None => build(),
+        };
+        (!outcome.matches(*expected))
+            .then(|| format!("{name} ({label}): expected exit {expected}, got {outcome:?}"))
+    })
 }
 
 /// `RtlVirtualUnwind` walks frames built under `-mbranch-protection=bti`,

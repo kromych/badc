@@ -1,6 +1,6 @@
 //! The text of x86-64 instructions for the assembly listing: AT&T syntax in
-//! LLVM's spelling, which GNU as reads. Immediates and displacements print
-//! in hex; a general-purpose instruction carries its operand-size suffix.
+//! LLVM's spelling. Immediates and displacements print in hex; a
+//! general-purpose instruction carries its operand-size suffix.
 
 use alloc::format;
 use alloc::string::String;
@@ -262,51 +262,6 @@ pub(crate) fn segment(text: &mut Text, prefix: u8) {
     }
 }
 
-/// The operation of a scalar or packed SSE arithmetic opcode, the part of
-/// its mnemonic ahead of the element type.
-pub(crate) fn sse_arith(opcode: u8) -> &'static str {
-    match opcode {
-        0x51 => "sqrt",
-        0x58 => "add",
-        0x59 => "mul",
-        0x5C => "sub",
-        0x5D => "min",
-        0x5E => "div",
-        0x5F => "max",
-        _ => "?",
-    }
-}
-
-/// The scalar SSE mnemonic of `opcode` on a single (`f32`) or a double,
-/// its VEX form under `vex`.
-pub(crate) fn sse_scalar(opcode: u8, f32: bool, vex: bool) -> String {
-    let v = if vex { "v" } else { "" };
-    match (opcode, f32) {
-        (0x5A, true) => format!("{v}cvtss2sd"),
-        (0x5A, false) => format!("{v}cvtsd2ss"),
-        (_, f32) => format!("{v}{}s{}", sse_arith(opcode), if f32 { 's' } else { 'd' }),
-    }
-}
-
-/// The FMA3 mnemonic of `opcode` (`0F38` map): the operation from the low
-/// nibble, the operand order from the high one, scalar for an odd opcode,
-/// double precision under `w64`.
-pub(crate) fn fma(opcode: u8, w64: bool) -> String {
-    let op = match opcode & 0xE {
-        0x8 => "madd",
-        0xA => "msub",
-        0xC => "nmadd",
-        _ => "nmsub",
-    };
-    let order = match opcode >> 4 {
-        0x9 => "132",
-        0xA => "213",
-        _ => "231",
-    };
-    let kind = if opcode & 1 == 1 { 's' } else { 'p' };
-    format!("vf{op}{order}{kind}{}", if w64 { 'd' } else { 's' })
-}
-
 /// `disp(%base,%index,scale)`; a zero displacement and a unit scale are
 /// left out.
 pub(crate) fn mem(base: Option<u8>, index: Option<u8>, scale: u8, disp: i32) -> String {
@@ -558,6 +513,9 @@ fn no_suffix(name: &str) -> bool {
             | "cpuid"
             | "hlt"
             | "invlpga"
+            | "invept"
+            | "invpcid"
+            | "invvpid"
     ) || name.starts_with('j')
         || name.starts_with("set")
 }

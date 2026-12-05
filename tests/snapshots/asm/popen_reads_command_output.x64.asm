@@ -51,12 +51,12 @@ Disassembly of section .text:
                	leaq	0x10(%rsp), %rdi
                	callq	<addr>
                	jmp	<addr>
-               	decq	%rax
-               	movb	$0x0, 0x10(%rsp,%rax)
+               	leaq	-0x1(%rax), %rcx
+               	movb	$0x0, 0xf(%rsp,%rax)
+               	movq	%rcx, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	leaq	-0x1(%rax), %rdx
-               	movsbq	0x10(%rsp,%rdx), %rcx
+               	movsbq	0xf(%rsp,%rax), %rcx
                	cmpl	$0xa, %ecx
                	je	<addr>
                	cmpl	$0xd, %ecx

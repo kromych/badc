@@ -210,6 +210,15 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
   (`-std=c89` through `-std=c17`, `-std=iso9899:*`) and under `-trigraphs` or
   `-ftrigraphs`; `-fno-trigraphs` turns them off. The default dialect, the
   GNU dialects, and C23, which removed them, keep `??` sequences as written.
+- Translation limits (5.2.4.1): blocks, parenthesized expressions,
+  declarators and initializer lists nest 512 deep together, where the
+  standard asks for 127 and 63. An expression's tree is at most 65,536
+  levels deep however it is written: a chain of one operator adds a level
+  a term, two for an `int` addition. An object type holds at most
+  2^47 - 1 bytes, the lower half of a 48-bit address space, where the
+  standard asks for 65,535; gcc and clang take array types up to
+  `PTRDIFF_MAX` and 2^61 bytes. The macro expansion of one line holds at
+  most 2^24 tokens. A unit past a limit is refused with B4002.
 - `MB_LEN_MAX` is the C library's: 16 on Linux, 6 on macOS, 5 on Windows.
 - `<uchar.h>` (7.28) on every target. glibc defines its conversions; on macOS
   and Windows badc's runtime defines them over `mbrtowc` and `wcrtomb`. A
@@ -234,9 +243,10 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
   `<complex.h>`. `__STDC_NO_COMPLEX__` is `1`.
 - The optional `<threads.h>` (7.26): `__STDC_NO_THREADS__` is `1`.
   `_Thread_local` is implemented.
-- Most of C23. `-std=c23` sets the version macro and makes `bool`, `true`, and
-  `false` keywords, and the C23 features under [C11 and C23](#c11-and-c23) are
-  available in every dialect. Not implemented: `nullptr`, `constexpr`, `auto`
+- Most of C23. `-std=c23` sets the version macro and makes `bool`, `true`,
+  `false`, and `constexpr` keywords, and the C23 features under
+  [C11 and C23](#c11-and-c23) are available in every dialect. Not implemented:
+  `nullptr`, `auto`
   type inference, `_BitInt`, `#elifdef` and `#elifndef`,
   `__has_c_attribute`, digit separators, `u8` character constants, the
   `alignas`, `alignof`, and `thread_local` keywords, a label before a
@@ -371,6 +381,8 @@ badc accepts these gcc options with a narrower meaning than gcc's:
 | `-mno-red-zone`, `-mred-zone` | On x86-64 System V, `-mno-red-zone` keeps code from storing below rsp, for code that runs where an interrupt or exception pushes onto the current stack: a frame with no pointer keeps the registers its lowerings borrow, and the x87 conversions their eight bytes, in slots of its own, and a framed function's x87 conversion reserves its slot with `lea`. Win64 grants no red zone, and the other targets store nothing below the stack pointer, with or without the option. |
 | `-mguard=cf`, `-mguard=cf-nochecks`, `-mguard=none`, `--guard-cf`, `--no-guard-cf` | A PE link writes Control Flow Guard's table of the image's valid indirect-call targets and claims the guard, so the image loads in a process that requires it; under `-mguard=cf` the image also checks its own indirect calls through the guard's check, as MSVC's `/guard:cf` does, and every function starts on 16 bytes ([native compilation](./native-compilation.md)). `-mguard=cf` applies to the Windows targets and to an image badc links, not to `--jit` or `--interp`, and not with `-mindirect-branch=`. |
 | `-fms-extensions` | Accepted. In C it admits a member of a tagged or typedef'd structure or union type declared without a name, which badc admits without it. |
+| `-fno-strict-aliasing` | Accepted and changes nothing: badc makes no type-based aliasing assumption (C17 6.5p7) with or without it. |
+| `-fno-fast-math` | badc has no `-ffast-math`; the option sets a `-ffp-contract=fast` given before it back to `on`, the default. |
 | `-mno-outline-atomics` | Accepted on AArch64, where badc emits every atomic operation inline; refused on x86-64, which has no such option. |
 | `-v` | Reports the version and configuration on stderr and goes on with the build; with no input it only reports them. `-Wl,-v` reports the linker's version line. It does not print the commands of the compilation, which runs in one process. |
 | `-Wa,<opt>`, `-Xassembler <opt>` | Checked against the built-in assembler. `-L` and `--keep-locals` keep the local labels in the symbol table. `--fatal-warnings`, `-mrelax-relocations=`, `--noexecstack`, `--no-warn-rwx-segments` and `-march=` are accepted and change nothing, because the assembler already behaves that way; `-march=` does not reject instructions above a lower ceiling. Any other option is refused as `unsupported assembler option`. |
@@ -434,8 +446,15 @@ bundled header that declares it; `-Wall` reports both.
   `__typeof`, `__typeof_unqual__`, and `__typeof_unqual`. `typeof_unqual`
   removes the qualifiers of the type itself: a pointee keeps its qualifiers,
   and array elements lose theirs.
-- `bool`, `true`, and `false` as keywords under `-std=c23` and later (C23
-  6.4.1).
+- `bool`, `true`, `false`, and `constexpr` as keywords under `-std=c23` and
+  later (C23 6.4.1). `constexpr` objects (C23 6.7.1, 6.7.10) are implicitly
+  `const`, enforce initializer representability, and fold in constant
+  expressions at file and block scope (scalars, structures, and arrays). As an
+  extension, `constexpr` on a file-scope function enables deterministic
+  compile-time function execution (CTFE) through the SSA interpreter, enforcing
+  purity (no writes to static storage, no reads of non-`const` globals, no
+  external calls, atomics, TLS, or inline asm) and bounded execution steps and
+  recursion depth.
 - The `u8` string prefix (C11 6.4.5p2), alongside `L`, `u`, and `U`. A
   universal character name encodes as UTF-8 in a narrow literal and as its
   code point in a wide one.

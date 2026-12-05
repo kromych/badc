@@ -51,7 +51,7 @@ Disassembly of section .text:
                	movups	(%rax), %xmm5
                	vaddps	%xmm5, %xmm1, %xmm5
                	movups	%xmm5, (%rsp)
-               	vpermilps	$0x0, %xmm1, %xmm5 # xmm5 = xmm1[0,0,0,0]
+               	vmovaps	%xmm1, %xmm5
                	movss	0x30(%rsp), %xmm6
                	addss	%xmm6, %xmm5
                	movss	%xmm5, -0x10(%rbp)
@@ -73,15 +73,15 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movups	0x20(%rsp), %xmm1
                	movups	0x30(%rsp), %xmm5
                	vsubps	%xmm5, %xmm1, %xmm6
                	movups	%xmm6, (%rsp)
-               	vpermilps	$0x0, %xmm1, %xmm6 # xmm6 = xmm1[0,0,0,0]
-               	vpermilps	$0x0, %xmm5, %xmm7 # xmm7 = xmm5[0,0,0,0]
+               	vmovaps	%xmm1, %xmm6
+               	vmovaps	%xmm5, %xmm7
                	subss	%xmm7, %xmm6
                	movss	%xmm6, -0x10(%rbp)
                	vpermilps	$0x1, %xmm1, %xmm6 # xmm6 = xmm1[1,0,0,0]
@@ -99,18 +99,18 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movzbq	(%rsp,%rax), %rsi
                	movzbq	-0x10(%rbp,%rax), %rdi
-               	nopl	(%rax,%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	nop
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movups	0x20(%rsp), %xmm1
                	movups	0x30(%rsp), %xmm5
                	vmulps	%xmm5, %xmm1, %xmm6
                	movups	%xmm6, (%rsp)
-               	vpermilps	$0x0, %xmm1, %xmm6 # xmm6 = xmm1[0,0,0,0]
-               	vpermilps	$0x0, %xmm5, %xmm7 # xmm7 = xmm5[0,0,0,0]
+               	vmovaps	%xmm1, %xmm6
+               	vmovaps	%xmm5, %xmm7
                	mulss	%xmm7, %xmm6
                	movss	%xmm6, -0x10(%rbp)
                	vpermilps	$0x1, %xmm1, %xmm6 # xmm6 = xmm1[1,0,0,0]
@@ -131,14 +131,15 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	nop
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movups	0x20(%rsp), %xmm1
                	movups	0x30(%rsp), %xmm5
                	vdivps	%xmm5, %xmm1, %xmm6
                	movups	%xmm6, (%rsp)
-               	vpermilps	$0x0, %xmm1, %xmm6 # xmm6 = xmm1[0,0,0,0]
-               	vpermilps	$0x0, %xmm5, %xmm7 # xmm7 = xmm5[0,0,0,0]
+               	vmovaps	%xmm1, %xmm6
+               	vmovaps	%xmm5, %xmm7
                	divss	%xmm7, %xmm6
                	movss	%xmm6, -0x10(%rbp)
                	vpermilps	$0x1, %xmm1, %xmm6 # xmm6 = xmm1[1,0,0,0]
@@ -159,12 +160,13 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	nop
                	cmpl	$0x10, %eax
                	jl	<addr>
                	vaddpd	%xmm4, %xmm0, %xmm1
                	movups	%xmm1, (%rsp)
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
-               	vpermilpd	$0x0, %xmm4, %xmm5 # xmm5 = xmm4[0,0]
+               	vmovapd	%xmm0, %xmm1
+               	vmovapd	%xmm4, %xmm5
                	addsd	%xmm5, %xmm1
                	movsd	%xmm1, -0x10(%rbp)
                	vpermilpd	$0x1, %xmm0, %xmm1 # xmm1 = xmm0[1,0]
@@ -181,8 +183,8 @@ Disassembly of section .text:
                	jl	<addr>
                	vsubpd	%xmm4, %xmm0, %xmm1
                	movups	%xmm1, (%rsp)
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
-               	vpermilpd	$0x0, %xmm4, %xmm5 # xmm5 = xmm4[0,0]
+               	vmovapd	%xmm0, %xmm1
+               	vmovapd	%xmm4, %xmm5
                	subsd	%xmm5, %xmm1
                	movsd	%xmm1, -0x10(%rbp)
                	vpermilpd	$0x1, %xmm0, %xmm1 # xmm1 = xmm0[1,0]
@@ -199,8 +201,8 @@ Disassembly of section .text:
                	jl	<addr>
                	vmulpd	%xmm4, %xmm0, %xmm1
                	movups	%xmm1, (%rsp)
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
-               	vpermilpd	$0x0, %xmm4, %xmm5 # xmm5 = xmm4[0,0]
+               	vmovapd	%xmm0, %xmm1
+               	vmovapd	%xmm4, %xmm5
                	mulsd	%xmm5, %xmm1
                	movsd	%xmm1, -0x10(%rbp)
                	vpermilpd	$0x1, %xmm0, %xmm1 # xmm1 = xmm0[1,0]
@@ -213,13 +215,12 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nop
                	cmpl	$0x10, %eax
                	jl	<addr>
                	vdivpd	%xmm4, %xmm0, %xmm1
                	movups	%xmm1, (%rsp)
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
-               	vpermilpd	$0x0, %xmm4, %xmm5 # xmm5 = xmm4[0,0]
+               	vmovapd	%xmm0, %xmm1
+               	vmovapd	%xmm4, %xmm5
                	divsd	%xmm5, %xmm1
                	movsd	%xmm1, -0x10(%rbp)
                	vpermilpd	$0x1, %xmm0, %xmm1 # xmm1 = xmm0[1,0]
@@ -236,8 +237,8 @@ Disassembly of section .text:
                	jl	<addr>
                	vaddps	%ymm3, %ymm2, %ymm1
                	vmovups	%ymm1, (%rsp)
-               	vpermilps	$0x0, %xmm2, %xmm1 # xmm1 = xmm2[0,0,0,0]
-               	vpermilps	$0x0, %xmm3, %xmm5 # xmm5 = xmm3[0,0,0,0]
+               	vmovaps	%xmm2, %xmm1
+               	vmovaps	%xmm3, %xmm5
                	addss	%xmm5, %xmm1
                	movss	%xmm1, -0x20(%rbp)
                	vpermilps	$0x1, %xmm2, %xmm1 # xmm1 = xmm2[1,0,0,0]
@@ -280,12 +281,13 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	nopw	(%rax,%rax)
                	cmpl	$0x20, %eax
                	jl	<addr>
                	vmulps	%ymm3, %ymm2, %ymm1
                	vmovups	%ymm1, (%rsp)
-               	vpermilps	$0x0, %xmm2, %xmm1 # xmm1 = xmm2[0,0,0,0]
-               	vpermilps	$0x0, %xmm3, %xmm5 # xmm5 = xmm3[0,0,0,0]
+               	vmovaps	%xmm2, %xmm1
+               	vmovaps	%xmm3, %xmm5
                	mulss	%xmm5, %xmm1
                	movss	%xmm1, -0x20(%rbp)
                	vpermilps	$0x1, %xmm2, %xmm1 # xmm1 = xmm2[1,0,0,0]
@@ -328,6 +330,7 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movss	0x20(%rsp), %xmm1
@@ -384,16 +387,15 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
+               	vmovapd	%xmm0, %xmm1
                	vdivsd	<rip>, %xmm1, %xmm1
                	vpermilpd	$0x1, %xmm0, %xmm2 # xmm2 = xmm0[1,0]
                	vdivsd	<rip>, %xmm2, %xmm2
                	movsd	%xmm1, (%rsp)
                	movsd	%xmm2, 0x8(%rsp)
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
+               	vmovapd	%xmm0, %xmm1
                	vdivsd	<rip>, %xmm1, %xmm1
                	movsd	%xmm1, -0x10(%rbp)
                	vpermilpd	$0x1, %xmm0, %xmm1 # xmm1 = xmm0[1,0]
@@ -402,19 +404,19 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movzbq	(%rsp,%rax), %rsi
                	movzbq	-0x10(%rbp,%rax), %rdi
-               	nop
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
+               	vmovapd	%xmm0, %xmm1
                	vaddsd	<rip>, %xmm1, %xmm1
                	vpermilpd	$0x1, %xmm0, %xmm2 # xmm2 = xmm0[1,0]
                	vaddsd	<rip>, %xmm2, %xmm2
                	movsd	%xmm1, (%rsp)
                	movsd	%xmm2, 0x8(%rsp)
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
+               	vmovapd	%xmm0, %xmm1
                	vaddsd	<rip>, %xmm1, %xmm1
                	movsd	%xmm1, -0x10(%rbp)
                	vpermilpd	$0x1, %xmm0, %xmm1 # xmm1 = xmm0[1,0]
@@ -423,6 +425,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movzbq	(%rsp,%rax), %rsi
                	movzbq	-0x10(%rbp,%rax), %rdi
+               	nopl	(%rax,%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
@@ -443,10 +446,10 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movzbq	(%rsp,%rax), %rsi
                	movzbq	0x40(%rsp,%rax), %rdi
-               	nopl	(%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x10, %eax
                	jl	<addr>
                	leaq	0x20(%rsp), %rax
@@ -467,7 +470,8 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nop
+               	vzeroupper
+               	nopw	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	vdivpd	%xmm4, %xmm0, %xmm1
@@ -513,6 +517,7 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movss	0x20(%rsp), %xmm1
@@ -548,17 +553,16 @@ Disassembly of section .text:
                	cmpl	$0x80, %eax
                	je	<addr>
                	movl	$0x14, %eax
-               	vzeroupper
                	leave
                	retq
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
+               	vmovapd	%xmm0, %xmm1
                	vxorpd	<rip>, %xmm1, %xmm1
                	vpermilpd	$0x1, %xmm0, %xmm2 # xmm2 = xmm0[1,0]
                	vxorpd	<rip>, %xmm2, %xmm2
                	movsd	%xmm1, (%rsp)
                	movsd	%xmm2, 0x8(%rsp)
                	leaq	-0x10(%rbp), %rcx
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
+               	vmovapd	%xmm0, %xmm1
                	vxorpd	<rip>, %xmm1, %xmm1
                	movsd	%xmm1, -0x10(%rbp)
                	vpermilpd	$0x1, %xmm0, %xmm0 # xmm0 = xmm0[1,0]
@@ -577,7 +581,7 @@ Disassembly of section .text:
                	movups	0x20(%rsp), %xmm0
                	movups	0x30(%rsp), %xmm1
                	vaddps	%xmm1, %xmm0, %xmm0
-               	vpermilps	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0,0,0]
+               	vmovaps	%xmm0, %xmm1
                	vmulss	<rip>, %xmm1, %xmm1
                	vmovd	%xmm1, %r11d
                	vmovd	%r11d, %xmm1
@@ -592,113 +596,100 @@ Disassembly of section .text:
                	vpermilps	$0x3, %xmm0, %xmm0 # xmm0 = xmm0[3,0,0,0]
                	vmulss	<rip>, %xmm0, %xmm0
                	vmovd	%xmm0, %r11d
-               	movapd	%xmm1, %xmm0
+               	vmovdqa	%xmm1, %xmm0
                	vpinsrd	$0x3, %r11d, %xmm0, %xmm0
                	movups	0x20(%rsp), %xmm1
                	vsubps	%xmm1, %xmm0, %xmm0
                	movups	%xmm0, (%rsp)
                	xorl	%eax, %eax
-               	movss	0x20(%rsp,%rax,4), %xmm0
+               	vmovss	0x20(%rsp,%rax,4), %xmm0
                	vaddss	0x30(%rsp,%rax,4), %xmm0, %xmm1
                	vfmsub231ss	<rip>, %xmm1, %xmm0 # xmm0 = (xmm1 * mem) - xmm0
-               	movss	%xmm0, -0x10(%rbp,%rax,4)
+               	vmovss	%xmm0, -0x10(%rbp,%rax,4)
                	incq	%rax
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax
                	movzbq	(%rsp,%rax), %rsi
                	movzbq	-0x10(%rbp,%rax), %rdi
-               	nopl	(%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	nopw	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x16, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x15, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x13, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x12, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x11, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x10, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xf, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xe, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xd, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xc, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xb, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xa, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x9, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x8, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x7, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x6, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x5, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x4, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x3, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x2, %eax
-               	vzeroupper
                	leave
                	retq
-               	movl	$0x1, %eax
                	vzeroupper
+               	movl	$0x1, %eax
                	leave
                	retq

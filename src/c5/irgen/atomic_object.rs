@@ -655,7 +655,7 @@ impl<'a> Walker<'a> {
         let addr = self.atomic_lvalue_addr(b, lhs, ty)?;
         if self.is_int128_value_ty(value_ty) {
             let operand = self.int128_rmw_operand(b, op, rhs, op_ty)?;
-            let signed = (value_ty & UNSIGNED_BIT) == 0;
+            let signed = !is_unsigned_ty(value_ty);
             let (_, new) = self.atomic_object_rmw(b, addr, ty, None, &mut |this, b, old| {
                 let a = this.int128_load(b, old);
                 let pair = this.int128_apply(b, op, a, &operand, op_ty, signed)?;

@@ -11,6 +11,23 @@ mod fenv;
 mod link;
 mod ssa;
 
+/// A guest value -- an address, a size, a count -- as a host index: its 64
+/// bits where the host's `usize` holds them, `usize::MAX` otherwise. A value
+/// past a 32-bit host's width so stays out of range, as it is on a 64-bit
+/// host, rather than aliasing its low bits. The interpreter converts every
+/// guest value it indexes with through it.
+#[inline]
+pub(crate) fn host_index(v: i64) -> usize {
+    host_index_u64(v as u64)
+}
+
+/// [`host_index`] of an unsigned guest value.
+#[inline]
+pub(crate) fn host_index_u64(v: u64) -> usize {
+    usize::try_from(v).unwrap_or(usize::MAX)
+}
+pub(crate) use ssa::{CtfeConfig, ctfe_mutable_objects, run_ctfe_agg_call, run_ctfe_call};
+
 /// Whether the VM prints each SSA instruction it executes to stderr --
 /// the function, the block and the instruction -- during `run`. Only
 /// honored under the `std` feature.
@@ -52,6 +69,8 @@ pub struct Vm<H: Host> {
     track_pointers: bool,
     /// The SVE vector length in bytes the run models.
     sve_vl_bytes: usize,
+    /// The bytes the guest memory may span; see [`Vm::with_memory_limit`].
+    memory_limit: u64,
     /// Base address (within `data`) of the thread-local block.
     /// `Inst::TlsAddr N` resolves to `tls_base + N`. The VM is
     /// single-threaded, so the per-thread isolation native
@@ -105,29 +124,13 @@ fn bind_interpreter_library(
         .map(|(pc, name)| (*pc, name.clone()))
         .collect();
     let to_call_ext = |inst: &mut Inst, binding_idx: i64| {
-        if let Inst::Call {
-            args,
-            fp_arg_mask,
-            low_word_args,
-            arg_widths,
-            fp_return,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } = inst
-        {
-            *inst = Inst::CallExt {
-                binding_idx,
-                args: core::mem::take(args),
-                fp_arg_mask: core::mem::take(fp_arg_mask),
-                low_word_args: *low_word_args,
-                arg_widths: core::mem::take(arg_widths),
-                fp_return: *fp_return,
-                arg_aggs: core::mem::take(arg_aggs),
-                ret_agg: *ret_agg,
-                ret_slot_local: *ret_slot_local,
-            };
+        if let Inst::Call { call, .. } = inst {
+            // A call through a binding carries no convention, fixed count or parts.
+            let mut call = core::mem::take(call);
+            call.fixed_args = 0;
+            call.callee_conv = Default::default();
+            call.parts = Vec::new();
+            *inst = Inst::CallExt { binding_idx, call };
         }
     };
     for f in funcs {
@@ -214,6 +217,7 @@ impl<H: Host> Vm<H> {
             args: Vec::new(),
             binding_names: linked.binding_names,
             track_pointers: false,
+            memory_limit: ssa::MEMORY_LIMIT,
             sve_vl_bytes: ssa::SVE_DEFAULT_VL_BYTES,
             tls_base: linked.tls_base,
             ssa_funcs,
@@ -253,6 +257,14 @@ impl<H: Host> Vm<H> {
         self
     }
 
+    /// Bound the guest memory -- static storage, stack and heap -- at
+    /// `bytes`: an allocation past it returns a null pointer, as one the
+    /// host cannot back does (C17 7.22.3). The default is 4 GiB.
+    pub fn with_memory_limit(mut self, bytes: u64) -> Self {
+        self.memory_limit = bytes;
+        self
+    }
+
     /// Model an SVE vector length of `bits`, a multiple of 128 from 128 to
     /// 2048 (Arm ARM, SVE vector length), for the whole run.
     pub fn with_sve_vector_bits(mut self, bits: usize) -> Self {
@@ -288,7 +300,7 @@ impl<H: Host> Vm<H> {
             self.entry_pc,
             &mut self.host,
             &self.args,
-            (self.track_pointers, self.sve_vl_bytes),
+            (self.track_pointers, self.sve_vl_bytes, self.memory_limit),
             self.trace == Trace::On,
             &self.init_pcs,
             &self.fini_pcs,

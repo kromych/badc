@@ -18,8 +18,6 @@ Disassembly of section .text:
                	ret
 
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	adrp	x0, <page>
@@ -37,7 +35,6 @@ Disassembly of section .text:
                	cmp	x1, x2
                	b.lo	<addr>
                	mov	x0, #0x1                // =1
-               	ldp	x29, x30, [sp], #0x10
                	ret
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
@@ -46,20 +43,10 @@ Disassembly of section .text:
                	cmp	x1, x2
                	b.hs	<addr>
                	mov	x0, #0x2                // =2
-               	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x3                // =3
-               	bl	<addr>
-               	cmp	w0, #0x8
-               	b.ne	<addr>
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	cbnz	w0, <addr>
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x3                // =3
-               	b	<addr>
+		...
 
 <first>:
                	add	x0, x0, #0x1

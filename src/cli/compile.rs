@@ -11,11 +11,24 @@ use super::options::SourceKind;
 /// Native-stack reservation shared by the driver thread and every
 /// `--jobs` compile worker. The parser caps nesting at `MAX_NEST_DEPTH`
 /// (512); at a measured ~33 KiB/level a debug build's deepest
-/// diagnosable unit needs ~24 MiB, so 64 MiB holds a cross-ISA margin.
+/// diagnosable unit needs ~24 MiB. An expression tree is capped at
+/// `MAX_EXPR_DEPTH` (65,536) levels, and the walk of an `int` sum, two
+/// levels a term, overflowed 64 MiB at 7,900 terms in a debug build on
+/// aarch64 and at 26,700 in a release one: 4.1 KiB a level and 270 MiB
+/// at the cap, so 1 GiB holds both with a cross-ISA margin.
 /// A worker must match the driver, else a deep unit overflows only
 /// under `--jobs`; the reservation is lazily committed, so resident
 /// stack stays at what the compile touches.
-pub(crate) const DRIVER_STACK_SIZE: usize = 64 * 1024 * 1024;
+pub(crate) const DRIVER_STACK_SIZE: usize = 1024 * 1024 * 1024;
+
+/// The reservations tried for the driver thread, largest first. A system
+/// that refuses the full one still compiles, its expression trees bounded
+/// to what the stack it gave holds (`fit_expr_depth_to_stack`).
+pub(crate) const DRIVER_STACKS: [usize; 3] = [DRIVER_STACK_SIZE, 256 << 20, 64 << 20];
+
+/// The reservation the driver thread got, which each worker takes too.
+pub(crate) static STACK_GRANTED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(DRIVER_STACK_SIZE);
 
 /// The `-D` list one translation unit preprocesses under. A `.S` has
 /// `__ASSEMBLER__` predefined, and a header shared with assembly gates its
@@ -31,17 +44,15 @@ pub(crate) fn tu_defines(kind: SourceKind, defines: &[(String, String)]) -> Vec<
     out
 }
 
-/// Worker-thread count for `count` independent units: `2*N` capped at
-/// the unit count, where N is `--jobs` or, absent it, the host's
-/// available parallelism. C99 leaves build parallelism to the
-/// implementation.
+/// Worker-thread count for `count` independent units: N capped at the
+/// unit count, where N is `--jobs` or the host's available parallelism.
 pub(crate) fn worker_count(jobs: Option<usize>, count: usize) -> usize {
     let n = jobs.unwrap_or_else(|| {
         std::thread::available_parallelism()
             .map(|p| p.get())
             .unwrap_or(1)
     });
-    n.saturating_mul(2).min(count).max(1)
+    n.min(count).max(1)
 }
 
 /// Per-invocation compile inputs shared across `--jobs` workers by
@@ -149,7 +160,7 @@ where
             let failed = &failed;
             let compile = &compile;
             std::thread::Builder::new()
-                .stack_size(DRIVER_STACK_SIZE)
+                .stack_size(STACK_GRANTED.load(Ordering::Relaxed))
                 .spawn_scoped(scope, move || {
                     while !failed.load(Ordering::Relaxed) {
                         let i = next.fetch_add(1, Ordering::Relaxed);
@@ -469,4 +480,21 @@ pub(crate) fn warn_dropped_link_pragmas(
         return Err(());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// `-jN` compiles at most N units at once and `-j1` one: the count was
+    /// `2 * N`, which left no option that asked for a sequential build of
+    /// two sources.
+    #[test]
+    fn jobs_bounds_the_units_compiled_at_once() {
+        use super::worker_count;
+        assert_eq!(worker_count(Some(1), 8), 1);
+        assert_eq!(worker_count(Some(3), 8), 3);
+        assert_eq!(worker_count(Some(16), 2), 2);
+        assert_eq!(worker_count(Some(4), 0), 1);
+        let host = std::thread::available_parallelism().map_or(1, |p| p.get());
+        assert_eq!(worker_count(None, usize::MAX), host);
+    }
 }

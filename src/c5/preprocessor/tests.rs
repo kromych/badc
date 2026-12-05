@@ -32,6 +32,35 @@ fn process_err(source: &str) -> String {
     }
 }
 
+/// A chain of function-like macros, each passing its parenthesized argument
+/// on: every `)` of the argument came from another macro of the chain and
+/// had a hide set of its own, merged again at each level, the cube of the
+/// chain (1,200 macros: 1.57 s, now 0.04 s). A union held by one of its
+/// operands is that operand, so the tokens come to share the invocation's
+/// set. The expansion is what it was, and the elements merged grow with the
+/// square of the chain.
+#[test]
+fn a_chain_of_macros_shares_its_hide_sets() {
+    let merged = |n: usize| {
+        let mut src = String::from("#define A0(x) x\n");
+        for k in 1..n {
+            src += &format!("#define A{k}(x) A{}((x) + {k})\n", k - 1);
+        }
+        src += &format!("int v = A{}(1);\n", n - 1);
+        super::expand::HS_MERGED.with(|c| c.set(0));
+        let out = process(&src);
+        let want: String = (0..n - 1).map(|_| "(").collect::<String>() + "1";
+        let got: String = out.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(got.contains(&format!("intv={want})+{}", n - 1)), "{out}");
+        super::expand::HS_MERGED.with(|c| c.get())
+    };
+    let (short, long) = (merged(40), merged(160));
+    assert!(
+        long <= 24 * short,
+        "{short} elements merged for 40 macros, {long} for 160"
+    );
+}
+
 #[test]
 fn if_signed_right_shift_is_arithmetic() {
     for e in ["(-2 >> 1) == -1", "(-1 >> 1) == -1", "(-8 >> 2) == -2"] {
@@ -1952,6 +1981,35 @@ fn unterminated_quote_stops_at_end_of_line() {
         .expect("output has a content line");
     assert_eq!(last, "\t.word (1<<0)", "{out}");
     assert!(!out.contains("64-bit image"), "comment leaked: {out}");
+}
+
+/// A chain of macros each naming the one before it twice doubles the
+/// tokens a link: forty links are 2^39 tokens. The expansion ran until the
+/// 32-bit index of its hideset arena wrapped, 14 s and 14 GB in, and a
+/// slice from it panicked. A line's expansion is bounded
+/// (`set_expansion_limit`, 2^24 by default) and refused past the bound;
+/// one within it expands as before.
+#[test]
+fn a_line_that_expands_past_the_token_bound_is_refused() {
+    let chain = |links: usize| {
+        let mut src = String::from("#define A0 x\n");
+        for k in 1..=links {
+            src += &format!("#define A{k} A{} A{}\n", k - 1, k - 1);
+        }
+        src + &format!("A{links}\n")
+    };
+    let run = |links: usize| {
+        let mut pp = Preprocessor::new("macos-aarch64", Target::MacOSAarch64, "0.1.0");
+        pp.set_expansion_limit(1 << 12);
+        pp.process(&chain(links)).map_err(|e| format!("{e}"))
+    };
+    let within = run(11).expect("within the bound");
+    let refused = run(40).expect_err("past the bound");
+    assert_eq!(within.matches('x').count(), 1 << 11);
+    assert!(
+        refused.contains("a macro expands to more than 4096 tokens"),
+        "{refused}"
+    );
 }
 
 /// The bound applies to the primitive: text after an unterminated quote
@@ -7104,4 +7162,57 @@ fn the_macos_deployment_target_is_spelled_as_clang_spells_it() {
             );
         }
     }
+}
+
+fn supplied(pairs: &[(&str, &[u8])]) -> alloc::collections::BTreeMap<String, Vec<u8>> {
+    (pairs.iter())
+        .map(|(path, body)| (path.to_string(), body.to_vec()))
+        .collect()
+}
+
+/// A supplied file resolves through the include search as one on disk
+/// does: beside the including file, in a `-I` directory, by any spelling
+/// of its path, which `#pragma once` takes as one file; `#embed` reads
+/// its bytes.
+#[test]
+fn supplied_files_resolve_through_the_include_search() {
+    let mut pp = Preprocessor::new("linux-x64", Target::LinuxX64, "0.1.0");
+    pp.set_files(&supplied(&[
+        ("lib/a.h", b"#include \"b.h\"\nint a;\n"),
+        ("lib/b.h", b"#pragma once\nint b;\n"),
+        ("inc/c.h", b"int c;\n"),
+        ("data.bin", &[0, 255]),
+    ]));
+    pp.add_search_path("inc");
+    let src = "#include \"lib/a.h\"\n#include \"./lib/../lib/b.h\"\n#include <c.h>\n#embed \"data.bin\"\n";
+    let out = pp.process(src).expect("preprocessor failed");
+    assert!(out.contains("int a;"), "{out}");
+    assert_eq!(out.matches("int b;").count(), 1, "{out}");
+    assert!(out.contains("int c;"), "{out}");
+    assert!(out.contains("0,255"), "{out}");
+}
+
+/// A supplied file's path matches without regard to case on a Windows
+/// target, whose filesystems do, and exactly elsewhere.
+#[test]
+fn supplied_files_match_case_where_the_target_does() {
+    for (name, target, found) in [
+        ("windows-x64", Target::WindowsX64, true),
+        ("linux-x64", Target::LinuxX64, false),
+    ] {
+        let mut pp = Preprocessor::new(name, target, "0.1.0");
+        pp.set_files(&supplied(&[("Inc/D.h", b"int d;\n")]));
+        let out = pp.process("#include \"inc/d.h\"\n");
+        assert_eq!(out.is_ok_and(|o| o.contains("int d;")), found, "{name}");
+    }
+}
+
+/// Files given to `CompileOptions::with_files` reach the preprocessor.
+#[test]
+fn compile_options_supply_files() {
+    let opts = crate::c5::compiler::CompileOptions::default()
+        .with_files(supplied(&[("v.h", b"#define V 7\n")]));
+    let src = String::from("#include \"v.h\"\nint x = V;\n");
+    let out = crate::c5::compiler::Compiler::preprocess(src, Target::LinuxX64, opts).expect("-E");
+    assert!(out.contains("int x = 7;"), "{out}");
 }

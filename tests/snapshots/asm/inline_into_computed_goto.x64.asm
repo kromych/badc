@@ -38,14 +38,15 @@ Disassembly of section .text:
                	movslq	(%rdi), %r8
                	movq	0x8(%rsp,%r8,8), %rdx
                	jmpq	*%rdx
-               	leaq	0x1(%rcx), %rdx
-               	movslq	(%rdi,%rcx,4), %rcx
-               	movq	(%rsi,%rcx,8), %rcx
-               	andq	$-0x4, %rcx
-               	addq	%rcx, %rax
-               	leaq	0x1(%rdx), %rcx
-               	movslq	(%rdi,%rdx,4), %rdx
-               	movq	0x8(%rsp,%rdx,8), %rdx
+               	leaq	0x1(%rcx), %r8
+               	movslq	(%rdi,%rcx,4), %rdx
+               	movq	(%rsi,%rdx,8), %rdx
+               	andq	$-0x4, %rdx
+               	addq	%rdx, %rax
+               	incq	%r8
+               	movslq	0x4(%rdi,%rcx,4), %rcx
+               	movq	0x8(%rsp,%rcx,8), %rdx
+               	movq	%r8, %rcx
                	jmpq	*%rdx
                	addq	%rax, %rax
                	leaq	0x1(%rcx), %r8

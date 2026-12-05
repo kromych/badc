@@ -42,8 +42,10 @@
 //! only this translation unit can reach. `Inst::ParamRef` is the
 //! parameter's entry value, so that range bounds every read of it.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use hashbrown::HashMap;
+
+use crate::c5::codegen::ssa::mem2reg::SuccGraph;
 
 use crate::c5::ir::{
     BinOp, BitCountOp, BlockId, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
@@ -66,7 +68,7 @@ pub(crate) const UNIVERSE: Range = Range {
 };
 
 impl Range {
-    fn exact(v: i64) -> Self {
+    pub(crate) fn exact(v: i64) -> Self {
         Range {
             lo: v as i128,
             hi: v as i128,
@@ -205,7 +207,7 @@ fn cmp_code(op: BinOp, narrow: bool) -> u32 {
 /// branch fact recorded for one read reach the other.
 struct Numbering {
     canon: Vec<ValueId>,
-    first: BTreeMap<Key, ValueId>,
+    first: HashMap<Key, ValueId>,
 }
 
 impl Numbering {
@@ -227,7 +229,7 @@ impl Numbering {
 fn value_numbers(func: &FunctionSsa) -> Numbering {
     let insts = func.insts.as_slice();
     let mut canon: Vec<ValueId> = (0..insts.len() as ValueId).collect();
-    let mut table: BTreeMap<Key, ValueId> = BTreeMap::new();
+    let mut table: HashMap<Key, ValueId> = HashMap::new();
     for i in 0..insts.len() {
         let c = |v: ValueId| canon.get(v as usize).copied().unwrap_or(v);
         // A 32-bit compare or division is another function of its operands.
@@ -522,7 +524,7 @@ pub(crate) fn extend_range(kind: LoadKind) -> Option<Range> {
 /// dominator-tree walk can drop a subtree's facts on the way back up.
 #[derive(Default)]
 struct Facts {
-    live: BTreeMap<Key, Range>,
+    live: HashMap<Key, Range>,
     undo: Vec<(Key, Option<Range>)>,
     /// Every load key holding a bound, possibly repeated and possibly
     /// stale, so a wipe visits the bounded load facts rather than the map.
@@ -1232,18 +1234,17 @@ fn edge_condition(func: &FunctionSsa, pred: BlockId, succ: BlockId) -> Option<(V
 
 /// The predecessor over whose edge alone `b` is entered. The entry block
 /// is entered at the function's start as well.
-fn sole_pred(preds: &[Vec<BlockId>], b: BlockId) -> Option<BlockId> {
-    match preds.get(b as usize).map(Vec::as_slice) {
-        Some(&[p]) if b != 0 => Some(p),
+fn sole_pred(graph: &SuccGraph, b: BlockId) -> Option<BlockId> {
+    match graph.preds_of(b) {
+        &[p] if b != 0 => Some(p as BlockId),
         _ => None,
     }
 }
 
 /// Dominator-tree entry / exit stamps per block, `u32::MAX` off the tree:
 /// `a` dominates `b` exactly when `tin[a] <= tin[b] && tout[b] <= tout[a]`.
-fn dom_stamps(func: &FunctionSsa) -> (Vec<u32>, Vec<u32>) {
-    let n = func.blocks.len();
-    let idom = crate::c5::codegen::ssa::mem2reg::dominators(func);
+fn dom_stamps(idom: &[BlockId]) -> (Vec<u32>, Vec<u32>) {
+    let n = idom.len();
     let mut children: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
     for (b, &d) in idom.iter().enumerate().take(n).skip(1) {
         if d != BlockId::MAX && (d as usize) != b {
@@ -1270,13 +1271,17 @@ fn dom_stamps(func: &FunctionSsa) -> (Vec<u32>, Vec<u32>) {
 }
 
 impl Guards {
-    fn new(func: &FunctionSsa, numbers: &Numbering, params: &[Range]) -> Self {
+    fn new(
+        func: &FunctionSsa,
+        (graph, idom): (&SuccGraph, &[BlockId]),
+        numbers: &Numbering,
+        params: &[Range],
+    ) -> Self {
         let n = func.blocks.len();
-        let preds = crate::c5::codegen::ssa::mem2reg::predecessors(func);
-        let (tin, tout) = dom_stamps(func);
+        let (tin, tout) = dom_stamps(idom);
         let mut on: hashbrown::HashMap<ValueId, Vec<(BlockId, Bound)>> = Default::default();
         for b in 0..n as BlockId {
-            let Some(p) = sole_pred(&preds, b) else {
+            let Some(p) = sole_pred(graph, b) else {
                 continue;
             };
             if tin[b as usize] == u32::MAX {
@@ -1326,6 +1331,12 @@ impl Ranges {
         Self::compute_assuming(func, params, &[])
     }
 
+    /// Whether these are the definition ranges `func` has as it stands,
+    /// for the debug checks of a pass that carries ranges across a step.
+    pub(crate) fn describe(&self, func: &FunctionSsa) -> bool {
+        self.def == Self::compute(func, &[]).def
+    }
+
     /// [`Self::compute`] with each value `assumed` names fitting its kind
     /// over operands that fit it: bounds of a defined execution only.
     pub(crate) fn compute_assuming(
@@ -1333,9 +1344,22 @@ impl Ranges {
         params: &[Range],
         assumed: &[Option<LoadKind>],
     ) -> Self {
+        let graph = SuccGraph::current(func);
+        let idom = crate::c5::codegen::ssa::mem2reg::dominators(func);
+        Self::compute_over(func, (&graph, &idom), params, assumed)
+    }
+
+    /// [`Self::compute_assuming`] over the function's successor graph and
+    /// dominator tree.
+    fn compute_over(
+        func: &FunctionSsa,
+        cfg: (&SuccGraph, &[BlockId]),
+        params: &[Range],
+        assumed: &[Option<LoadKind>],
+    ) -> Self {
         let numbers = value_numbers(func);
-        let guards = Guards::new(func, &numbers, params);
-        let def = settle(func, params, &numbers, &guards, assumed);
+        let guards = Guards::new(func, cfg, &numbers, params);
+        let def = settle(func, cfg.0, params, &numbers, &guards, assumed);
         Ranges {
             def,
             numbers,
@@ -1483,6 +1507,7 @@ pub(crate) fn counts_over_nonzero(func: &FunctionSsa) -> Vec<bool> {
 /// blocks it dominates, and re-executing the definition leaves them.
 fn settle(
     func: &FunctionSsa,
+    graph: &SuccGraph,
     params: &[Range],
     numbers: &Numbering,
     guards: &Guards,
@@ -1491,7 +1516,7 @@ fn settle(
     use alloc::collections::BinaryHeap;
     use core::cmp::Reverse;
     let n = func.insts.len();
-    let order = visit_order(func);
+    let order = visit_order(func, graph);
     let mut pos = alloc::vec![0u32; n];
     for (i, &v) in order.iter().enumerate() {
         pos[v as usize] = i as u32;
@@ -1726,9 +1751,9 @@ fn assumed_imm(inst: &Inst) -> Range {
 }
 
 /// Every value once: reachable blocks in reverse postorder, then the rest.
-fn visit_order(func: &FunctionSsa) -> Vec<ValueId> {
+fn visit_order(func: &FunctionSsa, graph: &SuccGraph) -> Vec<ValueId> {
     let n = func.insts.len();
-    let mut blocks = crate::c5::codegen::ssa::mem2reg::postorder(func);
+    let mut blocks = graph.postorder();
     blocks.reverse();
     let mut reached = alloc::vec![false; func.blocks.len()];
     for &b in &blocks {
@@ -1936,15 +1961,22 @@ fn held(facts: &Facts, def: &[Range], key: Key, v: ValueId) -> Range {
 /// Rewrite every comparison the dominating conditions settle. `params`
 /// is the entry range of each declared parameter, empty when none is
 /// known. Returns whether the function changed, so the caller's fixed
-/// point can re-run the branch fold and the prune on the result.
+/// point can re-run the branch fold and the prune on the result. A body
+/// the fold left unchanged under the same `params` is not walked again.
 pub(crate) fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
+    crate::c5::codegen::ssa::settled::unless_settled(func, "value_range", params, |f| {
+        fold(f, params)
+    })
+}
+
+fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
     let n = func.blocks.len();
     if n == 0 {
         return false;
     }
+    let graph = SuccGraph::current(func);
     let idom = crate::c5::codegen::ssa::mem2reg::dominators(func);
-    let preds = crate::c5::codegen::ssa::mem2reg::predecessors(func);
-    let ranges = Ranges::compute(func, params);
+    let ranges = Ranges::compute_over(func, (&graph, &idom), params, &[]);
     let (numbers, def) = (ranges.numbers, ranges.def);
     let canon = numbers.canon.as_slice();
     // Dominator-tree children, so the walk visits each block once with
@@ -1994,7 +2026,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
         // condition; with more than one predecessor the paths disagree,
         // and a joined-over path may have written the memory a load
         // fact describes.
-        if let Some(p) = sole_pred(&preds, b) {
+        if let Some(p) = sole_pred(&graph, b) {
             let holds = match func.blocks[p as usize].terminator {
                 Terminator::Bz {
                     target,
@@ -2205,20 +2237,22 @@ mod tests {
                 index: 0,
                 index_ext: IndexExt::None,
                 scale: 2,
+                disp: 0,
                 kind: LoadKind::I16,
                 abs_base: false,
             },
         ];
         let f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); 3],
-            f32_values: vec![false; 3],
-            insts,
+            f32_values: vec![false; 3].into(),
+            insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
-                terminator: Terminator::Return(1),
-                exit_acc: 1,
-            }],
+                terminator: Terminator::Return(Some(1)),
+            }]
+            .into(),
             ..FunctionSsa::default()
         };
         let r = def_ranges(&f, &[]);
@@ -2254,16 +2288,37 @@ mod tests {
         FunctionSsa {
             n_params,
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
-            insts,
+            f32_values: vec![false; n].into(),
+            insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n as u32,
-                terminator: Terminator::Return(crate::c5::ir::NO_VALUE),
-                exit_acc: 0,
-            }],
+                terminator: Terminator::Return(None),
+            }]
+            .into(),
             ..FunctionSsa::default()
         }
+    }
+
+    /// A fold that changes nothing is held as settled for the body, its
+    /// marks and the parameter ranges it read; a change to any of them
+    /// walks the body again.
+    #[test]
+    fn a_settled_body_is_walked_again_only_once_it_changes() {
+        let mut f = fresh(vec![Inst::Imm(1), Inst::Imm(2)], 0);
+        let settled = |f: &FunctionSsa, params: &[Range]| {
+            f.settled.holds("value_range", f.body_key(), params)
+        };
+        assert!(!run_one(&mut f, &[]));
+        assert!(settled(&f, &[]));
+        assert!(!run_one(&mut f, &[]));
+        assert!(!settled(&f, &[Range::exact(0)]));
+        f.cmp32 = vec![false, true].into();
+        assert!(!settled(&f, &[]));
+        assert!(!run_one(&mut f, &[]));
+        f.insts[1] = Inst::Imm(3);
+        assert!(!settled(&f, &[]));
     }
 
     /// `p >= 0` for a parameter read at a narrower width than the
@@ -2364,14 +2419,14 @@ mod tests {
             let n = insts.len() as u32;
             let block = |range: core::ops::Range<u32>, t: Terminator| Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: range,
                 terminator: t,
-                exit_acc: 0,
             };
             FunctionSsa {
                 inst_src: vec![crate::c5::ir::InstSrc::default(); n as usize],
-                f32_values: vec![false; n as usize],
-                insts,
+                f32_values: vec![false; n as usize].into(),
+                insts: insts.into(),
                 blocks: vec![
                     block(
                         0..3,
@@ -2381,9 +2436,10 @@ mod tests {
                             fall_through: 1,
                         },
                     ),
-                    block(3..3, Terminator::Return(crate::c5::ir::NO_VALUE)),
-                    block(3..n, Terminator::Return(n - 1)),
-                ],
+                    block(3..3, Terminator::Return(None)),
+                    block(3..n, Terminator::Return(Some(n - 1))),
+                ]
+                .into(),
                 ..FunctionSsa::default()
             }
         };
@@ -2516,14 +2572,14 @@ mod tests {
         let n = insts.len() as u32;
         let block = |range: core::ops::Range<u32>, t: Terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: t,
-            exit_acc: 0,
         };
         let mut f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); n as usize],
-            f32_values: vec![false; n as usize],
-            insts,
+            f32_values: vec![false; n as usize].into(),
+            insts: insts.into(),
             blocks: vec![
                 block(
                     0..4,
@@ -2533,9 +2589,10 @@ mod tests {
                         fall_through: 1,
                     },
                 ),
-                block(4..4, Terminator::Return(crate::c5::ir::NO_VALUE)),
-                block(4..n, Terminator::Return(n - 1)),
-            ],
+                block(4..4, Terminator::Return(None)),
+                block(4..n, Terminator::Return(Some(n - 1))),
+            ]
+            .into(),
             ..FunctionSsa::default()
         };
         run_one(&mut f, &[]);
@@ -2597,14 +2654,14 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, t: Terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: t,
-            exit_acc: 0,
         };
         let mut f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); 5],
-            f32_values: vec![false; 5],
-            insts,
+            f32_values: vec![false; 5].into(),
+            insts: insts.into(),
             blocks: vec![
                 block(0..1, Terminator::Jmp(1)),
                 block(
@@ -2617,8 +2674,9 @@ mod tests {
                 ),
                 block(3..4, Terminator::Jmp(3)),
                 block(4..5, Terminator::Jmp(1)),
-                block(5..5, Terminator::Return(crate::c5::ir::NO_VALUE)),
-            ],
+                block(5..5, Terminator::Return(None)),
+            ]
+            .into(),
             ..FunctionSsa::default()
         };
         assert!(run_one(&mut f, &[]), "the state's bounds must decide it");
@@ -2664,18 +2722,19 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, t: Terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: t,
-            exit_acc: 0,
         };
         let mut f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); 5],
-            f32_values: vec![false; 5],
-            insts,
+            f32_values: vec![false; 5].into(),
+            insts: insts.into(),
             blocks: vec![
                 block(0..1, Terminator::Jmp(1)),
                 block(1..5, Terminator::Jmp(1)),
-            ],
+            ]
+            .into(),
             ..FunctionSsa::default()
         };
         assert!(def_ranges(&f, &[])[1] == Range { lo: 0, hi: 0xff });
@@ -2714,15 +2773,15 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: Terminator::Jmp(1),
-            exit_acc: 0,
         };
         let f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); 4],
-            f32_values: vec![false; 4],
-            insts,
-            blocks: vec![block(0..1), block(1..4)],
+            f32_values: vec![false; 4].into(),
+            insts: insts.into(),
+            blocks: vec![block(0..1), block(1..4)].into(),
             ..FunctionSsa::default()
         };
         let def = def_ranges(&f, &[]);
@@ -2775,16 +2834,16 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: Terminator::Jmp(1),
-            exit_acc: 0,
         };
         let f = FunctionSsa {
             n_params: 1,
             inst_src: vec![crate::c5::ir::InstSrc::default(); 5],
-            f32_values: vec![false; 5],
-            insts,
-            blocks: vec![block(0..1), block(1..5)],
+            f32_values: vec![false; 5].into(),
+            insts: insts.into(),
+            blocks: vec![block(0..1), block(1..5)].into(),
             ..FunctionSsa::default()
         };
         let def = def_ranges(&f, &[]);
@@ -2830,15 +2889,15 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, t: Terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: t,
-            exit_acc: 0,
         };
         let mut f = FunctionSsa {
             n_params: 1,
             inst_src: vec![crate::c5::ir::InstSrc::default(); 7],
-            f32_values: vec![false; 7],
-            insts,
+            f32_values: vec![false; 7].into(),
+            insts: insts.into(),
             blocks: vec![
                 block(
                     0..2,
@@ -2848,9 +2907,10 @@ mod tests {
                         fall_through: 1,
                     },
                 ),
-                block(2..6, Terminator::Return(2)),
-                block(6..7, Terminator::Return(6)),
-            ],
+                block(2..6, Terminator::Return(Some(2))),
+                block(6..7, Terminator::Return(Some(6))),
+            ]
+            .into(),
             ..FunctionSsa::default()
         };
         run_one(&mut f, &[]);
@@ -2993,19 +3053,19 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
-            exit_acc: crate::c5::ir::NO_VALUE,
         };
         let mut cmp32 = vec![false; insts.len()];
         cmp32[4] = raw;
         FunctionSsa {
             n_params: 2,
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: vec![false; insts.len()],
-            cmp32,
-            div32: Vec::new(),
-            insts,
+            f32_values: vec![false; insts.len()].into(),
+            cmp32: cmp32.into(),
+            div32: Vec::new().into(),
+            insts: insts.into(),
             blocks: vec![
                 block(0..2, Terminator::Jmp(1)),
                 block(
@@ -3017,8 +3077,9 @@ mod tests {
                     },
                 ),
                 block(5..7, Terminator::Jmp(1)),
-                block(7..7, Terminator::Return(crate::c5::ir::NO_VALUE)),
-            ],
+                block(7..7, Terminator::Return(None)),
+            ]
+            .into(),
             ..FunctionSsa::default()
         }
     }
@@ -3122,7 +3183,7 @@ mod tests {
         assert!(r.def(3) == INT, "the instance ahead of the branch");
         // Read at 64 bits the same comparison bounds the value.
         let mut f = counted(wide, Inst::Imm(1000), BinOp::Lt, step_by(1), true);
-        f.cmp32 = Vec::new();
+        f.cmp32 = Vec::new().into();
         assert!(Ranges::compute(&f, &[]).at(2, 2).hi == 999);
     }
 
@@ -3153,15 +3214,15 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
-            exit_acc: crate::c5::ir::NO_VALUE,
         };
         let f = FunctionSsa {
             n_params: 2,
             inst_src: vec![crate::c5::ir::InstSrc::default(); 6],
-            f32_values: vec![false; 6],
-            insts,
+            f32_values: vec![false; 6].into(),
+            insts: insts.into(),
             blocks: vec![
                 block(
                     0..3,
@@ -3172,8 +3233,9 @@ mod tests {
                     },
                 ),
                 block(3..5, Terminator::Jmp(2)),
-                block(5..6, Terminator::Return(crate::c5::ir::NO_VALUE)),
-            ],
+                block(5..6, Terminator::Return(None)),
+            ]
+            .into(),
             ..FunctionSsa::default()
         };
         let r = Ranges::compute(&f, &[]);
@@ -3224,9 +3286,9 @@ mod tests {
             ];
             let block = |range: core::ops::Range<u32>, terminator| Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: range,
                 terminator,
-                exit_acc: crate::c5::ir::NO_VALUE,
             };
             let branch = |cond, target, fall_through| Terminator::Bnz {
                 cond,
@@ -3236,15 +3298,16 @@ mod tests {
             FunctionSsa {
                 n_params: 2,
                 inst_src: vec![crate::c5::ir::InstSrc::default(); 8],
-                f32_values: vec![false; 8],
-                insts,
+                f32_values: vec![false; 8].into(),
+                insts: insts.into(),
                 blocks: vec![
                     block(0..3, Terminator::Jmp(1)),
                     block(3..6, branch(5, 2, 4)),
                     block(6..7, branch(1, 1, 3)),
                     block(7..8, Terminator::Jmp(1)),
-                    block(8..8, Terminator::Return(crate::c5::ir::NO_VALUE)),
-                ],
+                    block(8..8, Terminator::Return(None)),
+                ]
+                .into(),
                 ..FunctionSsa::default()
             }
         };
@@ -3489,15 +3552,15 @@ mod tests {
             ];
             let block = |range: core::ops::Range<u32>, t: Terminator| Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: range,
                 terminator: t,
-                exit_acc: 0,
             };
             FunctionSsa {
                 n_params: 1,
                 inst_src: vec![crate::c5::ir::InstSrc::default(); 5],
-                f32_values: vec![false; 5],
-                insts,
+                f32_values: vec![false; 5].into(),
+                insts: insts.into(),
                 blocks: vec![
                     block(
                         0..4,
@@ -3507,9 +3570,10 @@ mod tests {
                             fall_through: 2,
                         },
                     ),
-                    block(4..5, Terminator::Return(4)),
-                    block(4..4, Terminator::Return(crate::c5::ir::NO_VALUE)),
-                ],
+                    block(4..5, Terminator::Return(Some(4))),
+                    block(4..4, Terminator::Return(None)),
+                ]
+                .into(),
                 ..FunctionSsa::default()
             }
         };
@@ -3556,15 +3620,15 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, t: Terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: t,
-            exit_acc: 0,
         };
         let mut f = FunctionSsa {
             n_params: 1,
             inst_src: vec![crate::c5::ir::InstSrc::default(); 3],
-            f32_values: vec![false; 3],
-            insts,
+            f32_values: vec![false; 3].into(),
+            insts: insts.into(),
             blocks: vec![
                 block(
                     0..2,
@@ -3574,9 +3638,10 @@ mod tests {
                         fall_through: 2,
                     },
                 ),
-                block(2..2, Terminator::Return(crate::c5::ir::NO_VALUE)),
-                block(2..3, Terminator::Return(2)),
-            ],
+                block(2..2, Terminator::Return(None)),
+                block(2..3, Terminator::Return(Some(2))),
+            ]
+            .into(),
             ..FunctionSsa::default()
         };
         run_one(&mut f, &[]);
@@ -3661,9 +3726,9 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
-            exit_acc: crate::c5::ir::NO_VALUE,
         };
         let mut f = fresh(insts, 1);
         f.blocks = vec![
@@ -3675,7 +3740,7 @@ mod tests {
                     fall_through: 2,
                 },
             ),
-            block(2..3, Terminator::Return(2)),
+            block(2..3, Terminator::Return(Some(2))),
             block(
                 3..3,
                 Terminator::Bz {
@@ -3684,8 +3749,9 @@ mod tests {
                     fall_through: 3,
                 },
             ),
-            block(3..3, Terminator::Return(crate::c5::ir::NO_VALUE)),
-        ];
+            block(3..3, Terminator::Return(None)),
+        ]
+        .into();
         assert!(Ranges::compute(&f, &[]).at(0, 0).is_universe());
         // b2 is entered with `v1 == 0`, so its branch folds; b0's stays.
         run_one(&mut f, &[]);
@@ -3735,9 +3801,9 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
-            exit_acc: crate::c5::ir::NO_VALUE,
         };
         let branch = |cond, target, fall_through| Terminator::Bnz {
             cond,
@@ -3748,11 +3814,12 @@ mod tests {
         f.blocks = vec![
             block(0..1, Terminator::Jmp(1)),
             block(2..4, branch(3, 2, 4)),
-            block(6..6, Terminator::Return(crate::c5::ir::NO_VALUE)),
-            block(1..2, Terminator::Return(1)),
+            block(6..6, Terminator::Return(None)),
+            block(1..2, Terminator::Return(Some(1))),
             block(4..5, branch(4, 2, 5)),
             block(5..6, branch(5, 3, 2)),
-        ];
+        ]
+        .into();
         run_one(&mut f, &[]);
         assert!(
             matches!(f.insts[4], Inst::BinopI { op: BinOp::Lt, .. }),
@@ -3807,7 +3874,7 @@ mod tests {
                 ],
                 2,
             );
-            f.div32 = vec![false; f.insts.len()];
+            f.div32 = vec![false; f.insts.len()].into();
             f.div32[5] = div32;
             def_ranges(&f, &[])[7]
         };
@@ -3857,12 +3924,12 @@ mod tests {
         ];
         let block = |range: core::ops::Range<u32>| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator: Terminator::Jmp(1),
-            exit_acc: 0,
         };
         let mut f = fresh(insts, 1);
-        f.blocks = vec![block(0..2), block(2..7)];
+        f.blocks = vec![block(0..2), block(2..7)].into();
         // 11 % 6 and -11 % 6.
         let r = def_ranges(&f, &[])[6];
         assert!(r.contains(Range { lo: -5, hi: 5 }), "{r:?}");
@@ -3906,7 +3973,7 @@ mod tests {
             ],
             2,
         );
-        f.div32 = vec![false, false, false, false, false, true];
+        f.div32 = vec![false, false, false, false, false, true].into();
         // 0xffffffff / 1 for v0 = 0xffffffff << 31, v2 = 1.
         let q = def_ranges(&f, &[])[5];
         assert!(

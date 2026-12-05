@@ -323,9 +323,9 @@ Disassembly of section .text:
                	uqrshl	v2.8b, v2.8b, v3.8b
                	stur	d2, [x29, #-0xf0]
                	ldr	q2, [sp, #0x1b0]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	ldr	q3, [sp, #0x1a0]
-               	mov	d5, v3.d[0]
+               	fmov	d5, d3
                	sqrshl	v4.4h, v4.4h, v5.4h
                	stur	d4, [x29, #-0xe8]
                	uqrshl	v2.8h, v2.8h, v3.8h
@@ -336,8 +336,8 @@ Disassembly of section .text:
                	uqrshl	v1.2s, v2.2s, v1.2s
                	stur	d1, [x29, #-0xe0]
                	ldr	q1, [sp, #0x180]
-               	mov	d2, v1.d[0]
-               	mov	d3, v0.d[0]
+               	fmov	d2, d1
+               	fmov	d3, d0
                	sqrshl	d2, d2, d3
                	stur	d2, [x29, #-0xd8]
                	uqrshl	v1.2d, v1.2d, v0.2d
@@ -556,7 +556,7 @@ Disassembly of section .text:
                	sub	x21, x29, #0xd0
                	stur	d1, [x29, #-0xd0]
                	ldr	q16, [sp, #0x170]
-               	mov	d1, v16.d[0]
+               	fmov	d1, d16
                	fcvtxn	v2.2s, v0.2d
                	mov	v1.d[1], v2.d[0]
                	str	q1, [sp, #0x70]
@@ -692,7 +692,7 @@ Disassembly of section .text:
                	sub	x2, x29, #0x260
                	str	q1, [sp, #0x80]
                	ldr	q1, [sp, #0x1b0]
-               	mov	d2, v1.d[0]
+               	fmov	d2, d1
                	cls	v2.4h, v2.4h
                	stur	d2, [x29, #-0xb0]
                	ldr	q16, [sp, #0x190]
@@ -702,12 +702,12 @@ Disassembly of section .text:
                	eor	v0.16b, v0.16b, v17.16b
                	str	q0, [sp, #0xa0]
                	ldr	q0, [sp, #0x180]
-               	mov	d3, v0.d[0]
+               	fmov	d3, d0
                	ldr	q2, [sp, #0x160]
                	mov	d4, v2.d[1]
                	eor	v3.8b, v3.8b, v4.8b
                	stur	d3, [x29, #-0xa8]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	ldr	q3, [sp, #0x1a0]
                	mov	d5, v3.d[1]
                	eor	v4.8b, v4.8b, v5.8b

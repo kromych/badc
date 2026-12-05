@@ -53,7 +53,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rax # <addr>
                	movq	%rax, <rip> # <addr>
                	callq	<addr>
-               	movl	%eax, <rip> # <addr>
+               	movl	$0x1, <rip> # <addr>
                	leaq	<rip>, %rax # <addr>
                	movq	%rax, <rip> # <addr>
                	movl	<rip>, %eax # <addr>

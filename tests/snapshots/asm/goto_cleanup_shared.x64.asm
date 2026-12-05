@@ -129,63 +129,6 @@ Disassembly of section .text:
                	movq	%rcx, %rax
                	retq
 
-<lists>:
-               	cmpl	$0x1, %edi
-               	jne	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	movslq	<rip>, %rcx # <addr>
-               	leaq	0x1(%rcx), %rdx
-               	movl	%edx, <rip> # <addr>
-               	movb	$0x61, (%rax,%rcx)
-               	movslq	<rip>, %rcx # <addr>
-               	movb	$0x0, (%rax,%rcx)
-               	leaq	<rip>, %rax # <addr>
-               	movslq	<rip>, %rcx # <addr>
-               	leaq	0x1(%rcx), %rdx
-               	movl	%edx, <rip> # <addr>
-               	movb	$0x7c, (%rax,%rcx)
-               	movslq	<rip>, %rcx # <addr>
-               	movb	$0x0, (%rax,%rcx)
-               	retq
-               	cmpl	$0x2, %edi
-               	jne	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	movslq	<rip>, %rcx # <addr>
-               	leaq	0x1(%rcx), %rdx
-               	movl	%edx, <rip> # <addr>
-               	movb	$0x62, (%rax,%rcx)
-               	movslq	<rip>, %rcx # <addr>
-               	movb	$0x0, (%rax,%rcx)
-               	movslq	<rip>, %rcx # <addr>
-               	leaq	0x1(%rcx), %rdx
-               	movl	%edx, <rip> # <addr>
-               	movb	$0x61, (%rax,%rcx)
-               	movslq	<rip>, %rcx # <addr>
-               	movb	$0x0, (%rax,%rcx)
-               	jmp	<addr>
-               	cmpl	$0x3, %edi
-               	je	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	movslq	<rip>, %rcx # <addr>
-               	leaq	0x1(%rcx), %rdx
-               	movl	%edx, <rip> # <addr>
-               	movb	$0x2d, (%rax,%rcx)
-               	movslq	<rip>, %rcx # <addr>
-               	movb	$0x0, (%rax,%rcx)
-               	movslq	<rip>, %rcx # <addr>
-               	leaq	0x1(%rcx), %rdx
-               	movl	%edx, <rip> # <addr>
-               	movb	$0x62, (%rax,%rcx)
-               	movslq	<rip>, %rcx # <addr>
-               	movb	$0x0, (%rax,%rcx)
-               	movslq	<rip>, %rcx # <addr>
-               	leaq	0x1(%rcx), %rdx
-               	movl	%edx, <rip> # <addr>
-               	movb	$0x61, (%rax,%rcx)
-               	movslq	<rip>, %rcx # <addr>
-               	movb	$0x0, (%rax,%rcx)
-               	jmp	<addr>
-
 <vla>:
                	pushq	%rbp
                	movq	%rsp, %rbp
@@ -262,7 +205,7 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbx
+               	pushq	%rax
                	xorl	%edi, %edi
                	callq	<addr>
                	movl	<rip>, %ecx # <addr>
@@ -726,125 +669,194 @@ Disassembly of section .text:
                	movsbq	(%rsi,%rax), %rcx
                	testq	%rcx, %rcx
                	jne	<addr>
-               	leaq	<rip>, %rbx # <addr>
-               	movsbq	(%rbx,%rax), %rcx
+               	leaq	<rip>, %rcx # <addr>
+               	movsbq	(%rcx,%rax), %rsi
                	movsbq	(%rdx,%rax), %rax
-               	cmpl	%eax, %ecx
-               	sete	%cl
-               	movzbq	%cl, %rcx
+               	cmpl	%eax, %esi
+               	sete	%dl
+               	movzbq	%dl, %rdx
                	movl	<rip>, %eax # <addr>
                	incq	%rax
                	movl	%eax, <rip> # <addr>
-               	testl	%ecx, %ecx
-               	jne	<addr>
-               	cmpl	$0x0, <rip> # <addr>
-               	jne	<addr>
-               	movl	%eax, <rip> # <addr>
-               	xorl	%edi, %edi
-               	movl	%edi, <rip> # <addr>
-               	movb	%dil, <rip> # <addr>
-               	callq	<addr>
-               	leaq	<rip>, %rdx
-               	xorl	%eax, %eax
-               	movsbq	(%rbx,%rax), %rcx
-               	testq	%rcx, %rcx
-               	je	<addr>
-               	movsbq	(%rdx,%rax), %rsi
-               	nopw	(%rax,%rax)
-               	cmpl	%esi, %ecx
-               	jne	<addr>
-               	incq	%rax
-               	movsbq	(%rbx,%rax), %rcx
-               	testq	%rcx, %rcx
-               	jne	<addr>
-               	leaq	<rip>, %rbx # <addr>
-               	movsbq	(%rbx,%rax), %rcx
-               	movsbq	(%rdx,%rax), %rax
-               	cmpl	%eax, %ecx
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
-               	testl	%ecx, %ecx
+               	testl	%edx, %edx
                	jne	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	jne	<addr>
                	movl	%eax, <rip> # <addr>
                	movl	$0x0, <rip> # <addr>
                	movb	$0x0, <rip> # <addr>
-               	movl	$0x1, %edi
-               	callq	<addr>
-               	leaq	<rip>, %rdx
+               	movslq	<rip>, %rax # <addr>
+               	leaq	0x1(%rax), %rdx
+               	movl	%edx, <rip> # <addr>
+               	movb	$0x2d, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	movb	$0x0, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	leaq	0x1(%rax), %rdx
+               	movl	%edx, <rip> # <addr>
+               	movb	$0x62, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	movb	$0x0, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	leaq	0x1(%rax), %rdx
+               	movl	%edx, <rip> # <addr>
+               	movb	$0x61, (%rcx,%rax)
+               	movslq	<rip>, %rdx # <addr>
                	xorl	%eax, %eax
-               	movsbq	(%rbx,%rax), %rcx
+               	movb	%al, (%rcx,%rdx)
+               	leaq	<rip>, %rdx # <addr>
+               	movslq	<rip>, %rcx # <addr>
+               	leaq	0x1(%rcx), %rsi
+               	movl	%esi, <rip> # <addr>
+               	movb	$0x7c, (%rdx,%rcx)
+               	movslq	<rip>, %rcx # <addr>
+               	movb	%al, (%rdx,%rcx)
+               	leaq	<rip>, %rsi
+               	movsbq	(%rdx,%rax), %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	movsbq	(%rdx,%rax), %rsi
-               	cmpl	%esi, %ecx
+               	movsbq	(%rsi,%rax), %rdi
+               	nopl	(%rax)
+               	cmpl	%edi, %ecx
                	jne	<addr>
                	incq	%rax
-               	movsbq	(%rbx,%rax), %rcx
+               	movsbq	(%rdx,%rax), %rcx
                	testq	%rcx, %rcx
                	jne	<addr>
-               	leaq	<rip>, %rbx # <addr>
-               	movsbq	(%rbx,%rax), %rcx
-               	movsbq	(%rdx,%rax), %rax
-               	cmpl	%eax, %ecx
-               	sete	%cl
-               	movzbq	%cl, %rcx
+               	leaq	<rip>, %rcx # <addr>
+               	movsbq	(%rcx,%rax), %rdx
+               	movsbq	(%rsi,%rax), %rax
+               	cmpl	%eax, %edx
+               	sete	%dl
+               	movzbq	%dl, %rdx
                	movl	<rip>, %eax # <addr>
                	incq	%rax
                	movl	%eax, <rip> # <addr>
-               	testl	%ecx, %ecx
+               	testl	%edx, %edx
+               	jne	<addr>
+               	cmpl	$0x0, <rip> # <addr>
+               	jne	<addr>
+               	movl	%eax, <rip> # <addr>
+               	xorl	%eax, %eax
+               	movl	%eax, <rip> # <addr>
+               	movb	%al, <rip> # <addr>
+               	movslq	<rip>, %rdx # <addr>
+               	leaq	0x1(%rdx), %rsi
+               	movl	%esi, <rip> # <addr>
+               	movb	$0x61, (%rcx,%rdx)
+               	movslq	<rip>, %rdx # <addr>
+               	movb	%al, (%rcx,%rdx)
+               	movslq	<rip>, %rdx # <addr>
+               	leaq	0x1(%rdx), %rsi
+               	movl	%esi, <rip> # <addr>
+               	movb	$0x7c, (%rcx,%rdx)
+               	movslq	<rip>, %rdx # <addr>
+               	movb	%al, (%rcx,%rdx)
+               	leaq	<rip>, %rdx
+               	leaq	<rip>, %rsi # <addr>
+               	movsbq	(%rsi,%rax), %rcx
+               	testq	%rcx, %rcx
+               	je	<addr>
+               	movsbq	(%rdx,%rax), %rdi
+               	cmpl	%edi, %ecx
+               	jne	<addr>
+               	incq	%rax
+               	movsbq	(%rsi,%rax), %rcx
+               	testq	%rcx, %rcx
+               	jne	<addr>
+               	leaq	<rip>, %rcx # <addr>
+               	movsbq	(%rcx,%rax), %rsi
+               	movsbq	(%rdx,%rax), %rax
+               	cmpl	%eax, %esi
+               	sete	%dl
+               	movzbq	%dl, %rdx
+               	movl	<rip>, %eax # <addr>
+               	incq	%rax
+               	movl	%eax, <rip> # <addr>
+               	testl	%edx, %edx
                	jne	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	jne	<addr>
                	movl	%eax, <rip> # <addr>
                	movl	$0x0, <rip> # <addr>
                	movb	$0x0, <rip> # <addr>
-               	movl	$0x2, %edi
-               	callq	<addr>
-               	leaq	<rip>, %rdx
+               	movslq	<rip>, %rax # <addr>
+               	leaq	0x1(%rax), %rdx
+               	movl	%edx, <rip> # <addr>
+               	movb	$0x62, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	movb	$0x0, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	leaq	0x1(%rax), %rdx
+               	movl	%edx, <rip> # <addr>
+               	movb	$0x61, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	movb	$0x0, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	leaq	0x1(%rax), %rdx
+               	movl	%edx, <rip> # <addr>
+               	movb	$0x7c, (%rcx,%rax)
+               	movslq	<rip>, %rdx # <addr>
                	xorl	%eax, %eax
-               	movsbq	(%rbx,%rax), %rcx
+               	movb	%al, (%rcx,%rdx)
+               	leaq	<rip>, %rdx
+               	leaq	<rip>, %rsi # <addr>
+               	movsbq	(%rsi,%rax), %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	movsbq	(%rdx,%rax), %rsi
-               	cmpl	%esi, %ecx
+               	movsbq	(%rdx,%rax), %rdi
+               	cmpl	%edi, %ecx
                	jne	<addr>
                	incq	%rax
-               	movsbq	(%rbx,%rax), %rcx
+               	movsbq	(%rsi,%rax), %rcx
                	testq	%rcx, %rcx
                	jne	<addr>
-               	leaq	<rip>, %rbx # <addr>
-               	movsbq	(%rbx,%rax), %rcx
+               	leaq	<rip>, %rcx # <addr>
+               	movsbq	(%rcx,%rax), %rsi
                	movsbq	(%rdx,%rax), %rax
-               	cmpl	%eax, %ecx
-               	sete	%cl
-               	movzbq	%cl, %rcx
+               	cmpl	%eax, %esi
+               	sete	%dl
+               	movzbq	%dl, %rdx
                	movl	<rip>, %eax # <addr>
                	incq	%rax
                	movl	%eax, <rip> # <addr>
-               	testl	%ecx, %ecx
+               	testl	%edx, %edx
                	jne	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	jne	<addr>
                	movl	%eax, <rip> # <addr>
                	movl	$0x0, <rip> # <addr>
                	movb	$0x0, <rip> # <addr>
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	leaq	<rip>, %rdx
+               	movslq	<rip>, %rax # <addr>
+               	leaq	0x1(%rax), %rdx
+               	movl	%edx, <rip> # <addr>
+               	movb	$0x62, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	movb	$0x0, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	leaq	0x1(%rax), %rdx
+               	movl	%edx, <rip> # <addr>
+               	movb	$0x61, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	movb	$0x0, (%rcx,%rax)
+               	movslq	<rip>, %rax # <addr>
+               	leaq	0x1(%rax), %rdx
+               	movl	%edx, <rip> # <addr>
+               	movb	$0x7c, (%rcx,%rax)
+               	movslq	<rip>, %rdx # <addr>
                	xorl	%eax, %eax
-               	movsbq	(%rbx,%rax), %rcx
+               	movb	%al, (%rcx,%rdx)
+               	leaq	<rip>, %rdx
+               	leaq	<rip>, %rsi # <addr>
+               	movsbq	(%rsi,%rax), %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	movsbq	(%rdx,%rax), %rsi
-               	cmpl	%esi, %ecx
+               	movsbq	(%rdx,%rax), %rdi
+               	cmpl	%edi, %ecx
                	jne	<addr>
                	incq	%rax
-               	movsbq	(%rbx,%rax), %rcx
+               	movsbq	(%rsi,%rax), %rcx
+               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	leaq	<rip>, %rcx # <addr>
@@ -886,7 +898,6 @@ Disassembly of section .text:
                	jne	<addr>
                	incq	%rax
                	movsbq	(%rsi,%rax), %rcx
-               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	leaq	<rip>, %rcx # <addr>
@@ -947,5 +958,5 @@ Disassembly of section .text:
                	movl	$0x0, <rip> # <addr>
                	movb	$0x0, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
-               	popq	%rbx
+               	popq	%r11
                	retq

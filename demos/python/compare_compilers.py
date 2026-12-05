@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -71,8 +73,10 @@ def _compile_job(job):
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
                        errors="replace", timeout=300)
     if r.returncode != 0:
-        tail = ((r.stderr or r.stdout).strip().splitlines() or ["rc%d" % r.returncode])[-1]
-        return (obj, tail[:200])
+        # The first errors name the cause; the summary line only counts them.
+        said = (r.stderr or r.stdout).strip().splitlines()
+        errors = [line for line in said if "error:" in line][:3]
+        return (obj, " | ".join(errors or said[-1:] or ["rc%d" % r.returncode])[:600])
     return (obj, None)
 
 
@@ -134,6 +138,27 @@ def _bench_interleaved(legs: list, env: dict) -> dict:
     return times
 
 
+def drop_unsupported_statx(cc: str, log) -> None:
+    """Undefine the `struct statx` member macros the committed pyconfig.h
+    claims and the reference compiler's system headers do not declare.
+    pyconfig.h was configured on one host; a host with older kernel headers
+    lacks newer members and their STATX_* masks, which posixmodule.c names
+    under those macros (the ubuntu-24.04-arm runner lacks
+    STATX_DIO_READ_ALIGN). Both legs build the configuration that results,
+    so the comparison stays like for like."""
+    pc = SRC / "pyconfig.h"
+    text = pc.read_text()
+    with tempfile.TemporaryDirectory() as d:
+        probe = Path(d) / "probe.c"
+        for macro, member in re.findall(r"#define (HAVE_STRUCT_STATX_STX_(\w+)) 1\n", text):
+            probe.write_text("#define _GNU_SOURCE\n#include <sys/stat.h>\n"
+                             f"int f(struct statx *s) {{ return (int)sizeof s->stx_{member.lower()}; }}\n")
+            if subprocess.run([cc, "-fsyntax-only", str(probe)], capture_output=True).returncode:
+                text = text.replace(f"#define {macro} 1\n", f"/* #undef {macro} */\n")
+                log(f"compare: {macro} undefined, which the host headers lack")
+    pc.write_text(text)
+
+
 def build_with(cc_kind: str, cc: str, target: str, entries, opt: bool, out: Path, log):
     out.mkdir(parents=True, exist_ok=True)
     # Re-enable only HAVE_* header-presence macros badc undefines for lack of a
@@ -189,6 +214,9 @@ def main(argv=None) -> int:
     resolve = {"badc": build.badc_path,
                "clang": lambda: shutil.which("clang"),
                "cl": lambda: shutil.which("cl")}
+    clang = resolve["clang"]() if "clang" in args.cc else None
+    if clang and sys.platform.startswith("linux"):
+        drop_unsupported_statx(clang, log)
     rows = []
     env = dict(os.environ, PYTHONHOME=str(SRC), PYTHONPATH=str(SRC / "Lib"))
     for kind in [c.strip() for c in args.cc.split(",") if c.strip()]:

@@ -1,7 +1,6 @@
 /* `.ascii` / `.asciz` / `.string` operand lists: operands are separated by
  * commas, adjacent literals within one operand concatenate, and `.asciz` /
- * `.string` terminate each operand while `.ascii` terminates none. The
- * expected bytes are GNU as output for the same directives. */
+ * `.string` terminate each operand while `.ascii` terminates none. */
 
 #include <string.h>
 

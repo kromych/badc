@@ -1,4 +1,4 @@
-/* GNU as directive forms a file-scope asm section admits: `.rept` inside a
+/* Assembler directive forms a file-scope asm section admits: `.rept` inside a
  * `.macro` body and at section scope, the space-separated `.type` spelling,
  * and a `.set` naming a location difference that `.size` and a `.long` then
  * consume. The section holds data only, so one form serves both

@@ -665,13 +665,14 @@ fn lldb_backtrace_has_no_duplicate_caller_frame() {
 /// the return lands in the calling `fib` with the returned value.
 #[test]
 fn lldb_steps_out_of_a_return_ahead_of_the_frame() {
-    // Kept out of its own recursive calls, so each call is one frame.
+    // Kept out of its own recursive calls, so each call is one frame; the
+    // argument is not a constant, so the call is not evaluated at compile time.
     const SRC: &str = r#"
         __attribute__((noinline)) long fib(int n) {
             if (n < 2) return n;
             return fib(n - 1) + fib(n - 2);
         }
-        int main(void) { return (int)fib(5); }
+        int main(int argc, char **argv) { (void)argv; return (int)fib(argc + 4); }
         "#;
     let program = Compiler::new(super::with_prelude(SRC))
         .compile()

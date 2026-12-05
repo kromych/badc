@@ -15,14 +15,7 @@ Disassembly of section .text:
 
 <main>:
                	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	add	x1, x0, #0x3
-               	sub	x1, x1, x0
-               	cmp	x1, #0x3
-               	b.eq	<addr>
-               	mov	x0, #0x15               // =21
-               	ret
                	mov	x1, #0x2a               // =42
-               	str	w1, [x0]
+               	str	w1, [x0, #0x20]
                	mov	x0, #0x0                // =0
                	ret

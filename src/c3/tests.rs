@@ -1,0 +1,4210 @@
+//! Unit and end-to-end tests for the C3 frontend.
+
+use super::*;
+use crate::c3::lexer::lex;
+use crate::c3::token::TokenKind;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+#[test]
+fn lexer_comments_literals_and_ident_classes() {
+    let src = r#"
+        /* outer /* nested */ still outer */
+        <* doc comment *>
+        module demo::sub;
+        const int MAX_VAL = 1_000u64;
+        struct Point { double x; }
+        fn int main() {
+            String raw = `hello\nworld`;
+            char[2] hx = x"dead";
+            char[3] b64 = b64"YWJj";
+            int v = 0x1a_2b + 0b1010 + 0o17;
+            double f = 1.5e2 + 0x1.8p+1;
+            $typeof(v) $ct = 1;
+            @my_macro(#expr, $$sqrt(4.0));
+            return 0;
+        }
+    "#;
+    let toks = lex(src).expect("lex ok");
+    assert!(
+        toks.iter()
+            .any(|t| matches!(&t.kind, TokenKind::ConstIdent(s) if s == "MAX_VAL"))
+    );
+    assert!(
+        toks.iter()
+            .any(|t| matches!(&t.kind, TokenKind::TypeIdent(s) if s == "Point"))
+    );
+    assert!(
+        toks.iter()
+            .any(|t| matches!(&t.kind, TokenKind::Ident(s) if s == "main"))
+    );
+    assert!(
+        toks.iter()
+            .any(|t| matches!(&t.kind, TokenKind::CtIdent(s) if s == "ct"))
+    );
+    assert!(
+        toks.iter()
+            .any(|t| matches!(&t.kind, TokenKind::AtIdent(s) if s == "my_macro"))
+    );
+    assert!(
+        toks.iter()
+            .any(|t| matches!(&t.kind, TokenKind::HashIdent(s) if s == "expr"))
+    );
+    assert!(
+        toks.iter()
+            .any(|t| matches!(&t.kind, TokenKind::BuiltinIdent(s) if s == "sqrt"))
+    );
+    assert!(
+        toks.iter()
+            .any(|t| matches!(&t.kind, TokenKind::BytesLit(b) if b == &[0xde, 0xad]))
+    );
+    assert!(
+        toks.iter()
+            .any(|t| matches!(&t.kind, TokenKind::BytesLit(b) if b == b"abc"))
+    );
+    assert!(
+        toks.iter()
+            .any(|t| matches!(&t.kind, TokenKind::StringLit(b) if b == br"hello\nworld"))
+    );
+}
+
+#[test]
+fn parser_and_ast_dump() {
+    let src = r#"
+        module sample;
+        struct Vec2 { int x; int y; }
+        fn int Vec2.dot(&self, Vec2 o) => self.x * o.x + self.y * o.y;
+        fn int main() {
+            Vec2 a = { 3, 4 };
+            return a.dot({ 2, 5 });
+        }
+    "#;
+    let ast = parse(src).expect("parse ok");
+    let dumped = dump_file(&ast);
+    assert!(dumped.contains("module sample"));
+    assert!(dumped.contains("struct Vec2"));
+    assert!(dumped.contains("fn"));
+}
+
+#[test]
+fn type_table_layouts_follow_the_c3_type_sizes() {
+    use crate::c5::codegen::Target;
+    use types::{TypeId, TypeTable};
+    // C3 fixes `int` at 32 bits, `long` at 64 and `int128` at 128; `usz` is
+    // pointer sized; a slice is a pointer and a length, and `any` a pointer
+    // and a `typeid`.
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::WindowsX64] {
+        let mut t = TypeTable::new(target);
+        assert_eq!((t.size_of(TypeId::INT), t.align_of(TypeId::INT)), (4, 4));
+        assert_eq!(t.size_of(TypeId::LONG), 8);
+        assert_eq!(t.size_of(TypeId::INT128), 16);
+        assert_eq!(t.size_of(TypeId::USZ), t.size_of(TypeId::VOID_PTR));
+        assert_eq!(t.size_of(TypeId::STRING), 2 * t.size_of(TypeId::VOID_PTR));
+        assert_eq!(t.size_of(TypeId::ANY), 2 * t.size_of(TypeId::VOID_PTR));
+        let arr = t.make_array(TypeId::SHORT, 5);
+        assert_eq!((t.size_of(arr), t.align_of(arr)), (10, 2));
+        let slice = t.make_slice(TypeId::DOUBLE);
+        assert_eq!(t.size_of(slice), t.size_of(TypeId::STRING));
+        assert_eq!(t.make_slice(TypeId::DOUBLE), slice);
+    }
+}
+
+/// Parse `src` as module `main` and analyze it for linux-x64.
+fn analyze(src: &str) -> Result<hir::TypedProgram, Vec<C3Error>> {
+    let unit = SourceUnit {
+        default_module: String::from("main"),
+        file_name: String::from("main.c3"),
+        external_only: false,
+        file: parse(src)?,
+    };
+    analyze_units(&[unit], crate::c5::codegen::Target::LinuxX64)
+}
+
+#[test]
+fn analysis_accepts_typed_programs_and_refuses_ill_typed_ones() {
+    analyze("fn int add(int a, int b) => a + b;\nfn int main() { return add(1, 2); }")
+        .expect("a well-typed program analyzes");
+    for bad in [
+        "fn int main() { return missing; }",
+        "fn void main() { int x = 1.5; }",
+        "fn int f() @nodiscard => 1;\nfn void main() { f(); }",
+        "fn int main() { return 1 }",
+    ] {
+        let errs = analyze(bad).expect_err(bad);
+        assert!(!errs.is_empty(), "{bad}");
+    }
+    let errs = analyze("fn int main() {\n  return missing;\n}").expect_err("undeclared name");
+    assert_eq!(errs[0].phase, Phase::Sema);
+    let at = LineMap::new("fn int main() {\n  return missing;\n}").line_col(errs[0].span.start);
+    assert_eq!(at.line, 2);
+}
+
+/// A contract is lexed again from its doc comment; its expressions keep
+/// their places in the file, so an error in one names its line and column,
+/// after an `@ensure`'s `return` as before it.
+#[test]
+fn an_error_in_a_contract_names_its_place() {
+    let src = "<*\n @require missing > 0\n*>\nfn int f(int a) => a;\n\
+               <* @ensure return > absent *>\nfn int g() => 1;\n";
+    let errs = analyze(src).expect_err("undeclared names");
+    let map = LineMap::new(src);
+    let places: Vec<(u32, u32)> = (errs.iter())
+        .map(|e| {
+            let at = map.line_col(e.span.start);
+            (at.line, at.col)
+        })
+        .collect();
+    assert!(places.contains(&(2, 11)), "{places:?}");
+    assert!(places.contains(&(5, 21)), "{places:?}");
+}
+
+#[test]
+fn constant_pointer_arithmetic_counts_elements() {
+    // Pointer +- integer moves by whole elements and pointer - pointer is
+    // the distance in elements, in constant evaluation as at run time.
+    analyze(
+        "const sz G = (long*)0 - (long*)8;\n\
+         const long* P = (long*)8 + 2;\n\
+         fn int main() {\n\
+           $assert(G == -1);\n\
+           $assert((int*)16 - (int*)4 == 3);\n\
+           $assert((char*)1 - (char*)3 == -2);\n\
+           $assert((uptr)P == 24);\n\
+           return 0;\n\
+         }",
+    )
+    .expect("constant pointer arithmetic");
+}
+
+#[test]
+fn self_referencing_defaults_and_tags_are_refused() {
+    // A default value whose check calls back into the same default, and a
+    // type tag whose value queries the type's own tags, have no value: each
+    // is an error, not an unbounded recursion.
+    for bad in [
+        "fn int test(int a = test()) => a;\nfn int main() => test();",
+        "fn int f(int a = g()) => a;\nfn int g(int b = f()) => b;\nfn int main() => f();",
+        "struct Foo @tag(\"\", Foo::get_tag(\"\")) { int x; }\nfn int main() => 1;",
+    ] {
+        let errs = analyze(bad).expect_err(bad);
+        assert!(
+            errs.iter().any(|e| e.phase == Phase::Sema),
+            "{bad}: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn imports_pull_the_bundled_standard_library_modules() {
+    let file = parse("import std::collections::list;\nfn int main() { return 0; }").unwrap();
+    assert!(
+        collect_unit_imports(&file)
+            .iter()
+            .any(|m| m == "std::collections::list")
+    );
+    let unit = SourceUnit {
+        default_module: String::from("main"),
+        file_name: String::from("main.c3"),
+        external_only: false,
+        file,
+    };
+    let std_units = resolve_stdlib_units(core::slice::from_ref(&unit));
+    let modules: Vec<&str> = std_units
+        .iter()
+        .map(|u| u.default_module.as_str())
+        .collect();
+    assert!(
+        modules.iter().any(|m| m.starts_with("std::collections")),
+        "{modules:?}"
+    );
+    assert!(is_stdlib_module("std::io"));
+    assert!(!is_stdlib_module("app::io"));
+    let mut all = std_units;
+    all.push(unit);
+    analyze_units(&all, crate::c5::codegen::Target::LinuxX64).expect("analyzes with std");
+}
+
+#[cfg(feature = "std")]
+fn run_vm(src: &str) -> i64 {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        let map = LineMap::new(src);
+        let msg: Vec<String> = errs
+            .iter()
+            .map(|e| e.render_rich("<test>", src, &map))
+            .collect();
+        panic!("C3 compile failed:\n{}", msg.join("\n"));
+    });
+    crate::Vm::new(prog)
+        .run()
+        .unwrap_or_else(|e| panic!("VM execution failed: {e}"))
+}
+
+#[cfg(all(feature = "std", feature = "optimizer"))]
+fn run_all(src: &str) -> i64 {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        let map = LineMap::new(src);
+        let msg: Vec<String> = errs
+            .iter()
+            .map(|e| e.render_rich("<test>", src, &map))
+            .collect();
+        panic!("C3 compile failed:\n{}", msg.join("\n"));
+    });
+    let vm_res = crate::Vm::new(prog.clone())
+        .run()
+        .unwrap_or_else(|e| panic!("VM execution failed: {e}"));
+    let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
+    let jit_o0 = crate::jit_run_with_options(
+        &prog,
+        &[String::from("test")],
+        crate::NativeOptions::new().with_verify_ssa(),
+        &mut ignore_diag,
+    )
+    .unwrap_or_else(|e| panic!("JIT -O0 failed: {e}"));
+    let jit_opt = crate::jit_run_with_options(
+        &prog,
+        &[String::from("test")],
+        crate::NativeOptions::new()
+            .with_optimize()
+            .with_verify_ssa(),
+        &mut ignore_diag,
+    )
+    .unwrap_or_else(|e| panic!("JIT -O failed: {e}"));
+    assert_eq!(vm_res as i32, jit_o0, "VM ({vm_res}) != JIT -O0 ({jit_o0})");
+    assert_eq!(jit_o0, jit_opt, "JIT -O0 ({jit_o0}) != JIT -O ({jit_opt})");
+    vm_res
+}
+
+#[cfg(all(feature = "std", not(feature = "optimizer")))]
+fn run_all(src: &str) -> i64 {
+    run_vm(src)
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn arithmetic_control_flow_and_recursion() {
+    let src = r#"
+        fn int fib(int n) {
+            if (n <= 1) return n;
+            return fib(n - 1) + fib(n - 2);
+        }
+        fn int main() {
+            int sum = 0;
+            for (int i = 0; i < 10; i++) {
+                if (i == 3) continue;
+                sum += i;
+            }
+            int k = 0;
+            int w = 0;
+            while (k < 5) {
+                w += k;
+                k++;
+            }
+            int d = 0;
+            do { d += 2; } while (d < 6);
+            // sum = 45 - 3 = 42, w = 10, d = 6, fib(7) = 13 -> total = 71
+            return sum + w + d + fib(7);
+        }
+    "#;
+    assert_eq!(run_all(src), 71);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn labeled_loops_and_switch_ranges_nextcase() {
+    let src = r#"
+        fn int classify(int x) {
+            int acc = 0;
+            switch (x) {
+                case 0..3:
+                    acc += 10;
+                    nextcase;
+                case 4:
+                    acc += 5;
+                case 5:
+                    acc += 20;
+                    nextcase 99;
+                case 99:
+                    acc += 7;
+                default:
+                    acc += 1;
+            }
+            return acc;
+        }
+        fn int main() {
+            int found = 0;
+            OUTER: for (int i = 1; i <= 5; i++) {
+                for (int j = 1; j <= 5; j++) {
+                    if (i * j == 12) {
+                        found = i * 10 + j;
+                        break OUTER;
+                    }
+                }
+            }
+            // classify(2) = 10 + 5 = 15
+            // classify(5) = 20 + 7 = 27
+            // classify(42) = 1
+            // found = 34 (i=3, j=4)
+            return classify(2) + classify(5) + classify(42) + found;
+        }
+    "#;
+    assert_eq!(run_all(src), 15 + 27 + 1 + 34);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn structs_unions_inline_and_methods() {
+    let src = r#"
+        struct Base {
+            int id;
+            int tag;
+        }
+        struct Derived {
+            inline Base base;
+            int extra;
+        }
+        union Word {
+            uint u;
+            char[4] bytes;
+        }
+        fn int Derived.total(&self) => self.id + self.tag + self.extra;
+        fn void Derived.bump(&self, int d = 10) {
+            self.extra += d;
+        }
+        fn int main() {
+            Derived d = { .base = { 10, 20 }, .extra = 5 };
+            d.bump();
+            d.bump(d: 7);
+            Word w = { .u = 0x01020304 };
+            int low = (int)w.bytes[0];
+            // d.total() = 10 + 20 + (5 + 10 + 7) = 52; low = 4
+            return d.total() + low;
+        }
+    "#;
+    assert_eq!(run_all(src), 56);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn slices_subscripting_and_foreach() {
+    let src = r#"
+        fn int sum_slice(int[] s) {
+            int total = 0;
+            foreach (i, v : s) {
+                total += (int)i + v;
+            }
+            return total;
+        }
+        fn int main() {
+            int[5] arr = { 10, 20, 30, 40, 50 };
+            int[] mid = arr[1..3]; // {20, 30, 40}
+            int[] tail = arr[2:2]; // {30, 40}
+            foreach (&x : mid) {
+                *x += 1;
+            }
+            int rev_first = 0;
+            foreach_r (v : tail) {
+                rev_first = rev_first * 10 + (v / 10);
+            }
+            // arr is now {10, 21, 31, 41, 50}
+            // arr[^1] = 50, arr[^2] = 41
+            // sum_slice(mid) = (0+21)+(1+31)+(2+41) = 96
+            // tail sees mutated {31, 41}, rev_first = 4*10 + 3 = 43
+            return sum_slice(mid) + arr[^1] - arr[^2] + rev_first;
+        }
+    "#;
+    assert_eq!(run_all(src), 96 + 50 - 41 + 43);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn enums_associated_values_and_bitstructs() {
+    let src = r#"
+        enum Color : int (int weight) {
+            RED = 3,
+            GREEN = 7,
+            BLUE = 11,
+        }
+        bitstruct Flags : uint {
+            uint kind : 0..3;
+            bool active : 4;
+            uint level : 5..12;
+        }
+        fn int main() {
+            Color c = Color.GREEN;
+            Flags f;
+            f.kind = 5;
+            f.active = true;
+            f.level = 42;
+            int act = f.active ? 1 : 0;
+            return c.weight + (int)c.ordinal + (int)f.kind + act + (int)f.level;
+        }
+    "#;
+    // weight(7) + ordinal(1) + kind(5) + active(1) + level(42) = 56
+    assert_eq!(run_all(src), 56);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn optionals_faults_and_defer_unwind() {
+    let src = r#"
+        faultdef DIV_ZERO, NEGATIVE;
+        int log_val = 0;
+
+        fn int? checked_div(int a, int b) {
+            defer log_val += 1;
+            defer try log_val += 10;
+            defer catch log_val += 100;
+            if (b == 0) return DIV_ZERO?;
+            if (a < 0) return NEGATIVE?;
+            return a / b;
+        }
+
+        fn int? compute(int a, int b) {
+            int q = checked_div(a, b)!;
+            return q * 2;
+        }
+
+        fn int main() {
+            int r1 = compute(20, 4) ?? -1; // 10; log_val += 1 + 10 = 11
+            int r2 = compute(20, 0) ?? 5;  // 5;  log_val += 1 + 100 = 112
+            int r3 = 0;
+            if (try v = checked_div(12, 3)) {
+                r3 = v; // 4; log_val += 11 = 123
+            }
+            int caught = 0;
+            if (catch err = checked_div(-1, 2)) {
+                if (err == NEGATIVE) caught = 7; // log_val += 101 = 224
+            }
+            int r4 = checked_div(9, 3)!!; // 3; log_val += 11 = 235
+            // Expected: 10 + 5 + 4 + 7 + 3 + 235 = 264 -> mod/return small
+            return r1 + r2 + r3 + caught + r4 + (log_val - 200);
+        }
+    "#;
+    // r1=10, r2=5, r3=4, caught=7, r4=3, log_val-200 = 35 -> sum = 64
+    assert_eq!(run_all(src), 64);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn macros_lambdas_distinct_and_compile_time() {
+    let src = r#"
+        typedef Meters = int;
+        alias IntOp = fn int(int, int);
+
+        macro int @square(x) {
+            return x * x;
+        }
+
+        macro @swap(#a, #b) {
+            var tmp = #a;
+            #a = #b;
+            #b = tmp;
+        }
+
+        fn int apply(IntOp op, int x, int y) => op(x, y);
+
+        fn int main() {
+            $assert($sizeof(Meters) == 4);
+            int a = 3;
+            int b = 8;
+            @swap(a, b);
+            int sq = @square(a); // 64
+            IntOp add_fn = fn int(int x, int y) => x + y;
+            int s = apply(add_fn, a, b); // 11
+            int ct = 0;
+            $if ($sizeof(long) == 8):
+                ct = 5;
+            $else
+                ct = 99;
+            $endif
+            return sq + s + ct;
+        }
+    "#;
+    assert_eq!(run_all(src), 80);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn int128_and_builtins() {
+    let src = r#"
+        fn int main() {
+            int128 a = (int128)1000000000;
+            int128 b = a * a;
+            int128 c = b + (int128)7 - a * a;
+            int n = (int)c; // 7
+            uint clz = $$clz((uint)0x00000010); // 27
+            uint ctz = $$ctz((uint)0x00000010); // 4
+            uint pop = $$popcount((uint)0b101101); // 4
+            int mn = $$min(12, 5); // 5
+            int mx = $$max(12, 5); // 12
+            int ab = $$abs(-9); // 9
+            double sq = $$sqrt(81.0); // 9.0
+            double fm = $$fma(2.0, 3.0, 4.0); // 10.0
+            int atom = 10;
+            int prev = $$atomic_fetch_add(&atom, 5); // prev=10, atom=15
+            int old_cas = $$compare_exchange(&atom, 15, 22); // old=15, atom=22
+            return n + (int)clz + (int)ctz + (int)pop + mn + mx + ab + (int)sq + (int)fm + prev + old_cas + atom;
+        }
+    "#;
+    // 7 + 27 + 4 + 4 + 5 + 12 + 9 + 9 + 10 + 10 + 15 + 22 = 134
+    assert_eq!(run_all(src), 134);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn generic_module_and_stdlib_list() {
+    let src = r#"
+        module pair{First, Second};
+        struct Pair {
+            First first;
+            Second second;
+        }
+        fn First Pair.get_first(&self) => self.first;
+
+        module app;
+        import pair;
+        import std::collections::list;
+        import std::sort;
+
+        alias IntPair = Pair{int, int};
+        alias IntList = List{int};
+
+        fn int main() {
+            IntPair p = { 13, 29 };
+            IntList xs;
+            xs.push(30);
+            xs.push(10);
+            xs.push(20);
+            sort::quicksort_ints(xs.array_view());
+            int total = p.get_first() + xs.get(0) + xs.get(1) * 2 + xs.pop();
+            xs.free();
+            // 13 + 10 + 40 + 30 = 93
+            return total;
+        }
+    "#;
+    assert_eq!(run_all(src), 93);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn any_typeid_and_tlocal() {
+    let any_src = r#"
+        fn int inspect(any v) {
+            switch (v.type) {
+                case int:
+                    return *(int*)v.ptr;
+                case long:
+                    return (int)(*(long*)v.ptr);
+                default:
+                    return -1;
+            }
+        }
+        fn int main() {
+            int x = 19;
+            long y = 23;
+            return inspect(&x) + inspect(&y);
+        }
+    "#;
+    assert_eq!(run_all(any_src), 42);
+
+    let tls_src = r#"
+        tlocal int tls_counter = 5;
+        fn int main() {
+            tls_counter += 4;
+            return tls_counter;
+        }
+    "#;
+    assert_eq!(run_vm(tls_src), 9);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn init_and_multi_unit_compilation() {
+    let lib_src = r#"
+        module mathutil;
+        int seed = 0;
+        fn void setup() @init {
+            seed = 17;
+        }
+        fn int add_seed(int x) => x + seed;
+    "#;
+    let main_src = r#"
+        module app;
+        import mathutil;
+        fn int main() => mathutil::add_seed(25);
+    "#;
+    let u1 = SourceUnit {
+        default_module: String::from("mathutil"),
+        file_name: String::from("mathutil.c3"),
+        external_only: false,
+        file: parse(lib_src).expect("parse lib"),
+    };
+    let u2 = SourceUnit {
+        default_module: String::from("app"),
+        file_name: String::from("app.c3"),
+        external_only: false,
+        file: parse(main_src).expect("parse main"),
+    };
+    let prog = compile_units(&[u1, u2], &CompileOptions::default()).expect("compile multi-unit");
+    let vm_res = crate::Vm::new(prog.clone()).run().expect("vm run");
+    assert_eq!(vm_res, 42);
+    let jit_res = crate::jit_run(&prog, &[String::from("app")]).expect("jit run");
+    assert_eq!(jit_res, 42);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn int128_full_ops_and_enum_struct_assoc() {
+    let src = r#"
+        struct Rgb { int r; int g; int b; }
+        enum Palette : int (Rgb rgb) {
+            RED = { { 10, 2, 1 } },
+            CYAN = { { 0, 15, 20 } },
+        }
+        fn int main() {
+            uint128 x = ((uint128)1 << 70) + (uint128)12345;
+            uint128 q = x / ((uint128)1 << 66); // 16
+            uint128 r = x % (uint128)1000;
+            // 2^70 mod 1000 = (2^70 % 1000); 2^10 = 1024; 1024^7 mod 1000:
+            // check simple exact div/mod + signed negative div/mod + shifts + float casts.
+            uint128 big = ((uint128)1 << 80);
+            uint128 shr_hi = big >> 76; // 16
+            int128 neg = -((int128)1 << 70) - (int128)9;
+            int128 neg_shr = neg >> 68; // -5 (arithmetic right shift rounds toward -inf)
+            int128 sdiv = (-(int128)1000000000000000000 * (int128)100 - (int128)7) / (int128)1000000000000000000; // -100
+            int128 smod = (-(int128)1000000000000000000 * (int128)100 - (int128)7) % (int128)1000000000000000000; // -7
+            double d = (double)((int128)1 << 65);
+            int128 back = (int128)d;
+            int back_shift = (int)(back >> 64); // 2
+            double nd = (double)(-((int128)42));
+            int128 nback = (int128)nd; // -42
+            Palette p = Palette.CYAN;
+            Rgb col = p.rgb;
+            int _unused = (int)r;
+            // q(16) + shr_hi(16) + (neg_shr = -5) + (sdiv = -100) + (smod = -7) + back_shift(2) + (-nback = 42) + col.g(15) + col.b(20)
+            // = 16 + 16 - 5 - 100 - 7 + 2 + 42 + 15 + 20 = -1 -> add 101 => 100
+            return (int)q + (int)shr_hi + (int)neg_shr + (int)sdiv + (int)smod + back_shift - (int)nback + col.g + col.b + 101;
+        }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn interfaces_and_dynamic_dispatch() {
+    let src = r#"
+        interface Shape {
+            fn int area();
+            fn int scaled(int k);
+            fn int bonus() @optional;
+        }
+
+        struct Rect (Shape) {
+            int w;
+            int h;
+        }
+
+        fn int Rect.area(&self) => self.w * self.h;
+        fn int Rect.scaled(&self, int k) => self.w * self.h * k;
+        fn int Rect.bonus(&self) => 7;
+
+        struct Square (Shape) {
+            int side;
+        }
+
+        fn int Square.area(&self) => self.side * self.side;
+        fn int Square.scaled(&self, int k) => self.side * self.side * k;
+
+        fn int sum_areas(Shape[] shapes) {
+            int total = 0;
+            foreach (s : shapes) {
+                total += s.area() + s.bonus();
+            }
+            return total;
+        }
+
+        fn int main() {
+            Rect r = { 3, 4 };
+            Square sq = { 5 };
+            Shape s1 = &r;
+            Shape s2 = &sq;
+            Shape[2] arr = { s1, s2 };
+            any a = s1;
+            int same_type = (a.type == Rect.typeid) ? 1 : 0;
+            // sum_areas: (12 + 7) + (25 + 0) = 44
+            // s1.scaled(2) = 24, s2.scaled(1) = 25
+            return sum_areas(&arr) + s1.scaled(2) + s2.scaled(1) + same_type;
+        }
+    "#;
+    assert_eq!(run_all(src), 94);
+
+    // Missing required interface method on declared impl must error.
+    let bad_decl = r#"
+        interface Greeter { fn int hi(); }
+        struct Empty (Greeter) { int x; }
+        fn int main() => 0;
+    "#;
+    let errs = compile_source(bad_decl).expect_err("missing method should fail");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("does not implement interface")),
+        "unexpected errs: {errs:?}"
+    );
+
+    // Coercing non-implementing pointer to interface must also error.
+    let bad_coerce = r#"
+        interface Greeter { fn int hi(); }
+        struct Other { int x; }
+        fn int main() {
+            Other o = { 1 };
+            Greeter g = &o;
+            return g.hi();
+        }
+    "#;
+    let errs2 = compile_source(bad_coerce).expect_err("non-impl coercion should fail");
+    assert!(
+        errs2
+            .iter()
+            .any(|e| e.message.contains("does not implement interface")),
+        "unexpected errs: {errs2:?}"
+    );
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn operator_overloading() {
+    let src = r#"
+        struct Vec2 {
+            int x;
+            int y;
+        }
+
+        fn Vec2 Vec2.add(self, Vec2 o) @operator(+) => { self.x + o.x, self.y + o.y };
+        fn Vec2 Vec2.sub(self, Vec2 o) @operator(-) => { self.x - o.x, self.y - o.y };
+        fn Vec2 Vec2.neg(self) @operator(-) => { -self.x, -self.y };
+        fn Vec2 Vec2.scale(self, int k) @operator_s(*) => { self.x * k, self.y * k };
+        fn bool Vec2.eq(self, Vec2 o) @operator(==) => self.x == o.x && self.y == o.y;
+        fn void Vec2.add_eq(&self, Vec2 o) @operator(+=) {
+            self.x += o.x;
+            self.y += o.y;
+        }
+
+        struct IntBuf {
+            int[4] data;
+            usz count;
+        }
+
+        fn int IntBuf.get(&self, usz i) @operator([]) => self.data[i];
+        fn void IntBuf.set(&self, usz i, int v) @operator([]=) { self.data[i] = v; }
+        fn usz IntBuf.len_op(&self) @operator(len) => self.count;
+
+        struct RefBuf {
+            int[4] data;
+        }
+
+        fn int* RefBuf.get_ref(&self, usz i) @operator(&[]) => &self.data[i];
+
+        fn int main() {
+            Vec2 a = { 2, 3 };
+            Vec2 b = { 5, 7 };
+            Vec2 c = a + b;      // (7, 10)
+            Vec2 d = c - a;      // (5, 7)
+            Vec2 e = 3 * a;      // (6, 9) via @operator_s(*)
+            Vec2 f = a * 2;      // (4, 6)
+            Vec2 n = -a;         // (-2, -3)
+            c += a;              // (9, 13)
+            int eq_ok = (d == b && a != b) ? 10 : 0;
+
+            IntBuf buf = { { 1, 2, 3, 4 }, 4 };
+            buf[1] = 20;
+            int bsum = buf[0] + buf[1] + (int)buf.len + (int)lengthof(buf); // 1 + 20 + 4 + 4 = 29
+
+            RefBuf rb = { { 5, 6, 7, 8 } };
+            rb[2] = 15;
+            int rsum = rb[2]; // 15
+
+            // (9 + 13) + (6 + 9) + (4 + 6) + (-2 + -3) + 10 + 29 + 15
+            // = 22 + 15 + 10 - 5 + 10 + 29 + 15 = 96
+            return c.x + c.y + e.x + e.y + f.x + f.y + n.x + n.y + eq_ok + bsum + rsum;
+        }
+    "#;
+    assert_eq!(run_all(src), 96);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn visibility_private_and_local() {
+    let mk = |name: &str, src: &str| SourceUnit {
+        default_module: String::from(name),
+        file_name: alloc::format!("{name}.c3"),
+        external_only: false,
+        file: parse(src).expect("parse"),
+    };
+
+    // Positive: @private visible across two files in the same module.
+    let ok = compile_units(
+        &[
+            mk(
+                "a",
+                "module shared; fn int secret() @private => 40; fn int pub_fn() => secret() + 2;",
+            ),
+            mk("b", "module shared; fn int main() => secret() + 2;"),
+        ],
+        &CompileOptions::default(),
+    )
+    .expect("same-module @private should succeed");
+    assert_eq!(crate::Vm::new(ok).run().expect("vm"), 42);
+
+    // Negative: @private denied from another module.
+    let err_priv = compile_units(
+        &[
+            mk("a", "module secret_mod; fn int hidden() @private => 1;"),
+            mk(
+                "b",
+                "module caller; import secret_mod; fn int main() => secret_mod::hidden();",
+            ),
+        ],
+        &CompileOptions::default(),
+    )
+    .expect_err("cross-module @private must fail");
+    assert!(
+        err_priv.iter().any(|e| e.message.contains("@private")),
+        "unexpected errs: {err_priv:?}"
+    );
+
+    // Negative: @local denied across different source units even in the same module.
+    let err_local = compile_units(
+        &[
+            mk("a", "module same; fn int file_only() @local => 1;"),
+            mk("b", "module same; fn int main() => file_only();"),
+        ],
+        &CompileOptions::default(),
+    )
+    .expect_err("cross-unit @local must fail");
+    assert!(
+        err_local.iter().any(|e| e.message.contains("@local")),
+        "unexpected errs: {err_local:?}"
+    );
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn macro_body_trailing_blocks_and_ct_params() {
+    let src = r#"
+        macro void @repeat(int n; @body(int idx)) {
+            int factor = 999; // must not shadow caller's `factor`
+            for (int i = 0; i < n; i++) {
+                @body(i);
+            }
+            int _keep = factor;
+        }
+
+        macro void @twice(; @body) {
+            @body();
+            @body();
+        }
+
+        macro $Type @add_ct($Type, $k, #x) {
+            return ($Type)(#x + $k);
+        }
+
+        struct Counter { int limit; }
+        macro void Counter.@each(&self; @body(int v)) {
+            for (int i = 1; i <= self.limit; i++) {
+                @body(i);
+            }
+        }
+
+        fn int main() {
+            int factor = 2;
+            int sum = 0;
+            @repeat(5; int k) {
+                sum += k * factor; // (0+1+2+3+4)*2 = 20
+            }
+            @twice() {
+                sum += 7; // +14 -> 34
+            }
+            Counter c = { 4 };
+            c.@each(; int v) {
+                sum += v; // +1+2+3+4 = +10 -> 44
+            }
+            int base = 5;
+            long lifted = @add_ct(long, 11, base); // 16
+            return sum + (int)lifted; // 60
+        }
+    "#;
+    assert_eq!(run_all(src), 60);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn typed_varargs_and_splat() {
+    let src = r#"
+        fn int sum_all(int base, int... nums) {
+            int total = base;
+            foreach (n : nums) {
+                total += n;
+            }
+            return total;
+        }
+
+        fn int sum_any(any... items) {
+            int total = 0;
+            foreach (it : items) {
+                if (it.type == int.typeid) {
+                    total += *(int*)it.ptr;
+                } else if (it.type == long.typeid) {
+                    total += (int)(*(long*)it.ptr);
+                }
+            }
+            return total;
+        }
+
+        fn int main() {
+            int a = sum_all(5);              // 5
+            int b = sum_all(5, 10, 20, 30);  // 65
+            int[3] arr = { 2, 4, 6 };
+            int[] sl = arr[0:2];             // length 2: { 2, 4 }
+            int c = sum_all(1, ...sl);       // 1 + 2 + 4 = 7
+            int d = sum_all(3, ...arr);      // 3 + 2 + 4 + 6 = 15
+            int local_i = 11;
+            long local_l = 9L;
+            int e = sum_any(4, &local_i, local_l); // 4 + 11 + 9 = 24
+            // 5 + 65 + 7 + 15 + 24 = 116
+            return a + b + c + d + e;
+        }
+    "#;
+    assert_eq!(run_all(src), 116);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn ct_for_foreach_switch_and_eval() {
+    let src = r#"
+        enum Mode : int {
+            A = 2,
+            B = 5,
+            C = 8,
+        }
+
+        $switch ($sizeof(long)):
+            $case 4:
+                const int WORD_TAG = 100;
+            $case 8:
+                const int WORD_TAG = 10;
+            $default:
+                const int WORD_TAG = 0;
+        $endswitch
+
+        fn int exported_helper() @export("my_ext_helper") => 1;
+
+        fn int main() {
+            $evaltype("int") acc = 0;
+            $for (var $i = 0; $i < 5; $i++):
+                acc += $i * $i; // 0+1+4+9+16 = 30
+            $endfor
+            $foreach ($idx, $val : { 3, 5, 7 }):
+                acc += $idx * $val; // 0 + 5 + 14 = 19 -> 49
+            $endforeach
+            $foreach ($m : Mode.values):
+                acc += $m; // + 2 + 5 + 8 = +15 -> 64
+            $endforeach
+            $switch (int.typeid):
+                $case double.typeid:
+                    acc += 1000;
+                $case int.typeid:
+                    acc += WORD_TAG; // +10 -> 74
+            $endswitch
+            $switch:
+                $case $sizeof(int) == 2:
+                    acc += 500;
+                $case $sizeof(int) == 4:
+                    acc += 6; // +6 -> 80
+            $endswitch
+            int via_eval = $eval("acc"); // 80
+            String ename = $extnameof(exported_helper);
+            int ext_ok = (ename.len == 13) ? 2 : 0; // "my_ext_helper"
+            return via_eval + ext_ok; // 82
+        }
+    "#;
+    assert_eq!(run_all(src), 82);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn simd_vectors_broadcast_and_swizzles() {
+    let src = r#"
+        fn int main() {
+            int[<4>] a = { 1, 2, 3, 4 };
+            int[<4>] b = { 10, 20, 30, 40 };
+            int[<4>] c = a + b;         // { 11, 22, 33, 44 }
+            int[<4>] d = b - a * 2;     // { 8, 16, 24, 32 }
+            int[<4>] s = 5;             // broadcast { 5, 5, 5, 5 }
+            int[<4>] shifted = (s << 1) + 1; // { 11, 11, 11, 11 }
+            int[<4>] neg = -a;          // { -1, -2, -3, -4 }
+
+            int eq_ok = (c == { 11, 22, 33, 44 } && c != d) ? 10 : 0;
+
+            // Swizzle reads & self-aliasing reversal
+            int[<4>] rev = a.wzyx;      // { 4, 3, 2, 1 }
+            rev = rev.yxwz;             // { 3, 4, 1, 2 }
+            int[<2>] xy = rev.rg;       // { 3, 4 }
+
+            // Swizzle writes & compound writes
+            rev.x = 7;                  // { 7, 4, 1, 2 }
+            rev.yz = { 8, 9 };          // { 7, 8, 9, 2 }
+            rev.zw += { 1, 3 };         // { 7, 8, 10, 5 }
+
+            // Float vector + broadcast + cast to int[<4>]
+            float[<4>] fv = { 1.5f, 2.5f, 3.5f, 4.5f };
+            fv = fv * 2.0f + 1.0f;      // { 4.0, 6.0, 8.0, 10.0 }
+            int[<4>] fi = (int[<4>])fv; // { 4, 6, 8, 10 }
+
+            // Sum selected lanes:
+            // d.w(32) + shifted.x(11) + neg.x(-1) + eq_ok(10) + xy.x(3) + xy.y(4)
+            // + rev.x(7) + rev.y(8) + rev.z(10) + rev.w(5) + fi.x(4) + fi.w(10)
+            // = 32 + 11 - 1 + 10 + 3 + 4 + 7 + 8 + 10 + 5 + 4 + 10 = 103
+            return d.w + shifted.x + neg.x + eq_ok + xy.x + xy.y
+                + rev.x + rev.y + rev.z + rev.w + fi.x + fi.w;
+        }
+    "#;
+    assert_eq!(run_all(src), 103);
+
+    // Duplicate lane on LHS of swizzle assignment must fail.
+    let bad = r#"
+        fn int main() {
+            int[<4>] v = { 1, 2, 3, 4 };
+            v.xx = { 5, 6 };
+            return v.x;
+        }
+    "#;
+    let errs = compile_source(bad).expect_err("duplicate swizzle lane must error");
+    assert!(
+        errs.iter().any(|e| e.message.contains("duplicate lane")),
+        "unexpected errs: {errs:?}"
+    );
+}
+
+#[test]
+#[cfg(all(feature = "std", feature = "inline-asm"))]
+fn inline_asm_and_at_test_runner() {
+    let asm_src = if cfg!(target_arch = "aarch64") {
+        r#"
+            fn int main() {
+                int a = 19;
+                int b = 23;
+                int out = 0;
+                asm("nop");
+                asm { nop; }
+                asm("add %w0, %w1, %w2" : "=r"(out) : "r"(a), "r"(b));
+                return out;
+            }
+        "#
+    } else {
+        r#"
+            fn int main() {
+                int a = 19;
+                int b = 23;
+                int out = 0;
+                asm("nop");
+                asm { nop; }
+                asm("addl %2, %0" : "=r"(out) : "0"(a), "r"(b));
+                return out;
+            }
+        "#
+    };
+    let prog = compile_source(asm_src).expect("compile inline asm");
+    let rc = crate::jit_run(&prog, &[String::from("asm_test")]).expect("jit run");
+    assert_eq!(rc, 42);
+
+    let pass_suite = r#"
+        faultdef BOOM;
+        fn void test_plain() @test {
+            assert(2 + 2 == 4);
+        }
+        fn void? test_ok_opt() @test {
+            assert(3 * 7 == 21);
+        }
+    "#;
+    let opts = CompileOptions::default().with_test_mode(true);
+    let pprog = compile_source_with_options(pass_suite, &opts).expect("compile pass suite");
+    assert_eq!(crate::Vm::new(pprog.clone()).run().expect("vm"), 0);
+    assert_eq!(
+        crate::jit_run(&pprog, &[String::from("t")]).expect("jit"),
+        0
+    );
+
+    let fail_suite = r#"
+        faultdef BOOM;
+        fn void? test_fail_opt() @test {
+            return BOOM?;
+        }
+    "#;
+    let fprog = compile_source_with_options(fail_suite, &opts).expect("compile fail suite");
+    assert_eq!(crate::Vm::new(fprog.clone()).run().expect("vm"), 1);
+    assert_eq!(
+        crate::jit_run(&fprog, &[String::from("t")]).expect("jit"),
+        1
+    );
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn stdlib_dstring_and_hashmap() {
+    let src = r#"
+        import std::core::dstring;
+        import std::collections::map;
+
+        fn int main() {
+            DString ds;
+            ds.init(16);
+            defer ds.free();
+            ds.append_str("hello");
+            ds.append_char(' ');
+            ds.append_cstr("world!");
+            // "hello world!" len = 12, ds[0] = 'h' (104), ds[6] = 'w' (119)
+            int ds_ok = (ds.len == 12 && ds[0] == 'h' && ds[6] == 'w') ? 10 : 0;
+
+            HashMap{int, int} m;
+            m.init(8);
+            defer m.free();
+            for (int i = 0; i < 30; i++) {
+                m.set(i * 3, i * 10);
+            }
+            m.set(6, 999); // overwrite key 6
+            bool had_9 = m.has_key(9);
+            bool removed_9 = m.remove(9);
+            bool still_9 = m.has_key(9);
+            int v6 = m.get(6) ?? -1;      // 999
+            int v9 = m.get(9) ?? 7;       // 7 (removed -> NOT_FOUND?)
+            int v30 = m.get(30) ?? -1;    // 100
+            int map_ok = (had_9 && removed_9 && !still_9 && m.len == 29 && v6 == 999 && v9 == 7 && v30 == 100) ? 32 : 0;
+            return ds_ok + map_ok; // 42
+        }
+    "#;
+    assert_eq!(run_all(src), 42);
+}
+
+#[test]
+fn diagnostics_report_line_and_column() {
+    let bad = "fn int main() {\n    int x = ;\n}\n";
+    let errs = compile_source(bad).expect_err("must fail");
+    let map = LineMap::new(bad);
+    let rendered = errs[0].render_rich("bad.c3", bad, &map);
+    assert!(rendered.contains("bad.c3:2:"), "got:\n{rendered}");
+    assert!(rendered.contains("error:"), "got:\n{rendered}");
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn static_locals_block_defer_assignment_order_strings_nextcase_and_unary_promotion() {
+    let src = r#"
+        import std::core::dstring;
+
+        int init_order = 0;
+        int init_calls = 0;
+
+        fn int seed_global() {
+            int z = 0;
+            return (z ?: 7) * 3;
+        }
+        int rt_global = 0;
+
+        fn void seed_rt_global() @init(5) {
+            rt_global = seed_global();
+        }
+        fn void early_init() @init(10) {
+            init_order = init_order * 10 + 1;
+        }
+        fn void late_init() @init(20) {
+            init_order = init_order * 10 + 2;
+        }
+
+        fn int next_counter() {
+            static int count = 10;
+            count++;
+            return count;
+        }
+
+        fn int once_runtime(int x) {
+            init_calls++;
+            return x * 5;
+        }
+
+        fn int static_rt(int x) {
+            static bool inited = false;
+            static int cached = 0;
+            if (!inited) {
+                inited = true;
+                cached = once_runtime(x);
+            }
+            static int bonus = 3;
+            bonus += 2;
+            return cached + bonus;
+        }
+
+        int defer_log = 0;
+        macro int @with_defer(int x) {
+            int out = x + 1;
+            defer defer_log += 10;
+            return out;
+        }
+
+        int side_effects = 0;
+        fn int bump_idx() {
+            side_effects++;
+            return 1;
+        }
+
+        int vec_fetches = 0;
+        int[<4>] g_vec = { 1, 2, 3, 4 };
+        fn int[<4>]* get_vec() {
+            vec_fetches++;
+            return &g_vec;
+        }
+
+        fn int state_machine(int start) {
+            int acc = 0;
+            switch (start) {
+                case 1:
+                    acc += 10;
+                    nextcase 3;
+                case 2:
+                    acc += 100;
+                case 3:
+                    acc += 5;
+                    int dyn = 4;
+                    nextcase dyn;
+                case 4:
+                    acc += 7;
+                default:
+                    acc += 1000;
+            }
+            return acc;
+        }
+
+        fn int match_str(String s) {
+            switch (s) {
+                case "alpha":
+                    return 1;
+                case "beta":
+                    nextcase "gamma";
+                case "gamma":
+                    return 3;
+                default:
+                    return 99;
+            }
+        }
+
+        fn int main() {
+            // 1. Runtime global init (with Elvis temp local) + @init priority
+            if (rt_global != 21) return 1;
+            if (init_order != 12) return 2;
+
+            // 2. static & tlocal local variables (const + once-only runtime init)
+            if (next_counter() != 11) return 3;
+            if (next_counter() != 12) return 4;
+            if (static_rt(4) != 25) return 5; // cached=20, tl=5
+            if (static_rt(99) != 27) return 6; // cached still 20, tl=7
+            if (init_calls != 1) return 7;
+
+            // 3. defer inside BlockExpr (macro + {| ... |})
+            int v = @with_defer(5);
+            if (v != 6 || defer_log != 10) return 8;
+            int w = {|
+                int r = 42;
+                defer defer_log += 1;
+                r;
+            |};
+            if (w != 42 || defer_log != 11) return 9;
+
+            // 4. Compound assignment LHS evaluated once (array + swizzle)
+            int[3] arr = { 10, 20, 30 };
+            arr[bump_idx()] += 5;
+            if (arr[1] != 25 || side_effects != 1) return 10;
+            get_vec().xy += { 10, 20 };
+            if (g_vec[0] != 11 || g_vec[1] != 22 || vec_fetches != 1) return 11;
+
+            // 5. String/slice/array value equality & String switch + nextcase
+            DString ds;
+            ds.init();
+            ds.append_str("be");
+            ds.append_str("ta");
+            String runtime_beta = ds.str_view();
+            if (!(runtime_beta == "beta")) return 12;
+            if (runtime_beta != "beta") return 13;
+            if (runtime_beta == "betX") return 14;
+            if (match_str(runtime_beta) != 3) return 15;
+            if (match_str("alpha") != 1) return 16;
+            if (match_str("other") != 99) return 17;
+            int[3] a1 = { 1, 2, 3 };
+            int[3] a2 = { 1, 2, 3 };
+            int[3] a3 = { 1, 2, 4 };
+            if (!(a1 == a2) || a1 == a3) return 18;
+            ds.free();
+
+            // 6. nextcase constant & dynamic expression
+            if (state_machine(1) != 22) return 19;
+
+            // 7. Unary ~ and - promotion/narrowing on narrow integer types
+            char zc = 0;
+            char not_zc = ~zc;
+            if ((~zc) >> 4 != -1) return 20;
+            if (not_zc != 255) return 21;
+            if ((not_zc >> 4) != 15) return 23;
+            uint u1 = 1;
+            if ((ulong)(-u1) != 0xffffffffUL) return 22;
+
+            return 0;
+        }
+    "#;
+    let prog = compile_source(src).expect("compile");
+    assert!(
+        prog.init_funcs.len() >= 3,
+        "expected global init + 2 @init constructors in Program::init_funcs"
+    );
+    assert_eq!(run_all(src), 0);
+
+    // Also verify `tlocal` local variables persist in TLS (VM / native images).
+    let tls_src = r#"
+        fn int bump_tl() {
+            tlocal int acc = 10;
+            acc += 5;
+            return acc;
+        }
+        fn int main() {
+            if (bump_tl() != 15) return 1;
+            if (bump_tl() != 20) return 2;
+            return 0;
+        }
+    "#;
+    assert_eq!(run_vm(tls_src), 0);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn types_optionals_operators_inline_methods_and_errors() {
+    let src = r#"
+        faultdef BAD_VAL, BOOM;
+
+        fn int? maybe_val(int x) {
+            if (x < 0) return BAD_VAL?;
+            return x;
+        }
+        fn int add2(int a, int b) => a + b;
+
+        fn int? lifted_ops(int x, int y) {
+            int? a = maybe_val(x);
+            int? b = maybe_val(y);
+            int? neg = -a;
+            int? sum = a + b + 10;
+            int? called = add2(a, b);
+            return neg! + sum! + called!;
+        }
+
+        fn int? flow_narrow(int x) {
+            int? a = maybe_val(x);
+            if (catch err = a) {
+                return err?;
+            }
+            // `a` is flow-narrowed to `int` here
+            int direct = a + 5;
+            int? b = maybe_val(x + 1);
+            int branch_v = 0;
+            if (try b) {
+                branch_v = b * 2;
+            }
+            int else_v = 0;
+            int? c = maybe_val(x + 2);
+            if (catch c) {
+                else_v = -1;
+            } else {
+                else_v = c;
+            }
+            return direct + branch_v + else_v;
+        }
+
+        struct Vec2 { int x; int y; }
+        fn Vec2 Vec2.mul_scalar(self, int s) @operator_s(*) => { self.x * s, self.y * s };
+        fn int Vec2.dot(self, Vec2 o) @operator(*) => self.x * o.x + self.y * o.y;
+        fn void Vec2.mul_assign_scalar(&self, int s) @operator(*=) {
+            self.x *= s;
+            self.y *= s;
+        }
+        fn void Vec2.mul_assign_vec(&self, Vec2 o) @operator(*=) {
+            self.x *= o.x;
+            self.y *= o.y;
+        }
+
+        interface Describable {
+            fn int score();
+        }
+        struct Base { int val; }
+        fn int Base.score(&self) => self.val * 3;
+        fn int read_base(Base* b) => b.val;
+
+        struct Derived (Describable) {
+            int tag;
+            inline Base base;
+        }
+
+        typedef InlineInt = inline int;
+        typedef Meter = int;
+
+        fn int main() {
+            // 1. Optional expression lifting
+            if ((lifted_ops(4, 5) ?? -999) != (-4 + 19 + 9)) return 1;
+            if ((lifted_ops(-1, 5) ?? -999) != -999) return 2;
+
+            // 2. Flow-sensitive narrowing
+            if ((flow_narrow(3) ?? -1) != (8 + 8 + 5)) return 3;
+            if ((flow_narrow(-5) ?? -77) != -77) return 4;
+
+            // 3. Multi-overload @operator on same type
+            Vec2 v1 = { 2, 3 };
+            Vec2 v2 = { 4, 5 };
+            Vec2 scaled = v1 * 3;
+            Vec2 sym = 2 * v1;
+            int dp = v1 * v2;
+            if (scaled.x != 6 || scaled.y != 9) return 5;
+            if (sym.x != 4 || sym.y != 6) return 6;
+            if (dp != 23) return 7;
+            v1 *= 2;
+            if (v1.x != 4 || v1.y != 6) return 8;
+            v1 *= v2;
+            if (v1.x != 16 || v1.y != 30) return 9;
+
+            // 4. Inline method inheritance, non-zero offset upcast, and interface dispatch
+            Derived d = { .tag = 99, .base = { .val = 7 } };
+            if (d.score() != 21) return 10;
+            if (read_base(&d) != 7) return 11;
+            Describable desc = &d;
+            if (desc.score() != 21) return 12;
+
+            // 5. Inline distinct vs strict distinct
+            InlineInt ii = 12;
+            int plain = ii;
+            Meter m = 5;
+            if (plain != 12 || (int)m != 5) return 13;
+
+            // 6. Labeled `if` and nested loop break
+            int acc = 0;
+            OUTER: if (plain > 0) {
+                acc += 10;
+                if (plain == 12) break OUTER;
+                acc += 100;
+            }
+            if (acc != 10) return 14;
+            int loop_hits = 0;
+            for (int i = 0; i < 5; i++) {
+                SKIP: if (i == 2) {
+                    break; // unlabeled break exits the loop, not SKIP
+                }
+                loop_hits++;
+            }
+            if (loop_hits != 2) return 15;
+
+            return 0;
+        }
+    "#;
+    assert_eq!(run_all(src), 0);
+
+    // Negative diagnostics checks:
+    let bad_cases = [
+        // Distinct non-inline cannot convert implicitly to int
+        "typedef Meter = int; fn int main() { Meter m = 5; int x = m; return x; }",
+        // int cannot implicitly convert to distinct or inline distinct
+        "typedef InlineInt = inline int; fn int main() { int x = 5; InlineInt m = x; return (int)m; }",
+        // Float to int narrowing requires cast
+        "fn int main() { double d = 1.5; int x = d; return x; }",
+        // Unrelated pointer conversion
+        "fn int main() { int a = 1; int* p = &a; float* q = p; return q != null ? 1 : 0; }",
+        // Incompatible struct assignment
+        "struct FooA { int x; } struct FooB { int x; } fn int main() { FooA a = { 1 }; FooB b = a; return b.x; }",
+        // Optional cannot be assigned directly to non-optional
+        "fn int? f() => 1; fn int main() { int x = f(); return x; }",
+    ];
+    for case in bad_cases {
+        let errs =
+            compile_source(case).expect_err(&alloc::format!("expected type error for: {case}"));
+        assert!(
+            errs.iter().any(|e| e.message.contains("cannot implicitly")),
+            "unexpected error for `{case}`: {errs:?}"
+        );
+    }
+
+    // Method @private visibility across modules + multi-file error file tracking
+    let u_lib = SourceUnit {
+        default_module: String::from("mylib"),
+        file_name: String::from("mylib.c3"),
+        external_only: false,
+        file: parse(
+            "module mylib; struct Boxed { int v; } fn int Boxed.secret(&self) @private => self.v;",
+        )
+        .expect("parse"),
+    };
+    let u_app = SourceUnit {
+        default_module: String::from("app"),
+        file_name: String::from("app.c3"),
+        external_only: false,
+        file: parse(
+            "module app; import mylib; fn int main() { Boxed s = { 1 }; return s.secret(); }",
+        )
+        .expect("parse"),
+    };
+    let errs = compile_units(&[u_lib, u_app], &CompileOptions::default())
+        .expect_err("expected @private method error");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("@private") && e.file.as_deref() == Some("app.c3")),
+        "expected @private error attributed to app.c3, got: {errs:?}"
+    );
+}
+
+/// `$$syscall` makes the call through the C library's variadic `syscall`,
+/// as c3c's C backend does, and a Windows target, whose C library has no
+/// `syscall`, refuses it.
+#[test]
+fn syscall_builtin_calls_the_c_library_syscall() {
+    use crate::c5::codegen::Target;
+    let src = "fn int main() => (int)$$syscall(39, 1, 2);";
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
+        let opts = CompileOptions::default()
+            .with_target(target)
+            .with_stdlib(false);
+        let prog = compile_source_with_options(src, &opts).expect("compiles");
+        let bound =
+            (prog.dylibs.iter()).any(|d| d.bindings.iter().any(|b| b.local_name == "syscall"));
+        assert!(bound, "{target:?}");
+    }
+    let opts = CompileOptions::default()
+        .with_target(Target::WindowsX64)
+        .with_stdlib(false);
+    assert!(compile_source_with_options(src, &opts).is_err());
+    // On a POSIX host the call returns what the system call returns; the
+    // interpreter has no `syscall`, so the program runs under the JIT.
+    #[cfg(all(unix, feature = "std"))]
+    {
+        let getpid = if cfg!(target_os = "macos") {
+            20
+        } else if cfg!(target_arch = "x86_64") {
+            39
+        } else {
+            172
+        };
+        let src = alloc::format!(
+            "extern fn int getpid();\n\
+             fn int main() => $$syscall({getpid}) == (uptr)getpid() ? 100 : 1;"
+        );
+        let prog = compile_source(&src).expect("compiles");
+        let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
+        let got = crate::jit_run_with_options(
+            &prog,
+            &[String::from("test")],
+            crate::NativeOptions::new(),
+            &mut ignore_diag,
+        )
+        .expect("JIT run");
+        assert_eq!(got, 100);
+    }
+}
+
+/// The GNU C library exports no `atexit`, which its libc_nonshared.a
+/// defines over `__cxa_atexit`: a Linux program takes it from the runtime
+/// badc links, not as an import from libc.so.6, while macOS and Windows
+/// import it from their C library.
+#[test]
+fn atexit_is_a_c_library_import_except_on_linux() {
+    use crate::c5::codegen::Target;
+    let src = "extern fn int atexit(void* func);\nfn void bye() {}\n\
+               fn int main() { return atexit((void*)&bye); }";
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+    ] {
+        let opts = CompileOptions::default()
+            .with_target(target)
+            .with_stdlib(false);
+        let prog = compile_source_with_options(src, &opts).expect("compiles");
+        let imported =
+            (prog.dylibs.iter()).any(|d| d.bindings.iter().any(|b| b.local_name == "atexit"));
+        let linux = matches!(target, Target::LinuxX64 | Target::LinuxAarch64);
+        assert_eq!(imported, !linux, "{target:?}");
+    }
+}
+
+/// A `const` local holds the value its initializer has at compile time,
+/// where signed division wraps: `long::min / -1` is `long::min`, and no
+/// division is left to trap at run time on x86-64.
+#[test]
+#[cfg(feature = "std")]
+fn const_locals_take_their_compile_time_value() {
+    let src = r#"
+    fn int main() {
+        const int V = int::min / -1;
+        const long L = long::min / -1;
+        const long M = long::min % -1;
+        if (V != int::min || V > 0) return 1;
+        if (L != long::min || L > 0) return 2;
+        if (M != 0) return 3;
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+/// A call's integer result narrower than 64 bits is extended before use:
+/// the return register's bits past the result's width are unspecified, and
+/// an x86-64 callee that loads an `int` leaves them zero.
+#[test]
+#[cfg(feature = "std")]
+fn narrow_call_results_are_extended() {
+    let src = r#"
+    bitstruct Bits : uint { int a : 0..7; }
+    fn int neg3() { int x = -3; return x; }
+    fn char hi() { char c = 200; return c; }
+    fn int main() {
+        Bits bits;
+        if ((bits.a = neg3()) != -3) return 1;
+        long w = (bits.a = neg3());
+        if (w != -3) return 2;
+        if (neg3() != -3) return 3;
+        long v = neg3();
+        if (v != -3) return 4;
+        ulong u = hi();
+        if (u != 200) return 5;
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+/// On Windows a math function binds to the DLL, and under the symbol, the
+/// bundled `<math.h>` binds it to: msvcrt.dll exports the C89 functions,
+/// and the C99 ones only the Universal CRT (ucrtbase.dll) exports. A
+/// binding to a DLL that lacks the symbol leaves the JIT a null slot and
+/// stops a native image at load.
+#[test]
+#[cfg(feature = "linker")]
+fn windows_math_bindings_follow_the_bundled_headers() {
+    use crate::c3::irgen::{c_library_binding, is_known_libm_fn};
+    use crate::c5::codegen::Target;
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        let headers = crate::library_bindings(target);
+        let mut checked = 0;
+        for (dll, symbol) in &headers {
+            let name = symbol.strip_prefix('_').unwrap_or(symbol);
+            if !is_known_libm_fn(name) || !matches!(dll.as_str(), "msvcrt.dll" | "ucrtbase.dll") {
+                continue;
+            }
+            let (library, ours) = c_library_binding(target, name);
+            let ours = (
+                String::from(library.name_and_path(target).1),
+                String::from(ours),
+            );
+            assert!(
+                headers.contains(&ours),
+                "{name}: {ours:?} is not a header binding"
+            );
+            checked += 1;
+        }
+        assert!(checked > 60, "{checked} math bindings checked");
+    }
+}
+
+#[test]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "optimizer",
+    feature = "target-aarch64",
+    feature = "target-x86_64"
+))]
+fn cross_target_relocatable_emit_all_five_targets() {
+    let src = r#"
+        struct Point { int x; int y; }
+        fn int Point.norm2(&self) => self.x * self.x + self.y * self.y;
+        fn int main() {
+            Point p = { 3, 4 };
+            return p.norm2();
+        }
+    "#;
+    let targets = [
+        crate::Target::MacOSAarch64,
+        crate::Target::LinuxX64,
+        crate::Target::LinuxAarch64,
+        crate::Target::WindowsX64,
+        crate::Target::WindowsAarch64,
+    ];
+    for target in targets {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile");
+        let mut emit_opts = crate::NativeOptions::new()
+            .with_optimize()
+            .with_verify_ssa();
+        emit_opts.output_kind = crate::OutputKind::Relocatable;
+        let bytes = crate::emit_native_with_options(&prog, target, emit_opts)
+            .unwrap_or_else(|e| panic!("emit failed for {}: {e}", target.id_str()));
+        assert!(
+            bytes.starts_with(b"\x7fELF"),
+            "expected ELF64 ET_REL for {}",
+            target.id_str()
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
+    let src = r#"
+        import std::io;
+        import std::collections::map;
+
+        struct Pair {
+            int a;
+            int b;
+        }
+
+        enum Kind : short {
+            ALPHA = 1,
+            BETA = 4,
+        }
+
+        typedef Meter = int;
+
+        bitstruct Wide128 : char[16] {
+            char low_byte : 0..7;
+            ushort cross_word : 60..75;
+            int signed_hi : 100..111;
+            uint top_bits : 112..127;
+        }
+
+        bitstruct Net32 : uint @bigendian {
+            ushort lo : 0..15;
+            ushort hi : 16..31;
+        }
+
+        bitstruct NetCross : ushort @bigendian {
+            char mid : 4..11;
+        }
+
+        macro int @sum_va(...) {
+            int acc = 0;
+            $for (var $i = 0; $i < $vacount; $i++):
+                acc += $vaarg($i);
+            $endfor
+            return acc;
+        }
+
+        fn int add3(int a, int b, int c) => a * 100 + b * 10 + c;
+
+        macro int @fwd_add3(...) => add3($vasplat);
+
+        macro int @outer_fwd(...) => @fwd_add3($vasplat);
+
+        macro int @mid_pair(...) {
+            int[*] arr = { $vasplat[1..3] };
+            return arr[0] + arr[1];
+        }
+
+        <*
+         @require x > 0 : "x must be positive"
+         @ensure return >= x * 2 : "result must be at least 2*x"
+        *>
+        fn int guarded_double(int x) {
+            return x * 2 + 1;
+        }
+
+        faultdef BAD_ARG;
+
+        <*
+         @require x >= 0
+         @ensure return > 0
+        *>
+        fn int? maybe_inc(int x) {
+            if (x == 0) return BAD_ARG?;
+            return x + 1;
+        }
+
+        fn int main() {
+            // 1. +++ / +++=, ???, &&&, |||, $feature, $typefrom, $embed
+            var $s = "ab";
+            $s +++= "cd";
+            String joined = "he" +++ "llo";
+            if (joined != "hello") return 1;
+            if ($s != "abcd") return 2;
+
+            int ct_sel = (1 == 1) ??? 11 : UNDEFINED_SYMBOL_NOT_CHECKED;
+            if (ct_sel != 11) return 3;
+            bool ct_and = $defined(UNDEFINED_SYMBOL_NOT_CHECKED) &&& UNDEFINED_SYMBOL_NOT_CHECKED > 0;
+            bool ct_or = $feature(MY_ENABLED_FEAT) ||| UNDEFINED_SYMBOL_NOT_CHECKED > 0;
+            if (ct_and || !ct_or || $feature(MY_DISABLED_FEAT)) return 4;
+
+            $typefrom(Pair.typeid) tp = { 7, 8 };
+            if (tp.a + tp.b != 15) return 5;
+
+            char[3] emb = $embed("asset.bin");
+            if (emb[0] != 'C' || emb[1] != '3' || emb[2] != '!') return 6;
+
+            // 2. Variadic macros ($vacount, $vaarg, $vasplat, nested, slice)
+            int x = 2;
+            int y = 5;
+            if (@sum_va(x, y, 10, 3) != 20) return 7;
+            if (@outer_fwd(1, 2, 3) != 123) return 8;
+            if (@mid_pair(99, 14, 26, 77) != 40) return 9;
+
+            // 3. Contracts (@require / @ensure)
+            if (guarded_double(4) != 9) return 10;
+            int? m0 = maybe_inc(0);
+            if (!catch(m0)) return 11;
+            int? m5 = maybe_inc(5);
+            if ((m5 ?? -1) != 6) return 12;
+
+            // 4. Wide (char[16]) and @bigendian bitstructs
+            Wide128 w;
+            w.low_byte = 0x5a;
+            w.cross_word = 0xbeef;
+            w.signed_hi = -123;
+            w.top_bits = 0xcafe;
+            if (w.low_byte != 0x5a || w.cross_word != 0xbeef
+                || w.signed_hi != -123 || w.top_bits != 0xcafe) {
+                return 13;
+            }
+
+            Net32 net;
+            net.lo = 0xabcd;
+            net.hi = 0x789a;
+            char* raw = (char*)&net;
+            if (raw[0] != 0x78 || raw[1] != 0x9a || raw[2] != 0xab || raw[3] != 0xcd) {
+                return 14;
+            }
+            if (net.lo != 0xabcd || net.hi != 0x789a) return 15;
+
+            NetCross nc;
+            nc.mid = 0xe5;
+            if (nc.mid != 0xe5) return 16;
+
+            // 5. HashMap with String keys (distinct buffers) and struct keys
+            HashMap{String, int} smap;
+            smap.init();
+            defer smap.free();
+            smap.set("alpha", 10);
+            smap.set("beta", 20);
+            char[5] buf = { 'a', 'l', 'p', 'h', 'a' };
+            String dyn_key = buf[0:5];
+            if ((smap.get(dyn_key) ?? -1) != 10) return 17;
+            if ((smap.get("beta") ?? -1) != 20) return 18;
+            if (smap.has_key("gamma")) return 19;
+
+            HashMap{Pair, int} pmap;
+            pmap.init();
+            defer pmap.free();
+            Pair k1 = { 3, 4 };
+            Pair k2 = { 5, 6 };
+            pmap.set(k1, 34);
+            pmap.set(k2, 56);
+            Pair k1_copy = { 3, 4 };
+            if ((pmap.get(k1_copy) ?? -1) != 34) return 20;
+
+            // 6. Real std::io::printfn (direct call with String)
+            io::printfn("ok=%s n=%d", joined, 42);
+
+            Kind kind = BETA;
+            Meter m = (Meter)kind;
+            return 80 + (int)m;
+        }
+    "#;
+    let opts = CompileOptions::default()
+        .with_feature("MY_ENABLED_FEAT")
+        .with_embedded_file("asset.bin", b"C3!".to_vec());
+    let prog = compile_source_with_options(src, &opts).unwrap_or_else(|errs| {
+        let map = LineMap::new(src);
+        let msg: Vec<String> = errs
+            .iter()
+            .map(|e| e.render_rich("<ct_ops>", src, &map))
+            .collect();
+        panic!("compile failed:\n{}", msg.join("\n"));
+    });
+
+    // Verify DWARF metadata tables are populated.
+    assert!(
+        prog.structs
+            .iter()
+            .any(|s| s.name == "main::Pair" && s.fields.len() == 2),
+        "expected main::Pair in Program::structs, got: {:?}",
+        prog.structs.iter().map(|s| &s.name).collect::<Vec<_>>()
+    );
+    assert!(
+        prog.enums
+            .iter()
+            .any(|e| e.name == "main::Kind" && e.constants.len() == 2),
+        "expected main::Kind in Program::enums"
+    );
+    assert!(
+        prog.typedefs.iter().any(|t| t.name == "main::Meter"),
+        "expected main::Meter in Program::typedefs"
+    );
+    assert!(
+        prog.variables
+            .iter()
+            .any(|v| v.name == "joined" && !v.is_parameter),
+        "expected local `joined` in Program::variables"
+    );
+    assert!(
+        prog.variables
+            .iter()
+            .any(|v| v.name == "x" && v.is_parameter),
+        "expected parameter `x` in Program::variables"
+    );
+
+    let vm_res = crate::Vm::new(prog.clone())
+        .run()
+        .unwrap_or_else(|e| panic!("VM run failed: {e}"));
+    assert_eq!(vm_res, 84);
+    let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
+    let jit_o0 = crate::jit_run_with_options(
+        &prog,
+        &[String::from("test")],
+        crate::NativeOptions::new().with_verify_ssa(),
+        &mut ignore_diag,
+    )
+    .unwrap_or_else(|e| panic!("JIT -O0 run failed: {e}"));
+    assert_eq!(jit_o0, 84);
+    #[cfg(feature = "optimizer")]
+    {
+        let jit_opt = crate::jit_run_with_options(
+            &prog,
+            &[String::from("test")],
+            crate::NativeOptions::new()
+                .with_optimize()
+                .with_verify_ssa(),
+            &mut ignore_diag,
+        )
+        .unwrap_or_else(|e| panic!("JIT -O run failed: {e}"));
+        assert_eq!(jit_opt, 84);
+    }
+
+    // Negative contract checks: constant @require violation rejected at compile time;
+    // dynamic @require and @ensure failures trap at runtime.
+    let bad_req_ct = r#"
+        <* @require x > 0 *>
+        fn int f(int x) => x;
+        fn int main() => f(-1);
+    "#;
+    assert!(
+        compile_source(bad_req_ct).is_err(),
+        "constant @require violation must fail at compile time"
+    );
+    let bad_req = r#"
+        <* @require x > 0 *>
+        fn int f(int x) => x;
+        fn int neg() => -1;
+        fn int main() => f(neg());
+    "#;
+    let p_req = compile_source(bad_req).expect("compile bad_req");
+    assert!(
+        crate::Vm::new(p_req).run().is_err(),
+        "@require violation should trap"
+    );
+
+    let bad_ens = r#"
+        <* @ensure return > 10 *>
+        fn int g(int x) => x;
+        fn int main() => g(3);
+    "#;
+    let p_ens = compile_source(bad_ens).expect("compile bad_ens");
+    assert!(
+        crate::Vm::new(p_ens).run().is_err(),
+        "@ensure violation should trap"
+    );
+
+    // DWARF -g object emission check (verifies DWARF encoder accepts C3 structs/enums/vars).
+    #[cfg(feature = "native-emit")]
+    {
+        let target = crate::Target::host();
+        let mut emit_opts = crate::NativeOptions::new().with_verify_ssa();
+        emit_opts.output_kind = crate::OutputKind::Relocatable;
+        emit_opts.debug_info = true;
+        let obj = crate::emit_native_with_options(&prog, target, emit_opts)
+            .expect("DWARF -g relocatable emit failed");
+        assert!(
+            obj.windows(b"Pair".len()).any(|w| w == b"Pair")
+                && obj.windows(b"Kind".len()).any(|w| w == b"Kind")
+                && obj.windows(b"joined".len()).any(|w| w == b"joined"),
+            "expected DWARF strings for Pair, Kind, and joined in emitted object"
+        );
+    }
+
+    // Inline asm named clobbers + C3 `asm { ... }` block syntax (host arch).
+    #[cfg(feature = "inline-asm")]
+    {
+        let asm_src = if crate::Target::host().is_aarch64() {
+            r#"
+            fn int main() {
+                long a = 30;
+                long b = 12;
+                long out = 0;
+                asm {
+                    add $out, $a, $b;
+                }
+                long r = 0;
+                asm("mov x9, %1\nadd %0, x9, #5" : "=r"(r) : "r"(out) : "x9");
+                return (int)r;
+            }
+            "#
+        } else {
+            r#"
+            fn int main() {
+                long a = 30;
+                long b = 12;
+                long out = 0;
+                asm {
+                    movq $a, $out;
+                    addq $b, $out;
+                }
+                long r = 0;
+                asm("movq %1, %%r10\naddq $5, %%r10\nmovq %%r10, %0" : "=r"(r) : "r"(out) : "r10");
+                return (int)r;
+            }
+            "#
+        };
+        assert_eq!(run_all(asm_src), 47);
+    }
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
+    // Covers:
+    // (1) char[4] bitstruct OOB corruption, (2) void fn optional-lifted call dropped,
+    // (3) explicit scalar->aggregate casts ((any)&x, (Iface)&d, (int?)42),
+    // (4) switch case defer isolation & nextcase defer execution,
+    // (5) BlockExpr defer on rethrow (`defer catch` + `defer`),
+    // (6) null-preserving Child* -> Parent* upcast with non-zero offset,
+    // (7) HashMap tombstone churn, (8) FnPtr typeid distinction,
+    // (14) int128 -> bool upper 64 bits, (15) short-circuiting optional && / ||,
+    // (16) left-to-right arg eval in lifted optional call,
+    // (18) bitstruct literal { .field = val } + const bitstruct init,
+    // (21) macro param shadowing (@sub(100, a)), (22) list[i] += 5 via @operator([])/([]=),
+    // (23) contracts with `::`, ternary `? :`, char lit `':'`, `fn void?` fallthrough,
+    // (25) null -> any/Interface, (27) $vasplat[idx] single index,
+    // (28) typedef & bitstruct used inside struct & const typeid declared after,
+    // (32) symmetric `!=` from @operator_s(==) & distinct @operator(*) with int literal.
+    let src = r#"
+        import std::collections::map;
+        import std::collections::list;
+
+        faultdef BOOM;
+
+        // (28): typedef & bitstruct referenced in struct & const typeid
+        typedef Meters = int;
+        const typeid METERS_TID = Meters.typeid;
+        bitstruct Small4 : char[4] {
+            ushort a : 0..15;
+            ushort b : 16..31;
+        }
+        const Small4 CONST_S4 = { .a = 0x1234, .b = 0x5678 };
+        struct Wrap4 {
+            Small4 s;
+            int guard;
+        }
+
+        // (6): Child* -> Parent* non-zero offset upcast preserves null
+        struct Base { int x; }
+        struct Derived { int tag; inline Base b; }
+        fn bool base_is_null(Base* p) => p == null;
+
+        // (3) & (25): Interface & any explicit casts and null
+        interface Valuer { fn int val(); }
+        struct BoxVal (Valuer) { int v; }
+        fn int BoxVal.val(&self) => self.v;
+
+        // (2): void fn with lifted optional arg + fn void? returning void fn
+        int void_log = 0;
+        fn void record_val(int x) { void_log += x; }
+        fn void? call_void_lifted(int base) {
+            int? v = base;
+            record_val(v)!;
+        }
+
+        // (5): BlockExpr defer & defer catch on rethrow
+        int defer_trace = 0;
+        fn int? fail_now() => BOOM?;
+        macro int? @guarded_rethrow() {
+            defer defer_trace += 10;
+            defer catch defer_trace += 100;
+            return fail_now()!;
+        }
+        fn int? run_guarded() {
+            return @guarded_rethrow();
+        }
+
+        // (4): switch case defer isolation & nextcase
+        fn int switch_defer(int x) {
+            int acc = 0;
+            switch (x) {
+                case 1:
+                    defer acc += 10;
+                    nextcase 2;
+                case 2:
+                    defer acc += 1;
+                    acc += 2;
+            }
+            return acc;
+        }
+
+        // (15) & (16): short-circuit optional && / || and left-to-right lifted call
+        int eval_order = 0;
+        fn int bump_and_ret(int d) {
+            eval_order = eval_order * 10 + d;
+            return d;
+        }
+        fn bool? boom_bool() {
+            eval_order = eval_order * 10 + 9;
+            return BOOM?;
+        }
+        fn int add2(int a, int b) => a + b;
+
+        // (21) & (27): macro param shadowing & single-index $vasplat[idx]
+        macro int @sub_m(int a, int b) => a - b;
+        macro int @pick_second(...) => add2($vasplat[1], $vasplat[2]);
+
+        // (23): contracts with `::`, ternary, char literal, and void? fallthrough
+        fn int helper_pos(int v) => v;
+        int contract_state = 0;
+        <*
+         @require main::helper_pos(x) > 0 && (x > 0 ? true : false) && ':' == 58 : "ok"
+         @ensure return > 0
+        *>
+        fn int contract_complex(int x) => x;
+
+        <* @ensure contract_state == 7 *>
+        fn void? void_opt_contract() {
+            contract_state = 7;
+        }
+
+        // (32): symmetric != from @operator_s(==) and distinct * int
+        fn Meters Meters.scale(self, int k) @operator(*) => (Meters)((int)self * k);
+        struct TagBox { int n; }
+        fn bool TagBox.eq_int(&self, int k) @operator_s(==) => self.n == k;
+
+        // (8): FnPtr typeid distinction
+        alias FnOne = fn int(int);
+        alias FnTwo = fn int(int, int);
+
+        fn int main() {
+            // (1) & (18): char[4] bitstruct must not corrupt adjacent guard; bitstruct literals
+            Wrap4 w = { .s = { .a = 0x1111, .b = 0x2222 }, .guard = 0x12345678 };
+            w.s.a = 0x3333;
+            if (w.guard != 0x12345678 || w.s.a != 0x3333 || w.s.b != 0x2222) return 1;
+            if (CONST_S4.a != 0x1234 || CONST_S4.b != 0x5678) return 2;
+
+            // (2): void fn with optional-lifted arg actually executes
+            call_void_lifted(42)!!;
+            if (void_log != 42) return 3;
+
+            // (3) & (25): explicit casts to any / Interface / T? and null -> any / Interface
+            BoxVal bv = { 19 };
+            any a1 = (any)&bv;
+            if (a1.type != BoxVal.typeid) return 4;
+            Valuer iv = (Valuer)&bv;
+            if (iv.val() != 19) return 5;
+            int? o1 = 77;
+            if ((o1 ?? 0) != 77) return 6;
+            any anull = null;
+            if (anull.ptr != null || anull.type != (typeid)0) return 7;
+            Valuer inull = null;
+            if (inull.ptr != null) return 8;
+
+            // (4): switch case defer isolation
+            if (switch_defer(2) != 3) return 9;   // case 1's defer must not run.
+            if (switch_defer(1) != 13) return 10; // case 1's defer runs on nextcase + case 2
+
+            // (5): BlockExpr defer + defer catch runs on rethrow
+            int? rg = run_guarded();
+            if (!catch(rg) || defer_trace != 110) return 11;
+
+            // (6): null Child* -> Parent* upcast stays null
+            Derived* dnull = null;
+            if (!base_is_null(dnull)) return 12;
+            Derived dval = { 99, { 55 } };
+            Base* bp = &dval;
+            if (bp == null || bp.x != 55) return 13;
+
+            // (7): HashMap tombstone churn (64 insert+remove cycles on cap 16)
+            HashMap{int, int} hm;
+            hm.init(16);
+            defer hm.free();
+            for (int i = 0; i < 64; i++) {
+                hm.set(i, i * 3);
+                hm.remove(i);
+            }
+            hm.set(999, 42);
+            if ((hm.get(999) ?? -1) != 42) return 14;
+
+            // (8): FnPtr typeid distinction
+            if (FnOne.typeid == FnTwo.typeid) return 15;
+
+            // (14): int128 -> bool checks upper 64 bits
+            int128 hi_only = ((int128)1) << 64;
+            bool b_hi = (bool)hi_only;
+            bool b_256 = (bool)((int128)256);
+            bool b_zero = (bool)((int128)0);
+            if (!b_hi || !b_256 || b_zero) return 16;
+
+            // (15): short-circuit optional && and ||
+            eval_order = 0;
+            bool? sc1 = false && boom_bool();
+            bool? sc2 = true || boom_bool();
+            if (catch(sc1) || (sc1 ?? true) != false) return 17;
+            if (catch(sc2) || (sc2 ?? false) != true) return 18;
+            if (eval_order != 0) return 19;
+
+            // (16): left-to-right arg eval in lifted optional call
+            eval_order = 0;
+            int? bad_arg = BOOM?;
+            int? lc = add2(bump_and_ret(1), bad_arg);
+            if (!catch(lc) || eval_order != 1) return 20;
+
+            // (21) & (27): macro param shadowing & single-index $vasplat[idx]
+            int a = 30;
+            if (@sub_m(100, a) != 70) return 21;
+            if (@pick_second(9, 12, 8, 99) != 20) return 22;
+
+            // (22): list[i] += 5 via @operator([]) and @operator([]=)
+            List{int} lst;
+            lst.init();
+            defer lst.free();
+            lst.push(10);
+            lst[0] += 5;
+            if (lst[0] != 15) return 23;
+
+            // (23): complex contracts & void? fallthrough contract
+            if (contract_complex(5) != 5) return 24;
+            void_opt_contract()!!;
+
+            // (28) & (32): $typefrom(METERS_TID), Meters * 3, symmetric 5 != TagBox
+            $typefrom(METERS_TID) m1 = 4;
+            Meters m2 = m1 * 3;
+            if ((int)m2 != 12) return 25;
+            TagBox tb = { 5 };
+            if ((5 != tb) || !(6 != tb)) return 26;
+
+            return 100;
+        }
+    "#;
+    assert_eq!(run_all(src), 100);
+
+    // Refused programs:
+    // (9): `+++` / `+++=` on non-$ variable must error (no panic)
+    assert!(
+        compile_source(r#"fn void main() { String s = "a"; s +++= "b"; }"#).is_err(),
+        "`+++=` on non-$ local must produce a compile error"
+    );
+    // (17): Flow-sensitive optional narrowing soundness holes must be rejected.
+    assert!(
+        compile_source(
+            r#"
+            faultdef E;
+            fn int main() {
+                int? x = 1;
+                if (try x) { x = E; int y = x; return y; }
+                return 0;
+            }
+            "#
+        )
+        .is_err(),
+        "reassigning FAULT to narrowed optional must invalidate narrowing"
+    );
+    assert!(
+        compile_source(
+            r#"
+            faultdef E;
+            fn int main() {
+                int? x = 1;
+                if (try x) {
+                    if (x > 0) { x = E?; }
+                    int y = x;
+                    return y;
+                }
+                return 0;
+            }
+            "#
+        )
+        .is_err(),
+        "conditional reassignment in nested if must invalidate narrowing"
+    );
+    assert!(
+        compile_source(
+            r#"
+            faultdef E;
+            fn int main() {
+                int? x = E?;
+                OUTER: if (catch x) { break OUTER; }
+                int y = x;
+                return y;
+            }
+            "#
+        )
+        .is_err(),
+        "break targeting the if itself must NOT narrow optional after if"
+    );
+    // (19): interface method signature mismatch must be rejected
+    assert!(
+        compile_source(
+            r#"
+            interface BadI { fn double get(); }
+            struct BadS (BadI) { int x; }
+            fn int BadS.get(&self) => self.x;
+            fn int main() => 0;
+            "#
+        )
+        .is_err(),
+        "interface method return type mismatch must be rejected"
+    );
+    // (26): FnPtr signature mismatch, distinct ptr bypass, bare int -> Enum must be rejected
+    assert!(
+        compile_source(
+            r#"
+            alias FnOne = fn int(int);
+            alias FnTwo = fn double(int, int);
+            fn int f(int x) => x;
+            fn int main() { FnTwo p = &f; return 0; }
+            "#
+        )
+        .is_err(),
+        "incompatible FnPtr conversion must be rejected"
+    );
+    assert!(
+        compile_source(
+            r#"
+            enum Color : int { RED = 1 }
+            fn int main() { Color c = 99; return (int)c; }
+            "#
+        )
+        .is_err(),
+        "bare integer literal must not implicitly convert to Enum"
+    );
+    // (30): unsupported struct == struct and String < String must be rejected
+    assert!(
+        compile_source(
+            r#"
+            struct Pt { int x; int y; }
+            fn int main() { Pt a = {1,2}; Pt b = {1,2}; return a == b ? 1 : 0; }
+            "#
+        )
+        .is_err(),
+        "struct == struct without @operator(==) must be rejected"
+    );
+    assert!(
+        compile_source(
+            r#"
+            fn int main() { String a = "a"; String b = "b"; return a < b ? 1 : 0; }
+            "#
+        )
+        .is_err(),
+        "String < String must be rejected"
+    );
+}
+
+#[test]
+#[cfg(all(feature = "std", feature = "optimizer"))]
+fn macro_returns_trap_and_parser_termination() {
+    let src = r#"
+    macro int factorial($n)
+    {
+        $if $n == 0:
+            return 1;
+        $else
+            return $n * factorial($n - 1);
+        $endif
+    }
+
+    macro int clamp_pos(int x)
+    {
+        if (x < 0) return 0;
+        return x;
+    }
+
+    macro void @run_once(; @body())
+    {
+        @body();
+    }
+
+    fn int early_via_body(int x)
+    {
+        @run_once() {
+            if (x > 5) return x * 10;
+        };
+        return 7;
+    }
+
+    fn void die_trap() @noreturn
+    {
+        $$trap();
+    }
+
+    fn int main()
+    {
+        int f5 = factorial(5); // 120
+        int c0 = clamp_pos(-4); // 0
+        int c9 = clamp_pos(9); // 9
+        int b1 = early_via_body(6); // 60
+        int b2 = early_via_body(2); // 7
+        if (f5 == 0) die_trap();
+        return f5 + c0 + c9 + b1 + b2; // 196
+    }
+    "#;
+    assert_eq!(run_all(src), 196);
+    // Malformed member blocks must terminate promptly without looping.
+    assert!(parse("struct Bad ??? { int x; }").is_err());
+    assert!(parse("bitstruct Bad : uint @unknown ???").is_err());
+    assert!(parse("interface Bad ???").is_err());
+}
+
+#[test]
+#[cfg(all(feature = "std", feature = "optimizer"))]
+fn syntax_and_semantics_of_c3_0_8() {
+    let src = r#"
+    excuse
+    {
+        BAD_INPUT,
+        OVERFLOW
+    }
+
+    constset Mode : inline int
+    {
+        FAST = 1,
+        SAFE = 2,
+    }
+
+    bitstruct Flags : ushort
+    {
+        bool a;
+        bool b;
+        bool c;
+    }
+
+    struct Inner { int val; }
+    struct Outer { Inner a; int[3] data; }
+
+    fn int? may_fail(int x)
+    {
+        if (x < 0) return BAD_INPUT~;
+        return x * 2;
+    }
+
+    fn int use_ptr(int* p) => *p + 1;
+
+    fn int main()
+    {
+        // Trailing-dot float, inferred local const, `&&` temporary address-of
+        const LIMIT = 2. * 3.;
+        int tmp = use_ptr(&&((int)LIMIT)); // 7
+
+        // Sequential bitstruct with boolean shorthand `.a` and splat `{ ...base, .c }`
+        Flags f0 = { .a, .b = false };
+        Flags f1 = { ...f0, .c };
+        int bits = (f1.a ? 1 : 0) + (f1.b ? 2 : 0) + (f1.c ? 4 : 0); // 5
+
+        // Nested designators `.a.val` and `.data[1]`
+        Outer o = { .a.val = 10, .data[1] = 20 };
+        int nested = o.a.val + o.data[1]; // 30
+
+        // Slice-from-zero `[:n]`, comma `for` step, double logical not `!!`
+        int[4] arr = { 1, 2, 3, 4 };
+        int[] head = arr[:3];
+        int sum = 0;
+        for (int i = 0, int mult = 1; i < (int)head.len; i++, mult += 1) {
+            sum += head[i] * mult; // 1*1 + 2*2 + 3*3 = 14
+        }
+        int dbl_not = !!sum ? 1 : 0; // 1
+
+        // `if (var x = ..., cond)` and `foreach (i, T* &el : coll)`
+        int cond_add = 0;
+        if (var v = sum + 1, v == 15) cond_add = v; // 15
+        foreach (i, int* &el : head) {
+            *el += (int)i;
+        }
+        int after_fe = arr[0] + arr[1] + arr[2]; // 1 + 3 + 5 = 9
+
+        // Postfix `~` fault return + `constset`
+        int? bad = may_fail(-1);
+        int ok = (may_fail(4) ?? 0) + (catch(bad) == BAD_INPUT ? 1 : 0); // 9
+
+        // `$Typeof(...)::inner` and `int::max` / `int::sizeof`
+        int* ip = &tmp;
+        $Typeof(ip)::inner deref_copy = *ip; // 7
+        int tprop = (int::sizeof == 4 && !!int::max) ? 1 : 0; // 1
+
+        return tmp + bits + nested + sum + dbl_not + cond_add + after_fe + ok + deref_copy + tprop + (int)Mode.SAFE;
+        // 7 + 5 + 30 + 14 + 1 + 15 + 9 + 9 + 7 + 1 + 2 = 100
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+fn core_semantics_bitcast_slice_assign_rethrow_and_props() {
+    let src = r#"
+    module helper;
+    int priv_secret @private = 7;
+    macro int @read_secret() => priv_secret;
+    const int BUILTIN_MAGIC @builtin = 13;
+    excuse { BUILTIN_ERR @builtin }
+
+    module main;
+    import helper;
+
+    constset Flags : inline int {
+        A = 2,
+        B = 4,
+    }
+    enum Color : int { RED, GREEN, BLUE }
+    const Color CONST_GREEN = Color::from_ordinal(1);
+
+    interface BaseIface { fn int base_val(); }
+    interface ChildIface : BaseIface { fn int child_val(); }
+    struct Impl (ChildIface) { int v; }
+    fn int Impl.base_val(&self) => self.v;
+    fn int Impl.child_val(&self) => self.v * 2;
+
+    struct Ranged { int[4] c; }
+    struct VecWrap { int[3] data; }
+    fn usz VecWrap.len(&self) @operator(len) => 3;
+    fn int* VecWrap.at_ref(&self, usz i) @operator(&[]) => &self.data[i];
+
+    int mac_defer_cnt = 0;
+    fn int? maybe_ok(int x) => x > 0 ? x : BUILTIN_ERR~;
+    macro int? @opt_mac(int x) {
+        defer mac_defer_cnt += 1;
+        int v = maybe_ok(x)!;
+        return v + 10;
+    }
+    fn void run_void_with_defer_mac(int x) {
+        defer (void)@opt_mac(x);
+    }
+
+    fn int sum3(int a, int b, int c) => a + b + c;
+    alias IntFn = fn int(int);
+    fn int double_it(int x) => x * 2;
+    fn int count_any_args(args...) => (int)args.len;
+
+    // @feat(NONEXISTENT_FEAT) should exclude invalid decls
+    fn void skip_me() @feat(NONEXISTENT_FEAT) {
+        unknown_symbol_that_would_error();
+    }
+
+    const uint BITCAST_CONST = bitcast(1.0f, uint);
+
+    fn int main() {
+        // bitcast runtime & const
+        float f = 1.0f;
+        uint bits = bitcast(f, uint);
+        if (bits != 0x3f80_0000 || BITCAST_CONST != 0x3f80_0000) return 1;
+        float f2 = bitcast(bits, float);
+        if (f2 != 1.0f) return 2;
+
+        // Type properties: size, alignment, kind, name, is_ordered, has_equals, inf, nan
+        if (int::size != 4 || int::alignment != 4 || int::kind != SIGNED_INT || (int)int::kind != 2) return 3;
+        if (Color::kind != ENUM || Flags::kind != CONSTDEF || (int)Color::kind != 8 || (int)Flags::kind != 9) return 4;
+        if (!int::is_ordered || !int::has_equals || Color::len != 3) return 5;
+        if (CONST_GREEN != Color.GREEN || Color::from_ordinal(2) != Color.BLUE) return 6;
+
+        // constset : inline implicit conversion to int
+        int fl = Flags.A + Flags.B; // 6
+        if (fl != 6) return 7;
+
+        // Interface inheritance
+        Impl im = { 5 };
+        ChildIface ci = &im;
+        if (ci.base_val() + ci.child_val() != 15) return 8;
+
+        // any == any and typeid expression
+        int x = 1;
+        int y = 2;
+        any a1 = &x;
+        any a2 = &x;
+        any a3 = &y;
+        if (!(a1 == a2) || (a1 == a3) || (a1 != a2) || !(a1 != a3)) return 9;
+        if (a1.type != int) return 10;
+
+        // Slice copy & scalar fill assignment
+        int[8] sl;
+        sl[2..3] = { 1, 2 }[..];
+        sl[5..7] = 5;
+        if (sl[0] != 0 || sl[2] != 1 || sl[3] != 2 || sl[4] != 0 || sl[5] != 5 || sl[7] != 5) return 11;
+
+        // Designator::IndexRange in struct & array init
+        Ranged rg = { .c[1..2] = 7 };
+        int[4] ar = { [1..3] = 4 };
+        if (rg.c[0] != 0 || rg.c[1] != 7 || rg.c[2] != 7 || rg.c[3] != 0) return 12;
+        if (ar[0] != 0 || ar[1] != 4 || ar[2] != 4 || ar[3] != 4) return 13;
+
+        // Fixed array ...splat in regular function call & args... shorthand
+        int[3] triple = { 3, 4, 5 };
+        if (sum3(...triple) != 12) return 14;
+        if (count_any_args(1, 2, 3, 4) != 4) return 15;
+
+        // Optional FnPtr call lifting
+        IntFn? opt_fn = &double_it;
+        int? lifted = opt_fn(21);
+        if ((lifted ?? 0) != 42) return 16;
+
+        // Macro-scoped rethrow from non-optional fn + defer
+        mac_defer_cnt = 0;
+        run_void_with_defer_mac(0);
+        run_void_with_defer_mac(5);
+        if (mac_defer_cnt != 2) return 17;
+
+        // foreach over pointer-to-array (mutating via &v) & @operator(len)/@operator(&[])
+        int[3] nums = { 1, 2, 3 };
+        foreach (&n : &nums) { *n += 10; }
+        if (nums[0] != 11 || nums[1] != 12 || nums[2] != 13) return 18;
+        VecWrap vw = { { 2, 4, 6 } };
+        int vsum = 0;
+        foreach (&el : vw) { *el += 1; }
+        foreach (el : vw) { vsum += el; }
+        if (vsum != 15) return 19;
+
+        // Macro defining-module visibility & @builtin prelude auto-import
+        if (helper::@read_secret() != 7 || BUILTIN_MAGIC != 13) return 20;
+
+        // Always-failing BAD~! coercion
+        int? div_res = (x > 0) ? 99 : BUILTIN_ERR~;
+        if ((div_res ?? 0) != 99) return 21;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+fn item_level_generics_multi_section_and_generic_aliases() {
+    let src = r#"
+    module boxmod <Type>;
+    struct Box { Type val; }
+    fn Type Box.get(&self) => self.val;
+
+    module boxmod <Type>;
+    fn Type Box.get_plus(&self, Type delta) => self.val + delta;
+
+    module boxmod <Type> @if(Type::size == 4);
+    fn Type Box.only_32bit(&self) => self.val * 3;
+
+    module items;
+    struct Pair <First, Second> {
+        First first;
+        Second second;
+    }
+    fn First Pair.sum_as_a(&self) => self.first + (First)self.second;
+    macro Second Pair.second_plus(&self, Second d) => self.second + d;
+
+    struct Wrap <Elem, SCALE> {
+        Elem v;
+    }
+    fn Elem Wrap.scaled(&self) => self.v * (Elem)SCALE;
+
+    typedef DoubleWrap <Elem> = inline Wrap{Elem, 2};
+    alias TripleWrap <Elem> = Wrap{Elem, 3};
+
+    fn Elem add_const(Elem x) <Elem, K> => x + (Elem)K;
+    macro Elem @mul_const(Elem x) <Elem, K> => x * (Elem)K;
+
+    // `@foo` macro must not shadow non-@ `fn foo` of the same stem.
+    fn int bump(int x) => x + 1;
+    macro int @bump(int x) => bump(x) + 10;
+
+    // Forward-referenced distinct typedef (`DString` -> `DStringOpaque*`)
+    typedef OpaqueHandle = OpaqueBody*;
+    typedef OpaqueBody = void;
+
+    module main;
+    import boxmod, items;
+
+    alias add_ten = items::add_const{int, 10};
+
+    interface Pingable { fn int ping(); }
+    struct Pinger (Pingable) { int id; }
+    fn int Pinger.ping(&self) => self.id;
+
+    fn int main() {
+        // Multi-section generic module + @if conditional section
+        Box{int} b = { 5 };
+        if (b.get() != 5 || b.get_plus(2) != 7 || b.only_32bit() != 15) return 1;
+
+        // Item-level generic struct + fn method + macro method
+        Pair{int, long} p = { 10, 20 };
+        if (p.sum_as_a() != 30 || p.second_plus(5) != 25) return 2;
+
+        // Generic typedef (`inline`) and generic alias
+        DoubleWrap{int} dw = { 7 };
+        TripleWrap{int} tw = { 7 };
+        if (dw.scaled() != 14 || tw.scaled() != 21) return 3;
+
+        // Generic free fn, generic macro, and concrete generic fn alias
+        if (items::add_const{int, 4}(6) != 10) return 4;
+        if (add_ten(32) != 42) return 5;
+        if (items::@mul_const{int, 6}(7) != 42) return 6;
+
+        // `@bump` calling `bump` without infinite macro recursion
+        if (items::@bump(5) != 16 || items::bump(5) != 6) return 7;
+
+        // Forward-referenced opaque distinct typedef
+        OpaqueHandle h = (OpaqueHandle)null;
+        if ((void*)h != null) return 8;
+
+        // Slice / Any / Interface implicit bool truthiness
+        String empty_s = "";
+        String nonempty_s = "ok";
+        if (empty_s || !nonempty_s) return 9;
+        any a_null = null;
+        int v = 1;
+        any a_ok = &v;
+        if (a_null || !a_ok) return 10;
+        Pingable p_null = null;
+        Pinger pg = { 9 };
+        Pingable p_ok = &pg;
+        if (p_null || !p_ok || p_ok.ping() != 9) return 11;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+fn double_dollar_builtins_constants_and_ct_macros() {
+    let src = r#"
+    module builtin_test;
+
+    macro typeid signed_int_from_bits(sz $bits) @const {
+        $switch $bits:
+            $case 64: return long;
+            $case 32: return int;
+            $case 16: return short;
+            $default: return ichar;
+        $endswitch
+    }
+    alias CInt32 = signed_int_from_bits($$C_INT_SIZE);
+    alias CShort16 = signed_int_from_bits($$C_SHORT_SIZE);
+
+    const String UP = $$str_upper("hello");
+    const String LO = $$str_lower("WORLD");
+    const String PASCAL = $$str_pascalcase("foo_bar_baz");
+    const String SNAKE = $$str_snakecase("FooBar");
+    const String REPL = $$str_replace("a-b-c", "-", ":");
+    const isz FOUND = $$str_find("abcdef", "cd");
+    const isz NOTFOUND = $$str_find("abcdef", "zz");
+    const String FMT = $$sprintf("x=%d,hex=%x,s=%s", 42, 255, "ok");
+
+    fn int main() {
+        // CT constants & type-returning CT macro alias
+        if (CInt32::size != 4 || CShort16::size != 2) return 1;
+        if ($$OS_TYPE <= 0 || $$ARCH_TYPE <= 0 || $$REGISTER_SIZE != 64) return 2;
+        if ($$MAX_VECTOR_SIZE < 64 || $$MODULE != "builtin_test" || $$FUNC != "main") return 3;
+
+        // CT string & wide-string builtins
+        if (UP != "HELLO" || LO != "world") return 4;
+        if (PASCAL != "FooBarBaz" || SNAKE != "foo_bar" || REPL != "a:b:c") return 5;
+        if (FOUND != 2 || NOTFOUND != -1 || FMT != "x=42,hex=ff,s=ok") return 6;
+        ushort[3] w16 = $$wstr16("AB");
+        ushort[2] w16_nonul = $$wstr16("AB", false);
+        uint[3] w32 = $$wstr32("AB");
+        uint[2] w32_nonul = $$wstr32("AB", false);
+        if (w16[0] != 65 || w16[1] != 66 || w16[2] != 0 || w16_nonul[1] != 66) return 7;
+        if (w32[0] != 65 || w32[1] != 66 || w32[2] != 0 || w32_nonul[1] != 66) return 7;
+        double r = $$rnd();
+        if (r < 0.0 || r >= 1.0) return 8;
+
+        // Funnel shift (rotl / rotr via fshl / fshr)
+        uint x = 0x1234_5678;
+        if ($$fshl(x, x, (uint)8) != 0x3456_7812) return 9;
+        if ($$fshr(x, x, (uint)8) != 0x7812_3456) return 10;
+
+        // Saturating arithmetic (unsigned & signed)
+        char u8_max = $$sat_add((char)200, (char)100);
+        char u8_min = $$sat_sub((char)10, (char)50);
+        if (u8_max != 255 || u8_min != 0) return 11;
+        int s32_max = $$sat_add(2_000_000_000, 2_000_000_000);
+        int s32_min = $$sat_sub(-2_000_000_000, 2_000_000_000);
+        if (s32_max != int::max || s32_min != int::min) return 12;
+
+        // Overflow arithmetic
+        int ov_out = 0;
+        bool ov1 = $$overflow_add(int::max, 1, &ov_out);
+        bool ov2 = $$overflow_add(10, 20, &ov_out);
+        if (!ov1 || ov2 || ov_out != 30) return 13;
+
+        // Vector builtins: veccomp, select, reverse, swizzle, swizzle2, reduce_*, mask<->int, elementwise abs/fshl
+        int[<4>] va = { -1, 2, -3, 4 };
+        int[<4>] vb = { 1, 1, 5, 4 };
+        bool[<4>] lt = $$veccomplt(va, vb); // { true, false, true, false } -> bits 0b0101 = 5
+        char m = $$mask_to_int(lt);
+        if (m != 5) return 14;
+        bool[<4>] m2 = $$int_to_mask(m, 4);
+        int[<4>] sel = $$select(m2, va, vb); // { -1, 1, -3, 4 }
+        if (sel[0] != -1 || sel[1] != 1 || sel[2] != -3 || sel[3] != 4) return 15;
+        int[<4>] rev = $$reverse(va);
+        if (rev[0] != 4 || rev[3] != -1) return 16;
+        int[<4>] sw = $$swizzle(va, 3, 2, 1, 0);
+        int[<4>] sw2 = $$swizzle2(va, vb, 0, 5, 2, 7);
+        if (sw[0] != 4 || sw2[0] != -1 || sw2[1] != 1 || sw2[3] != 4) return 17;
+        int[<4>] absv = $$abs(va); // { 1, 2, 3, 4 }
+        if ($$reduce_add(absv) != 10 || $$reduce_mul(absv) != 24 || $$reduce_min(va) != -3 || $$reduce_max(va) != 4) return 18;
+        float[<2>] fv = { 1.5f, 2.5f };
+        if ($$reduce_fadd(fv, 1.0f) != 5.0f) return 19;
+
+        // Column-major 2x2 matrix multiply: I * M == M
+        int[<4>] id2 = { 1, 0, 0, 1 };
+        int[<4>] m2x2 = { 2, 3, 4, 5 };
+        int[<4>] prod = $$matrix_mul(id2, m2x2, 2, 2, 2);
+        if (prod[0] != 2 || prod[1] != 3 || prod[2] != 4 || prod[3] != 5) return 20;
+
+        // Atomics (4-argument load/store, fetch_or/and/xor/xchg/max/min/inc_wrap/dec_wrap, fence)
+        int at = 10;
+        $$atomic_store(&at, 12, false, 5, 4);
+        if ($$atomic_load(&at, false, 5, 4) != 12) return 21;
+        if ($$atomic_fetch_or(&at, 3) != 12 || at != 15) return 22;
+        if ($$atomic_fetch_and(&at, 6) != 15 || at != 6) return 23;
+        if ($$atomic_fetch_xor(&at, 5) != 6 || at != 3) return 24;
+        if ($$atomic_fetch_max(&at, 9) != 3 || at != 9) return 25;
+        if ($$atomic_fetch_min(&at, 4) != 9 || at != 4) return 26;
+        if ($$atomic_fetch_inc_wrap(&at, 4) != 4 || at != 0) return 27;
+        if ($$atomic_fetch_dec_wrap(&at, 7) != 0 || at != 7) return 28;
+        if ($$atomic_fetch_exchange(&at, 99) != 7 || at != 99) return 29;
+        $$fence(5);
+
+        // any_make, expect, volatile/unaligned load/store, math builtins
+        any a = $$any_make(&at, int.typeid);
+        if (a.type != int || *(int*)a.ptr != 99) return 30;
+        if (!$$expect(true, true)) return 31;
+        $$volatile_store(&at, 77);
+        if ($$volatile_load(&at) != 77) return 32;
+        if ($$copysign(3.0, -1.0) != -3.0 || $$copysign(-3.0f, 1.0f) != 3.0f) return 33;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+
+    #[cfg(all(feature = "std", feature = "optimizer"))]
+    {
+        let libm_src = r#"
+        module libm_test;
+        fn int main() {
+            if ($$mod(7.5, 2.0) != 1.5) return 1;
+            double e10 = $$exp10(2.0);
+            if (e10 < 99.9 || e10 > 100.1) return 2;
+            if ($$cos(0.0) != 1.0 || $$sin(0.0) != 0.0) return 3;
+            if ($$log2(8.0) != 3.0 || $$exp2(4.0) != 16.0) return 4;
+            if ($$pow(3.0, 4.0) != 81.0 || $$pow_int(2.0, 5) != 32.0) return 5;
+            return 42;
+        }
+        "#;
+        let prog = compile_source(libm_src).expect("libm compile ok");
+        let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
+        let o0 = crate::jit_run_with_options(
+            &prog,
+            &[String::from("test")],
+            crate::NativeOptions::new().with_verify_ssa(),
+            &mut ignore_diag,
+        )
+        .expect("JIT -O0 ok");
+        let opt = crate::jit_run_with_options(
+            &prog,
+            &[String::from("test")],
+            crate::NativeOptions::new()
+                .with_optimize()
+                .with_verify_ssa(),
+            &mut ignore_diag,
+        )
+        .expect("JIT -O ok");
+        assert_eq!(o0, 42);
+        assert_eq!(opt, 42);
+    }
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn recursive_imports_at_if_bootstrap_and_wildcard_vectors() {
+    let src = r#"
+    module pkg::gated @if(cfg::DISABLED);
+    import cfg;
+    fn int platform_val() => 999;
+
+    module pkg::gated @if(cfg::ENABLED);
+    import cfg;
+    fn int platform_val() => 40;
+
+    module cfg;
+    const bool ENABLED = FLAG_A || FLAG_B;
+    const bool FLAG_A = false;
+    const bool FLAG_B = true;
+    const bool DISABLED = !ENABLED;
+
+    module pkg::sub::leaf;
+    fn int from_leaf() => 15;
+    fn int secret_leaf() @private => 5;
+
+    module pkg;
+    import cfg;
+    alias ChosenInt = cfg::ENABLED ? int : long;
+    fn int from_parent() => 10;
+
+    module vecops;
+    macro int int[<*>].sum_elems(self) {
+        return $$reduce_add(self);
+    }
+
+    module app;
+    import pkg;
+    import pkg::sub::leaf @public;
+    import vecops;
+
+    fn int main() {
+        // Recursive import (`pkg` brings in `pkg::sub::leaf` and `pkg::gated`),
+        // `@public` import exposes `secret_leaf`, `@if` selects ENABLED section,
+        // conditional alias picks `int` (size 4) using forward-referenced `cfg::ENABLED`.
+        if (ChosenInt::size != 4) return 1;
+        int[<*>] v = { 5, 10, 15 };
+        return pkg::from_parent() + leaf::from_leaf() + leaf::secret_leaf() + gated::platform_val() + v.sum_elems();
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn constinit_reflect_expand_optional_methods_and_global_aliases() {
+    let src = r#"
+    module lib;
+    typedef Handle @constinit = void*;
+    typedef MyStr @constinit = inline char[];
+    typedef MyZStr @constinit = inline char*;
+    enum Mode { ZERO, ONE }
+    const int ZERO = 999;
+
+    int backing_counter = 10;
+    alias counter_alias = backing_counter;
+
+    struct Counter { int n; }
+    fn int Counter.add(&self, int d) => self.n + d;
+    fn int? maybe_counter(bool ok, Counter* c) => ok ? c.n : 0;
+
+    fn int take_mode(Mode m) => m == Mode.ZERO ? 5 : 0;
+    fn bool has_ptr(void* p) => p != null;
+
+    macro int use_reflect_and_expand(x) {
+        var $sz = $reflect(x).size;
+        var $Ty;
+        $Ty = int;
+        $expand("int expanded_val = ($Ty)$sz + 1;");
+        return expanded_val;
+    }
+
+    module app;
+    import lib;
+    excuse MISSING;
+
+    fn Counter*? get_counter(Counter* c, bool ok) {
+        if (!ok) return MISSING~;
+        return c;
+    }
+
+    fn int main() {
+        // 1. `@constinit` typedefs & explicit-to-bool on non-inline distinct pointer
+        Handle h = null;
+        if (h) return 1;
+        int dummy = 7;
+        Handle h2 = (Handle)&dummy;
+        if (!h2) return 2;
+
+        // 2. `MyStr`/`MyZStr` string literals & `Slice -> void*`
+        MyStr s = "hello";
+        MyZStr z = "world";
+        if (!lib::has_ptr(s) || !z) return 3;
+
+        // 3. Expected enum variant `ZERO` beats module `const int ZERO = 999`
+        if (lib::take_mode(ZERO) != 5) return 4;
+
+        // 4. Global path alias (`counter_alias` -> `backing_counter`)
+        lib::counter_alias += 5;
+        if (lib::backing_counter != 15) return 5;
+
+        // 5. Type-qualified static method call (`Counter::add(&c, 7)`)
+        Counter c = { 20 };
+        if (Counter::add(&c, 7) != 27) return 6;
+
+        // 6. Optional method call lifting (`get_counter(&c, true).add(3)`)
+        int? lifted_ok = get_counter(&c, true).add(3);
+        int? lifted_err = get_counter(&c, false).add(3);
+        if ((lifted_ok ?? 0) != 23 || !catch(lifted_err)) return 7;
+
+        // 7. `$reflect(x).size`, CT type var `$Ty = int;`, and `$expand(...)`
+        if (lib::use_reflect_and_expand(c) != 5) return 8;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn macro_hygiene_chained_typedef_and_local_const_ct() {
+    let src = r#"
+    module helper;
+    macro void @wrap(; @body()) {
+        @body();
+    }
+    macro int @call_expr(#fn, int x) {
+        return #fn(x);
+    }
+    macro int add_one_opt(int x) {
+        return x + 1;
+    }
+    macro int scale_by_ct(int x, int $k) {
+        return x * $k;
+    }
+
+    module app;
+    import helper;
+
+    typedef BaseStr @constinit = inline char[];
+    typedef MidStr @constinit = inline BaseStr;
+    typedef LeafStr @constinit = inline MidStr;
+    typedef Fixed4 = char[4];
+
+    fn usz BaseStr.my_len(self) => self.len;
+
+    alias OpFn = fn int(int);
+    struct Runner { OpFn run; }
+    fn int double_it(int v) => v * 2;
+
+    struct Accum { int v; }
+    fn int Accum.plus(&self, int x) => self.v + x;
+
+    int priv_secret @private = 7;
+
+    excuse BAD;
+    fn int? maybe_int(bool ok, int v) => ok ? v : BAD?;
+
+    fn int main() {
+        // 1. `@body()` executes in caller module & visibility scope (`priv_secret` is @private in `app`)
+        int got = 0;
+        helper::@wrap() {
+            got = priv_secret;
+        };
+        if (got != 7) return 1;
+
+        // 2. Chained `inline` typedef methods (`LeafStr -> MidStr -> BaseStr`) & slice type preservation
+        LeafStr ls = "abcdef";
+        LeafStr sub = ls[1..3];
+        if (sub.my_len() != 3) return 2;
+
+        // 3. `Distinct` array `::len`
+        if (Fixed4::len != 4) return 3;
+
+        // 4. `FnPtr` struct field call (`r.run(9)`)
+        Runner r = { &double_it };
+        if (r.run(9) != 18) return 4;
+
+        // 5. `#expr` macro callee substitution with bound method (`acc.plus`)
+        Accum acc = { 10 };
+        if (helper::@call_expr(acc.plus, 5) != 15) return 5;
+
+        // 6. Optional argument lifting on typed macro parameter
+        int? m_ok = helper::add_one_opt(maybe_int(true, 41));
+        int? m_err = helper::add_one_opt(maybe_int(false, 41));
+        if ((m_ok ?? 0) != 42 || !catch(m_err)) return 6;
+
+        // 7. Local `const` evaluated at compile-time for CT `$k` macro parameter
+        const int FACTOR = 3;
+        if (helper::scale_by_ct(10, FACTOR) != 30) return 7;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn named_self_default_arg_scope_iface_typeof_and_int_aliases() {
+    let src = r#"
+    module defs;
+    const int DEFAULT_STEP = 15;
+    interface Writer {
+        fn int write_val(int x);
+    }
+    alias WriteMethodFn = $Typeof(Writer.write_val);
+    struct Boxed (Writer) { int base; }
+    fn int Boxed.write_val(&self, int x) => self.base + x;
+    fn int Boxed.add_step(box_val, int step = DEFAULT_STEP) => box_val.base + step;
+
+    macro uint ulong.mix_bits(self) => (uint)(self ^ 0x55);
+
+    module caller;
+    import defs;
+    excuse FAIL_CODE;
+
+    fn int main() {
+        // 1. Named non-`self` receiver (`box_val`) + callee-module default arg (`DEFAULT_STEP`)
+        Boxed b = { 25 };
+        if (b.add_step() != 40) return 1;
+
+        // 2. `$Typeof(Interface.method)` produces `fn int(void*, int)`
+        if (WriteMethodFn::size != 8) return 2;
+
+        // 3. Explicit `(Interface)&dummy` sentinel cast allowed without implementing interface
+        int dummy = 0;
+        Writer sentinel = (Writer)&dummy;
+        if (sentinel.ptr != (void*)&dummy) return 3;
+
+        // 4. `usz` / `uptr` dispatch to `ulong` methods (`usz.mix_bits()`)
+        usz u = 0x50;
+        if (u.mix_bits() != 0x05) return 4;
+
+        // 5. `fault.description` returns a non-empty String
+        fault f = FAIL_CODE;
+        String desc = f.description;
+        if (desc.len == 0) return 5;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn eval_order_eq_incdec_vec_cast_and_static_temp() {
+    let src = r#"
+    module aligned <ALIGN>;
+    typedef AlignedInt = int @align(ALIGN);
+
+    module app;
+    import aligned;
+
+    struct Item { int v; }
+    fn bool Item.equals(self, Item o) @operator(==) => self.v == o.v;
+
+    struct Box { int[3] a; }
+    fn int Box.get(&self, usz i) @operator([]) => self.a[i];
+    fn void Box.set(&self, usz i, int v) @operator([]=) { self.a[i] = v; }
+    fn usz Box.len(&self) @operator(len) => 3;
+
+    int[<2>][] g_vecs = { { 10, 20 }, { 30, 40 } };
+    int eval_seq = 0;
+    int rhs_seq = 0;
+    int lhs_seq = 0;
+
+    fn int get_lhs() { eval_seq++; lhs_seq = eval_seq; return 0; }
+    fn int get_rhs() { eval_seq++; rhs_seq = eval_seq; return 77; }
+    fn int[2] bump_arr(int[2]* p) { int[2] old = *p; (*p)[0] = 99; return old; }
+
+    fn int main() {
+        // 1. Float & vector inc/dec
+        double d = 1.5;
+        if (d++ != 1.5 || d != 2.5 || --d != 1.5) return 1;
+        int[<3>] v = { 1, 2, 3 };
+        int[<3>] prev = v--;
+        if (prev != { 1, 2, 3 } || v != { 0, 1, 2 }) return 2;
+
+        // 2. Recursive array/slice equality (floats, nested overloaded structs) & LHS-first snapshot
+        double[2] f1 = { -0.0, 2.0 };
+        double[2] f2 = { 0.0, 2.0 };
+        if (!(f1 == f2)) return 3;
+        int[2] arr = { 4, 5 };
+        if (!(arr == bump_arr(&arr)) || arr[0] != 99) return 4;
+        Item[][] s1 = { { { 7 } }, { { 8 }, { 9 } } };
+        Item[][] s2 = { { { 7 } }, { { 8 }, { 9 } } };
+        if (!(s1 == s2)) return 5;
+
+        // 3. 128-bit switch range & float-array switch
+        uint128 big = uint128::max - 5;
+        int sw_ok = 0;
+        switch (big) {
+            case 0..uint128::max / 2: sw_ok = 1;
+            case uint128::max / 2 + 1..uint128::max: sw_ok = 2;
+        }
+        if (sw_ok != 2) return 6;
+        switch (f1) {
+            case { 0.0, 2.0 }: sw_ok = 3;
+            default: sw_ok = 0;
+        }
+        if (sw_ok != 3) return 7;
+
+        // 4. Plain assign RHS-first vs compound assign LHS-first
+        int[2] a2;
+        eval_seq = 0;
+        a2[get_lhs()] = get_rhs();
+        if (rhs_seq != 1 || lhs_seq != 2 || a2[0] != 77) return 8;
+        eval_seq = 0;
+        a2[get_lhs()] += get_rhs();
+        if (lhs_seq != 1 || rhs_seq != 2 || a2[0] != 154) return 9;
+
+        // 5. Slice-to-vector cast & bool-vector-to-int mask cast
+        int[] sl = { -3, 4, 5 };
+        long[<2>] lv = (long[<2>])sl[:2];
+        if (lv != { -3, 4 }) return 10;
+        bool[<2>] bv = { true, false };
+        int[<2>] iv = (int[<2>])bv;
+        if (iv[0] != -1 || iv[1] != 0) return 11;
+
+        // 6. From-end overloaded subscript inc/dec & generic typedef @align
+        Box bx = { { 1, 2, 3 } };
+        int old_b = bx[^1]++;
+        if (old_b != 3 || bx.a[2] != 4) return 12;
+        if (AlignedInt{8}::alignment != 8) return 13;
+
+        // 7. Global vector slice storage persists after __c3_global_init
+        if (g_vecs.len != 2 || g_vecs[0] != { 10, 20 } || g_vecs[1] != { 30, 40 }) return 14;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn defined_typefrom_ct_vectors_ranges_and_conversions() {
+    let src = r#"
+    module helper;
+    macro int caller_line() => $$LINE;
+    macro int nested_line() => caller_line();
+    macro String caller_mod() => $$MODULE;
+
+    module app;
+    import helper;
+    import std::collections::list;
+
+    faultdef BAD_E;
+    struct Pt { int x, y; }
+    struct Wrap { inline Pt p; int z; }
+    typedef MyInt = int;
+
+    const Wrap CW = { { 11, 22 }, 33 };
+    const Pt CP = CW;
+    const bool[<2>] CB = { true, false };
+    const uint[<2>] CU = (uint[<2>])CB;
+    const int[<2>] CI = (int[<2>])CB;
+    const int[] SPARSE = { [2] = 7 };
+    const ichar[*] SB = x"ff01";
+
+    macro int classify_range($x) {
+        $switch $x:
+            $case (MyInt)1..(MyInt)5: return 1;
+            $case (MyInt)6..(MyInt)10: return 2;
+            $default: return 3;
+        $endswitch
+    }
+
+    fn Pt? make_pt(bool fail) {
+        if (fail) return BAD_E~;
+        return { 3, 4 };
+    }
+
+    fn int main() {
+        // 1. Speculative `$defined` on var decls, casts, swizzles, and `$Typefrom`
+        if ($defined(int bad = 12.0)) return 1;
+        if (!$defined(int ok = 12)) return 2;
+        if (!$defined(char[3] s = "hi")) return 3;
+        if ($defined((int)"12")) return 4;
+        if (!$defined($Typefrom("Pt")) || $defined($Typefrom("NoSuchType"))) return 5;
+        int[<3>] v;
+        if (!$defined(v.xy = { 1, 2 }) || !$defined(v.xy++)) return 6;
+        v.xy++;
+        if (v != { 1, 1, 0 }) return 7;
+
+        // 2. Typed const vector/byte casts & indexing + sparse `$foreach`
+        $assert CU[0] == uint::max && CU[1] == 0;
+        $assert CI[0] == -1 && CI[1] == 0;
+        $assert SB[0] == -1 && SB[^1] == 1;
+        $assert CP.x == 11 && CP.y == 22;
+        int[3] got;
+        $foreach $i, $val : SPARSE:
+            got[$i] = $val;
+        $endforeach
+        if (got != { 0, 0, 7 }) return 8;
+
+        // 3. `$switch` inclusive range patterns with typedef casts
+        if (classify_range((MyInt)3) != 1 || classify_range((MyInt)9) != 2 || classify_range((MyInt)12) != 3) return 9;
+
+        // 4. `$$LINE` / `$$MODULE` expand to outermost macro caller
+        if (helper::caller_line() != helper::nested_line()) return 10;
+        if (helper::caller_line() != $$LINE) return 11;
+        if (helper::caller_mod() != "app") return 12;
+
+        // 5. Optional `{ ... }` init list, `BAD~ ?? val`, vector `!v`, `T[<N>]` <-> `T[N]`, `List.@operator(&[])`
+        Pt? p_opt = make_pt(false);
+        Pt p = p_opt!!;
+        if (p.x != 3 || p.y != 4) return 13;
+        int fallback = BAD_E~ ?? 42;
+        if (fallback != 42) return 14;
+        int[<2>] iv = { 5, 0 };
+        bool[<2>] bv = !iv;
+        if (bv[0] || !bv[1]) return 15;
+        int[2] arr_from_vec = iv;
+        int[<2>] vec_from_arr = arr_from_vec;
+        if (vec_from_arr != { 5, 0 }) return 16;
+        List{Pt} lst;
+        defer lst.free();
+        lst.push({ 8, 9 });
+        int* px = &lst[0].x;
+        *px = 55;
+        if (lst[0].x != 55) return 17;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn stdlib_prelude_try_and_slice_coercions() {
+    let src = r#"
+    module app;
+    import std::io;
+    import std::math;
+    import libc;
+
+    faultdef BOOM;
+
+    fn int? maybe_val(bool fail) {
+        if (fail) return BOOM~;
+        return 21;
+    }
+
+    fn int main() {
+        // 1. Auto-imported `@catch`, `@ok`, `test::eq`, `int.popcount`, `v.comp_eq`, `mask_to_int`
+        if (@catch(maybe_val(true)) != BOOM) return 1;
+        if (@catch(maybe_val(false)) != {}) return 2;
+        if (!@ok(maybe_val(false)) || @ok(maybe_val(true))) return 3;
+        test::eq(7.popcount(), 3);
+        int[<2>] a = { 1, 5 };
+        int[<2>] b = { 1, 2 };
+        bool[<2>] cmp = a.comp_eq(b);
+        test::eq(cmp.mask_to_int(), 1);
+        test::eq(math::select(cmp, a, b), { 1, 2 });
+
+        // 2. `&&` optional lifting (`int?` -> `int*?`)
+        int*? p_ok = &&maybe_val(false);
+        if (*(p_ok!!) != 21) return 4;
+        int*? p_err = &&maybe_val(true);
+        if (@catch(p_err) != BOOM) return 5;
+
+        // 3. `if (try v = lhs && rhs)` scopes `v` into `rhs`
+        int matched = 0;
+        if (try v = maybe_val(false) && v == 21) {
+            matched = v;
+        }
+        if (matched != 21) return 6;
+        if (try v2 = maybe_val(false) && v2 == 99) {
+            return 7;
+        }
+
+        // 4. Heterogeneous pointer equality (`int[3]* == int*`) & const-length slice -> array/vector
+        int[3] arr = { 10, 20, 30 };
+        int* p0 = &arr[0];
+        if (&arr != p0) return 8;
+        int[2] sub_arr = arr[1:2];
+        int[<2>] sub_vec = arr[1:2];
+        if (sub_arr != { 20, 30 } || sub_vec != { 20, 30 }) return 9;
+
+        // 5. `mem::alloc_array` (slice + implicit decay to `T*`), `DString.init(mem)`, `std::io::File`
+        int[] sl = mem::alloc_array(int, 3);
+        defer mem::free(sl);
+        sl[0] = 4; sl[1] = 5; sl[2] = 6;
+        int* raw = sl;
+        if (raw[2] != 6) return 10;
+        $assert $defined($Typefrom("std::io::File"));
+        DString ds;
+        ds.init(mem);
+        defer ds.free();
+        ds.append_repeat('a', 3);
+        if (ds.str_view() != "aaa") return 11;
+        if (libc::strlen(ds.zstr_view()) != 3) return 12;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn atomics_copysign_vec_abi_inferred_consts_and_switch_eq() {
+    let src = r#"
+    module app;
+    import std::math;
+    import std::atomic;
+
+    faultdef ERR_VOID;
+    typedef MyB = bool;
+    typedef Foo = inline int;
+    typedef Bar = inline Foo;
+    typedef Baz = inline Foo;
+    typedef Mod10 = int;
+    fn bool Mod10.eq(self, Mod10 o) @operator(==) => (int)self % 10 == (int)o % 10;
+
+    bitstruct Bs : uint { uint a : 0..7; uint b : 8..15; }
+    const Bs B1 = { .a = 1 };
+    const Bs B2 = { .a = 1, .b = 2 };
+    const Bs B3 = { .b = 2, .a = 1 };
+    const bool[<2>] B = { true, false };
+    const MyB[<2>] X = (MyB[<2>])B;
+    const MyB[<2>] Y = { (MyB)true, (MyB)false };
+    const ichar[*] RAW = x"ff01";
+    const SOLAR = 4 * math::PI * math::PI;
+
+    int[*] g_inferred = { 10, 20, 30 };
+    int trace_n;
+    int[4] trace;
+    int void_hits;
+
+    fn int rec(int id, int val) {
+        trace[trace_n++] = id;
+        return val;
+    }
+
+    fn void? maybe_fail(bool f) {
+        if (f) return ERR_VOID~;
+        void_hits += 10;
+    }
+    fn void on_err() => void_hits += 100;
+
+    fn void dead_init(bool run) {
+        if (run) {
+            Bs b = { unreachable(), 1 };
+            int[<2>]? v = { unreachable(), 2 };
+            (void)b; (void)v;
+        }
+    }
+
+    fn int main() {
+        // 1. Typedef bool-vector const cast, $Typefrom("$Tt"), inferred const/global arrays, mixed int*float const
+        var $Tt = double;
+        $assert $defined($Typefrom("$Tt"));
+        $assert X[0] && !X[1];
+        $assert ((int[<2>])Y)[0] == -1;
+        if (RAW[0] != -1 || RAW[1] != 1) return 1;
+        if (g_inferred.len != 3 || g_inferred[2] != 30) return 2;
+        if (SOLAR < 39.0 || SOLAR > 40.0) return 3;
+
+        // 2. Scalar const bitstruct comparison
+        if (B1 == B2 || B2 != B3) return 4;
+
+        // 3. Vector ABI alignment, pointer vector arithmetic, swizzle/select, inferred locals
+        int[<9>][2] npot;
+        if ((sz)&npot[1] - (sz)&npot[0] != 9 * 4) return 5;
+        int[4] arr = { 1, 2, 3, 4 };
+        int*[<2>] pv = { &arr[0], &arr[3] };
+        int[<2>] off = { 1, -1 };
+        int*[<2>] pv2 = pv + off;
+        if (pv2[0] != &arr[1] || pv2[1] != &arr[2]) return 6;
+        sz[<2>] diff = pv2 - pv;
+        if (diff != { 1, -1 }) return 7;
+        int[<4>] va = { 1, 2, 3, 4 };
+        if (swizzle(va, 0, 1, 1, 3) != { 1, 2, 2, 4 }) return 8;
+        long[<4>] sel = math::select({ true, false, true, false }, (long[<4>]){ 1, 2, 3, 4 }, (long[<4>]){ 10, 20, 30, 40 });
+        if (sel != { 1, 20, 3, 40 }) return 9;
+        int[<2>] vx = { 4, 7 };
+        int[*] a1 = vx;
+        int[<*>] v1 = a1;
+        if (v1 != { 4, 7 }) return 10;
+
+        // 4. copysign mixed int/float, float atomics, vector .length_sq()
+        float cf = math::copysign(3, -4.0f);
+        if (cf != -3.0f) return 11;
+        float fa = 2.0f;
+        atomic::fetch_add(&fa, 3.0f);
+        if (fa != 5.0f) return 12;
+        double[<3>] dv = { 3.0, 4.0, 0.0 };
+        if (dv.length() != 5.0) return 13;
+
+        // 5. Common inline distinct ancestor, scalar switch @operator(==), slice eval order, void? ?? void
+        $assert $Typeof((Baz)1 + (Bar)1)::typeid == Foo::typeid;
+        int sw_hit = 0;
+        switch ((Mod10)13) {
+            case (Mod10)1: sw_hit = 1;
+            case (Mod10)3: sw_hit = 2;
+            default: sw_hit = 3;
+        }
+        if (sw_hit != 2) return 14;
+        int[6] sa;
+        trace_n = 0;
+        sa[rec(1, 1)..rec(2, 3)] = rec(3, 9);
+        if (trace_n != 3 || trace[0] != 3 || trace[1] != 1 || trace[2] != 2 || sa[2] != 9) return 15;
+        void_hits = 0;
+        maybe_fail(false) ?? on_err();
+        if (void_hits != 10) return 16;
+        maybe_fail(true) ?? on_err();
+        if (void_hits != 110) return 17;
+        dead_init(false);
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn malformed_programs_are_refused_and_edge_semantics_run() {
+    // UTF-8 non-ASCII byte lexing returns clean error without panicking
+    assert!(lex("fn int main() { return \u{00e9}; }").is_err());
+    assert!(lex("b64\u{00e9}").is_err());
+
+    // Missing builtin args rejected (no index panic)
+    for bad in [
+        "fn void f() { $$memcpy(); }",
+        "fn void f() { $$abs(); }",
+        "fn void f() { $$min(1); }",
+        "fn void f() { $$overflow_add(1, 2); }",
+        "fn void f() { $$atomic_cas(null, 1); }",
+        // Out-of-bounds init-list designators rejected
+        "fn void f() { int[2] a = { [100] = 1 }; }",
+        "fn void f() { int[2] a = { [-1] = 1 }; }",
+        "fn void f() { int[2] a = { [0..10] = 1 }; }",
+        "const int[2] BAD_A = { [100] = 1 };",
+        // Bitcast mismatched size rejected
+        "fn long f(int x) => bitcast(x, long);",
+        // `if (try ...)` requires optional non-void expression
+        "fn void f() { if (try int v = 42) {} }",
+        "fn void? vf() {} fn void f() { if (try int v = vf()) {} }",
+    ] {
+        assert!(
+            compile_source(bad).is_err(),
+            "expected compile error for: {bad}"
+        );
+    }
+
+    let src = r#"
+    module app;
+    import std::collections::list;
+
+    faultdef E_FAIL;
+
+    interface Greeter {
+        fn int greet();
+        fn int bonus() @optional;
+    }
+    struct Plain (Greeter) { int n; }
+    fn int Plain.greet(&self) @dynamic => self.n;
+    struct Fancy (Greeter) { int n; }
+    fn int Fancy.greet(&self) @dynamic => self.n;
+    fn int Fancy.bonus(&self) @dynamic => self.n * 10;
+
+    enum Scale : int (float factor) {
+        HALF = { 0.5f },
+        DOUBLE = { 2.0f },
+    }
+
+    int[] g_slice_lit = { 11, 22, 33 }[0..1];
+    int[] g_from_arr = (int[3]){ 7, 8, 9 };
+
+    fn int? maybe_neg(bool fail) {
+        if (fail) return E_FAIL~;
+        return -5;
+    }
+
+    fn int diverging_paths(int mode) {
+        int[2] a = { 1, 2 };
+        if (mode == 1) {
+            bool b = (mode > 0) && {| return 11; false; |};
+            return b ? 0 : 1;
+        }
+        if (mode == 2) {
+            int x = a[{| return 22; 0; |}];
+            return x;
+        }
+        if (mode == 3) {
+            int y = (mode == 3) ? {| return 33; 0; |} : {| return 34; 0; |};
+            return y;
+        }
+        if (mode == 4) {
+            int z = maybe_neg(true) ?? {| return 44; 0; |};
+            return z;
+        }
+        if (mode == 5) {
+            int out = 0;
+            {
+                defer out = 55;
+            }
+            return out;
+        }
+        if (mode == 6) {
+            int w = $$abs({| return 66; 0; |});
+            return w;
+        }
+        return 0;
+    }
+
+    fn int main() {
+        // `$defined(List{int})` does not poison subsequent `List{int}` instantiation
+        $assert $defined(List{int});
+        List{int} list;
+        defer list.free();
+        list.push(42);
+        if (list.len() != 1 || list[0] != 42) return 1;
+
+        // Diverging sub-expressions & defer-return never panic SSA builder
+        if (diverging_paths(1) != 11) return 2;
+        if (diverging_paths(2) != 22) return 3;
+        if (diverging_paths(3) != 33) return 4;
+        if (diverging_paths(4) != 44) return 5;
+        if (diverging_paths(5) != 55) return 6;
+        if (diverging_paths(6) != 66) return 21;
+
+        // Signed 64-bit `(-1) * long::min` overflow & sat mul without SIGFPE/wrap
+        long ov_out = 0;
+        if (!$$overflow_mul(-1L, long::min, &ov_out)) return 7;
+        if (ov_out != long::min) return 8;
+        if ($$sat_mul(-1L, long::min) != long::max) return 9;
+
+        // Unsigned <64-bit saturating arithmetic uses unsigned comparisons
+        if ($$sat_mul(0xFFFF_FFFFu, 0xFFFF_FFFFu) != 0xFFFF_FFFFu) return 10;
+        if ($$sat_add(0xFFFF_FFFFu, 1u) != 0xFFFF_FFFFu) return 11;
+        if ($$sat_sub(5u, 10u) != 0u) return 12;
+
+        // Global slice coercions/sub-slices use static storage and persist into main
+        if (g_slice_lit.len != 2 || g_slice_lit[0] != 11 || g_slice_lit[1] != 22) return 13;
+        if (g_from_arr.len != 3 || g_from_arr[2] != 9) return 14;
+
+        // `iface.opt_method` resolves to null / valid fn ptr dynamically
+        Plain pl = { 3 };
+        Fancy fn_obj = { 4 };
+        Greeter gp = &pl;
+        Greeter gf = &fn_obj;
+        if (gp.bonus != null) return 15;
+        if (gf.bonus == null) return 16;
+
+        // `if (try long v = maybe_neg(false))` sign-extends int -> long
+        long widened = 0;
+        if (try long v = maybe_neg(false)) {
+            widened = v;
+        }
+        if (widened != -5L) return 17;
+
+        // `$$copysign(scalar, vector)` lifts elementwise when arg 1 is a vector
+        double[<2>] cs = $$copysign(1.0, (double[<2>]){ -2.0, 3.0 });
+        if (cs[0] != -1.0 || cs[1] != 1.0) return 18;
+
+        // Float switch cases and float32 enum associated values
+        double fv = 1.5;
+        int hit = 0;
+        switch (fv) {
+            case 1.5: hit = 1;
+            default: hit = 2;
+        }
+        if (hit != 1) return 19;
+        Scale sc = Scale.DOUBLE;
+        if (sc.factor != 2.0f) return 20;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn depth_limits_layout_checks_and_slice_vector_edges() {
+    // Cycles & recursion depth limits return clean errors (never stack overflow)
+    let deep_parens = format!(
+        "fn int main() {{ return {}1{}; }}",
+        "(".repeat(300),
+        ")".repeat(300)
+    );
+    let deep_blocks = format!(
+        "fn int main() {{ {}return 0;{} }}",
+        "{".repeat(300),
+        "}".repeat(300)
+    );
+    for bad in [
+        deep_parens.as_str(),
+        deep_blocks.as_str(),
+        "typedef A = B; typedef B = A; fn int main() => 0;",
+        "alias foo = bar; alias bar = foo; fn int main() { foo(); return 0; }",
+        r#"const String LOOP = "$expand(LOOP);"; fn int main() { $expand(LOOP); return 0; }"#,
+        "struct Rec <N> { Rec{N + 1}* next; } fn int main() { Rec{0} r; (void)r; return 0; }",
+        // Bitstruct range & alignment validation
+        "bitstruct Bad : uint { int a : 0..40; } fn int main() => 0;",
+        "bitstruct Bad2 : uint { int a : 5..2; } fn int main() => 0;",
+        "struct BadA @align(3) { int x; } fn int main() => 0;",
+        "typedef BadT = int @align(6); fn int main() => 0;",
+        // Float bitwise/shift ops rejected
+        "fn double f(double a, double b) => a & b;",
+        "fn float[<2>] f(float[<2>] a) => a << 1;",
+        // Mismatched array/vector/slice ops rejected
+        "fn bool f(int[2] a, int[3] b) => a == b;",
+        "fn int[<2>] f(int[<2>] a, int[<3>] b) => a + b;",
+        "fn bool f(int[] a, double[] b) => a == b;",
+        // Incompatible slice assignment rejected
+        "struct S { int x; } fn void f(int[] a, S[] b) { a[0..1] = b[0..1]; }",
+        // Post-if optional narrowing invalidated when else reassigns
+        "faultdef E; fn int f(int a) { int? x = a; if (catch x) { return 1; } else { x = E~; } return x; }",
+    ] {
+        assert!(
+            compile_source(bad).is_err(),
+            "expected compile error for: {bad}"
+        );
+    }
+
+    // Non-optional @test returning a large aggregate struct passes in test runner
+    let agg_test_src = r#"
+    module t;
+    struct BigRet { long a, b, c, d; }
+    fn BigRet test_big_ret() @test => { 1, 2, 3, 4 };
+    "#;
+    let prog_test = compile_source_with_options(
+        agg_test_src,
+        &CompileOptions {
+            test_mode: true,
+            ..Default::default()
+        },
+    )
+    .expect("compile @test with large struct return");
+    assert_eq!(crate::Vm::new(prog_test).run().unwrap(), 0);
+
+    let src = r#"
+    module helper;
+    int def_val = 77;
+    fn int with_default(int x = def_val) => x;
+    macro int apply_fn(#fn_expr, int arg) @safemacro {
+        int local_x = arg + 1;
+        return #fn_expr(local_x);
+    }
+    macro int wrap_ret(#expr) @safemacro {
+        int r = #expr;
+        return r + 1;
+    }
+
+    module app;
+    import helper;
+    import std::io;
+
+    // Conditional alias with parenthesized condition
+    alias Pick = (1 == 1) ? int : long;
+
+    // Distinct FnPtr
+    typedef UnaryFn = fn int(int);
+    fn int double_it(int x) => x * 2;
+
+    // Aggregate switch with nextcase (requires @operator(==))
+    struct Tag { int a, b; }
+    fn bool Tag.eq(Tag self, Tag o) @operator(==) => self.a == o.a && self.b == o.b;
+
+    // Const array/vector .len returns element count
+    const int[4] CA = { 10, 20, 30, 40 };
+    const double[<3>] CV = { 1.0, 2.0, 3.0 };
+
+    // Over-aligned distinct typedef
+    typedef Aligned16 = int @align(16);
+
+    // Huge array inside struct does not stall ABI flattening
+    struct HugeBuf { char[100000] data; }
+    fn int touch_huge(HugeBuf* h) => h == null ? 0 : 1;
+
+    int eval_hits = 0;
+    int[4] shared_arr = { 10, 20, 30, 40 };
+    fn int[] get_shared() {
+        eval_hits++;
+        return shared_arr[0..3];
+    }
+    fn int bump_val() {
+        eval_hits++;
+        return 5;
+    }
+    fn int caller_fn(int n) => n * 3;
+    fn int early_ret_via_macro() {
+        int x = helper::wrap_ret({| return 88; 0; |});
+        return x;
+    }
+
+    fn int main(int argc, char** argv) {
+        (void)argc; (void)argv;
+
+        //
+        Pick pv = 7;
+        if (pv != 7 || touch_huge(null) != 0) return 1;
+
+        // Distinct FnPtr direct + optional lifted call
+        UnaryFn cb = (UnaryFn)&double_it;
+        if (cb(21) != 42) return 2;
+        UnaryFn? ocb = cb;
+        if ((ocb(15)!!) != 30) return 3;
+
+        // Scalar and vector float `%`
+        double dm = 5.5 % 2.0;
+        if (dm < 1.49 || dm > 1.51) return 4;
+        float fm = 5.5f % 2.0f;
+        if (fm < 1.49f || fm > 1.51f) return 5;
+        double[<2>] vm = (double[<2>]){ 5.5, 7.25 } % (double[<2>]){ 2.0, 2.5 };
+        if (vm[0] < 1.49 || vm[0] > 1.51 || vm[1] < 2.24 || vm[1] > 2.26) return 6;
+
+        // Aggregate switch `nextcase <expr>`
+        Tag t = { 1, 2 };
+        int sw = 0;
+        switch (t) {
+            case { 1, 2 }:
+                sw += 10;
+                nextcase (Tag){ 3, 4 };
+            case { 3, 4 }:
+                sw += 20;
+            default:
+                sw += 100;
+        }
+        if (sw != 30) return 7;
+
+        // Overlap-safe slice copy (`a[1..3] = a[0..2]`) & widening slice assign
+        int[5] ov = { 1, 2, 3, 4, 5 };
+        ov[1..3] = ov[0..2];
+        if (ov != { 1, 1, 2, 3, 5 }) return 8;
+        long[3] wid;
+        int[3] nar = { -2, 4, 6 };
+        wid[0..2] = nar[0..2];
+        if (wid[0] != -2L || wid[1] != 4L || wid[2] != 6L) return 9;
+
+        // Single evaluation in slice `[^1]`, slice `[1..^1]`, and `{ bump(), 2 }[0..1]`
+        eval_hits = 0;
+        int last_v = get_shared()[^1];
+        if (eval_hits != 1 || last_v != 40) return 10;
+        eval_hits = 0;
+        int[] sub = get_shared()[1..^1];
+        if (eval_hits != 1 || sub.len != 3 || sub[0] != 20) return 11;
+        eval_hits = 0;
+        int[] lit_sl = { bump_val(), 9 }[0..1];
+        if (eval_hits != 1 || lit_sl[0] != 5 || lit_sl[1] != 9) return 12;
+
+        // `int128[<2>]` vector ops (splat, binary, unary, swizzle, swizzle-assign, inc)
+        int128[<2>] v1 = (int128[<2>])(int128)10;
+        int128[<2>] v2 = { (int128)3, (int128)7 };
+        int128[<2>] vsum = v1 + v2;
+        int128[<2>] vsw = vsum.yx;
+        if (vsw[0] != (int128)17 || vsw[1] != (int128)13) return 13;
+        vsw.yx = { (int128)1, (int128)2 };
+        vsw++;
+        if (vsw[0] != (int128)3 || vsw[1] != (int128)2) return 14;
+        int128[<2>] vneg = -vsw;
+        if (vneg[0] != (int128)-3 || vneg[1] != (int128)-2) return 15;
+        bool[<2>] vnot = !((int128[<2>]){ (int128)0, (int128)5 });
+        if (!vnot[0] || vnot[1]) return 16;
+
+        // Const array/vector `.len` is element count
+        $assert CA.len == 4;
+        $assert CV.len == 3;
+
+        // Macro hygiene (`#callee(arg)`, `return` in `#expr`, default arg scope isolation)
+        int def_val = 999;
+        (void)def_val;
+        if (helper::with_default() != 77) return 17;
+        if (helper::apply_fn(caller_fn, 9) != 30) return 18;
+        if (early_ret_via_macro() != 88) return 19;
+
+        // `std::io::printf` with `char*` and `void*`
+        char* cs = "ok";
+        void* vp = (void*)&pv;
+        if (cs == null || vp == null) return 20;
+
+        // Over-aligned distinct typedef size & array stride
+        $assert Aligned16::alignment == 16;
+        $assert Aligned16::size == 16;
+        Aligned16[2] al_arr;
+        if ((sz)&al_arr[1] - (sz)&al_arr[0] != 16) return 21;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn flow_contract_and_ct_checks_refuse_programs() {
+    for bad in [
+        // Discarded optional and @nodiscard return values
+        "faultdef E; fn int? f() => E~; fn void main() { f(); }",
+        "fn int f() @nodiscard => 1; fn void main() { f(); }",
+        // @param [in] write and @param [out] read
+        "<* @param [in] p *> fn void f(int* p) { *p = 1; }",
+        "<* @param [out] p *> fn int f(int* p) { return *p; }",
+        // @return? undeclared fault
+        "faultdef A, B; <* @return? A *> fn int? f() { return B~; }",
+        // @format arity mismatch
+        r#"fn void logf(String fmt, args...) @format(0) {} fn void main() { logf("%d %d", 1); }"#,
+        r#"fn void logf(String fmt, args...) @format(0) {} fn void main() { logf("%d", 1, 2); }"#,
+        // Macro lexical hygiene isolates caller locals
+        "macro int peek() { return secret; } fn int main() { int secret = 7; return peek(); }",
+        // Self-referential local initializer
+        "fn int main() { int x = x + 1; return x; }",
+        // Missing return & stack-escape return
+        "fn int f(bool c) { if (c) return 1; } fn int main() => f(true);",
+        "fn int* f() { int x = 5; return &x; } fn int main() => *f();",
+        // Inferred-return lambda coerced to void function pointer
+        "alias VoidFn = fn void(); fn void main() { VoidFn f = fn() => 0; f(); }",
+    ] {
+        assert!(
+            compile_source(bad).is_err(),
+            "expected a compile error for: {bad}"
+        );
+    }
+
+    let src = r#"
+    module w3;
+
+    struct Pair2 { int a; int b; }
+
+    macro int sum_pair_opt(int base, fill = ...) {
+        return sum_pair_inner(base, fill: ...fill);
+    }
+    macro int sum_pair_inner(int base, fill = ...) {
+        $if $defined(fill):
+            return base + fill.a + fill.b;
+        $else
+            return base;
+        $endif
+    }
+
+    macro pick_wide(bool z) {
+        int128 m = int128::max;
+        if (z) return 0;
+        return m;
+    }
+    macro pick_byte(int mode, char c) {
+        switch (mode) {
+            case 1: return c;
+            default: $$unreachable();
+        }
+        return 0;
+    }
+
+    fn int*[] slice_deref_arr(int*[2]* arr) {
+        return (*arr)[..];
+    }
+
+    fn void run_void_cb(fn void() cb) {
+        cb();
+    }
+
+    int side_effect = 0;
+    fn int bump_side() {
+        side_effect += 7;
+        return side_effect;
+    }
+
+    fn int classify_u128(uint128 x) {
+        switch (x) {
+            case 0..uint128::max / 2: return 1;
+            case uint128::max / 2 + 1..uint128::max: return 2;
+        }
+        return 0;
+    }
+
+    fn int main() {
+        // 1. void*[] = void*[] slice copy preserves null & element pointers
+        int v = 42;
+        void*[2] src = { null, &v };
+        void*[2] dst;
+        dst[0:2] = src[..];
+        if (dst[0] != null || dst[1] != &v) return 1;
+
+        // 2. (*arr)[..] returns live caller array slice (not stack temp)
+        int a = 11;
+        int b = 22;
+        int*[2] backing = { &a, &b };
+        int*[] sl = slice_deref_arr(&backing);
+        if (sl.len != 2 || *sl[0] != 11 || *sl[1] != 22) return 2;
+
+        // 3. Untyped macro return unification (`0` + `int128`, switch `char` + fallback `0`)
+        int128 wide = pick_wide(false);
+        int128 wide_zero = pick_wide(true);
+        if (wide != int128::max || wide_zero != 0) return 3;
+        char ch = pick_byte(1, 'Z');
+        if (ch != 'Z') return 4;
+
+        // 4. uint128 full-width switch ranges
+        if (classify_u128(5) != 1 || classify_u128(uint128::max) != 2) return 5;
+
+        // 5. Bound `= ...` macro parameter forwards struct without field splatting
+        Pair2 p = { 10, 20 };
+        if (sum_pair_opt(5) != 5 || sum_pair_opt(5, p) != 35) return 6;
+
+        // 6. Compile-time float rounding builtins
+        $assert $$ceil(-123.1) == -123.0;
+        $assert $$ceil(0.1) == 1.0;
+        $assert $$floor(-0.1) == -1.0;
+        $assert $$trunc(-3.9) == -3.0;
+        $assert $$round(-2.5) == -3.0;
+
+        // 7. Explicit `fn void() => expr` short-body lambda
+        side_effect = 0;
+        run_void_cb(fn void() => bump_side());
+        if (side_effect != 7) return 7;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn malformed_literals_and_declarations_are_refused() {
+    let deep_parens = format!(
+        "int a = {}0{};\nint b = 1;\n",
+        "(".repeat(140),
+        ")".repeat(140)
+    );
+    assert!(compile_source(&deep_parens).is_err());
+
+    for bad in [
+        // Malformed lexer literals
+        "fn int main() { return 0x; }",
+        "fn int main() { return 0b_; }",
+        "fn int main() { double d = 0x1p; return (int)d; }",
+        "fn int main() { char c = ''; return (int)c; }",
+        "fn int main() { ulong c = '123456789'; return (int)c; }",
+        // Multi-field recursive struct (no u64 overflow)
+        "struct S { int x; S a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t; } fn void main() { S v; }",
+        // Cyclic generic fn alias & cyclic/optional typedefs
+        "module foo; alias a = foo::a{int}; fn void main() { var x = a; }",
+        "typedef A = A[2]; fn void main() { A x; }",
+        "typedef A = int?; fn void main() { A x; }",
+        // Oversized CT array & splat (no multi-GiB OOM)
+        "fn void main() { char[1073741824] $x; }",
+        "fn void main() { int[] s = { ...((int*)null)[:0x1000000000] }; }",
+        // Unsound optional narrowing via labeled `if`
+        "faultdef BAD; fn int f(bool c) { int? x = BAD~; if (catch x) { if LBL: (c) { break LBL; } else { return -1; } } return x; } fn int main() => f(true);",
+        // Missing-return bypasses (`opt ?? break` in VarInit, `continue` in `do-while(false)`)
+        "faultdef E; fn int f(int? opt) { while (true) { int x = opt ?? break; } } fn int main() => f(E~);",
+        "fn int f(bool c) { do { if (c) continue; return 42; } while (false); } fn int main() => f(true);",
+        // `[in]` / `[out]` contract bypasses
+        "struct S { int x; } <* @param [out] p *> fn void wr(int* p) { *p = 1; } <* @param [in] s *> fn void bad(S* s) { wr(&s.x); } fn void main() {}",
+        "<* @param [out] p *> fn int bad(int* p) { return *(p + 1); } fn void main() {}",
+        "<* @param [in] s *> fn void bad(int[] s) { s[0..1][0] = 1; } fn void main() {}",
+        // Circular local init inside `&(...)`
+        "fn int main() { int[4] arr; usz x = (usz)&arr[x]; return (int)x; }",
+        "struct Node { Node* next; } fn int main() { Node* n = (Node*)&n.next; return 0; }",
+        // Stack-escape via ternary and `1 + &local`
+        "fn int* leak(bool c) { int x = 1; return c ? &x : null; } fn int main() => 0;",
+        "fn int* leak() { int x = 1; return 1 + &x; } fn int main() => 0;",
+        // 64-bit wraparound on compile-time `uint128` index
+        "const int[2] A = { 42, 99 }; const int Y = A[(uint128)1 << 64]; fn int main() => Y;",
+    ] {
+        assert!(
+            compile_source(bad).is_err(),
+            "expected a compile error for: {bad}"
+        );
+    }
+
+    let src = r#"
+    module adv_ok;
+
+    macro void @inner_chk(#x) { assert(#x > 0, "%d", #x); }
+    macro void @outer_chk(#x) { @inner_chk(#x); }
+    macro bool @has_t(#x) { return #x.has_tag("k"); }
+    macro bool @wrap_t(#x) { return @has_t(#x); }
+
+    struct BaseIdx { int v; }
+    fn int BaseIdx.get(BaseIdx self, int i) @operator([]) { return self.v + i; }
+    struct ChildIdx { inline BaseIdx b; }
+    fn void ChildIdx.set(ChildIdx* self, int i, int val) @operator([]=) { self.b.v = val + i; }
+
+    bitstruct BigBits : char[32] {
+        int hi : 128..159;
+    }
+    const BigBits BIG_B = { .hi = -77 };
+    const int BIG_HI = BIG_B.hi;
+
+    struct Box1 { int x; }
+    Box1 g_box;
+    fn Box1* bump_box_rt(int* calls) {
+        *calls += 1;
+        return &g_box;
+    }
+    macro Box1* bump_box(int* calls) {
+        var dummy_lam = fn int() => 1;
+        (void)dummy_lam;
+        return bump_box_rt(calls);
+    }
+
+    int g_mut = 5;
+    <* @pure *>
+    fn int pure_typeof() {
+        $typeof(g_mut) local_v = 12;
+        return local_v;
+    }
+
+    enum BigAssoc : int (int128 val) {
+        A = { -99 },
+        B = { 12345678901234567890 },
+    }
+
+    fn int main() {
+        // 1. Nested `#x` macro forwarding in assert and tag queries
+        int tagged @tag("k", 1) = 7;
+        @outer_chk(tagged);
+        if (!@wrap_t(tagged)) return 1;
+
+        // 2. Inline operator([]) + Child operator([]=) compound assignment
+        ChildIdx c = { { 10 } };
+        c[2] += 5;
+        if (c.b.v != 19) return 2;
+
+        // 3. char[32] bitstruct constant extraction at bit >= 128
+        if (BIG_HI != -77) return 3;
+
+        // 4. Single-pass LHS evaluation (`rt_calls == 1`)
+        int rt_calls = 0;
+        bump_box(&rt_calls).x = 33;
+        if (rt_calls != 1 || g_box.x != 33) return 4;
+
+        // 5. `$defined` local side-table rollback (`NonExistentType` -> false; `int?[4]` is fatal above)
+        bool ok1 = $defined({| const int TMP_C = 1; return TMP_C; |});
+        int mutable_after_probe = 10;
+        mutable_after_probe = 20;
+        bool ok2 = $defined(NonExistentType);
+        if (!ok1 || ok2 || mutable_after_probe != 20) return 5;
+
+        // 6. Unevaluated `$typeof` in `@pure` function
+        if (pure_typeof() != 12) return 6;
+
+        // 7. `$switch` on `uint128` full range
+        const uint128 UX = uint128::max;
+        int hit_u = 0;
+        $switch (UX):
+            $case 0 .. uint128::max - 1: hit_u = 1;
+            $case uint128::max: hit_u = 2;
+        $endswitch
+        if (hit_u != 2) return 7;
+
+        // 8. `int128` enum associated values
+        BigAssoc ba = BigAssoc.A;
+        BigAssoc bb = BigAssoc.B;
+        if (ba.val != -99 || bb.val != 12345678901234567890) return 8;
+
+        // 9. `double[<2>] <-> int128[<2>]` vector casts
+        double[<2>] dv = { -7.0, 9.0 };
+        int128[<2>] iv = (int128[<2>])dv;
+        double[<2>] back = (double[<2>])iv;
+        if (iv[0] != -7 || iv[1] != 9 || back[0] != -7.0 || back[1] != 9.0) return 9;
+
+        // 10. Narrow signed atomics & bswap
+        int ax = -1;
+        if (!($$atomic_load(&ax, false, 5) < 0)) return 10;
+        if (!($$atomic_fetch_add(&ax, 0, false, 5) < 0)) return 11;
+        if (!($$bswap((short)0x0080) < 0)) return 12;
+        if ($$bswap((char)0x12) != 0x12) return 13;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

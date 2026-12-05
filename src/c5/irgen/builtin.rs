@@ -182,7 +182,7 @@ impl<'a> Walker<'a> {
         // register under a narrower result, and for operands of the
         // result's signedness under a 64-bit one; anything else takes the
         // 128-bit form, which tracks the exact value.
-        let unsigned = (elem_ty & UNSIGNED_BIT) != 0;
+        let unsigned = is_unsigned_ty(elem_ty);
         let operand = |id| expr_ty(self.ast.expr(id)).unwrap_or(Ty::Int as i64);
         let (ta, tb) = (operand(a_expr), operand(b_expr));
         // A non-negative constant reads the same at either signedness.
@@ -680,7 +680,7 @@ impl<'a> Walker<'a> {
     /// value, i.e. its type is a signed integer.
     fn checked_operand_is_signed(&self, id: ExprId) -> bool {
         let ty = expr_ty(self.ast.expr(id)).unwrap_or(Ty::Int as i64);
-        (ty & UNSIGNED_BIT) == 0 && !is_pointer_ty(ty)
+        !is_unsigned_ty(ty) && !is_pointer_ty(ty)
     }
 
     /// 128-bit `__builtin_{add,sub,mul}_overflow`. The builtin evaluates
@@ -717,7 +717,7 @@ impl<'a> Walker<'a> {
                 kind: "128-bit access in a named address space",
             });
         }
-        let unsigned = (elem_ty & UNSIGNED_BIT) != 0;
+        let unsigned = is_unsigned_ty(elem_ty);
         let a_signed = self.checked_operand_is_signed(a_expr);
         let c_signed = self.checked_operand_is_signed(b_expr);
         let a = self.int128_operand(b, a_expr)?;

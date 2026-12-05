@@ -13,13 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<pick>:
-               	cmp	w1, #0x0
-               	mov	x16, #0x9               // =9
-               	mov	x17, #0x8               // =8
-               	csel	x0, x16, x17, ne
-               	ret
-
 <sum>:
                	mov	x3, x0
                	mov	x0, #0x0                // =0
@@ -49,25 +42,6 @@ Disassembly of section .text:
                	stp	x16, x17, [x0]
                	ldp	x16, x17, [x1, #0x10]
                	stp	x16, x17, [x0, #0x10]
-               	mov	x0, #0x8                // =8
-               	mov	x1, #0x1                // =1
-               	bl	<addr>
-               	cmp	x0, #0x9
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x8                // =8
-               	mov	x1, #0x0                // =0
-               	bl	<addr>
-               	cmp	x0, #0x8
-               	b.eq	<addr>
-               	mov	x0, #0x2                // =2
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	sub	x0, x29, #0x20
                	mov	x1, #0x4                // =4
                	bl	<addr>
                	cmp	x0, #0xa2

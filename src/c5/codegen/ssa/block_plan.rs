@@ -13,8 +13,9 @@ use alloc::vec::Vec;
 
 use super::early_exit::EarlyExit;
 use super::emit_common::edge_moves;
-use super::mem2reg::{DomOrder, SuccGraph, dominators_of, successors};
-use super::reg_alloc::{Allocation, for_each_operand};
+use super::mem2reg::{DomOrder, dominators, successors};
+use super::operands::for_each_operand;
+use super::reg_alloc::Allocation;
 use crate::c5::codegen::passes::layout::JumpChains;
 use crate::c5::codegen::passes::unroll::{bind_phis, eval_value};
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
@@ -161,7 +162,7 @@ impl BlockPlan {
             return (!self.falls_into(b, arm)).then_some(arm);
         }
         let t = match func.blocks[b].terminator {
-            Terminator::Jmp(t) | Terminator::FallThrough(t) => t,
+            Terminator::Jmp(t) => t,
             Terminator::Bz {
                 target,
                 fall_through,
@@ -185,7 +186,7 @@ impl BlockPlan {
         let indirect: Vec<bool> = (0..n as BlockId)
             .map(|b| repeatable_indirect(func, alloc, b))
             .collect();
-        let idom = dominators_of(&SuccGraph::new(func));
+        let idom = dominators(func);
         let dom = DomOrder::build(&idom);
         let closes_loop = |p: usize, h: BlockId| dom.dominates(h, p as BlockId, &idom);
         for p in 0..n {
@@ -334,7 +335,7 @@ impl BlockPlan {
         let range = block.inst_range.clone();
         let computes = |v: ValueId| {
             let inst = &func.insts[v as usize];
-            emits_nothing(inst, v, alloc)
+            emits_nothing(func, v, alloc)
                 || matches!(
                     inst,
                     Inst::Imm(_)
@@ -370,7 +371,7 @@ impl BlockPlan {
             } => (cond, fall_through, target),
             _ => return None,
         };
-        let c = eval_value(func, cond, &state, &mut BTreeMap::new(), 0, &alloc.cmp32)?;
+        let c = eval_value(func, cond, &state, &mut BTreeMap::new(), 0, &func.cmp32)?;
         let low_word = func
             .low_word_tests
             .get(h as usize)
@@ -480,7 +481,7 @@ fn test_only(func: &FunctionSsa, alloc: &Allocation, h: BlockId) -> Vec<ValueId>
     let mut only = Vec::new();
     for v in range.clone().rev() {
         let inst = &func.insts[v as usize];
-        if emits_nothing(inst, v, alloc) || readers[(v - range.start) as usize] != 0 {
+        if emits_nothing(func, v, alloc) || readers[(v - range.start) as usize] != 0 {
             continue;
         }
         only.push(v);
@@ -490,7 +491,7 @@ fn test_only(func: &FunctionSsa, alloc: &Allocation, h: BlockId) -> Vec<ValueId>
             }
         };
         // A folded shift pair reads its source alone; the counts omit the rest.
-        match alloc.sxtw_source.get(v as usize) {
+        match alloc.selection.sxtw_source.get(v as usize) {
             Some(&src) if src != NO_VALUE => drop_read(src),
             _ => for_each_operand(inst, drop_read),
         }
@@ -511,21 +512,23 @@ fn back_arm(p: usize, t: BlockId, f: BlockId) -> Option<bool> {
 }
 
 /// `b` emits nothing and its one unconditional edge moves nothing.
-/// Whether `inst` lowers to no code: `emit_common::inst_emits_nothing`, or a
-/// lifetime marker, which only bounds a slot's sharing.
-fn emits_nothing(inst: &Inst, v: ValueId, alloc: &Allocation) -> bool {
-    matches!(inst, Inst::LifetimeEnd(_)) || super::emit_common::inst_emits_nothing(inst, v, alloc)
+/// Whether value `v`'s instruction lowers to no code:
+/// `emit_common::inst_emits_nothing`, or a lifetime marker, which only bounds
+/// a slot's sharing.
+fn emits_nothing(func: &FunctionSsa, v: ValueId, alloc: &Allocation) -> bool {
+    matches!(func.insts[v as usize], Inst::LifetimeEnd(_))
+        || super::emit_common::inst_emits_nothing(func, v, alloc)
 }
 
 fn forwards_to(func: &FunctionSsa, alloc: &Allocation, b: BlockId) -> Option<BlockId> {
     let block = &func.blocks[b as usize];
-    let (Terminator::Jmp(t) | Terminator::FallThrough(t)) = block.terminator else {
+    let Terminator::Jmp(t) = block.terminator else {
         return None;
     };
     let silent = block
         .inst_range
         .clone()
-        .all(|v| emits_nothing(&func.insts[v as usize], v, alloc));
+        .all(|v| emits_nothing(func, v, alloc));
     (t != b && silent && edge_moves(func, alloc, b, t).is_empty() && !alloc.loop_saves.touches(b))
         .then_some(t)
 }
@@ -555,7 +558,7 @@ fn repeatable_arms(
     let mut live = 0;
     for v in block.inst_range.clone() {
         let inst = &func.insts[v as usize];
-        if emits_nothing(inst, v, alloc) {
+        if emits_nothing(func, v, alloc) {
             continue;
         }
         let recomputable = matches!(
@@ -595,7 +598,7 @@ fn repeatable_indirect(func: &FunctionSsa, alloc: &Allocation, h: BlockId) -> bo
         && block
             .inst_range
             .clone()
-            .all(|v| emits_nothing(&func.insts[v as usize], v, alloc))
+            .all(|v| emits_nothing(func, v, alloc))
         && func
             .computed_goto_targets
             .iter()
@@ -635,17 +638,15 @@ mod tests {
     use super::super::reg_alloc::{Place, RegBanks};
     use super::*;
     use crate::c5::codegen::Target;
-    use crate::c5::ir::{
-        BinOp, Block, Inst, LabelDataReloc, LoadKind, NO_VALUE, StoreKind, ValueId,
-    };
+    use crate::c5::ir::{BinOp, Block, Inst, LabelDataReloc, LoadKind, StoreKind, ValueId};
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
-            insts,
-            blocks,
+            f32_values: alloc::vec![false; n].into(),
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..Default::default()
         }
     }
@@ -653,9 +654,9 @@ mod tests {
     fn block(range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         }
     }
 
@@ -664,33 +665,25 @@ mod tests {
         let n = places.len();
         Allocation {
             places,
-            fenv_access: false,
             spill_count: 0,
             gpr_used: Vec::new(),
             fp_used: Vec::new(),
             fp_scratch: RegBanks::for_target(Target::host()).fp_scratch,
             use_counts: alloc::vec![1; n],
+            block_weights: Vec::new(),
             last_use: alloc::vec![0; n],
-            cmp32: alloc::vec![false; n],
-            div32: alloc::vec![false; n],
-            count_nonzero: alloc::vec![false; n],
-            sxtw_source: alloc::vec![NO_VALUE; n],
-            sxtw_k: alloc::vec![0; n],
-            branch_fused: alloc::vec![false; n],
-            mask_tests: alloc::vec![false; n],
-            select_inc: alloc::vec![false; n],
-            imm_held: alloc::vec![false; n],
-            imm_store: alloc::vec![false; n],
-            call_set: alloc::collections::BTreeMap::new(),
-            select_set: alloc::collections::BTreeSet::new(),
-            stack_load: alloc::collections::BTreeMap::new(),
-            fp_mem_operand: alloc::collections::BTreeSet::new(),
+            selection: crate::c5::codegen::ssa::reg_alloc::SelectionPlan::unfolded(n),
+            folded: crate::c5::codegen::ssa::reg_alloc::FoldedOperands {
+                imm_store: alloc::vec![false; n],
+                ..Default::default()
+            },
             fp_const: alloc::vec![false; n],
             implicit_live: alloc::vec::Vec::new(),
+            #[cfg(test)]
             hints: alloc::vec![None; n],
-            f32_values: alloc::vec![false; n],
-            high_observed: Vec::new(),
-            high_clear: Vec::new(),
+            emit_only: core::cell::OnceCell::new(),
+            high_clear: Vec::new().into(),
+            merge_at: Default::default(),
             wide: alloc::vec![crate::c5::codegen::ssa::reg_alloc::VecWidth::Scalar; n],
             asm_preserve: (u32::MAX, u32::MAX),
             call_saves: Vec::new(),
@@ -722,7 +715,7 @@ mod tests {
                 block(0..1, Terminator::Jmp(1)),
                 block(1..1, Terminator::Jmp(2)),
                 block(1..2, Terminator::Jmp(3)),
-                block(2..2, Terminator::Return(1)),
+                block(2..2, Terminator::Return(Some(1))),
             ],
         );
         (f, alloc_with(alloc::vec![Place::IntReg(3), phi_place]))
@@ -775,7 +768,7 @@ mod tests {
             alloc::vec![
                 block(0..1, Terminator::Jmp(1)),
                 block(1..1, Terminator::Jmp(2)),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
             ],
         );
         let a = alloc_with(alloc::vec![Place::IntReg(0), Place::FpReg(0)]);
@@ -802,7 +795,7 @@ mod tests {
                 alloc::vec![
                     block(0..1, Terminator::Jmp(1)),
                     block(1..2, Terminator::Jmp(2)),
-                    block(2..2, Terminator::Return(0)),
+                    block(2..2, Terminator::Return(Some(0))),
                 ],
             );
             let mut a = alloc_with(alloc::vec![Place::IntReg(0), Place::IntReg(1)]);
@@ -849,7 +842,7 @@ mod tests {
     fn addressed() -> FunctionSsa {
         let mut blocks = alloc::vec![block(0..1, Terminator::Jmp(1))];
         blocks.extend((1..6).map(|_| block(1..1, Terminator::Jmp(6))));
-        blocks.push(block(1..1, Terminator::Return(0)));
+        blocks.push(block(1..1, Terminator::Return(Some(0))));
         func_with(alloc::vec![Inst::Imm(1)], blocks)
     }
 
@@ -860,12 +853,12 @@ mod tests {
         assert_eq!(skipped(&plan), [1, 2, 3, 4, 5]);
 
         let mut f = addressed();
-        f.computed_goto_targets = alloc::vec![1];
+        f.computed_goto_targets = alloc::vec![1].into();
         f.label_data_relocs = alloc::vec![LabelDataReloc {
             data_offset: 0,
             block: 2,
         }];
-        f.jump_tables = alloc::vec![alloc::vec![3, 6], alloc::vec![5, 4]];
+        f.jump_tables = alloc::vec![alloc::vec![3, 6], alloc::vec![5, 4]].into();
         f.blocks[0].terminator = Terminator::JumpTable { idx: 0, table: 0 };
         f.blocks[6].terminator = Terminator::AsmGoto { table: 1 };
         let plan = BlockPlan::build(&f, &a, false, None);
@@ -919,8 +912,8 @@ mod tests {
                     ),
                     block(1..1, Terminator::Jmp(t1)),
                     block(1..1, Terminator::Jmp(t2)),
-                    block(1..2, Terminator::Return(1)),
-                    block(2..3, Terminator::Return(2)),
+                    block(1..2, Terminator::Return(Some(1))),
+                    block(2..3, Terminator::Return(Some(2))),
                 ],
             );
             let a = alloc_with(alloc::vec![Place::IntReg(0); 3]);
@@ -969,7 +962,7 @@ mod tests {
                         fall_through: 3,
                     }
                 ),
-                block(end..end, Terminator::Return(0)),
+                block(end..end, Terminator::Return(Some(0))),
             ],
         );
         let a = alloc_with((0..end).map(|v| Place::IntReg(v as u8)).collect());
@@ -998,11 +991,11 @@ mod tests {
     /// three values share one register, so no edge moves anything.
     fn dispatch(d_last: bool) -> (FunctionSsa, Allocation) {
         let (d, label, ret) = if d_last { (3, 1, 2) } else { (1, 2, 3) };
-        let mut blocks = alloc::vec![block(0..0, Terminator::Return(NO_VALUE)); 4];
+        let mut blocks = alloc::vec![block(0..0, Terminator::Return(None)); 4];
         blocks[0] = block(0..1, Terminator::Jmp(d));
         blocks[label as usize] = block(1..2, Terminator::Jmp(d));
         blocks[d as usize] = block(2..3, Terminator::GotoIndirect { target: 2 });
-        blocks[ret as usize] = block(3..3, Terminator::Return(NO_VALUE));
+        blocks[ret as usize] = block(3..3, Terminator::Return(None));
         let mut f = func_with(
             alloc::vec![
                 Inst::Imm(10),
@@ -1011,7 +1004,7 @@ mod tests {
             ],
             blocks,
         );
-        f.computed_goto_targets = alloc::vec![label, ret];
+        f.computed_goto_targets = alloc::vec![label, ret].into();
         (f, alloc_with(alloc::vec![Place::IntReg(0); 3]))
     }
 
@@ -1041,7 +1034,7 @@ mod tests {
         f.insts.push(phi(&[(1, 2)], LoadKind::I64));
         f.inst_src.push(crate::c5::ir::InstSrc::default());
         f.f32_values.push(false);
-        f.blocks[3] = block(at..at + 1, Terminator::Return(at));
+        f.blocks[3] = block(at..at + 1, Terminator::Return(Some(at)));
         let a = alloc_with(a.places.iter().copied().chain([Place::IntReg(9)]).collect());
         assert!(repeats(&BlockPlan::build(&f, &a, true, None)).is_empty());
     }
@@ -1106,7 +1099,7 @@ mod tests {
         f.insts.push(phi(&[(2, 0)], LoadKind::I64));
         f.inst_src.push(crate::c5::ir::InstSrc::default());
         f.f32_values.push(false);
-        f.blocks[3] = block(at..at + 1, Terminator::Return(at));
+        f.blocks[3] = block(at..at + 1, Terminator::Return(Some(at)));
         a = alloc_with(a.places.iter().copied().chain([Place::IntReg(9)]).collect());
         assert!(repeats(&BlockPlan::build(&f, &a, true, None)).is_empty());
     }
@@ -1115,7 +1108,7 @@ mod tests {
     fn a_test_no_other_edge_reaches_keeps_the_jump() {
         // The same blocks without the back edge: block 1 returns.
         let (mut f, a) = rotated(alloc::vec![compare()]);
-        f.blocks[1].terminator = Terminator::Return(0);
+        f.blocks[1].terminator = Terminator::Return(Some(0));
         assert!(repeats(&BlockPlan::build(&f, &a, true, None)).is_empty());
     }
 
@@ -1147,7 +1140,7 @@ mod tests {
                         fall_through: 3,
                     }
                 ),
-                block(end..end, Terminator::Return(2)),
+                block(end..end, Terminator::Return(Some(2))),
             ],
         );
         (f, alloc_with(alloc::vec![Place::IntReg(0); end as usize]))
@@ -1210,21 +1203,27 @@ mod tests {
         assert_eq!(decided(&f, &a), None);
     }
 
+    /// Marks comparison `v` as read at 32 bits, as `passes::narrow` does.
+    fn mark_cmp32(f: &mut FunctionSsa, v: usize) {
+        f.cmp32.resize(f.insts.len(), false);
+        f.cmp32[v] = true;
+    }
+
     #[test]
     fn a_decided_test_reads_the_widths_the_emit_issues() {
         let wide = 1i64 << 32;
         let lt = |op| alloc::vec![op_imm(op, 2, 16)];
         // `cmp x` sees 2^32; `cmp w` sees its low word, 0.
-        let (f, mut a) = counted(Inst::Imm(wide), lt(BinOp::Lt));
+        let (mut f, a) = counted(Inst::Imm(wide), lt(BinOp::Lt));
         assert_eq!(decided(&f, &a), Some(3));
-        a.cmp32[3] = true;
+        mark_cmp32(&mut f, 3);
         assert_eq!(decided(&f, &a), Some(1));
         // The low word of 2^31 is below 16 signed, not unsigned.
-        let (f, mut a) = counted(Inst::Imm(1 << 31), lt(BinOp::Lt));
-        a.cmp32[3] = true;
+        let (mut f, a) = counted(Inst::Imm(1 << 31), lt(BinOp::Lt));
+        mark_cmp32(&mut f, 3);
         assert_eq!(decided(&f, &a), Some(1));
-        let (f, mut a) = counted(Inst::Imm(1 << 31), lt(BinOp::Ult));
-        a.cmp32[3] = true;
+        let (mut f, a) = counted(Inst::Imm(1 << 31), lt(BinOp::Ult));
+        mark_cmp32(&mut f, 3);
         assert_eq!(decided(&f, &a), Some(3));
         // `cbnz x` / `test r64` see 2^32; `cbnz w` / `test r32` see 0.
         let (mut f, a) = counted(Inst::Imm(wide), Vec::new());
@@ -1248,9 +1247,9 @@ mod tests {
         };
         let (f, a) = counted(Inst::Imm(i64::MAX), wraps());
         assert_eq!(decided(&f, &a), Some(1));
-        let (f, mut a) = counted(Inst::Imm(i64::from(i32::MAX)), wraps());
+        let (mut f, a) = counted(Inst::Imm(i64::from(i32::MAX)), wraps());
         assert_eq!(decided(&f, &a), Some(3));
-        a.cmp32[4] = true;
+        mark_cmp32(&mut f, 4);
         assert_eq!(decided(&f, &a), Some(1));
     }
 
@@ -1269,7 +1268,7 @@ mod tests {
                 ],
                 alloc::vec![
                     block(0..1, Terminator::Jmp(2)),
-                    block(1..2, Terminator::Return(1)),
+                    block(1..2, Terminator::Return(Some(1))),
                     block(
                         2..5,
                         Terminator::Bnz {
@@ -1294,14 +1293,14 @@ mod tests {
             Inst::Imm(0),
             alloc::vec![op_imm(BinOp::Mul, 2, 4), op_imm(BinOp::Lt, 3, 64)],
         );
-        f.blocks[3].terminator = Terminator::Return(3);
+        f.blocks[3].terminator = Terminator::Return(Some(3));
         a.use_counts[3] = 2;
         let plan = BlockPlan::build(&f, &a, true, None);
         assert_eq!(plan.decided_at(0), Some(1));
         assert!(plan.is_test_only(4) && !plan.is_test_only(3));
         // The same value read by the test alone goes with it.
         a.use_counts[3] = 1;
-        f.blocks[3].terminator = Terminator::Return(2);
+        f.blocks[3].terminator = Terminator::Return(Some(2));
         assert!(BlockPlan::build(&f, &a, true, None).is_test_only(3));
     }
 
@@ -1321,10 +1320,10 @@ mod tests {
                 op_imm(BinOp::Lt, 5, 16),
             ],
         );
-        f.blocks[3].terminator = Terminator::Return(6);
+        f.blocks[3].terminator = Terminator::Return(Some(6));
         a.use_counts[4] = 0;
-        a.sxtw_source[5] = 2;
-        a.sxtw_k[5] = 32;
+        a.selection.sxtw_source[5] = 2;
+        a.selection.sxtw_k[5] = 32;
         let plan = BlockPlan::build(&f, &a, true, None);
         assert_eq!(plan.decided_at(0), Some(1));
         let only: Vec<ValueId> = (3..8).filter(|&v| plan.is_test_only(v)).collect();
@@ -1363,8 +1362,8 @@ mod tests {
                             fall_through: 3,
                         }
                     ),
-                    block(3..3, Terminator::Return(0)),
-                    block(3..3, Terminator::Return(1)),
+                    block(3..3, Terminator::Return(Some(0))),
+                    block(3..3, Terminator::Return(Some(1))),
                 ],
             );
             (f, alloc_with(alloc::vec![Place::IntReg(0); 3]))
@@ -1395,7 +1394,8 @@ mod tests {
         // Layout b0, b3', b1, b2: the block after the jump is neither arm.
         let (mut f, a) = rotated(alloc::vec![compare()]);
         let end = f.insts.len() as u32;
-        f.blocks.insert(1, block(end..end, Terminator::Return(1)));
+        f.blocks
+            .insert(1, block(end..end, Terminator::Return(Some(1))));
         for b in f.blocks.iter_mut() {
             b.terminator = match b.terminator {
                 Terminator::Jmp(t) => Terminator::Jmp(t + 1),
@@ -1437,7 +1437,7 @@ mod tests {
                         fall_through: 2,
                     }
                 ),
-                block(1..1, Terminator::Return(0)),
+                block(1..1, Terminator::Return(Some(0))),
                 block(
                     1..2,
                     Terminator::Bnz {
@@ -1447,7 +1447,7 @@ mod tests {
                     }
                 ),
                 block(2..3, Terminator::Jmp(2)),
-                block(3..3, Terminator::Return(2)),
+                block(3..3, Terminator::Return(Some(2))),
             ],
         );
         let a = alloc_with(alloc::vec![Place::IntReg(0); 3]);
@@ -1495,10 +1495,10 @@ mod tests {
                         fall_through: 5,
                     }
                 ),
-                block(2..2, Terminator::Return(0)),
+                block(2..2, Terminator::Return(Some(0))),
                 block(2..3, Terminator::Jmp(1)),
-                block(3..3, Terminator::Return(2)),
-                block(3..3, Terminator::Return(1)),
+                block(3..3, Terminator::Return(Some(2))),
+                block(3..3, Terminator::Return(Some(1))),
             ],
         );
         let a = alloc_with(alloc::vec![Place::IntReg(0); 3]);

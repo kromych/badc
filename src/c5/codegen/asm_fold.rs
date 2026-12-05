@@ -438,16 +438,27 @@ pub(crate) fn fold_asm_sections(
     Ok(label_at)
 }
 
-/// Bind each extern call site naming a text label of `labels` to it; a
-/// site naming no such label stays for the caller.
+/// Bind each extern call site naming code of the unit to it: a text label
+/// of `labels`, else a function in `defs`, which a call through a
+/// declaration whose asm label names it reaches. A site naming neither
+/// stays for the caller.
 pub(crate) fn bind_label_calls(
     build: &mut Build,
     labels: &alloc::collections::BTreeMap<String, AsmLabelPlacement>,
+    defs: &super::UnitDefs,
     is_a64: bool,
 ) {
     for site in core::mem::take(&mut build.user_extern_call_sites) {
-        let Some(&AsmLabelPlacement::Text(target_off)) = labels.get(site.symbol_name.as_str())
-        else {
+        let name = site.symbol_name.as_str();
+        let target = match labels.get(name) {
+            Some(&AsmLabelPlacement::Text(at)) => Some(at),
+            Some(_) => None,
+            None => match defs.get(name) {
+                Some(&super::UnitDef::Text(at)) => Some(at),
+                _ => None,
+            },
+        };
+        let Some(target_off) = target else {
             build.user_extern_call_sites.push(site);
             continue;
         };

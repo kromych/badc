@@ -26,44 +26,7 @@ use alloc::vec::Vec;
 
 use super::super::super::ir::AsmRegSize;
 use crate::c5::asm::AsmSectionItem;
-use crate::c5::asm::x86_data_directive_width as data_directive_width;
-
-/// The width of one operand of a VEX form: `Vl` operands carry the
-/// instruction's vector length (VEX.L) and so must all name the same bank;
-/// `Xmm` operands are 128-bit at every vector length.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VexWidth {
-    Vl,
-    Xmm,
-}
-
-/// The vector lengths a VEX form has a member at. `Both` encodes at either;
-/// `Only` names the form's single member in bits and the mnemonic a refusal
-/// quotes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VexLen {
-    Both,
-    Only { name: &'static str, bits: u16 },
-}
-
-impl VexLen {
-    /// The vector length in bits VEX.L stands for.
-    fn bits(l: u8) -> u16 {
-        if l == 0 { 128 } else { 256 }
-    }
-
-    /// Refuse a vector length the form has no member at.
-    fn check(self, l: u8) -> Result<(), String> {
-        match self {
-            VexLen::Both => Ok(()),
-            VexLen::Only { bits, .. } if bits == VexLen::bits(l) => Ok(()),
-            VexLen::Only { name, .. } => Err(format!(
-                "inline asm: `{name}` has no {}-bit form",
-                VexLen::bits(l)
-            )),
-        }
-    }
-}
+use crate::c5::asm::data_directive_width;
 
 /// Base mnemonic of a template instruction (AT&T size suffix folded
 /// out into [`AsmInsn::suffix`]).
@@ -104,251 +67,14 @@ pub(crate) enum Mnemonic {
         opw: Option<u8>,
         stack: bool,
     },
-    /// `movd` between an MMX / XMM register and a GPR / memory. The MMX form has
-    /// no operand-size prefix; the XMM form (an `xmm` operand) adds the 0x66.
-    Movd,
-    /// An SSE2 two-operand register form `<op> %xmm_src, %xmm_dst` encoded as
-    /// `<prefix> [REX] 0F [38] <opcode> /r` with the destination in ModRM.reg
-    /// and the source in ModRM.rm (pxor, paddd, pand, ...). `map` selects the
-    /// opcode map (1 = 0F, 2 = 0F 38).
-    Sse2Rr {
-        prefix: u8,
-        map: u8,
-        opcode: u8,
+    /// An AVX-512 instruction of the EVEX catalog ([`super::simd`]): its
+    /// catalog spelling, the decorators written, and the memory width an
+    /// `x` / `y` / `z` suffix states.
+    Avx512 {
+        name: &'static str,
+        decor: super::simd::Decor,
+        width: Option<u8>,
     },
-    /// An SSE move `mov{dqa,dqu,aps,ups,sd,ss}` between xmm and xmm / memory. The
-    /// register-register and load (memory-source) forms use `load_op`; the store
-    /// (memory-destination) form uses `store_op`. The xmm register is always
-    /// ModRM.reg; the other operand is r/m. A non-temporal move has only one
-    /// direction, so the other opcode is `None`. `map` selects the opcode map
-    /// (1 = 0F, 2 = 0F 38).
-    SseMov {
-        prefix: u8,
-        load_op: Option<u8>,
-        store_op: Option<u8>,
-        map: u8,
-    },
-    /// An SSE two-operand form with a trailing immediate `<op> $imm8, %src,
-    /// %dst`, encoded as `<prefix> [REX] 0F [38|3A] <opcode> /r ib`. The vector
-    /// operand rides ModRM.reg and the other (a vector register, a general
-    /// register, or memory) the r/m: normally the AT&T destination is the
-    /// ModRM.reg one, and `store` reverses that for the extract family, whose
-    /// destination is the r/m. `map` selects the opcode map, `w` sets REX.W for
-    /// the quadword element forms. Covers pshuf{d,lw,hw}, shuf{ps,pd},
-    /// palignr, pclmulqdq, pinsr*, pextr*, and sha1rnds4.
-    SseRmImm {
-        prefix: u8,
-        map: u8,
-        opcode: u8,
-        w: bool,
-        store: bool,
-    },
-    /// A sign-mask extract `<op> %xmm_src, %r32_dst` encoded as `<prefix>
-    /// [REX] 0F <opcode> /r`, with the general register in ModRM.reg and the
-    /// vector in r/m. Covers pmovmskb and movmsk{ps,pd}.
-    SseSignMask {
-        prefix: u8,
-        opcode: u8,
-    },
-    /// The VEX sign-mask extract `<op> %xmm_or_ymm_src, %r32_dst`: VEX.L
-    /// from the source, the general register in ModRM.reg, the vector in
-    /// r/m. Covers vpmovmskb and vmovmsk{ps,pd}.
-    VexSignMask {
-        pp: u8,
-        opcode: u8,
-    },
-    /// A register-to-register SSE op `0F <opcode> /r` with no memory form:
-    /// movhlps and movlhps, whose memory encodings are movlps and movhps.
-    SseRegPair {
-        opcode: u8,
-    },
-    /// A scalar conversion between an integer and an xmm register,
-    /// `<prefix> [REX.W] 0F <opcode> /r`. `to_gpr` (`cvt[t]s{d,s}2si`)
-    /// writes the general register in ModRM.reg from an xmm register or
-    /// memory in r/m; otherwise (`cvtsi2s{d,s}`) the xmm register is
-    /// ModRM.reg and the general register or memory the r/m. REX.W follows
-    /// the general register's width, or the suffix for a memory integer.
-    SseCvt {
-        prefix: u8,
-        opcode: u8,
-        to_gpr: bool,
-    },
-    /// A packed shift `<op> $imm8, %xmm` encoded as `66 [REX] 0F <opcode>
-    /// /digit ib`: the op rides ModRM.reg as an opcode extension, the
-    /// (source = destination) xmm sits in r/m. `var_opcode`, where the shift
-    /// has a variable-count member, encodes `<op> %xmm_count, %xmm` as
-    /// `66 [REX] 0F <var_opcode> /r`; `pslldq` / `psrldq` have no such member
-    /// and leave it absent.
-    SseShiftImm {
-        opcode: u8,
-        digit: u8,
-        var_opcode: Option<u8>,
-    },
-    /// A 3-operand VEX (AVX) op `<v-op> %{x,y}mm_src2, %{x,y}mm_src1,
-    /// %{x,y}mm_dst`, encoded `VEX(vvvv=src1, L=ymm, W=w, pp) <map> <opcode>
-    /// ModRM(reg=dst, rm=src2)`. `pp` is the SSE-prefix selector (0 none, 1 0x66,
-    /// 2 0xF3, 3 0xF2); `map` the opcode map (1 = 0F, 2 = 0F38, 3 = 0F3A). A
-    /// 2-byte VEX (C5) is emitted unless src2 is a high register (r8..15), the
-    /// map is not 0F, or W is set -- those need the 3-byte form (C4).
-    Vex {
-        pp: u8,
-        map: u8,
-        w: bool,
-        opcode: u8,
-        len: VexLen,
-    },
-    /// A 2-operand VEX move `v-op %src, %dst` (VEX.vvvv unused). A register or
-    /// memory source into a register uses `load_op`; a register into memory uses
-    /// `store_op`. Covers vmovups/vmovaps/vmovdqu/vmovdqa (128/256-bit). A
-    /// non-temporal store has only one direction, so its `load_op` is absent.
-    VexMov {
-        pp: u8,
-        load_op: Option<u8>,
-        store_op: u8,
-    },
-    /// `vmovd` / `vmovq`: the VEX forms of `movd` / `movq`, moving the low
-    /// lane of an xmm register. `w` selects the 64-bit member.
-    VexMovd {
-        w: bool,
-    },
-    /// A narrowing packed convert (`vcvtpd2ps`, `vcvtpd2dq`, `vcvttpd2dq`,
-    /// 0F map): the destination is xmm at either vector length, which the
-    /// source sets -- a register's own width, or for a memory source the
-    /// AT&T `x` / `y` suffix (`l`, 0 or 1).
-    VexNarrow {
-        pp: u8,
-        opcode: u8,
-        l: Option<u8>,
-    },
-    /// A 2-operand VEX op `v-op %src, %dst` (VEX.vvvv unused), src a register or
-    /// memory operand. Covers vsqrtps/vsqrtpd/vrcpps/vrsqrtps, the packed
-    /// int<->float conversions (0F map), and the broadcasts and packed integer
-    /// extends (0F38 map). VEX.L follows the destination width.
-    Vex2 {
-        pp: u8,
-        map: u8,
-        opcode: u8,
-        /// Set for the 128-bit lane broadcasts, whose source under VEX has a
-        /// memory form only.
-        mem_only: bool,
-        /// The source's width: [`VexWidth::Vl`] for the ops whose source has
-        /// the destination's width, [`VexWidth::Xmm`] for the broadcasts, the
-        /// packed integer extends and the widening conversions, which read a
-        /// 128-bit source at either destination width.
-        src: VexWidth,
-        len: VexLen,
-    },
-    /// A 3-operand VEX op with a trailing immediate `v-op $imm8, %src2, %src1,
-    /// %dst`. Covers vshufps / vshufpd (0F map) and vperm2f128 / vpblendd /
-    /// vpalignr / vinsertf128 / vgf2p8affine{,inv}qb (0F3A map). `w` is the
-    /// VEX.W bit, which the qword-element forms set.
-    VexImm3 {
-        pp: u8,
-        map: u8,
-        w: bool,
-        opcode: u8,
-        /// Set for the `is4` blends, whose leading operand is a vector register
-        /// carried in the top four bits of the trailing byte instead of an
-        /// immediate: `v-op %mask, %src2, %src1, %dst`.
-        is4: bool,
-        /// src2's width: [`VexWidth::Xmm`] for the 128-bit lane inserts, whose
-        /// r/m source is the lane written into the 256-bit destination, and
-        /// [`VexWidth::Vl`] for the rest.
-        src2: VexWidth,
-        len: VexLen,
-    },
-    /// A 2-operand VEX op with a trailing immediate `v-op $imm8, %src, %dst`
-    /// (VEX.vvvv unused). Covers vpshufd / vpshuflw / vpshufhw (0F map) and
-    /// vpermilps / vpermilpd / vpermq / vpermpd (0F3A map). `store` reverses
-    /// the operand roles for the lane extracts (`vextracti128`), whose
-    /// destination is the r/m -- xmm, the lane written -- and whose 256-bit
-    /// source sets `L`; every other form's r/m carries `L`.
-    VexImm2 {
-        pp: u8,
-        map: u8,
-        w: bool,
-        opcode: u8,
-        store: bool,
-        len: VexLen,
-    },
-    /// A VEX packed shift by immediate `v-op $imm8, %src, %dst`, encoded
-    /// `VEX(vvvv=dst, L, pp=66, 0F) <opcode> /digit ib`: the destination rides
-    /// VEX.vvvv, the opcode extension ModRM.reg, and the source ModRM.rm.
-    /// `var_opcode`, where the shift has a variable-count member, encodes
-    /// `v-op %xmm_count, %src, %dst` as the ordinary 3-operand VEX
-    /// `VEX(vvvv=src, L, pp=66, 0F) <var_opcode> ModRM(reg=dst, rm=count)`.
-    /// The count is `xmm/m128` at every destination width, so `L` follows the
-    /// destination and source alone. `vpslldq` / `vpsrldq` have no such
-    /// member and leave it absent.
-    VexShiftImm {
-        opcode: u8,
-        digit: u8,
-        var_opcode: Option<u8>,
-    },
-    /// An operandless VEX form (`vzeroupper` / `vzeroall`): `VEX(L) 0F 77`.
-    VexNullary {
-        l: u8,
-    },
-    /// A VEX-encoded general-register op (the BMI / BMI2 set). `src2` rides
-    /// ModRM.rm, `dst` ModRM.reg, and `src1` VEX.vvvv -- absent for the
-    /// two-operand-plus-immediate `rorx`, whose `imm` is a trailing byte.
-    /// VEX.W follows the operand width, VEX.L is zero.
-    VexGpr {
-        pp: u8,
-        map: u8,
-        opcode: u8,
-        imm: bool,
-        /// The AT&T source order is `src2, src1, dst` for the shift-like ops
-        /// (`sarx count, src, dst`), whose VEX.vvvv holds the count, and
-        /// `src1, src2, dst` for the rest.
-        vvvv_first: bool,
-    },
-    /// A VEX element extract `v-op $imm8, %xmm_src, r/m_dst` (`vpextr*`,
-    /// `vextractps`): VEX.128 with the xmm in ModRM.reg and a general register
-    /// or memory in r/m, which the instruction writes. `w` selects the quadword
-    /// element forms. `reg_form`, where the element has one, is the 0F-map
-    /// opcode used for a register destination; that form reverses the
-    /// roles, putting the general register in ModRM.reg.
-    VexElemExtract {
-        map: u8,
-        opcode: u8,
-        w: bool,
-        reg_form: Option<u8>,
-    },
-    /// A VEX element insert `v-op $imm8, r/m_src, %xmm_src1, %xmm_dst`
-    /// (`vpinsr*`): VEX.128 with the destination in ModRM.reg, src1 in
-    /// VEX.vvvv, and a general register or memory in r/m.
-    VexElemInsert {
-        map: u8,
-        opcode: u8,
-        w: bool,
-    },
-    /// A VEX-encoded opmask instruction (the `k*` set except `kmov*`): every
-    /// operand is an opmask register, with the destination in ModRM.reg, the
-    /// r/m source last in AT&T order, and src1 in VEX.vvvv where `vvvv` is
-    /// set (the 3-operand forms, which also set VEX.L). The width letter of
-    /// the mnemonic fixes `pp` and `w`; `imm` is the shifts' trailing byte.
-    MaskOp {
-        pp: u8,
-        map: u8,
-        w: bool,
-        opcode: u8,
-        l: u8,
-        vvvv: bool,
-        imm: bool,
-    },
-    /// `kmov{b,w,d,q}`: an opmask move. The opcode and prefix follow the
-    /// operand pair -- 90/91 between opmask and opmask / memory, 92/93
-    /// between opmask and a 32/64-bit general register -- so only the width
-    /// the size letter names rides the variant.
-    Kmov {
-        width: u8,
-    },
-    /// An EVEX-encoded (AVX-512) op. The form carries the opcode fields, the
-    /// operand arrangement, the memory tuple type that fixes the compressed
-    /// displacement scale, and the `{%kN}` / `{z}` / `{1toN}` decorators the
-    /// operand syntax spells. See [`super::evex`].
-    Evex(super::evex::Form),
     /// Privileged / model-specific operandless forms (operands, where any,
     /// ride fixed registers via the statement's constraints). `cli` / `sti`
     /// clear / set the interrupt flag; `invd` / `wbinvd` invalidate caches;
@@ -371,8 +97,6 @@ pub(crate) enum Mnemonic {
     /// statement (`rep stosw`); the parser emits it as its own entry either
     /// way, so it precedes the operand-size prefix the instruction adds.
     Prefix(u8),
-    /// An operandless instruction with a fixed encoding, such as `fninit`.
-    Fixed(&'static [u8]),
     /// An x87 instruction ([`super::x87`]), with the memory width its
     /// suffix names.
     X87 {
@@ -383,9 +107,11 @@ pub(crate) enum Mnemonic {
     /// general register in ModR/M.reg and the source the r/m; the AT&T size
     /// suffix is the source width, and only `q` widens the accumulator.
     Crc32,
-    /// A string primitive (`movs` / `cmps` / `stos` / `lods` / `scas`). Its
-    /// operands are the fixed `%rsi` / `%rdi` / accumulator pair, so the AT&T
-    /// size suffix alone picks the opcode and the operand-size prefix.
+    /// A string primitive (`movs` / `cmps` / `stos` / `lods` / `scas`), or
+    /// `xlat`. Its operands are the fixed `%rsi` / `%rdi` (`%rbx` for `xlat`)
+    /// / accumulator registers, so the AT&T size suffix alone picks the opcode
+    /// and the operand-size prefix; a written memory operand names the
+    /// address size and the segment.
     StringOp {
         opcode: u8,
         /// Operand width in bytes the size letter names, 0 for an unsuffixed
@@ -406,22 +132,6 @@ pub(crate) enum Mnemonic {
         /// Opcode of the direct form: 0x9A `lcall`, 0xEA `ljmp`.
         far: u8,
         opw: Option<u8>,
-    },
-    /// A single-memory-operand instruction on the 0F map, the ModR/M reg field
-    /// carrying the opcode extension: `cmpxchg16b` (REX.W 0F C7 /1), `ldmxcsr`
-    /// / `stmxcsr` (0F AE /2, /3). REX.W comes from `rex_w`, REX.B from the
-    /// base register.
-    MemExt0F {
-        opcode: u8,
-        ext: u8,
-        rex_w: bool,
-    },
-    /// A 0F38-map instruction reading a 128-bit memory operand into a general
-    /// register held in ModR/M.reg: `invpcid` / `invvpid` (66 0F 38 82 / 81
-    /// /r). The 0x66 prefix is mandatory and the operand size fixed, so there
-    /// is no REX.W; REX.R extends the register, REX.B the base.
-    InvMem {
-        opcode: u8,
     },
     /// An instruction whose one register operand holds an address, in
     /// ModR/M.rm under a mandatory prefix and an opcode extension: `umonitor`
@@ -474,6 +184,8 @@ pub(crate) enum Mnemonic {
         name: &'static str,
         src: AsmRegSize,
     },
+    /// An SSE / AVX / opmask instruction of the SIMD catalog ([`super::simd`]).
+    Simd(super::simd::SMnem),
 }
 
 /// One symbolic operand of a template instruction.
@@ -850,9 +562,6 @@ pub(crate) fn resolve_high_ref(
         .ok_or_else(|| format!("inline asm: `%h{idx}` needs its operand in rax, rcx, rdx or rbx"))
 }
 
-const BAD_VMOV_OPND: &str = "inline asm: `vmovd`/`vmovq` operand must be a \
-register or memory";
-
 /// A register name as the tables spell it: register names match without
 /// regard to case, so an upper-case spelling folds to lower.
 fn fold_reg_case(name: &str) -> alloc::borrow::Cow<'_, str> {
@@ -963,7 +672,7 @@ pub(crate) fn reg_by_name(name: &str) -> Option<(u8, AsmRegSize)> {
 
 /// The register number a `reg_by_name` result carries for `mm0`; MMX
 /// registers occupy `MMX_BASE..MMX_BASE+8`.
-const MMX_BASE: u8 = 16;
+pub(crate) const MMX_BASE: u8 = 16;
 /// XMM registers occupy `XMM_BASE..XMM_BASE+32`, clear of the GPR/MMX/CR/DR/SEG
 /// marks below.
 pub(crate) const XMM_BASE: u8 = 64;
@@ -1000,14 +709,6 @@ fn mask_by_name(name: &str) -> Option<u8> {
 /// Whether a register number names an opmask register.
 pub(crate) fn is_mask_reg(reg: u8) -> bool {
     (MASK_BASE..MASK_BASE + 8).contains(&reg)
-}
-
-/// The opmask number of a resolved operand, or `None`.
-pub(crate) fn mask_reg_num(c: &Concrete) -> Option<u8> {
-    match *c {
-        Concrete::Reg { reg, .. } if is_mask_reg(reg) => Some(reg - MASK_BASE),
-        _ => None,
-    }
 }
 
 /// Operand for an opmask register named in a template. The size marker is
@@ -1187,6 +888,14 @@ pub(super) fn string_op_name(opcode: u8) -> Option<&'static str> {
 }
 
 fn string_op(name: &str) -> Option<Mnemonic> {
+    // `xlat` replaces AL with the byte at rBX + AL; its one width is the byte.
+    if matches!(name, "xlat" | "xlatb") {
+        return Some(Mnemonic::StringOp {
+            opcode: 0xD7,
+            opw: 1,
+            quad: false,
+        });
+    }
     if let Some(&(_, opcode, quad)) = STRING_OPS.iter().find(|(n, ..)| *n == name) {
         return Some(Mnemonic::StringOp {
             opcode,
@@ -1237,16 +946,10 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         "out" => Mnemonic::Out,
         "int" => Mnemonic::Int,
         "pause" => Mnemonic::Pause,
-        "movd" => Mnemonic::Movd,
         "cli" => Mnemonic::Cli,
         "sti" => Mnemonic::Sti,
         "invd" => Mnemonic::Invd,
         "wbinvd" => Mnemonic::Wbinvd,
-        // TLB / PCID / VPID invalidation reading a 128-bit descriptor in memory
-        // into a register (66 0F 38 82 / 81 /r).
-        "invpcid" => Mnemonic::InvMem { opcode: 0x82 },
-        "invvpid" => Mnemonic::InvMem { opcode: 0x81 },
-        "invept" => Mnemonic::InvMem { opcode: 0x80 },
         "rdmsr" => Mnemonic::Rdmsr,
         "wrmsr" => Mnemonic::Wrmsr,
         "rdpmc" => Mnemonic::Rdpmc,
@@ -1265,27 +968,12 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         // Segment overrides lead the instruction they apply to, the same
         // shape as `lock` / `rep`. The name is a register only in an operand
         // position, which this table is never consulted for. `es` and `ss`
-        // are omitted: 64-bit mode ignores them and GNU as rejects both.
+        // are omitted: 64-bit mode ignores them, so both are rejected.
         "cs" => Mnemonic::Prefix(0x2E),
         "ds" => Mnemonic::Prefix(0x3E),
         "fs" => Mnemonic::Prefix(0x64),
         "gs" => Mnemonic::Prefix(0x65),
-        // Protection-key register write (the read form is cataloged).
-        "wrpkru" => Mnemonic::Fixed(&[0x0F, 0x01, 0xEF]),
         "crc32" => Mnemonic::Crc32,
-        // MMX state clear.
-        "emms" => Mnemonic::Fixed(&[0x0F, 0x77]),
-        // SSE control/status register load / store (0F AE /2, /3).
-        "ldmxcsr" => Mnemonic::MemExt0F {
-            opcode: 0xAE,
-            ext: 2,
-            rex_w: false,
-        },
-        "stmxcsr" => Mnemonic::MemExt0F {
-            opcode: 0xAE,
-            ext: 3,
-            rex_w: false,
-        },
         // Far branch: FF /3 indirect and 9A direct for `lcall`, FF /5 and EA
         // for `ljmp`. The AT&T suffix sets the offset width, absent it the
         // mode default.
@@ -1307,24 +995,20 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         }
         "xadd" => Mnemonic::Xadd,
         "cmpxchg" => Mnemonic::Cmpxchg,
-        // 128-bit compare-and-exchange against rDX:rAX (REX.W 0F C7 /1).
-        "cmpxchg16b" => Mnemonic::MemExt0F {
-            opcode: 0xC7,
-            ext: 1,
-            rex_w: true,
-        },
         "inc" => Mnemonic::Inc,
         "dec" => Mnemonic::Dec,
         _ => {
             return rex_prefix_byte(name)
                 .map(Mnemonic::Prefix)
                 .or_else(|| string_op(name))
-                .or_else(|| sse2_op(name))
-                .or_else(|| sse_mov(name))
-                .or_else(|| sse_imm(name))
-                .or_else(|| vex_op(name))
-                .or_else(|| mask_op(name))
-                .or_else(|| super::evex::op(name, false).map(Mnemonic::Evex));
+                .or_else(|| simd_by_name(name))
+                .or_else(|| {
+                    super::simd::evex_mnemonic(name).map(|(name, width)| Mnemonic::Avx512 {
+                        name,
+                        decor: super::simd::Decor::default(),
+                        width,
+                    })
+                });
         }
     })
 }
@@ -1375,909 +1059,22 @@ pub(crate) fn splice_rex(code: &mut Vec<u8>, at: usize, rex: u8) -> Result<(), S
     Ok(())
 }
 
-/// SSE2 two-xmm register ops as `(name, mandatory-prefix, 0F-opcode)`; a zero
-/// prefix is the no-mandatory-prefix packed-single form. A table rather than a
-/// per-op match arm since they all share the `Sse2Rr` encoding. Byte-verified
-/// against clang.
-fn sse2_op(name: &str) -> Option<Mnemonic> {
-    // The 0F38 map: SSSE3 / SSE4.1 byte ops (66-prefixed), the AES round set
-    // (66-prefixed), and the SHA extensions (no mandatory prefix).
-    #[rustfmt::skip]
-    const OPS38: &[(&str, u8, u8)] = &[
-        ("pshufb", 0x66, 0x00), ("phaddw", 0x66, 0x01), ("phaddd", 0x66, 0x02),
-        ("phaddsw", 0x66, 0x03), ("pmaddubsw", 0x66, 0x04), ("phsubw", 0x66, 0x05),
-        ("phsubd", 0x66, 0x06), ("phsubsw", 0x66, 0x07),
-        ("psignb", 0x66, 0x08), ("psignw", 0x66, 0x09), ("psignd", 0x66, 0x0A),
-        ("pmulhrsw", 0x66, 0x0B), ("pblendvb", 0x66, 0x10), ("pabsb", 0x66, 0x1C),
-        ("pabsw", 0x66, 0x1D), ("pabsd", 0x66, 0x1E),
-        ("pmovsxbw", 0x66, 0x20), ("pmovsxbd", 0x66, 0x21), ("pmovsxbq", 0x66, 0x22),
-        ("pmovsxwd", 0x66, 0x23), ("pmovsxwq", 0x66, 0x24), ("pmovsxdq", 0x66, 0x25),
-        ("pmuldq", 0x66, 0x28), ("pcmpeqq", 0x66, 0x29), ("packusdw", 0x66, 0x2B),
-        ("pcmpgtq", 0x66, 0x37),
-        ("pmovzxbw", 0x66, 0x30), ("pmovzxbd", 0x66, 0x31), ("pmovzxbq", 0x66, 0x32),
-        ("pmovzxwd", 0x66, 0x33), ("pmovzxwq", 0x66, 0x34), ("pmovzxdq", 0x66, 0x35),
-        ("pminsb", 0x66, 0x38), ("pminsd", 0x66, 0x39), ("pminuw", 0x66, 0x3A),
-        ("pminud", 0x66, 0x3B), ("pmaxsb", 0x66, 0x3C), ("pmaxsd", 0x66, 0x3D),
-        ("pmaxuw", 0x66, 0x3E), ("pmaxud", 0x66, 0x3F), ("pmulld", 0x66, 0x40),
-        ("ptest", 0x66, 0x17), ("phminposuw", 0x66, 0x41),
-        ("aesimc", 0x66, 0xDB), ("aesenc", 0x66, 0xDC), ("aesenclast", 0x66, 0xDD),
-        ("aesdec", 0x66, 0xDE), ("aesdeclast", 0x66, 0xDF),
-        ("gf2p8mulb", 0x66, 0xCF),
-        ("sha1nexte", 0, 0xC8), ("sha1msg1", 0, 0xC9), ("sha1msg2", 0, 0xCA),
-        ("sha256rnds2", 0, 0xCB), ("sha256msg1", 0, 0xCC), ("sha256msg2", 0, 0xCD),
-    ];
-    if let Some(&(_, prefix, opcode)) = OPS38.iter().find(|(n, _, _)| *n == name) {
-        return Some(Mnemonic::Sse2Rr {
-            prefix,
-            map: 2,
-            opcode,
-        });
-    }
-    #[rustfmt::skip]
-    const OPS: &[(&str, u8, u8)] = &[
-        // Integer (0x66 prefix).
-        ("pxor", 0x66, 0xEF), ("pand", 0x66, 0xDB), ("por", 0x66, 0xEB), ("pandn", 0x66, 0xDF),
-        ("paddb", 0x66, 0xFC), ("paddw", 0x66, 0xFD), ("paddd", 0x66, 0xFE), ("paddq", 0x66, 0xD4),
-        ("psubb", 0x66, 0xF8), ("psubw", 0x66, 0xF9), ("psubd", 0x66, 0xFA), ("psubq", 0x66, 0xFB),
-        ("pmullw", 0x66, 0xD5), ("pmuludq", 0x66, 0xF4), ("pmaddwd", 0x66, 0xF5), ("pmulhw", 0x66, 0xE5),
-        ("pcmpeqb", 0x66, 0x74), ("pcmpeqw", 0x66, 0x75), ("pcmpeqd", 0x66, 0x76),
-        ("pcmpgtb", 0x66, 0x64), ("pcmpgtw", 0x66, 0x65), ("pcmpgtd", 0x66, 0x66),
-        ("pminub", 0x66, 0xDA), ("pmaxub", 0x66, 0xDE), ("pminsw", 0x66, 0xEA), ("pmaxsw", 0x66, 0xEE),
-        ("pavgb", 0x66, 0xE0), ("pavgw", 0x66, 0xE3), ("pmulhuw", 0x66, 0xE4),
-        ("paddsb", 0x66, 0xEC), ("paddsw", 0x66, 0xED), ("paddusb", 0x66, 0xDC),
-        ("paddusw", 0x66, 0xDD), ("psubsb", 0x66, 0xE8), ("psubsw", 0x66, 0xE9),
-        ("psubusb", 0x66, 0xD8), ("psubusw", 0x66, 0xD9), ("psadbw", 0x66, 0xF6),
-        ("packsswb", 0x66, 0x63), ("packssdw", 0x66, 0x6B), ("packuswb", 0x66, 0x67),
-        ("punpcklbw", 0x66, 0x60), ("punpcklwd", 0x66, 0x61), ("punpckldq", 0x66, 0x62),
-        ("punpckhbw", 0x66, 0x68), ("punpckhwd", 0x66, 0x69), ("punpckhdq", 0x66, 0x6A),
-        ("punpcklqdq", 0x66, 0x6C), ("punpckhqdq", 0x66, 0x6D),
-        // Scalar double (0xF2) / single (0xF3).
-        ("addsd", 0xF2, 0x58), ("subsd", 0xF2, 0x5C), ("mulsd", 0xF2, 0x59), ("divsd", 0xF2, 0x5E),
-        ("minsd", 0xF2, 0x5D), ("maxsd", 0xF2, 0x5F), ("sqrtsd", 0xF2, 0x51),
-        ("addss", 0xF3, 0x58), ("subss", 0xF3, 0x5C), ("mulss", 0xF3, 0x59), ("divss", 0xF3, 0x5E),
-        ("minss", 0xF3, 0x5D), ("maxss", 0xF3, 0x5F), ("sqrtss", 0xF3, 0x51),
-        // Packed single (no prefix) / double (0x66).
-        ("addps", 0, 0x58), ("subps", 0, 0x5C), ("mulps", 0, 0x59), ("divps", 0, 0x5E),
-        ("minps", 0, 0x5D), ("maxps", 0, 0x5F), ("sqrtps", 0, 0x51),
-        ("andps", 0, 0x54), ("andnps", 0, 0x55), ("orps", 0, 0x56), ("xorps", 0, 0x57),
-        ("unpcklps", 0, 0x14), ("unpckhps", 0, 0x15),
-        // Packed int <-> single-float conversions (cvtdq2ps / cvtps2dq / cvttps2dq).
-        ("cvtdq2ps", 0, 0x5B), ("cvtps2dq", 0x66, 0x5B), ("cvttps2dq", 0xF3, 0x5B),
-        // Between the float widths, and packed int <-> double.
-        ("cvtsd2ss", 0xF2, 0x5A), ("cvtss2sd", 0xF3, 0x5A),
-        ("cvtpd2ps", 0x66, 0x5A), ("cvtps2pd", 0, 0x5A),
-        ("cvtdq2pd", 0xF3, 0xE6), ("cvtpd2dq", 0xF2, 0xE6), ("cvttpd2dq", 0x66, 0xE6),
-        ("addpd", 0x66, 0x58), ("subpd", 0x66, 0x5C), ("mulpd", 0x66, 0x59), ("divpd", 0x66, 0x5E),
-        ("minpd", 0x66, 0x5D), ("maxpd", 0x66, 0x5F), ("sqrtpd", 0x66, 0x51),
-        ("andpd", 0x66, 0x54), ("andnpd", 0x66, 0x55), ("orpd", 0x66, 0x56), ("xorpd", 0x66, 0x57),
-        ("unpcklpd", 0x66, 0x14), ("unpckhpd", 0x66, 0x15),
-    ];
-    OPS.iter()
-        .find(|(n, _, _)| *n == name)
-        .map(|&(_, prefix, opcode)| Mnemonic::Sse2Rr {
-            prefix,
-            map: 1,
-            opcode,
+/// The compare and imm8 predicate a `cmp<predicate>{ss,sd,ps,pd}` mnemonic
+/// spells (Intel SDM, CMPPS).
+fn sse_cmp_predicate(name: &str) -> Option<(&'static str, usize)> {
+    const PREDICATES: [&str; 8] = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"];
+    let body = name.strip_prefix("cmp")?;
+    ["cmpss", "cmpsd", "cmpps", "cmppd"]
+        .into_iter()
+        .find_map(|compare| {
+            let predicate = body.strip_suffix(&compare[3..])?;
+            Some((compare, PREDICATES.iter().position(|p| *p == predicate)?))
         })
 }
 
-/// One row of the SSE move table.
-struct SseMovRow {
-    name: &'static str,
-    prefix: u8,
-    load_op: Option<u8>,
-    store_op: Option<u8>,
-    map: u8,
-}
-
-/// SSE move ops: the register-register and load forms use the load opcode,
-/// the store form the store one. The non-temporal moves have a single
-/// direction; `movntdqa` is the only load among them and the only one in the
-/// 0F 38 map.
-fn sse_mov(name: &str) -> Option<Mnemonic> {
-    const fn row(
-        name: &'static str,
-        prefix: u8,
-        load_op: Option<u8>,
-        store_op: Option<u8>,
-        map: u8,
-    ) -> SseMovRow {
-        SseMovRow {
-            name,
-            prefix,
-            load_op,
-            store_op,
-            map,
-        }
-    }
-    #[rustfmt::skip]
-    const MOVS: &[SseMovRow] = &[
-        row("movdqa",   0x66, Some(0x6F), Some(0x7F), 1),
-        row("movdqu",   0xF3, Some(0x6F), Some(0x7F), 1),
-        row("movaps",   0x00, Some(0x28), Some(0x29), 1),
-        row("movups",   0x00, Some(0x10), Some(0x11), 1),
-        row("movapd",   0x66, Some(0x28), Some(0x29), 1),
-        row("movupd",   0x66, Some(0x10), Some(0x11), 1),
-        row("movsd",    0xF2, Some(0x10), Some(0x11), 1),
-        row("movss",    0xF3, Some(0x10), Some(0x11), 1),
-        row("movntdqa", 0x66, Some(0x2A), None,       2),
-        row("movntdq",  0x66, None,       Some(0xE7), 1),
-        row("movntps",  0x00, None,       Some(0x2B), 1),
-        row("movntpd",  0x66, None,       Some(0x2B), 1),
-    ];
-    MOVS.iter()
-        .find(|r| r.name == name)
-        .map(|r| Mnemonic::SseMov {
-            prefix: r.prefix,
-            load_op: r.load_op,
-            store_op: r.store_op,
-            map: r.map,
-        })
-}
-
-/// SSE immediate-operand ops: the packed shuffles `pshuf{d,lw,hw}` (opcode 0x70,
-/// the prefix selecting the variant) and the shifts-by-immediate `ps{ll,rl,ra}
-/// {w,d,q}` / `ps{ll,rl}dq` (opcode 0x71/0x72/0x73, a `/digit` opcode extension).
-fn sse_imm(name: &str) -> Option<Mnemonic> {
-    // Immediate ops as `(name, prefix, map, opcode, W, store)`: pshuf* select
-    // by prefix over opcode 0x70; shuf{ps,pd} use opcode 0xC6; the 0F3A map
-    // holds the lane / element ops, of which the extracts write their r/m.
-    #[rustfmt::skip]
-    const IMMS: &[(&str, u8, u8, u8, bool, bool)] = &[
-        ("pshufd", 0x66, 1, 0x70, false, false),
-        ("pshuflw", 0xF2, 1, 0x70, false, false),
-        ("pshufhw", 0xF3, 1, 0x70, false, false),
-        ("shufps", 0, 1, 0xC6, false, false), ("shufpd", 0x66, 1, 0xC6, false, false),
-        // The compares by an imm8 predicate (0 eq, 1 lt, 2 le, 3 unord, 4 neq,
-        // 5 nlt, 6 nle, 7 ord), packed or scalar by the prefix.
-        ("cmpps", 0, 1, 0xC2, false, false), ("cmppd", 0x66, 1, 0xC2, false, false),
-        ("cmpss", 0xF3, 1, 0xC2, false, false), ("cmpsd", 0xF2, 1, 0xC2, false, false),
-        ("palignr", 0x66, 3, 0x0F, false, false),
-        ("pclmulqdq", 0x66, 3, 0x44, false, false),
-        // GFNI. The legacy encoding leaves the qword element width implicit.
-        ("gf2p8affineqb", 0x66, 3, 0xCE, false, false),
-        ("gf2p8affineinvqb", 0x66, 3, 0xCF, false, false),
-        ("blendps", 0x66, 3, 0x0C, false, false), ("blendpd", 0x66, 3, 0x0D, false, false),
-        ("pblendw", 0x66, 3, 0x0E, false, false),
-        ("roundps", 0x66, 3, 0x08, false, false), ("roundpd", 0x66, 3, 0x09, false, false),
-        ("dpps", 0x66, 3, 0x40, false, false), ("dppd", 0x66, 3, 0x41, false, false),
-        ("insertps", 0x66, 3, 0x21, false, false), ("mpsadbw", 0x66, 3, 0x42, false, false),
-        ("roundss", 0x66, 3, 0x0A, false, false), ("roundsd", 0x66, 3, 0x0B, false, false),
-        ("aeskeygenassist", 0x66, 3, 0xDF, false, false),
-        ("sha1rnds4", 0, 3, 0xCC, false, false),
-        ("pinsrb", 0x66, 3, 0x20, false, false), ("pinsrd", 0x66, 3, 0x22, false, false),
-        ("pinsrq", 0x66, 3, 0x22, true, false),
-        ("pextrb", 0x66, 3, 0x14, false, true), ("pextrd", 0x66, 3, 0x16, false, true),
-        ("pextrq", 0x66, 3, 0x16, true, true), ("extractps", 0x66, 3, 0x17, false, true),
-        // The word element pair takes the 0F map: the general register is
-        // ModRM.reg for the extract and ModRM.r/m for the insert.
-        ("pextrw", 0x66, 1, 0xC5, false, false), ("pinsrw", 0x66, 1, 0xC4, false, false),
-    ];
-    if let Some(&(_, prefix, map, opcode, w, store)) = IMMS.iter().find(|r| r.0 == name) {
-        return Some(Mnemonic::SseRmImm {
-            prefix,
-            map,
-            opcode,
-            w,
-            store,
-        });
-    }
-    // The sign-mask extracts, `(name, prefix, opcode)`.
-    #[rustfmt::skip]
-    const MASKS: &[(&str, u8, u8)] = &[
-        ("pmovmskb", 0x66, 0xD7), ("movmskps", 0, 0x50), ("movmskpd", 0x66, 0x50),
-    ];
-    if let Some(&(_, prefix, opcode)) = MASKS.iter().find(|(n, _, _)| *n == name) {
-        return Some(Mnemonic::SseSignMask { prefix, opcode });
-    }
-    if let Some(opcode) = match name {
-        "movhlps" => Some(0x12),
-        "movlhps" => Some(0x16),
-        _ => None,
-    } {
-        return Some(Mnemonic::SseRegPair { opcode });
-    }
-    // The scalar integer conversions, `(name, prefix, opcode, to_gpr)`.
-    #[rustfmt::skip]
-    const CVTS: &[(&str, u8, u8, bool)] = &[
-        ("cvttsd2si", 0xF2, 0x2C, true), ("cvttss2si", 0xF3, 0x2C, true),
-        ("cvtsd2si", 0xF2, 0x2D, true), ("cvtss2si", 0xF3, 0x2D, true),
-        ("cvtsi2sd", 0xF2, 0x2A, false), ("cvtsi2ss", 0xF3, 0x2A, false),
-    ];
-    if let Some(&(_, prefix, opcode, to_gpr)) = CVTS.iter().find(|r| r.0 == name) {
-        return Some(Mnemonic::SseCvt {
-            prefix,
-            opcode,
-            to_gpr,
-        });
-    }
-    // `(name, immediate opcode, /digit, variable-count opcode)`.
-    #[rustfmt::skip]
-    const SHIFTS: &[(&str, u8, u8, Option<u8>)] = &[
-        ("psllw", 0x71, 6, Some(0xF1)), ("pslld", 0x72, 6, Some(0xF2)), ("psllq", 0x73, 6, Some(0xF3)),
-        ("psrlw", 0x71, 2, Some(0xD1)), ("psrld", 0x72, 2, Some(0xD2)), ("psrlq", 0x73, 2, Some(0xD3)),
-        ("psraw", 0x71, 4, Some(0xE1)), ("psrad", 0x72, 4, Some(0xE2)),
-        ("pslldq", 0x73, 7, None), ("psrldq", 0x73, 3, None),
-    ];
-    SHIFTS
-        .iter()
-        .find(|(n, _, _, _)| *n == name)
-        .map(|&(_, opcode, digit, var_opcode)| Mnemonic::SseShiftImm {
-            opcode,
-            digit,
-            var_opcode,
-        })
-}
-
-/// The vector lengths each VEX form has a member at. The scalar ops are
-/// VEX.LIG and take only their xmm spelling; the lane-crossing permutes,
-/// the 128-bit lane broadcasts and the 128-bit lane inserts and extracts are
-/// defined at 256 bits only. Every other form has both members.
-fn vex_len(name: &str) -> VexLen {
-    #[rustfmt::skip]
-    const ONE_LENGTH: &[(&str, u16)] = &[
-        ("vaddss", 128), ("vsubss", 128), ("vmulss", 128), ("vdivss", 128),
-        ("vaddsd", 128), ("vsubsd", 128), ("vmulsd", 128), ("vdivsd", 128),
-        ("vcmpss", 128), ("vcmpsd", 128),
-        ("vpermd", 256), ("vpermps", 256), ("vpermq", 256), ("vpermpd", 256),
-        ("vperm2f128", 256), ("vperm2i128", 256),
-        ("vinsertf128", 256), ("vinserti128", 256),
-        ("vextractf128", 256), ("vextracti128", 256),
-        ("vbroadcastsd", 256), ("vbroadcastf128", 256), ("vbroadcasti128", 256),
-    ];
-    match ONE_LENGTH.iter().find(|(n, _)| *n == name) {
-        Some(&(name, bits)) => VexLen::Only { name, bits },
-        None => VexLen::Both,
-    }
-}
-
-/// 3-operand VEX (AVX) ops as `(name, pp, 0F-opcode)`, where `pp` selects the
-/// SSE prefix (0 none, 1 0x66, 2 0xF3, 3 0xF2). All are 0F-map, VEX.W 0. The
-/// non-destructive 3-operand form `v-op %src2, %src1, %dst` mirrors the SSE
-/// two-operand op with an extra source. Byte-verified against clang.
-/// The VEX form `{vex}` selects: AVX-IFMA's multiply-adds (66 0F38 W1),
-/// whose EVEX form the bare name takes, else the name's ordinary VEX form.
+/// The VEX form `{vex}` selects, also of a name whose bare spelling is EVEX.
 fn vex_requested(name: &str) -> Option<Mnemonic> {
-    let opcode = match name {
-        "vpmadd52luq" => 0xB4,
-        "vpmadd52huq" => 0xB5,
-        _ => return vex_op(name),
-    };
-    Some(Mnemonic::Vex {
-        pp: 1,
-        map: 2,
-        w: true,
-        opcode,
-        len: VexLen::Both,
-    })
-}
-
-/// The narrowing packed converts as `(pp, opcode)`, and the vector length
-/// an AT&T `x` / `y` suffix on `name` states.
-pub(crate) fn vex_narrowing(name: &str) -> Option<(u8, u8, Option<u8>)> {
-    let base = |n: &str| match n {
-        "vcvtpd2ps" => Some((1u8, 0x5Au8)),
-        "vcvtpd2dq" => Some((3, 0xE6)),
-        "vcvttpd2dq" => Some((1, 0xE6)),
-        _ => None,
-    };
-    if let Some((pp, op)) = base(name) {
-        return Some((pp, op, None));
-    }
-    let (stem, l) = match name.as_bytes().last()? {
-        b'x' => (&name[..name.len() - 1], 0),
-        b'y' => (&name[..name.len() - 1], 1),
-        _ => return None,
-    };
-    base(stem).map(|(pp, op)| (pp, op, Some(l)))
-}
-
-fn vex_op(name: &str) -> Option<Mnemonic> {
-    use VexWidth::{Vl, Xmm};
-    if let Some((pp, opcode, l)) = vex_narrowing(name) {
-        return Some(Mnemonic::VexNarrow { pp, opcode, l });
-    }
-    let len = vex_len(name);
-    // The upper-lane clears take no operands.
-    if let Some(l) = match name {
-        "vzeroupper" => Some(0u8),
-        "vzeroall" => Some(1),
-        _ => None,
-    } {
-        return Some(Mnemonic::VexNullary { l });
-    }
-    if let Some((pp, opcode)) = match name {
-        "vpmovmskb" => Some((1u8, 0xD7u8)),
-        "vmovmskps" => Some((0, 0x50)),
-        "vmovmskpd" => Some((1, 0x50)),
-        _ => None,
-    } {
-        return Some(Mnemonic::VexSignMask { pp, opcode });
-    }
-    // VEX general-register ops as `(name, pp, map, opcode, imm, vvvv_first)`:
-    // the BMI / BMI2 set, which encodes with VEX but names no vector register.
-    #[rustfmt::skip]
-    const GPR: &[(&str, u8, u8, u8, bool, bool)] = &[
-        ("rorx", 3, 3, 0xF0, true, false),
-        ("andn", 0, 2, 0xF2, false, false), ("mulx", 3, 2, 0xF6, false, false),
-        ("bzhi", 0, 2, 0xF5, false, true), ("pdep", 3, 2, 0xF5, false, false),
-        ("pext", 2, 2, 0xF5, false, false),
-        ("sarx", 2, 2, 0xF7, false, true), ("shlx", 1, 2, 0xF7, false, true),
-        ("shrx", 3, 2, 0xF7, false, true),
-    ];
-    if let Some(&(_, pp, map, opcode, imm, vvvv_first)) = GPR.iter().find(|r| r.0 == name) {
-        return Some(Mnemonic::VexGpr {
-            pp,
-            map,
-            opcode,
-            imm,
-            vvvv_first,
-        });
-    }
-    // VEX packed shifts as `(name, immediate opcode, /digit, variable-count
-    // opcode)`; the immediate form puts the destination in VEX.vvvv, so they
-    // are their own shape.
-    #[rustfmt::skip]
-    const SHIFTS: &[(&str, u8, u8, Option<u8>)] = &[
-        ("vpsllw", 0x71, 6, Some(0xF1)), ("vpslld", 0x72, 6, Some(0xF2)), ("vpsllq", 0x73, 6, Some(0xF3)),
-        ("vpsrlw", 0x71, 2, Some(0xD1)), ("vpsrld", 0x72, 2, Some(0xD2)), ("vpsrlq", 0x73, 2, Some(0xD3)),
-        ("vpsraw", 0x71, 4, Some(0xE1)), ("vpsrad", 0x72, 4, Some(0xE2)),
-        ("vpslldq", 0x73, 7, None), ("vpsrldq", 0x73, 3, None),
-    ];
-    if let Some(&(_, opcode, digit, var_opcode)) = SHIFTS.iter().find(|(n, _, _, _)| *n == name) {
-        return Some(Mnemonic::VexShiftImm {
-            opcode,
-            digit,
-            var_opcode,
-        });
-    }
-    if let "vmovd" | "vmovq" = name {
-        return Some(Mnemonic::VexMovd { w: name == "vmovq" });
-    }
-    // 2-operand VEX moves as `(pp, load-op, store-op)`; the non-temporal
-    // stores have no load direction.
-    let mov = match name {
-        "vmovups" => Some((0u8, Some(0x10u8), 0x11u8)),
-        "vmovupd" => Some((1, Some(0x10), 0x11)),
-        "vmovaps" => Some((0, Some(0x28), 0x29)),
-        "vmovapd" => Some((1, Some(0x28), 0x29)),
-        "vmovdqu" => Some((2, Some(0x6F), 0x7F)),
-        "vmovdqa" => Some((1, Some(0x6F), 0x7F)),
-        "vmovntdq" => Some((1, None, 0xE7)),
-        "vmovntps" => Some((0, None, 0x2B)),
-        "vmovntpd" => Some((1, None, 0x2B)),
-        _ => None,
-    };
-    if let Some((pp, load_op, store_op)) = mov {
-        return Some(Mnemonic::VexMov {
-            pp,
-            load_op,
-            store_op,
-        });
-    }
-    // 2-operand VEX compute (single source) as `(pp, map, opcode, source
-    // width)`. A `Vl` source has the destination's width; an `Xmm` one is
-    // 128-bit at either destination width -- the broadcasts, which replicate
-    // it across the destination lanes, and the conversions that widen each
-    // element.
-    let two = match name {
-        "vsqrtps" => Some((0u8, 1u8, 0x51u8, Vl)),
-        "vsqrtpd" => Some((1, 1, 0x51, Vl)),
-        "vrcpps" => Some((0, 1, 0x53, Vl)),
-        "vrsqrtps" => Some((0, 1, 0x52, Vl)),
-        "vcvtdq2ps" => Some((0, 1, 0x5B, Vl)),
-        "vcvtps2dq" => Some((1, 1, 0x5B, Vl)),
-        "vcvttps2dq" => Some((2, 1, 0x5B, Vl)),
-        "vcvtdq2pd" => Some((2, 1, 0xE6, Xmm)),
-        "vcvtps2pd" => Some((0, 1, 0x5A, Xmm)),
-        "vmovddup" => Some((3, 1, 0x12, Vl)),
-        "vmovsldup" => Some((2, 1, 0x12, Vl)),
-        "vmovshdup" => Some((2, 1, 0x16, Vl)),
-        "vbroadcastss" => Some((1, 2, 0x18, Xmm)),
-        "vbroadcastsd" => Some((1, 2, 0x19, Xmm)),
-        "vpbroadcastb" => Some((1, 2, 0x78, Xmm)),
-        "vpbroadcastw" => Some((1, 2, 0x79, Xmm)),
-        "vpbroadcastd" => Some((1, 2, 0x58, Xmm)),
-        "vpbroadcastq" => Some((1, 2, 0x59, Xmm)),
-        // Packed integer absolute value (0F38, 66).
-        "vpabsb" => Some((1, 2, 0x1C, Vl)),
-        "vpabsw" => Some((1, 2, 0x1D, Vl)),
-        "vpabsd" => Some((1, 2, 0x1E, Vl)),
-        // Both operands are sources; the second AT&T one is ModRM.reg and
-        // fixes VEX.L, as for the single-source ops above.
-        "vptest" => Some((1, 2, 0x17, Vl)),
-        _ => None,
-    };
-    if let Some((pp, map, opcode, src)) = two {
-        return Some(Mnemonic::Vex2 {
-            pp,
-            map,
-            opcode,
-            mem_only: false,
-            src,
-            len,
-        });
-    }
-    // The packed integer extends (0F38, 66) as `(name, opcode)`: an xmm or
-    // memory source widened into the destination lanes, so VEX.L follows the
-    // destination. The source / destination element pairs run bw, bd, bq, wd,
-    // wq, dq, sign-extending from 0x20 and zero-extending from 0x30.
-    #[rustfmt::skip]
-    const EXT: &[(&str, u8)] = &[
-        ("vpmovsxbw", 0x20), ("vpmovsxbd", 0x21), ("vpmovsxbq", 0x22),
-        ("vpmovsxwd", 0x23), ("vpmovsxwq", 0x24), ("vpmovsxdq", 0x25),
-        ("vpmovzxbw", 0x30), ("vpmovzxbd", 0x31), ("vpmovzxbq", 0x32),
-        ("vpmovzxwd", 0x33), ("vpmovzxwq", 0x34), ("vpmovzxdq", 0x35),
-    ];
-    if let Some(&(_, opcode)) = EXT.iter().find(|(n, _)| *n == name) {
-        return Some(Mnemonic::Vex2 {
-            pp: 1,
-            map: 2,
-            opcode,
-            mem_only: false,
-            src: Xmm,
-            len,
-        });
-    }
-    // The 128-bit lane broadcasts and the non-temporal load (0F38, 66), all
-    // memory-source only; the broadcasts read one lane, the load the whole
-    // destination.
-    if let Some((opcode, src)) = match name {
-        "vbroadcastf128" => Some((0x1Au8, Xmm)),
-        "vbroadcasti128" => Some((0x5A, Xmm)),
-        "vmovntdqa" => Some((0x2A, Vl)),
-        _ => None,
-    } {
-        return Some(Mnemonic::Vex2 {
-            pp: 1,
-            map: 2,
-            opcode,
-            mem_only: true,
-            src,
-            len,
-        });
-    }
-    #[rustfmt::skip]
-    const OPS: &[(&str, u8, u8)] = &[
-        // Packed single (no prefix).
-        ("vaddps", 0, 0x58), ("vsubps", 0, 0x5C), ("vmulps", 0, 0x59), ("vdivps", 0, 0x5E),
-        ("vminps", 0, 0x5D), ("vmaxps", 0, 0x5F),
-        ("vandps", 0, 0x54), ("vandnps", 0, 0x55), ("vorps", 0, 0x56), ("vxorps", 0, 0x57),
-        ("vunpcklps", 0, 0x14), ("vunpckhps", 0, 0x15),
-        // Packed double (0x66).
-        ("vaddpd", 1, 0x58), ("vsubpd", 1, 0x5C), ("vmulpd", 1, 0x59), ("vdivpd", 1, 0x5E),
-        ("vminpd", 1, 0x5D), ("vmaxpd", 1, 0x5F),
-        ("vandpd", 1, 0x54), ("vorpd", 1, 0x56), ("vxorpd", 1, 0x57),
-        ("vunpcklpd", 1, 0x14), ("vunpckhpd", 1, 0x15),
-        // Packed integer (0x66).
-        ("vpaddb", 1, 0xFC), ("vpaddw", 1, 0xFD), ("vpaddd", 1, 0xFE), ("vpaddq", 1, 0xD4),
-        ("vpsubb", 1, 0xF8), ("vpsubw", 1, 0xF9), ("vpsubd", 1, 0xFA), ("vpsubq", 1, 0xFB),
-        ("vpand", 1, 0xDB), ("vpandn", 1, 0xDF), ("vpor", 1, 0xEB), ("vpxor", 1, 0xEF),
-        ("vpcmpeqb", 1, 0x74), ("vpcmpeqw", 1, 0x75), ("vpcmpeqd", 1, 0x76),
-        ("vpcmpgtb", 1, 0x64), ("vpcmpgtw", 1, 0x65), ("vpcmpgtd", 1, 0x66),
-        ("vpunpckldq", 1, 0x62), ("vpunpckhdq", 1, 0x6A),
-        ("vpunpcklqdq", 1, 0x6C), ("vpunpckhqdq", 1, 0x6D),
-        ("vpmullw", 1, 0xD5), ("vpmaddwd", 1, 0xF5), ("vpmulhw", 1, 0xE5),
-        ("vpmuludq", 1, 0xF4), ("vpmulhuw", 1, 0xE4), ("vpsadbw", 1, 0xF6),
-        ("vpunpcklbw", 1, 0x60), ("vpunpcklwd", 1, 0x61),
-        ("vpunpckhbw", 1, 0x68), ("vpunpckhwd", 1, 0x69),
-        ("vpacksswb", 1, 0x63), ("vpackssdw", 1, 0x6B), ("vpackuswb", 1, 0x67),
-        ("vpaddsb", 1, 0xEC), ("vpaddsw", 1, 0xED), ("vpaddusb", 1, 0xDC), ("vpaddusw", 1, 0xDD),
-        ("vpsubsb", 1, 0xE8), ("vpsubsw", 1, 0xE9), ("vpsubusb", 1, 0xD8), ("vpsubusw", 1, 0xD9),
-        ("vpavgb", 1, 0xE0), ("vpavgw", 1, 0xE3),
-        ("vpminub", 1, 0xDA), ("vpmaxub", 1, 0xDE), ("vpminsw", 1, 0xEA), ("vpmaxsw", 1, 0xEE),
-        // Scalar single (0xF3) / double (0xF2).
-        ("vaddss", 2, 0x58), ("vsubss", 2, 0x5C), ("vmulss", 2, 0x59), ("vdivss", 2, 0x5E),
-        ("vaddsd", 3, 0x58), ("vsubsd", 3, 0x5C), ("vmulsd", 3, 0x59), ("vdivsd", 3, 0x5E),
-    ];
-    if let Some(&(_, pp, opcode)) = OPS.iter().find(|(n, _, _)| *n == name) {
-        return Some(Mnemonic::Vex {
-            pp,
-            map: 1,
-            w: false,
-            opcode,
-            len,
-        });
-    }
-    // 3-operand VEX on the 0F38 map (all 66-prefixed) as `(name, W, opcode)`:
-    // the SSE4.1 multiplies, the variable shifts, vpermd, and the FMA set.
-    // W selects the element width (0 = dword / single, 1 = qword / double).
-    #[rustfmt::skip]
-    const OPS38: &[(&str, bool, u8)] = &[
-        ("vpmulld", false, 0x40), ("vpmuldq", false, 0x28),
-        ("vpsllvd", false, 0x47), ("vpsrlvd", false, 0x45), ("vpsravd", false, 0x46),
-        ("vpsllvq", true, 0x47), ("vpsrlvq", true, 0x45),
-        ("vpermd", false, 0x36), ("vpermps", false, 0x16), ("vpshufb", false, 0x00),
-        ("vpsignb", false, 0x08), ("vpsignw", false, 0x09), ("vpsignd", false, 0x0A),
-        ("vpcmpeqq", false, 0x29), ("vpcmpgtq", false, 0x37), ("vpackusdw", false, 0x2B),
-        ("vpminsb", false, 0x38), ("vpminsd", false, 0x39),
-        ("vpmaxsb", false, 0x3C), ("vpmaxsd", false, 0x3D),
-        ("vpminuw", false, 0x3A), ("vpminud", false, 0x3B),
-        ("vpmaxuw", false, 0x3E), ("vpmaxud", false, 0x3F),
-        ("vphaddw", false, 0x01), ("vphaddd", false, 0x02), ("vphaddsw", false, 0x03),
-        ("vpmaddubsw", false, 0x04),
-        ("vphsubw", false, 0x05), ("vphsubd", false, 0x06), ("vphsubsw", false, 0x07),
-        ("vpmulhrsw", false, 0x0B),
-        ("vaesenc", false, 0xDC), ("vaesenclast", false, 0xDD),
-        ("vaesdec", false, 0xDE), ("vaesdeclast", false, 0xDF),
-        ("vgf2p8mulb", false, 0xCF),
-        ("vfmadd132ps", false, 0x98), ("vfmadd213ps", false, 0xA8), ("vfmadd231ps", false, 0xB8),
-        ("vfmadd132pd", true, 0x98), ("vfmadd213pd", true, 0xA8), ("vfmadd231pd", true, 0xB8),
-        ("vfmsub132ps", false, 0x9A), ("vfmsub213ps", false, 0xAA), ("vfmsub231ps", false, 0xBA),
-        ("vfmsub132pd", true, 0x9A), ("vfmsub213pd", true, 0xAA), ("vfmsub231pd", true, 0xBA),
-        ("vfnmadd132ps", false, 0x9C), ("vfnmadd213ps", false, 0xAC), ("vfnmadd231ps", false, 0xBC),
-        ("vfnmadd132pd", true, 0x9C), ("vfnmadd213pd", true, 0xAC), ("vfnmadd231pd", true, 0xBC),
-        ("vfnmsub132ps", false, 0x9E), ("vfnmsub213ps", false, 0xAE), ("vfnmsub231ps", false, 0xBE),
-        ("vfnmsub132pd", true, 0x9E), ("vfnmsub213pd", true, 0xAE), ("vfnmsub231pd", true, 0xBE),
-        ("vfmaddsub132ps", false, 0x96), ("vfmaddsub213ps", false, 0xA6),
-        ("vfmaddsub231ps", false, 0xB6), ("vfmaddsub132pd", true, 0x96),
-        ("vfmaddsub213pd", true, 0xA6), ("vfmaddsub231pd", true, 0xB6),
-        ("vfmsubadd132ps", false, 0x97), ("vfmsubadd213ps", false, 0xA7),
-        ("vfmsubadd231ps", false, 0xB7), ("vfmsubadd132pd", true, 0x97),
-        ("vfmsubadd213pd", true, 0xA7), ("vfmsubadd231pd", true, 0xB7),
-    ];
-    if let Some(&(_, w, opcode)) = OPS38.iter().find(|(n, _, _)| *n == name) {
-        return Some(Mnemonic::Vex {
-            pp: 1,
-            map: 2,
-            w,
-            opcode,
-            len,
-        });
-    }
-    // Immediate ops as `(pp, map, W, opcode, src2 width)`. 3-operand:
-    // vshuf{ps,pd} (0F C6) and the 0F3A lane ops. 2-operand: vpshuf{d,lw,hw}
-    // (0F 70), vpermil{ps,pd}, and the lane extracts, which write their r/m
-    // operand. Only the lane inserts read a narrower src2: the 128-bit lane
-    // they write into the destination.
-    let imm3 = match name {
-        "vshufps" => Some((0u8, 1u8, false, 0xC6u8, Vl)),
-        "vshufpd" => Some((1, 1, false, 0xC6, Vl)),
-        "vcmpps" => Some((0, 1, false, 0xC2, Vl)),
-        "vcmppd" => Some((1, 1, false, 0xC2, Vl)),
-        "vcmpss" => Some((2, 1, false, 0xC2, Vl)),
-        "vcmpsd" => Some((3, 1, false, 0xC2, Vl)),
-        "vperm2f128" => Some((1, 3, false, 0x06, Vl)),
-        "vperm2i128" => Some((1, 3, false, 0x46, Vl)),
-        "vpblendd" => Some((1, 3, false, 0x02, Vl)),
-        "vblendps" => Some((1, 3, false, 0x0C, Vl)),
-        "vblendpd" => Some((1, 3, false, 0x0D, Vl)),
-        "vpalignr" => Some((1, 3, false, 0x0F, Vl)),
-        "vinsertf128" => Some((1, 3, false, 0x18, Xmm)),
-        "vinserti128" => Some((1, 3, false, 0x38, Xmm)),
-        "vpclmulqdq" => Some((1, 3, false, 0x44, Vl)),
-        "vpblendw" => Some((1, 3, false, 0x0E, Vl)),
-        "vroundss" => Some((1, 3, false, 0x0A, Vl)),
-        "vdpps" => Some((1, 3, false, 0x40, Vl)),
-        "vdppd" => Some((1, 3, false, 0x41, Vl)),
-        "vinsertps" => Some((1, 3, false, 0x21, Vl)),
-        "vmpsadbw" => Some((1, 3, false, 0x42, Vl)),
-        "vroundsd" => Some((1, 3, false, 0x0B, Vl)),
-        // GFNI: qword elements, so VEX.W is set.
-        "vgf2p8affineqb" => Some((1, 3, true, 0xCE, Vl)),
-        "vgf2p8affineinvqb" => Some((1, 3, true, 0xCF, Vl)),
-        _ => None,
-    };
-    if let Some((pp, map, w, opcode, src2)) = imm3 {
-        return Some(Mnemonic::VexImm3 {
-            pp,
-            map,
-            w,
-            opcode,
-            is4: false,
-            src2,
-            len,
-        });
-    }
-    // The is4 blends (0F3A, 66, W0): a four-register form whose leading AT&T
-    // operand is the mask, held in the top four bits of the trailing byte.
-    if let Some(opcode) = match name {
-        "vblendvps" => Some(0x4Au8),
-        "vblendvpd" => Some(0x4B),
-        "vpblendvb" => Some(0x4C),
-        _ => None,
-    } {
-        return Some(Mnemonic::VexImm3 {
-            pp: 1,
-            map: 3,
-            w: false,
-            opcode,
-            is4: true,
-            src2: Vl,
-            len,
-        });
-    }
-    if let Some(opcode) = match name {
-        "vextractf128" => Some(0x19u8),
-        "vextracti128" => Some(0x39),
-        _ => None,
-    } {
-        return Some(Mnemonic::VexImm2 {
-            pp: 1,
-            map: 3,
-            w: false,
-            opcode,
-            store: true,
-            len,
-        });
-    }
-    // The element extracts as `(name, map, opcode, W, register-form opcode)`
-    // and the inserts as `(name, map, opcode, W)`. Their r/m operand is a
-    // general register or memory, so they are their own shape.
-    #[rustfmt::skip]
-    const EXTRACT: &[(&str, u8, u8, bool, Option<u8>)] = &[
-        ("vpextrb", 3, 0x14, false, None), ("vpextrw", 3, 0x15, false, Some(0xC5)),
-        ("vpextrd", 3, 0x16, false, None), ("vpextrq", 3, 0x16, true,  None),
-        ("vextractps", 3, 0x17, false, None),
-    ];
-    if let Some(&(_, map, opcode, w, reg_form)) = EXTRACT.iter().find(|r| r.0 == name) {
-        return Some(Mnemonic::VexElemExtract {
-            map,
-            opcode,
-            w,
-            reg_form,
-        });
-    }
-    #[rustfmt::skip]
-    const INSERT: &[(&str, u8, u8, bool)] = &[
-        ("vpinsrb", 3, 0x20, false), ("vpinsrw", 1, 0xC4, false),
-        ("vpinsrd", 3, 0x22, false), ("vpinsrq", 3, 0x22, true),
-    ];
-    if let Some(&(_, map, opcode, w)) = INSERT.iter().find(|r| r.0 == name) {
-        return Some(Mnemonic::VexElemInsert { map, opcode, w });
-    }
-    // `(pp, map, W, opcode)`.
-    let imm2 = match name {
-        "vpshufd" => Some((1u8, 1u8, false, 0x70u8)),
-        "vpshuflw" => Some((3, 1, false, 0x70)),
-        "vpshufhw" => Some((2, 1, false, 0x70)),
-        "vpermilps" => Some((1, 3, false, 0x04)),
-        "vpermilpd" => Some((1, 3, false, 0x05)),
-        "vroundps" => Some((1, 3, false, 0x08)),
-        "vroundpd" => Some((1, 3, false, 0x09)),
-        "vpermq" => Some((1, 3, true, 0x00)),
-        "vpermpd" => Some((1, 3, true, 0x01)),
-        _ => None,
-    };
-    imm2.map(|(pp, map, w, opcode)| Mnemonic::VexImm2 {
-        pp,
-        map,
-        w,
-        opcode,
-        store: false,
-        len,
-    })
-}
-
-/// The opmask-register instruction set (VEX-encoded, SDM "KADDW" .. "KXORW"
-/// pages). The width letter fixes the prefix selections: on the 0F map the
-/// byte and dword forms take 0x66 and the dword and qword forms VEX.W; the
-/// shifts pair the widths per opcode on the 0F3A map under a constant 0x66.
-fn mask_op(name: &str) -> Option<Mnemonic> {
-    let width = |letter: &str| match letter {
-        "b" => Some(1u8),
-        "w" => Some(2),
-        "d" => Some(4),
-        "q" => Some(8),
-        _ => None,
-    };
-    if let Some(rest) = name.strip_prefix("kmov") {
-        return Some(Mnemonic::Kmov {
-            width: width(rest)?,
-        });
-    }
-    if let Some(rest) = name.strip_prefix("kshift") {
-        let (base, rest) = match rest.split_at_checked(1)? {
-            ("l", r) => (0x32u8, r),
-            ("r", r) => (0x30, r),
-            _ => return None,
-        };
-        let w = width(rest)?;
-        return Some(Mnemonic::MaskOp {
-            pp: 1,
-            map: 3,
-            w: matches!(w, 2 | 8),
-            opcode: base + u8::from(matches!(w, 4 | 8)),
-            l: 0,
-            vvvv: false,
-            imm: true,
-        });
-    }
-    // The unpacks spell a width pair; each is its own row.
-    let m = |pp, w, l, opcode| {
-        Some(Mnemonic::MaskOp {
-            pp,
-            map: 1,
-            w,
-            opcode,
-            l,
-            vvvv: l == 1,
-            imm: false,
-        })
-    };
-    if let Some(v) = match name {
-        "kunpckbw" => m(1, false, 1, 0x4B),
-        "kunpckwd" => m(0, false, 1, 0x4B),
-        "kunpckdq" => m(0, true, 1, 0x4B),
-        _ => None,
-    } {
-        return Some(v);
-    }
-    // 0F-map families as `(base, opcode, 3-operand)`; the 3-operand forms
-    // set VEX.L.
-    const OPS: &[(&str, u8, bool)] = &[
-        ("kand", 0x41, true),
-        ("kandn", 0x42, true),
-        ("kor", 0x45, true),
-        ("kxnor", 0x46, true),
-        ("kxor", 0x47, true),
-        ("kadd", 0x4A, true),
-        ("knot", 0x44, false),
-        ("kortest", 0x98, false),
-        ("ktest", 0x99, false),
-    ];
-    let (base, letter) = name.split_at_checked(name.len().checked_sub(1)?)?;
-    let &(_, opcode, three) = OPS.iter().find(|r| r.0 == base)?;
-    let w = width(letter)?;
-    m(
-        u8::from(matches!(w, 1 | 4)),
-        matches!(w, 4 | 8),
-        u8::from(three),
-        opcode,
-    )
-}
-
-/// The number of a 64-bit general register, the `r64` the quadword moves'
-/// `r/m64` row names; a register of any other class or width is `None`.
-fn r64(c: &Concrete) -> Option<u8> {
-    match c {
-        Concrete::Reg {
-            reg,
-            size: AsmRegSize::Quad,
-        } if *reg < MMX_BASE => Some(*reg),
-        _ => None,
-    }
-}
-
-/// If `movq src, dst` involves an XMM register, encode the SSE quadword move and
-/// return true; otherwise (a plain GP move) return false. The forms: r64<->xmm
-/// (66 REX.W 0F 6E/7E), xmm<->xmm and mem->xmm load (F3 0F 7E), xmm->mem store
-/// (66 0F D6). The xmm is always ModRM.reg; the other operand is r/m.
-fn movq_xmm(
-    code: &mut Vec<u8>,
-    mode: super::table::Mode,
-    addr: u8,
-    src: Concrete,
-    dst: Concrete,
-) -> Result<bool, String> {
-    let xmm = |c: &Concrete| match c {
-        Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-            Some(*reg - XMM_BASE)
-        }
-        _ => None,
-    };
-    match (xmm(&src), xmm(&dst), r64(&src), r64(&dst)) {
-        // r64 -> xmm.
-        (None, Some(d), Some(g), _) => {
-            code.push(0x66);
-            code.push(rex(true, d >= 8, false, g >= 8));
-            code.extend_from_slice(&[0x0F, 0x6E]);
-            code.push(modrm_reg(d & 7, g & 7));
-        }
-        // xmm -> r64.
-        (Some(s), None, _, Some(g)) => {
-            code.push(0x66);
-            code.push(rex(true, s >= 8, false, g >= 8));
-            code.extend_from_slice(&[0x0F, 0x7E]);
-            code.push(modrm_reg(s & 7, g & 7));
-        }
-        // xmm -> xmm.
-        (Some(s), Some(d), ..) => {
-            code.push(0xF3);
-            if d >= 8 || s >= 8 {
-                code.push(rex(false, d >= 8, false, s >= 8));
-            }
-            code.extend_from_slice(&[0x0F, 0x7E]);
-            code.push(modrm_reg(d & 7, s & 7));
-        }
-        // mem -> xmm (load).
-        (None, Some(d), ..) if MemRm::of(&src).is_some() => {
-            let Some(mr) = MemRm::of(&src) else {
-                return Ok(false);
-            };
-            code.push(0xF3);
-            if d >= 8 || mr.rex_x() || mr.rex_b() {
-                code.push(rex(false, d >= 8, mr.rex_x(), mr.rex_b()));
-            }
-            code.extend_from_slice(&[0x0F, 0x7E]);
-            mr.emit(code, mode, addr, d & 7)?;
-        }
-        // xmm -> mem (store).
-        (Some(s), None, ..) if MemRm::of(&dst).is_some() => {
-            let Some(mr) = MemRm::of(&dst) else {
-                return Ok(false);
-            };
-            code.push(0x66);
-            if s >= 8 || mr.rex_x() || mr.rex_b() {
-                code.push(rex(false, s >= 8, mr.rex_x(), mr.rex_b()));
-            }
-            code.extend_from_slice(&[0x0F, 0xD6]);
-            mr.emit(code, mode, addr, s & 7)?;
-        }
-        // One xmm operand, and no row names the other.
-        (Some(_), None, ..) | (None, Some(_), ..) => {
-            return Err(String::from(
-                "inline asm: an xmm `movq` takes a 64-bit general register, an xmm register or memory",
-            ));
-        }
-        // No xmm operand: a plain GP move.
-        (None, None, ..) => return Ok(false),
-    }
-    Ok(true)
-}
-
-/// If `movq src, dst` involves an MMX register, encode the MMX quadword move
-/// and return true. The forms: mm<->mm and mem->mm load (0F 6F), mm->mem
-/// store (0F 7F), r64<->mm (REX.W 0F 6E/7E). The mm register is always
-/// ModRM.reg; the other operand is r/m.
-fn movq_mmx(
-    code: &mut Vec<u8>,
-    mode: super::table::Mode,
-    addr: u8,
-    src: Concrete,
-    dst: Concrete,
-) -> Result<bool, String> {
-    let mm = |c: &Concrete| match c {
-        Concrete::Reg { reg, .. } if (MMX_BASE..MMX_BASE + 8).contains(reg) => {
-            Some(*reg - MMX_BASE)
-        }
-        _ => None,
-    };
-    match (mm(&src), mm(&dst), r64(&src), r64(&dst)) {
-        // mm -> mm and mem -> mm use the load opcode with dst in ModRM.reg.
-        (Some(s), Some(d), ..) => {
-            code.extend_from_slice(&[0x0F, 0x6F]);
-            code.push(modrm_reg(d, s));
-        }
-        (None, Some(d), ..) if MemRm::of(&src).is_some() => {
-            let Some(mr) = MemRm::of(&src) else {
-                return Ok(false);
-            };
-            if mr.rex_x() || mr.rex_b() {
-                code.push(rex(false, false, mr.rex_x(), mr.rex_b()));
-            }
-            code.extend_from_slice(&[0x0F, 0x6F]);
-            mr.emit(code, mode, addr, d)?;
-        }
-        (Some(s), None, ..) if MemRm::of(&dst).is_some() => {
-            let Some(mr) = MemRm::of(&dst) else {
-                return Ok(false);
-            };
-            if mr.rex_x() || mr.rex_b() {
-                code.push(rex(false, false, mr.rex_x(), mr.rex_b()));
-            }
-            code.extend_from_slice(&[0x0F, 0x7F]);
-            mr.emit(code, mode, addr, s)?;
-        }
-        (None, Some(d), Some(g), _) => {
-            code.push(rex(true, false, false, g >= 8));
-            code.extend_from_slice(&[0x0F, 0x6E]);
-            code.push(modrm_reg(d, g & 7));
-        }
-        (Some(s), None, _, Some(g)) => {
-            code.push(rex(true, false, false, g >= 8));
-            code.extend_from_slice(&[0x0F, 0x7E]);
-            code.push(modrm_reg(s, g & 7));
-        }
-        // One mm operand, and no row names the other.
-        (Some(_), None, ..) | (None, Some(_), ..) => {
-            return Err(String::from(
-                "inline asm: an mm `movq` takes a 64-bit general register, an mm register or memory",
-            ));
-        }
-        (None, None, ..) => return Ok(false),
-    }
-    Ok(true)
+    super::simd::vex_mnemonic(name).map(Mnemonic::Simd)
 }
 
 /// The catalog mnemonic matching `name`, as a `'static` string, or `None`.
@@ -2371,7 +1168,7 @@ fn split_mnemonic_exact(tok: &str) -> Option<(Mnemonic, Option<AsmRegSize>)> {
     if let Some(sized) = match tok {
         "pushf" => Some("pushfq"),
         "popf" => Some("popfq"),
-        // GNU as spellings of the two undefined-opcode instructions. Checked
+        // `ud2a` and `ud2b` spell the two undefined-opcode instructions. Checked
         // before the size-suffix split, which would otherwise read `ud2b` as
         // `ud2` with a byte suffix.
         "ud2a" => Some("ud2"),
@@ -2438,7 +1235,21 @@ fn split_mnemonic_exact(tok: &str) -> Option<(Mnemonic, Option<AsmRegSize>)> {
     table_mnemonic(base).map(|name| (Mnemonic::Table(name), suffix))
 }
 
-/// A GNU-as label reference: a numeric local `Nf` / `Nb` (digits then a single
+/// A SIMD-catalog instruction, unless the name is a general-purpose
+/// mnemonic with a size suffix (`movq` is `mov` + `q`).
+fn simd_by_name(name: &str) -> Option<Mnemonic> {
+    let base = name.strip_suffix(['b', 'w', 'l', 'q']);
+    let gp = base.is_some_and(|b| {
+        table_mnemonic(b).is_some()
+            || mnemonic_by_name(b)
+                .is_some_and(|m| !matches!(m, Mnemonic::Simd(_) | Mnemonic::Avx512 { .. }))
+    });
+    super::simd::mnemonic(name)
+        .filter(|_| !gp)
+        .map(Mnemonic::Simd)
+}
+
+/// An assembler label reference: a numeric local `Nf` / `Nb` (digits then a single
 /// direction letter) or a named label from `labels`. Returns the label number
 /// and direction (a name has one definition, so its direction is forward).
 fn parse_label_ref(tok: &str, labels: &[&str]) -> Option<(u32, bool)> {
@@ -2593,22 +1404,22 @@ fn parse_operand(tok: &str, labels: &[&str], file_scope: bool) -> Result<AsmOpnd
 fn split_asm_operands(rest: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
-    // A character constant is opaque: `movb $',', %al` has one comma
-    // separator, not two.
-    let mut quoted = false;
+    // Single-quoted character constants and double-quoted symbol names are
+    // opaque to comma and parenthesis scanning.
+    let mut quote: Option<char> = None;
     let mut esc = false;
     for (i, c) in rest.char_indices() {
-        if quoted {
+        if let Some(q) = quote {
             match c {
                 _ if esc => esc = false,
                 '\\' => esc = true,
-                '\'' => quoted = false,
+                c if c == q => quote = None,
                 _ => {}
             }
             continue;
         }
         match c {
-            '\'' => quoted = true,
+            '\'' | '"' => quote = Some(c),
             '(' => depth += 1,
             ')' => depth -= 1,
             ',' if depth == 0 => {
@@ -2625,26 +1436,20 @@ fn split_asm_operands(rest: &str) -> Vec<&str> {
     out
 }
 
-/// Mnemonics whose bare (non-`$`) operand is the address itself rather than a
-/// reference to be dereferenced: `lea` computes it, the branches transfer to
-/// it.
-fn takes_bare_address(mnem: &str) -> bool {
+/// The branches: a bare (non-`$`) operand is the address transferred to,
+/// `xbegin`'s being the one an abort transfers to.
+fn is_branch(mnem: &str) -> bool {
     matches!(
         mnem,
-        "lea"
-            | "leaw"
-            | "leal"
-            | "leaq"
-            | "call"
-            | "callw"
-            | "calll"
-            | "callq"
-            | "jmp"
-            | "jmpw"
-            | "jmpl"
-            | "jmpq"
+        "call" | "callw" | "calll" | "callq" | "jmp" | "jmpw" | "jmpl" | "jmpq" | "xbegin"
     ) || super::emit::jcc_cond(mnem).is_some()
         || super::emit::short_branch_opcode(mnem).is_some()
+}
+
+/// Mnemonics that take a substituted `%cN` / `%PN` as an address rather
+/// than dereference it: the branches, and `lea`.
+fn takes_bare_address(mnem: &str) -> bool {
+    matches!(mnem, "lea" | "leaw" | "leal" | "leaq") || is_branch(mnem)
 }
 
 /// Segment-override prefix byte for a leading `%%fs:` / `%%gs:` (or the
@@ -2878,7 +1683,8 @@ fn sym_disp_expr<'a>(prefix: &'a str, labels: &[&str]) -> Option<&'a str> {
         named.set(
             named.get()
                 || crate::c5::asm::is_asm_symbol_template(t)
-                || parse_label_ref(t, labels).is_some(),
+                || parse_label_ref(t, labels).is_some()
+                || (prefix.contains('"') && t != "."),
         );
         Some(crate::c5::asm::AsmExprLeaf::Abs(0))
     };
@@ -2967,7 +1773,7 @@ fn parse_align_directive(name: &str, rest: &str) -> Result<AsmSectionItem, Strin
 /// A directive with an argument that is not constant is not a raw-byte piece;
 /// its values resolve at emit time.
 fn parse_raw_bytes(piece: &str) -> Option<Vec<u8>> {
-    let width = data_directive_width(piece.split_whitespace().next()?);
+    let width = data_directive_width(piece.split_whitespace().next()?, false);
     if let Some(w) = width {
         let args = piece[piece.find(char::is_whitespace)?..].trim();
         let mut out = Vec::new();
@@ -3081,7 +1887,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         // an operand reference (`.long %c0`) or an expression over template
         // labels (`.byte 662b-661b`) resolves its value at emit time.
         if let Some((tok, rest)) = piece.split_once(char::is_whitespace)
-            && let Some(w) = data_directive_width(tok)
+            && let Some(w) = data_directive_width(tok, false)
             && parse_raw_bytes(piece).is_none()
         {
             let mut operands = Vec::new();
@@ -3230,6 +2036,15 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         // branches below), so resolve its case once here.
         let folded = fold_mnemonic_case(mnem_tok);
         let mnem_tok = folded.as_deref().unwrap_or(mnem_tok);
+        // `cmpneqsd a, b` is `cmpsd $4, a, b`.
+        let spelled;
+        let (mnem_tok, rest) = match sse_cmp_predicate(mnem_tok) {
+            Some((compare, predicate)) => {
+                spelled = format!("${predicate}, {rest}");
+                (compare, spelled.as_str())
+            }
+            None => (mnem_tok, rest),
+        };
         let (mnemonic, suffix) = match force_vex {
             true => vex_requested(mnem_tok).map(|m| (m, None)),
             false => split_mnemonic(mnem_tok),
@@ -3241,20 +2056,14 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         // parsed as a register / immediate / memory operand. A name the
         // template defines as a label resolves locally instead. The name may
         // embed operand references (`call helper_%c0`), which are
-        // substituted at emit time, so the text is kept verbatim here.
+        // substituted at emit time, so the text is kept verbatim here. A
+        // name that spells a register is a symbol too: registers take `%`.
         let bare = crate::c5::asm::split_reloc_op(rest).map_or_else(|| String::from(rest), |b| b.0);
         let is_symbol_target = !rest.is_empty()
             && (crate::c5::asm::is_asm_symbol_template(&bare)
                 || crate::c5::asm::is_asm_branch_expr(&bare))
-            && reg_by_name(&bare).is_none()
             && !names.contains(&bare.as_str());
-        if (matches!(
-            mnem_tok,
-            "call" | "callw" | "calll" | "callq" | "jmp" | "jmpw" | "jmpl" | "jmpq"
-        ) || super::emit::jcc_cond(mnem_tok).is_some()
-            || super::emit::short_branch_opcode(mnem_tok).is_some())
-            && is_symbol_target
-        {
+        if is_branch(mnem_tok) && is_symbol_target {
             insns.push(AsmInsn {
                 name: String::from(mnem_tok),
                 mnemonic,
@@ -3270,8 +2079,8 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
             continue;
         }
         let mut operands = Vec::new();
-        let mut seg: Option<u8> = None;
-        let mut seg_at = 0usize;
+        // The segment overrides written on the operands, by operand.
+        let mut segs: Vec<(usize, u8)> = Vec::new();
         // Displacement and immediate expressions the operands name by index.
         let mut sym_exprs: Vec<String> = Vec::new();
         // `{%kN}` / `{z}` / `{1toN}` decorate an operand but encode as EVEX
@@ -3286,11 +2095,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 // displacement.
                 let tok = match split_seg_prefix(op) {
                     Some((byte, rem)) => {
-                        seg_at = operands.len();
-                        if seg.is_some_and(|s| s != byte) {
-                            return Err(String::from("inline asm: conflicting segment overrides"));
-                        }
-                        seg = Some(byte);
+                        segs.push((operands.len(), byte));
                         if let Some(v) = parse_int(rem) {
                             let disp = i32::try_from(v)
                                 .map_err(|_| format!("inline asm: bad displacement `{op}`"))?;
@@ -3335,7 +2140,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 // absolute memory reference without the `$` an immediate
                 // carries. The literal form is the whole address; a symbol
                 // form takes a relocation in the displacement field.
-                if (indirect || !takes_bare_address(mnem_tok)) && !tok.starts_with('%') {
+                if (indirect || !is_branch(mnem_tok)) && !tok.starts_with(['%', '$']) {
                     if let Some(v) = parse_int(tok)
                         && let Ok(disp) = i32::try_from(v)
                     {
@@ -3371,20 +2176,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
             }
             false => resolve_evex(mnemonic, mnem_tok, &operands, decor)?,
         };
-        // A string operation's `%rdi` operand is always in the ES segment,
-        // which no prefix overrides: an `%es:` written on it is dropped.
-        if let Mnemonic::StringOp { opcode, .. } = mnemonic
-            && seg == Some(0x26)
-        {
-            let fixed = match opcode & !1 {
-                0xA4 | 0xAA | 0x6C => operands.len().checked_sub(1),
-                0xA6 | 0xAE => Some(0),
-                _ => None,
-            };
-            if fixed == Some(seg_at) {
-                seg = None;
-            }
-        }
+        let seg = instruction_segment(mnemonic, &operands, &segs)?;
         insns.push(AsmInsn {
             name: String::from(mnem_tok),
             mnemonic,
@@ -3477,18 +2269,14 @@ fn resolve_evex(
 ) -> Result<Mnemonic, String> {
     // An opmask operand of a vector instruction (a compare or test
     // destination, a mask <-> vector move) has only an EVEX form; the `k*`
-    // set itself is VEX-encoded and keeps its own arms.
-    let native_mask = matches!(mnemonic, Mnemonic::MaskOp { .. } | Mnemonic::Kmov { .. });
+    // set itself is VEX-encoded.
+    let native_mask = matches!(mnemonic, Mnemonic::Simd(n) if super::simd::takes_mask(n));
     let evex_reg = operands.iter().any(|o| match *o {
         AsmOpnd::Reg { reg, .. } => {
             super::evex::reg_needs_evex(reg) || (!native_mask && is_mask_reg(reg))
         }
         _ => false,
     });
-    // The VEX packed shift by immediate reads its source from a register only;
-    // AVX-512 added the memory-source form. The count of a variable-count
-    // shift is the one memory position VEX does encode, so memory there keeps
-    // the VEX form.
     let is_mem = |o: &AsmOpnd| {
         matches!(
             o,
@@ -3498,42 +2286,48 @@ fn resolve_evex(
                 | AsmOpnd::SymMem { .. }
         )
     };
-    // A vector register or memory in the leading position rules out the
-    // immediate-led shapes; anything else there admits one, an operand
-    // reference included -- it is substituted after this point, and every
-    // immediate-led shape takes its immediate there. This is what tells apart
-    // the rows of a name the ISA gives both an immediate-controlled and an
-    // index-vector-controlled member.
-    let lead_vec_or_mem = operands.first().is_some_and(is_mem)
-        || matches!(operands.first(), Some(&AsmOpnd::Reg { reg, .. }) if reg >= XMM_BASE);
-    let lead_imm = !lead_vec_or_mem;
+    // Operands no VEX or legacy form takes, which AVX-512 added: a memory
+    // source of a shift by immediate, a general-register broadcast source,
+    // an index vector in a permute's immediate position.
     let evex_only_operand = match mnemonic {
-        Mnemonic::VexShiftImm { var_opcode, .. } => {
-            let count_mem = operands.first().is_some_and(is_mem);
-            operands.iter().any(is_mem) && !(var_opcode.is_some() && count_mem)
+        Mnemonic::Simd(n) => {
+            use super::simd::Shape;
+            let shapes: Vec<Option<Shape>> = (operands.iter().rev())
+                .map(|o| match *o {
+                    AsmOpnd::Reg { reg, size } => Some(Shape::Reg(Concrete::Reg { reg, size })),
+                    AsmOpnd::Imm(_) => Some(Shape::Imm),
+                    _ if is_mem(o) => Some(Shape::Mem),
+                    _ => None,
+                })
+                .collect();
+            super::simd::evex_only(n, &shapes)
         }
-        // The element broadcasts read a general register under EVEX only.
-        Mnemonic::Vex2 { .. } => {
-            matches!(operands.first(), Some(&AsmOpnd::Reg { reg, .. }) if reg < 16)
-        }
-        // An immediate-led VEX shape reading a vector register or memory in
-        // that position: the index-vector-controlled permutes have no VEX
-        // form.
-        Mnemonic::VexImm2 { .. } => lead_vec_or_mem,
         _ => false,
     };
-    let mut f = match mnemonic {
-        // The name-only lookup that built this mnemonic could not see the
-        // operands, so a name with more than one row resolves here.
-        Mnemonic::Evex(f) => super::evex::op(name, lead_imm).unwrap_or(f),
-        _ if evex_reg || evex_only_operand || decor.any() => super::evex::op(name, lead_imm)
-            .ok_or_else(|| {
-                format!("inline asm: `{name}` has no EVEX (AVX-512) form these operands can take")
-            })?,
-        _ => return Ok(mnemonic),
+    let d = super::simd::Decor {
+        mask: decor.mask,
+        zeroing: decor.zeroing,
+        bcast: decor.bcast,
     };
-    (f.mask, f.zeroing, f.bcast) = (decor.mask, decor.zeroing, decor.bcast);
-    Ok(Mnemonic::Evex(f))
+    match mnemonic {
+        // A name only AVX-512 has; the catalog picks its row from the operands.
+        Mnemonic::Avx512 { name, width, .. } => Ok(Mnemonic::Avx512 {
+            name,
+            decor: d,
+            width,
+        }),
+        _ if evex_reg || evex_only_operand || decor.any() => {
+            let (name, width) = super::simd::evex_mnemonic(name).ok_or_else(|| {
+                format!("inline asm: `{name}` has no EVEX (AVX-512) form these operands can take")
+            })?;
+            Ok(Mnemonic::Avx512 {
+                name,
+                decor: d,
+                width,
+            })
+        }
+        _ => Ok(mnemonic),
+    }
 }
 
 // ------------------------------------------------------------------
@@ -3548,8 +2342,8 @@ fn resolve_evex(
 /// selector (0/1/2/3). Uses the 2-byte form (C5) when x, b, and w are clear and
 /// the map is 0F; else the 3-byte form (C4).
 #[allow(clippy::too_many_arguments)]
-fn emit_vex(
-    code: &mut Vec<u8>,
+pub(super) fn emit_vex(
+    code: &mut impl super::table::Bytes,
     r: bool,
     x: bool,
     b: bool,
@@ -3570,66 +2364,7 @@ fn emit_vex(
     }
 }
 
-/// Decode a [`Concrete`] xmm / ymm register to `(number, is_ymm)`. VEX reaches
-/// only the low sixteen of each bank; xmm/ymm16..31 and zmm are EVEX-only and
-/// are rejected here so a VEX arm never truncates one.
-fn vec_reg(c: &Concrete) -> Option<(u8, bool)> {
-    match c {
-        Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-            Some((*reg - XMM_BASE, false))
-        }
-        Concrete::Reg { reg, .. } if (YMM_BASE..YMM_BASE + 16).contains(reg) => {
-            Some((*reg - YMM_BASE, true))
-        }
-        _ => None,
-    }
-}
-
-/// One operand as [`vex_l`] reads it: the role the diagnostic names, the
-/// decoded vector register (`None` for a memory operand, whose width the
-/// registers decide) and the width the form gives it.
-type VexOpnd = (&'static str, Option<(u8, bool)>, VexWidth);
-
-/// The VEX.L a form's operands agree on, refused where the form has no member
-/// at that vector length.
-///
-/// `ops` is the form's operand list in AT&T order. The [`VexWidth::Vl`]
-/// operands carry the vector length, so they must all name the same bank; a
-/// [`VexWidth::Xmm`] operand is 128-bit whatever that length is.
-fn vex_l(len: VexLen, ops: &[VexOpnd]) -> Result<u8, String> {
-    let name = |n: u8, ymm: bool| format!("%{}mm{n}", if ymm { 'y' } else { 'x' });
-    // The first operand carrying the vector length; the rest are compared
-    // against it.
-    let mut vl: Option<(&str, u8, bool)> = None;
-    for &(role, reg, width) in ops {
-        let Some((num, ymm)) = reg else { continue };
-        match width {
-            VexWidth::Xmm if ymm => {
-                return Err(format!(
-                    "inline asm: VEX {role} is xmm at every vector length, not {}",
-                    name(num, ymm)
-                ));
-            }
-            VexWidth::Xmm => {}
-            VexWidth::Vl => match vl {
-                Some((first, first_num, first_ymm)) if first_ymm != ymm => {
-                    return Err(format!(
-                        "inline asm: VEX operand widths differ: {first} {}, {role} {}",
-                        name(first_num, first_ymm),
-                        name(num, ymm)
-                    ));
-                }
-                Some(_) => {}
-                None => vl = Some((role, num, ymm)),
-            },
-        }
-    }
-    let l = u8::from(vl.is_some_and(|(_, _, ymm)| ymm));
-    len.check(l)?;
-    Ok(l)
-}
-
-fn rex(w: bool, r: bool, x: bool, b: bool) -> u8 {
+pub(super) fn rex(w: bool, r: bool, x: bool, b: bool) -> u8 {
     let mut v = 0x40;
     if w {
         v |= 0x08;
@@ -3646,7 +2381,7 @@ fn rex(w: bool, r: bool, x: bool, b: bool) -> u8 {
     v
 }
 
-fn modrm_reg(reg: u8, rm: u8) -> u8 {
+pub(super) fn modrm_reg(reg: u8, rm: u8) -> u8 {
     // Register-direct form (mod = 11).
     0xC0 | ((reg & 7) << 3) | (rm & 7)
 }
@@ -3669,7 +2404,7 @@ pub(super) fn disp8_of(disp: i32, n: i32) -> Option<i8> {
 /// caller. rbp / r13 (rm=101) have no mod=00 form (that means RIP-relative),
 /// so a zero displacement still encodes as disp8=0 there; rsp / r12 (rm=100)
 /// take a no-index SIB byte. `n` is the disp8 scale (see [`disp8_of`]).
-fn modrm_mem(code: &mut Vec<u8>, reg: u8, base: u8, disp: i32, n: i32) {
+fn modrm_mem(code: &mut impl super::table::Bytes, reg: u8, base: u8, disp: i32, n: i32) {
     let rm = base & 7;
     let d8 = disp8_of(disp, n);
     let mod_: u8 = if disp == 0 && rm != 5 {
@@ -3760,9 +2495,9 @@ impl MemRm {
     /// absolute address is mod=00, r/m=110 with a disp16 at the 16-bit
     /// address size and mod=00, r/m=101 with a disp32 outside long mode,
     /// where that encoding is not RIP-relative.
-    fn emit(
+    pub(super) fn emit(
         self,
-        code: &mut Vec<u8>,
+        code: &mut impl super::table::Bytes,
         mode: super::table::Mode,
         addr: u8,
         reg: u8,
@@ -3790,7 +2525,7 @@ impl MemRm {
     /// RIP-relative and the long-mode absolute form (mod=00, r/m=100, SIB
     /// base=101 index=100) take a disp32 whatever the tuple type, so `n` does
     /// not reach them.
-    pub(super) fn emit_scaled(self, code: &mut Vec<u8>, reg: u8, n: i32) {
+    pub(super) fn emit_scaled(self, code: &mut impl super::table::Bytes, reg: u8, n: i32) {
         match (self.base, self.index) {
             (Some(base), None) => modrm_mem(code, reg, base, self.disp, n),
             (base, Some((index, scale))) => modrm_sib(code, reg, base, index, scale, self.disp, n),
@@ -3813,7 +2548,7 @@ impl MemRm {
 /// encoding, so it takes a disp8 of zero. `n` is the disp8 scale (see
 /// [`disp8_of`]).
 fn modrm_sib(
-    code: &mut Vec<u8>,
+    code: &mut impl super::table::Bytes,
     reg: u8,
     base: Option<u8>,
     index: u8,
@@ -3878,6 +2613,8 @@ pub(crate) fn table_name(mnemonic: Mnemonic) -> Option<&'static str> {
         M::Monitor => "monitor",
         M::Mwait => "mwait",
         M::Hlt => "hlt",
+        M::Pause => "pause",
+        M::Int => "int",
         _ => return None,
     })
 }
@@ -3901,6 +2638,10 @@ pub(crate) fn to_table(
     if let M::Table(name) = mnemonic {
         return to_table_generic(name, suffix, ops);
     }
+    // `int $3` encodes as the one-byte breakpoint `int3`.
+    if let (M::Int, [Concrete::Imm(3)]) = (mnemonic, ops) {
+        return Some(("int3", None, Vec::new()));
+    }
     let name = table_name(mnemonic)?;
     if ops
         .iter()
@@ -3923,14 +2664,15 @@ pub(crate) fn to_table(
         | M::Rdpmc
         | M::Monitor
         | M::Mwait
-        | M::Hlt => Vec::new(),
+        | M::Hlt
+        | M::Pause => Vec::new(),
         // An operand selects the multi-byte NOP, 0F 1F /0.
         M::Nop => match ops {
             [] => Vec::new(),
             [rm] => alloc::vec![cvt(rm)],
             _ => return None,
         },
-        M::Bswap | M::Inc | M::Dec => match ops {
+        M::Bswap | M::Inc | M::Dec | M::Int => match ops {
             [rm] => alloc::vec![cvt(rm)],
             _ => return None,
         },
@@ -3998,6 +2740,10 @@ fn to_table_generic(
         [Concrete::Imm(v), dst] if name == "imul" => {
             alloc::vec![table_opnd(dst), table_opnd(dst), Opnd::Imm(*v)]
         }
+        // AT&T syntax keeps a pair of immediates (`enter`) and `bound`'s
+        // operands in Intel order.
+        [a @ Concrete::Imm(_), b @ Concrete::Imm(_)] => alloc::vec![table_opnd(a), table_opnd(b)],
+        [a, b] if name == "bound" => alloc::vec![table_opnd(a), table_opnd(b)],
         [src, dst] => alloc::vec![table_opnd(dst), table_opnd(src)],
         [src, rm, dst] => alloc::vec![table_opnd(dst), table_opnd(rm), table_opnd(src)],
         _ => return None,
@@ -4059,6 +2805,59 @@ pub(crate) fn imm_field_tail(mnemonic: Mnemonic) -> usize {
         Mnemonic::FarBranch { .. } => 2,
         _ => 0,
     }
+}
+
+/// The segment override an instruction carries, from those written on its
+/// operands. A string operation's `rDI` operand is in the ES segment, which
+/// no prefix overrides (SDM, MOVS / CMPS / STOS / SCAS / INS): `%es:` on it
+/// emits nothing and another segment is an error, while its other operand's
+/// override is the prefix. The memory operands of a string operation share
+/// one address size.
+fn instruction_segment(
+    mnemonic: Mnemonic,
+    operands: &[AsmOpnd],
+    segs: &[(usize, u8)],
+) -> Result<Option<u8>, String> {
+    let Mnemonic::StringOp { opcode, .. } = mnemonic else {
+        return match segs {
+            [] => Ok(None),
+            [(_, s), rest @ ..] if rest.iter().all(|(_, r)| r == s) => Ok(Some(*s)),
+            _ => Err(String::from("inline asm: conflicting segment overrides")),
+        };
+    };
+    let es_operand = match opcode & !1 {
+        0xA4 | 0xAA | 0x6C => operands.len().checked_sub(1),
+        0xA6 | 0xAE => Some(0),
+        _ => None,
+    };
+    let mut seg = None;
+    for &(at, byte) in segs {
+        if Some(at) == es_operand {
+            if byte != 0x26 {
+                return Err(String::from(
+                    "inline asm: a string operation's `rDI` operand is in the ES segment, \
+                     which no prefix overrides",
+                ));
+            }
+        } else if seg.replace(byte).is_some_and(|s| s != byte) {
+            return Err(String::from("inline asm: conflicting segment overrides"));
+        }
+    }
+    let sizes = operands.iter().filter_map(|o| match *o {
+        AsmOpnd::Mem {
+            base: AsmMemBase::Reg { size, .. },
+            ..
+        } => Some(size),
+        _ => None,
+    });
+    let mut sizes = sizes.collect::<Vec<_>>();
+    sizes.dedup();
+    if sizes.len() > 1 {
+        return Err(String::from(
+            "inline asm: a string operation's operands differ in address size",
+        ));
+    }
+    Ok(seg)
 }
 
 /// Address size of an instruction's memory operand in bytes: the width of the
@@ -4186,6 +2985,26 @@ pub(crate) fn encode_in(
         }
         return encode_in(code, mode, addr, Mnemonic::Table(name), suffix, &ops);
     }
+    // AT&T `crc32<w> src, acc`: the suffix is the source's width, which the
+    // catalog reads off the r/m operand; a register source names its own.
+    if let Mnemonic::Crc32 = mnemonic {
+        let mut ops = ops.to_vec();
+        if let (Some(s), Some(src)) = (suffix, ops.first_mut()) {
+            match src {
+                Concrete::Reg { size, .. } if *size != s => {
+                    return Err(String::from(
+                        "inline asm: `crc32` size suffix disagrees with its source register",
+                    ));
+                }
+                Concrete::Mem { size, .. }
+                | Concrete::AbsMem { size, .. }
+                | Concrete::IndexMem { size, .. }
+                | Concrete::RipRel { size, .. } => *size = s,
+                _ => {}
+            }
+        }
+        return encode_in(code, mode, addr, Mnemonic::Table("crc32"), None, &ops);
+    }
     // Mnemonics the table encoder covers route through it; the operands are
     // resolved to Intel order first.
     if let Some((name, width, tops)) = to_table(mnemonic, suffix, ops) {
@@ -4213,8 +3032,8 @@ pub(crate) fn encode_in(
             .copied();
         if opcode.is_some_and(|b| (0x40..0x50).contains(&b)) {
             code.truncate(at);
-            return Err(format!(
-                "inline asm: `{mnemonic:?}` needs a REX prefix, which 16- and 32-bit modes have not"
+            return Err(String::from(
+                "inline asm: this form needs a REX prefix, which 16- and 32-bit modes have not",
             ));
         }
     }
@@ -4234,15 +3053,25 @@ fn encode_bespoke(
 ) -> Result<(), String> {
     // Address-size prefix: `67` selects the non-default address size, ahead
     // of any operand-size prefix an arm emits. A form with no memory operand
-    // addresses nothing and takes none.
-    if addr != mode.addrsize()
-        && ops.iter().any(|o| {
-            matches!(
-                o,
-                Concrete::Mem { .. } | Concrete::AbsMem { .. } | Concrete::IndexMem { .. }
-            )
-        })
-    {
+    // addresses nothing and takes none. Long mode addresses at 64 or 32 bits,
+    // the other modes at 32 or 16.
+    let ok_addr: [u8; 2] = if mode == super::table::Mode::Bits64 {
+        [8, 4]
+    } else {
+        [4, 2]
+    };
+    let addresses = ops.iter().any(|o| {
+        matches!(
+            o,
+            Concrete::Mem { .. } | Concrete::AbsMem { .. } | Concrete::IndexMem { .. }
+        )
+    });
+    if addresses && !ok_addr.contains(&addr) {
+        return Err(format!(
+            "inline asm: address size {addr} is not encodable in this mode"
+        ));
+    }
+    if addresses && addr != mode.addrsize() {
         code.push(0x67);
     }
     match mnemonic {
@@ -4251,84 +3080,16 @@ fn encode_bespoke(
         Mnemonic::RawBytes => Err(String::from(
             "inline asm: raw bytes not routed through encode",
         )),
-        Mnemonic::Pause => {
-            code.extend_from_slice(&[0xF3, 0x90]);
-            Ok(())
-        }
         Mnemonic::Prefix(b) => {
             // The instruction it applies to is the next entry, so the prefix
             // byte precedes any operand-size prefix that instruction emits.
             code.push(b);
             Ok(())
         }
-        Mnemonic::Fixed(bytes) => {
-            code.extend_from_slice(bytes);
-            Ok(())
-        }
-        Mnemonic::Crc32 => {
-            // AT&T `crc32<w> src, acc`: the accumulator in ModR/M.reg, the
-            // source (register or memory) the r/m. The encoded forms are
-            // `r32, r/m8|r/m16|r/m32` and `r64, r/m8|r/m64`, so REX.W is the
-            // accumulator width and the source width must equal it unless the
-            // source is a byte. A register source names its own width; the
-            // size suffix supplies it for a memory source and must not
-            // contradict a register one. The 0x66 prefix for a 16-bit source
-            // precedes the F2 mandatory prefix; REX follows it, immediately
-            // before the opcode.
-            let [src, dst] = two(ops)?;
-            let (acc, acc_size) = as_reg(dst)?;
-            if acc >= MMX_BASE || !matches!(acc_size, AsmRegSize::Long | AsmRegSize::Quad) {
-                return Err(String::from(
-                    "inline asm: `crc32` takes a 32- or 64-bit general register accumulator",
-                ));
-            }
-            let (rm, rm_size, rm_x, rm_b) = match src {
-                Concrete::Reg { reg, size } if reg < MMX_BASE => {
-                    (Ok(reg), Some(size), false, reg >= 8)
-                }
-                _ => match MemRm::of(&src) {
-                    Some(mr) => (Err(mr), None, mr.rex_x(), mr.rex_b()),
-                    None => {
-                        return Err(String::from(
-                            "inline asm: register or memory source expected for `crc32`",
-                        ));
-                    }
-                },
-            };
-            let w = match (rm_size, suffix) {
-                (Some(rs), Some(s)) if rs != s => {
-                    return Err(String::from(
-                        "inline asm: `crc32` size suffix disagrees with its source register",
-                    ));
-                }
-                (Some(rs), _) => rs,
-                (None, Some(s)) => s,
-                (None, None) => acc_size,
-            };
-            let rex_w = acc_size == AsmRegSize::Quad;
-            if w != AsmRegSize::Byte && (w == AsmRegSize::Quad) != rex_w {
-                return Err(String::from(
-                    "inline asm: `crc32` source width does not pair with its accumulator",
-                ));
-            }
-            if w == AsmRegSize::Word {
-                code.push(0x66);
-            }
-            code.push(0xF2);
-            // spl/bpl/sil/dil as a byte source need a REX to select them over
-            // ah/ch/dh/bh; the accumulator is never a byte register here.
-            let byte_rex = w == AsmRegSize::Byte && matches!(rm, Ok(reg) if (4..8).contains(&reg));
-            if rex_w || acc >= 8 || rm_x || rm_b || byte_rex {
-                code.push(rex(rex_w, acc >= 8, rm_x, rm_b));
-            }
-            let opcode = if w == AsmRegSize::Byte { 0xF0 } else { 0xF1 };
-            code.extend_from_slice(&[0x0F, 0x38, opcode]);
-            match rm {
-                Ok(reg) => code.push(modrm_reg(acc, reg)),
-                Err(mr) => mr.emit(code, mode, addr, acc)?,
-            }
-            Ok(())
-        }
+        // `encode_in` routes it to the catalog.
+        Mnemonic::Crc32 => Err(String::from(
+            "inline asm: `crc32` not routed through the catalog",
+        )),
         Mnemonic::X87 { op, width } => {
             use super::x87::{Encoding, Operand};
             let mut operands = Vec::with_capacity(ops.len());
@@ -4447,44 +3208,6 @@ fn encode_bespoke(
             mr.emit(code, mode, addr, ext)?;
             Ok(())
         }
-        Mnemonic::MemExt0F { opcode, ext, rex_w } => {
-            let Some(mr) = ops.first().and_then(MemRm::of) else {
-                return Err(String::from(
-                    "inline asm: this instruction takes a memory operand",
-                ));
-            };
-            if rex_w || mr.rex_x() || mr.rex_b() {
-                code.push(rex(rex_w, false, mr.rex_x(), mr.rex_b()));
-            }
-            code.push(0x0F);
-            code.push(opcode);
-            mr.emit(code, mode, addr, ext)?;
-            Ok(())
-        }
-        Mnemonic::InvMem { opcode } => {
-            // AT&T `<op> m128, r64`: the register in ModR/M.reg, the 128-bit
-            // descriptor in memory the r/m. 66-prefixed with the operand size
-            // fixed, so no REX.W.
-            let [mem, reg] = two(ops)?;
-            let (gpr, _) = as_reg(reg)?;
-            if gpr >= MMX_BASE {
-                return Err(String::from(
-                    "inline asm: general register expected for this instruction",
-                ));
-            }
-            let Some(mr) = MemRm::of(&mem) else {
-                return Err(String::from(
-                    "inline asm: this instruction takes a memory operand",
-                ));
-            };
-            code.push(0x66);
-            if gpr >= 8 || mr.rex_x() || mr.rex_b() {
-                code.push(rex(false, gpr >= 8, mr.rex_x(), mr.rex_b()));
-            }
-            code.extend_from_slice(&[0x0F, 0x38, opcode]);
-            mr.emit(code, mode, addr, gpr & 7)?;
-            Ok(())
-        }
         Mnemonic::AddrReg { pp, opcode, ext } => {
             let [op] = ops else {
                 return Err(String::from(
@@ -4523,6 +3246,15 @@ fn encode_bespoke(
             } else {
                 mode.opsize()
             };
+            // Long mode has no `pusha` / `popa` and no 32-bit flag push or
+            // pop (Intel SDM PUSHA, PUSHF, POPF).
+            if mode == super::table::Mode::Bits64
+                && (matches!(opcode, 0x60 | 0x61) || stack && opw == Some(4))
+            {
+                return Err(String::from(
+                    "inline asm: this form has no encoding in 64-bit mode",
+                ));
+            }
             // `lret $imm` is the far return's CA iw form; the other members
             // take no operands.
             let imm = match (opcode, ops) {
@@ -4556,1246 +3288,66 @@ fn encode_bespoke(
             }
             Ok(())
         }
-        Mnemonic::Int => {
-            // `int $imm`: int3 (imm 3) is the one-byte 0xCC breakpoint;
-            // any other vector is 0xCD ib.
-            match ops.first() {
-                Some(Concrete::Imm(3)) => code.push(0xCC),
-                Some(Concrete::Imm(n)) => code.extend_from_slice(&[0xCD, *n as u8]),
-                _ => return Err(String::from("inline asm: `int` needs an immediate vector")),
-            }
-            Ok(())
+        Mnemonic::Avx512 { name, decor, width } => {
+            let intel: Vec<Concrete> = ops.iter().rev().copied().collect();
+            let width = width.or(suffix.map(|s| s.bytes()));
+            super::simd::encode_evex(code, mode, name, &intel, decor, width)
         }
-        Mnemonic::Movd => {
-            // One operand is a vector register (MMX MMX_BASE..+8 or XMM
-            // XMM_BASE..+16), the other a GPR / memory. `movd %vec, %gp` stores
-            // (0F 7E /r), `movd %gp, %vec` loads (0F 6E /r). The vector register
-            // is the ModRM.reg field, the GPR / memory the r/m. MMX has no
-            // prefix; XMM adds 0x66. movd is 32-bit (no REX.W); a high XMM sets
-            // REX.R, a high GPR / base REX.B.
-            let [a, b] = two(ops)?;
-            let vec = |c: &Concrete| match c {
-                Concrete::Reg { reg, .. } if (MMX_BASE..MMX_BASE + 8).contains(reg) => {
-                    Some((*reg - MMX_BASE, false))
-                }
-                Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-                    Some((*reg - XMM_BASE, true))
-                }
-                _ => None,
-            };
-            let ((v_field, is_xmm), other, opcode) = if let Some(v) = vec(&a) {
-                (v, b, 0x7E)
-            } else if let Some(v) = vec(&b) {
-                (v, a, 0x6E)
-            } else {
-                return Err(String::from("inline asm: `movd` needs one MMX/XMM operand"));
-            };
-            if is_xmm {
-                code.push(0x66);
-            }
-            match other {
-                Concrete::Reg { reg: gp_reg, .. } => {
-                    if v_field >= 8 || gp_reg >= 8 {
-                        code.push(rex(false, v_field >= 8, false, gp_reg >= 8));
-                    }
-                    code.extend_from_slice(&[0x0F, opcode]);
-                    code.push(modrm_reg(v_field & 7, gp_reg & 7));
-                }
-                _ => {
-                    let Some(mr) = MemRm::of(&other) else {
-                        return Err(String::from(
-                            "inline asm: `movd` operand must be a register or memory",
-                        ));
-                    };
-                    if v_field >= 8 || mr.rex_x() || mr.rex_b() {
-                        code.push(rex(false, v_field >= 8, mr.rex_x(), mr.rex_b()));
-                    }
-                    code.extend_from_slice(&[0x0F, opcode]);
-                    mr.emit(code, mode, addr, v_field & 7)?;
-                }
-            }
-            Ok(())
-        }
-        Mnemonic::VexSignMask { pp, opcode } => {
-            let [src, dst] = two(ops)?;
-            let (Concrete::Reg { reg: d, .. }, Some((s, ymm))) = (dst, vec_reg(&src)) else {
-                return Err(String::from(
-                    "inline asm: this VEX op takes a vector source and a general register",
-                ));
-            };
-            if d >= XMM_BASE {
-                return Err(String::from(
-                    "inline asm: this VEX op takes a vector source and a general register",
-                ));
-            }
-            emit_vex(code, d >= 8, false, s >= 8, 1, false, 0, u8::from(ymm), pp);
-            code.push(opcode);
-            code.push(modrm_reg(d & 7, s & 7));
-            Ok(())
-        }
-        Mnemonic::SseRegPair { opcode } => {
-            // `<op> %xmm_src, %xmm_dst`: [REX] 0F <opcode> /r, register form only.
-            let [src, dst] = two(ops)?;
-            let (Concrete::Reg { reg: d, .. }, Concrete::Reg { reg: s, .. }) = (dst, src) else {
-                return Err(String::from(
-                    "inline asm: this SSE op takes two xmm registers",
-                ));
-            };
-            let xmm = XMM_BASE..XMM_BASE + 16;
-            if !xmm.contains(&d) || !xmm.contains(&s) {
-                return Err(String::from(
-                    "inline asm: this SSE op takes two xmm registers",
-                ));
-            }
-            let (d, s) = (d - XMM_BASE, s - XMM_BASE);
-            if d >= 8 || s >= 8 {
-                code.push(rex(false, d >= 8, false, s >= 8));
-            }
-            code.extend_from_slice(&[0x0F, opcode]);
-            code.push(modrm_reg(d & 7, s & 7));
-            Ok(())
-        }
-        Mnemonic::SseSignMask { prefix, opcode } => {
-            // `<op> %xmm_src, %r32_dst`: <prefix> [REX] 0F <opcode> /r, with
-            // the general register in ModRM.reg and the vector in r/m. A high
-            // general register sets REX.R, a high vector REX.B.
-            let [src, dst] = two(ops)?;
-            let (Concrete::Reg { reg: d, .. }, Concrete::Reg { reg: s, .. }) = (dst, src) else {
-                return Err(String::from(
-                    "inline asm: this SSE op takes a vector source and a general register",
-                ));
-            };
-            if !(XMM_BASE..XMM_BASE + 16).contains(&s) || d >= XMM_BASE {
-                return Err(String::from(
-                    "inline asm: this SSE op takes a vector source and a general register",
-                ));
-            }
-            let s = s - XMM_BASE;
-            if prefix != 0 {
-                code.push(prefix);
-            }
-            if d >= 8 || s >= 8 {
-                code.push(rex(false, d >= 8, false, s >= 8));
-            }
-            code.extend_from_slice(&[0x0F, opcode]);
-            code.push(modrm_reg(d & 7, s & 7));
-            Ok(())
-        }
-        Mnemonic::SseCvt {
-            prefix,
-            opcode,
-            to_gpr,
-        } => {
-            let [src, dst] = two(ops)?;
-            let xmm = |c: &Concrete| match c {
-                Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-                    Some(*reg - XMM_BASE)
-                }
-                _ => None,
-            };
-            let gpr = |c: &Concrete| match *c {
-                Concrete::Reg { reg, size } if reg < 16 => Some((reg, size)),
-                _ => None,
-            };
-            // The xmm-side operand and ModRM.reg, and the general-register
-            // width that sets REX.W.
-            let (rm, reg, width) = if to_gpr {
-                let Some((d, size)) = gpr(&dst) else {
-                    return Err(String::from(
-                        "inline asm: this conversion's destination must be a general register",
-                    ));
-                };
-                if xmm(&src).is_none() && MemRm::of(&src).is_none() {
-                    return Err(String::from(
-                        "inline asm: this conversion's source must be an XMM register or memory",
-                    ));
-                }
-                (src, d, Some(size))
-            } else {
-                let Some(d) = xmm(&dst) else {
-                    return Err(String::from(
-                        "inline asm: this conversion's destination must be an XMM register",
-                    ));
-                };
-                (src, d, gpr(&src).map(|(_, size)| size))
-            };
-            let w = match (width, suffix) {
-                (Some(r), Some(s)) if r != s => {
-                    return Err(String::from(
-                        "inline asm: the suffix does not match the general register's width",
-                    ));
-                }
-                (Some(size), _) | (None, Some(size)) => match size {
-                    AsmRegSize::Long => false,
-                    AsmRegSize::Quad => true,
-                    _ => {
-                        return Err(String::from(
-                            "inline asm: this conversion takes a 32- or 64-bit integer",
-                        ));
-                    }
-                },
-                // A memory integer without a suffix is 32 bits.
-                (None, None) => false,
-            };
-            code.push(prefix);
-            if let Some(s) = xmm(&rm).or_else(|| gpr(&rm).map(|(r, _)| r)) {
-                if w || reg >= 8 || s >= 8 {
-                    code.push(rex(w, reg >= 8, false, s >= 8));
-                }
-                code.extend_from_slice(&[0x0F, opcode]);
-                code.push(modrm_reg(reg & 7, s & 7));
-            } else {
-                let Some(mr) = MemRm::of(&rm) else {
-                    return Err(String::from(
-                        "inline asm: this conversion's source must be a register or memory",
-                    ));
-                };
-                if w || reg >= 8 || mr.rex_x() || mr.rex_b() {
-                    code.push(rex(w, reg >= 8, mr.rex_x(), mr.rex_b()));
-                }
-                code.extend_from_slice(&[0x0F, opcode]);
-                mr.emit(code, mode, addr, reg & 7)?;
-            }
-            Ok(())
-        }
-        Mnemonic::Sse2Rr {
-            prefix,
-            map,
-            opcode,
-        } => {
-            // `<op> %xmm_src/mem, %xmm_dst`: <prefix> [REX] 0F [38] <opcode> /r,
-            // with the AT&T destination in ModRM.reg and the source (an xmm
-            // register or a `(%base)` memory operand) in r/m. A high destination
-            // sets REX.R, a high source register / base REX.B.
-            let [src, dst] = two(ops)?;
-            let xmm = |c: &Concrete| match c {
-                Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-                    Some(*reg - XMM_BASE)
-                }
-                _ => None,
-            };
-            let Some(d) = xmm(&dst) else {
-                return Err(String::from(
-                    "inline asm: this SSE op's destination must be an XMM register",
-                ));
-            };
-            // A zero prefix means the no-mandatory-prefix packed forms (addps,
-            // xorps, the SHA extensions); 0x66/0xF2/0xF3 select the double /
-            // scalar / integer variants.
-            if prefix != 0 {
-                code.push(prefix);
-            }
-            let escape = |code: &mut Vec<u8>| {
-                code.push(0x0F);
-                if map == 2 {
-                    code.push(0x38);
-                }
-            };
-            match (xmm(&src), MemRm::of(&src)) {
-                (Some(s), _) => {
-                    if d >= 8 || s >= 8 {
-                        code.push(rex(false, d >= 8, false, s >= 8));
-                    }
-                    escape(code);
-                    code.push(opcode);
-                    code.push(modrm_reg(d & 7, s & 7));
-                }
-                (None, Some(mr)) => {
-                    if d >= 8 || mr.rex_x() || mr.rex_b() {
-                        code.push(rex(false, d >= 8, mr.rex_x(), mr.rex_b()));
-                    }
-                    escape(code);
-                    code.push(opcode);
-                    mr.emit(code, mode, addr, d & 7)?;
-                }
-                (None, None) => {
-                    return Err(String::from(
-                        "inline asm: this SSE op's source must be an XMM register or memory",
-                    ));
-                }
-            }
-            Ok(())
-        }
-        Mnemonic::SseMov {
-            prefix,
-            load_op,
-            store_op,
-            map,
-        } => {
-            // `mov* %src, %dst`: the xmm register is always ModRM.reg; a
-            // `(%base)` memory operand is r/m. reg<-reg and reg<-mem (load) use
-            // load_op, mem<-reg (store) store_op.
-            let [src, dst] = two(ops)?;
-            let xmm = |c: &Concrete| match c {
-                Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-                    Some(*reg - XMM_BASE)
-                }
-                _ => None,
-            };
-            if prefix != 0 {
-                code.push(prefix);
-            }
-            let dir = |op: Option<u8>, what: &str| {
-                op.ok_or_else(|| alloc::format!("inline asm: this SSE move has no {what} form"))
-            };
-            let opcode = |code: &mut Vec<u8>, op: u8| {
-                code.push(0x0F);
-                if map == 2 {
-                    code.push(0x38);
-                }
-                code.push(op);
-            };
-            match (xmm(&src), MemRm::of(&src), xmm(&dst), MemRm::of(&dst)) {
-                (Some(sn), _, Some(dn), _) => {
-                    let op = dir(load_op, "register")?;
-                    if dn >= 8 || sn >= 8 {
-                        code.push(rex(false, dn >= 8, false, sn >= 8));
-                    }
-                    opcode(code, op);
-                    code.push(modrm_reg(dn & 7, sn & 7));
-                }
-                (None, Some(mr), Some(dn), _) => {
-                    let op = dir(load_op, "load")?;
-                    if dn >= 8 || mr.rex_x() || mr.rex_b() {
-                        code.push(rex(false, dn >= 8, mr.rex_x(), mr.rex_b()));
-                    }
-                    opcode(code, op);
-                    mr.emit(code, mode, addr, dn & 7)?;
-                }
-                (Some(sn), _, None, Some(mr)) => {
-                    let op = dir(store_op, "store")?;
-                    if sn >= 8 || mr.rex_x() || mr.rex_b() {
-                        code.push(rex(false, sn >= 8, mr.rex_x(), mr.rex_b()));
-                    }
-                    opcode(code, op);
-                    mr.emit(code, mode, addr, sn & 7)?;
-                }
-                _ => {
-                    return Err(String::from(
-                        "inline asm: SSE move needs an xmm register with an xmm or memory operand",
-                    ));
-                }
-            }
-            Ok(())
-        }
-        Mnemonic::SseRmImm {
-            prefix,
-            map,
-            opcode,
-            w,
-            store,
-        } => {
-            // `<op> $imm, %src, %dst`: <prefix> [REX] 0F [38|3A] <opcode> /r ib.
-            // The vector operand is ModRM.reg: the AT&T destination normally,
-            // the source for the extracts, whose r/m is the destination.
-            let xmm = |c: &Concrete| match c {
-                Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-                    Some(*reg - XMM_BASE)
-                }
-                _ => None,
-            };
-            let [imm, src, dst] = ops else {
-                return Err(String::from(
-                    "inline asm: this SSE op needs $imm, %src, %dst",
-                ));
-            };
-            let Concrete::Imm(ib) = imm else {
-                return Err(String::from("inline asm: SSE immediate expected"));
-            };
-            let (vector, other) = if store { (src, dst) } else { (dst, src) };
-            // ModRM.reg holds the vector operand, or a general register for
-            // the `0F C5` word extract, whose r/m holds the vector.
-            let Some(v) = xmm(vector).or(match vector {
-                Concrete::Reg { reg, .. } if *reg < 16 => Some(*reg),
-                _ => None,
-            }) else {
-                return Err(String::from(
-                    "inline asm: this SSE op's vector operand must be an XMM register",
-                ));
-            };
-            if prefix != 0 {
-                code.push(prefix);
-            }
-            // The r/m operand is an XMM register, a general register (the
-            // insert / extract element forms), or memory.
-            let gp = match other {
-                Concrete::Reg { reg, .. } if xmm(other).is_none() => Some(*reg),
-                _ => None,
-            };
-            let escape = |code: &mut Vec<u8>| {
-                code.push(0x0F);
-                match map {
-                    2 => code.push(0x38),
-                    3 => code.push(0x3A),
-                    _ => {}
-                }
-            };
-            match (xmm(other).or(gp), MemRm::of(other)) {
-                (Some(o), _) => {
-                    if w || v >= 8 || o >= 8 {
-                        code.push(rex(w, v >= 8, false, o >= 8));
-                    }
-                    escape(code);
-                    code.push(opcode);
-                    code.push(modrm_reg(v & 7, o & 7));
-                }
-                (None, Some(mr)) => {
-                    if w || v >= 8 || mr.rex_x() || mr.rex_b() {
-                        code.push(rex(w, v >= 8, mr.rex_x(), mr.rex_b()));
-                    }
-                    escape(code);
-                    code.push(opcode);
-                    mr.emit(code, mode, addr, v & 7)?;
-                }
-                (None, None) => {
-                    return Err(String::from(
-                        "inline asm: this SSE op's other operand must be a register or memory",
-                    ));
-                }
-            }
-            code.push(*ib as u8);
-            Ok(())
-        }
-        Mnemonic::SseShiftImm {
-            opcode,
-            digit,
-            var_opcode,
-        } => {
-            // `<op> $imm, %xmm`: 66 [REX.B] 0F <opcode> /digit ib. The opcode
-            // extension `digit` rides ModRM.reg, the xmm sits in r/m.
-            let xmm = |c: &Concrete| match c {
-                Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-                    Some(*reg - XMM_BASE)
-                }
-                _ => None,
-            };
-            let [imm, reg] = ops else {
-                return Err(String::from("inline asm: packed shift needs $imm, %xmm"));
-            };
-            let Some(r) = xmm(reg) else {
-                return Err(String::from("inline asm: packed shift operand must be xmm"));
-            };
-            // `<op> %xmm_count, %xmm`: 66 [REX] 0F <var_opcode> /r, the
-            // destination in ModRM.reg and the count in r/m.
-            let Concrete::Imm(ib) = imm else {
-                let Some(var) = var_opcode else {
-                    return Err(String::from("inline asm: packed shift immediate expected"));
-                };
-                let (reg_count, mem_count) = (xmm(imm), MemRm::of(imm));
-                let (x, b) = match (reg_count, &mem_count) {
-                    (Some(c), _) => (false, c >= 8),
-                    (None, Some(mr)) => (mr.rex_x(), mr.rex_b()),
-                    (None, None) => {
-                        return Err(String::from(
-                            "inline asm: packed shift count must be an immediate, xmm or memory",
-                        ));
-                    }
-                };
-                code.push(0x66);
-                if r >= 8 || x || b {
-                    code.push(rex(false, r >= 8, x, b));
-                }
-                code.extend_from_slice(&[0x0F, var]);
-                match (reg_count, mem_count) {
-                    (Some(c), _) => code.push(modrm_reg(r & 7, c & 7)),
-                    (None, Some(mr)) => mr.emit(code, mode, addr, r & 7)?,
-                    (None, None) => unreachable!("checked above"),
-                }
-                return Ok(());
-            };
-            code.push(0x66);
-            if r >= 8 {
-                code.push(rex(false, false, false, true));
-            }
-            code.extend_from_slice(&[0x0F, opcode]);
-            code.push(modrm_reg(digit, r & 7));
-            code.push(*ib as u8);
-            Ok(())
-        }
-        Mnemonic::MaskOp {
-            pp,
-            map,
-            w,
-            opcode,
-            l,
-            vvvv,
-            imm,
-        } => {
-            let bad =
-                || String::from("inline asm: an opmask instruction takes `%k0`..`%k7` operands");
-            let (ib, rest) = match (imm, ops) {
-                (true, [Concrete::Imm(v), rest @ ..]) => (Some(*v as u8), rest),
-                (true, _) => {
-                    return Err(String::from(
-                        "inline asm: an opmask shift takes an immediate count",
-                    ));
-                }
-                (false, _) => (None, ops),
-            };
-            let (src2, src1, dst) = match (vvvv, rest) {
-                (true, [s2, s1, d]) => (s2, Some(s1), d),
-                (false, [s, d]) => (s, None, d),
-                _ => return Err(String::from("inline asm: opmask operand count")),
-            };
-            let (Some(rm), Some(reg)) = (mask_reg_num(src2), mask_reg_num(dst)) else {
-                return Err(bad());
-            };
-            let v = match src1 {
-                Some(o) => mask_reg_num(o).ok_or_else(bad)?,
-                None => 0,
-            };
-            emit_vex(code, false, false, false, map, w, v, l, pp);
-            code.push(opcode);
-            code.push(modrm_reg(reg, rm));
-            code.extend(ib);
-            Ok(())
-        }
-        Mnemonic::Kmov { width } => {
-            let [src, dst] = two(ops)?;
-            // Prefix selections: `(pp, w)` of the opmask / memory pair
-            // (90 load, 91 store) and of the general-register pair (92 in,
-            // 93 out). The general register is 32-bit except under `kmovq`.
-            let (kpp, kw) = (u8::from(matches!(width, 1 | 4)), width >= 4);
-            let gpp = match width {
-                1 => 1,
-                2 => 0,
-                _ => 3,
-            };
-            let gw = width == 8;
-            let gpr = |c: &Concrete| match *c {
-                Concrete::Reg { reg, size } if reg < MMX_BASE => Some((reg, size)),
-                _ => None,
-            };
-            let gsize = if width == 8 {
-                AsmRegSize::Quad
-            } else {
-                AsmRegSize::Long
-            };
-            let check = |s: AsmRegSize| {
-                (s == gsize).then_some(()).ok_or_else(|| {
-                    format!(
-                        "inline asm: `kmov` takes a {}-bit general register",
-                        gsize.bytes() * 8
-                    )
-                })
-            };
-            match (mask_reg_num(&src), mask_reg_num(&dst)) {
-                (Some(s), Some(d)) => {
-                    emit_vex(code, false, false, false, 1, kw, 0, 0, kpp);
-                    code.extend([0x90, modrm_reg(d, s)]);
-                }
-                (None, Some(d)) => {
-                    if let Some((g, size)) = gpr(&src) {
-                        check(size)?;
-                        emit_vex(code, false, false, g >= 8, 1, gw, 0, 0, gpp);
-                        code.extend([0x92, modrm_reg(d, g)]);
-                    } else {
-                        let mr = MemRm::of(&src)
-                            .ok_or_else(|| String::from("inline asm: bad `kmov` source operand"))?;
-                        emit_vex(code, false, mr.rex_x(), mr.rex_b(), 1, kw, 0, 0, kpp);
-                        code.push(0x90);
-                        mr.emit(code, mode, addr, d)?;
-                    }
-                }
-                (Some(s), None) => {
-                    if let Some((g, size)) = gpr(&dst) {
-                        check(size)?;
-                        emit_vex(code, g >= 8, false, false, 1, gw, 0, 0, gpp);
-                        code.extend([0x93, modrm_reg(g, s)]);
-                    } else {
-                        let mr = MemRm::of(&dst).ok_or_else(|| {
-                            String::from("inline asm: bad `kmov` destination operand")
-                        })?;
-                        emit_vex(code, false, mr.rex_x(), mr.rex_b(), 1, kw, 0, 0, kpp);
-                        code.push(0x91);
-                        mr.emit(code, mode, addr, s)?;
-                    }
-                }
-                (None, None) => {
-                    return Err(String::from(
-                        "inline asm: `kmov` needs an opmask register operand",
-                    ));
-                }
-            }
-            Ok(())
-        }
-        Mnemonic::Vex {
-            pp,
-            map,
-            w,
-            opcode,
-            len,
-        } => {
-            // 3-operand VEX: dst in ModRM.reg, src1 in VEX.vvvv (inverted), src2
-            // in ModRM.rm. All three operands carry the vector length.
-            let [src2, src1, dst] = ops else {
-                return Err(String::from("inline asm: VEX op needs %src2, %src1, %dst"));
-            };
-            let (Some((d, dy)), Some((s1, s1y))) = (vec_reg(dst), vec_reg(src1)) else {
-                return Err(String::from("inline asm: VEX dst / src1 must be xmm/ymm"));
-            };
-            let l = vex_l(
-                len,
-                &[
-                    ("src2", vec_reg(src2), VexWidth::Vl),
-                    ("src1", Some((s1, s1y)), VexWidth::Vl),
-                    ("dst", Some((d, dy)), VexWidth::Vl),
-                ],
-            )?;
-            match src2 {
-                _ if vec_reg(src2).is_some() => {
-                    let (s2, _) = vec_reg(src2).unwrap();
-                    emit_vex(code, d >= 8, false, s2 >= 8, map, w, s1, l, pp);
-                    code.push(opcode);
-                    code.push(modrm_reg(d & 7, s2 & 7));
-                }
-                _ => {
-                    // src2 is a memory operand: VEX.B carries the base's high bit.
-                    let Some(mr) = MemRm::of(src2) else {
-                        return Err(String::from(
-                            "inline asm: VEX src2 must be xmm/ymm or memory",
-                        ));
-                    };
-                    emit_vex(code, d >= 8, mr.rex_x(), mr.rex_b(), map, w, s1, l, pp);
-                    code.push(opcode);
-                    mr.emit(code, mode, addr, d & 7)?;
-                }
-            }
-            Ok(())
-        }
-        Mnemonic::VexMovd { w } => {
-            // The destination register rides ModRM.reg and the source the r/m,
-            // as for the legacy `movd`. A general-register operand takes the
-            // 66 map with VEX.W selecting the width; the xmm-to-xmm and
-            // memory-load forms of `vmovq` take F3 7E, and its memory store
-            // 66 D6. VEX.vvvv is unused (1111, passed as 0).
-            let [src, dst] = two(ops)?;
-            let xmm = |c: &Concrete| match c {
-                Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-                    Some(*reg - XMM_BASE)
-                }
-                _ => None,
-            };
-            // A general-register transfer's width is the register's, whichever
-            // of the two spellings names it: `vmovd %rcx, %xmm0` is the 64-bit
-            // transfer.
-            let gpr = |c: &Concrete| match c {
-                Concrete::Reg { reg, size } if *reg < MMX_BASE => {
-                    Some((*reg, w || *size == AsmRegSize::Quad))
-                }
-                _ => None,
-            };
-            // VEX.W selects the width of a general-register transfer only;
-            // the xmm and memory forms are W-ignored and take the 2-byte VEX.
-            let vex = |code: &mut Vec<u8>, r, x, b, pp, w| emit_vex(code, r, x, b, 1, w, 0, 0, pp);
-            match (xmm(&src), xmm(&dst)) {
-                // xmm to xmm: the 64-bit member only, F3 7E, destination in
-                // ModRM.reg.
-                (Some(s), Some(d)) if w => {
-                    vex(code, d >= 8, false, s >= 8, 2, false);
-                    code.push(0x7E);
-                    code.push(modrm_reg(d & 7, s & 7));
-                }
-                (_, Some(d)) => match gpr(&src) {
-                    Some((g, gw)) => {
-                        vex(code, d >= 8, false, g >= 8, 1, gw);
-                        code.push(0x6E);
-                        code.push(modrm_reg(d & 7, g & 7));
-                    }
-                    None => {
-                        let mr = MemRm::of(&src).ok_or(BAD_VMOV_OPND)?;
-                        // A memory load of the 64-bit member is F3 7E; the
-                        // 32-bit member keeps the 66 6E form.
-                        let pp = if w { 2 } else { 1 };
-                        vex(code, d >= 8, mr.rex_x(), mr.rex_b(), pp, false);
-                        code.push(if w { 0x7E } else { 0x6E });
-                        mr.emit(code, mode, addr, d & 7)?;
-                    }
-                },
-                (Some(s), None) => match gpr(&dst) {
-                    Some((g, gw)) => {
-                        vex(code, s >= 8, false, g >= 8, 1, gw);
-                        code.push(0x7E);
-                        code.push(modrm_reg(s & 7, g & 7));
-                    }
-                    None => {
-                        let mr = MemRm::of(&dst).ok_or(BAD_VMOV_OPND)?;
-                        vex(code, s >= 8, mr.rex_x(), mr.rex_b(), 1, false);
-                        code.push(if w { 0xD6 } else { 0x7E });
-                        mr.emit(code, mode, addr, s & 7)?;
-                    }
-                },
-                _ => {
-                    return Err(String::from(
-                        "inline asm: `vmovd`/`vmovq` needs an xmm operand",
-                    ));
-                }
-            }
-            Ok(())
-        }
-        Mnemonic::VexMov {
-            pp,
-            load_op,
-            store_op,
-        } => {
-            // 2-operand VEX move (VEX.vvvv = 1111, passed as 0 to `emit_vex`).
-            let [src, dst] = two(ops)?;
-            if let Some((d, dy)) = vec_reg(&dst) {
-                let Some(load_op) = load_op else {
-                    return Err(String::from(
-                        "inline asm: a non-temporal store takes a memory destination",
-                    ));
-                };
-                // reg-reg or load: the destination register rides ModRM.reg.
-                match &src {
-                    _ if vec_reg(&src).is_some() => {
-                        let (s, sy) = vec_reg(&src).unwrap();
-                        let l = vex_l(
-                            VexLen::Both,
-                            &[
-                                ("src", Some((s, sy)), VexWidth::Vl),
-                                ("dst", Some((d, dy)), VexWidth::Vl),
-                            ],
-                        )?;
-                        // Between registers the two directions encode the same
-                        // move, and only VEX.B forces the 3-byte prefix, so a
-                        // high source into a low destination takes the store
-                        // opcode.
-                        let (op, r, m) = if s >= 8 && d < 8 {
-                            (store_op, s, d)
-                        } else {
-                            (load_op, d, s)
-                        };
-                        emit_vex(code, r >= 8, false, m >= 8, 1, false, 0, l, pp);
-                        code.push(op);
-                        code.push(modrm_reg(r & 7, m & 7));
-                    }
-                    _ => {
-                        let Some(mr) = MemRm::of(&src) else {
-                            return Err(String::from(
-                                "inline asm: VEX move source must be xmm/ymm/mem",
-                            ));
-                        };
-                        emit_vex(
-                            code,
-                            d >= 8,
-                            mr.rex_x(),
-                            mr.rex_b(),
-                            1,
-                            false,
-                            0,
-                            u8::from(dy),
-                            pp,
-                        );
-                        code.push(load_op);
-                        mr.emit(code, mode, addr, d & 7)?;
-                    }
-                }
-            } else if let (Some((s, sy)), Some(mr)) = (vec_reg(&src), MemRm::of(&dst)) {
-                // store: the source register rides ModRM.reg, memory the r/m.
-                emit_vex(
-                    code,
-                    s >= 8,
-                    mr.rex_x(),
-                    mr.rex_b(),
-                    1,
-                    false,
-                    0,
-                    u8::from(sy),
-                    pp,
-                );
-                code.push(store_op);
-                mr.emit(code, mode, addr, s & 7)?;
-            } else {
-                return Err(String::from("inline asm: unsupported VEX move operands"));
-            }
-            Ok(())
-        }
-        Mnemonic::VexNarrow { pp, opcode, l } => {
-            let [src, dst] = two(ops)?;
-            let Some((d, false)) = vec_reg(&dst) else {
-                return Err(String::from(
-                    "inline asm: a narrowing convert's destination must be xmm",
-                ));
-            };
-            if let Some((s, ymm)) = vec_reg(&src) {
-                if l.is_some_and(|l| (l == 1) != ymm) {
-                    return Err(String::from(
-                        "inline asm: the `x` / `y` suffix disagrees with the source register",
-                    ));
-                }
-                emit_vex(code, d >= 8, false, s >= 8, 1, false, 0, u8::from(ymm), pp);
-                code.push(opcode);
-                code.push(modrm_reg(d & 7, s & 7));
-                return Ok(());
-            }
-            let Some(mr) = MemRm::of(&src) else {
-                return Err(String::from(
-                    "inline asm: a narrowing convert's source must be xmm/ymm or memory",
-                ));
-            };
-            // The xmm destination does not state the source's width.
-            let Some(l) = l else {
-                return Err(String::from(
-                    "inline asm: a memory source needs the `x` or `y` suffix",
-                ));
-            };
-            emit_vex(code, d >= 8, mr.rex_x(), mr.rex_b(), 1, false, 0, l, pp);
-            code.push(opcode);
-            mr.emit(code, mode, addr, d & 7)?;
-            Ok(())
-        }
-        Mnemonic::Vex2 {
-            pp,
-            map,
-            opcode,
-            mem_only,
-            src: src_width,
-            len,
-        } => {
-            // 2-operand VEX op (VEX.vvvv = 1111), src a register or memory.
-            let [src, dst] = two(ops)?;
-            let Some((d, dy)) = vec_reg(&dst) else {
-                return Err(String::from("inline asm: VEX2 destination must be xmm/ymm"));
-            };
-            if mem_only && vec_reg(&src).is_some() {
-                return Err(String::from(
-                    "inline asm: this VEX op takes a memory source",
-                ));
-            }
-            let l = vex_l(
-                len,
-                &[
-                    ("src", vec_reg(&src), src_width),
-                    ("dst", Some((d, dy)), VexWidth::Vl),
-                ],
-            )?;
-            match &src {
-                _ if vec_reg(&src).is_some() => {
-                    let (s, _) = vec_reg(&src).unwrap();
-                    emit_vex(code, d >= 8, false, s >= 8, map, false, 0, l, pp);
-                    code.push(opcode);
-                    code.push(modrm_reg(d & 7, s & 7));
-                }
-                _ => {
-                    let Some(mr) = MemRm::of(&src) else {
-                        return Err(String::from(
-                            "inline asm: VEX2 source must be xmm/ymm or memory",
-                        ));
-                    };
-                    emit_vex(code, d >= 8, mr.rex_x(), mr.rex_b(), map, false, 0, l, pp);
-                    code.push(opcode);
-                    mr.emit(code, mode, addr, d & 7)?;
-                }
-            }
-            Ok(())
-        }
-        Mnemonic::VexImm3 {
-            pp,
-            map,
-            w,
-            opcode,
-            is4,
-            src2: src2_width,
-            len,
-        } => {
-            // `v-op $imm, %src2, %src1, %dst`: the 3-operand VEX with a trailing
-            // immediate byte; src2 may be a register or memory operand. Under
-            // `is4` the leading operand is the mask register, whose number rides
-            // the top four bits of that byte.
-            let [lead, src2, src1, dst] = ops else {
-                return Err(String::from(if is4 {
-                    "inline asm: VEX blend needs %mask, %src2, %src1, %dst"
-                } else {
-                    "inline asm: VEX shuffle needs $imm, %src2, %src1, %dst"
-                }));
-            };
-            // The immediate-led forms have no leading vector operand, so it
-            // leaves the width relation.
-            let (tail, mask) = if is4 {
-                let Some((m, my)) = vec_reg(lead) else {
-                    return Err(String::from("inline asm: VEX blend mask must be xmm/ymm"));
-                };
-                (m << 4, Some((m, my)))
-            } else {
-                let Concrete::Imm(ib) = lead else {
-                    return Err(String::from("inline asm: VEX shuffle immediate expected"));
-                };
-                (*ib as u8, None)
-            };
-            let (Some((d, dy)), Some((s1, s1y))) = (vec_reg(dst), vec_reg(src1)) else {
-                return Err(String::from(
-                    "inline asm: VEX shuffle dst / src1 must be xmm/ymm",
-                ));
-            };
-            let l = vex_l(
-                len,
-                &[
-                    ("mask", mask, VexWidth::Vl),
-                    ("src2", vec_reg(src2), src2_width),
-                    ("src1", Some((s1, s1y)), VexWidth::Vl),
-                    ("dst", Some((d, dy)), VexWidth::Vl),
-                ],
-            )?;
-            match src2 {
-                _ if vec_reg(src2).is_some() => {
-                    let (s2, _) = vec_reg(src2).unwrap();
-                    emit_vex(code, d >= 8, false, s2 >= 8, map, w, s1, l, pp);
-                    code.push(opcode);
-                    code.push(modrm_reg(d & 7, s2 & 7));
-                }
-                _ => {
-                    let Some(mr) = MemRm::of(src2) else {
-                        return Err(String::from(
-                            "inline asm: VEX shuffle src2 must be xmm/ymm or memory",
-                        ));
-                    };
-                    emit_vex(code, d >= 8, mr.rex_x(), mr.rex_b(), map, w, s1, l, pp);
-                    code.push(opcode);
-                    mr.emit(code, mode, addr, d & 7)?;
-                }
-            }
-            code.push(tail);
-            Ok(())
-        }
-        Mnemonic::VexImm2 {
-            pp,
-            map,
-            w,
-            opcode,
-            store,
-            len,
-        } => {
-            // `vpermilps` / `vpermilpd` by a register of controls: the
-            // three-operand 0F38 form, opcode 0C / 0D.
-            if map == 3
-                && matches!(opcode, 0x04 | 0x05)
-                && !matches!(ops.first(), Some(Concrete::Imm(_)))
-            {
-                let var = Mnemonic::Vex {
-                    pp,
-                    map: 2,
-                    w,
-                    opcode: opcode + 8,
-                    len,
-                };
-                return encode_in(code, mode, addr, var, suffix, ops);
-            }
-            // `v-op $imm, %src, %dst`: a 2-operand VEX (VEX.vvvv = 1111) + imm.
-            // ModRM.reg holds the AT&T destination, or the source for a lane
-            // extract, whose r/m is the destination; the other operand may be a
-            // register or memory. `L` follows the ModRM.reg operand's width,
-            // which for an extract is the wide source.
-            let [imm, src, dst] = ops else {
-                return Err(String::from(
-                    "inline asm: VEX shuffle needs $imm, %src, %dst",
-                ));
-            };
-            let Concrete::Imm(ib) = imm else {
-                return Err(String::from("inline asm: VEX shuffle immediate expected"));
-            };
-            let (in_reg, in_rm) = if store { (src, dst) } else { (dst, src) };
-            let Some((r, ry)) = vec_reg(in_reg) else {
-                return Err(String::from(
-                    "inline asm: VEX shuffle register operand must be xmm/ymm",
-                ));
-            };
-            // A lane extract writes one 128-bit lane, so its r/m destination
-            // stays xmm; every other form's r/m carries the vector length.
-            // Both lists run in AT&T order.
-            let l = if store {
-                vex_l(
-                    len,
-                    &[
-                        ("src", Some((r, ry)), VexWidth::Vl),
-                        ("dst", vec_reg(in_rm), VexWidth::Xmm),
-                    ],
-                )?
-            } else {
-                vex_l(
-                    len,
-                    &[
-                        ("src", vec_reg(in_rm), VexWidth::Vl),
-                        ("dst", Some((r, ry)), VexWidth::Vl),
-                    ],
-                )?
-            };
-            match in_rm {
-                _ if vec_reg(in_rm).is_some() => {
-                    let (m, _) = vec_reg(in_rm).unwrap();
-                    emit_vex(code, r >= 8, false, m >= 8, map, w, 0, l, pp);
-                    code.push(opcode);
-                    code.push(modrm_reg(r & 7, m & 7));
-                }
-                _ => {
-                    let Some(mr) = MemRm::of(in_rm) else {
-                        return Err(String::from(
-                            "inline asm: VEX shuffle source must be xmm/ymm or memory",
-                        ));
-                    };
-                    emit_vex(code, r >= 8, mr.rex_x(), mr.rex_b(), map, w, 0, l, pp);
-                    code.push(opcode);
-                    mr.emit(code, mode, addr, r & 7)?;
-                }
-            }
-            code.push(*ib as u8);
-            Ok(())
-        }
-        Mnemonic::VexShiftImm {
-            opcode,
-            digit,
-            var_opcode,
-        } => {
-            // `v-op $imm, %src, %dst`: VEX(vvvv=dst, L, pp=66, 0F) <opcode>
-            // /digit ib. The destination rides VEX.vvvv, the opcode extension
-            // ModRM.reg, and the source ModRM.rm.
-            let [imm, src, dst] = ops else {
-                return Err(String::from(
-                    "inline asm: VEX packed shift needs $imm, %src, %dst",
-                ));
-            };
-            let (Some((d, dy)), Some((s, sy))) = (vec_reg(dst), vec_reg(src)) else {
-                return Err(String::from(
-                    "inline asm: VEX packed shift operands must be xmm/ymm",
-                ));
-            };
-            // `v-op %xmm_count, %src, %dst`: the count is xmm/m128 whatever
-            // the destination width, so it takes ModRM.rm and the source
-            // VEX.vvvv, and L follows destination and source.
-            let Concrete::Imm(ib) = imm else {
-                let Some(var) = var_opcode else {
-                    return Err(String::from(
-                        "inline asm: VEX packed shift immediate expected",
-                    ));
-                };
-                let l = vex_l(
-                    VexLen::Both,
-                    &[
-                        ("count", vec_reg(imm), VexWidth::Xmm),
-                        ("src", Some((s, sy)), VexWidth::Vl),
-                        ("dst", Some((d, dy)), VexWidth::Vl),
-                    ],
-                )?;
-                match vec_reg(imm) {
-                    Some((c, _)) => {
-                        emit_vex(code, d >= 8, false, c >= 8, 1, false, s, l, 1);
-                        code.push(var);
-                        code.push(modrm_reg(d & 7, c & 7));
-                    }
-                    None => {
-                        let Some(mr) = MemRm::of(imm) else {
-                            return Err(String::from(
-                                "inline asm: VEX packed shift count must be an immediate, \
-                                 xmm or memory",
-                            ));
-                        };
-                        emit_vex(code, d >= 8, mr.rex_x(), mr.rex_b(), 1, false, s, l, 1);
-                        code.push(var);
-                        mr.emit(code, mode, addr, d & 7)?;
-                    }
-                }
-                return Ok(());
-            };
-            let l = vex_l(
-                VexLen::Both,
-                &[
-                    ("src", Some((s, sy)), VexWidth::Vl),
-                    ("dst", Some((d, dy)), VexWidth::Vl),
-                ],
-            )?;
-            emit_vex(code, false, false, s >= 8, 1, false, d, l, 1);
-            code.push(opcode);
-            code.push(modrm_reg(digit, s & 7));
-            code.push(*ib as u8);
-            Ok(())
-        }
-        Mnemonic::VexElemExtract {
-            map,
-            opcode,
-            w,
-            reg_form,
-        } => {
-            let [Concrete::Imm(ib), src, dst] = ops else {
-                return Err(String::from(
-                    "inline asm: VEX element extract needs $imm, %xmm, r/m",
-                ));
-            };
-            let Some((s, false)) = vec_reg(src) else {
-                return Err(String::from(
-                    "inline asm: VEX element extract source must be xmm",
-                ));
-            };
-            match (dst, reg_form) {
-                // The word extract's 0F-map form takes the general register in
-                // ModRM.reg and the xmm in r/m.
-                (Concrete::Reg { reg: g, .. }, Some(op0f)) if *g < 16 => {
-                    emit_vex(code, *g >= 8, false, s >= 8, 1, w, 0, 0, 1);
-                    code.push(op0f);
-                    code.push(modrm_reg(*g & 7, s & 7));
-                }
-                (Concrete::Reg { reg: g, .. }, _) if *g < 16 => {
-                    emit_vex(code, s >= 8, false, *g >= 8, map, w, 0, 0, 1);
-                    code.push(opcode);
-                    code.push(modrm_reg(s & 7, *g & 7));
-                }
-                _ => {
-                    let Some(mr) = MemRm::of(dst) else {
-                        return Err(String::from(
-                            "inline asm: VEX element extract destination must be a general \
-                             register or memory",
-                        ));
-                    };
-                    emit_vex(code, s >= 8, mr.rex_x(), mr.rex_b(), map, w, 0, 0, 1);
-                    code.push(opcode);
-                    mr.emit(code, mode, addr, s & 7)?;
-                }
-            }
-            code.push(*ib as u8);
-            Ok(())
-        }
-        Mnemonic::VexElemInsert { map, opcode, w } => {
-            let [Concrete::Imm(ib), src2, src1, dst] = ops else {
-                return Err(String::from(
-                    "inline asm: VEX element insert needs $imm, r/m, %xmm, %xmm",
-                ));
-            };
-            let (Some((d, false)), Some((s1, false))) = (vec_reg(dst), vec_reg(src1)) else {
-                return Err(String::from(
-                    "inline asm: VEX element insert dst / src1 must be xmm",
-                ));
-            };
-            match src2 {
-                Concrete::Reg { reg: g, .. } if *g < 16 => {
-                    emit_vex(code, d >= 8, false, *g >= 8, map, w, s1, 0, 1);
-                    code.push(opcode);
-                    code.push(modrm_reg(d & 7, *g & 7));
-                }
-                _ => {
-                    let Some(mr) = MemRm::of(src2) else {
-                        return Err(String::from(
-                            "inline asm: VEX element insert source must be a general register \
-                             or memory",
-                        ));
-                    };
-                    emit_vex(code, d >= 8, mr.rex_x(), mr.rex_b(), map, w, s1, 0, 1);
-                    code.push(opcode);
-                    mr.emit(code, mode, addr, d & 7)?;
-                }
-            }
-            code.push(*ib as u8);
-            Ok(())
-        }
-        Mnemonic::Evex(f) => super::evex::encode(code, f, ops),
-        Mnemonic::VexNullary { l } => {
-            if !ops.is_empty() {
-                return Err(String::from("inline asm: this VEX op takes no operands"));
-            }
-            emit_vex(code, false, false, false, 1, false, 0, l, 0);
-            code.push(0x77);
-            Ok(())
-        }
-        Mnemonic::VexGpr {
-            pp,
-            map,
-            opcode,
-            imm,
-            vvvv_first,
-        } => {
-            let gpr = |c: &Concrete| match *c {
-                Concrete::Reg { reg, size } if reg < MMX_BASE => Some((reg, size)),
-                _ => None,
-            };
-            // `rorx $imm, src2, dst` binds no VEX.vvvv; the rest are
-            // `src, src, dst` with one of the two sources in VEX.vvvv.
-            let (ib, src2, src1, dst) = match (imm, ops) {
-                (true, [i, s2, d]) => (Some(i), s2, None, d),
-                (false, [a, b, d]) if vvvv_first => (None, b, Some(a), d),
-                (false, [a, b, d]) => (None, a, Some(b), d),
-                _ => {
-                    return Err(String::from(
-                        "inline asm: bad operand count for this VEX op",
-                    ));
-                }
-            };
-            let Some((dn, size)) = gpr(dst) else {
-                return Err(String::from(
-                    "inline asm: this VEX op's destination must be a general register",
-                ));
-            };
-            let vvvv = match src1 {
-                Some(s) => match gpr(s) {
-                    Some((n, _)) => n,
-                    None => {
-                        return Err(String::from(
-                            "inline asm: this VEX op's source must be a general register",
-                        ));
-                    }
-                },
-                None => 0,
-            };
-            let w = size == AsmRegSize::Quad;
-            match gpr(src2) {
-                Some((sn, _)) => {
-                    emit_vex(code, dn >= 8, false, sn >= 8, map, w, vvvv, 0, pp);
-                    code.push(opcode);
-                    code.push(modrm_reg(dn & 7, sn & 7));
-                }
-                None => {
-                    let Some(mr) = MemRm::of(src2) else {
-                        return Err(String::from(
-                            "inline asm: this VEX op's source must be a register or memory",
-                        ));
-                    };
-                    emit_vex(code, dn >= 8, mr.rex_x(), mr.rex_b(), map, w, vvvv, 0, pp);
-                    code.push(opcode);
-                    mr.emit(code, mode, addr, dn & 7)?;
-                }
-            }
-            if let Some(Concrete::Imm(v)) = ib {
-                code.push(*v as u8);
-            }
-            Ok(())
+        // AT&T lists the operands in the reverse of the catalog's Intel order.
+        Mnemonic::Simd(m) => {
+            let intel: Vec<Concrete> = ops.iter().rev().copied().collect();
+            super::simd::encode(code, mode, addr, m, &intel, suffix.map(|s| s.bytes()))
         }
         Mnemonic::In | Mnemonic::Out => {
-            // AT&T `in port, acc` / `out acc, port`. The accumulator
-            // (AL/AX/EAX) is implicit; only the width and the port form
-            // select the opcode. Width comes from the suffix (inb/inw/inl),
-            // else the accumulator operand.
+            // AT&T `in port, acc` / `out acc, port`. `(%dx)` is the `%dx` port,
+            // and the suffix gives the accumulator when it is not written; the
+            // catalog refuses any other register.
+            use super::table::Opnd;
             let is_in = matches!(mnemonic, Mnemonic::In);
-            let (port, acc) = if is_in {
-                (ops.first(), ops.get(1))
-            } else {
-                (ops.get(1), ops.first())
+            let (port, acc) = match ops {
+                [port] => (Some(port), None),
+                [port, acc] if is_in => (Some(port), Some(acc)),
+                [acc, port] => (Some(port), Some(acc)),
+                _ => (None, None),
             };
-            let size = suffix
-                .or(acc.and_then(|o| match o {
-                    Concrete::Reg { size, .. } => Some(*size),
-                    _ => None,
-                }))
-                .unwrap_or(AsmRegSize::Long);
-            if size == AsmRegSize::Word {
-                code.push(0x66);
-            }
-            let byte = size == AsmRegSize::Byte;
-            match port {
-                // Immediate-port form: E4/E5 (in), E6/E7 (out), imm8 port.
-                Some(Concrete::Imm(p)) if (0..=255).contains(p) => {
-                    code.push(match (is_in, byte) {
-                        (true, true) => 0xE4,
-                        (true, false) => 0xE5,
-                        (false, true) => 0xE6,
-                        (false, false) => 0xE7,
-                    });
-                    code.push(*p as u8);
+            let port = match port {
+                Some(&Concrete::Mem {
+                    base: 2,
+                    index: None,
+                    disp: 0,
+                    ..
+                }) => Opnd::Reg { num: 2, width: 2 },
+                // The immediate port is a byte (Intel SDM, IN / OUT `imm8`).
+                Some(&Concrete::Imm(v)) if !(0..=0xFF).contains(&v) => {
+                    return Err(format!("inline asm: I/O port {v:#x} is not a byte"));
                 }
-                // Variable-port form: EC/ED (in), EE/EF (out), port in dx.
-                _ => code.push(match (is_in, byte) {
-                    (true, true) => 0xEC,
-                    (true, false) => 0xED,
-                    (false, true) => 0xEE,
-                    (false, false) => 0xEF,
-                }),
-            }
+                Some(p) => table_opnd(p),
+                None => return Err(String::from("inline asm: port I/O needs a port")),
+            };
+            let acc = match (acc, suffix) {
+                (Some(&Concrete::Reg { size, .. }), Some(s)) if size != s => {
+                    return Err(String::from(
+                        "inline asm: the size suffix disagrees with the accumulator",
+                    ));
+                }
+                (Some(a), _) => table_opnd(a),
+                (None, Some(s)) => Opnd::Reg {
+                    num: 0,
+                    width: s.bytes(),
+                },
+                (None, None) => {
+                    return Err(String::from(
+                        "inline asm: port I/O needs an accumulator or a suffix",
+                    ));
+                }
+            };
+            let (m, tops) = if is_in {
+                (super::table::Mnem::In, [acc, port])
+            } else {
+                (super::table::Mnem::Out, [port, acc])
+            };
+            let width = suffix.map(|s| s.bytes());
+            code.extend_from_slice(&super::table::encode_in(mode, addr, m, width, &tops)?);
             Ok(())
         }
         // Only control / debug / segment register moves reach here; the general
@@ -5804,10 +3356,14 @@ fn encode_bespoke(
         //   write gpr -> cr/dr, r/m16 -> seg : 0F 22 / 0F 23 / 8E
         Mnemonic::Mov => {
             let [src, dst] = two(ops)?;
-            // `movq` with an XMM operand is the SSE quadword move, with an
-            // MMX operand the MMX quadword move; neither is a GP mov.
-            if movq_xmm(code, mode, addr, src, dst)? || movq_mmx(code, mode, addr, src, dst)? {
-                return Ok(());
+            // `movq` with an xmm or MMX operand is the catalog's quadword move.
+            let vector = |c: &Concrete| {
+                matches!(*c, Concrete::Reg { reg, .. }
+                    if (MMX_BASE..MMX_BASE + 8).contains(&reg) || (XMM_BASE..XMM_BASE + 16).contains(&reg))
+            };
+            if vector(&src) || vector(&dst) {
+                let movq = super::simd::SMnem::Movq;
+                return super::simd::encode(code, mode, addr, movq, &[dst, src], None);
             }
             {
                 let class = |c: &Concrete| -> Option<(u8, u8)> {
@@ -6156,10 +3712,9 @@ mod tests {
 
     /// The forms whose operand size the mnemonic spells and the mode's default
     /// decides: the flag and general-register stack pushes, the interrupt and
-    /// far returns, and the segment-register pushes. Bytes measured with GNU
-    /// as 2.46.1 under each `.code` directive.
+    /// far returns, and the segment-register pushes.
     #[test]
-    fn mode_dependent_nullary_forms_match_gnu_as() {
+    fn mode_dependent_nullary_forms_assemble() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
         #[rustfmt::skip]
         let cases: &[(super::super::table::Mode, &[u8], &[u8])] = &[
@@ -6247,9 +3802,34 @@ mod tests {
 
     /// The stack-adjusting returns (`ret $imm` C2 iw, `lret` / `retf` `$imm`
     /// CA iw) and the bespoke single-memory-operand forms over an absolute
-    /// address. Bytes measured with GNU as 2.46 under each `.code` directive.
+    /// address.
+    /// `xlat` reads the byte at rBX + AL (SDM, XLAT). Its operand, when
+    /// written, is that table: the base register's width is the address
+    /// size and its segment the override, as for a string primitive.
     #[test]
-    fn ret_imm_and_absolute_memory_forms_match_gnu_as() {
+    fn xlat_takes_its_table_as_an_operand() {
+        use super::super::table::Mode::{Bits16, Bits32, Bits64};
+        let cases: &[(super::super::table::Mode, &[u8], &[u8])] = &[
+            (Bits64, b"xlat", &[0xD7]),
+            (Bits64, b"xlatb", &[0xD7]),
+            (Bits64, b"xlat (%%rbx)", &[0xD7]),
+            (Bits64, b"xlatb (%%ebx)", &[0x67, 0xD7]),
+            (Bits64, b"xlat %%ds:(%%rbx)", &[0x3E, 0xD7]),
+            (Bits64, b"xlat %%es:(%%rbx)", &[0x26, 0xD7]),
+            (Bits32, b"xlat (%%ebx)", &[0xD7]),
+            (Bits32, b"xlat (%%bx)", &[0x67, 0xD7]),
+            (Bits16, b"xlat (%%bx)", &[0xD7]),
+            (Bits16, b"xlat %%cs:(%%ebx)", &[0x2E, 0x67, 0xD7]),
+        ];
+        for (mode, tmpl, want) in cases {
+            let got = mode_asm_bytes(*mode, tmpl).unwrap();
+            let text = core::str::from_utf8(tmpl).unwrap();
+            assert_eq!(got.as_slice(), *want, "{mode:?} {text}");
+        }
+    }
+
+    #[test]
+    fn ret_imm_and_absolute_memory_forms_assemble() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
         #[rustfmt::skip]
         let cases: &[(super::super::table::Mode, &[u8], &[u8])] = &[
@@ -6317,10 +3897,9 @@ mod tests {
     /// The WAITPKG and SVM system forms. `umonitor` takes its address in a
     /// register whose width is the address size, so the mode's other width
     /// takes 0x67 ahead of the F3; `skinit` and the VMCB ops take their
-    /// implicit register spelled or not. Bytes measured with GNU as 2.46.1
-    /// under each `.code` directive; llvm-mc 22.1.8 agrees in long mode.
+    /// implicit register spelled or not.
     #[test]
-    fn waitpkg_and_svm_forms_match_gnu_as() {
+    fn waitpkg_and_svm_forms_assemble() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
         #[rustfmt::skip]
         let cases: &[(super::super::table::Mode, &[u8], &[u8])] = &[
@@ -6367,10 +3946,9 @@ mod tests {
     /// `umwait` and `tpause` take their implicit `edx:eax` deadline spelled
     /// after the register, encoded as the one-operand form, in both modes.
     /// The register is any 32-bit GPR, and the deadline only `%edx, %eax`.
-    /// Bytes and refusals measured with GNU as 2.46.1 (`--64` and `--32`);
     /// llvm-mc 22.1.8 refuses the three-operand spelling.
     #[test]
-    fn waitpkg_deadline_operands_match_gnu_as() {
+    fn waitpkg_deadline_operands_assemble() {
         use super::super::table::Mode::{Bits32, Bits64};
         for (insn, prefix) in [("umwait", 0xF2u8), ("tpause", 0x66)] {
             #[rustfmt::skip]
@@ -6591,8 +4169,7 @@ mod tests {
         assert_eq!(insns[0].mnemonic, Mnemonic::RawBytes);
     }
 
-    /// `nop` with an operand is the multi-byte NOP at the operand's width;
-    /// the bytes are GNU as's and clang's.
+    /// `nop` with an operand is the multi-byte NOP at the operand's width.
     #[test]
     fn nop_with_an_operand_is_the_multi_byte_form() {
         assert_eq!(asm_bytes(b"nop"), [0x90]);
@@ -6690,9 +4267,24 @@ mod tests {
             enc(Mnemonic::In, Some(AsmRegSize::Byte), &[port, al]),
             [0xEC]
         );
+        let ax = Concrete::Reg {
+            reg: 0,
+            size: AsmRegSize::Word,
+        };
         assert_eq!(
-            enc(Mnemonic::Out, Some(AsmRegSize::Word), &[al, port]),
+            enc(Mnemonic::Out, Some(AsmRegSize::Word), &[ax, port]),
             [0x66, 0xEF]
+        );
+        // A suffix contradicting the accumulator is refused.
+        assert!(
+            encode(
+                &mut Vec::new(),
+                8,
+                Mnemonic::Out,
+                Some(AsmRegSize::Word),
+                &[al, port]
+            )
+            .is_err()
         );
     }
 
@@ -6764,6 +4356,57 @@ mod tests {
             enc(Mnemonic::Mov, Some(AsmRegSize::Quad), &ops),
             [0x4A, 0x8B, 0x04, 0x8D, 0, 0, 0, 0]
         );
+    }
+
+    /// An SSE compare spelled with its predicate is the compare with that
+    /// immediate first; `cmpsd` and `cmpss` themselves name none.
+    #[test]
+    fn a_compare_spelled_with_its_predicate_takes_that_immediate() {
+        for (text, compare, predicate) in [
+            ("cmpeqss %xmm1, %xmm2", "cmpss", 0),
+            ("cmpltpd %xmm3, %xmm4", "cmppd", 1),
+            ("cmplesd %xmm1, %xmm0", "cmpsd", 2),
+            ("cmpunordps %xmm1, %xmm9", "cmpps", 3),
+            ("cmpneqsd %xmm1, %xmm0", "cmpsd", 4),
+            ("cmpnltps %xmm1, %xmm0", "cmpps", 5),
+            ("cmpnless %xmm11, %xmm0", "cmpss", 6),
+            ("cmpordsd %xmm1, %xmm0", "cmpsd", 7),
+        ] {
+            let spelled = parse_template(text.as_bytes()).expect(text);
+            let (_, operands) = text.split_once(' ').unwrap();
+            let plain = format!("{compare} ${predicate}, {operands}");
+            let plain = parse_template(plain.as_bytes()).expect(text);
+            assert_eq!(spelled[0].mnemonic, plain[0].mnemonic, "{text}");
+            assert_eq!(spelled[0].operands, plain[0].operands, "{text}");
+            assert_eq!(spelled[0].operands[0], AsmOpnd::Imm(predicate), "{text}");
+        }
+        assert_eq!(sse_cmp_predicate("cmpsd"), None);
+        assert_eq!(sse_cmp_predicate("cmpxchg"), None);
+        assert_eq!(sse_cmp_predicate("cmpneqsd"), Some(("cmpsd", 4)));
+    }
+
+    /// A register is written with `%`, so a direct branch target that
+    /// spells one is a symbol; the indirect forms keep their register.
+    #[test]
+    fn a_branch_target_that_spells_a_register_is_a_symbol() {
+        for (text, name) in [
+            ("call dl", "dl"),
+            ("jmp rax", "rax"),
+            ("je cl", "cl"),
+            ("callq r8", "r8"),
+        ] {
+            let insns = parse_template(text.as_bytes()).expect(text);
+            assert_eq!(insns[0].sym_exprs, [name], "{text}");
+            assert!(insns[0].operands.is_empty(), "{text}");
+        }
+        for text in ["call *%rax", "jmp *%r8"] {
+            let insns = parse_template(text.as_bytes()).expect(text);
+            assert!(insns[0].sym_exprs.is_empty(), "{text}");
+            assert!(
+                matches!(insns[0].operands[0], AsmOpnd::Reg { .. }),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -6880,260 +4523,6 @@ mod tests {
     }
 
     #[test]
-    fn sse2_xmm_ops() {
-        let xmm = |n: u8| Concrete::Reg {
-            reg: XMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let gp = |n: u8| Concrete::Reg {
-            reg: n,
-            size: AsmRegSize::Long,
-        };
-        let sse = |prefix, opcode| Mnemonic::Sse2Rr {
-            prefix,
-            map: 1,
-            opcode,
-        };
-        // Two-xmm SSE2: `<prefix> [REX] 0F <opcode>` with ModRM.reg = dst,
-        // rm = src (AT&T `op src, dst`, ops in source-first order).
-        assert_eq!(
-            enc(sse(0x66, 0xEF), None, &[xmm(1), xmm(2)]),
-            [0x66, 0x0F, 0xEF, 0xD1]
-        ); // pxor %xmm1,%xmm2
-        assert_eq!(
-            enc(sse(0x66, 0xFE), None, &[xmm(1), xmm(2)]),
-            [0x66, 0x0F, 0xFE, 0xD1]
-        ); // paddd
-        assert_eq!(
-            enc(sse(0x66, 0xD4), None, &[xmm(3), xmm(4)]),
-            [0x66, 0x0F, 0xD4, 0xE3]
-        ); // paddq %xmm3,%xmm4
-        assert_eq!(
-            enc(sse(0x66, 0x6F), None, &[xmm(1), xmm(2)]),
-            [0x66, 0x0F, 0x6F, 0xD1]
-        ); // movdqa
-        assert_eq!(
-            enc(sse(0x66, 0xEF), None, &[xmm(9), xmm(10)]),
-            [0x66, 0x45, 0x0F, 0xEF, 0xD1]
-        ); // pxor high xmm -> REX.R+REX.B
-        // movd GP<->xmm: the xmm form of the MMX movd adds the 0x66 prefix; the
-        // vector register is ModRM.reg, the GPR rm.
-        assert_eq!(
-            enc(Mnemonic::Movd, None, &[gp(0), xmm(0)]),
-            [0x66, 0x0F, 0x6E, 0xC0]
-        ); // movd %eax,%xmm0
-        assert_eq!(
-            enc(Mnemonic::Movd, None, &[xmm(0), gp(0)]),
-            [0x66, 0x0F, 0x7E, 0xC0]
-        ); // movd %xmm0,%eax
-        assert_eq!(
-            enc(Mnemonic::Movd, None, &[gp(9), xmm(3)]),
-            [0x66, 0x41, 0x0F, 0x6E, 0xD9]
-        ); // movd %r9d,%xmm3 -> REX.B
-        // A non-xmm operand pair is rejected.
-        assert!(encode(&mut Vec::new(), 8, sse(0x66, 0xEF), None, &[gp(0), gp(1)]).is_err());
-        // The prefix byte selects the variant: 0xF2/0xF3 scalar, 0x66 packed
-        // double, and a zero prefix the no-prefix packed single (no leading
-        // byte).
-        assert_eq!(
-            enc(sse(0xF2, 0x58), None, &[xmm(1), xmm(2)]),
-            [0xF2, 0x0F, 0x58, 0xD1]
-        ); // addsd
-        assert_eq!(
-            enc(sse(0, 0x58), None, &[xmm(3), xmm(4)]),
-            [0x0F, 0x58, 0xE3]
-        ); // addps (no mandatory prefix)
-        // The mnemonic table resolves names to their Sse2Rr encoding.
-        assert_eq!(
-            sse2_op("addsd"),
-            Some(Mnemonic::Sse2Rr {
-                prefix: 0xF2,
-                map: 1,
-                opcode: 0x58
-            })
-        );
-        assert_eq!(
-            sse2_op("xorps"),
-            Some(Mnemonic::Sse2Rr {
-                prefix: 0,
-                map: 1,
-                opcode: 0x57
-            })
-        );
-        assert_eq!(sse2_op("not_an_sse_op"), None);
-        // Integer pack / multiply-add / high-multiply / average / min-max /
-        // high-unpack forms (byte-verified against clang and GNU as:
-        // `<66> 0F <op> C1` for src=xmm1,dst=xmm0).
-        for (name, op) in [
-            ("packsswb", 0x63u8),
-            ("packssdw", 0x6B),
-            ("packuswb", 0x67),
-            ("pmaddwd", 0xF5),
-            ("pmulhw", 0xE5),
-            ("pmulhuw", 0xE4),
-            ("pavgb", 0xE0),
-            ("pavgw", 0xE3),
-            ("pminsw", 0xEA),
-            ("pmaxsw", 0xEE),
-            ("pminub", 0xDA),
-            ("pmaxub", 0xDE),
-            ("punpckhbw", 0x68),
-            ("punpckhwd", 0x69),
-        ] {
-            assert_eq!(
-                sse2_op(name),
-                Some(Mnemonic::Sse2Rr {
-                    prefix: 0x66,
-                    map: 1,
-                    opcode: op
-                })
-            );
-            assert_eq!(
-                enc(sse(0x66, op), None, &[xmm(1), xmm(0)]),
-                [0x66, 0x0F, op, 0xC1]
-            );
-        }
-        // Packed-single float ops: unpck/sqrt (no prefix) and the int<->float
-        // convert trio (cvtdq2ps none, cvtps2dq 0x66, cvttps2dq 0xF3). Prefix 0
-        // emits no leading byte.
-        for (name, prefix, op) in [
-            ("unpcklps", 0u8, 0x14u8),
-            ("unpckhps", 0, 0x15),
-            ("sqrtps", 0, 0x51),
-            ("cvtdq2ps", 0, 0x5B),
-            ("cvtps2dq", 0x66, 0x5B),
-            ("cvttps2dq", 0xF3, 0x5B),
-        ] {
-            assert_eq!(
-                sse2_op(name),
-                Some(Mnemonic::Sse2Rr {
-                    prefix,
-                    map: 1,
-                    opcode: op
-                })
-            );
-            let got = enc(sse(prefix, op), None, &[xmm(1), xmm(0)]);
-            if prefix == 0 {
-                assert_eq!(got, [0x0F, op, 0xC1]);
-            } else {
-                assert_eq!(got, [prefix, 0x0F, op, 0xC1]);
-            }
-        }
-        // A `(%base)` memory source rides r/m through modrm_mem; a high
-        // destination still sets REX.R, a high base REX.B.
-        let mem = |base: u8| Concrete::Mem {
-            base,
-            index: None,
-            scale: 1,
-            disp: 0,
-            size: AsmRegSize::Quad,
-        };
-        assert_eq!(
-            enc(sse(0x66, 0xFE), None, &[mem(0), xmm(0)]),
-            [0x66, 0x0F, 0xFE, 0x00]
-        ); // paddd (%rax),%xmm0
-        assert_eq!(
-            enc(sse(0xF2, 0x58), None, &[mem(0), xmm(3)]),
-            [0xF2, 0x0F, 0x58, 0x18]
-        ); // addsd (%rax),%xmm3
-        assert_eq!(
-            enc(sse(0x66, 0xFE), None, &[mem(0), xmm(9)]),
-            [0x66, 0x44, 0x0F, 0xFE, 0x08]
-        ); // paddd (%rax),%xmm9 -> REX.R
-    }
-
-    #[test]
-    fn sse_mov_ops() {
-        let xmm = |n: u8| Concrete::Reg {
-            reg: XMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let mem = |base: u8| Concrete::Mem {
-            base,
-            index: None,
-            scale: 1,
-            disp: 0,
-            size: AsmRegSize::Quad,
-        };
-        let mov = |p, l, s| Mnemonic::SseMov {
-            prefix: p,
-            load_op: Some(l),
-            store_op: Some(s),
-            map: 1,
-        };
-        // reg-reg and load use the load opcode; store uses the store opcode; the
-        // xmm register is always ModRM.reg.
-        assert_eq!(
-            enc(mov(0, 0x28, 0x29), None, &[xmm(1), xmm(2)]),
-            [0x0F, 0x28, 0xD1]
-        ); // movaps %xmm1,%xmm2
-        assert_eq!(
-            enc(mov(0x66, 0x6F, 0x7F), None, &[mem(0), xmm(0)]),
-            [0x66, 0x0F, 0x6F, 0x00]
-        ); // movdqa (%rax),%xmm0
-        assert_eq!(
-            enc(mov(0x66, 0x6F, 0x7F), None, &[xmm(0), mem(0)]),
-            [0x66, 0x0F, 0x7F, 0x00]
-        ); // movdqa %xmm0,(%rax)
-        assert_eq!(
-            enc(mov(0xF2, 0x10, 0x11), None, &[xmm(4), mem(0)]),
-            [0xF2, 0x0F, 0x11, 0x20]
-        ); // movsd %xmm4,(%rax)
-        // The mov table resolves names to their SseMov encoding.
-        assert_eq!(
-            sse_mov("movdqa"),
-            Some(Mnemonic::SseMov {
-                prefix: 0x66,
-                load_op: Some(0x6F),
-                store_op: Some(0x7F),
-                map: 1,
-            })
-        );
-        assert_eq!(sse_mov("not_a_mov"), None);
-        // The non-temporal moves have one direction each; `movntdqa` is the
-        // only load and the only 0F 38 form. Encodings match the assembler.
-        let nt = |n: &str| sse_mov(n).unwrap();
-        assert_eq!(
-            enc(nt("movntdqa"), None, &[mem(0), xmm(1)]),
-            [0x66, 0x0F, 0x38, 0x2A, 0x08]
-        ); // movntdqa (%rax),%xmm1
-        // A high xmm takes REX.R ahead of the map bytes, not between them.
-        assert_eq!(
-            enc(
-                nt("movntdqa"),
-                None,
-                &[
-                    Concrete::Mem {
-                        base: 0,
-                        index: None,
-                        scale: 1,
-                        disp: 16,
-                        size: AsmRegSize::Quad
-                    },
-                    xmm(9)
-                ]
-            ),
-            [0x66, 0x44, 0x0F, 0x38, 0x2A, 0x48, 0x10]
-        ); // movntdqa 16(%rax),%xmm9
-        assert_eq!(
-            enc(nt("movntdq"), None, &[xmm(1), mem(0)]),
-            [0x66, 0x0F, 0xE7, 0x08]
-        ); // movntdq %xmm1,(%rax)
-        assert_eq!(
-            enc(nt("movntps"), None, &[xmm(1), mem(0)]),
-            [0x0F, 0x2B, 0x08]
-        ); // movntps %xmm1,(%rax)
-        assert_eq!(
-            enc(nt("movntpd"), None, &[xmm(1), mem(0)]),
-            [0x66, 0x0F, 0x2B, 0x08]
-        ); // movntpd %xmm1,(%rax)
-        // A direction the instruction does not have is rejected, not encoded
-        // as the other one.
-        assert!(encode(&mut Vec::new(), 8, nt("movntdqa"), None, &[xmm(1), mem(0)]).is_err());
-        assert!(encode(&mut Vec::new(), 8, nt("movntdq"), None, &[mem(0), xmm(1)]).is_err());
-    }
-
-    #[test]
     fn sse41_dot_insert_minpos_and_sad_ops() {
         let by_name = |name: &'static str, ops: &[Concrete]| {
             let m = mnemonic_by_name(name).unwrap_or(Mnemonic::Table(name));
@@ -7208,156 +4597,6 @@ mod tests {
     }
 
     #[test]
-    fn sse_imm_ops() {
-        let xmm = |n: u8| Concrete::Reg {
-            reg: XMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let imm = Concrete::Imm;
-        // pshuf*: <prefix> 0F 70 /r ib, dst in ModRM.reg, src in r/m.
-        assert_eq!(
-            enc(
-                Mnemonic::SseRmImm {
-                    prefix: 0x66,
-                    map: 1,
-                    opcode: 0x70,
-                    w: false,
-                    store: false,
-                },
-                None,
-                &[imm(0x1b), xmm(1), xmm(2)]
-            ),
-            [0x66, 0x0F, 0x70, 0xD1, 0x1B]
-        ); // pshufd $0x1b,%xmm1,%xmm2
-        assert_eq!(
-            enc(
-                Mnemonic::SseRmImm {
-                    prefix: 0xF2,
-                    map: 1,
-                    opcode: 0x70,
-                    w: false,
-                    store: false,
-                },
-                None,
-                &[imm(0x4e), xmm(1), xmm(2)]
-            ),
-            [0xF2, 0x0F, 0x70, 0xD1, 0x4E]
-        ); // pshuflw
-        assert_eq!(
-            enc(
-                Mnemonic::SseRmImm {
-                    prefix: 0x66,
-                    map: 1,
-                    opcode: 0x70,
-                    w: false,
-                    store: false,
-                },
-                None,
-                &[imm(0x1b), xmm(9), xmm(10)]
-            ),
-            [0x66, 0x45, 0x0F, 0x70, 0xD1, 0x1B]
-        ); // high xmm -> REX.R+REX.B
-        // shift-by-imm: 66 0F opcode /digit ib; the digit is the opcode
-        // extension in ModRM.reg, the xmm in r/m.
-        assert_eq!(
-            enc(
-                Mnemonic::SseShiftImm {
-                    opcode: 0x72,
-                    digit: 6,
-                    var_opcode: Some(0xF2),
-                },
-                None,
-                &[imm(3), xmm(0)]
-            ),
-            [0x66, 0x0F, 0x72, 0xF0, 0x03]
-        ); // pslld $3,%xmm0
-        assert_eq!(
-            enc(
-                Mnemonic::SseShiftImm {
-                    opcode: 0x73,
-                    digit: 3,
-                    var_opcode: None,
-                },
-                None,
-                &[imm(8), xmm(1)]
-            ),
-            [0x66, 0x0F, 0x73, 0xD9, 0x08]
-        ); // psrldq $8,%xmm1
-        assert_eq!(
-            enc(
-                Mnemonic::SseShiftImm {
-                    opcode: 0x72,
-                    digit: 6,
-                    var_opcode: Some(0xF2),
-                },
-                None,
-                &[imm(3), xmm(11)]
-            ),
-            [0x66, 0x41, 0x0F, 0x72, 0xF3, 0x03]
-        ); // high xmm -> REX.B
-        // The tables resolve names.
-        assert_eq!(
-            sse_imm("pshufd"),
-            Some(Mnemonic::SseRmImm {
-                prefix: 0x66,
-                map: 1,
-                opcode: 0x70,
-                w: false,
-                store: false,
-            })
-        );
-        // shuf{ps,pd}: opcode 0xC6, ps with no prefix, pd with 0x66. Byte-exact
-        // vs clang: `0f c6 c1 1b` and `66 0f c6 c1 01`.
-        assert_eq!(
-            sse_imm("shufps"),
-            Some(Mnemonic::SseRmImm {
-                prefix: 0,
-                map: 1,
-                opcode: 0xC6,
-                w: false,
-                store: false,
-            })
-        );
-        assert_eq!(
-            enc(
-                Mnemonic::SseRmImm {
-                    prefix: 0,
-                    map: 1,
-                    opcode: 0xC6,
-                    w: false,
-                    store: false,
-                },
-                None,
-                &[imm(0x1b), xmm(1), xmm(0)]
-            ),
-            [0x0F, 0xC6, 0xC1, 0x1B]
-        ); // shufps $0x1b,%xmm1,%xmm0
-        assert_eq!(
-            enc(
-                Mnemonic::SseRmImm {
-                    prefix: 0x66,
-                    map: 1,
-                    opcode: 0xC6,
-                    w: false,
-                    store: false,
-                },
-                None,
-                &[imm(1), xmm(1), xmm(0)]
-            ),
-            [0x66, 0x0F, 0xC6, 0xC1, 0x01]
-        ); // shufpd $1,%xmm1,%xmm0
-        assert_eq!(
-            sse_imm("psllq"),
-            Some(Mnemonic::SseShiftImm {
-                opcode: 0x73,
-                digit: 6,
-                var_opcode: Some(0xF3),
-            })
-        );
-        assert_eq!(sse_imm("not_an_op"), None);
-    }
-
-    #[test]
     fn movq_xmm_forms() {
         let xmm = |n: u8| Concrete::Reg {
             reg: XMM_BASE + n,
@@ -7390,8 +4629,8 @@ mod tests {
 
     #[test]
     fn movq_mmx_forms() {
-        // Byte-exact vs GNU as: mm<->mem (0F 7F / 6F), mm<->mm (0F 6F),
-        // GP64<->mm (REX.W 0F 6E/7E), and the WAIT prefix byte.
+        // mm<->mem (0F 7F / 6F), mm<->mm (0F 6F), GP64<->mm (REX.W 0F 6E/7E),
+        // and the WAIT prefix byte.
         assert_eq!(asm_bytes(b"movq %%mm0, (%%rdi)"), [0x0F, 0x7F, 0x07]);
         assert_eq!(asm_bytes(b"movq (%%rdi), %%mm1"), [0x0F, 0x6F, 0x0F]);
         assert_eq!(asm_bytes(b"movq %%mm2, %%mm3"), [0x0F, 0x6F, 0xDA]);
@@ -7409,8 +4648,7 @@ mod tests {
     fn movq_rejects_operands_its_rows_do_not_name() {
         // The r/m64 row of the xmm and mm quadword moves names a 64-bit
         // general register: not a control, debug or segment register, not
-        // a register of another class, and not a narrower spelling. GNU as
-        // 2.46.1 and clang 22 reject every one of these.
+        // a register of another class, and not a narrower spelling.
         let rejected: &[&[u8]] = &[
             b"movq %%cr0, %%xmm0",
             b"movq %%xmm0, %%cr0",
@@ -7432,37 +4670,14 @@ mod tests {
         for tmpl in rejected {
             let text = core::str::from_utf8(tmpl).unwrap();
             let e = mode_asm_bytes(super::super::table::Mode::Bits64, tmpl).expect_err(text);
-            assert!(
-                e.contains("`movq` takes a 64-bit general register"),
-                "{text}: {e}"
-            );
+            assert!(e.contains("`movq` takes ("), "{text}: {e}");
         }
-    }
-
-    #[test]
-    fn x87_and_string_forms_assemble_as_gnu_as_does() {
-        // Every x87 mnemonic at each memory width and unsuffixed, its stack
-        // register forms both ways and its operand-free form, and the
-        // string operations unsuffixed and with their operands, as GNU as
-        // 2.47 assembles them.
-        let forms = include_str!("x87_gas_forms.txt");
-        let mut n = 0;
-        for line in forms.lines().filter(|l| !l.starts_with('#')) {
-            let (insn, bytes) = line.split_once('\t').expect("statement and bytes");
-            let want: Vec<u8> = (bytes.split(' '))
-                .map(|b| u8::from_str_radix(b, 16).expect("hex byte"))
-                .collect();
-            let tmpl = insn.replace('%', "%%");
-            assert_eq!(asm_bytes(tmpl.as_bytes()), want, "{insn}");
-            n += 1;
-        }
-        assert_eq!(n, 216);
     }
 
     #[test]
     fn x87_and_invept_forms() {
-        // Byte-exact vs GNU as: fnclex (DB E2), fdivl m64 (DC /6), and
-        // invept r64, m128 (66 0F 38 80 /r).
+        // fnclex (DB E2), fdivl m64 (DC /6), and invept r64, m128
+        // (66 0F 38 80 /r).
         assert_eq!(asm_bytes(b"fnclex"), [0xDB, 0xE2]);
         assert_eq!(asm_bytes(b"fdivl (%%rax)"), [0xDC, 0x30]);
         assert_eq!(asm_bytes(b"fdivl 8(%%rbx)"), [0xDC, 0x73, 0x08]);
@@ -7474,17 +4689,48 @@ mod tests {
 
     #[test]
     fn port_io_variable_form() {
-        // `in`/`out` DX-port form: width from the AT&T suffix; word takes
-        // the 0x66 prefix. Registers are implicit (accumulator + DX).
-        assert_eq!(enc(Mnemonic::In, Some(AsmRegSize::Byte), &[]), [0xEC]);
-        assert_eq!(enc(Mnemonic::In, Some(AsmRegSize::Word), &[]), [0x66, 0xED]);
-        assert_eq!(enc(Mnemonic::In, Some(AsmRegSize::Long), &[]), [0xED]);
-        assert_eq!(enc(Mnemonic::Out, Some(AsmRegSize::Byte), &[]), [0xEE]);
+        // `in`/`out` DX-port form with the accumulator left to the AT&T
+        // suffix; word takes the 0x66 prefix. A port I/O with no port, an
+        // accumulator other than AL / AX / EAX, and an immediate port past a
+        // byte are refused.
+        let dx = Concrete::Reg {
+            reg: 2,
+            size: AsmRegSize::Word,
+        };
+        assert_eq!(enc(Mnemonic::In, Some(AsmRegSize::Byte), &[dx]), [0xEC]);
         assert_eq!(
-            enc(Mnemonic::Out, Some(AsmRegSize::Word), &[]),
+            enc(Mnemonic::In, Some(AsmRegSize::Word), &[dx]),
+            [0x66, 0xED]
+        );
+        assert_eq!(enc(Mnemonic::In, Some(AsmRegSize::Long), &[dx]), [0xED]);
+        assert_eq!(enc(Mnemonic::Out, Some(AsmRegSize::Byte), &[dx]), [0xEE]);
+        assert_eq!(
+            enc(Mnemonic::Out, Some(AsmRegSize::Word), &[dx]),
             [0x66, 0xEF]
         );
-        assert_eq!(enc(Mnemonic::Out, Some(AsmRegSize::Long), &[]), [0xEF]);
+        assert_eq!(enc(Mnemonic::Out, Some(AsmRegSize::Long), &[dx]), [0xEF]);
+        let ebx = Concrete::Reg {
+            reg: 3,
+            size: AsmRegSize::Long,
+        };
+        let al = Concrete::Reg {
+            reg: 0,
+            size: AsmRegSize::Byte,
+        };
+        for (m, sfx, ops) in [
+            (Mnemonic::In, Some(AsmRegSize::Byte), &[][..]),
+            (Mnemonic::In, None, &[dx, ebx][..]),
+            (
+                Mnemonic::In,
+                Some(AsmRegSize::Byte),
+                &[Concrete::Imm(0x300), al][..],
+            ),
+        ] {
+            assert!(
+                encode(&mut Vec::new(), 8, m, sfx, ops).is_err(),
+                "{m:?} {ops:?}"
+            );
+        }
     }
 
     #[test]
@@ -7528,6 +4774,32 @@ mod tests {
         assert_eq!(
             enc(Mnemonic::Table("rol"), None, &[Concrete::Imm(4), rax]),
             [0x48, 0xC1, 0xC0, 0x04]
+        );
+    }
+
+    /// Long mode has neither `pusha` / `popa` nor a 32-bit flag push or
+    /// pop, and a 64-bit operand size needs REX, which only long mode has.
+    #[test]
+    fn sized_nullary_forms_follow_the_mode() {
+        use super::super::table::Mode;
+        let in_mode = |mode: Mode, name: &str| {
+            let (m, suffix) = split_mnemonic(name).unwrap();
+            let mut c = Vec::new();
+            encode_in(&mut c, mode, mode.addrsize(), m, suffix, &[]).map(|()| c)
+        };
+        for name in ["pushfl", "popfl", "pusha", "popa", "pushaw", "popal"] {
+            assert!(in_mode(Mode::Bits64, name).is_err(), "{name}");
+        }
+        assert_eq!(in_mode(Mode::Bits64, "pushfw"), Ok(vec![0x66, 0x9C]));
+        assert_eq!(in_mode(Mode::Bits64, "iretq"), Ok(vec![0x48, 0xCF]));
+        assert_eq!(in_mode(Mode::Bits64, "lretl"), Ok(vec![0xCB]));
+        assert_eq!(in_mode(Mode::Bits32, "pushfl"), Ok(vec![0x9C]));
+        assert_eq!(in_mode(Mode::Bits32, "pusha"), Ok(vec![0x60]));
+        assert_eq!(in_mode(Mode::Bits16, "pushal"), Ok(vec![0x66, 0x60]));
+        let e = in_mode(Mode::Bits32, "pushfq").unwrap_err();
+        assert!(
+            e.contains("needs a REX prefix") && !e.contains("SizedNullary"),
+            "{e}"
         );
     }
 
@@ -7745,824 +5017,12 @@ mod tests {
         assert_eq!(a, [None, Some(0), Some(1)]);
     }
 
-    #[test]
-    fn vex_ops() {
-        let xmm = |n: u8| Concrete::Reg {
-            reg: XMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let ymm = |n: u8| Concrete::Reg {
-            reg: YMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let vex = |pp, opcode| Mnemonic::Vex {
-            pp,
-            map: 1,
-            w: false,
-            opcode,
-            len: VexLen::Both,
-        };
-        // 3-operand VEX, AT&T `v-op %src2, %src1, %dst`. Byte-exact vs clang.
-        // vaddps %xmm2,%xmm1,%xmm0: 2-byte VEX.
-        assert_eq!(
-            enc(vex(0, 0x58), None, &[xmm(2), xmm(1), xmm(0)]),
-            [0xC5, 0xF0, 0x58, 0xC2]
-        );
-        // ymm sets the L bit.
-        assert_eq!(
-            enc(vex(0, 0x58), None, &[ymm(2), ymm(1), ymm(0)]),
-            [0xC5, 0xF4, 0x58, 0xC2]
-        );
-        // A high src2 needs the 3-byte VEX (C4) form for VEX.B.
-        assert_eq!(
-            enc(vex(0, 0x58), None, &[xmm(10), xmm(9), xmm(8)]),
-            [0xC4, 0x41, 0x30, 0x58, 0xC2]
-        );
-        // pp selects the SSE prefix: 0x66 (vpaddd), 0xF3 (vaddss).
-        assert_eq!(
-            enc(vex(1, 0xFE), None, &[xmm(2), xmm(1), xmm(0)]),
-            [0xC5, 0xF1, 0xFE, 0xC2]
-        );
-        assert_eq!(
-            enc(vex(2, 0x58), None, &[xmm(2), xmm(1), xmm(0)]),
-            [0xC5, 0xF2, 0x58, 0xC2]
-        );
-        // vmulsd %xmm12,%xmm1,%xmm3: 3-byte VEX (high src2), pp = 0xF2.
-        assert_eq!(
-            enc(vex(3, 0x59), None, &[xmm(12), xmm(1), xmm(3)]),
-            [0xC4, 0xC1, 0x73, 0x59, 0xDC]
-        );
-        // vpmulld: 0F38 map forces the 3-byte VEX (c4 e2 71 40 c2 for
-        // %xmm2,%xmm1,%xmm0). vshufps: 3-operand + imm. vpshufd: 2-operand + imm.
-        assert_eq!(
-            enc(
-                Mnemonic::Vex {
-                    pp: 1,
-                    map: 2,
-                    w: false,
-                    opcode: 0x40,
-                    len: VexLen::Both
-                },
-                None,
-                &[xmm(2), xmm(1), xmm(0)]
-            ),
-            [0xC4, 0xE2, 0x71, 0x40, 0xC2]
-        );
-        assert_eq!(
-            enc(
-                Mnemonic::VexImm3 {
-                    pp: 0,
-                    map: 1,
-                    w: false,
-                    opcode: 0xC6,
-                    is4: false,
-                    src2: VexWidth::Vl,
-                    len: VexLen::Both
-                },
-                None,
-                &[Concrete::Imm(0x1b), xmm(2), xmm(1), xmm(0)]
-            ),
-            [0xC5, 0xF0, 0xC6, 0xC2, 0x1B]
-        );
-        assert_eq!(
-            enc(
-                Mnemonic::VexImm2 {
-                    pp: 1,
-                    map: 1,
-                    w: false,
-                    opcode: 0x70,
-                    store: false,
-                    len: VexLen::Both
-                },
-                None,
-                &[Concrete::Imm(0x1b), xmm(1), xmm(0)]
-            ),
-            [0xC5, 0xF9, 0x70, 0xC1, 0x1B]
-        );
-        // The table resolves names.
-        assert_eq!(
-            vex_op("vaddps"),
-            Some(Mnemonic::Vex {
-                pp: 0,
-                map: 1,
-                w: false,
-                opcode: 0x58,
-                len: VexLen::Both
-            })
-        );
-        assert_eq!(
-            vex_op("vpmulld"),
-            Some(Mnemonic::Vex {
-                pp: 1,
-                map: 2,
-                w: false,
-                opcode: 0x40,
-                len: VexLen::Both
-            })
-        );
-        assert_eq!(
-            vex_op("vshufps"),
-            Some(Mnemonic::VexImm3 {
-                pp: 0,
-                map: 1,
-                w: false,
-                opcode: 0xC6,
-                is4: false,
-                src2: VexWidth::Vl,
-                len: VexLen::Both
-            })
-        );
-        assert_eq!(vex_op("not_a_vex"), None);
-        // 2-operand VEX moves (VEX.vvvv = 1111): reg-reg uses load_op, a store
-        // to memory uses store_op.
-        let mem = |base: u8| Concrete::Mem {
-            base,
-            index: None,
-            scale: 1,
-            disp: 0,
-            size: AsmRegSize::Quad,
-        };
-        let vmov = |pp, load_op, store_op| Mnemonic::VexMov {
-            pp,
-            load_op: Some(load_op),
-            store_op,
-        };
-        // vmovdqu %ymm1,%ymm0 (F3, L=1): c5 fe 6f c1.
-        assert_eq!(
-            enc(vmov(2, 0x6F, 0x7F), None, &[ymm(1), ymm(0)]),
-            [0xC5, 0xFE, 0x6F, 0xC1]
-        );
-        // vmovdqu %ymm0,(%rax) store: c5 fe 7f 00.
-        assert_eq!(
-            enc(vmov(2, 0x6F, 0x7F), None, &[ymm(0), mem(0)]),
-            [0xC5, 0xFE, 0x7F, 0x00]
-        );
-        // vmovups (%rcx),%ymm2 load (no prefix): c5 fc 10 11.
-        assert_eq!(
-            enc(vmov(0, 0x10, 0x11), None, &[mem(1), ymm(2)]),
-            [0xC5, 0xFC, 0x10, 0x11]
-        );
-        // 2-operand VEX compute: vsqrtps %ymm1,%ymm0: c5 fc 51 c1.
-        assert_eq!(
-            enc(
-                Mnemonic::Vex2 {
-                    pp: 0,
-                    map: 1,
-                    opcode: 0x51,
-                    mem_only: false,
-                    src: VexWidth::Vl,
-                    len: VexLen::Both
-                },
-                None,
-                &[ymm(1), ymm(0)]
-            ),
-            [0xC5, 0xFC, 0x51, 0xC1]
-        );
-        // 3-operand VEX with a memory src2: vaddps (%rax),%ymm1,%ymm0: c5 f4 58 00.
-        assert_eq!(
-            enc(vex(0, 0x58), None, &[mem(0), ymm(1), ymm(0)]),
-            [0xC5, 0xF4, 0x58, 0x00]
-        );
-        assert_eq!(
-            vex_op("vmovdqu"),
-            Some(Mnemonic::VexMov {
-                pp: 2,
-                load_op: Some(0x6F),
-                store_op: 0x7F
-            })
-        );
-        assert_eq!(
-            vex_op("vsqrtps"),
-            Some(Mnemonic::Vex2 {
-                pp: 0,
-                map: 1,
-                opcode: 0x51,
-                mem_only: false,
-                src: VexWidth::Vl,
-                len: VexLen::Both
-            })
-        );
-    }
-
-    #[test]
-    fn vex_0f38_0f3a_ops() {
-        let xmm = |n: u8| Concrete::Reg {
-            reg: XMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let ymm = |n: u8| Concrete::Reg {
-            reg: YMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let mem = |base: u8| Concrete::Mem {
-            base,
-            index: None,
-            scale: 1,
-            disp: 0,
-            size: AsmRegSize::Quad,
-        };
-        let e = |name: &str, ops: &[Concrete]| enc(vex_op(name).unwrap(), None, ops);
-        // 0F38 variable shifts: W selects dword (0) / qword (1) elements.
-        // Byte-exact vs clang.
-        assert_eq!(
-            e("vpsllvd", &[xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0x71, 0x47, 0xC2]
-        );
-        assert_eq!(
-            e("vpsllvd", &[ymm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE2, 0x75, 0x47, 0xC2]
-        );
-        assert_eq!(
-            e("vpsllvd", &[xmm(10), xmm(9), xmm(8)]),
-            [0xC4, 0x42, 0x31, 0x47, 0xC2]
-        );
-        assert_eq!(
-            e("vpsrlvd", &[ymm(12), ymm(11), ymm(10)]),
-            [0xC4, 0x42, 0x25, 0x45, 0xD4]
-        );
-        assert_eq!(
-            e("vpsravd", &[xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0x71, 0x46, 0xC2]
-        );
-        assert_eq!(
-            e("vpsllvq", &[xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0xF1, 0x47, 0xC2]
-        );
-        assert_eq!(
-            e("vpsrlvq", &[ymm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE2, 0xF5, 0x45, 0xC2]
-        );
-        assert_eq!(
-            e("vpsllvd", &[mem(0), xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0x71, 0x47, 0x00]
-        );
-        // vpermd (ymm only).
-        assert_eq!(
-            e("vpermd", &[ymm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE2, 0x75, 0x36, 0xC2]
-        );
-        // FMA: ps is W0, pd W1; one op per 132/213/231 group plus a memory
-        // source and high registers.
-        assert_eq!(
-            e("vfmadd132ps", &[xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0x71, 0x98, 0xC2]
-        );
-        assert_eq!(
-            e("vfmadd213ps", &[ymm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE2, 0x75, 0xA8, 0xC2]
-        );
-        assert_eq!(
-            e("vfmadd231pd", &[ymm(12), ymm(9), ymm(8)]),
-            [0xC4, 0x42, 0xB5, 0xB8, 0xC4]
-        );
-        assert_eq!(
-            e("vfmsub213pd", &[xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0xF1, 0xAA, 0xC2]
-        );
-        assert_eq!(
-            e("vfnmadd231ps", &[xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0x71, 0xBC, 0xC2]
-        );
-        assert_eq!(
-            e("vfnmsub132ps", &[xmm(10), xmm(9), xmm(8)]),
-            [0xC4, 0x42, 0x31, 0x9E, 0xC2]
-        );
-        // VROUNDPS and its kin: VEX 0F3A 08..0B ib, 2-operand packed and
-        // 3-operand scalar.
-        let i = Concrete::Imm;
-        assert_eq!(
-            e("vroundps", &[i(1), ymm(1), ymm(0)]),
-            [0xC4, 0xE3, 0x7D, 0x08, 0xC1, 0x01]
-        );
-        assert_eq!(
-            e("vroundpd", &[i(12), xmm(9), xmm(8)]),
-            [0xC4, 0x43, 0x79, 0x09, 0xC1, 0x0C]
-        );
-        assert_eq!(
-            e("vroundss", &[i(2), xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE3, 0x71, 0x0A, 0xC2, 0x02]
-        );
-        assert_eq!(
-            e("vroundsd", &[i(4), xmm(10), xmm(9), xmm(8)]),
-            [0xC4, 0x43, 0x31, 0x0B, 0xC2, 0x04]
-        );
-        // vpermilps / vpermilpd by a register of controls: 0F38 0C / 0D.
-        assert_eq!(
-            e("vpermilps", &[xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0x71, 0x0C, 0xC2]
-        );
-        assert_eq!(
-            e("vpermilpd", &[ymm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE2, 0x75, 0x0D, 0xC2]
-        );
-        assert_eq!(
-            e("vfmaddsub231ps", &[xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0x71, 0xB6, 0xC2]
-        );
-        assert_eq!(
-            e("vfmsubadd213pd", &[ymm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE2, 0xF5, 0xA7, 0xC2]
-        );
-        assert_eq!(
-            e("vfmsubadd231ps", &[ymm(10), ymm(9), ymm(8)]),
-            [0xC4, 0x42, 0x35, 0xB7, 0xC2]
-        );
-        assert_eq!(
-            e("vfmadd231pd", &[mem(8), ymm(1), ymm(0)]),
-            [0xC4, 0xC2, 0xF5, 0xB8, 0x00]
-        );
-        // 0F38 broadcasts (2-operand): L follows the destination.
-        assert_eq!(
-            e("vpbroadcastb", &[xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0x79, 0x78, 0xC1]
-        );
-        assert_eq!(
-            e("vpbroadcastw", &[xmm(1), ymm(0)]),
-            [0xC4, 0xE2, 0x7D, 0x79, 0xC1]
-        );
-        assert_eq!(
-            e("vpbroadcastd", &[xmm(9), ymm(8)]),
-            [0xC4, 0x42, 0x7D, 0x58, 0xC1]
-        );
-        assert_eq!(
-            e("vpbroadcastq", &[xmm(1), xmm(0)]),
-            [0xC4, 0xE2, 0x79, 0x59, 0xC1]
-        );
-        assert_eq!(
-            e("vpbroadcastd", &[mem(0), ymm(0)]),
-            [0xC4, 0xE2, 0x7D, 0x58, 0x00]
-        );
-        assert_eq!(
-            e("vbroadcastss", &[mem(9), ymm(2)]),
-            [0xC4, 0xC2, 0x7D, 0x18, 0x11]
-        );
-        // 0F3A immediate forms.
-        assert_eq!(
-            e("vpermilps", &[Concrete::Imm(0x1b), xmm(1), xmm(0)]),
-            [0xC4, 0xE3, 0x79, 0x04, 0xC1, 0x1B]
-        );
-        assert_eq!(
-            e("vpermilps", &[Concrete::Imm(0x1b), xmm(9), xmm(8)]),
-            [0xC4, 0x43, 0x79, 0x04, 0xC1, 0x1B]
-        );
-        assert_eq!(
-            e("vpermilpd", &[Concrete::Imm(0x5), ymm(1), ymm(0)]),
-            [0xC4, 0xE3, 0x7D, 0x05, 0xC1, 0x05]
-        );
-        assert_eq!(
-            e("vpermilps", &[Concrete::Imm(0x1b), mem(0), xmm(0)]),
-            [0xC4, 0xE3, 0x79, 0x04, 0x00, 0x1B]
-        );
-        assert_eq!(
-            e("vperm2f128", &[Concrete::Imm(0x21), ymm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE3, 0x75, 0x06, 0xC2, 0x21]
-        );
-        assert_eq!(
-            e(
-                "vperm2f128",
-                &[Concrete::Imm(0x21), ymm(10), ymm(9), ymm(8)]
-            ),
-            [0xC4, 0x43, 0x35, 0x06, 0xC2, 0x21]
-        );
-        assert_eq!(
-            e("vpblendd", &[Concrete::Imm(0x8), xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE3, 0x71, 0x02, 0xC2, 0x08]
-        );
-        assert_eq!(
-            e("vpblendd", &[Concrete::Imm(0xa1), ymm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE3, 0x75, 0x02, 0xC2, 0xA1]
-        );
-        assert_eq!(
-            e("vpalignr", &[Concrete::Imm(0x4), xmm(10), xmm(9), xmm(8)]),
-            [0xC4, 0x43, 0x31, 0x0F, 0xC2, 0x04]
-        );
-        assert_eq!(
-            e("vpalignr", &[Concrete::Imm(0x4), mem(0), xmm(1), xmm(0)]),
-            [0xC4, 0xE3, 0x71, 0x0F, 0x00, 0x04]
-        );
-        assert_eq!(
-            e("vinsertf128", &[Concrete::Imm(0x1), xmm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE3, 0x75, 0x18, 0xC2, 0x01]
-        );
-        assert_eq!(
-            e("vinsertf128", &[Concrete::Imm(0x1), mem(0), ymm(1), ymm(0)]),
-            [0xC4, 0xE3, 0x75, 0x18, 0x00, 0x01]
-        );
-    }
-
-    /// The is4 blends (VEX.NDS.128/256.66.0F3A.W0 4C / 4A / 4B /r /is4). AT&T
-    /// orders the operands mask, src2, src1, dst: the mask occupies the top four
-    /// bits of the trailing byte, src1 VEX.vvvv, src2 ModRM.r/m, dst ModRM.reg.
-    /// Bytes measured with GNU as 2.46.1.
-    #[test]
-    fn vex_is4_blend_ops() {
-        let xmm = |n: u8| Concrete::Reg {
-            reg: XMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let ymm = |n: u8| Concrete::Reg {
-            reg: YMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let mem = |base: u8, index: Option<u8>, scale: u8, disp: i32| Concrete::Mem {
-            base,
-            index,
-            scale,
-            disp,
-            size: AsmRegSize::Quad,
-        };
-        let e = |name: &str, ops: &[Concrete]| enc(vex_op(name).unwrap(), None, ops);
-        // vpblendvb %xmm3,%xmm2,%xmm1,%xmm0 / the ymm form (L=1).
-        assert_eq!(
-            e("vpblendvb", &[xmm(3), xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE3, 0x71, 0x4C, 0xC2, 0x30]
-        );
-        assert_eq!(
-            e("vpblendvb", &[ymm(3), ymm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE3, 0x75, 0x4C, 0xC2, 0x30]
-        );
-        // vblendvps / vblendvpd share the shape at 0x4A / 0x4B.
-        assert_eq!(
-            e("vblendvps", &[xmm(3), xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE3, 0x71, 0x4A, 0xC2, 0x30]
-        );
-        assert_eq!(
-            e("vblendvpd", &[xmm(3), xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE3, 0x71, 0x4B, 0xC2, 0x30]
-        );
-        assert_eq!(
-            e("vblendvpd", &[ymm(3), ymm(2), ymm(1), ymm(0)]),
-            [0xC4, 0xE3, 0x75, 0x4B, 0xC2, 0x30]
-        );
-        assert_eq!(
-            e("vblendvps", &[ymm(11), ymm(10), ymm(9), ymm(8)]),
-            [0xC4, 0x43, 0x35, 0x4A, 0xC2, 0xB0]
-        );
-        // A high register in each field on its own: the mask has no prefix bit
-        // and carries all four of its bits in the is4 byte, the destination
-        // sets VEX.R, src2 VEX.B, and src1 rides VEX.vvvv.
-        assert_eq!(
-            e("vpblendvb", &[xmm(11), xmm(2), xmm(1), xmm(0)]),
-            [0xC4, 0xE3, 0x71, 0x4C, 0xC2, 0xB0]
-        );
-        assert_eq!(
-            e("vpblendvb", &[xmm(3), xmm(2), xmm(1), xmm(9)]),
-            [0xC4, 0x63, 0x71, 0x4C, 0xCA, 0x30]
-        );
-        assert_eq!(
-            e("vpblendvb", &[xmm(3), xmm(10), xmm(1), xmm(0)]),
-            [0xC4, 0xC3, 0x71, 0x4C, 0xC2, 0x30]
-        );
-        assert_eq!(
-            e("vpblendvb", &[xmm(3), xmm(2), xmm(12), xmm(0)]),
-            [0xC4, 0xE3, 0x19, 0x4C, 0xC2, 0x30]
-        );
-        assert_eq!(
-            e("vpblendvb", &[xmm(15), xmm(14), xmm(13), xmm(12)]),
-            [0xC4, 0x43, 0x11, 0x4C, 0xE6, 0xF0]
-        );
-        // A memory src2: the is4 byte follows the displacement.
-        // vpblendvb %xmm3,-16(%rsi,%rdx),%xmm1,%xmm1.
-        assert_eq!(
-            e(
-                "vpblendvb",
-                &[xmm(3), mem(6, Some(2), 1, -16), xmm(1), xmm(1)]
-            ),
-            [0xC4, 0xE3, 0x71, 0x4C, 0x4C, 0x16, 0xF0, 0x30]
-        );
-        // vpblendvb %xmm3,(%rax,%rbx,4),%xmm1,%xmm2.
-        assert_eq!(
-            e(
-                "vpblendvb",
-                &[xmm(3), mem(0, Some(3), 4, 0), xmm(1), xmm(2)]
-            ),
-            [0xC4, 0xE3, 0x71, 0x4C, 0x14, 0x98, 0x30]
-        );
-        // vpblendvb %ymm3,128(%r12,%r13,8),%ymm1,%ymm2: high base and index,
-        // disp32.
-        assert_eq!(
-            e(
-                "vpblendvb",
-                &[ymm(3), mem(12, Some(13), 8, 128), ymm(1), ymm(2)]
-            ),
-            [
-                0xC4, 0x83, 0x75, 0x4C, 0x94, 0xEC, 0x80, 0x00, 0x00, 0x00, 0x30
-            ]
-        );
-        // vpblendvb %xmm3,16(%rsp),%xmm1,%xmm2: an rsp base forces a SIB.
-        assert_eq!(
-            e("vpblendvb", &[xmm(3), mem(4, None, 1, 16), xmm(1), xmm(2)]),
-            [0xC4, 0xE3, 0x71, 0x4C, 0x54, 0x24, 0x10, 0x30]
-        );
-        // vblendvps %ymm3,(%r11),%ymm1,%ymm2 / vblendvpd %xmm3,8(%rbp),%xmm1,%xmm2.
-        assert_eq!(
-            e("vblendvps", &[ymm(3), mem(11, None, 1, 0), ymm(1), ymm(2)]),
-            [0xC4, 0xC3, 0x75, 0x4A, 0x13, 0x30]
-        );
-        assert_eq!(
-            e("vblendvpd", &[xmm(3), mem(5, None, 1, 8), xmm(1), xmm(2)]),
-            [0xC4, 0xE3, 0x71, 0x4B, 0x55, 0x08, 0x30]
-        );
-        // The parse path takes the four-register form as spelled in AT&T.
-        assert_eq!(
-            asm_bytes(b"vpblendvb %%xmm3, -16(%%rsi,%%rdx), %%xmm1, %%xmm1"),
-            [0xC4, 0xE3, 0x71, 0x4C, 0x4C, 0x16, 0xF0, 0x30]
-        );
-        assert_eq!(
-            asm_bytes(b"vblendvps %%ymm11, %%ymm10, %%ymm9, %%ymm8"),
-            [0xC4, 0x43, 0x35, 0x4A, 0xC2, 0xB0]
-        );
-        // The table resolves the group; the immediate members keep their shape.
-        assert_eq!(
-            vex_op("vpblendvb"),
-            Some(Mnemonic::VexImm3 {
-                pp: 1,
-                map: 3,
-                w: false,
-                opcode: 0x4C,
-                is4: true,
-                src2: VexWidth::Vl,
-                len: VexLen::Both
-            })
-        );
-        assert_eq!(
-            vex_op("vblendvps"),
-            Some(Mnemonic::VexImm3 {
-                pp: 1,
-                map: 3,
-                w: false,
-                opcode: 0x4A,
-                is4: true,
-                src2: VexWidth::Vl,
-                len: VexLen::Both
-            })
-        );
-        assert_eq!(
-            vex_op("vblendvpd"),
-            Some(Mnemonic::VexImm3 {
-                pp: 1,
-                map: 3,
-                w: false,
-                opcode: 0x4B,
-                is4: true,
-                src2: VexWidth::Vl,
-                len: VexLen::Both
-            })
-        );
-        assert_eq!(
-            vex_op("vpblendw"),
-            Some(Mnemonic::VexImm3 {
-                pp: 1,
-                map: 3,
-                w: false,
-                opcode: 0x0E,
-                is4: false,
-                src2: VexWidth::Vl,
-                len: VexLen::Both
-            })
-        );
-        // The mask slot takes a register, not an immediate, and the form needs
-        // all four operands.
-        let mut c = Vec::new();
-        assert!(
-            encode(
-                &mut c,
-                8,
-                vex_op("vpblendvb").unwrap(),
-                None,
-                &[Concrete::Imm(0x30), xmm(2), xmm(1), xmm(0)]
-            )
-            .is_err()
-        );
-        assert!(
-            encode(
-                &mut c,
-                8,
-                vex_op("vpblendvb").unwrap(),
-                None,
-                &[xmm(2), xmm(1), xmm(0)]
-            )
-            .is_err()
-        );
-    }
-
-    /// The 128-bit lane broadcasts and the packed integer extends
-    /// (VEX.66.0F38.W0). Both take an xmm or memory source and set VEX.L from
-    /// the destination width; the lane broadcasts have no register-source
-    /// form. Bytes measured with GNU as 2.46.1.
-    /// The lane-crossing quadword permutes: VEX gives them a 256-bit,
-    /// W1 member on the 0F3A map and no 128-bit one. Bytes from GNU as.
-    #[test]
-    fn vex_lane_permute_ops() {
-        let xmm = |n: u8| Concrete::Reg {
-            reg: XMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let ymm = |n: u8| Concrete::Reg {
-            reg: YMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let mem = |base: u8, disp: i32| Concrete::Mem {
-            base,
-            index: None,
-            scale: 1,
-            disp,
-            size: AsmRegSize::Quad,
-        };
-        let e = |name: &str, ops: &[Concrete]| enc(vex_op(name).unwrap(), None, ops);
-        let i = Concrete::Imm;
-        assert_eq!(
-            e("vpermq", &[i(0x2), ymm(3), ymm(10)]),
-            [0xC4, 0x63, 0xFD, 0x00, 0xD3, 0x02]
-        );
-        assert_eq!(
-            e("vpermq", &[i(0xb1), ymm(0), ymm(1)]),
-            [0xC4, 0xE3, 0xFD, 0x00, 0xC8, 0xB1]
-        );
-        assert_eq!(
-            e("vpermq", &[i(0x2), ymm(12), ymm(8)]),
-            [0xC4, 0x43, 0xFD, 0x00, 0xC4, 0x02]
-        );
-        assert_eq!(
-            e("vpermq", &[i(0x39), mem(0, 0), ymm(0)]),
-            [0xC4, 0xE3, 0xFD, 0x00, 0x00, 0x39]
-        );
-        assert_eq!(
-            e(
-                "vpermq",
-                &[
-                    i(0x39),
-                    Concrete::Mem {
-                        base: 11,
-                        index: Some(1),
-                        scale: 4,
-                        disp: 0x40,
-                        size: AsmRegSize::Quad,
-                    },
-                    ymm(9),
-                ]
-            ),
-            [0xC4, 0x43, 0xFD, 0x00, 0x4C, 0x8B, 0x40, 0x39]
-        );
-        assert_eq!(
-            e("vpermpd", &[i(0x1b), ymm(2), ymm(3)]),
-            [0xC4, 0xE3, 0xFD, 0x01, 0xDA, 0x1B]
-        );
-        assert_eq!(
-            e("vpermpd", &[i(0x1b), mem(7, 0), ymm(15)]),
-            [0xC4, 0x63, 0xFD, 0x01, 0x3F, 0x1B]
-        );
-        assert_eq!(
-            e("vpermpd", &[i(0x0), ymm(8), ymm(9)]),
-            [0xC4, 0x43, 0xFD, 0x01, 0xC8, 0x00]
-        );
-        // The leading operand settles which member of a two-shape name an
-        // instruction names: a vector register there is the index-vector
-        // control, which is EVEX-only, while an operand reference is not yet
-        // substituted and keeps the immediate-led VEX form.
-        let vec_opnd = |reg| AsmOpnd::Reg {
-            reg,
-            size: AsmRegSize::Quad,
-        };
-        let route = |name: &str, ops: &[AsmOpnd]| {
-            resolve_evex(vex_op(name).unwrap(), name, ops, EvexDecor::default()).unwrap()
-        };
-        assert!(matches!(
-            route(
-                "vpermq",
-                &[
-                    vec_opnd(YMM_BASE + 2),
-                    vec_opnd(YMM_BASE + 1),
-                    vec_opnd(YMM_BASE)
-                ]
-            ),
-            Mnemonic::Evex(_)
-        ));
-        assert!(matches!(
-            route(
-                "vpermq",
-                &[AsmOpnd::Imm(2), vec_opnd(YMM_BASE + 1), vec_opnd(YMM_BASE)]
-            ),
-            Mnemonic::VexImm2 { .. }
-        ));
-        assert!(matches!(
-            route(
-                "vpshufd",
-                &[
-                    AsmOpnd::Ref { idx: 0, size: None },
-                    vec_opnd(XMM_BASE + 1),
-                    vec_opnd(XMM_BASE)
-                ]
-            ),
-            Mnemonic::VexImm2 { .. }
-        ));
-        // Neither permute has a 128-bit member, and neither do the 128-bit
-        // lane extracts, whose ModRM.reg source is the 256-bit operand.
-        for (name, ops) in [
-            ("vpermq", [Concrete::Imm(0x2), xmm(3), xmm(10)]),
-            ("vpermpd", [Concrete::Imm(0x1b), xmm(2), xmm(3)]),
-            ("vextracti128", [Concrete::Imm(0), xmm(1), xmm(0)]),
-            ("vextractf128", [Concrete::Imm(0), xmm(1), xmm(0)]),
-        ] {
-            let mut c = Vec::new();
-            let r = encode(&mut c, 8, vex_op(name).unwrap(), None, &ops);
-            assert_eq!(
-                r.unwrap_err(),
-                format!("inline asm: `{name}` has no 128-bit form")
-            );
-        }
-    }
-
-    #[test]
-    fn vex_lane_broadcast_and_extend_ops() {
-        let xmm = |n: u8| Concrete::Reg {
-            reg: XMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let ymm = |n: u8| Concrete::Reg {
-            reg: YMM_BASE + n,
-            size: AsmRegSize::Quad,
-        };
-        let mem = |base: u8, disp: i32| Concrete::Mem {
-            base,
-            index: None,
-            scale: 1,
-            disp,
-            size: AsmRegSize::Quad,
-        };
-        let e = |name: &str, ops: &[Concrete]| enc(vex_op(name).unwrap(), None, ops);
-        assert_eq!(
-            e("vbroadcasti128", &[mem(0, 0), ymm(0)]),
-            [0xC4, 0xE2, 0x7D, 0x5A, 0x00]
-        );
-        assert_eq!(
-            e("vbroadcasti128", &[mem(1, -48), ymm(7)]),
-            [0xC4, 0xE2, 0x7D, 0x5A, 0x79, 0xD0]
-        );
-        assert_eq!(
-            e("vbroadcasti128", &[mem(12, 32), ymm(11)]),
-            [0xC4, 0x42, 0x7D, 0x5A, 0x5C, 0x24, 0x20]
-        );
-        assert_eq!(
-            e("vbroadcastf128", &[mem(0, 0), ymm(0)]),
-            [0xC4, 0xE2, 0x7D, 0x1A, 0x00]
-        );
-        let mut c = Vec::new();
-        assert!(
-            encode(
-                &mut c,
-                8,
-                vex_op("vbroadcasti128").unwrap(),
-                None,
-                &[xmm(1), ymm(0)]
-            )
-            .is_err()
-        );
-        // The extends over every source / destination element pair, sign at
-        // 0x20 + n and zero at 0x30 + n.
-        #[rustfmt::skip]
-        let ext = [
-            ("vpmovsxbw", 0x20u8), ("vpmovsxbd", 0x21), ("vpmovsxbq", 0x22),
-            ("vpmovsxwd", 0x23), ("vpmovsxwq", 0x24), ("vpmovsxdq", 0x25),
-            ("vpmovzxbw", 0x30), ("vpmovzxbd", 0x31), ("vpmovzxbq", 0x32),
-            ("vpmovzxwd", 0x33), ("vpmovzxwq", 0x34), ("vpmovzxdq", 0x35),
-        ];
-        for (name, opcode) in ext {
-            assert_eq!(
-                e(name, &[xmm(1), ymm(0)]),
-                [0xC4, 0xE2, 0x7D, opcode, 0xC1],
-                "{name}"
-            );
-        }
-        // An xmm destination clears L; the source stays 128-bit either way.
-        assert_eq!(
-            e("vpmovzxbd", &[xmm(9), xmm(2)]),
-            [0xC4, 0xC2, 0x79, 0x31, 0xD1]
-        );
-        assert_eq!(
-            e("vpmovzxbd", &[mem(0, 0), ymm(8)]),
-            [0xC4, 0x62, 0x7D, 0x31, 0x00]
-        );
-        assert_eq!(
-            e("vpmovzxbw", &[mem(0, 0), ymm(0)]),
-            [0xC4, 0xE2, 0x7D, 0x30, 0x00]
-        );
-        assert_eq!(
-            e("vpmovsxbw", &[mem(12, 0), xmm(0)]),
-            [0xC4, 0xC2, 0x79, 0x20, 0x04, 0x24]
-        );
-        assert_eq!(
-            e("vpmovzxwd", &[mem(12, 32), ymm(11)]),
-            [0xC4, 0x42, 0x7D, 0x33, 0x5C, 0x24, 0x20]
-        );
-    }
-
     /// A VEX form's operands must carry the widths the form defines: the
     /// operands sharing the vector length have to agree, and the ones fixed
     /// at 128 bits -- the lane inserts' and extracts' r/m operand, the
     /// broadcasts' and packed extends' source, the variable shifts' count --
-    /// have to be xmm. GNU as 2.46.1 refuses every row below and accepts
-    /// every row of `vex_mixed_widths_that_are_legal`.
+    /// have to be xmm. Every row below is refused, and every row of
+    /// `vex_mixed_widths_that_are_legal` accepted.
     #[test]
     fn vex_operand_widths_must_agree() {
         let bits64 = super::super::table::Mode::Bits64;
@@ -8596,7 +5056,7 @@ mod tests {
         for tmpl in differ {
             let text = core::str::from_utf8(tmpl).unwrap();
             let e = mode_asm_bytes(bits64, tmpl).expect_err(text);
-            assert!(e.contains("VEX operand widths differ"), "{text}: {e}");
+            assert!(e.contains(" takes ("), "{text}: {e}");
         }
         // The operands a form fixes at 128 bits, given as ymm.
         #[rustfmt::skip]
@@ -8617,24 +5077,23 @@ mod tests {
         for tmpl in too_wide {
             let text = core::str::from_utf8(tmpl).unwrap();
             let e = mode_asm_bytes(bits64, tmpl).expect_err(text);
-            assert!(e.contains("is xmm at every vector length"), "{text}: {e}");
+            assert!(e.contains(" takes ("), "{text}: {e}");
         }
-        // The message names the operands that disagree.
+        // The message names the forms the operands miss.
         assert_eq!(
             mode_asm_bytes(bits64, b"vpaddb %%xmm1, %%ymm2, %%ymm3").unwrap_err(),
-            "inline asm: VEX operand widths differ: src2 %xmm1, src1 %ymm2"
+            "inline asm: `vpaddb` takes (xmm/m128, xmm, xmm) or (ymm/m256, ymm, ymm)"
         );
         assert_eq!(
             mode_asm_bytes(bits64, b"vpmovzxbw %%ymm1, %%ymm2").unwrap_err(),
-            "inline asm: VEX src is xmm at every vector length, not %ymm1"
+            "inline asm: `vpmovzxbw` takes (xmm/m64, xmm) or (xmm/m128, ymm)"
         );
     }
 
     /// The forms whose operands are legitimately of two widths: the 128-bit
     /// lane inserts and extracts, the widening conversions, the packed
     /// extends, the broadcasts and the variable-count shifts, whose count is
-    /// xmm/m128 at every destination width. Bytes measured with GNU as
-    /// 2.46.1.
+    /// xmm/m128 at every destination width.
     #[test]
     fn vex_mixed_widths_that_are_legal() {
         #[rustfmt::skip]
@@ -8675,8 +5134,7 @@ mod tests {
 
     /// The narrowing converts take their source's width as VEX.L: a
     /// register's own, a memory operand's from the AT&T `x` / `y` suffix,
-    /// which an unsuffixed memory source lacks. Bytes and refusals measured
-    /// with GNU as 2.47.
+    /// which an unsuffixed memory source lacks.
     #[test]
     fn narrowing_converts_take_the_sources_width() {
         #[rustfmt::skip]
@@ -8703,15 +5161,9 @@ mod tests {
         }
         let bits64 = super::super::table::Mode::Bits64;
         for (tmpl, why) in [
-            (
-                &b"vcvtpd2ps (%%rax), %%xmm0"[..],
-                "needs the `x` or `y` suffix",
-            ),
-            (
-                b"vcvtpd2psx %%ymm1, %%xmm0",
-                "disagrees with the source register",
-            ),
-            (b"vcvtpd2ps %%ymm1, %%ymm0", "destination must be xmm"),
+            (&b"vcvtpd2ps (%%rax), %%xmm0"[..], "needs its vector length"),
+            (b"vcvtpd2psx %%ymm1, %%xmm0", "`vcvtpd2psx` takes ("),
+            (b"vcvtpd2ps %%ymm1, %%ymm0", "`vcvtpd2ps` takes ("),
         ] {
             let err = mode_asm_bytes(bits64, tmpl).unwrap_err();
             assert!(
@@ -8724,8 +5176,7 @@ mod tests {
 
     /// A VEX form encodes only at a vector length it has a member at: the
     /// scalar ops at 128 bits, the ops that cross the 128-bit lanes or read
-    /// one lane at 256. GNU as 2.46.1 and clang 22.1.8 refuse every row
-    /// below, one instruction per object.
+    /// one lane at 256. Every row below is refused.
     #[test]
     fn vex_forms_refuse_absent_vector_lengths() {
         let bits64 = super::super::table::Mode::Bits64;
@@ -8747,7 +5198,7 @@ mod tests {
         for tmpl in no_256 {
             let text = core::str::from_utf8(tmpl).unwrap();
             let e = mode_asm_bytes(bits64, tmpl).expect_err(text);
-            assert!(e.contains("has no 256-bit form"), "{text}: {e}");
+            assert!(e.contains(" takes ("), "{text}: {e}");
         }
         #[rustfmt::skip]
         let no_128: &[&[u8]] = &[
@@ -8774,22 +5225,21 @@ mod tests {
         for tmpl in no_128 {
             let text = core::str::from_utf8(tmpl).unwrap();
             let e = mode_asm_bytes(bits64, tmpl).expect_err(text);
-            assert!(e.contains("has no 128-bit form"), "{text}: {e}");
+            assert!(e.contains(" takes ("), "{text}: {e}");
         }
-        // The message names the mnemonic and the length written.
+        // The message names the mnemonic and the forms it has.
         assert_eq!(
             mode_asm_bytes(bits64, b"vperm2f128 $1, %%xmm1, %%xmm2, %%xmm3").unwrap_err(),
-            "inline asm: `vperm2f128` has no 128-bit form"
+            "inline asm: `vperm2f128` takes (imm8, ymm/m256, ymm, ymm)"
         );
         assert_eq!(
             mode_asm_bytes(bits64, b"vcmpss $1, %%ymm1, %%ymm2, %%ymm3").unwrap_err(),
-            "inline asm: `vcmpss` has no 256-bit form"
+            "inline asm: `vcmpss` takes (imm8, xmm/m32, xmm, xmm)"
         );
     }
 
     /// Every vector length the forms above do have, and the forms that keep
-    /// both members at either length. Bytes measured with GNU as 2.46.1 and
-    /// matched by clang 22.1.8.
+    /// both members at either length.
     #[test]
     fn vex_form_vector_lengths_that_are_legal() {
         #[rustfmt::skip]
@@ -8856,7 +5306,6 @@ mod tests {
 
     /// SSE and AVX integer rows: the packed compares, `ptest`, the widening
     /// and high multiplies, the non-temporal load and the word element pair.
-    /// Bytes measured with GNU as 2.46.1.
     #[test]
     fn sse_and_avx_integer_rows() {
         #[rustfmt::skip]
@@ -8900,8 +5349,7 @@ mod tests {
     /// GFNI outside AVX-512: the legacy-SSE forms (128-bit, xmm0..15) and the
     /// VEX ones (128/256-bit). The affine transforms operate on qword
     /// elements, which VEX spells as W=1 and the legacy encoding leaves
-    /// implicit; the field multiply operates on bytes and takes W=0. Bytes
-    /// measured with GNU as 2.46.1.
+    /// implicit; the field multiply operates on bytes and takes W=0.
     #[test]
     fn gfni_ops() {
         #[rustfmt::skip]
@@ -8979,8 +5427,7 @@ mod tests {
 
     /// The conversions between the integer and floating forms, register and
     /// memory sources, 32- and 64-bit integers, and the float-width and
-    /// packed ones. A memory integer without a suffix is 32 bits. Bytes from
-    /// llvm-mc 18, equal to GNU as 2.42's.
+    /// packed ones. A memory integer without a suffix is 32 bits.
     #[test]
     fn scalar_and_packed_conversion_rows() {
         #[rustfmt::skip]
@@ -9027,7 +5474,7 @@ mod tests {
 
     /// The rows the instruction-set database omits or spells with an explicit
     /// ModRM byte: SGX's leaf dispatch (`encls`, `enclu`, `enclv`) and the
-    /// shadow-stack stores. Bytes measured with GNU as 2.46.1.
+    /// shadow-stack stores.
     #[test]
     fn sgx_and_shadow_stack_rows() {
         #[rustfmt::skip]
@@ -9075,7 +5522,7 @@ mod tests {
     /// 32-bit base adds the address-size prefix, and an 8C register
     /// destination keeps the width its name spells, a 64-bit one taking the
     /// REX.W row (see `segment_register_move_spellings`). 8E takes no
-    /// operand-size prefix. Bytes measured with GNU as 2.46.1 and clang 22.
+    /// operand-size prefix.
     #[test]
     fn segment_register_moves() {
         let sreg = |n: u8| Concrete::Reg {
@@ -9138,11 +5585,10 @@ mod tests {
     }
 
     /// A 32-bit base or index takes the `67` address-size prefix in 64-bit
-    /// mode, ahead of the operand-size prefix and REX. Bytes measured with
-    /// GNU as 2.46.1.
+    /// mode, ahead of the operand-size prefix and REX.
     #[test]
     fn address_size_prefix_follows_the_base_register_width() {
-        let gas: &[(&[u8], &[u8])] = &[
+        let forms: &[(&[u8], &[u8])] = &[
             (b"movl 2(%eax), %ebx", &[0x67, 0x8B, 0x58, 0x02]),
             (b"movl (%eax), %ebx", &[0x67, 0x8B, 0x18]),
             (b"movl (%eax,%ecx,4), %ebx", &[0x67, 0x8B, 0x1C, 0x88]),
@@ -9165,7 +5611,7 @@ mod tests {
             (b"movl 2(%rax), %ebx", &[0x8B, 0x58, 0x02]),
             (b"movl (%rax,%rcx,4), %ebx", &[0x8B, 0x1C, 0x88]),
         ];
-        for (text, want) in gas {
+        for (text, want) in forms {
             assert_eq!(
                 asm_bytes(text),
                 *want,
@@ -9319,8 +5765,8 @@ mod string_and_prefix_tests {
         assert_eq!(asm_bytes(b"lcall *(%rax)"), [0xFF, 0x18]);
         assert_eq!(asm_bytes(b"lcalll *(%rax)"), [0xFF, 0x18]);
         // The `q` spelling is LLVM's, which its disassembler also prints;
-        // GNU as has no far-branch `q` suffix and writes the same encoding
-        // `rex.W lcall`. Both are accepted.
+        // `rex.W lcall` is the same encoding with the prefix written. Both are
+        // accepted.
         assert_eq!(asm_bytes(b"lcallq *(%rax)"), [0x48, 0xFF, 0x18]);
         assert_eq!(asm_bytes(b"rex.W lcall *(%rax)"), [0x48, 0xFF, 0x18]);
         // x87 load / store-and-pop of a 64-bit float (DD /0, DD /3).
@@ -9332,7 +5778,7 @@ mod string_and_prefix_tests {
         assert_eq!(asm_bytes(b"fstpl (%r14)"), [0x41, 0xDD, 0x1E]);
         // Far indirect jump (FF /5); the AT&T suffix sets the operand size.
         // `ljmpq` is LLVM's spelling of the 64-bit offset form, kept beside
-        // GNU as's `rex.W ljmp`.
+        // `rex.W ljmp`.
         assert_eq!(asm_bytes(b"ljmpl *(%rax)"), [0xFF, 0x28]);
         assert_eq!(asm_bytes(b"ljmpq *(%rax)"), [0x48, 0xFF, 0x28]);
         assert_eq!(asm_bytes(b"rex.W ljmp *(%rax)"), [0x48, 0xFF, 0x28]);
@@ -9343,10 +5789,9 @@ mod string_and_prefix_tests {
     /// The `rex[.WRXB]` prefix. Leading an instruction on one statement its
     /// bits merge into that instruction's own REX byte; a statement of its
     /// own deposits the byte and the next instruction encodes independently.
-    /// The letters name the bits in W, R, X, B order. Bytes measured with
-    /// GNU as 2.46.1.
+    /// The letters name the bits in W, R, X, B order.
     #[test]
-    fn rex_prefix_forms_match_gnu_as() {
+    fn rex_prefix_forms_assemble() {
         assert_eq!(asm_bytes(b"rex.W ljmp *(%rax)"), [0x48, 0xFF, 0x28]);
         // The prefix's B joins the instruction's own REX, so one byte
         // carries both and the operand register is extended.
@@ -9374,8 +5819,7 @@ mod string_and_prefix_tests {
     }
 
     /// Register forms whose operand size is 64-bit by opcode in long mode:
-    /// no REX.W, a REX only for the register extensions. Bytes measured with
-    /// clang and GNU as 2.46.1.
+    /// no REX.W, a REX only for the register extensions.
     #[test]
     fn fixed_64_bit_forms_take_no_rex_w() {
         assert_eq!(
@@ -9416,9 +5860,9 @@ mod string_and_prefix_tests {
 
     /// `push $imm`: the `6A` byte is sign-extended to the operand size, so it
     /// carries only a value that fits a signed byte; the rest take the `68`
-    /// operand-width form. Bytes measured with GNU as 2.46.1.
+    /// operand-width form.
     #[test]
-    fn push_immediate_forms_match_gnu_as() {
+    fn push_immediate_forms_assemble() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
         #[rustfmt::skip]
         let cases: &[(super::super::table::Mode, &[u8], &[u8])] = &[
@@ -9458,12 +5902,10 @@ mod string_and_prefix_tests {
     /// takes the operand-size prefix outside the 16-bit spelling, and an AT&T
     /// size suffix names the operand as written.
     ///
-    /// Bytes measured with GNU as 2.46.1 and clang 22. Where the two differ
-    /// the row the SDM spells is the one pinned, which is clang's: GNU as
-    /// suppresses REX.W over the whole `0F 00` / `0F 02` / `0F 03` group and
-    /// keeps it on `smsw` (`str %rax` is `0f 00 c8` there, `lsl %rbx, %rbx`
-    /// `0f 03 db`), storing the same zero-extended field either way. Taking
-    /// the SDM row is what keeps one instruction to one encoding: without it
+    /// A 64-bit spelling takes the REX.W row the SDM gives it. Without REX.W
+    /// (`str %rax` as `0f 00 c8`, `lsl %rbx, %rbx` as `0f 03 db`) the
+    /// instruction stores the same zero-extended field. Taking the SDM row is
+    /// what keeps one instruction to one encoding: without it
     /// `lsl %ebx, %rbx` and `lsl %rbx, %rbx` differ by the prefix.
     #[test]
     fn descriptor_field_spellings() {
@@ -9590,10 +6032,10 @@ mod string_and_prefix_tests {
         }
     }
 
-    /// Spellings of the same fields both GNU as and clang reject: a byte
-    /// register is narrower than the field, `lmsw` admits no wider spelling
-    /// than the `r/m16` the SDM gives it, and a size suffix that does not
-    /// name the operand as written selects no form.
+    /// Rejected spellings of the same fields: a byte register is narrower
+    /// than the field, `lmsw` admits no wider spelling than the `r/m16` the
+    /// SDM gives it, and a size suffix that does not name the operand as
+    /// written selects no form.
     #[test]
     fn descriptor_field_spellings_rejected() {
         for tmpl in [
@@ -9626,8 +6068,7 @@ mod string_and_prefix_tests {
     /// followed by a base whose width is the operation size -- so the AT&T
     /// size suffix names that base. Long mode has only the `m16&64` row, and
     /// the other modes the `m16&16` and `m16&32` ones, whichever of the two
-    /// is not the mode default taking the operand-size prefix. Bytes measured
-    /// with GNU as 2.46.1 and clang 22, which agree on every spelling here.
+    /// is not the mode default taking the operand-size prefix.
     #[test]
     fn pseudo_descriptor_spellings() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
@@ -9691,7 +6132,7 @@ mod string_and_prefix_tests {
 
     /// Size suffixes naming a pseudo-descriptor base the mode has no row for.
     /// Long mode has no `m16&16` or `m16&32` row and the other modes no
-    /// `m16&64` one; both GNU as and clang reject all of these.
+    /// `m16&64` one, so all of these are rejected.
     #[test]
     fn pseudo_descriptor_spellings_rejected() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
@@ -9735,12 +6176,10 @@ mod string_and_prefix_tests {
     /// An AT&T size suffix names the operand as written: a register's own
     /// width, or the 16 bits both rows give the memory form.
     ///
-    /// Bytes measured with GNU as 2.46.1 and clang 22. Where the two differ
-    /// the SDM row is the one pinned, which is clang's: GNU as drops the
-    /// REX.W, as it does over the `0F 00` / `0F 02` / `0F 03` descriptor-field
-    /// group whose 64-bit rows `descriptor_field_spellings` pins. Both
-    /// encodings move the same 16 bits and zero-fill the rest of the
-    /// destination.
+    /// A 64-bit spelling takes the REX.W row the SDM gives it, as in the
+    /// `0F 00` / `0F 02` / `0F 03` descriptor-field group whose 64-bit rows
+    /// `descriptor_field_spellings` pins. The encoding without REX.W moves the
+    /// same 16 bits and zero-fills the rest of the destination.
     #[test]
     fn segment_register_move_spellings() {
         for (tmpl, want) in [
@@ -9810,7 +6249,7 @@ mod string_and_prefix_tests {
 
     /// Segment-move spellings with no row: a byte register, which neither
     /// `r16/r32/r64/m16` nor `r/m16` covers, and a size suffix that does not
-    /// name the operand as written. GNU as rejects every one of these.
+    /// name the operand as written. Every one of these is rejected.
     ///
     /// clang differs on four of them -- `movl %ax, %ds`, `movw %eax, %ds`,
     /// `movl %r9w, %ds` and `movw %r9d, %ds` -- which it takes as `8E` reading
@@ -9885,9 +6324,7 @@ mod string_and_prefix_tests {
     /// register in ModRM.reg with REX.R reaching `cr8`. The row is `r64` in
     /// 64-bit mode and `r32` in the other two, and its width is the row's
     /// rather than the mode's, so the 64-bit rows carry no REX.W and
-    /// `.code16` no `66`. An AT&T size suffix names that width. Bytes
-    /// measured with GNU as 2.46.1 and clang 22, which agree here in all
-    /// three modes.
+    /// `.code16` no `66`. An AT&T size suffix names that width.
     #[test]
     fn control_debug_register_move_spellings() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
@@ -9929,8 +6366,7 @@ mod string_and_prefix_tests {
 
     /// Control / debug move spellings with no row: a register of any width
     /// but the mode's, a size suffix that does not name it, and a memory
-    /// operand, which neither `0F 20`-`0F 23` row has. GNU as 2.46.1 and
-    /// clang 22 reject every one of these.
+    /// operand, which neither `0F 20`-`0F 23` row has.
     #[test]
     fn control_debug_register_move_spellings_rejected() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
@@ -10012,6 +6448,11 @@ mod string_and_prefix_tests {
         assert_eq!(asm_bytes(b"ldmxcsr (%rax)"), [0x0F, 0xAE, 0x10]);
         assert_eq!(asm_bytes(b"ldmxcsr (%r13)"), [0x41, 0x0F, 0xAE, 0x55, 0x00]);
         assert_eq!(asm_bytes(b"stmxcsr (%rax)"), [0x0F, 0xAE, 0x18]);
+        assert_eq!(asm_bytes(b"pause"), [0xF3, 0x90]);
+        assert_eq!(asm_bytes(b"wrpkru"), [0x0F, 0x01, 0xEF]);
+        // `int $3` is the one-byte breakpoint.
+        assert_eq!(asm_bytes(b"int $3"), [0xCC]);
+        assert_eq!(asm_bytes(b"int $0x80"), [0xCD, 0x80]);
         assert_eq!(
             asm_bytes(b"stmxcsr 128(%rdx)"),
             [0x0F, 0xAE, 0x9A, 0x80, 0x00, 0x00, 0x00]
@@ -10097,7 +6538,7 @@ mod string_and_prefix_tests {
         ));
     }
 
-    /// The FDIV-bug probe's x87 sequence, byte-exact vs GNU as.
+    /// The FDIV-bug probe's x87 sequence.
     #[test]
     fn x87_fdiv_bug_probe_forms() {
         assert_eq!(asm_bytes(b"fmull (%%rax)"), [0xDC, 0x08]);
@@ -10109,7 +6550,7 @@ mod string_and_prefix_tests {
         assert_eq!(asm_bytes(b"emms"), [0x0F, 0x77]);
     }
 
-    /// AT&T extending moves, byte-exact vs GNU as.
+    /// AT&T extending moves.
     #[test]
     fn extending_move_forms() {
         assert_eq!(

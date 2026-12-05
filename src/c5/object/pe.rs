@@ -2,6 +2,8 @@
 //! section table and the directories the loader reads -- imports,
 //! exports, base relocations, exception data and the TLS directory.
 
+use crate::c5::object::elf_abi::{STB_LOCAL, STT_FUNC};
+
 use crate::c5::diag::Code;
 use alloc::format;
 use alloc::string::String;
@@ -197,10 +199,6 @@ const DEFAULT_STACK: (u64, u64) = (0x80_0000, 0x1000);
 const IMAGE_DEBUG_DIRECTORY_SIZE: usize = 28;
 const IMAGE_DEBUG_TYPE_CODEVIEW: u32 = 2;
 const CV_RSDS_HEADER_SIZE: usize = 24;
-
-/// The `st_info` binding and type of an image symbol (ELF gABI 4.19).
-const STB_LOCAL: u8 = 0;
-const STT_FUNC: u8 = 2;
 
 pub(crate) const IMAGE_TLS_DIRECTORY64_SIZE: u32 = 40;
 
@@ -1515,9 +1513,11 @@ impl<'a> PeWriter<'a> {
                 text[site..site + 8].copy_from_slice(&value.to_le_bytes());
             } else {
                 let Ok(v) = i32::try_from(value) else {
-                    return Err(Self::internal(format!(
-                        "PE: text pcrel field {site:#x}: displacement {value:#x} exceeds 32 bits"
-                    )));
+                    return Err(super::image::out_of_reach(
+                        "PE",
+                        &format!("text pcrel field {site:#x}"),
+                        value,
+                    ));
                 };
                 text[site..site + 4].copy_from_slice(&v.to_le_bytes());
             }
@@ -3325,15 +3325,13 @@ fn build_x86_64_pdata(
     // A test ahead of the frame and the return it branches to are left out
     // of the entry, which covers the frame path alone: code no entry covers
     // is a leaf, its return address at rsp.
+    let early = crate::c5::codegen::by_begin(early_returns, |e| e.begin);
     let spans: Vec<(u32, u32)> = entries
         .iter()
         .map(|uw| {
-            early_returns
-                .iter()
-                .find(|e| e.begin == uw.begin)
-                .map_or((uw.begin, uw.end), |e| {
-                    (uw.begin + e.frame, uw.begin + e.exit)
-                })
+            early.get(&uw.begin).map_or((uw.begin, uw.end), |e| {
+                (uw.begin + e.frame, uw.begin + e.exit)
+            })
         })
         .collect();
     // CodeOffset and SizeOfProlog are bytes from the entry's start.
@@ -3445,6 +3443,7 @@ fn build_aarch64_pdata(
             (body + r.begin as u32, body + r.end as u32, data)
         })
         .collect();
+    let early = crate::c5::codegen::by_begin(early_returns, |e| e.begin);
     for u in a64.iter().filter(|u| !u.steps.is_empty()) {
         let describe = |what: &str, at: u32, steps: &[crate::c5::codegen::A64Step]| {
             super::arm64_unwind::step_codes(steps).ok_or_else(|| {
@@ -3454,8 +3453,7 @@ fn build_aarch64_pdata(
             })
         };
         let codes = describe("prologue", u.begin, &u.steps)?;
-        let (begin, end) = (early_returns.iter())
-            .find(|e| e.begin == u.begin)
+        let (begin, end) = (early.get(&u.begin))
             .map_or((u.begin, u.end), |e| (u.begin + e.frame, u.begin + e.exit));
         let mut exits = Vec::with_capacity(u.exits.len());
         for e in &u.exits {
@@ -3640,9 +3638,7 @@ fn patch_direct_call(
             let after = call_offset_in_text + 5;
             let delta = target_offset_in_text as i64 - after as i64;
             if !(i32::MIN as i64..=i32::MAX as i64).contains(&delta) {
-                return Err(C5Error::internal(format!(
-                    "PE: rel32 displacement {delta} doesn't fit in 32 bits"
-                )));
+                return Err(super::image::out_of_reach("PE", "rel32", delta));
             }
             let disp32 = delta as i32;
             let off = (call_offset_in_text + 1) as usize;
@@ -3680,9 +3676,7 @@ fn patch_x86_64_disp32(
 ) -> Result<(), C5Error> {
     let delta = target_rva - after_rva as i64;
     if !(i32::MIN as i64..=i32::MAX as i64).contains(&delta) {
-        return Err(C5Error::internal(format!(
-            "PE: disp32 {delta} doesn't fit in 32 bits"
-        )));
+        return Err(super::image::out_of_reach("PE", "disp32", delta));
     }
     let disp32 = delta as i32;
     text[disp32_off..disp32_off + 4].copy_from_slice(&disp32.to_le_bytes());

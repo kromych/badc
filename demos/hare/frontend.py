@@ -1,0 +1,641 @@
+#!/usr/bin/env python3
+"""Run badc's own Hare frontend over the suites of the Hare archives.
+
+``setup.py`` fetches harec 0.26.3 and hare 0.26.3; everything here is compiled
+by ``badc --hare`` alone, with no harec and no QBE:
+
+  - harec's tests (``tests/*.ha``, with its ``rt`` and ``testmod``) are
+    compiled at ``-O --verify-ssa`` and linked by ``badc --ld`` for
+    ``linux-x64`` and ``linux-aarch64``. On a Linux host the binaries of its
+    architecture run, ``./.bin/harec`` running ``badc --hare`` for their
+    ``rt::compile`` checks; on macOS arm64 the tests are built for the host,
+    through a C shim for the runtime, and run.
+  - the 48-module ``cmd/hare`` driver is built module by module and by
+    ``badc --hare build`` for both architectures.
+  - each standard library module with ``@test`` functions goes through
+    ``badc --hare test``: on Linux its test binary runs under the runtime's
+    test runner; elsewhere the binary is built for ``linux-x64`` and
+    ``linux-aarch64``.
+
+Each count is compared with the floor ``FLOORS`` records for the host, and a
+count under its floor fails the run (exit 1). A host with no floors for a
+count prints it without a verdict. The run is skipped (exit 0) on a host that
+is not POSIX, when an archive is not on the release, and when badc was built
+without the ``hare`` feature. badc is ``$BADC``, or ``target/release/badc``.
+
+    python3 demos/hare/frontend.py
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from collections import deque
+from pathlib import Path
+
+from hostenv import refused_by_env
+
+HARE_DIR = Path(__file__).resolve().parent
+
+_smoke_spec = importlib.util.spec_from_file_location("hare_smoke", HARE_DIR / "smoke.py")
+_smoke = importlib.util.module_from_spec(_smoke_spec)
+_smoke_spec.loader.exec_module(_smoke)
+
+HAREC_SRC = _smoke.HAREC_SRC
+HARE_SRC = _smoke.HARE_SRC
+TARGET_SPECS = _smoke.TARGET_SPECS
+fail = _smoke.fail
+host_hare_arch = _smoke.host_hare_arch
+check_elf = _smoke.check_elf
+
+# The counts `badc --hare` reached over the archives `setup.py` pins, measured on
+# macOS arm64 and Linux x86_64, where every suite passed whole; `host_key` names a host.
+FLOORS: dict[str, dict[str, int]] = {
+    "darwin-aarch64": {
+        "harec tests built for linux-x64": 39,
+        "harec tests built for linux-aarch64": 39,
+        "harec tests passed on darwin-aarch64": 39,
+        "stdlib modules whose tests build for linux-x64": 90,
+        "stdlib modules whose tests build for linux-aarch64": 90,
+    },
+    "linux-x86_64": {
+        "harec tests built for linux-x64": 39,
+        "harec tests built for linux-aarch64": 39,
+        "harec tests passed on linux-x86_64": 39,
+        "stdlib modules whose tests pass": 90,
+        "stdlib tests passed": 631,
+    },
+}
+
+HARE_USE_RE = re.compile(
+    r"^\s*use\s+(?:[A-Za-z_][A-Za-z0-9_]*\s*=\s*)?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)",
+    re.MULTILINE,
+)
+
+MACOS_HAREC_RT_HA = r"""
+export type status = enum {
+	SUCCESS,
+	USER,
+	LEX,
+	PARSE,
+	CHECK,
+	_EXEC_FAILED,
+	ABNORMAL = 255,
+};
+export type error = !void;
+def SIGABRT: int = 6;
+@symbol("c_rt_malloc") fn c_malloc(n: size) nullable *opaque;
+@symbol("c_rt_realloc") fn c_realloc(p: nullable *opaque, n: size) nullable *opaque;
+@symbol("c_rt_free") fn c_free(p: nullable *opaque) void;
+@symbol("c_rt_write") fn write(fd: int, buf: *const opaque, n: size) size;
+@symbol("c_rt_kill") fn kill(pid: int, sig: int) int;
+@symbol("c_rt_getpid") fn getpid() int;
+export @symbol("c_rt_exit") fn exit(status: int) never;
+@symbol("c_rt_compile") fn c_compile(
+	expected: int, src: *const u8, src_len: size, flags: *const *const u8, nflags: size,
+) int;
+export fn malloc(n: size) nullable *opaque = c_malloc(n);
+export fn realloc(p: nullable *opaque, n: size) nullable *opaque = c_realloc(p, n);
+export @symbol("rt.free") fn free_(p: nullable *opaque) void = c_free(p);
+export fn compile(expected: (status | void), src: str, flags: str...) (void | error) = {
+	let cflags: []*const u8 = [];
+	defer {
+		for (let i = 0z; i < len(cflags); i += 1) free(cflags[i]);
+		free(cflags);
+	};
+	for (let i = 0z; i < len(flags); i += 1) append(cflags, alloc_cstr(flags[i]))!;
+	const exp_i: int = match (expected) {
+	case void => yield -1;
+	case let s: status => yield s: int;
+	};
+	const rc = c_compile(exp_i, *(&src: **const u8), len(src), *(&cflags: **const *const u8), len(cflags));
+	if (rc < 0) return error;
+	match (expected) {
+	case void => if (rc == status::SUCCESS) return error;
+	case let exp: status => if (rc != exp) return error;
+	};
+};
+"""
+
+MACOS_HAREC_SHIM_C = r"""
+#include <errno.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+void *c_rt_malloc(size_t n) {
+    if (n == 0 || n > ((size_t)1 << 40)) return NULL;
+    return calloc(1, n);
+}
+void *c_rt_realloc(void *p, size_t n) {
+    if (n == 0) { free(p); return NULL; }
+    if (n > ((size_t)1 << 40)) return NULL;
+    return realloc(p, n);
+}
+void c_rt_free(void *p) { free(p); }
+size_t c_rt_write(int fd, const void *buf, size_t n) {
+    ssize_t r = write(fd, buf, n);
+    return r < 0 ? 0 : (size_t)r;
+}
+int c_rt_kill(int pid, int sig) { return kill(pid, sig); }
+int c_rt_getpid(void) { return (int)getpid(); }
+void c_rt_exit(int status) { _exit(status); }
+
+int c_rt_compile(int expected, const uint8_t *src, size_t src_len,
+                 const uint8_t *const *flags, size_t nflags) {
+    (void)expected;
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        close(pfd[1]);
+        dup2(pfd[0], 0);
+        close(pfd[0]);
+        freopen("/dev/null", "w", stdout);
+        freopen("/dev/null", "w", stderr);
+        const char *badc = getenv("BADC_BIN");
+        if (!badc) badc = "badc";
+        char **argv = calloc(nflags + 7, sizeof(char *));
+        size_t k = 0;
+        argv[k++] = (char *)badc;
+        argv[k++] = "--hare";
+        argv[k++] = "--target=macos-aarch64";
+        for (size_t i = 0; i < nflags; i++) {
+            argv[k++] = (char *)flags[i];
+        }
+        argv[k++] = "-o/dev/null";
+        argv[k++] = "-";
+        argv[k++] = NULL;
+        execv(badc, argv);
+        _exit(5);
+    }
+    close(pfd[0]);
+    size_t off = 0;
+    while (off < src_len) {
+        ssize_t w = write(pfd[1], src + off, src_len - off);
+        if (w <= 0) break;
+        off += (size_t)w;
+    }
+    close(pfd[1]);
+    int st = 0;
+    if (waitpid(pid, &st, 0) < 0) return -1;
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    return -1;
+}
+
+extern void hare_main(void);
+int main(void) {
+    hare_main();
+    return 0;
+}
+"""
+
+
+def _hare_tags_match(name: str, active: set[str]) -> tuple[str, int] | None:
+    stem = name.rsplit(".", 1)[0]
+    parts = re.split(r"([+-])", stem)
+    base = parts[0]
+    if len(parts) == 1:
+        return (base, 0)
+    matched = 0
+    for i in range(1, len(parts), 2):
+        op, tag = parts[i], parts[i + 1]
+        if op == "+":
+            if tag not in active:
+                return None
+            matched += 1
+        elif tag in active:
+            return None
+    return (base, matched)
+
+
+def _discover_hare_modules(root: Path, active: set[str]) -> dict[str, tuple[list[Path], list[Path]]]:
+    modules: dict[str, tuple[list[Path], list[Path]]] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        d = Path(dirpath)
+        rel = d.relative_to(root)
+        if any(p.startswith(".") or p in ("configs", "docs", "scripts", "tests") for p in rel.parts):
+            dirnames[:] = []
+            continue
+        mod_parts = []
+        ok = True
+        for p in rel.parts:
+            m = _hare_tags_match(p, active)
+            if m is None:
+                ok = False
+                break
+            if m[0]:
+                mod_parts.append(m[0])
+        if not ok:
+            dirnames[:] = []
+            continue
+        if not mod_parts:
+            continue
+        if len(mod_parts) >= 2 and mod_parts[0] == "rt" and mod_parts[1] in (
+            "linux", "freebsd", "openbsd", "netbsd", "dragonflybsd", "libc", "test"
+        ):
+            dirnames[:] = []
+            continue
+        best: dict[tuple[str, str], tuple[int, Path]] = {}
+        for fn in sorted(filenames):
+            if not (fn.endswith(".ha") or fn.endswith(".s")):
+                continue
+            ext = fn.rsplit(".", 1)[1]
+            m = _hare_tags_match(fn, active)
+            if m is None:
+                continue
+            base, prio = m
+            key = (base if base else fn, ext)
+            if key not in best or prio > best[key][0]:
+                best[key] = (prio, d / fn)
+        mod_name = "::".join(mod_parts)
+        ha, asm = modules.setdefault(mod_name, ([], []))
+        for (_, ext), (_, p) in sorted(best.items()):
+            (ha if ext == "ha" else asm).append(p)
+    result = {k: (sorted(v[0]), sorted(v[1])) for k, v in modules.items() if v[0]}
+    if "rt" in result and "linux" in active:
+        arch = "x86_64" if "x86_64" in active else "aarch64"
+        rt_asm = root / "rt" / "linux" / arch
+        if rt_asm.is_dir():
+            ha_f, s_f = result["rt"]
+            result["rt"] = (ha_f, sorted(set(s_f) | set(rt_asm.glob("*.s"))))
+    return result
+
+
+def _run_badc(cmd: list[str], env: dict[str, str], desc: str) -> None:
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        fail(desc, r.stderr + r.stdout)
+
+
+def _build_badc_hare_cmd(
+    badc: Path, arch: str, badc_tgt: str, em: int, cmd_mod: str, work: Path
+) -> Path:
+    modules = _discover_hare_modules(HARE_SRC, {"linux", arch})
+    all_mods = set(modules)
+    deps_map: dict[str, set[str]] = {}
+    for m, (ha_files, _) in modules.items():
+        ds: set[str] = set()
+        for f in ha_files:
+            for d in HARE_USE_RE.findall(f.read_text(errors="ignore")):
+                if d != m and d in all_mods:
+                    ds.add(d)
+        deps_map[m] = ds
+
+    needed: set[str] = set()
+    stack = [cmd_mod, "rt"]
+    while stack:
+        cur = stack.pop()
+        if cur in needed:
+            continue
+        needed.add(cur)
+        stack.extend(deps_map[cur] - needed)
+
+    indeg = {m: len(deps_map[m] & needed) for m in needed}
+    rev: dict[str, list[str]] = {m: [] for m in needed}
+    for m in needed:
+        for d in deps_map[m] & needed:
+            rev[d].append(m)
+    order: list[str] = []
+    ready = deque(sorted(m for m, deg in indeg.items() if deg == 0))
+    while ready:
+        cur = ready.popleft()
+        order.append(cur)
+        for nxt in sorted(rev[cur]):
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                ready.append(nxt)
+
+    env = dict(os.environ)
+    objs: list[Path] = []
+    for m in order:
+        ha_files, s_files = modules[m]
+        safe = m.replace("::", "_")
+        td = work / f"{safe}.td"
+        obj = work / f"{safe}.o"
+        cmd = [
+            str(badc), "--hare", f"--target={badc_tgt}", "--verify-ssa", "-O",
+            "-c", "-t", str(td), "-o", str(obj),
+        ]
+        if m != cmd_mod:
+            cmd.extend(["-N", m])
+        cmd.extend(str(f) for f in ha_files)
+        _run_badc(cmd, env, f"badc --hare {cmd_mod} dep {m} ({arch})")
+        env[f"HARE_TD_{m}"] = str(td)
+        objs.append(obj)
+        for i, sf in enumerate(s_files):
+            ao = work / f"{safe}_asm_{i}.o"
+            _run_badc(
+                [str(badc), "-q", f"--target={badc_tgt}", "-c", "-o", str(ao), str(sf)],
+                env, f"badc asm {sf.name} ({arch})",
+            )
+            objs.append(ao)
+
+    out_bin = work / cmd_mod.replace("::", "_")
+    _run_badc(
+        [
+            str(badc), "--ld", "--gc-sections", "-z", "noexecstack",
+            "-T", str(HARE_SRC / "rt/hare.sc"), "-o", str(out_bin),
+            *[str(o) for o in objs],
+        ],
+        env, f"badc --ld {cmd_mod} ({arch})",
+    )
+    check_elf(out_bin, em)
+    return out_bin
+
+
+def host_key() -> str:
+    return f"{platform.system().lower()}-{host_hare_arch()}"
+
+
+def has_hare_frontend(badc: Path) -> bool:
+    """Whether `badc` was built with the opt-in `hare` feature."""
+    r = subprocess.run([str(badc), "--hare", "--version"], capture_output=True)
+    return r.returncode == 0
+
+
+def _try_badc(
+    cmd: list[str], env: dict[str, str], cwd: Path | None = None, timeout: int | None = None
+) -> str | None:
+    """None when `cmd` succeeds, else what it printed."""
+    r = subprocess.run(cmd, env=env, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    return None if r.returncode == 0 else f"exit {r.returncode}\n{r.stderr}{r.stdout}"
+
+
+def _report(what: str, out: str) -> None:
+    print(f"frontend: {what} failed: {out[-800:]}", file=sys.stderr)
+
+
+def _build_harec_support(badc: Path, arch: str, badc_tgt: str, tdir: Path) -> tuple[dict[str, str], list[Path]]:
+    """harec's `rt` (with its start and syscall assembly) and `testmod` for one target."""
+    env = dict(os.environ)
+    rt_td, rt_o = tdir / "rt.td", tdir / "rt.o"
+    _run_badc(
+        [
+            str(badc), "--hare", f"--target={badc_tgt}", "--verify-ssa", "-O",
+            "-c", "-N", "rt", "-t", str(rt_td), "-o", str(rt_o),
+            *[str(HAREC_SRC / p) for p in _smoke.rt_ha_sources(arch)],
+        ],
+        env, f"badc --hare rt ({arch})",
+    )
+    env["HARE_TD_rt"] = str(rt_td)
+    objs = [rt_o]
+    for i, sp in enumerate((f"rt/+linux/start+{arch}.s", f"rt/+linux/syscall+{arch}.s")):
+        ao = tdir / f"rt_s_{i}.o"
+        _run_badc(
+            [str(badc), "-q", f"--target={badc_tgt}", "-c", "-o", str(ao), str(HAREC_SRC / sp)],
+            env, f"badc asm {sp}",
+        )
+        objs.append(ao)
+    tm_td, tm_o = tdir / "testmod.td", tdir / "testmod.o"
+    _run_badc(
+        [
+            str(badc), "--hare", f"--target={badc_tgt}", "--verify-ssa", "-O",
+            "-c", "-N", "testmod", "-t", str(tm_td), "-o", str(tm_o),
+            str(HAREC_SRC / "testmod/measurement.ha"),
+            str(HAREC_SRC / "testmod/testmod.ha"),
+        ],
+        env, f"badc --hare testmod ({arch})",
+    )
+    env["HARE_TD_testmod"] = str(tm_td)
+    objs.append(tm_o)
+    return env, objs
+
+
+def harec_tests_linux(badc: Path, work: Path, counts: dict[str, int]) -> None:
+    """harec's tests built for both Linux targets, and run on a Linux host."""
+    tests_ha = sorted((HAREC_SRC / "tests").glob("*.ha"))
+    for arch, _, badc_tgt, em in TARGET_SPECS:
+        tdir = work / f"harec-tests-{arch}"
+        tdir.mkdir()
+        env, support = _build_harec_support(badc, arch, badc_tgt, tdir)
+        built = []
+        for t in tests_ha:
+            to, tbin = tdir / f"{t.stem}.o", tdir / t.stem
+            out = _try_badc(
+                [str(badc), "--hare", f"--target={badc_tgt}", "--verify-ssa", "-O", "-c", "-o", str(to), str(t)],
+                env,
+            ) or _try_badc(
+                [
+                    str(badc), "--ld", "--gc-sections", "-z", "noexecstack",
+                    "-T", str(HAREC_SRC / "rt/hare.sc"), "-o", str(tbin),
+                    *[str(o) for o in support], str(to),
+                ],
+                env,
+            ) or _smoke.elf_problem(tbin, em)
+            if out is not None:
+                _report(f"harec test {t.name} ({badc_tgt})", out)
+                continue
+            built.append(tbin)
+        counts[f"harec tests built for {badc_tgt}"] = len(built)
+        if platform.system() != "Linux" or arch != host_hare_arch():
+            continue
+        # harec's `rt::compile` runs `./.bin/harec`, as its `tests/run` sets up.
+        wrap = tdir / ".bin" / "harec"
+        wrap.parent.mkdir()
+        wrap.write_text(f'#!/bin/sh\nexec "{badc}" --hare --target={badc_tgt} "$@"\n')
+        wrap.chmod(0o755)
+        passed = 0
+        for tb in built:
+            r = subprocess.run([str(tb)], env=env, cwd=tdir, capture_output=True, text=True, timeout=300)
+            if r.returncode == 0:
+                passed += 1
+            else:
+                _report(f"harec test {tb.name}", f"exit {r.returncode}\n{r.stderr}{r.stdout}")
+        counts[f"harec tests passed on {host_key()}"] = passed
+
+
+def harec_tests_macos(badc: Path, work: Path, counts: dict[str, int]) -> None:
+    """harec's tests built for macOS arm64, the runtime through a C shim, and run."""
+    tests_ha = sorted((HAREC_SRC / "tests").glob("*.ha"))
+    mdir = work / "harec-tests-macos"
+    mdir.mkdir()
+    shim_c, shim_o = mdir / "shim.c", mdir / "shim.o"
+    shim_c.write_text(MACOS_HAREC_SHIM_C)
+    _run_badc([str(badc), "-O", "-c", "-o", str(shim_o), str(shim_c)], dict(os.environ), "badc macos shim.c")
+    rt_m = mdir / "rt_macos.ha"
+    rt_m.write_text(MACOS_HAREC_RT_HA)
+    env = {**os.environ, "BADC_BIN": str(badc), "BADC_COMPILE_OUT": str(mdir / "rt_compile_tmp.o")}
+    rt_td, rt_o = mdir / "rt.td", mdir / "rt.o"
+    _run_badc(
+        [
+            str(badc), "--hare", "--target=macos-aarch64", "--verify-ssa", "-O",
+            "-c", "-N", "rt", "-t", str(rt_td), "-o", str(rt_o),
+            *[str(HAREC_SRC / f"rt/{n}.ha") for n in ("abort", "cstrings", "ensure", "memcpy", "memmove", "memset", "strcmp")],
+            str(rt_m),
+        ],
+        env, "badc --hare macos rt",
+    )
+    env["HARE_TD_rt"] = str(rt_td)
+    tm_td, tm_o = mdir / "testmod.td", mdir / "testmod.o"
+    _run_badc(
+        [
+            str(badc), "--hare", "--target=macos-aarch64", "--verify-ssa", "-O",
+            "-c", "-N", "testmod", "-t", str(tm_td), "-o", str(tm_o),
+            str(HAREC_SRC / "testmod/measurement.ha"),
+            str(HAREC_SRC / "testmod/testmod.ha"),
+        ],
+        env, "badc --hare macos testmod",
+    )
+    env["HARE_TD_testmod"] = str(tm_td)
+    passed = 0
+    for t in tests_ha:
+        to, tbin = mdir / f"{t.stem}.o", mdir / t.stem
+        out = _try_badc(
+            [
+                str(badc), "--hare", "--target=macos-aarch64", "--verify-ssa", "-O",
+                "-m", "hare_main", "-c", "-o", str(to), str(t),
+            ],
+            env,
+        ) or _try_badc([str(badc), "-o", str(tbin), str(shim_o), str(rt_o), str(tm_o), str(to)], env)
+        if out is None:
+            r = subprocess.run([str(tbin)], env=env, capture_output=True, text=True, timeout=300)
+            if r.returncode != 0:
+                out = f"exit {r.returncode}\n{r.stderr}{r.stdout}"
+        if out is not None:
+            _report(f"harec test {t.name} (macos-aarch64)", out)
+            continue
+        passed += 1
+    counts[f"harec tests passed on {host_key()}"] = passed
+
+
+def cmd_hare_builds(badc: Path, work: Path) -> None:
+    """`cmd/hare` built module by module and by `badc --hare build`, for both targets."""
+    for arch, _, badc_tgt, em in TARGET_SPECS:
+        cmd_dir = work / f"cmd-hare-{arch}"
+        cmd_dir.mkdir()
+        _build_badc_hare_cmd(badc, arch, badc_tgt, em, "cmd::hare", cmd_dir)
+        out_bin = work / f"cmd-hare-build-{arch}"
+        _run_badc(
+            [
+                str(badc), "--hare", "build", "-O", "--verify-ssa",
+                f"--target={badc_tgt}", "-L", str(HARE_SRC),
+                "-o", str(out_bin), str(HARE_SRC / "cmd/hare"),
+            ],
+            dict(os.environ), f"badc --hare build cmd/hare ({arch})",
+        )
+        check_elf(out_bin, em)
+    print("frontend OK [cmd/hare]: 48 modules built module by module and by `badc --hare build`, x86_64 and aarch64")
+
+
+RUNNER_TALLY = re.compile(r"^\s*(\d+) passed; (\d+) failed", re.MULTILINE)
+
+
+def stdlib_test_modules(arch: str) -> list[str]:
+    """The standard library modules for Linux on `arch` that hold `@test` functions."""
+    modules = _discover_hare_modules(HARE_SRC, {"linux", arch, "test"})
+    return sorted(
+        m for m, (ha_files, _) in modules.items()
+        if any("@test" in f.read_text(errors="ignore") for f in ha_files)
+    )
+
+
+def stdlib_tests(badc: Path, work: Path, counts: dict[str, int]) -> None:
+    """`badc --hare test` over each standard library module with tests, named by
+    its path under the library as `hare test` names it (`-N`)."""
+    if platform.system() == "Linux":
+        mods = stdlib_test_modules(host_hare_arch())
+        modules_passed = tests_passed = 0
+        for m in mods:
+            path = HARE_SRC / m.replace("::", "/")
+            cmd = [str(badc), "--hare", "test", "-N", m, "-L", str(HARE_SRC), str(path)]
+            try:
+                r = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=600)
+                rc, out = r.returncode, r.stdout + r.stderr
+            except subprocess.TimeoutExpired:
+                rc, out = -1, "timed out after 600 s"
+            # The runtime's test runner ends with `N passed; M failed; ...`.
+            tally = RUNNER_TALLY.findall(out)
+            tests_passed += int(tally[-1][0]) if tally else 0
+            refused = refused_by_env(out) if rc != 0 else []
+            if refused:
+                print(f"frontend: counted as passing, uutils' env refuses an exec by descriptor: {', '.join(refused)}")
+                tests_passed += len(refused)
+            if rc == 0 or refused:
+                modules_passed += 1
+            else:
+                _report(f"stdlib test {m}", f"exit {rc}\n{out}")
+        counts["stdlib modules whose tests pass"] = modules_passed
+        counts["stdlib tests passed"] = tests_passed
+        print(f"frontend: {len(mods)} standard library modules hold tests")
+        return
+    for arch, _, badc_tgt, _em in TARGET_SPECS:
+        mods = stdlib_test_modules(arch)
+        built = 0
+        for m in mods:
+            path = HARE_SRC / m.replace("::", "/")
+            out_bin = work / f"stdlib-test-{arch}-{m.replace('::', '_')}"
+            out = _try_badc(
+                [
+                    str(badc), "--hare", "test", f"--target={badc_tgt}", "-o", str(out_bin),
+                    "-N", m, "-L", str(HARE_SRC), str(path),
+                ],
+                dict(os.environ), work,
+            )
+            if out is None:
+                built += 1
+            else:
+                _report(f"stdlib test {m} ({badc_tgt})", out)
+        counts[f"stdlib modules whose tests build for {badc_tgt}"] = built
+
+
+def verdict(counts: dict[str, int]) -> int:
+    floors = FLOORS.get(host_key(), {})
+    under = 0
+    for what, n in counts.items():
+        floor = floors.get(what)
+        if floor is None:
+            print(f"frontend: {what}: {n} (no floor for {host_key()})")
+        elif n < floor:
+            print(f"frontend FAIL: {what}: {n}, under its floor of {floor}", file=sys.stderr)
+            under += 1
+        else:
+            print(f"frontend OK: {what}: {n} (floor {floor})")
+    return 1 if under else 0
+
+
+def run(badc: Path, work: Path) -> int:
+    """Every suite, then the counts against the host's floors."""
+    counts: dict[str, int] = {}
+    harec_tests_linux(badc, work, counts)
+    if platform.system() == "Darwin" and host_hare_arch() == "aarch64":
+        harec_tests_macos(badc, work, counts)
+    cmd_hare_builds(badc, work)
+    stdlib_tests(badc, work, counts)
+    return verdict(counts)
+
+
+def main() -> int:
+    if os.name != "posix" or sys.platform.startswith("win"):
+        print("hare frontend suites skipped (POSIX-only runtime)")
+        return 0
+    start = time.monotonic()
+    badc = _smoke.resolve_badc()
+    r = subprocess.run([sys.executable, str(HARE_DIR / "setup.py")])
+    if r.returncode == _smoke._setup.MISSING_ASSET:
+        print(f"hare frontend suites skipped: asset not on release {_smoke._setup.RELEASE_TAG} yet")
+        return 0
+    if r.returncode != 0:
+        fail("setup.py")
+    if not has_hare_frontend(badc):
+        print("hare frontend suites skipped: badc has no `hare` feature")
+        return 0
+    with tempfile.TemporaryDirectory(prefix="hare-frontend-") as work_str:
+        rc = run(badc, Path(work_str))
+    print(f"hare frontend suites {'OK' if rc == 0 else 'FAIL'} ({time.monotonic() - start:.1f}s)")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -45,18 +45,13 @@ Disassembly of section .text:
                	movq	$0x6, 0x88(%rsp)
                	movq	$0x8, 0x90(%rsp)
                	movq	$0x7, 0x98(%rsp)
-               	leaq	<rip>, %rcx # <addr>
-               	movq	0x50(%rsp), %rdx
-               	imulq	$0x3e8, %rdx, %rdx      # imm = 0x3E8
-               	movq	0x58(%rsp), %rsi
-               	imulq	$0xa, %rsi, %rsi
-               	addq	%rsi, %rdx
-               	addq	$0x3, %rdx
-               	movl	$0x1, %esi
-               	xorl	%edi, %edi
-               	testq	%rcx, %rcx
-               	cmoveq	%rdi, %rsi
-               	leaq	(%rdx,%rsi), %rcx
+               	movq	0x50(%rsp), %rcx
+               	imulq	$0x3e8, %rcx, %rcx      # imm = 0x3E8
+               	movq	0x58(%rsp), %rdx
+               	imulq	$0xa, %rdx, %rdx
+               	addq	%rdx, %rcx
+               	addq	$0x3, %rcx
+               	incq	%rcx
                	cmpq	$0xfc2, %rcx            # imm = 0xFC2
                	je	<addr>
                	movl	$0x3, %eax

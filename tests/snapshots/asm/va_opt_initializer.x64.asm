@@ -35,16 +35,6 @@ Disassembly of section .text:
                	nopw	(%rax,%rax)
                	cmpq	$0x0, (%rcx,%rax,8)
                	jne	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	leaq	0x8(%rax), %rcx
-               	xorl	%eax, %eax
-               	cmpq	$0x0, (%rcx,%rax,8)
-               	je	<addr>
-               	incq	%rax
-               	cmpq	$0x0, (%rcx,%rax,8)
-               	jne	<addr>
                	cmpl	$0x1, %eax
                	jne	<addr>
                	leaq	<rip>, %rax # <addr>

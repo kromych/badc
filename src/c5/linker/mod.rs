@@ -43,6 +43,7 @@ pub(crate) mod comdat;
 pub(crate) mod default_script;
 #[cfg(feature = "std")]
 pub(crate) mod dynamic;
+pub(crate) mod elf_rel;
 pub(crate) mod erratum;
 #[cfg(feature = "std")]
 pub(crate) mod gnu_property;
@@ -115,7 +116,7 @@ fn tagged(module: &str, msg: &str) -> alloc::string::String {
 
 pub use archive::{
     ArchiveMember, IndexedArchive, elf_archive_symbols, is_arm64x_archive, read_archive,
-    write_archive,
+    rescan_members, write_archive,
 };
 #[cfg(feature = "std")]
 pub use archive::{read_archive_at, read_indexed_archive_at};
@@ -140,7 +141,8 @@ pub use lds::{LinkerScript, parse_linker_script};
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
 pub use lds_link::{
-    LdsEmit, LdsObject, LdsOptions, LdsResult, OrphanHandling, link_with_script, parse_lds_object,
+    LdsEmit, LdsObject, LdsOptions, LdsResult, OrphanHandling, SharedInput, link_with_script,
+    parse_lds_object,
 };
 #[cfg(feature = "std")]
 #[allow(unused_imports)]

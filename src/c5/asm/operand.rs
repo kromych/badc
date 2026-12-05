@@ -81,25 +81,6 @@ fn load_int_kind(kind: LoadKind) -> Option<(u8, bool)> {
     })
 }
 
-/// Width of an integer [`StoreKind`]; `None` for the FP kinds.
-fn store_int_width(kind: StoreKind) -> Option<u8> {
-    Some(match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 => 4,
-        StoreKind::I64 => 8,
-        StoreKind::F32
-        | StoreKind::F64
-        | StoreKind::F80
-        | StoreKind::F128
-        | StoreKind::V128
-        | StoreKind::V256
-        | StoreKind::V512 => {
-            return None;
-        }
-    })
-}
-
 /// `c` truncated to `width` bytes, then sign- or zero-extended to 64 bits.
 fn extend_to(c: i64, width: u8, signed: bool) -> i64 {
     if width >= 8 {
@@ -426,7 +407,7 @@ fn reaching_local_stores(
                     volatile,
                     ..
                 } if *o == off => {
-                    if *volatile || store_int_width(*kind) != Some(lw) {
+                    if *volatile || kind.int_bytes() != Some(lw) {
                         return None;
                     }
                     out.push(*value);
@@ -470,7 +451,7 @@ fn reaching_local_stores(
 /// Whether a store of `kind` at `disp` past slot `o` overlaps the `lw` bytes at slot `off`.
 fn writes_read_bytes(o: i64, disp: i32, kind: StoreKind, off: i64, lw: u8) -> bool {
     let at = o * 8 + i64::from(disp);
-    let w = i64::from(store_int_width(kind).unwrap_or(16));
+    let w = i64::from(kind.int_bytes().unwrap_or(16));
     at < off * 8 + i64::from(lw) && off * 8 < at + w
 }
 
@@ -649,12 +630,9 @@ pub(crate) fn asm_operand_form(func: &FunctionSsa, arg: u32) -> alloc::string::S
             Some(Inst::Fneg(_) | Inst::Fma { .. } | Inst::FpCast { .. }) => {
                 "a floating-point result"
             }
-            Some(
-                Inst::Call { .. }
-                | Inst::CallExt { .. }
-                | Inst::CallIndirect { .. }
-                | Inst::TailExt(_),
-            ) => "a call result",
+            Some(Inst::Call { .. } | Inst::CallExt { .. } | Inst::CallIndirect { .. }) => {
+                "a call result"
+            }
             Some(Inst::Intrinsic { .. }) => "an intrinsic result",
             Some(
                 Inst::Simd { .. }
@@ -694,6 +672,7 @@ pub(crate) fn asm_operand_form(func: &FunctionSsa, arg: u32) -> alloc::string::S
 mod tests {
     use super::{asm_operand_code_base, asm_operand_const, asm_operand_data_target};
     use crate::c5::asm::AsmSectionTarget;
+    use crate::c5::ir::CallOperands;
     use crate::c5::ir::{
         AsmBlock, AsmConstraint, AsmOperand, AsmSeg, BinOp, Block, FunctionSsa, Inst, LoadKind,
         StoreKind, Terminator,
@@ -712,14 +691,15 @@ mod tests {
         let n = insts.len() as u32;
         FunctionSsa {
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
-            f32_values: alloc::vec![false; n as usize],
+            f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
-                terminator: Terminator::Return(n - 1),
-                exit_acc: n - 1,
-            }],
-            insts,
+                terminator: Terminator::Return(Some(n - 1)),
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -747,17 +727,20 @@ mod tests {
     fn call() -> Inst {
         Inst::Call {
             target_pc: 7,
-            args: alloc::vec::Vec::new(),
-            fixed_args: 0,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: alloc::vec::Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: alloc::vec::Vec::new(),
+                fixed_args: 0,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: alloc::vec::Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         }
     }
 
@@ -781,7 +764,7 @@ mod tests {
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
                 clobber_memory: false,
-                volatile: true,
+                basic: false,
             }),
             args: alloc::vec![arg],
         }
@@ -921,7 +904,8 @@ mod tests {
     #[test]
     fn exposed_slot_is_unsettled_by_a_call() {
         let mut passed = call();
-        if let Inst::Call { args, .. } = &mut passed {
+        if let Inst::Call { call, .. } = &mut passed {
+            let CallOperands { args, .. } = &mut **call;
             args.push(0);
         }
         for escape in [passed, asm_with(0, false, AsmConstraint::Reg)] {
@@ -1040,7 +1024,7 @@ mod tests {
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
                 clobber_memory: false,
-                volatile: true,
+                basic: false,
             }),
             args: alloc::vec![0, 1, 2, 3, 4, 3],
         };

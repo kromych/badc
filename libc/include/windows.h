@@ -331,6 +331,7 @@ typedef enum {
 #pragma binding(kernel32::VirtualUnlock,           "VirtualUnlock")
 #pragma binding(kernel32::GetLargePageMinimum,     "GetLargePageMinimum")
 #pragma binding(kernel32::GetCurrentProcessorNumber, "GetCurrentProcessorNumber")
+#pragma binding(kernel32::IsProcessorFeaturePresent, "IsProcessorFeaturePresent")
 #pragma binding(kernel32::GetNumaHighestNodeNumber, "GetNumaHighestNodeNumber")
 #pragma binding(kernel32::GetNumaNodeProcessorMask, "GetNumaNodeProcessorMask")
 #pragma binding(kernel32::LoadLibraryA,            "LoadLibraryA")
@@ -486,8 +487,13 @@ typedef enum {
 #pragma binding(kernel32::CreateHardLinkA,             "CreateHardLinkA")
 #pragma binding(kernel32::CreateSymbolicLinkW,         "CreateSymbolicLinkW")
 #pragma binding(kernel32::CreateSymbolicLinkA,         "CreateSymbolicLinkA")
+#pragma binding(kernel32::MoveFileW,                   "MoveFileW")
+#pragma binding(kernel32::MoveFileA,                   "MoveFileA")
 #pragma binding(kernel32::MoveFileExW,                 "MoveFileExW")
 #pragma binding(kernel32::MoveFileExA,                 "MoveFileExA")
+#pragma binding(kernel32::CopyFileW,                   "CopyFileW")
+#pragma binding(kernel32::CopyFileA,                   "CopyFileA")
+#pragma binding(kernel32::GlobalMemoryStatusEx,        "GlobalMemoryStatusEx")
 #pragma binding(kernel32::SetEnvironmentVariableW,     "SetEnvironmentVariableW")
 #pragma binding(kernel32::SetEnvironmentVariableA,     "SetEnvironmentVariableA")
 #pragma binding(kernel32::GetDriveTypeW,               "GetDriveTypeW")
@@ -662,6 +668,19 @@ struct _SYSTEM_INFO {
 };
 typedef struct _SYSTEM_INFO SYSTEM_INFO;
 typedef struct _SYSTEM_INFO *LPSYSTEM_INFO;
+
+// MEMORYSTATUSEX (sysinfoapi.h): physical and virtual memory counts.
+typedef struct _MEMORYSTATUSEX {
+    DWORD     dwLength;
+    DWORD     dwMemoryLoad;
+    DWORDLONG ullTotalPhys;
+    DWORDLONG ullAvailPhys;
+    DWORDLONG ullTotalPageFile;
+    DWORDLONG ullAvailPageFile;
+    DWORDLONG ullTotalVirtual;
+    DWORDLONG ullAvailVirtual;
+    DWORDLONG ullAvailExtendedVirtual;
+} MEMORYSTATUSEX, *LPMEMORYSTATUSEX;
 
 // Processor groups (winnt.h): a group's affinity mask and a processor's
 // group and number.
@@ -2171,6 +2190,10 @@ BOOL VirtualLock(LPVOID lpAddress, SIZE_T dwSize);
 BOOL VirtualUnlock(LPVOID lpAddress, SIZE_T dwSize);
 SIZE_T GetLargePageMinimum(void);
 DWORD GetCurrentProcessorNumber(void);
+/* IsProcessorFeaturePresent features (winnt.h). */
+#define PF_ARM_SVE_I8MM_INSTRUCTIONS_AVAILABLE 57
+#define PF_ARM_V82_I8MM_INSTRUCTIONS_AVAILABLE 66
+BOOL IsProcessorFeaturePresent(DWORD ProcessorFeature);
 BOOL GetNumaHighestNodeNumber(PULONG HighestNodeNumber);
 BOOL GetNumaNodeProcessorMask(UCHAR Node, PULONGLONG ProcessorMask);
 HMODULE LoadLibraryA(LPCSTR lpLibFileName);
@@ -2581,8 +2604,13 @@ BOOLEAN CreateSymbolicLinkW(LPCWSTR lpSymlinkFileName, LPCWSTR lpTargetFileName,
                             DWORD dwFlags);
 BOOLEAN CreateSymbolicLinkA(LPCSTR lpSymlinkFileName, LPCSTR lpTargetFileName,
                             DWORD dwFlags);
+BOOL MoveFileW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName);
+BOOL MoveFileA(LPCSTR lpExistingFileName, LPCSTR lpNewFileName);
 BOOL MoveFileExW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, DWORD dwFlags);
 BOOL MoveFileExA(LPCSTR lpExistingFileName, LPCSTR lpNewFileName, DWORD dwFlags);
+BOOL CopyFileW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, BOOL bFailIfExists);
+BOOL CopyFileA(LPCSTR lpExistingFileName, LPCSTR lpNewFileName, BOOL bFailIfExists);
+BOOL GlobalMemoryStatusEx(LPMEMORYSTATUSEX lpBuffer);
 BOOL SetEnvironmentVariableW(LPCWSTR lpName, LPCWSTR lpValue);
 BOOL SetEnvironmentVariableA(LPCSTR lpName, LPCSTR lpValue);
 UINT GetDriveTypeW(LPCWSTR lpRootPathName);
@@ -4973,6 +5001,7 @@ HICON CreateIconIndirect(PICONINFO piconinfo);
 #define CharUpper __MINGW_NAME_AW(CharUpper)
 #define CompareString __MINGW_NAME_AW(CompareString)
 #define ConvertStringSecurityDescriptorToSecurityDescriptor __MINGW_NAME_AW(ConvertStringSecurityDescriptorToSecurityDescriptor)
+#define CopyFile __MINGW_NAME_AW(CopyFile)
 #define CreateDirectory __MINGW_NAME_AW(CreateDirectory)
 #define CreateEvent __MINGW_NAME_AW(CreateEvent)
 #define CreateFile __MINGW_NAME_AW(CreateFile)
@@ -5033,6 +5062,7 @@ HICON CreateIconIndirect(PICONINFO piconinfo);
 #define LoadLibraryEx __MINGW_NAME_AW(LoadLibraryEx)
 #define LookupPrivilegeValue __MINGW_NAME_AW(LookupPrivilegeValue)
 #define MapVirtualKey __MINGW_NAME_AW(MapVirtualKey)
+#define MoveFile __MINGW_NAME_AW(MoveFile)
 #define MoveFileEx __MINGW_NAME_AW(MoveFileEx)
 #define NeedCurrentDirectoryForExePath __MINGW_NAME_AW(NeedCurrentDirectoryForExePath)
 #define OpenEvent __MINGW_NAME_AW(OpenEvent)

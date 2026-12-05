@@ -56,11 +56,14 @@
 //! the per-arch emit's `is_dead_pure` skip drop it. `resolve` walks
 //! redirect chains so stacked extends collapse.
 
+use crate::c5::ir::CallOperands;
 use crate::c5::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind,
     Terminator, ValueId,
 };
 use alloc::vec::Vec;
+
+use super::value_range::Ranges;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     for func in funcs.iter_mut() {
@@ -72,8 +75,8 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
         super::narrow::mark_narrow_divs(func);
         let mut assumed = super::value_range::iv::assumptions(func);
         run_one(func);
-        normalize_loop_entries(func, &mut assumed);
-        drop_fitting(func, &assumed);
+        let ranges = normalize_loop_entries(func, &mut assumed);
+        drop_fitting(func, &assumed, ranges);
     }
     drop_call_arg_reextends(funcs);
 }
@@ -156,7 +159,6 @@ fn compute_high_observed_through(
             | Inst::LocalAddr(_)
             | Inst::TlsAddr(_)
             | Inst::LoadLocal { .. }
-            | Inst::TailExt(_)
             | Inst::AllocaInit(_)
             | Inst::LifetimeEnd(_)
             | Inst::ParamRef { .. }
@@ -334,22 +336,20 @@ fn compute_high_observed_through(
                     observe(&mut hi, &mut work, *a);
                 }
             }
-            Inst::Call {
-                args,
-                low_word_args,
-                ..
+            Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
+                let CallOperands {
+                    args,
+                    low_word_args,
+                    ..
+                } = &**call;
+                observe_args(&mut hi, &mut work, args, *low_word_args)
             }
-            | Inst::CallExt {
-                args,
-                low_word_args,
-                ..
-            } => observe_args(&mut hi, &mut work, args, *low_word_args),
-            Inst::CallIndirect {
-                target,
-                args,
-                low_word_args,
-                ..
-            } => {
+            Inst::CallIndirect { target, call, .. } => {
+                let CallOperands {
+                    args,
+                    low_word_args,
+                    ..
+                } = &**call;
                 observe(&mut hi, &mut work, *target);
                 observe_args(&mut hi, &mut work, args, *low_word_args);
             }
@@ -400,8 +400,7 @@ fn compute_high_observed_through(
     // A terminator reads its operand at full width, except a zero test
     // that reads the low word (`low_word_tests`) and a return whose
     // declared type is narrower than the return register, which carries
-    // the result in its low word alone. `Block::exit_acc` names a value
-    // and reads none.
+    // the result in its low word alone.
     let ret_low_word = func.ret_low_word;
     for (b, block) in func.blocks.iter().enumerate() {
         if func.low_word_tests.get(b).copied().unwrap_or(false)
@@ -570,9 +569,12 @@ fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>])
     };
     for inst in &func.insts {
         match inst {
-            Inst::Call { args, .. }
-            | Inst::CallExt { args, .. }
-            | Inst::Intrinsic { args, .. }
+            Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
+                for a in &call.args {
+                    mark(&mut placed, *a);
+                }
+            }
+            Inst::Intrinsic { args, .. }
             | Inst::Simd { args, .. }
             | Inst::SimdVal { args, .. }
             | Inst::InlineAsm { args, .. } => {
@@ -580,7 +582,8 @@ fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>])
                     mark(&mut placed, *a);
                 }
             }
-            Inst::CallIndirect { args, .. } => {
+            Inst::CallIndirect { call, .. } => {
+                let CallOperands { args, .. } = &**call;
                 for a in args {
                     mark(&mut placed, *a);
                 }
@@ -589,9 +592,7 @@ fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>])
         }
     }
     for block in &func.blocks {
-        if let Terminator::Return(v) = block.terminator
-            && v != NO_VALUE
-        {
+        if let Terminator::Return(Some(v)) = block.terminator {
             mark(&mut placed, v);
         }
     }
@@ -761,7 +762,7 @@ fn param_reextend_kinds(func: &FunctionSsa) -> Vec<Option<LoadKind>> {
         }
     };
     for inst in &func.insts {
-        crate::c5::codegen::ssa::reg_alloc::for_each_operand(inst, |v| bump(&mut use_counts, v));
+        crate::c5::codegen::ssa::operands::for_each_operand(inst, |v| bump(&mut use_counts, v));
     }
     for block in &func.blocks {
         block
@@ -840,14 +841,12 @@ fn drop_call_arg_reextends(funcs: &mut [FunctionSsa]) {
     for func in funcs.iter_mut() {
         for idx in 0..func.insts.len() {
             let Inst::Call {
-                target_pc,
-                args,
-                arg_aggs,
-                ..
+                target_pc, call, ..
             } = &func.insts[idx]
             else {
                 continue;
             };
+            let CallOperands { arg_aggs, args, .. } = &**call;
             let Some(params) = by_ent.get(target_pc) else {
                 continue;
             };
@@ -871,7 +870,8 @@ fn drop_call_arg_reextends(funcs: &mut [FunctionSsa]) {
             if rewrites.is_empty() {
                 continue;
             }
-            if let Inst::Call { args, .. } = &mut func.insts[idx] {
+            if let Inst::Call { call, .. } = &mut func.insts[idx] {
+                let CallOperands { args, .. } = &mut **call;
                 for (k, v) in rewrites {
                     args[k] = v;
                 }
@@ -912,7 +912,7 @@ fn narrow_int_load(insts: &[Inst], v: ValueId) -> Option<(u32, bool)> {
 fn low_word_mask_operand(func: &FunctionSsa, inst: &Inst) -> Option<ValueId> {
     let keeps_low_word = |v: ValueId| {
         matches!(func.insts.get(v as usize), Some(Inst::Imm(k)) if *k as u32 == u32::MAX)
-            && !func.f32_values.get(v as usize).copied().unwrap_or(false)
+            && !func.is_f32(v)
     };
     match *inst {
         Inst::BinopI {
@@ -1020,17 +1020,7 @@ fn apply_redirects(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) {
     if redirect.iter().all(Option::is_none) {
         return;
     }
-    for inst in func.insts.iter_mut() {
-        inst.for_each_operand_mut(|op| *op = resolve(redirect, *op));
-    }
-    for block in func.blocks.iter_mut() {
-        if block.exit_acc != NO_VALUE {
-            block.exit_acc = resolve(redirect, block.exit_acc);
-        }
-        block
-            .terminator
-            .for_each_operand_mut(|v| *v = resolve(redirect, *v));
-    }
+    func.map_operands(|v| resolve(redirect, v));
 }
 
 /// Per value: its register contents have a clear high word by range.
@@ -1064,8 +1054,9 @@ pub(crate) fn compute_high_clear(func: &FunctionSsa) -> Vec<bool> {
 /// kept alive by a range that would rest on it.
 /// Then, under the `assumed` induction facts, an `I32` extension whose upper
 /// half only addresses and comparisons read; any other reader keeps it and
-/// sees the value wrapped in every execution.
-fn drop_fitting(func: &mut FunctionSsa, assumed: &[Option<LoadKind>]) {
+/// sees the value wrapped in every execution. `ranges`, when given, are
+/// those of the body as it stands.
+fn drop_fitting(func: &mut FunctionSsa, assumed: &[Option<LoadKind>], ranges: Option<Ranges>) {
     let narrows = |i: &Inst| {
         matches!(
             i,
@@ -1077,11 +1068,13 @@ fn drop_fitting(func: &mut FunctionSsa, assumed: &[Option<LoadKind>]) {
     if !func.insts.iter().any(narrows) {
         return;
     }
-    let ranges = super::value_range::Ranges::compute(func, &[]);
+    debug_assert!(
+        ranges.as_ref().is_none_or(|r| r.describe(func)),
+        "ranges of another body"
+    );
+    let ranges = ranges.unwrap_or_else(|| Ranges::compute(func, &[]));
     let imm = |v: ValueId| match func.insts.get(v as usize) {
-        Some(Inst::Imm(k)) if !func.f32_values.get(v as usize).copied().unwrap_or(false) => {
-            Some(*k)
-        }
+        Some(Inst::Imm(k)) if !func.is_f32(v) => Some(*k),
         _ => None,
     };
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; func.insts.len()];
@@ -1122,7 +1115,7 @@ fn drop_fitting(func: &mut FunctionSsa, assumed: &[Option<LoadKind>]) {
     if !assumed.iter().any(Option::is_some) {
         return;
     }
-    let ranges = super::value_range::Ranges::compute_assuming(func, &[], assumed);
+    let ranges = Ranges::compute_assuming(func, &[], assumed);
     let escaping = compute_high_observed_through(func, &[], true);
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; func.insts.len()];
     for (b, block) in func.blocks.iter().enumerate() {
@@ -1202,10 +1195,14 @@ struct EntryPlan {
 /// half only its normalizations read. Every consumer then sees the bits
 /// it read before, and when the back edges carry normalized values the
 /// phi holds one, so `drop_fitting` drops the normalizations in the loop.
-/// A phi the ranges do not then bound keeps its entering values.
-fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadKind>>) {
+/// A phi the ranges do not then bound keeps its entering values. Returns
+/// the ranges of the body as it leaves it, when it took them.
+fn normalize_loop_entries(
+    func: &mut FunctionSsa,
+    assumed: &mut Vec<Option<LoadKind>>,
+) -> Option<Ranges> {
     use crate::c5::codegen::passes::layout::{natural_loops, rpo_numbers};
-    use crate::c5::codegen::ssa::mem2reg::{dominators, predecessors};
+    use crate::c5::codegen::ssa::mem2reg::{SuccGraph, dominators};
     use crate::c5::codegen::ssa::tape::{At, Insertion};
     let n = func.insts.len();
     let mut block_of = alloc::vec![BlockId::MAX; n];
@@ -1215,7 +1212,7 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
         }
     }
     // Per phi: its normalization and the blocks where one is read.
-    let uses = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(func);
+    let uses = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     let mut norm_of: Vec<Option<(Norm, Vec<BlockId>)>> = alloc::vec![None; n];
     for (i, inst) in func.insts.iter().enumerate() {
         if let Some((v, norm)) = Norm::of(inst)
@@ -1230,12 +1227,13 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
         }
     }
     if norm_of.iter().all(Option::is_none) {
-        return;
+        return None;
     }
+    let graph = SuccGraph::current(func);
     let idom = dominators(func);
-    let loops = natural_loops(func, &idom, &predecessors(func), &rpo_numbers(func));
+    let loops = natural_loops(func, &idom, &graph.preds(), &rpo_numbers(func));
     let high = compute_high_observed(func);
-    let ranges = super::value_range::Ranges::compute(func, &[]);
+    let ranges = Ranges::compute(func, &[]);
     let mut plans: Vec<EntryPlan> = Vec::new();
     for l in &loops {
         for p in func.blocks[l.header as usize].inst_range.clone() {
@@ -1280,7 +1278,7 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
     plans.retain(|p| (p.entering.iter()).all(|&(pred, x)| end_of(func, pred, x).is_some()));
     for _ in 0..3 {
         if plans.is_empty() {
-            return;
+            return Some(ranges);
         }
         let mut ins: Vec<Insertion> = Vec::new();
         let mut keys: Vec<(BlockId, ValueId, Norm)> = Vec::new();
@@ -1317,8 +1315,8 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
                 }
             }
         }
-        let ranges = super::value_range::Ranges::compute(func, &[]);
-        let fits = |p: &EntryPlan| p.norm.holds(ranges.def(rewrite.remap[p.phi as usize]));
+        let after = Ranges::compute(func, &[]);
+        let fits = |p: &EntryPlan| p.norm.holds(after.def(rewrite.remap[p.phi as usize]));
         if plans.iter().all(fits) {
             if !assumed.is_empty() {
                 let mut moved = alloc::vec![None; func.insts.len()];
@@ -1327,13 +1325,14 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
                 }
                 *assumed = moved;
             }
-            return;
+            return Some(after);
         }
         let keep: Vec<bool> = plans.iter().map(fits).collect();
         undo.restore(func);
         let mut k = keep.into_iter();
         plans.retain(|_| k.next().unwrap_or(false));
     }
+    Some(ranges)
 }
 
 #[cfg(test)]
@@ -1344,6 +1343,9 @@ mod tests {
 
     fn fresh(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -1371,10 +1373,11 @@ mod tests {
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; insts.len()].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -1386,9 +1389,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -1403,8 +1406,8 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -1437,9 +1440,9 @@ mod tests {
                 ],
                 vec![Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..3,
-                    terminator: Terminator::Return(2),
-                    exit_acc: 2,
+                    terminator: Terminator::Return(Some(2)),
                 }],
             );
             run_one(&mut f);
@@ -1478,14 +1481,14 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
-                terminator: Terminator::Return(2),
-                exit_acc: 2,
+                terminator: Terminator::Return(Some(2)),
             }],
         );
         run_one(&mut f);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(1)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(1))),
             "Return should redirect from v2 (Extend) to v1 (Load); got {:?}",
             f.blocks[0].terminator
         );
@@ -1516,14 +1519,14 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
-                terminator: Terminator::Return(2),
-                exit_acc: 2,
+                terminator: Terminator::Return(Some(2)),
             }],
         );
         run_one(&mut f);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(1)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(1))),
             "Return should redirect from v2 (Extend i32) to v1 (I8 Load); got {:?}",
             f.blocks[0].terminator
         );
@@ -1554,14 +1557,14 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
-                terminator: Terminator::Return(2),
-                exit_acc: 2,
+                terminator: Terminator::Return(Some(2)),
             }],
         );
         run_one(&mut f);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(1)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(1))),
             "Return should redirect from v2 (Extend i32) to v1 (U8 Load); got {:?}",
             f.blocks[0].terminator
         );
@@ -1590,13 +1593,16 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
-                terminator: Terminator::Return(2),
-                exit_acc: 2,
+                terminator: Terminator::Return(Some(2)),
             }],
         );
         run_one(&mut f);
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(2)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(2))
+        ));
     }
 
     #[test]
@@ -1623,13 +1629,16 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
-                terminator: Terminator::Return(2),
-                exit_acc: 2,
+                terminator: Terminator::Return(Some(2)),
             }],
         );
         run_one(&mut f);
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(2)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(2))
+        ));
     }
 
     #[test]
@@ -1654,13 +1663,16 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..3,
-                terminator: Terminator::Return(2),
-                exit_acc: 2,
+                terminator: Terminator::Return(Some(2)),
             }],
         );
         run_one(&mut f);
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(2)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(2))
+        ));
     }
 
     #[test]
@@ -1669,13 +1681,16 @@ mod tests {
             vec![Inst::Imm(0)],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
-                terminator: Terminator::Return(0),
-                exit_acc: 0,
+                terminator: Terminator::Return(Some(0)),
             }],
         );
         run_one(&mut f);
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(0)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(0))
+        ));
     }
 
     /// v0 Imm(addr); v1 Load I32; v2 Add(v1,v1); v3 Extend(v2,I32);
@@ -1716,9 +1731,9 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..5,
-                terminator: Terminator::Return(NO_VALUE),
-                exit_acc: NO_VALUE,
+                terminator: Terminator::Return(None),
             }],
         )
     }
@@ -1757,9 +1772,9 @@ mod tests {
         let n = insts.len() as u32;
         let block = Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: 0..n,
-            terminator: Terminator::Return(NO_VALUE),
-            exit_acc: NO_VALUE,
+            terminator: Terminator::Return(None),
         };
         fresh(insts, vec![block])
     }
@@ -1862,9 +1877,9 @@ mod tests {
             insts,
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
-                terminator: Terminator::Return(NO_VALUE),
-                exit_acc: NO_VALUE,
+                terminator: Terminator::Return(None),
             }],
         )
     }
@@ -1959,19 +1974,24 @@ mod tests {
                 index: 2,
                 index_ext: IndexExt::None,
                 scale: 4,
+                disp: 0,
                 kind: LoadKind::I32,
                 abs_base: false,
             },
             Inst::CallExt {
                 binding_idx: 0,
-                args: vec![2],
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                fp_return: false,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
+                call: CallOperands {
+                    args: vec![2],
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    fp_return: false,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    ..Default::default()
+                }
+                .into(),
             },
             Inst::FpCast {
                 kind: crate::c5::ir::FpCastKind::IntToFp,
@@ -2053,35 +2073,22 @@ mod tests {
         );
     }
 
-    /// `Block::exit_acc` names the extend without reading it, so the
-    /// extend is dropped as it is without the naming.
-    #[test]
-    fn block_exit_value_reads_no_high_bits() {
-        let mut f = extend_over_add_feeding_store(StoreKind::I32);
-        f.blocks[0].exit_acc = 3;
-        run_one(&mut f);
-        assert!(
-            matches!(f.insts[4], Inst::Store { value: 2, .. }),
-            "{:?}",
-            f.insts[4]
-        );
-        assert_eq!(f.blocks[0].exit_acc, 2);
-    }
-
     /// A terminator operand is read at full width: the returned extend
     /// stays, for its narrow consumer too.
     #[test]
     fn returned_extend_is_kept() {
         let mut f = extend_over_add_feeding_store(StoreKind::I32);
-        f.blocks[0].terminator = Terminator::Return(3);
-        f.blocks[0].exit_acc = 3;
+        f.blocks[0].terminator = Terminator::Return(Some(3));
         run_one(&mut f);
         assert!(
             matches!(f.insts[4], Inst::Store { value: 3, .. }),
             "{:?}",
             f.insts[4]
         );
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(3)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(3))
+        ));
     }
 
     #[test]
@@ -2138,25 +2145,25 @@ mod tests {
             vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..3,
                     terminator: Terminator::Bz {
                         cond: 2,
                         target: 2,
                         fall_through: 1,
                     },
-                    exit_acc: 2,
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 3..5,
-                    terminator: Terminator::Return(4),
-                    exit_acc: 4,
+                    terminator: Terminator::Return(Some(4)),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 5..7,
-                    terminator: Terminator::Return(6),
-                    exit_acc: 6,
+                    terminator: Terminator::Return(Some(6)),
                 },
             ],
         )
@@ -2223,25 +2230,25 @@ mod tests {
             vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..2,
                     terminator: Terminator::Bz {
                         cond: 1,
                         target: 2,
                         fall_through: 1,
                     },
-                    exit_acc: 1,
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 2..4,
-                    terminator: Terminator::Return(3),
-                    exit_acc: 3,
+                    terminator: Terminator::Return(Some(3)),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 4..6,
-                    terminator: Terminator::Return(5),
-                    exit_acc: 5,
+                    terminator: Terminator::Return(Some(5)),
                 },
             ],
         );
@@ -2280,48 +2287,52 @@ mod tests {
                 },
                 Inst::Call {
                     target_pc: 99,
-                    args: alloc::vec![3],
-                    fixed_args: 1,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: alloc::vec![3],
+                        fixed_args: 1,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new(),
+                    }
+                    .into(),
                 },
             ],
             vec![
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 0..3,
                     terminator: Terminator::Bz {
                         cond: 2,
                         target: 2,
                         fall_through: 1,
                     },
-                    exit_acc: 2,
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 3..5,
-                    terminator: Terminator::Return(4),
-                    exit_acc: 4,
+                    terminator: Terminator::Return(Some(4)),
                 },
                 Block {
                     start_pc: 0,
+                    term_src: Default::default(),
                     inst_range: 5..5,
-                    terminator: Terminator::Return(2),
-                    exit_acc: 2,
+                    terminator: Terminator::Return(Some(2)),
                 },
             ],
         );
         run_one(&mut f);
-        let Inst::Call { args, .. } = &f.insts[4] else {
+        let Inst::Call { call, .. } = &f.insts[4] else {
             panic!("expected Call at v4");
         };
+        let CallOperands { args, .. } = &**call;
         assert_eq!(
             args[0], 3,
             "a call-argument extend keeps its own position; dedup must not \
@@ -2348,25 +2359,28 @@ mod tests {
                     },
                     _ => Inst::Call {
                         target_pc: 99,
-                        args: Vec::new(),
-                        fixed_args: 0,
-                        fp_return: false,
-                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                        low_word_args: 0,
-                        arg_widths: crate::c5::ir::ArgWidths::default(),
-                        callee_conv: crate::c5::codegen::CallConv::Target,
-                        arg_aggs: Vec::new(),
-                        ret_agg: None,
-                        ret_slot_local: 0,
-                        parts: Vec::new(),
+                        call: CallOperands {
+                            args: Vec::new(),
+                            fixed_args: 0,
+                            fp_return: false,
+                            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                            low_word_args: 0,
+                            arg_widths: crate::c5::ir::ArgWidths::default(),
+                            callee_conv: crate::c5::codegen::CallConv::Target,
+                            arg_aggs: Vec::new(),
+                            ret_agg: None,
+                            ret_slot_local: 0,
+                            parts: Vec::new(),
+                        }
+                        .into(),
                     },
                 });
             }
             blocks.push(Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: start..insts.len() as u32,
                 terminator: *terminator,
-                exit_acc: NO_VALUE,
             });
         }
         let f = fresh(insts, blocks);
@@ -2391,7 +2405,7 @@ mod tests {
             ("", Terminator::Jmp(1)),
             ("EE", Terminator::Jmp(2)),
             ("C", bnz(3, 1, 3)),
-            ("", Terminator::Return(NO_VALUE)),
+            ("", Terminator::Return(None)),
         ]);
         assert_eq!(r[2], Some(1));
     }
@@ -2404,7 +2418,7 @@ mod tests {
             ("E", Terminator::Jmp(2)),
             ("E", Terminator::Jmp(3)),
             ("C", bnz(3, 1, 4)),
-            ("", Terminator::Return(NO_VALUE)),
+            ("", Terminator::Return(None)),
         ]);
         assert_eq!(r[2], Some(1));
     }
@@ -2414,7 +2428,7 @@ mod tests {
     /// in a block between them, and in a loop the leader is outside of.
     #[test]
     fn an_extend_across_a_call_keeps_its_own() {
-        let ret = || Terminator::Return(NO_VALUE);
+        let ret = || Terminator::Return(None);
         let r = dedup_around_calls(&[("ECE", ret())]);
         assert_eq!(r[3], None);
         let r = dedup_around_calls(&[("EC", Terminator::Jmp(1)), ("E", ret())]);
@@ -2444,9 +2458,9 @@ mod tests {
             }],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..1,
-                terminator: Terminator::Return(0),
-                exit_acc: 0,
+                terminator: Terminator::Return(Some(0)),
             }],
         );
         callee.ent_pc = 7;
@@ -2470,24 +2484,27 @@ mod tests {
                 },
                 Inst::Call {
                     target_pc: 7,
-                    args: alloc::vec![2],
-                    fixed_args: 1,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: alloc::vec![2],
+                        fixed_args: 1,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new(),
+                    }
+                    .into(),
                 },
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..4,
-                terminator: Terminator::Return(3),
-                exit_acc: 3,
+                terminator: Terminator::Return(Some(3)),
             }],
         );
         caller.ent_pc = 9;
@@ -2495,9 +2512,10 @@ mod tests {
     }
 
     fn call_arg(funcs: &[FunctionSsa]) -> u32 {
-        let Inst::Call { args, .. } = &funcs[1].insts[3] else {
+        let Inst::Call { call, .. } = &funcs[1].insts[3] else {
             panic!("expected Call at v3");
         };
+        let CallOperands { args, .. } = &**call;
         args[0]
     }
 
@@ -2562,29 +2580,34 @@ mod tests {
                 },
                 Inst::CallExt {
                     binding_idx: 0,
-                    args: alloc::vec![2],
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    fp_return: false,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
+                    call: CallOperands {
+                        args: alloc::vec![2],
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        fp_return: false,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        ..Default::default()
+                    }
+                    .into(),
                 },
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..4,
-                terminator: Terminator::Return(3),
-                exit_acc: 3,
+                terminator: Terminator::Return(Some(3)),
             }],
         );
         caller.ent_pc = 9;
         let mut funcs = alloc::vec![caller];
         run(&mut funcs);
-        let Inst::CallExt { args, .. } = &funcs[0].insts[3] else {
+        let Inst::CallExt { call, .. } = &funcs[0].insts[3] else {
             panic!("expected CallExt at v3");
         };
+        let CallOperands { args, .. } = &**call;
         assert_eq!(
             args[0], 2,
             "an external callee's entry behavior is unknown; the extend stays",
@@ -2624,9 +2647,9 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..5,
-                terminator: Terminator::Return(4),
-                exit_acc: 4,
+                terminator: Terminator::Return(Some(4)),
             }],
         );
         run_one(&mut f);
@@ -2664,9 +2687,9 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..4,
-                terminator: Terminator::Return(3),
-                exit_acc: 3,
+                terminator: Terminator::Return(Some(3)),
             }],
         );
         assert!(
@@ -2700,9 +2723,9 @@ mod tests {
             ],
             vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..4,
-                terminator: Terminator::Return(3),
-                exit_acc: 3,
+                terminator: Terminator::Return(Some(3)),
             }],
         )
     }
@@ -2718,11 +2741,10 @@ mod tests {
             let mut f = stacked_extends(inner, outer);
             run_one(&mut f);
             assert!(
-                matches!(f.blocks[0].terminator, Terminator::Return(2)),
+                matches!(f.blocks[0].terminator, Terminator::Return(Some(2))),
                 "{inner:?} inside {outer:?} reproduces the inner bits; the \
                  outer extend must drop",
             );
-            assert_eq!(f.blocks[0].exit_acc, 2);
         }
     }
 
@@ -2736,7 +2758,7 @@ mod tests {
             let mut f = stacked_extends(inner, outer);
             run_one(&mut f);
             assert!(
-                matches!(f.blocks[0].terminator, Terminator::Return(3)),
+                matches!(f.blocks[0].terminator, Terminator::Return(Some(3))),
                 "{outer:?} truncates below {inner:?}; the outer extend stays",
             );
         }
@@ -2751,7 +2773,7 @@ mod tests {
         let mut f = stacked_extends(LoadKind::I32, LoadKind::I32);
         run_one(&mut f);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(2)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(2))),
             "the return must read the surviving extend, not the raw add",
         );
     }
@@ -2759,9 +2781,9 @@ mod tests {
     fn block(range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         }
     }
 
@@ -2801,7 +2823,7 @@ mod tests {
                     },
                 ),
                 block(3..3, Terminator::Jmp(2)),
-                block(3..n, Terminator::Return(n - 1)),
+                block(3..n, Terminator::Return(Some(n - 1))),
             ],
         )
     }
@@ -2829,7 +2851,7 @@ mod tests {
                 },
             ],
         );
-        drop_fitting(&mut f, &[]);
+        drop_fitting(&mut f, &[], None);
         assert!(
             matches!(f.insts[7], Inst::Binop { lhs: 3, rhs: 3, .. })
                 && matches!(f.insts[8], Inst::Binop { lhs: 7, rhs: 6, .. }),
@@ -2848,8 +2870,11 @@ mod tests {
             },
             vec![and(3, 0xff)],
         );
-        drop_fitting(&mut f, &[]);
-        assert!(matches!(f.blocks[2].terminator, Terminator::Return(4)));
+        drop_fitting(&mut f, &[], None);
+        assert!(matches!(
+            f.blocks[2].terminator,
+            Terminator::Return(Some(4))
+        ));
     }
 
     #[test]
@@ -2861,7 +2886,7 @@ mod tests {
                 nsw: false,
             }];
             let mut f = join(Inst::Imm(-3), v2, tail);
-            drop_fitting(&mut f, &[]);
+            drop_fitting(&mut f, &[], None);
             f.blocks[2].terminator
         };
         let sext = Inst::Extend {
@@ -2869,9 +2894,9 @@ mod tests {
             kind: LoadKind::I8,
             nsw: false,
         };
-        assert!(matches!(byte(sext), Terminator::Return(3)));
+        assert!(matches!(byte(sext), Terminator::Return(Some(3))));
         // A masked byte reaches 0xff, which a signed char does not hold.
-        assert!(matches!(byte(and(0, 0xff)), Terminator::Return(4)));
+        assert!(matches!(byte(and(0, 0xff)), Terminator::Return(Some(4))));
     }
 
     /// `n - 2` on both sides of `n < 2`, each renormalized and stored at 8
@@ -2915,9 +2940,9 @@ mod tests {
         ];
         let block = |inst_range, terminator| Block {
             start_pc: 0,
+            term_src: Default::default(),
             inst_range,
             terminator,
-            exit_acc: NO_VALUE,
         };
         let mut f = fresh(
             insts,
@@ -2930,13 +2955,13 @@ mod tests {
                         fall_through: 1,
                     },
                 ),
-                block(2..5, Terminator::Return(NO_VALUE)),
-                block(5..8, Terminator::Return(NO_VALUE)),
+                block(2..5, Terminator::Return(None)),
+                block(5..8, Terminator::Return(None)),
             ],
         );
         f.n_params = 1;
         if narrow_compare {
-            f.cmp32 = vec![false, true];
+            f.cmp32 = vec![false, true].into();
         }
         f
     }
@@ -2953,7 +2978,7 @@ mod tests {
         };
         for narrow_compare in [false, true] {
             let mut f = decrement_on_both_sides(n.clone(), narrow_compare);
-            drop_fitting(&mut f, &[]);
+            drop_fitting(&mut f, &[], None);
             assert!(
                 matches!(
                     f.insts[4],
@@ -2995,7 +3020,7 @@ mod tests {
         };
         for narrow_compare in [true, false] {
             let mut f = decrement_on_both_sides(wide.clone(), narrow_compare);
-            drop_fitting(&mut f, &[]);
+            drop_fitting(&mut f, &[], None);
             assert!(matches!(
                 f.insts[4],
                 Inst::StoreLocal {
@@ -3062,14 +3087,14 @@ mod tests {
                     },
                 ),
                 block(5..7, Terminator::Jmp(1)),
-                block(7..8, Terminator::Return(7)),
+                block(7..8, Terminator::Return(Some(7))),
             ],
         );
-        drop_fitting(&mut f, &[]);
+        drop_fitting(&mut f, &[], None);
         assert!(
             matches!(f.insts[5], Inst::BinopI { lhs: 3, .. })
                 && matches!(f.insts[6], Inst::Binop { lhs: 5, rhs: 0, .. })
-                && matches!(f.blocks[3].terminator, Terminator::Return(3)),
+                && matches!(f.blocks[3].terminator, Terminator::Return(Some(3))),
             "{:?} {:?}",
             f.insts,
             f.blocks[3].terminator

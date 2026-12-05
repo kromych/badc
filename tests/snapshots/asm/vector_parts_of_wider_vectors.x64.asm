@@ -38,7 +38,7 @@ Disassembly of section .text:
                	vpextrq	$0x1, %xmm0, %rax
                	vmovq	%rax, %xmm1
                	vmovq	%xmm0, %rax
-               	movapd	%xmm1, %xmm0
+               	vmovdqa	%xmm1, %xmm0
                	vpinsrq	$0x1, %rax, %xmm0, %xmm0
                	vzeroupper
                	retq
@@ -48,7 +48,7 @@ Disassembly of section .text:
                	vmovq	%rax, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
                	vpextrq	$0x1, %xmm0, %rax
-               	movapd	%xmm1, %xmm0
+               	vmovdqa	%xmm1, %xmm0
                	vpinsrq	$0x1, %rax, %xmm0, %xmm0
                	vzeroupper
                	retq

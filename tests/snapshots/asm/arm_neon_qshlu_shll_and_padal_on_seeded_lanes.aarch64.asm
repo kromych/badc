@@ -250,23 +250,23 @@ Disassembly of section .text:
                	ldr	q3, [sp, #0x690]
                	ldr	q1, [sp, #0x680]
                	ldr	q2, [sp, #0x670]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sqshlu	v4.8b, v4.8b, #0x0
                	sub	x2, x29, #0x110
                	str	d4, [sp, #0x6a0]
                	sqshlu	v4.16b, v3.16b, #0x0
                	str	q4, [sp, #0x10]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sqshlu	v4.4h, v4.4h, #0x0
                	str	d4, [sp, #0x6a8]
                	sqshlu	v4.8h, v1.8h, #0x0
                	str	q4, [sp, #0x20]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sqshlu	v4.2s, v4.2s, #0x0
                	stur	d4, [x29, #-0x100]
                	sqshlu	v4.4s, v2.4s, #0x0
                	str	q4, [sp, #0x30]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	sqshlu	d4, d4, #0x0
                	stur	d4, [x29, #-0xf8]
                	sqshlu	v4.2d, v0.2d, #0x0
@@ -374,23 +374,23 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sqshlu	v4.8b, v4.8b, #0x1
                	sub	x2, x29, #0xf0
                	stur	d4, [x29, #-0xf0]
                	sqshlu	v4.16b, v3.16b, #0x1
                	str	q4, [sp, #0x50]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sqshlu	v4.4h, v4.4h, #0x1
                	stur	d4, [x29, #-0xe8]
                	sqshlu	v4.8h, v1.8h, #0x1
                	str	q4, [sp, #0x60]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sqshlu	v4.2s, v4.2s, #0x1
                	stur	d4, [x29, #-0xe0]
                	sqshlu	v4.4s, v2.4s, #0x1
                	str	q4, [sp, #0x70]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	sqshlu	d4, d4, #0x2
                	stur	d4, [x29, #-0xd8]
                	sqshlu	v4.2d, v0.2d, #0x2
@@ -498,23 +498,23 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sqshlu	v4.8b, v4.8b, #0x3
                	sub	x2, x29, #0xd0
                	stur	d4, [x29, #-0xd0]
                	sqshlu	v4.16b, v3.16b, #0x3
                	str	q4, [sp, #0x90]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sqshlu	v4.4h, v4.4h, #0x3
                	stur	d4, [x29, #-0xc8]
                	sqshlu	v4.8h, v1.8h, #0x3
                	str	q4, [sp, #0xa0]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sqshlu	v4.2s, v4.2s, #0x3
                	stur	d4, [x29, #-0xc0]
                	sqshlu	v4.4s, v2.4s, #0x3
                	str	q4, [sp, #0xb0]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	sqshlu	d4, d4, #0x6
                	stur	d4, [x29, #-0xb8]
                	sqshlu	v4.2d, v0.2d, #0x6
@@ -622,23 +622,23 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sqshlu	v4.8b, v4.8b, #0x7
                	sub	x2, x29, #0xb0
                	stur	d4, [x29, #-0xb0]
                	sqshlu	v4.16b, v3.16b, #0x7
                	str	q4, [sp, #0xd0]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sqshlu	v4.4h, v4.4h, #0x7
                	stur	d4, [x29, #-0xa8]
                	sqshlu	v4.8h, v1.8h, #0x7
                	str	q4, [sp, #0xe0]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sqshlu	v4.2s, v4.2s, #0x7
                	stur	d4, [x29, #-0xa0]
                	sqshlu	v4.4s, v2.4s, #0x7
                	str	q4, [sp, #0xf0]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	sqshlu	d4, d4, #0xe
                	stur	d4, [x29, #-0x98]
                	sqshlu	v4.2d, v0.2d, #0xe
@@ -746,23 +746,23 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sqshlu	v4.8b, v4.8b, #0x4
                	sub	x2, x29, #0x90
                	stur	d4, [x29, #-0x90]
                	sqshlu	v4.16b, v3.16b, #0x4
                	str	q4, [sp, #0x110]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sqshlu	v4.4h, v4.4h, #0xc
                	stur	d4, [x29, #-0x88]
                	sqshlu	v4.8h, v1.8h, #0xc
                	str	q4, [sp, #0x120]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sqshlu	v4.2s, v4.2s, #0xc
                	stur	d4, [x29, #-0x80]
                	sqshlu	v4.4s, v2.4s, #0xc
                	str	q4, [sp, #0x130]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	sqshlu	d4, d4, #0x18
                	stur	d4, [x29, #-0x78]
                	sqshlu	v4.2d, v0.2d, #0x18
@@ -870,23 +870,23 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sqshlu	v4.8b, v4.8b, #0x7
                	sub	x2, x29, #0x70
                	stur	d4, [x29, #-0x70]
                	sqshlu	v4.16b, v3.16b, #0x7
                	str	q4, [sp, #0x150]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sqshlu	v4.4h, v4.4h, #0xf
                	stur	d4, [x29, #-0x68]
                	sqshlu	v4.8h, v1.8h, #0xf
                	str	q4, [sp, #0x160]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sqshlu	v4.2s, v4.2s, #0x1f
                	stur	d4, [x29, #-0x60]
                	sqshlu	v4.4s, v2.4s, #0x1f
                	str	q4, [sp, #0x170]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	sqshlu	d4, d4, #0x3e
                	stur	d4, [x29, #-0x58]
                	sqshlu	v4.2d, v0.2d, #0x3e
@@ -994,21 +994,21 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sshll	v4.8h, v4.8b, #0x0
                	sub	x2, x29, #0x620
                	str	q4, [sp, #0x190]
                	mov	d4, v3.d[1]
                	ushll	v4.8h, v4.8b, #0x0
                	str	q4, [sp, #0x1a0]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sshll	v4.4s, v4.4h, #0x0
                	str	q4, [sp, #0x1b0]
                	ushll2	v4.4s, v1.8h, #0x0
                	str	q4, [sp, #0x1c0]
                	sshll2	v4.2d, v2.4s, #0x0
                	str	q4, [sp, #0x1d0]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	ushll	v4.2d, v4.2s, #0x0
                	str	q4, [sp, #0x1e0]
                	sshll2	v4.8h, v3.16b, #0x0
@@ -1017,10 +1017,10 @@ Disassembly of section .text:
                	str	q4, [sp, #0x200]
                	sshll2	v4.4s, v1.8h, #0x0
                	str	q4, [sp, #0x210]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	ushll	v4.4s, v4.4h, #0x0
                	str	q4, [sp, #0x220]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sshll	v4.2d, v4.2s, #0x0
                	str	q4, [sp, #0x230]
                	ushll2	v4.2d, v2.4s, #0x0
@@ -1180,21 +1180,21 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sshll	v4.8h, v4.8b, #0x1
                	sub	x2, x29, #0x560
                	str	q4, [sp, #0x250]
                	mov	d4, v3.d[1]
                	ushll	v4.8h, v4.8b, #0x1
                	str	q4, [sp, #0x260]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sshll	v4.4s, v4.4h, #0x1
                	str	q4, [sp, #0x270]
                	ushll2	v4.4s, v1.8h, #0x1
                	str	q4, [sp, #0x280]
                	sshll2	v4.2d, v2.4s, #0x1
                	str	q4, [sp, #0x290]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	ushll	v4.2d, v4.2s, #0x1
                	str	q4, [sp, #0x2a0]
                	sshll2	v4.8h, v3.16b, #0x1
@@ -1203,10 +1203,10 @@ Disassembly of section .text:
                	str	q4, [sp, #0x2c0]
                	sshll2	v4.4s, v1.8h, #0x1
                	str	q4, [sp, #0x2d0]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	ushll	v4.4s, v4.4h, #0x1
                	str	q4, [sp, #0x2e0]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sshll	v4.2d, v4.2s, #0x1
                	str	q4, [sp, #0x2f0]
                	ushll2	v4.2d, v2.4s, #0x1
@@ -1366,21 +1366,21 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sshll	v4.8h, v4.8b, #0x5
                	sub	x2, x29, #0x4a0
                	str	q4, [sp, #0x310]
                	mov	d4, v3.d[1]
                	ushll	v4.8h, v4.8b, #0x5
                	str	q4, [sp, #0x320]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sshll	v4.4s, v4.4h, #0x5
                	str	q4, [sp, #0x330]
                	ushll2	v4.4s, v1.8h, #0x5
                	str	q4, [sp, #0x340]
                	sshll2	v4.2d, v2.4s, #0x5
                	str	q4, [sp, #0x350]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	ushll	v4.2d, v4.2s, #0x5
                	str	q4, [sp, #0x360]
                	sshll2	v4.8h, v3.16b, #0x5
@@ -1389,10 +1389,10 @@ Disassembly of section .text:
                	str	q4, [sp, #0x380]
                	sshll2	v4.4s, v1.8h, #0x5
                	str	q4, [sp, #0x390]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	ushll	v4.4s, v4.4h, #0x5
                	str	q4, [sp, #0x3a0]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sshll	v4.2d, v4.2s, #0x5
                	str	q4, [sp, #0x3b0]
                	ushll2	v4.2d, v2.4s, #0x5
@@ -1552,21 +1552,21 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	shll	v4.8h, v4.8b, #8
                	sub	x2, x29, #0x3e0
                	str	q4, [sp, #0x3d0]
                	mov	d4, v3.d[1]
                	shll	v4.8h, v4.8b, #8
                	str	q4, [sp, #0x3e0]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sshll	v4.4s, v4.4h, #0x8
                	str	q4, [sp, #0x3f0]
                	ushll2	v4.4s, v1.8h, #0x8
                	str	q4, [sp, #0x400]
                	sshll2	v4.2d, v2.4s, #0x8
                	str	q4, [sp, #0x410]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	ushll	v4.2d, v4.2s, #0x8
                	str	q4, [sp, #0x420]
                	shll2	v4.8h, v3.16b, #8
@@ -1575,10 +1575,10 @@ Disassembly of section .text:
                	str	q4, [sp, #0x440]
                	sshll2	v4.4s, v1.8h, #0x8
                	str	q4, [sp, #0x450]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	ushll	v4.4s, v4.4h, #0x8
                	str	q4, [sp, #0x460]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sshll	v4.2d, v4.2s, #0x8
                	str	q4, [sp, #0x470]
                	ushll2	v4.2d, v2.4s, #0x8
@@ -1738,21 +1738,21 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sshll	v4.8h, v4.8b, #0x7
                	sub	x2, x29, #0x320
                	str	q4, [sp, #0x490]
                	mov	d4, v3.d[1]
                	ushll	v4.8h, v4.8b, #0x7
                	str	q4, [sp, #0x4a0]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	shll	v4.4s, v4.4h, #16
                	str	q4, [sp, #0x4b0]
                	shll2	v4.4s, v1.8h, #16
                	str	q4, [sp, #0x4c0]
                	sshll2	v4.2d, v2.4s, #0x10
                	str	q4, [sp, #0x4d0]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	ushll	v4.2d, v4.2s, #0x10
                	str	q4, [sp, #0x4e0]
                	sshll2	v4.8h, v3.16b, #0x7
@@ -1761,10 +1761,10 @@ Disassembly of section .text:
                	str	q4, [sp, #0x500]
                	shll2	v4.4s, v1.8h, #16
                	str	q4, [sp, #0x510]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	shll	v4.4s, v4.4h, #16
                	str	q4, [sp, #0x520]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	sshll	v4.2d, v4.2s, #0x10
                	str	q4, [sp, #0x530]
                	ushll2	v4.2d, v2.4s, #0x10
@@ -1924,21 +1924,21 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	sshll	v4.8h, v4.8b, #0x5
                	sub	x2, x29, #0x260
                	str	q4, [sp, #0x550]
                	mov	d4, v3.d[1]
                	ushll	v4.8h, v4.8b, #0x5
                	str	q4, [sp, #0x560]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	sshll	v4.4s, v4.4h, #0xf
                	str	q4, [sp, #0x570]
                	ushll2	v4.4s, v1.8h, #0xf
                	str	q4, [sp, #0x580]
                	shll2	v4.2d, v2.4s, #32
                	str	q4, [sp, #0x590]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	shll	v4.2d, v4.2s, #32
                	str	q4, [sp, #0x5a0]
                	sshll2	v4.8h, v3.16b, #0x5
@@ -1947,10 +1947,10 @@ Disassembly of section .text:
                	str	q4, [sp, #0x5c0]
                	sshll2	v4.4s, v1.8h, #0xf
                	str	q4, [sp, #0x5d0]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	ushll	v4.4s, v4.4h, #0xf
                	str	q4, [sp, #0x5e0]
-               	mov	d4, v2.d[0]
+               	fmov	d4, d2
                	shll	v4.2d, v4.2s, #32
                	str	q4, [sp, #0x5f0]
                	shll2	v4.2d, v2.4s, #32
@@ -2110,8 +2110,8 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	mov	d4, v1.d[0]
-               	mov	d5, v3.d[0]
+               	fmov	d4, d1
+               	fmov	d5, d3
                	sadalp	v4.4h, v5.8b
                	stur	d4, [x29, #-0x50]
                	mov	v4.16b, v1.16b
@@ -2121,12 +2121,11 @@ Disassembly of section .text:
                	mov	d5, v3.d[1]
                	uadalp	v4.4h, v5.8b
                	stur	d4, [x29, #-0x48]
-               	mov	v16.16b, v1.16b
-               	uadalp	v16.8h, v3.16b
-               	mov	v3.16b, v16.16b
-               	str	q3, [sp, #0x620]
-               	mov	d3, v2.d[0]
-               	mov	d4, v1.d[0]
+               	mov	v4.16b, v1.16b
+               	uadalp	v4.8h, v3.16b
+               	str	q4, [sp, #0x620]
+               	fmov	d3, d2
+               	fmov	d4, d1
                	sadalp	v3.2s, v4.4h
                	stur	d3, [x29, #-0x40]
                	mov	v3.16b, v2.16b
@@ -2136,12 +2135,10 @@ Disassembly of section .text:
                	uadalp	v3.4s, v1.8h
                	str	q3, [sp, #0x640]
                	mov	d3, v2.d[1]
-               	mov	v16.16b, v3.16b
-               	uadalp	v16.2s, v1.4h
-               	mov	v1.16b, v16.16b
-               	stur	d1, [x29, #-0x38]
-               	mov	d1, v0.d[0]
-               	mov	d3, v2.d[0]
+               	uadalp	v3.2s, v1.4h
+               	stur	d3, [x29, #-0x38]
+               	fmov	d1, d0
+               	fmov	d3, d2
                	sadalp	v1.1d, v3.2s
                	stur	d1, [x29, #-0x28]
                	mov	v1.16b, v0.16b

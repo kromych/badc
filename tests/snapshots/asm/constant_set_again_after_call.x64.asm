@@ -221,11 +221,6 @@ Disassembly of section .text:
                	retq
                	movq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	cmpq	$0x7, %rax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	popq	%r11
-               	retq
                	movq	<rip>, %rdi # <addr>
                	callq	<addr>
                	movabsq	$0x13579be0242, %r11    # imm = 0x13579BE0242

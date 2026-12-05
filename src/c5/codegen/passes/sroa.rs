@@ -29,9 +29,6 @@
 //! comparison, a runtime index, a terminator operand, an atomic or
 //! segment-relative access -- can reach the object through a pointer
 //! this pass does not track, and declines it.
-//! `Block::exit_acc` is not such a use: it names the block's last
-//! defined value for liveness, and every rewrite here leaves that id
-//! defining something.
 //!
 //! A copy out of a split object stores each field in its span, bytes a block
 //! write defined included, through its destination, or into the field's slot
@@ -72,12 +69,13 @@
 //! way the base address dies and the frame compaction reclaims what is
 //! left unreferenced.
 
+use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::reg_alloc::for_each_operand;
+use crate::c5::codegen::ssa::operands::for_each_operand;
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
-use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator, ValueId};
+use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
 
 /// Byte ranges, relative to the object a pointer parameter points at,
 /// that a body reads and writes through it. A parameter absent from
@@ -159,7 +157,6 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
         for block in &func.blocks {
             let mut term = block.terminator;
             term.for_each_operand_mut(|v| mark(*v, &mut used));
-            mark(block.exit_acc, &mut used);
         }
         for (i, inst) in func.insts.iter().enumerate() {
             let cell = match inst {
@@ -200,7 +197,7 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                             &mut fps[p as usize],
                             false,
                             off + *disp as i64,
-                            load_width(*kind),
+                            i64::from(kind.bytes()),
                         );
                     }
                 }
@@ -216,7 +213,7 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                             &mut fps[p as usize],
                             true,
                             off + *disp as i64,
-                            store_width(*kind),
+                            i64::from(kind.object_bytes()),
                         );
                     }
                     if let Some((p, _)) = at(*value) {
@@ -237,12 +234,14 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                     }
                 }
                 Inst::Call {
-                    target_pc,
-                    args,
-                    fixed_args,
-                    arg_aggs,
-                    ..
+                    target_pc, call, ..
                 } => {
+                    let CallOperands {
+                        arg_aggs,
+                        args,
+                        fixed_args,
+                        ..
+                    } = &**call;
                     for (j, &a) in args.iter().enumerate() {
                         if let Some((p, off)) = at(a) {
                             // A variadic argument is read off the stack,
@@ -481,12 +480,13 @@ fn copy_arguments(func: &mut FunctionSsa) -> BTreeSet<i64> {
     // (call, argument, object address, size, align)
     let mut sites: Vec<(usize, usize, ValueId, i64, i64)> = Vec::new();
     for (i, inst) in func.insts.iter().enumerate() {
-        let (Inst::Call { args, arg_aggs, .. }
-        | Inst::CallIndirect { args, arg_aggs, .. }
-        | Inst::CallExt { args, arg_aggs, .. }) = inst
+        let (Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. }) = inst
         else {
             continue;
         };
+        let CallOperands { arg_aggs, args, .. } = &**call;
         for (j, agg) in arg_aggs.iter().enumerate() {
             let (Some(d), Some(&a)) = (agg, args.get(j)) else {
                 continue;
@@ -539,10 +539,11 @@ fn copy_arguments(func: &mut FunctionSsa) -> BTreeSet<i64> {
     let rewrite = tape::insert(func, &ins);
     for (k, &(i, j, ..)) in sites.iter().enumerate() {
         let addr = rewrite.ids[2 * k];
-        if let Inst::Call { args, .. }
-        | Inst::CallIndirect { args, .. }
-        | Inst::CallExt { args, .. } = &mut func.insts[rewrite.remap[i] as usize]
+        if let Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. } = &mut func.insts[rewrite.remap[i] as usize]
         {
+            let CallOperands { args, .. } = &mut **call;
             args[j] = addr;
         }
     }
@@ -572,10 +573,11 @@ fn uncopy_arguments(func: &mut FunctionSsa, temps: &BTreeSet<i64>) {
         return;
     }
     for inst in &mut func.insts {
-        if let Inst::Call { args, .. }
-        | Inst::CallIndirect { args, .. }
-        | Inst::CallExt { args, .. } = inst
+        if let Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. } = inst
         {
+            let CallOperands { args, .. } = &mut **call;
             for a in args.iter_mut() {
                 if let Some(&src) = back.get(a) {
                     *a = src;
@@ -716,39 +718,178 @@ struct FieldUse {
     stores: usize,
 }
 
-/// Rewrite every splittable object's accesses to per-field slots,
-/// decompose its block initializer, and neutralize the dead
-/// base-address instructions. Returns one [`Split`] per object actually
-/// split. `budget` is the target's usable GPR file: an object whose
-/// fields alone take more registers stays memory-resident -- the mem2reg
-/// re-run would spill its loop-carried phis back to the frame at a net
-/// loss -- and is reconsidered after the next promotion.
-fn split_objects(
-    func: &mut FunctionSsa,
-    regs: Budget,
-    footprints: &FootprintMap,
-    split_already: &BTreeSet<i64>,
-    retained: &BTreeMap<i64, BTreeSet<(i64, i64)>>,
-) -> Round {
-    let budget = regs.usable;
-    let Some(mut cells_of) = candidate_objects(func) else {
-        return Round::default();
-    };
-    cells_of.retain(|base, _| !split_already.contains(base));
-    if cells_of.is_empty() {
-        return Round::default();
+/// The fields of each object its surviving accesses use, and the fields
+/// an object's narrower accesses fold into. An object whose accesses do not
+/// partition its bytes, or whose folded field a conversion would read, is
+/// `declined`.
+#[allow(clippy::type_complexity)]
+fn group_fields(
+    func: &FunctionSsa,
+    (accesses, demoted, consumed): (&[Access], &BTreeSet<u32>, &[bool]),
+    declined: &mut BTreeSet<i64>,
+) -> (
+    BTreeMap<i64, BTreeMap<(i64, i64), FieldUse>>,
+    BTreeMap<i64, BTreeSet<(i64, i64)>>,
+) {
+    // Group the surviving accesses into fields and check that the byte
+    // ranges partition: two accesses are the same field or disjoint.
+    let mut fields_of: BTreeMap<i64, BTreeMap<(i64, i64), FieldUse>> = BTreeMap::new();
+    for a in accesses {
+        if declined.contains(&a.base) || demoted.contains(&a.id) {
+            continue;
+        }
+        let (fp, load) = match &func.insts[a.id as usize] {
+            Inst::Load { kind, .. } => (matches!(kind, LoadKind::F32 | LoadKind::F64), true),
+            Inst::Store { kind, .. } => (matches!(kind, StoreKind::F32 | StoreKind::F64), false),
+            _ => (false, false),
+        };
+        let use_ = fields_of
+            .entry(a.base)
+            .or_default()
+            .entry((a.off, a.width))
+            .or_default();
+        use_.fp |= fp;
+        use_.int |= !fp;
+        if load {
+            use_.loads += 1;
+        } else {
+            use_.stores += 1;
+        }
+    }
+    // An access inside a wider field of its object folds into it; the
+    // field then moves as an integer of its width (`canonical`).
+    let mut canonical: BTreeMap<i64, BTreeSet<(i64, i64)>> = BTreeMap::new();
+    for (base, fields) in fields_of.iter_mut() {
+        match fold_contained(fields) {
+            Some(folded) if folded.is_empty() => {}
+            Some(folded) => {
+                canonical.insert(*base, folded);
+            }
+            None => {
+                declined.insert(*base);
+            }
+        }
+    }
+    // A folded field takes its other accesses as conversions: a `float`
+    // has no bit move, and the conversion a store becomes is not the value
+    // its id names. A call's view of the object is not converted.
+    for a in accesses {
+        let Some(folded) = canonical.get(&a.base) else {
+            continue;
+        };
+        let Some(&(foff, fw)) = folded
+            .iter()
+            .find(|&&(o, w)| o <= a.off && a.off + a.width <= o + w)
+        else {
+            continue;
+        };
+        let (fp32, fp64) = match &func.insts[a.id as usize] {
+            Inst::Load { kind, .. } => (*kind == LoadKind::F32, *kind == LoadKind::F64),
+            Inst::Store { kind, .. } => (*kind == StoreKind::F32, *kind == StoreKind::F64),
+            _ => (false, false),
+        };
+        let converted_store = a.store && ((a.off, a.width) != (foff, fw) || fp64);
+        if fp32 || (fp64 && fw != 8) || (converted_store && consumed[a.id as usize]) {
+            declined.insert(a.base);
+        }
     }
 
-    // Resolve every value to its (base_slot, byte_offset) when it is an
-    // address expression rooted at a `LocalAddr` through constant Add /
-    // Sub chains; None otherwise. Memoised with an in-progress guard
-    // against the cyclic references the unordered SSA tape may carry.
-    let n = func.insts.len();
-    let mut state: Vec<u8> = alloc::vec![0u8; n];
-    let mut resolved: Vec<Option<(i64, i64)>> = alloc::vec![None; n];
-    for v in 0..n {
-        resolve_addr(&func.insts, v as ValueId, &mut state, &mut resolved);
+    (fields_of, canonical)
+}
+
+/// Decline each object a copy out of cannot decompose as a block
+/// initializer does, and add the gap fields a copy reads to `fields_of`.
+fn check_copies_out(
+    (copies, inits): (&[CopyOut], &[BlockInit]),
+    fields_of: &mut BTreeMap<i64, BTreeMap<(i64, i64), FieldUse>>,
+    declined: &mut BTreeSet<i64>,
+    (budget, caller_regs): (usize, usize),
+) {
+    // A copy out reads every field in its span, `gap_fields` included, and
+    // must decompose as a block initializer does.
+    let mut inits_of: BTreeMap<i64, Vec<&BlockInit>> = BTreeMap::new();
+    for w in inits {
+        inits_of.entry(w.base).or_default().push(w);
     }
+    for c in copies.iter().filter(|c| !c.nop) {
+        if declined.contains(&c.base) {
+            continue;
+        }
+        let writes: &[&BlockInit] = inits_of.get(&c.base).map_or(&[], Vec::as_slice);
+        let empty = BTreeMap::new();
+        let known = fields_of.get(&c.base).unwrap_or(&empty);
+        let Some(gaps) = gap_fields(known, writes, c, budget) else {
+            declined.insert(c.base);
+            continue;
+        };
+        let Some(fields) = (if gaps.is_empty() {
+            fields_of.get_mut(&c.base)
+        } else {
+            Some(fields_of.entry(c.base).or_default())
+        }) else {
+            continue;
+        };
+        for key in gaps {
+            fields.insert(key, FieldUse::default());
+        }
+        let end = c.off + c.size;
+        let align = c.align.max(1);
+        let filled = |off: i64, width: i64| {
+            let mut under = writes
+                .iter()
+                .filter(|w| w.off < off + width && off < w.off + w.size)
+                .peekable();
+            under.peek().is_some() && under.all(|w| matches!(w.source, InitSource::Fill(_)))
+        };
+        let mut ok = true;
+        let mut moved = 0i64;
+        for (&(off, width), use_) in fields.iter_mut() {
+            if off + width <= c.off || off >= end {
+                continue;
+            }
+            if use_.stores > 0 || !filled(off, width) {
+                moved += 1;
+            }
+            ok &= off >= c.off
+                && off + width <= end
+                && width <= align
+                && (off - c.off) % width == 0
+                && off - c.off <= i32::MAX as i64;
+            use_.loads += 1;
+        }
+        // The destination address and each moved non-constant value are live at
+        // the copy; more of them than its words and scratch registers cost saves.
+        if !ok || (moved > (c.size + 7) / 8 && moved >= caller_regs as i64) {
+            declined.insert(c.base);
+        }
+    }
+}
+
+/// What one walk over the instructions finds of each candidate object: the
+/// objects declined and why not split, their accesses, block
+/// initializations, copies out, the reads nothing consumes, and the objects
+/// a same-unit call reaches with the ranges it reads and writes.
+struct Scan {
+    declined: BTreeSet<i64>,
+    accesses: Vec<Access>,
+    inits: Vec<BlockInit>,
+    copies: Vec<CopyOut>,
+    waiting: Vec<(i64, i64, usize)>,
+    dead_reads: Vec<(u32, i64)>,
+    address_live: BTreeSet<i64>,
+    call_reads: BTreeMap<i64, Vec<(i64, i64)>>,
+    call_writes: BTreeMap<i64, Vec<(i64, i64)>>,
+}
+
+/// The [`Scan`] of `func` over the objects of `cells_of`, given each
+/// value's resolved address and whether anything reads it.
+fn scan_objects(
+    func: &FunctionSsa,
+    cells_of: &BTreeMap<i64, i64>,
+    resolved: &[Option<(i64, i64)>],
+    consumed: &[bool],
+    (budget, footprints): (usize, &FootprintMap),
+) -> Scan {
     let base_of = |v: ValueId| -> Option<i64> {
         resolved
             .get(v as usize)
@@ -757,24 +898,6 @@ fn split_objects(
             .map(|(b, _)| b)
             .filter(|b| cells_of.contains_key(b))
     };
-    // Values an operand or a terminator reads; `Block::exit_acc` is no reader.
-    let mut consumed: Vec<bool> = alloc::vec![false; n];
-    for inst in &func.insts {
-        for_each_operand(inst, |v| {
-            if let Some(c) = consumed.get_mut(v as usize) {
-                *c = true;
-            }
-        });
-    }
-    for block in &func.blocks {
-        let mut term = block.terminator;
-        term.for_each_operand_mut(|v| {
-            if let Some(c) = consumed.get_mut(*v as usize) {
-                *c = true;
-            }
-        });
-    }
-
     // A base drops out the moment any access or use fails a condition.
     let mut declined: BTreeSet<i64> = BTreeSet::new();
     let mut accesses: Vec<Access> = Vec::new();
@@ -816,7 +939,7 @@ fn split_objects(
                     && let Some(&cells) = cells_of.get(&base)
                 {
                     let off = off + *disp as i64;
-                    let width = load_width(*kind);
+                    let width = i64::from(kind.bytes());
                     if !*volatile && !consumed[i] {
                         dead_reads.push((i as u32, base));
                     } else if *volatile || width > 8 || off < 0 || off + width > cells * 8 {
@@ -845,7 +968,7 @@ fn split_objects(
                     && let Some(&cells) = cells_of.get(&base)
                 {
                     let off = off + *disp as i64;
-                    let width = store_width(*kind);
+                    let width = i64::from(kind.object_bytes());
                     if *volatile || width > 8 || off < 0 || off + width > cells * 8 {
                         declined.insert(base);
                     } else {
@@ -948,12 +1071,14 @@ fn split_objects(
             // says; an opaque parameter, a variadic argument, and every
             // other call form decline the object as any other use does.
             Inst::Call {
-                target_pc,
-                args,
-                fixed_args,
-                arg_aggs,
-                ..
+                target_pc, call, ..
             } => {
+                let CallOperands {
+                    arg_aggs,
+                    args,
+                    fixed_args,
+                    ..
+                } = &**call;
                 for (j, &a) in args.iter().enumerate() {
                     let Some((base, off)) = resolved.get(a as usize).copied().flatten() else {
                         continue;
@@ -992,17 +1117,92 @@ fn split_objects(
             }
         }
     }
-    // A base address reaching a terminator or block accumulator escapes.
+    Scan {
+        declined,
+        accesses,
+        inits,
+        copies,
+        waiting,
+        dead_reads,
+        address_live,
+        call_reads,
+        call_writes,
+    }
+}
+
+/// Rewrite every splittable object's accesses to per-field slots,
+/// decompose its block initializer, and neutralize the dead
+/// base-address instructions. Returns one [`Split`] per object actually
+/// split. `budget` is the target's usable GPR file: an object whose
+/// fields alone take more registers stays memory-resident -- the mem2reg
+/// re-run would spill its loop-carried phis back to the frame at a net
+/// loss -- and is reconsidered after the next promotion.
+fn split_objects(
+    func: &mut FunctionSsa,
+    regs: Budget,
+    footprints: &FootprintMap,
+    split_already: &BTreeSet<i64>,
+    retained: &BTreeMap<i64, BTreeSet<(i64, i64)>>,
+) -> Round {
+    let budget = regs.usable;
+    let Some(mut cells_of) = candidate_objects(func) else {
+        return Round::default();
+    };
+    cells_of.retain(|base, _| !split_already.contains(base));
+    if cells_of.is_empty() {
+        return Round::default();
+    }
+
+    // Resolve every value to its (base_slot, byte_offset) when it is an
+    // address expression rooted at a `LocalAddr` through constant Add /
+    // Sub chains; None otherwise. Memoised with an in-progress guard
+    // against the cyclic references the unordered SSA tape may carry.
+    let n = func.insts.len();
+    let mut state: Vec<u8> = alloc::vec![0u8; n];
+    let mut resolved: Vec<Option<(i64, i64)>> = alloc::vec![None; n];
+    for v in 0..n {
+        resolve_addr(&func.insts, v as ValueId, &mut state, &mut resolved);
+    }
+    let base_of = |v: ValueId| -> Option<i64> {
+        resolved
+            .get(v as usize)
+            .copied()
+            .flatten()
+            .map(|(b, _)| b)
+            .filter(|b| cells_of.contains_key(b))
+    };
+    // Values an operand or a terminator reads.
+    let mut consumed: Vec<bool> = alloc::vec![false; n];
+    for inst in &func.insts {
+        for_each_operand(inst, |v| {
+            if let Some(c) = consumed.get_mut(v as usize) {
+                *c = true;
+            }
+        });
+    }
     for block in &func.blocks {
-        let v = match &block.terminator {
-            Terminator::Return(v)
-            | Terminator::Bz { cond: v, .. }
-            | Terminator::Bnz { cond: v, .. }
-            | Terminator::GotoIndirect { target: v }
-            | Terminator::JumpTable { idx: v, .. } => *v,
-            _ => NO_VALUE,
-        };
-        if let Some(base) = base_of(v) {
+        let mut term = block.terminator;
+        term.for_each_operand_mut(|v| {
+            if let Some(c) = consumed.get_mut(*v as usize) {
+                *c = true;
+            }
+        });
+    }
+
+    let Scan {
+        mut declined,
+        accesses,
+        mut inits,
+        copies,
+        waiting,
+        dead_reads,
+        mut address_live,
+        call_reads,
+        call_writes,
+    } = scan_objects(func, &cells_of, &resolved, &consumed, (budget, footprints));
+    // A base address reaching a terminator escapes.
+    for block in &func.blocks {
+        if let Some(base) = block.terminator.operand().and_then(&base_of) {
             declined.insert(base);
         }
     }
@@ -1051,127 +1251,14 @@ fn split_objects(
         }
     }
 
-    // Group the surviving accesses into fields and check that the byte
-    // ranges partition: two accesses are the same field or disjoint.
-    let mut fields_of: BTreeMap<i64, BTreeMap<(i64, i64), FieldUse>> = BTreeMap::new();
-    for a in &accesses {
-        if declined.contains(&a.base) || demoted.contains(&a.id) {
-            continue;
-        }
-        let (fp, load) = match &func.insts[a.id as usize] {
-            Inst::Load { kind, .. } => (matches!(kind, LoadKind::F32 | LoadKind::F64), true),
-            Inst::Store { kind, .. } => (matches!(kind, StoreKind::F32 | StoreKind::F64), false),
-            _ => (false, false),
-        };
-        let use_ = fields_of
-            .entry(a.base)
-            .or_default()
-            .entry((a.off, a.width))
-            .or_default();
-        use_.fp |= fp;
-        use_.int |= !fp;
-        if load {
-            use_.loads += 1;
-        } else {
-            use_.stores += 1;
-        }
-    }
-    // An access inside a wider field of its object folds into it; the
-    // field then moves as an integer of its width (`canonical`).
-    let mut canonical: BTreeMap<i64, BTreeSet<(i64, i64)>> = BTreeMap::new();
-    for (base, fields) in fields_of.iter_mut() {
-        match fold_contained(fields) {
-            Some(folded) if folded.is_empty() => {}
-            Some(folded) => {
-                canonical.insert(*base, folded);
-            }
-            None => {
-                declined.insert(*base);
-            }
-        }
-    }
-    // A folded field takes its other accesses as conversions: a `float`
-    // has no bit move, and the conversion a store becomes is not the value
-    // its id names. A call's view of the object is not converted.
-    for a in &accesses {
-        let Some(folded) = canonical.get(&a.base) else {
-            continue;
-        };
-        let Some(&(foff, fw)) = folded
-            .iter()
-            .find(|&&(o, w)| o <= a.off && a.off + a.width <= o + w)
-        else {
-            continue;
-        };
-        let (fp32, fp64) = match &func.insts[a.id as usize] {
-            Inst::Load { kind, .. } => (*kind == LoadKind::F32, *kind == LoadKind::F64),
-            Inst::Store { kind, .. } => (*kind == StoreKind::F32, *kind == StoreKind::F64),
-            _ => (false, false),
-        };
-        let converted_store = a.store && ((a.off, a.width) != (foff, fw) || fp64);
-        if fp32 || (fp64 && fw != 8) || (converted_store && consumed[a.id as usize]) {
-            declined.insert(a.base);
-        }
-    }
-
-    // A copy out reads every field in its span, `gap_fields` included, and
-    // must decompose as a block initializer does.
-    let mut inits_of: BTreeMap<i64, Vec<&BlockInit>> = BTreeMap::new();
-    for w in &inits {
-        inits_of.entry(w.base).or_default().push(w);
-    }
-    for c in copies.iter().filter(|c| !c.nop) {
-        if declined.contains(&c.base) {
-            continue;
-        }
-        let writes: &[&BlockInit] = inits_of.get(&c.base).map_or(&[], Vec::as_slice);
-        let empty = BTreeMap::new();
-        let known = fields_of.get(&c.base).unwrap_or(&empty);
-        let Some(gaps) = gap_fields(known, writes, c, budget) else {
-            declined.insert(c.base);
-            continue;
-        };
-        let Some(fields) = (if gaps.is_empty() {
-            fields_of.get_mut(&c.base)
-        } else {
-            Some(fields_of.entry(c.base).or_default())
-        }) else {
-            continue;
-        };
-        for key in gaps {
-            fields.insert(key, FieldUse::default());
-        }
-        let end = c.off + c.size;
-        let align = c.align.max(1);
-        let filled = |off: i64, width: i64| {
-            let mut under = writes
-                .iter()
-                .filter(|w| w.off < off + width && off < w.off + w.size)
-                .peekable();
-            under.peek().is_some() && under.all(|w| matches!(w.source, InitSource::Fill(_)))
-        };
-        let mut ok = true;
-        let mut moved = 0i64;
-        for (&(off, width), use_) in fields.iter_mut() {
-            if off + width <= c.off || off >= end {
-                continue;
-            }
-            if use_.stores > 0 || !filled(off, width) {
-                moved += 1;
-            }
-            ok &= off >= c.off
-                && off + width <= end
-                && width <= align
-                && (off - c.off) % width == 0
-                && off - c.off <= i32::MAX as i64;
-            use_.loads += 1;
-        }
-        // The destination address and each moved non-constant value are live at
-        // the copy; more of them than its words and scratch registers cost saves.
-        if !ok || (moved > (c.size + 7) / 8 && moved >= regs.caller as i64) {
-            declined.insert(c.base);
-        }
-    }
+    let (mut fields_of, canonical) =
+        group_fields(func, (&accesses, &demoted, &consumed), &mut declined);
+    check_copies_out(
+        (&copies, &inits),
+        &mut fields_of,
+        &mut declined,
+        (budget, regs.caller),
+    );
     // A field an earlier attempt left in a fresh slot stays in its object,
     // which keeps its storage for it.
     for (base, keep) in retained {
@@ -1569,7 +1656,7 @@ fn canonical_access(inst: &Inst, slot: i64, d: i64, width: i64) -> Vec<Inst> {
                 });
             }
             let from = at(seq.len() - 1);
-            let w = load_width(kind);
+            let w = i64::from(kind.bytes());
             match kind {
                 LoadKind::I8 | LoadKind::I16 | LoadKind::I32 => seq.push(Inst::Extend {
                     value: from,
@@ -1586,7 +1673,7 @@ fn canonical_access(inst: &Inst, slot: i64, d: i64, width: i64) -> Vec<Inst> {
             seq
         }
         Inst::Store { value, kind, .. } => {
-            let w = store_width(kind);
+            let w = i64::from(kind.object_bytes());
             if kind == StoreKind::F64 {
                 return alloc::vec![
                     Inst::FpCast {
@@ -1740,9 +1827,12 @@ fn pinned_slots(func: &FunctionSsa) -> BTreeSet<i64> {
             Inst::AllocaInit(off) | Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } => {
                 add(*off)
             }
-            Inst::Call { ret_slot_local, .. }
-            | Inst::CallIndirect { ret_slot_local, .. }
-            | Inst::CallExt { ret_slot_local, .. } => add(*ret_slot_local),
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { ret_slot_local, .. } = &**call;
+                add(*ret_slot_local)
+            }
             _ => {}
         }
     }
@@ -1809,16 +1899,14 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
         }
     };
 
-    let mut new_insts: Vec<Inst> = Vec::with_capacity(total);
-    let mut new_src: Vec<crate::c5::ir::InstSrc> = Vec::with_capacity(total);
-    let mut new_f32: Vec<bool> = Vec::with_capacity(total);
+    let mut tape = crate::c5::codegen::ssa::tape::Rebuild::with_capacity(total);
     for (bi, range) in old_ranges.iter().enumerate() {
-        let start = new_insts.len() as u32;
+        let start = tape.next();
         for old in range.start..range.end {
             let loc = func.inst_src.get(old as usize).copied().unwrap_or_default();
             match splits.get(&old) {
                 Some(e) if !e.seq.is_empty() => {
-                    let first = new_insts.len() as ValueId;
+                    let first = tape.next();
                     for inst in &e.seq {
                         let mut inst = inst.clone();
                         inst.for_each_operand_mut(|v| {
@@ -1828,9 +1916,7 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                                 remap(*v)
                             };
                         });
-                        new_insts.push(inst);
-                        new_src.push(loc);
-                        new_f32.push(false);
+                        tape.add(inst, loc, false);
                     }
                 }
                 Some(e) => {
@@ -1845,26 +1931,22 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                         if let Inst::Store { value, .. } = inst {
                             kept_value = value;
                         }
-                        new_insts.push(inst);
-                        new_src.push(loc);
-                        new_f32.push(func.f32_values.get(old as usize).copied().unwrap_or(false));
+                        tape.keep(func, old, inst);
                     }
                     if let Some((slot, kind)) = e.mirror {
-                        new_insts.push(Inst::StoreLocal {
+                        let mirror = Inst::StoreLocal {
                             off: slot,
                             disp: 0,
                             value: kept_value,
                             kind,
                             volatile: false,
                             nsw: false,
-                        });
-                        new_src.push(loc);
-                        new_f32.push(false);
+                        };
+                        tape.add(mirror, loc, false);
                     }
                     for c in &e.copies {
                         let (addr, disp) = (src, c.off as i32);
-                        let loaded = new_insts.len() as ValueId;
-                        new_insts.push(match (c.imm, c.from) {
+                        let read = match (c.imm, c.from) {
                             (Some(k), _) => Inst::Imm(k),
                             (None, Some(off)) => Inst::LoadLocal {
                                 off,
@@ -1880,32 +1962,28 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                                 align: 0,
                                 pc_rel: false,
                             },
-                        });
-                        new_insts.push(Inst::StoreLocal {
+                        };
+                        let loaded = tape.add(read, loc, c.store == StoreKind::F32);
+                        let write = Inst::StoreLocal {
                             off: c.slot,
                             disp: 0,
                             value: loaded,
                             kind: c.store,
                             volatile: false,
                             nsw: false,
-                        });
-                        new_src.push(loc);
-                        new_src.push(loc);
-                        new_f32.push(c.store == StoreKind::F32);
-                        new_f32.push(false);
+                        };
+                        tape.add(write, loc, false);
                     }
                     for c in &e.outs {
-                        let loaded = new_insts.len() as ValueId;
-                        new_insts.push(Inst::LoadLocal {
+                        let read = Inst::LoadLocal {
                             off: c.slot,
                             disp: 0,
                             kind: c.load,
                             volatile: false,
-                        });
-                        new_src.push(loc);
-                        new_f32.push(c.load == LoadKind::F32);
+                        };
+                        let loaded = tape.add(read, loc, c.load == LoadKind::F32);
                         let (addr, disp) = (dst, c.off as i32);
-                        new_insts.push(Inst::Store {
+                        let write = Inst::Store {
                             addr,
                             disp,
                             value: loaded,
@@ -1913,46 +1991,26 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                             volatile: false,
                             align: 0,
                             pc_rel: false,
-                        });
-                        new_src.push(loc);
-                        new_f32.push(false);
+                        };
+                        tape.add(write, loc, false);
                     }
                     if !e.keep && e.mirror.is_none() && e.copies.is_empty() && e.outs.is_empty() {
-                        new_insts.push(Inst::Imm(0));
-                        new_src.push(loc);
-                        new_f32.push(false);
+                        tape.add(Inst::Imm(0), loc, false);
                     }
                 }
                 None => {
                     let mut inst = func.insts[old as usize].clone();
                     inst.for_each_operand_mut(|v| *v = remap(*v));
-                    new_insts.push(inst);
-                    new_src.push(loc);
-                    new_f32.push(func.f32_values.get(old as usize).copied().unwrap_or(false));
+                    tape.keep(func, old, inst);
                 }
             }
         }
-        func.blocks[bi].inst_range = start..new_insts.len() as u32;
+        func.blocks[bi].inst_range = start..tape.next();
     }
     for block in func.blocks.iter_mut() {
-        block.exit_acc = remap(block.exit_acc);
         block.terminator.for_each_operand_mut(|v| *v = remap(*v));
     }
-    // The per-site cross-TU relocation tables key on the value id of the
-    // instruction naming the symbol, so they move with the operands.
-    for table in [
-        &mut func.extern_call_refs,
-        &mut func.extern_imm_code_refs,
-        &mut func.extern_imm_data_refs,
-        &mut func.extern_tls_refs,
-    ] {
-        for (v, _) in table.iter_mut() {
-            *v = remap(*v);
-        }
-    }
-    func.insts = new_insts;
-    func.inst_src = new_src;
-    func.f32_values = new_f32;
+    tape.install(func);
 }
 
 /// Instruction count an old tape position expands to.
@@ -2009,31 +2067,6 @@ fn same_fields(
     !address_live.contains(&c.base)
         && !address_live.contains(&to)
         && inside(c.base, c.off).eq(inside(to, 0))
-}
-
-fn load_width(kind: LoadKind) -> i64 {
-    match kind {
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
-
-fn store_width(kind: StoreKind) -> i64 {
-    match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
 }
 
 /// Resolve `v` to `(base_slot, byte_offset)` when it is a `LocalAddr`
@@ -2154,14 +2187,15 @@ mod tests {
         let n = insts.len() as u32;
         FunctionSsa {
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
-            insts,
+            f32_values: alloc::vec![false; insts.len()].into(),
+            insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
                 terminator: term,
-                exit_acc: NO_VALUE,
-            }],
+            }]
+            .into(),
             multi_cell_slots: multi_cell,
             locals: 4,
             ..FunctionSsa::default()
@@ -2188,16 +2222,20 @@ mod tests {
         insts.extend(extra);
         insts.push(Inst::CallExt {
             binding_idx: 0,
-            args: alloc::vec![0],
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: alloc::vec![Some(0)],
-            ret_agg: None,
-            ret_slot_local: 0,
+            call: CallOperands {
+                args: alloc::vec![0],
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return: false,
+                arg_aggs: alloc::vec![Some(0)],
+                ret_agg: None,
+                ret_slot_local: 0,
+                ..Default::default()
+            }
+            .into(),
         });
-        let mut f = func(insts, Terminator::Return(NO_VALUE), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(None), alloc::vec![(-2, 2)]);
         f.agg_descs = alloc::vec![crate::c5::ir::AggDesc {
             size: 16,
             align: 8,
@@ -2273,7 +2311,7 @@ mod tests {
                 rhs: 11,
             }, // v12 a[0] + a[1]
         ];
-        func(insts, Terminator::Return(12), alloc::vec![(-2, 2)])
+        func(insts, Terminator::Return(Some(12)), alloc::vec![(-2, 2)])
     }
 
     #[test]
@@ -2375,8 +2413,8 @@ mod tests {
             rhs: k + 4,
         }); //                                v18
         let mut f = func(
-            insts,
-            Terminator::Return(k + 5),
+            insts.to_vec(),
+            Terminator::Return(Some(k + 5)),
             alloc::vec![(-2, 2), (-3, 1)],
         );
         let split = split_objects(&mut f, 2);
@@ -2451,8 +2489,8 @@ mod tests {
             rhs: k + 6,
         }); //                               k+7
         let mut f = func(
-            insts,
-            Terminator::Return(k + 7),
+            insts.to_vec(),
+            Terminator::Return(Some(k + 7)),
             alloc::vec![(-2, 2), (-3, 1)],
         );
         let promoted = run(&mut f, 64);
@@ -2484,7 +2522,7 @@ mod tests {
                 rhs: 4,
             }, // v6
         ];
-        let mut f = func(insts, Terminator::Return(6), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(6)), alloc::vec![(-2, 1)]);
         let promoted = run(&mut f, 64);
         assert!(promoted.is_empty(), "the object keeps its storage");
         assert!(
@@ -2513,7 +2551,7 @@ mod tests {
                 rhs: 4,
             }, // v6
         ];
-        let mut f = func(insts, Terminator::Return(6), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(6)), alloc::vec![(-2, 1)]);
         assert_eq!(run(&mut f, 64), alloc::vec![-2]);
         assert!(
             matches!(f.insts[2], Inst::Undef)
@@ -2548,7 +2586,7 @@ mod tests {
                 rhs: 7,
             }, // v10
         ];
-        let mut f = func(insts, Terminator::Return(10), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(10)), alloc::vec![(-2, 2)]);
         let promoted = run(&mut f, 64);
         assert!(promoted.is_empty(), "one field stays in the frame");
         assert!(
@@ -2569,7 +2607,7 @@ mod tests {
             Inst::Imm(3),             // v2
             store32(0, 0, 2),         // v3
         ];
-        let mut f = func(insts, Terminator::Return(1), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(1)), alloc::vec![(-2, 1)]);
         let promoted = run(&mut f, 64);
         assert!(promoted.is_empty(), "nothing is lifted");
         assert!(
@@ -2593,22 +2631,6 @@ mod tests {
         );
     }
 
-    /// `Block::exit_acc` naming an address into the object is a liveness
-    /// pin, not a use of the address, so it must not decline the split;
-    /// the neutralized expression still defines a value there.
-    #[test]
-    fn base_address_as_exit_acc_still_splits() {
-        let mut f = two_elem_array();
-        f.blocks[0].exit_acc = 9; // LocalAddr(-2)
-        let split = split_objects(&mut f, 64);
-        assert_eq!(split.len(), 1);
-        assert_eq!(
-            (split[0].base, split[0].slots.clone()),
-            (-2, alloc::vec![-2, -1])
-        );
-        assert!(matches!(f.insts[9], Inst::Imm(0)));
-    }
-
     #[test]
     fn runtime_index_object_not_split() {
         // a[0]=v0 (constant), then a load at a runtime offset.
@@ -2628,7 +2650,7 @@ mod tests {
             }, // v5 &a[k] (runtime)
             load(5),             // v6
         ];
-        let mut f = func(insts, Terminator::Return(6), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(6)), alloc::vec![(-2, 2)]);
         let before = alloc::format!("{:?}", f.insts);
         let split = split_objects(&mut f, 64);
         assert!(split.is_empty(), "runtime-index object must not split");
@@ -2645,7 +2667,7 @@ mod tests {
             store(1, 0),         // v2 a[0]=5
             Inst::LocalAddr(-2), // v3 escapes below
         ];
-        let mut f = func(insts, Terminator::Return(3), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(3)), alloc::vec![(-2, 2)]);
         let before = alloc::format!("{:?}", f.insts);
         let split = split_objects(&mut f, 64);
         assert!(split.is_empty(), "escaped-address object must not split");
@@ -2665,7 +2687,7 @@ mod tests {
                 volatile: false,
             },
         ];
-        let mut f = func(insts, Terminator::Return(1), alloc::vec![]);
+        let mut f = func(insts, Terminator::Return(Some(1)), alloc::vec![]);
         let before = alloc::format!("{:?}", f.insts);
         let promoted = run(&mut f, 64);
         assert!(promoted.is_empty());
@@ -2699,7 +2721,7 @@ mod tests {
                 pc_rel: false
             }, // v4 s.state
         ];
-        let mut f = func(insts, Terminator::Return(4), alloc::vec![(-4, 4)]);
+        let mut f = func(insts, Terminator::Return(Some(4)), alloc::vec![(-4, 4)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "the struct splits");
         // Offset 0 is a lone 8-aligned field, so it reuses cell 0.
@@ -2774,7 +2796,7 @@ mod tests {
                 rhs: 9,
             }, // v10
         ];
-        let mut f = func(insts, Terminator::Return(10), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(10)), alloc::vec![(-2, 1)]);
         let promoted = run(&mut f, 64);
         assert_eq!(promoted, alloc::vec![-2], "the one-cell base promotes");
         assert!(
@@ -2835,7 +2857,7 @@ mod tests {
                 pc_rel: false
             }, // v6
         ];
-        let mut f = func(insts, Terminator::Return(6), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(6)), alloc::vec![(-2, 1)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1);
         let slots = &split[0].slots;
@@ -2867,10 +2889,10 @@ mod tests {
                 pc_rel: false
             }, // v4 4-byte load at 0
         ];
-        let mut f = func(insts, Terminator::Return(4), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(4)), alloc::vec![(-2, 1)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "{:?}", f.insts);
-        let Terminator::Return(r) = f.blocks[0].terminator else {
+        let Terminator::Return(Some(r)) = f.blocks[0].terminator else {
             panic!("{:?}", f.insts)
         };
         let Inst::Extend {
@@ -2915,7 +2937,7 @@ mod tests {
                 pc_rel: false
             }, // v4 4-byte load at 6
         ];
-        let mut f = func(insts, Terminator::Return(4), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(4)), alloc::vec![(-2, 2)]);
         let before = alloc::format!("{:?}", f.insts);
         let split = split_objects(&mut f, 64);
         assert!(split.is_empty(), "overlapping widths must not split");
@@ -2955,7 +2977,7 @@ mod tests {
                 rhs: 5,
             }, // v6
         ];
-        let mut f = func(insts, Terminator::Return(6), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(6)), alloc::vec![(-2, 1)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "the fill must not block the split");
         // The fill became one immediate + store per field, little-endian:
@@ -2990,7 +3012,7 @@ mod tests {
             Inst::LocalAddr(-2), // v3
             load(3),             // v4 8-byte load at 0
         ];
-        let mut f = func(insts, Terminator::Return(4), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(4)), alloc::vec![(-2, 1)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1);
         assert!(
@@ -3031,7 +3053,7 @@ mod tests {
                 pc_rel: false
             }, // v4
         ];
-        let mut f = func(insts, Terminator::Return(4), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(4)), alloc::vec![(-2, 2)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "the initialized object splits");
         // The Mcpy became one load/store pair for the single live field.
@@ -3083,7 +3105,11 @@ mod tests {
                 pc_rel: false
             }, // v4
         ];
-        let mut f = func(insts, Terminator::Return(4), alloc::vec![(-1126, 1126)]);
+        let mut f = func(
+            insts,
+            Terminator::Return(Some(4)),
+            alloc::vec![(-1126, 1126)],
+        );
         f.locals = 1126;
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "the object splits");
@@ -3130,7 +3156,7 @@ mod tests {
                 align: 1
             }, // v4
         ];
-        let mut f = func(insts, Terminator::Return(3), alloc::vec![(-601, 601)]);
+        let mut f = func(insts, Terminator::Return(Some(3)), alloc::vec![(-601, 601)]);
         f.locals = 601;
         let split = split_objects(&mut f, 1024);
         assert_eq!(split.len(), 1, "the object splits");
@@ -3174,7 +3200,7 @@ mod tests {
             Inst::LocalAddr(-2), // v3
             load(3),             // v4
         ];
-        let mut f = func(insts, Terminator::Return(4), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(4)), alloc::vec![(-2, 2)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "the object splits");
         assert!(
@@ -3221,7 +3247,7 @@ mod tests {
                 align: 8
             }, // v4
         ];
-        let mut f = func(insts, Terminator::Return(3), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(3)), alloc::vec![(-2, 2)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "the object splits");
         let dst = f
@@ -3264,7 +3290,7 @@ mod tests {
             }, // v4
             load(1),             // v5
         ];
-        let mut f = func(insts, Terminator::Return(5), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(5)), alloc::vec![(-2, 1)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "the object splits");
         assert!(
@@ -3288,7 +3314,7 @@ mod tests {
             }, // v2
             load(1),             // v3
         ];
-        let mut f = func(insts, Terminator::Return(3), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(3)), alloc::vec![(-2, 2)]);
         let before = alloc::format!("{:?}", f.insts);
         assert!(
             split_objects(&mut f, 64).is_empty(),
@@ -3320,7 +3346,7 @@ mod tests {
                 align: 8
             }, // v4
         ];
-        let mut f = func(insts, Terminator::Return(3), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(3)), alloc::vec![(-2, 1)]);
         assert_eq!(split_objects(&mut f, 64).len(), 1, "the object splits");
         assert!(
             f.insts.iter().any(|i| matches!(
@@ -3355,7 +3381,7 @@ mod tests {
                 pc_rel: false
             }, // v2
         ];
-        let mut f = func(insts, Terminator::Return(2), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(2)), alloc::vec![(-2, 1)]);
         assert_eq!(split_objects(&mut f, 64).len(), 1, "the object splits");
         assert!(
             f.insts.iter().any(|i| matches!(
@@ -3392,7 +3418,7 @@ mod tests {
                 pc_rel: false
             }, // v3
         ];
-        let mut f = func(insts, Terminator::Return(3), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(3)), alloc::vec![(-2, 1)]);
         let before = alloc::format!("{:?}", f.insts);
         assert!(
             split_objects(&mut f, 64).is_empty(),
@@ -3420,7 +3446,11 @@ mod tests {
             }, // v5
             load(4),             // v6 destination field
         ];
-        let mut f = func(insts, Terminator::Return(6), alloc::vec![(-2, 1), (-4, 1)]);
+        let mut f = func(
+            insts,
+            Terminator::Return(Some(6)),
+            alloc::vec![(-2, 1), (-4, 1)],
+        );
         let split = split_objects(&mut f, 64);
         assert_eq!(
             split.iter().map(|s| s.base).collect::<Vec<_>>(),
@@ -3460,7 +3490,11 @@ mod tests {
                     rhs: 7,
                 }, // v8
             ];
-            func(insts, Terminator::Return(8), alloc::vec![(-2, 1), (-4, 1)])
+            func(
+                insts,
+                Terminator::Return(Some(8)),
+                alloc::vec![(-2, 1), (-4, 1)],
+            )
         };
         let mut f = swap();
         let split = split_objects(&mut f, 64);
@@ -3508,7 +3542,11 @@ mod tests {
                 align: 8
             }, // v4
         ];
-        let mut f = func(insts, Terminator::Return(3), alloc::vec![(-2, 1), (-4, 1)]);
+        let mut f = func(
+            insts,
+            Terminator::Return(Some(3)),
+            alloc::vec![(-2, 1), (-4, 1)],
+        );
         let split = split_objects(&mut f, 64);
         assert_eq!(
             split.iter().map(|s| s.base).collect::<Vec<_>>(),
@@ -3562,7 +3600,7 @@ mod tests {
                 size: 16,
                 align: 1,
             });
-            func(insts, Terminator::Return(0), alloc::vec![(-2, 2)])
+            func(insts, Terminator::Return(Some(0)), alloc::vec![(-2, 2)])
         };
         let split = |caller: usize| {
             let mut f = shape();
@@ -3616,7 +3654,11 @@ mod tests {
                 }, // v5
                 load(4),             // v6 destination field
             ];
-            func(insts, Terminator::Return(6), alloc::vec![(-2, 1), (-4, 1)])
+            func(
+                insts,
+                Terminator::Return(Some(6)),
+                alloc::vec![(-2, 1), (-4, 1)],
+            )
         };
         assert!(more(&mut chain(), 64), "the source waits on the copy");
         let mut f = two_elem_array();
@@ -3630,8 +3672,8 @@ mod tests {
             rhs: k + 1,
         }); //                              k+2
         f = func(
-            insts,
-            Terminator::Return(k + 2),
+            insts.to_vec(),
+            Terminator::Return(Some(k + 2)),
             alloc::vec![(-2, 2), (-3, 1)],
         );
         assert!(
@@ -3649,7 +3691,7 @@ mod tests {
             add_imm(0, 8),       // v1
             Inst::Imm(1),        // v2
         ];
-        let mut f = func(insts, Terminator::Return(2), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(2)), alloc::vec![(-2, 2)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "the object goes");
         assert!(split[0].slots.is_empty(), "with no field to move");
@@ -3680,7 +3722,7 @@ mod tests {
                 align: 8
             }, // v6
         ];
-        func(insts, Terminator::Return(0), alloc::vec![(-2, cells)])
+        func(insts, Terminator::Return(Some(0)), alloc::vec![(-2, cells)])
     }
 
     /// An object holding an array keeps its block copy out.
@@ -3732,7 +3774,7 @@ mod tests {
             load(2),             // v3 read by nothing
             Inst::Imm(1),        // v4
         ];
-        let mut f = func(insts, Terminator::Return(4), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(4)), alloc::vec![(-2, 2)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "the object goes");
         assert!(split[0].slots.is_empty(), "with no field to move");
@@ -3758,7 +3800,7 @@ mod tests {
             load(0),             // v3 read by nothing
             Inst::Imm(1),        // v4
         ];
-        let mut f = func(insts, Terminator::Return(4), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(4)), alloc::vec![(-2, 2)]);
         let split = split_objects(&mut f, 64);
         assert_eq!(split.len(), 1, "the object goes");
         assert!(
@@ -3781,7 +3823,7 @@ mod tests {
             load(1),             // v3 read by nothing
             load(1),             // v4
         ];
-        let mut f = func(insts, Terminator::Return(4), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(4)), alloc::vec![(-2, 1)]);
         assert_eq!(split_objects(&mut f, 64).len(), 1, "the object splits");
         assert!(
             matches!(f.insts[3], Inst::Imm(0))
@@ -3814,7 +3856,7 @@ mod tests {
             }, // v1 read by nothing
             Inst::Imm(1),        // v2
         ];
-        let mut f = func(insts, Terminator::Return(2), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(2)), alloc::vec![(-2, 1)]);
         let before = alloc::format!("{:?}", f.insts);
         assert!(
             split_objects(&mut f, 64).is_empty(),
@@ -3831,7 +3873,7 @@ mod tests {
             Inst::LocalAddr(-2), // v0
             load(0),             // v1
         ];
-        let mut f = func(insts, Terminator::Return(1), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(1)), alloc::vec![(-2, 2)]);
         f.param_local_slots = alloc::vec![-2];
         let before = alloc::format!("{:?}", f.insts);
         let split = split_objects(&mut f, 64);
@@ -3848,17 +3890,20 @@ mod tests {
         let insts = alloc::vec![
             Inst::Call {
                 target_pc: 7,
-                args: Vec::new(),
-                fixed_args: 0,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: Some(0),
-                ret_slot_local: -2,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: Vec::new(),
+                    fixed_args: 0,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: Some(0),
+                    ret_slot_local: -2,
+                    parts: Vec::new()
+                }
+                .into()
             }, // v0
             Inst::LocalAddr(-2), // v1
             load(1),             // v2
@@ -3866,7 +3911,7 @@ mod tests {
             add_imm(3, 8),       // v4
             load(4),             // v5
         ];
-        let mut f = func(insts, Terminator::Return(5), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(5)), alloc::vec![(-2, 2)]);
         let before = alloc::format!("{:?}", f.insts);
         let split = split_objects(&mut f, 64);
         assert!(split.is_empty(), "an aggregate-return temp must not split");
@@ -3893,7 +3938,7 @@ mod tests {
             add_imm(4, 8), // v5
             load(5),      // v6  a[1] through the address
         ];
-        let mut f = func(insts, Terminator::Return(6), alloc::vec![(-2, 2)]);
+        let mut f = func(insts, Terminator::Return(Some(6)), alloc::vec![(-2, 2)]);
         let before = alloc::format!("{:?}", f.insts);
         let split = split_objects(&mut f, 64);
         assert!(split.is_empty(), "a directly named cell must not split");
@@ -3916,7 +3961,7 @@ mod tests {
                 pc_rel: false
             }, // v2
         ];
-        let mut f = func(insts, Terminator::Return(2), alloc::vec![(-2, 1)]);
+        let mut f = func(insts, Terminator::Return(Some(2)), alloc::vec![(-2, 1)]);
         let before = alloc::format!("{:?}", f.insts);
         let split = split_objects(&mut f, 64);
         assert!(split.is_empty(), "volatile access must not split");
@@ -3967,7 +4012,7 @@ mod tests {
                 pc_rel: false
             }, // v6
         ];
-        let mut f = func(insts, Terminator::Return(6), alloc::vec![(-4, 4)]);
+        let mut f = func(insts, Terminator::Return(Some(6)), alloc::vec![(-4, 4)]);
         let before = alloc::format!("{:?}", f.insts);
         let split = split_objects(&mut f, 64);
         assert!(split.is_empty(), "a 16-byte access must not split");
@@ -3981,14 +4026,15 @@ mod tests {
             ent_pc,
             n_params: 1,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
-            insts,
+            f32_values: alloc::vec![false; insts.len()].into(),
+            insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
+                term_src: Default::default(),
                 inst_range: 0..n,
                 terminator: term,
-                exit_acc: NO_VALUE,
-            }],
+            }]
+            .into(),
             ..FunctionSsa::default()
         }
     }
@@ -4003,17 +4049,20 @@ mod tests {
     fn call_to(target_pc: usize, args: Vec<ValueId>) -> Inst {
         Inst::Call {
             target_pc,
-            fixed_args: args.len(),
-            args,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                fixed_args: args.len(),
+                args,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         }
     }
 
@@ -4037,7 +4086,7 @@ mod tests {
                 Inst::Imm(5), // v2
                 store(0, 2), // v3  writes [0, 8)
             ],
-            Terminator::Return(1),
+            Terminator::Return(Some(1)),
         );
         let mid = callee(
             200,
@@ -4046,7 +4095,7 @@ mod tests {
                 add_imm(0, 16),               // v1
                 call_to(100, alloc::vec![1]), // v2
             ],
-            Terminator::Return(2),
+            Terminator::Return(Some(2)),
         );
         let fps = param_footprints(&[leaf, mid]);
         assert_eq!(fps[&(100, 0)].reads, alloc::vec![(8, 8)]);
@@ -4066,15 +4115,15 @@ mod tests {
                 Inst::LocalAddr(-1), // v1
                 store(1, 0),         // v2  the pointer itself is stored
             ],
-            Terminator::Return(2),
+            Terminator::Return(Some(2)),
         );
         let variadic = FunctionSsa {
             is_variadic: true,
-            ..callee(200, alloc::vec![param()], Terminator::Return(0))
+            ..callee(200, alloc::vec![param()], Terminator::Return(Some(0)))
         };
         let naked = FunctionSsa {
             is_naked: true,
-            ..callee(300, alloc::vec![Inst::Imm(0)], Terminator::Return(0))
+            ..callee(300, alloc::vec![Inst::Imm(0)], Terminator::Return(Some(0)))
         };
         let fps = param_footprints(&[escaping, variadic, naked]);
         assert!(!fps.contains_key(&(100, 0)), "a stored pointer is opaque");
@@ -4115,7 +4164,7 @@ mod tests {
                 rhs: 17,
             }, // v18
         ];
-        func(insts, Terminator::Return(18), alloc::vec![(-2, 2)])
+        func(insts, Terminator::Return(Some(18)), alloc::vec![(-2, 2)])
     }
 
     /// An object a call reaches gives up the fields that call cannot
@@ -4127,7 +4176,7 @@ mod tests {
         let writer = callee(
             100,
             alloc::vec![param(), Inst::Imm(9), store(0, 1)],
-            Terminator::Return(2),
+            Terminator::Return(Some(2)),
         );
         let fps = param_footprints(&[writer]);
         let mut f = caller_passing_object(100);
@@ -4170,7 +4219,7 @@ mod tests {
                     pc_rel: false
                 },
             ],
-            Terminator::Return(1),
+            Terminator::Return(Some(1)),
         );
         let fps = param_footprints(&[reader]);
         let mut f = caller_passing_object(100);
@@ -4216,7 +4265,7 @@ mod tests {
                     pc_rel: false
                 },
             ],
-            Terminator::Return(1),
+            Terminator::Return(Some(1)),
         );
         let fps = param_footprints(&[reader]);
         let mut f = caller_passing_object(100);
@@ -4290,7 +4339,7 @@ mod tests {
                     pc_rel: false
                 },
             ],
-            Terminator::Return(1),
+            Terminator::Return(Some(1)),
         );
         let fps = param_footprints(&[reader]);
         let mut f = caller_passing_object(100);

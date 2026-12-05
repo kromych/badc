@@ -64,12 +64,12 @@ pub(super) fn mem_transfer_lib_name(op: super::super::ast::MemTransferOp) -> &'s
     }
 }
 use super::types::{
-    CONST_BIT, UNSIGNED_BIT, VOLATILE_BIT, add_ptr_level, apply_qual_bits, format_type,
-    fp_result_ty, integer_promote, is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar,
-    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty,
-    is_void_ty, narrow_const_int, object_segment_bits, pointee_qual_bits, pointee_ty,
+    CONST_BIT, add_ptr_level, apply_qual_bits, format_type, fp_result_ty, integer_promote,
+    is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
+    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty, is_void_ty, long_double_ty,
+    narrow_const_int, object_segment_bits, pointee_qual_bits, pointee_ty, remove_ptr_level,
     segment_of_ty, strip_object_const, struct_id_of, struct_ptr_depth, unqualified_version_ty,
-    void_ty,
+    unsigned_ty, void_ty,
 };
 
 impl Compiler {
@@ -95,7 +95,7 @@ impl Compiler {
             _ => None,
         };
         if let Some(ty) = sized {
-            return if is_unsigned { ty | UNSIGNED_BIT } else { ty };
+            return if is_unsigned { unsigned_ty(ty) } else { ty };
         }
         // C99 6.4.4.1: a hexadecimal, octal, or binary constant may take
         // an unsigned type at a rank when no signed type at that rank
@@ -151,7 +151,7 @@ impl Compiler {
             _ => Ty::Int as i64,
         };
         if is_unsigned {
-            ty |= UNSIGNED_BIT;
+            ty = unsigned_ty(ty);
         }
         ty
     }
@@ -188,8 +188,8 @@ impl Compiler {
             // `uint_least32_t`: unsigned, and the same width on every
             // target. `wchar_t` takes both its width and its signedness
             // from the target ABI, so neither is derived from the other.
-            StrPrefix::Char16 => Some(Ty::Short as i64 | UNSIGNED_BIT),
-            StrPrefix::Char32 => Some(Ty::Int as i64 | UNSIGNED_BIT),
+            StrPrefix::Char16 => Some(unsigned_ty(Ty::Short as i64)),
+            StrPrefix::Char32 => Some(unsigned_ty(Ty::Int as i64)),
             StrPrefix::Wide => {
                 let base = if self.lex.wchar_bytes == 2 {
                     Ty::Short as i64
@@ -199,7 +199,7 @@ impl Compiler {
                 Some(if self.lex.wchar_signed {
                     base
                 } else {
-                    base | UNSIGNED_BIT
+                    unsigned_ty(base)
                 })
             }
             _ => None,
@@ -644,7 +644,7 @@ impl Compiler {
                     } else {
                         Ty::Int as i64
                     };
-                    let to = if signed { to } else { to | UNSIGNED_BIT };
+                    let to = if signed { to } else { unsigned_ty(to) };
                     self.convert_assign_rhs(to);
                     self.ast_acc
                         .ok_or_else(|| self.compile_err(Code::SYNTAX, "expression expected"))?
@@ -804,7 +804,7 @@ impl Compiler {
                 Some((size, kind)) if size < 3 && !simd::sve_widening_sum(op) => {
                     let t = [Ty::Char, Ty::Short, Ty::Int][usize::from(size)] as i64;
                     if kind == SveElem::Unsigned {
-                        t | UNSIGNED_BIT
+                        unsigned_ty(t)
                     } else {
                         t
                     }
@@ -841,7 +841,7 @@ impl Compiler {
                 format!("{what} must be an integer"),
             ));
         }
-        self.convert_assign_rhs(Ty::LongLong as i64 | UNSIGNED_BIT);
+        self.convert_assign_rhs(unsigned_ty(Ty::LongLong as i64));
         self.ast_acc
             .ok_or_else(|| self.compile_err(Code::SYNTAX, "expression expected"))
     }
@@ -989,7 +989,7 @@ impl Compiler {
         let elem = match (kind, size) {
             (SveElem::Float, 2) => Ty::Float as i64,
             (SveElem::Float, _) => Ty::Double as i64,
-            (SveElem::Unsigned, _) => Ty::LongLong as i64 | UNSIGNED_BIT,
+            (SveElem::Unsigned, _) => unsigned_ty(Ty::LongLong as i64),
             _ => Ty::LongLong as i64,
         };
         self.convert_assign_rhs(elem);
@@ -2197,7 +2197,7 @@ impl Compiler {
         self.ty = if self.lex.float_suffix_f32 {
             Ty::Float as i64
         } else if self.lex.float_suffix_long {
-            Ty::Double as i64 | super::types::LONG_DOUBLE_BIT
+            long_double_ty()
         } else {
             Ty::Double as i64
         };
@@ -2232,7 +2232,7 @@ impl Compiler {
                 ..super::ObjectRef::declared(bytes, Some(bytes))
             });
         }
-        self.ty = elem_ty + Ty::Ptr as i64;
+        self.ty = self.ptr_level(elem_ty);
         self.ast_emit_str_lit(start_offset, self.ty);
         Ok(())
     }
@@ -2581,7 +2581,7 @@ impl Compiler {
         if let Some((res_ty, res_fn)) = va_arg_result_ty {
             let slot_ty = self.va_arg_slot_ty(res_ty);
             if let Some(child) = self.ast_acc {
-                self.ast_emit_cast(child, slot_ty + Ty::Ptr as i64);
+                self.ast_emit_cast(child, self.ptr_level(slot_ty));
             }
             if !(is_struct_value_ty(res_ty)) {
                 self.mark_emit_scalar_load();
@@ -2607,7 +2607,7 @@ impl Compiler {
         let void_ptr_ty = super::types::void_ptr_ty();
         for _ in 0..frame_walk_levels {
             if let Some(child) = self.ast_acc {
-                self.ast_emit_cast(child, void_ptr_ty + Ty::Ptr as i64);
+                self.ast_emit_cast(child, self.ptr_level(void_ptr_ty));
             }
             self.mark_emit_scalar_load();
             self.ty = void_ptr_ty;
@@ -2695,7 +2695,7 @@ impl Compiler {
                     Some(crate::c5::op::Intrinsic::Bswap64) => Ty::LongLong as i64,
                     _ => Ty::Int as i64,
                 };
-                base | super::types::UNSIGNED_BIT
+                unsigned_ty(base)
             } else if is_clrsb {
                 // clrsb counts sign bits: the operand is signed,
                 // so sign-extend into the register.
@@ -2705,9 +2705,9 @@ impl Compiler {
                     Ty::Int as i64
                 }
             } else if is_bit_unary_64 {
-                Ty::LongLong as i64 | super::types::UNSIGNED_BIT
+                unsigned_ty(Ty::LongLong as i64)
             } else {
-                Ty::Int as i64 | super::types::UNSIGNED_BIT
+                unsigned_ty(Ty::Int as i64)
             };
             let (start, before) = (self.lex.position(), self.operator_at);
             self.parse_converted_operand(elem_ty, &mut ast_intrinsic_args, fn_name, 0)?;
@@ -2920,6 +2920,8 @@ impl Compiler {
         match classes.as_slice() {
             [RegClass::Sse] => return Some((VaArgDesc::FLOAT, 0)),
             [RegClass::Vector] => return Some((VaArgDesc::VECTOR, 0)),
+            // A ymm register takes a named argument only.
+            [RegClass::Vector256] => return Some((VaArgDesc::MEMORY, 0)),
             c if c.iter().all(|c| *c == RegClass::Integer)
                 && c.len() == desc.size.div_ceil(8) as usize =>
             {
@@ -3180,7 +3182,7 @@ impl Compiler {
         } else if is(Intrinsic::VaArg) {
             // The address of the just-vacated slot; the `<stdarg.h>` macro
             // dereferences it as the requested type.
-            (Ty::Char as i64) + (Ty::Ptr as i64)
+            add_ptr_level(Ty::Char as i64)
         } else if is(Intrinsic::Fma) {
             Ty::Double as i64
         } else if is(Intrinsic::Fmaf) {
@@ -3198,11 +3200,11 @@ impl Compiler {
         } else if is_bswap {
             // The result is the unsigned type of the operand
             // width: uint16_t / uint32_t / uint64_t.
-            (match intr_kind {
+            unsigned_ty(match intr_kind {
                 Some(crate::c5::op::Intrinsic::Bswap16) => Ty::Short as i64,
                 Some(crate::c5::op::Intrinsic::Bswap64) => Ty::LongLong as i64,
                 _ => Ty::Int as i64,
-            }) | super::types::UNSIGNED_BIT
+            })
         } else {
             // `alloca`, `__builtin_frame_address` and
             // `__builtin_return_address` are `void *` in GNU C.
@@ -3326,8 +3328,6 @@ impl Compiler {
             if self.symbols[id_idx].class == Token::Loc as i64 {
                 self.symbols[id_idx].binding.was_referenced = true;
                 self.symbols[id_idx].binding.was_read = true;
-            } else {
-                self.glo_imm_refs.push(id_idx);
             }
             self.flush_pending_stores();
             self.pending.last_emit_was_indirect_call = true;
@@ -3651,7 +3651,7 @@ impl Compiler {
             // The `CODE_BASE` bias tells the VM a function pointer from a data
             // pointer; the walker resolves the address on the SSA side.
             self.emit_imm(CODE_BASE as i64 + self.symbols[id_idx].val);
-            self.ty = self.symbols[id_idx].type_ + Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.symbols[id_idx].type_);
             self.ast_emit_ident(id_idx as u32, self.ty);
             // A following unary `*` is the C99 6.3.2.1p4 no-op at every level
             // (`(****g)(...)` calls `g`).
@@ -3660,7 +3660,7 @@ impl Compiler {
             // An import has no compile-time address; the walker materializes the
             // import's stub address from the binding index in `val`.
             self.emit_imm(CODE_BASE as i64);
-            self.ty = self.symbols[id_idx].type_ + Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.symbols[id_idx].type_);
             self.ast_emit_ident(id_idx as u32, self.ty);
             self.pending.fn_ptr_chain_depth = 0;
         }
@@ -3731,7 +3731,6 @@ impl Compiler {
             self.mark_emit_other();
         } else if self.symbols[id_idx].class == Token::Glo as i64 {
             self.emit_data_imm(self.symbols[id_idx].val);
-            self.glo_imm_refs.push(id_idx);
         } else if self.is_bare_noop(&self.symbols[id_idx].name) {
             self.ms_noop_value();
             return Ok(());
@@ -3762,7 +3761,7 @@ impl Compiler {
             // from the hidden slot.
             let ptr_slot = self.symbols[id_idx].vla_ptr_slot;
             let vla = self.vla_array_type(self.ty, self.symbols[id_idx].vla_size_slot);
-            self.ty += Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.ty);
             self.ast_emit_vla_base(ptr_slot, self.ty);
             self.pending.last_array_decay_vla = Some(struct_id_of(vla));
         } else if is_array_var {
@@ -4244,7 +4243,7 @@ impl Compiler {
         } else {
             None
         };
-        self.ty += Ty::Ptr as i64;
+        self.ty = self.ptr_level(self.ty);
         if is_struct_value_ty(pre_addr_ty) && !self.value_designates_object() {
             return Err(self.compile_err(Code::INVALID_OPERANDS, "bad address-of"));
         }
@@ -4278,7 +4277,7 @@ impl Compiler {
             self.retag_expr_fn_depth(|_| 1);
         } else if let Some(id) = vla {
             // A variable-length array: its address is the value.
-            self.ty = super::types::struct_ty_for(id) + Ty::Ptr as i64;
+            self.ty = self.ptr_level(super::types::struct_ty_for(id));
             self.drop_operand_array_decay();
             self.retag_expr_fn_depth(|d| d + 1);
         } else if let Some((elem_ty, dims)) = decayed_array {
@@ -4288,7 +4287,7 @@ impl Compiler {
             // of a pointer to one, a string literal -- so `(*p)[i]`, `p[i][j]`,
             // `p + 1`, `sizeof(&arr)` and `typeof(&arr)` see it.
             let agg = self.array_agg_type(elem_ty, &dims);
-            self.ty = agg + Ty::Ptr as i64;
+            self.ty = self.ptr_level(agg);
             self.drop_operand_array_decay();
             self.retag_expr_fn_depth(|d| d + 1);
         } else if self.pop_trailing_scalar_load() {
@@ -4391,9 +4390,7 @@ impl Compiler {
     /// and a cast between a vector and a vector or an integer (not `_Bool`)
     /// of the same size, and no other.
     pub(super) fn check_cast(&self, to: i64, from: i64) -> Result<(), C5Error> {
-        let bare = |ty: i64| {
-            super::types::unqualified_object_ty(ty) & !(UNSIGNED_BIT | super::types::PLAIN_CHAR_BIT)
-        };
+        let bare = |ty: i64| super::types::sign_blind(super::types::unqualified_object_ty(ty));
         let vector = |ty: i64| is_vector_ty(&self.structs, ty);
         let lane_bits = |ty: i64| {
             vector(ty) || (self.operand(ty) == Operand::Integer && !super::types::is_bool_ty(ty))
@@ -4736,7 +4733,7 @@ impl Compiler {
             );
             if is_load {
                 self.clear_recent_emits();
-                self.ty += Ty::Ptr as i64;
+                self.ty = self.ptr_level(self.ty);
             }
         }
         self.next()?;
@@ -6132,7 +6129,7 @@ impl Compiler {
         // lvalue; the vector's address is its value, as for an array.
         if is_vector_ty(&self.structs, lhs_ty) {
             let elem_ty = self.structs[struct_id_of(lhs_ty)].fields[0].ty;
-            lhs_ty = elem_ty + Ty::Ptr as i64;
+            lhs_ty = self.ptr_level(elem_ty);
             self.ty = lhs_ty;
         }
         let SubscriptIndex {
@@ -6609,7 +6606,7 @@ impl Compiler {
         self.drop_operand_array_decay();
         if self.structs[id].vla_size_slot.is_some() {
             self.pending.last_array_decay_vla = Some(id);
-            self.ty = self.structs[id].fields[0].ty + Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.structs[id].fields[0].ty);
             return;
         }
         let f = &self.structs[id].fields[0];
@@ -6642,7 +6639,7 @@ impl Compiler {
         let dims = if !p.last_array_decay_dims.is_empty() {
             p.last_array_decay_dims.clone()
         } else if p.last_array_decay_bytes > 0 {
-            let elem_size = self.size_of_type(value_ty - Ty::Ptr as i64) as i64;
+            let elem_size = self.size_of_type(remove_ptr_level(value_ty)) as i64;
             if elem_size <= 0 || p.last_array_decay_bytes % elem_size != 0 {
                 return None;
             }
@@ -6663,7 +6660,7 @@ impl Compiler {
     pub(super) fn decayed_elem_ty(&self, value_ty: i64, dims: &[i64]) -> i64 {
         match self.ptr_array_id_depth1(value_ty) {
             Some(id) if dims.len() >= 2 => self.structs[id].fields[0].ty,
-            _ => value_ty - Ty::Ptr as i64,
+            _ => remove_ptr_level(value_ty),
         }
     }
 
@@ -6721,22 +6718,14 @@ impl Compiler {
         // Controlling expression: recover its type as lvalue conversion
         // leaves it (6.5.1.1p2), discard everything the parse pushed
         // (unevaluated per the same paragraph).
-        let saved_text_len = self.next_ent_pc;
-        let saved_reloc = self.code_reloc_sym_idx.len();
-        let saved_ast_acc = self.ast_acc;
-        let saved_vstack = self.ast_vstack.len();
-        self.unevaluated(|c| c.expr_or_void(Token::Assign as i64))?;
-        let ctrl_ty = unqualified_version_ty(self.ty);
         // A function designator converts to a pointer to the function.
-        let ctrl_fn = self
-            .ast_acc
-            .and_then(|id| self.expr_fn(id))
-            .map(|(f, d)| (f, d.max(1)));
-        self.next_ent_pc = saved_text_len;
-        self.clear_recent_emits();
-        self.code_reloc_sym_idx.truncate(saved_reloc);
-        self.ast_acc = saved_ast_acc;
-        self.ast_vstack.truncate(saved_vstack);
+        let (ctrl_ty, ctrl_fn) = self.discard_operand(
+            |c| c.expr_or_void(Token::Assign as i64),
+            |c| {
+                let f = c.ast_acc.and_then(|id| c.expr_fn(id));
+                (unqualified_version_ty(c.ty), f.map(|(f, d)| (f, d.max(1))))
+            },
+        )?;
         self.consume(b',', "`,` expected after `_Generic` controlling expression")?;
 
         // A type match wins over `default` in any order (6.5.1.1p3). The
@@ -6815,7 +6804,8 @@ impl Compiler {
         // The other expressions are expressions of the unit all the same,
         // unevaluated (6.5.1.1p3): they are parsed for their diagnostics.
         for at in unselected {
-            self.rewind_speculation(at, data_start);
+            self.truncate_data(data_start);
+            self.restore_lex(at);
             self.next()?;
             self.discard_unevaluated_expr()?;
             if self.lex.tk != ',' && self.lex.tk != ')' {
@@ -6825,7 +6815,8 @@ impl Compiler {
         // Drop the data the scan appended, then position at the selected
         // association's `:`; the following `next` re-lexes its first
         // token, appending any string data at `data_start`.
-        self.rewind_speculation(chosen, data_start);
+        self.truncate_data(data_start);
+        self.restore_lex(chosen);
         self.next()?; // the `:` -> the expression's first token
         Ok(after)
     }
@@ -6849,20 +6840,10 @@ impl Compiler {
     pub(super) fn discard_unevaluated_typed(
         &mut self,
     ) -> Result<(Option<super::super::ast::ExprId>, i64), C5Error> {
-        let saved_text_len = self.next_ent_pc;
-        let saved_reloc = self.code_reloc_sym_idx.len();
-        let saved_ast_acc = self.ast_acc;
-        let saved_vstack = self.ast_vstack.len();
-        let saved_ty = self.ty;
-        let result = self.unevaluated(|c| c.expr_or_void(Token::Assign as i64));
-        let (node, ty) = (self.ast_acc, self.ty);
-        self.ty = saved_ty;
-        self.next_ent_pc = saved_text_len;
-        self.clear_recent_emits();
-        self.code_reloc_sym_idx.truncate(saved_reloc);
-        self.ast_acc = saved_ast_acc;
-        self.ast_vstack.truncate(saved_vstack);
-        result.map(|_| (node, ty))
+        self.discard_operand(
+            |c| c.expr_or_void(Token::Assign as i64),
+            |c| (c.ast_acc, c.ty),
+        )
     }
 
     /// Parse one assignment-expression for its type only. The lexer
@@ -6870,23 +6851,10 @@ impl Compiler {
     /// are rewound, as for a `_Generic` controlling expression (C99
     /// 6.5.1.1p2 unevaluated semantics).
     pub(super) fn peek_expr_type(&mut self) -> Result<i64, C5Error> {
-        let snap = self.lex.snapshot();
-        let data_start = self.data.len();
-        let saved_text_len = self.next_ent_pc;
-        let saved_reloc = self.code_reloc_sym_idx.len();
-        let saved_ast_acc = self.ast_acc;
-        let saved_vstack = self.ast_vstack.len();
-        let saved_ty = self.ty;
-        let result = self.unevaluated(|c| c.expr_or_void(Token::Assign as i64));
-        let ty = self.ty;
-        self.ty = saved_ty;
-        self.next_ent_pc = saved_text_len;
-        self.clear_recent_emits();
-        self.code_reloc_sym_idx.truncate(saved_reloc);
-        self.ast_acc = saved_ast_acc;
-        self.ast_vstack.truncate(saved_vstack);
-        self.rewind_speculation(snap, data_start);
-        result.map(|_| ty)
+        let snap = self.mark_parse();
+        let ty = self.discard_operand(|c| c.expr_or_void(Token::Assign as i64), |c| c.ty);
+        self.rewind_parse(snap);
+        ty
     }
 
     /// Parse `__builtin_types_compatible_p ( type-name , type-name )`
@@ -6942,7 +6910,7 @@ impl Compiler {
             return false;
         };
         // The pointer levels' qualifiers, as `generic_type_match` compares them.
-        let quals = |t: i64| (t ^ super::types::strip_unsigned(t)) & !VOLATILE_BIT;
+        let quals = |t: i64| super::types::without_volatile_bit(super::types::markers_of(t));
         if struct_ptr_depth(a) != struct_ptr_depth(b) || quals(a) != quals(b) {
             return false;
         }
@@ -7328,7 +7296,7 @@ impl Compiler {
                 t.dims.clear();
                 t.own_bounds = 0;
             }
-            t.ty = add_ptr_level(t.ty);
+            t.ty = self.ptr_level(t.ty);
             if let Some(fpi) = t.fn_ptr_indirection.as_mut() {
                 *fpi += 1;
             }
@@ -7510,7 +7478,7 @@ impl Compiler {
             ret,
         };
         t.fn_ty = Some(FnTypeName { ptr_depth: 0, f });
-        t.ty += Ty::Ptr as i64;
+        t.ty = self.ptr_level(t.ty);
         t.is_function = true;
         t.fn_ptr_indirection = Some(1);
         Ok(())
@@ -7539,6 +7507,9 @@ impl Compiler {
             let tk = self.lex.tk;
             if depth == 0 && (tk == ',' || tk == ')') {
                 return Ok(names);
+            }
+            if tk == 0 {
+                return Err(self.generic_association_error());
             }
             if tk == Token::Id && !member && self.symbols[self.lex.curr_id_idx].class != 0 {
                 names.push(self.lex.curr_id_idx);
@@ -7570,13 +7541,14 @@ impl Compiler {
 }
 
 /// C11 6.5.1.1p2 type match for a generic association: compare the flat
-/// type tags without the conservative [`VOLATILE_BIT`]. `unsigned`-ness,
+/// type tags without the conservative [`VOLATILE_BIT`](crate::c5::compiler::types::VOLATILE_BIT). `unsigned`-ness,
 /// each level's `const` and `volatile` and the pointer level / aggregate
 /// identity stay significant, so `unsigned int`, `const T *`,
 /// `T *volatile *` and `T **` select distinct associations; an
 /// enumerated type matches itself and its integer type.
 fn generic_type_match(ctrl: i64, assoc: i64) -> bool {
-    super::types::enum_compatible(ctrl & !VOLATILE_BIT, assoc & !VOLATILE_BIT)
+    use super::types::{enum_compatible, without_volatile_bit};
+    enum_compatible(without_volatile_bit(ctrl), without_volatile_bit(assoc))
 }
 
 /// A binary operator of C99 6.5.5-6.5.14 as the precedence-climbing loop
@@ -7994,7 +7966,7 @@ fn array_dims_match(a: &[i64], b: &[i64]) -> bool {
 
 /// A type-specific checked-arithmetic builtin
 /// (`__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow`), as
-/// `(op, unsigned, rank)`; `op` matches [`Expr::CheckedArith`] and `rank`
+/// `(op, unsigned, rank)`; `op` matches [`Expr::CheckedArith`](crate::c5::ast::Expr::CheckedArith) and `rank`
 /// is `i` / `l` / `q` for int / long / long long. The generic three take
 /// any integer type instead.
 fn typed_overflow_builtin(name: &str) -> Option<(i64, bool, u8)> {

@@ -1,0 +1,680 @@
+//! Target-neutral SIMD lowering queries and cost estimates.
+
+use alloc::vec;
+
+use crate::c5::ir::{BinOp, Inst, LoadKind, StoreKind, ValueId, VecLane};
+use crate::c5::simd::{self, AcrossOp, Addend, Cvt, FOp, Form, Sem};
+use crate::c5::{Target, X86Features};
+
+pub(crate) fn vec_load_kind(bytes: u8) -> Option<LoadKind> {
+    match bytes {
+        16 => Some(LoadKind::V128),
+        32 => Some(LoadKind::V256),
+        64 => Some(LoadKind::V512),
+        _ => None,
+    }
+}
+
+pub(crate) fn vec_store_kind(bytes: u8) -> Option<StoreKind> {
+    match bytes {
+        16 => Some(StoreKind::V128),
+        32 => Some(StoreKind::V256),
+        64 => Some(StoreKind::V512),
+        _ => None,
+    }
+}
+
+pub(crate) fn slp_widths(target: Target, x86: X86Features, lane: VecLane) -> &'static [u8] {
+    if target.is_aarch64() {
+        return &[16];
+    }
+    if target.is_x86_64() {
+        let zmm = x86.avx512f() && (lane.bytes() >= 4 || x86.avx512bw());
+        return if zmm { &[64, 32, 16] } else { &[32, 16] };
+    }
+    &[]
+}
+
+pub(crate) fn canonical_binop(op: BinOp) -> BinOp {
+    match op {
+        BinOp::FmulContractible => BinOp::Fmul,
+        other => other,
+    }
+}
+
+pub(crate) fn is_commutative(op: BinOp) -> bool {
+    matches!(
+        canonical_binop(op),
+        BinOp::Add | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Fadd | BinOp::Fmul
+    )
+}
+
+/// If `inst` is a scalar literal broadcastable via `Inst::VecConst`, return
+/// its integer `(StoreKind, imm)` encoding (including `+0.0` for floats).
+pub(crate) fn const_splat_imm(inst: &Inst, lane: VecLane) -> Option<(StoreKind, i64)> {
+    let Inst::Imm(c) = *inst else {
+        return None;
+    };
+    if !lane.is_float() {
+        return Some((lane.store_kind(), c));
+    }
+    if c == 0 {
+        let sk = if lane == VecLane::F32 {
+            StoreKind::I32
+        } else {
+            StoreKind::I64
+        };
+        return Some((sk, 0));
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BinPlan {
+    VecBinop(BinOp),
+    SimdRow(u32),
+}
+
+impl BinPlan {
+    pub(crate) fn emit(self, lane: VecLane, bytes: u8, lhs: ValueId, rhs: ValueId) -> Inst {
+        match self {
+            BinPlan::VecBinop(op) => Inst::VecBinop {
+                op,
+                lane,
+                bytes,
+                lhs,
+                rhs,
+            },
+            BinPlan::SimdRow(op) => Inst::SimdVal {
+                op,
+                imm: None,
+                args: vec![lhs, rhs],
+            },
+        }
+    }
+}
+
+pub(crate) fn lower_binop(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+    op: BinOp,
+) -> Option<BinPlan> {
+    let op = canonical_binop(op);
+    // Sub-64-bit integer lanes preserve modular semantics only when high bits
+    // cannot propagate downward into lower bits.
+    if lane.is_narrow_int()
+        && !matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl
+        )
+    {
+        return None;
+    }
+    if lane.is_float() != matches!(op, BinOp::Fadd | BinOp::Fsub | BinOp::Fmul | BinOp::Fdiv) {
+        return None;
+    }
+    let x86_opt = target.is_x86_64().then_some(x86);
+    if lane.binop_in_one_instruction(op, x86_opt, bytes) {
+        return Some(BinPlan::VecBinop(op));
+    }
+    let w = lane.bytes();
+    let sem = match op {
+        BinOp::Add if !lane.is_float() => Sem::Add(w),
+        BinOp::Sub if !lane.is_float() => Sem::Sub(w),
+        BinOp::Mul if !lane.is_float() => Sem::MulLo(w),
+        BinOp::And => Sem::And,
+        BinOp::Or => Sem::Or,
+        BinOp::Xor => Sem::Xor,
+        BinOp::Shl if !lane.is_float() => Sem::ShlVar(w),
+        BinOp::Shr if !lane.is_float() => Sem::SarVar(w),
+        BinOp::Shru if !lane.is_float() => Sem::ShrVar(w),
+        BinOp::Fadd => Sem::Float(FOp::Add, w, false),
+        BinOp::Fsub => Sem::Float(FOp::Sub, w, false),
+        BinOp::Fmul => Sem::Float(FOp::Mul, w, false),
+        BinOp::Fdiv => Sem::Float(FOp::Div, w, false),
+        _ => return None,
+    };
+    simd::find(target, x86, sem, Form::Vv, bytes).map(BinPlan::SimdRow)
+}
+
+pub(crate) fn lower_const_shift(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+    op: BinOp,
+    count: i64,
+) -> Option<(u32, u8)> {
+    if lane.is_narrow_int() && op != BinOp::Shl {
+        return None;
+    }
+    lower_proven_narrow_shift(target, x86, lane, bytes, op, count)
+}
+
+pub(crate) fn lower_proven_narrow_shift(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+    op: BinOp,
+    count: i64,
+) -> Option<(u32, u8)> {
+    if lane.is_float() {
+        return None;
+    }
+    let w = lane.bytes();
+    if !(1..i64::from(8 * w)).contains(&count) {
+        return None;
+    }
+    let sem = match op {
+        BinOp::Shl => Sem::Shl(w),
+        BinOp::Shr => Sem::Sar(w),
+        BinOp::Shru => Sem::Shr(w),
+        _ => return None,
+    };
+    let row = simd::find(target, x86, sem, Form::Shift, bytes)?;
+    Some((row, count as u8))
+}
+
+/// Find AArch64's by-element SIMD row (`fmla`/`fmls`/`fmul` by `.d[0]` / `.s[0]`)
+/// reading a scalar FP operand in its low lane (`int_width == 8`).
+pub(crate) fn find_fp_by_scalar_elem(
+    target: Target,
+    base_sem: Sem,
+    form: Form,
+    lane: VecLane,
+    bytes: u8,
+) -> Option<u32> {
+    if !target.is_aarch64() || !lane.is_float() || bytes != 16 {
+        return None;
+    }
+    let w = lane.bytes();
+    let idx = crate::c5::aarch64_simd::rows().position(|o| {
+        o.form == form
+            && o.bytes == bytes
+            && o.int_width == 8
+            && matches!(o.sem, Sem::ByElement(b, bw) if *b == base_sem && bw == w)
+    })?;
+    Some(idx as u32 + simd::A64_BASE)
+}
+
+pub(crate) fn lower_fma(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+    neg_product: bool,
+    neg_addend: bool,
+) -> Option<u32> {
+    if !lane.is_float() {
+        return None;
+    }
+    let addend = if neg_addend {
+        Addend::Minus
+    } else {
+        Addend::Plus
+    };
+    let sem = Sem::FloatFma(lane.bytes(), neg_product, addend);
+    simd::find(target, x86, sem, Form::Vvv, bytes)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum UnaryPlan {
+    SimdRow(u32),
+    ZeroSub,
+    SignXor(i64, StoreKind, VecLane),
+}
+
+impl UnaryPlan {
+    pub(crate) fn cost(self, target: Target) -> i32 {
+        match self {
+            UnaryPlan::SimdRow(_) => 1,
+            UnaryPlan::ZeroSub => 2,
+            UnaryPlan::SignXor(..) => {
+                if target.is_x86_64() {
+                    4
+                } else {
+                    2
+                }
+            }
+        }
+    }
+
+    pub(crate) fn aux_const(self, lane: VecLane) -> Option<(StoreKind, i64)> {
+        match self {
+            UnaryPlan::SimdRow(_) => None,
+            UnaryPlan::ZeroSub => Some((lane.store_kind(), 0)),
+            UnaryPlan::SignXor(imm, sk, _) => Some((sk, imm)),
+        }
+    }
+
+    pub(crate) fn emit(self, lane: VecLane, bytes: u8, src: ValueId, aux: Option<ValueId>) -> Inst {
+        match self {
+            UnaryPlan::SimdRow(op) => Inst::SimdVal {
+                op,
+                imm: None,
+                args: vec![src],
+            },
+            UnaryPlan::ZeroSub => Inst::VecBinop {
+                op: BinOp::Sub,
+                lane,
+                bytes,
+                lhs: aux.expect("zero vec"),
+                rhs: src,
+            },
+            UnaryPlan::SignXor(_, _, vl) => Inst::VecBinop {
+                op: BinOp::Xor,
+                lane: vl,
+                bytes,
+                lhs: src,
+                rhs: aux.expect("sign mask vec"),
+            },
+        }
+    }
+}
+
+pub(crate) fn lower_neg(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+    is_float: bool,
+) -> Option<UnaryPlan> {
+    if is_float != lane.is_float() {
+        return None;
+    }
+    let w = lane.bytes();
+    if is_float {
+        if let Some(row) = simd::find(target, x86, Sem::FNeg(w), Form::V, bytes) {
+            return Some(UnaryPlan::SimdRow(row));
+        }
+        let x86_opt = target.is_x86_64().then_some(x86);
+        let (imm, sk, vl) = match lane {
+            VecLane::F64 => (i64::MIN, StoreKind::I64, VecLane::I64),
+            VecLane::F32 => (-0x8000_0000i64, StoreKind::I32, VecLane::I32),
+            _ => return None,
+        };
+        if vl.binop_in_one_instruction(BinOp::Xor, x86_opt, bytes) {
+            return Some(UnaryPlan::SignXor(imm, sk, vl));
+        }
+        return None;
+    }
+    if let Some(row) = simd::find(target, x86, Sem::Neg(w), Form::V, bytes) {
+        return Some(UnaryPlan::SimdRow(row));
+    }
+    let x86_opt = target.is_x86_64().then_some(x86);
+    if lane.binop_in_one_instruction(BinOp::Sub, x86_opt, bytes) {
+        return Some(UnaryPlan::ZeroSub);
+    }
+    None
+}
+
+pub(crate) fn splat_cost(target: Target, lane: VecLane) -> i32 {
+    if target.is_x86_64() && !lane.is_float() {
+        2
+    } else {
+        1
+    }
+}
+
+pub(crate) fn vec_const_cost(target: Target, lane: VecLane, imm: i64) -> i32 {
+    let bits = u32::from(lane.bytes()) * 8;
+    let mask = u64::MAX >> (64 - bits);
+    let masked = (imm as u64) & mask;
+    if masked == 0 || masked == mask {
+        return 1;
+    }
+    if target.is_x86_64() { 3 } else { 2 }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Int32ToFpPlan {
+    SingleRow(u32),
+    X86Widen4I32ToF64 {
+        cvtdq2pd: u32,
+        pshufd: u32,
+        zext256: u32,
+        insert128: u32,
+    },
+    X86Join8I32ToF32 {
+        cvtdq2ps: u32,
+        extract128: u32,
+        zext256: u32,
+        insert128: u32,
+    },
+    A64SshllScvtf {
+        sshll_2s: u32,
+        scvtf_2d: u32,
+    },
+}
+
+impl Int32ToFpPlan {
+    pub(crate) fn cost(self) -> i32 {
+        match self {
+            Int32ToFpPlan::SingleRow(_) => 1,
+            Int32ToFpPlan::A64SshllScvtf { .. } => 2,
+            Int32ToFpPlan::X86Widen4I32ToF64 { .. } | Int32ToFpPlan::X86Join8I32ToF32 { .. } => 4,
+        }
+    }
+}
+
+pub(crate) fn lower_int32_to_fp(
+    target: Target,
+    x86: X86Features,
+    dst_lane: VecLane,
+    dst_bytes: u8,
+) -> Option<Int32ToFpPlan> {
+    match (dst_lane, dst_bytes) {
+        (VecLane::F32, 16) => {
+            let row = simd::find(target, x86, Sem::Convert(Cvt::IntToSingle), Form::V, 16)?;
+            Some(Int32ToFpPlan::SingleRow(row))
+        }
+        (VecLane::F32, 32) if target.is_x86_64() => {
+            let cvtdq2ps = simd::find(target, x86, Sem::Convert(Cvt::IntToSingle), Form::V, 16)?;
+            let extract128 = simd::find(target, x86, Sem::Move, Form::Narrow, 32)?;
+            let zext256 = simd::find(target, x86, Sem::Move, Form::Zext, 32)?;
+            let insert128 = simd::find(target, x86, Sem::Move, Form::Widen, 32)?;
+            Some(Int32ToFpPlan::X86Join8I32ToF32 {
+                cvtdq2ps,
+                extract128,
+                zext256,
+                insert128,
+            })
+        }
+        (VecLane::F64, 16) if target.is_x86_64() => {
+            let row = simd::find(target, x86, Sem::Convert(Cvt::IntToDouble), Form::V, 16)?;
+            Some(Int32ToFpPlan::SingleRow(row))
+        }
+        (VecLane::F64, 32) if target.is_x86_64() => {
+            let cvtdq2pd = simd::find(target, x86, Sem::Convert(Cvt::IntToDouble), Form::V, 16)?;
+            let pshufd = simd::find(target, x86, Sem::ShufD, Form::VI, 16)?;
+            let zext256 = simd::find(target, x86, Sem::Move, Form::Zext, 32)?;
+            let insert128 = simd::find(target, x86, Sem::Move, Form::Widen, 32)?;
+            Some(Int32ToFpPlan::X86Widen4I32ToF64 {
+                cvtdq2pd,
+                pshufd,
+                zext256,
+                insert128,
+            })
+        }
+        (VecLane::F64, 16) if target.is_aarch64() => {
+            let sshll_2s = simd::find(target, x86, Sem::Extend(4, 8, true, false), Form::Shift, 8)?;
+            let scvtf_2d = simd::find(
+                target,
+                x86,
+                Sem::Convert(Cvt::Int64ToDouble { signed: true }),
+                Form::V,
+                16,
+            )?;
+            Some(Int32ToFpPlan::A64SshllScvtf { sshll_2s, scvtf_2d })
+        }
+        _ => None,
+    }
+}
+
+/// Lane-mask comparison plan producing all-1s in truthy lanes and all-0s otherwise.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CmpMaskPlan {
+    pub row: u32,
+    pub imm: Option<u8>,
+    pub swap: bool,
+    pub invert: bool,
+    pub xor_sign_bias: bool,
+}
+
+pub(crate) fn lower_cmp_mask(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+    op: BinOp,
+    unsigned_narrow: bool,
+) -> Option<CmpMaskPlan> {
+    let w = lane.bytes();
+    if lane.is_float() {
+        if target.is_x86_64() {
+            let row = simd::find(target, x86, Sem::FloatCmp(w, false), Form::VvI, bytes)?;
+            let (imm, swap) = match op {
+                BinOp::Feq => (0, false),
+                BinOp::Flt => (1, false),
+                BinOp::Fle => (2, false),
+                BinOp::Fgt => (1, true),
+                BinOp::Fge => (2, true),
+                BinOp::Fne => (4, false),
+                BinOp::FltQuiet => (17, false),
+                BinOp::FleQuiet => (18, false),
+                BinOp::FgtQuiet => (17, true),
+                BinOp::FgeQuiet => (18, true),
+                _ => return None,
+            };
+            return Some(CmpMaskPlan {
+                row,
+                imm: Some(imm),
+                swap,
+                invert: false,
+                xor_sign_bias: false,
+            });
+        }
+        if target.is_aarch64() {
+            let (pred, swap, invert) = match op {
+                BinOp::Feq => (0, false, false),
+                BinOp::Fne => (0, false, true),
+                BinOp::Fgt | BinOp::FgtQuiet => (14, false, false),
+                BinOp::Fge | BinOp::FgeQuiet => (13, false, false),
+                BinOp::Flt | BinOp::FltQuiet => (14, true, false),
+                BinOp::Fle | BinOp::FleQuiet => (13, true, false),
+                _ => return None,
+            };
+            let row = simd::find(target, x86, Sem::FloatRel(w, pred), Form::Vv, bytes)?;
+            return Some(CmpMaskPlan {
+                row,
+                imm: None,
+                swap,
+                invert,
+                xor_sign_bias: false,
+            });
+        }
+        return None;
+    }
+
+    let eff_op = if unsigned_narrow {
+        match op {
+            BinOp::Lt => BinOp::Ult,
+            BinOp::Gt => BinOp::Ugt,
+            BinOp::Le => BinOp::Ule,
+            BinOp::Ge => BinOp::Uge,
+            other => other,
+        }
+    } else {
+        op
+    };
+
+    let int_plan = |row, swap, invert, xor_sign_bias| {
+        Some(CmpMaskPlan {
+            row,
+            imm: None,
+            swap,
+            invert,
+            xor_sign_bias,
+        })
+    };
+    match eff_op {
+        BinOp::Eq | BinOp::Ne => {
+            let row = simd::find(target, x86, Sem::CmpEq(w), Form::Vv, bytes)?;
+            int_plan(row, false, eff_op == BinOp::Ne, false)
+        }
+        BinOp::Gt | BinOp::Lt => {
+            let row = simd::find(target, x86, Sem::CmpGt(w), Form::Vv, bytes)?;
+            int_plan(row, eff_op == BinOp::Lt, false, false)
+        }
+        BinOp::Ge | BinOp::Le => {
+            if let Some(row) = simd::find(target, x86, Sem::CmpGe(w), Form::Vv, bytes) {
+                return int_plan(row, eff_op == BinOp::Le, false, false);
+            }
+            let row = simd::find(target, x86, Sem::CmpGt(w), Form::Vv, bytes)?;
+            int_plan(row, eff_op == BinOp::Ge, true, false)
+        }
+        BinOp::Ugt | BinOp::Ult => {
+            if let Some(row) = simd::find(target, x86, Sem::CmpHi(w), Form::Vv, bytes) {
+                return int_plan(row, eff_op == BinOp::Ult, false, false);
+            }
+            let row = simd::find(target, x86, Sem::CmpGt(w), Form::Vv, bytes)?;
+            int_plan(row, eff_op == BinOp::Ult, false, true)
+        }
+        BinOp::Uge | BinOp::Ule => {
+            if let Some(row) = simd::find(target, x86, Sem::CmpHs(w), Form::Vv, bytes) {
+                return int_plan(row, eff_op == BinOp::Ule, false, false);
+            }
+            let row = simd::find(target, x86, Sem::CmpGt(w), Form::Vv, bytes)?;
+            int_plan(row, eff_op == BinOp::Uge, true, true)
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BlendPlan {
+    A64BitSelect(u32),
+    X86BlendVar(u32),
+}
+
+impl BlendPlan {
+    pub(crate) fn emit(self, mask: ValueId, v_true: ValueId, v_false: ValueId) -> Inst {
+        match self {
+            BlendPlan::A64BitSelect(op) => Inst::SimdVal {
+                op,
+                imm: None,
+                args: vec![mask, v_true, v_false],
+            },
+            BlendPlan::X86BlendVar(op) => Inst::SimdVal {
+                op,
+                imm: None,
+                args: vec![v_false, v_true, mask],
+            },
+        }
+    }
+}
+
+pub(crate) fn lower_blend(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+) -> Option<BlendPlan> {
+    if target.is_aarch64() {
+        let row = simd::find(target, x86, Sem::BitSelect, Form::Vvv, bytes)?;
+        return Some(BlendPlan::A64BitSelect(row));
+    }
+    if target.is_x86_64() {
+        let bw = if lane.is_float() { lane.bytes() } else { 1 };
+        let row = simd::find(target, x86, Sem::BlendVar(bw), Form::Vvv, bytes)?;
+        return Some(BlendPlan::X86BlendVar(row));
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HorizIntRedPlan {
+    pub extract128: Option<u32>,
+    pub op16: BinPlan,
+    pub across16: Option<u32>,
+    pub byte_shift16: Option<(u32, bool)>,
+}
+
+pub(crate) fn lower_horiz_int_reduce(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+    op: BinOp,
+) -> Option<HorizIntRedPlan> {
+    if lane.is_float() || !matches!(op, BinOp::Add | BinOp::And | BinOp::Or | BinOp::Xor) {
+        return None;
+    }
+    let extract128 = match bytes {
+        16 => None,
+        32 => Some(simd::find(target, x86, Sem::Move, Form::Narrow, 32)?),
+        _ => return None,
+    };
+    let op16 = lower_binop(target, x86, lane, 16, op)?;
+    if target.is_aarch64()
+        && op == BinOp::Add
+        && lane.bytes() <= 4
+        && let Some(addv) = simd::find(
+            target,
+            x86,
+            Sem::Across(AcrossOp::Add, lane.bytes(), false, 16),
+            Form::V,
+            16,
+        )
+    {
+        return Some(HorizIntRedPlan {
+            extract128,
+            op16,
+            across16: Some(addv),
+            byte_shift16: None,
+        });
+    }
+    let byte_shift16 = if let Some(shr_b) = simd::find(target, x86, Sem::ShrBytes, Form::Shift, 16)
+    {
+        Some((shr_b, false))
+    } else {
+        simd::find(target, x86, Sem::Ext(16), Form::VvI, 16).map(|ext| (ext, true))
+    };
+    if lane.bytes() < 8 && byte_shift16.is_none() {
+        return None;
+    }
+    Some(HorizIntRedPlan {
+        extract128,
+        op16,
+        across16: None,
+        byte_shift16,
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ByteWidenAccPlan {
+    X86Sad {
+        psadbw: u32,
+        add_i64: BinPlan,
+    },
+    A64Uadalp {
+        uaddlp_8: u32,
+        uaddlp_16: u32,
+        uadalp_32: u32,
+    },
+}
+
+impl ByteWidenAccPlan {
+    pub(crate) fn cost(self) -> i32 {
+        match self {
+            ByteWidenAccPlan::X86Sad { .. } => 2,
+            ByteWidenAccPlan::A64Uadalp { .. } => 3,
+        }
+    }
+}
+
+pub(crate) fn lower_byte_widen_acc(
+    target: Target,
+    x86: X86Features,
+    bytes: u8,
+) -> Option<ByteWidenAccPlan> {
+    if target.is_x86_64() {
+        let psadbw = simd::find(target, x86, Sem::SadBytes, Form::Vv, bytes)?;
+        let add_i64 = lower_binop(target, x86, VecLane::I64, bytes, BinOp::Add)?;
+        return Some(ByteWidenAccPlan::X86Sad { psadbw, add_i64 });
+    }
+    if target.is_aarch64() && bytes == 16 {
+        let uaddlp_8 = simd::find(target, x86, Sem::PairAddLong(1, false), Form::V, 16)?;
+        let uaddlp_16 = simd::find(target, x86, Sem::PairAddLong(2, false), Form::V, 16)?;
+        let uadalp_32 = simd::find(target, x86, Sem::PairAddLongAcc(4, false), Form::Vv, 16)?;
+        return Some(ByteWidenAccPlan::A64Uadalp {
+            uaddlp_8,
+            uaddlp_16,
+            uadalp_32,
+        });
+    }
+    None
+}

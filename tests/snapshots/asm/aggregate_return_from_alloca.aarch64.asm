@@ -244,34 +244,52 @@ Disassembly of section .text:
                	str	x22, [sp, #0x10]
                	stp	x29, x30, [sp, #0x30]
                	add	x29, sp, #0x30
-               	mov	x20, x0
-               	lsl	x0, x20, #3
+               	mov	x21, x0
+               	lsl	x0, x21, #3
                	add	x17, x0, #0xf
                	and	x17, x17, #0xfffffffffffffff0
-               	mov	x21, sp
-               	sub	x21, x21, x17
+               	mov	x20, sp
+               	sub	x20, x20, x17
                	lsr	x17, x17, #12
                	cbz	x17, <addr>
                	sub	sp, sp, #0x1, lsl #12   // =0x1000
                	str	xzr, [sp]
                	subs	x17, x17, #0x1
                	b.ne	<addr>
-               	mov	sp, x21
-               	add	x22, x20, x20, lsl #1
+               	mov	sp, x20
+               	add	x22, x21, x21, lsl #1
                	mov	x1, #0x0                // =0
-               	cmp	x1, x20
+               	cmp	x21, #0x4
+               	b.lt	<addr>
+               	and	x1, x21, #0xfffffffffffffffe
+               	lsl	x0, x1, #3
+               	mov	x2, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	mov	x3, #0x1                // =1
+               	mov	v0.d[1], x3
+               	mov	x16, #0x2               // =2
+               	dup	v1.2d, x16
+               	dup	v2.2d, x22
+               	add	v3.2d, v0.2d, v2.2d
+               	add	x3, x20, x2
+               	str	q3, [x3]
+               	add	v0.2d, v0.2d, v1.2d
+               	add	x2, x2, #0x10
+               	cmp	x2, x0
+               	b.ne	<addr>
+               	cmp	x1, x21
                	b.ge	<addr>
                	add	x0, x1, x22
-               	str	x0, [x21, x1, lsl #3]
+               	str	x0, [x20, x1, lsl #3]
                	add	x1, x1, #0x1
-               	cmp	x1, x20
+               	cmp	x1, x21
                	b.lt	<addr>
-               	mov	x0, x21
+               	mov	x0, x20
                	bl	<addr>
-               	add	x0, x22, x20
-               	ldr	x1, [x21]
+               	add	x0, x22, x21
+               	ldr	x1, [x20]
                	add	x0, x1, x0
-               	str	x0, [x21]
+               	str	x0, [x20]
                	sub	sp, x29, #0x30
                	ldp	x29, x30, [sp, #0x30]
                	ldr	x22, [sp, #0x10]

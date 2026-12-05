@@ -9,6 +9,7 @@
 
 use super::TEST_PRELUDE;
 use crate::c5::Compiler;
+use crate::c5::object::elf_abi::STT_FILE;
 
 #[test]
 fn transitively_dead_static_chain_is_dropped_from_object() {
@@ -62,7 +63,7 @@ fn a_units_file_symbol_is_the_base_name_under_either_separator() {
         let files: Vec<&str> = obj
             .symbols
             .iter()
-            .filter(|s| s.kind == crate::c5::linker::object::STT_FILE)
+            .filter(|s| s.kind == STT_FILE)
             .map(|s| s.name.as_str())
             .collect();
         assert_eq!(files, ["defs.c"], "{path}");
@@ -310,14 +311,14 @@ fn a_statement_that_writes_the_region_base_saves_it() {
 }
 
 #[test]
-fn inline_asm_gas_macro_sysreg_read_encodes_numeric_mrs() {
+fn inline_asm_macro_sysreg_read_encodes_numeric_mrs() {
     // A system-register read through assembler macros: an `.irp`/`.equ`
     // loop builds the `.L__gpr_num_*` register-number table, a local
     // `mrs_s` macro emits the numeric MRS through `.inst`, and `.purgem`
     // removes it. Two reads in one unit must both encode, each expansion
-    // independent. The sysreg field is byte-identical to GNU as: a read of
-    // sys_reg(3,0,0,0,0) (midr_el1) is 0xd538_0000 | Rt and of
-    // sys_reg(3,0,0,4,0) (id_aa64pfr0_el1) is 0xd538_0400 | Rt.
+    // independent. In the sysreg field, a read of sys_reg(3,0,0,0,0)
+    // (midr_el1) is 0xd538_0000 | Rt and of sys_reg(3,0,0,4,0)
+    // (id_aa64pfr0_el1) is 0xd538_0400 | Rt.
     use crate::c5::compiler::CompileOptions;
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -384,7 +385,7 @@ fn inline_asm_inst_operand_folds_prefix_logical_not() {
     // AArch64 MSR-immediate word `0xd500401f | (op1 << 16 | op2 << 5) |
     // ((!!x) << 8)` mixes `|`, `<<`, and prefix `!!` over constants. Prefix
     // `!` (C99 6.5.3.3) yields 1/0, so `!!(0)` clears the imm field and
-    // `!!(1)` sets it. Byte-identical to GNU as: 0xd500409f and 0xd500419f.
+    // `!!(1)` sets it: 0xd500409f and 0xd500419f.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
@@ -430,7 +431,7 @@ fn inline_asm_lse_arch_extension_directive_is_accepted() {
     // must be accepted, not parsed as an operand. Both the store form (`stadd`,
     // two operands) and the load-return form (`ldaddal`, three) must still
     // encode: `stadd Ws, [Xn]` is 0xB820_001F and `ldaddal Ws, Wt, [Xn]` is
-    // 0xB8E0_0000, register fields aside (byte-identical to GNU as).
+    // 0xB8E0_0000, register fields aside.
     use crate::c5::compiler::CompileOptions;
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -484,15 +485,15 @@ int lse_fetch(int i, atomic_t *v) {
 }
 
 #[test]
-fn inline_asm_prfm_q_operand_in_gas_block_encodes_memory_form() {
+fn inline_asm_prfm_q_operand_in_macro_block_encodes_memory_form() {
     // A `Q` (`+Q`) operand's `%N` reference is the whole memory reference
-    // `[xN]` through its address register. When the block carries a GNU-as
+    // `[xN]` through its address register. When the block carries an assembler
     // directive (`.equ` here, as an `.irp`/`.equ` register-number table
     // carries), the macro pass substitutes each
     // `%N` before the instruction parse, so it must render a `Q` operand as
     // `[xN]` -- otherwise `prfm` (and `ldxr`/`stlxr`) see a bare register and
     // reject it. `prfm pstl1strm, [xN]` is 0xf9800011 (Rn aside), the prefetch
-    // op 17 in the Rt slot; byte-identical to GNU as.
+    // op 17 in the Rt slot.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
@@ -543,13 +544,13 @@ int main(void) { unsigned int u = 0; return futex_op(1, &u); }
 }
 
 #[test]
-fn inline_asm_ldr_q_operand_in_gas_block_encodes_memory_form() {
+fn inline_asm_ldr_q_operand_in_macro_block_encodes_memory_form() {
     // The arm64 `load_unaligned_zeropad` / `read_word_at_a_time` blocks load a
     // `Q` operand with `ldr %0, %2` and carry the `.irp`/`.equ` register-number
     // table for their `__ex_table` entry, so the macro pass substitutes `%2`
     // before the parse. Rendered as a bare register, `ldr Xt, xN` has no A64
     // encoding; rendered as the `Q` memory reference `[xN]` it is the plain
-    // load 0xf9400000 (Rn/Rt aside), byte-identical to GNU as.
+    // load 0xf9400000 (Rn/Rt aside).
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
@@ -590,10 +591,10 @@ int main(void) { unsigned long v = 0; return (int)load_zeropad(&v); }
 
 #[test]
 fn inline_asm_memory_offset_folds_constant_expression() {
-    // A memory-operand offset is a GNU as constant expression, not just a
+    // A memory-operand offset is an assembler constant expression, not just a
     // literal: the arm64 `__const_memcpy_toio` blocks write `str %w, [%r, #4 *
     // N]`. Fold the `#4 * N` offset -- `#4 * 3` scales to 12 in `str Wt, [Xn,
-    // #12]`, encoded 0xb9000c00 (Rn/Rt aside), byte-identical to GNU as.
+    // #12]`, encoded 0xb9000c00 (Rn/Rt aside).
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
@@ -634,8 +635,7 @@ fn inline_asm_rept_in_main_stream_expands_nop_padding() {
     // A `.rept N ... .endr` in the main asm stream must expand to straight-line
     // text, as the deferred `.subsection` replacement path already does. A
     // standalone `.rept 8; nop; .endr` padding block left unexpanded reaches
-    // the instruction parse and has no encoding. Each `nop` is 0xd503201f,
-    // byte-identical to GNU as.
+    // the instruction parse and has no encoding. Each `nop` is 0xd503201f.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
@@ -667,7 +667,7 @@ fn inline_asm_dot_branch_target_encodes_zero_displacement() {
     // counter `.`: `cbnz %0, .` is a never-taken control dependency whose
     // target is the branch instruction itself, so the encoded displacement is
     // zero. `cbnz x0, .` is 0xB500_0000 (Rt field aside) and `b .` is
-    // 0x1400_0000, byte-identical to GNU as.
+    // 0x1400_0000.
     use crate::c5::compiler::CompileOptions;
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -717,8 +717,8 @@ void spin(void) { __asm__ volatile("b ."); }
 fn inline_asm_x86_debug_register_mov_encodes_0f21_0f23() {
     // AT&T spells the x86 debug registers DR0..DR7 `db0..db7` (also
     // `dr0..dr7`). `mov %dbN, r64` is 0F 21 /r and `mov r64, %dbN` is 0F 23 /r;
-    // the ModRM reg field selects DRn, byte-identical to GNU as. The rm field
-    // (the GP register) is allocator-chosen and masked out.
+    // the ModRM reg field selects DRn. The rm field (the GP register) is
+    // allocator-chosen and masked out.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
@@ -755,7 +755,7 @@ fn inline_asm_lar_lsl_r32_from_r16_source_encode_0f02_0f03() {
     // `lar`/`lsl` read a 16-bit selector into a 32-bit destination. A source
     // cast to 16 bits (`lar %[ss], %[ar]` with `[ss] "rm" ((unsigned short)x)`)
     // is a 16-bit register or `m16`, and the catalog's `r16,r/m16` and
-    // `r32,r/m32` forms both miss. GNU as encodes `lar %bx,%eax` as
+    // `r32,r/m32` forms both miss. `lar %bx,%eax` encodes as
     // `0F 02 C3` (no `66` prefix, the 32-bit destination sets the operand
     // size); `lsl` is `0F 03 /r`.
     use crate::c5::linker::parse_native_elf;
@@ -795,9 +795,9 @@ int main(void){ return (int)(lar_ss(3) + lsl_ss(3)); }
 #[test]
 fn inline_asm_svm_vmsave_vmload_take_implicit_rax_operand() {
     // The AMD SVM ops address the VMCB through an implicit `rax`; a template
-    // may spell the operand out (`vmsave %0` with `"a"(pa)`). GNU as encodes
-    // `vmsave %rax` as `0F 01 DB` and `vmload %rax` as `0F 01 DA`, `rax`
-    // unnamed in the opcode.
+    // may spell the operand out (`vmsave %0` with `"a"(pa)`). `vmsave %rax`
+    // encodes as `0F 01 DB` and `vmload %rax` as `0F 01 DA`, `rax` unnamed in
+    // the opcode.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
@@ -830,7 +830,7 @@ int main(void){ do_vmsave(0); do_vmload(0); return 0; }
 fn inline_asm_svm_invlpga_takes_implicit_rax_ecx_operands() {
     // `invlpga` addresses through an implicit `rax` (address) and `ecx`
     // (ASID); a template may spell both out (`invlpga %1, %0` with `"a"(addr)`,
-    // `"c"(asid)`). GNU as encodes `invlpga %rax, %ecx` as `0F 01 DF`, both
+    // `"c"(asid)`). `invlpga %rax, %ecx` encodes as `0F 01 DF`, both
     // registers unnamed in the opcode.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -857,7 +857,7 @@ int main(void){ do_invlpga(0, 0); return 0; }
 }
 
 #[test]
-fn inline_asm_umonitor_and_skinit_encode_as_gnu_as_does() {
+fn inline_asm_umonitor_and_skinit_encode() {
     // `umonitor` (F3 0F AE /6) takes the address in a register of the address
     // size: a 64-bit one as written, a 32-bit one (`%k0`) under 0x67. `skinit`
     // (0F 01 DE) takes its SLB address in an implicit `eax`, which a template
@@ -1631,13 +1631,11 @@ fn file_scope_asm_globl_gives_external_linkage() {
 fn file_scope_asm_type_size_set_symbol_type_and_size() {
     // A static-call trampoline names its symbol with `.type name,
     // @function` and `.size name, . - name`. badc must emit STT_FUNC with
-    // st_size = the trampoline's byte length (verified against gas: FUNC /
-    // GLOBAL / size 8). Both 64-bit ELF
-    // targets share the symbol path, so both are checked.
+    // st_size = the trampoline's byte length (FUNC / GLOBAL / size 8). Both
+    // 64-bit ELF targets share the symbol path, so both are checked.
     use crate::c5::linker::parse_native_elf;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_FUNC};
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STT_FUNC: u8 = 2;
-    const STB_GLOBAL: u8 = 1;
     let src = r#"asm(".pushsection .static_call.text, \"ax\"\n"
     ".globl tramp\n"
     "tramp:\n"
@@ -1683,11 +1681,11 @@ fn file_scope_asm_type_space_form_and_set_location_size() {
     // The comma in `.type name, @type` is optional and the `STT_` spellings
     // are accepted, so `.type name STT_FUNC` names the same type. A `.set`
     // whose value is a location difference takes that value where it is
-    // written, and `.size` then consumes the symbol. Verified against gas:
-    // FUNC / GLOBAL / size 5 for this section.
+    // written, and `.size` then consumes the symbol: FUNC / GLOBAL / size 5
+    // for this section.
     use crate::c5::linker::parse_native_elf;
+    use crate::c5::object::elf_abi::STT_FUNC;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STT_FUNC: u8 = 2;
     let src = r#"asm(".pushsection .text.spaceform, \"ax\"\n"
     ".globl spaced\n"
     ".type spaced STT_FUNC\n"
@@ -1728,8 +1726,8 @@ int main(void) { return 0; }
 fn file_scope_asm_set_takes_a_location_value() {
     // A `.set` whose value is a location rather than an absolute (`. + 4`)
     // gives a section-relative symbol, and a field referencing it
-    // takes a relocation against the section. Verified against gas 2.46:
-    // `locptr` local at `.rodata.locval + 6`, the `.long` relocated there.
+    // takes a relocation against the section: `locptr` local at
+    // `.rodata.locval + 6`, the `.long` relocated there.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"asm(".pushsection .rodata.locval, \"a\"\n"
@@ -1769,6 +1767,53 @@ int main(void) { return 0; }
         sym.value, 6,
         "`.set locptr, . + 4` defines a label 4 past the assignment"
     );
+}
+
+/// A symbol name in double quotes may hold any character but NUL: file-scope
+/// asm defines `a-b` with `.globl`, `.type` and `.size` naming it so, a C
+/// function bound to it by an asm label calls it, and a function-body asm
+/// calls it and loads `ext.val`.
+#[test]
+fn a_quoted_symbol_name_is_defined_and_referenced_from_asm() {
+    use crate::c5::Target;
+    for (target, ret_size, body, clobber) in [
+        (
+            Target::LinuxX64,
+            1,
+            "call \\\"a-b\\\"\\n\\tmovq \\\"ext.val\\\"(%%rip), %%rax",
+            "rax",
+        ),
+        (
+            Target::LinuxAarch64,
+            4,
+            "bl \\\"a-b\\\"\\n\\tadrp x0, \\\"ext.val\\\"\\n\\t\
+             ldr x0, [x0, #:lo12:\\\"ext.val\\\"]",
+            "x0",
+        ),
+    ] {
+        let src = alloc::format!(
+            "__asm__(\".text\\n.globl \\\"a-b\\\"\\n.type \\\"a-b\\\", @function\\n\
+             \\\"a-b\\\":\\n\\tret\\n.size \\\"a-b\\\", . - \\\"a-b\\\"\\n\");\n\
+             int ab(void) __asm__(\"a-b\");\n\
+             int call_ab(void) {{ return ab(); }}\n\
+             void from_asm(void) {{ __asm__ volatile(\"{body}\" ::: \"{clobber}\", \"memory\"); }}\n"
+        );
+        let obj = reloc_tu(&src, target, false);
+        let syms = elf_symbols(&obj);
+        let (_, info, shndx, _, size) = syms
+            .iter()
+            .find(|(n, ..)| n == "a-b")
+            .unwrap_or_else(|| panic!("{target:?}: no `a-b` in {syms:?}"));
+        assert_eq!(info >> 4, 1, "{target:?}: `a-b` is global");
+        assert_eq!(info & 0xf, 2, "{target:?}: `a-b` is a function");
+        assert_ne!(*shndx, 0, "{target:?}: `a-b` is defined");
+        assert_eq!(*size, ret_size, "{target:?}: `.size` of `a-b`");
+        assert!(
+            syms.iter()
+                .any(|(n, _, ndx, ..)| n == "ext.val" && *ndx == 0),
+            "{target:?}: `ext.val` is an undefined reference in {syms:?}"
+        );
+    }
 }
 
 /// Two units each taking a libc function's address in a `const` table name the
@@ -2961,7 +3006,7 @@ fn asm_replacement_mem_operand_resolves_nested_global_offset() {
     // as having no register. `testb $imm8, sym(%rip)` encodes
     // `F6 05 <disp32> <imm8>` with a PC32 relocation against the symbol,
     // the addend folding the whole offset chain less the 4-byte PC skew
-    // and the trailing immediate -- byte-identical to gas.
+    // and the trailing immediate.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PC32: u32 = 2;
@@ -3144,15 +3189,15 @@ fn asm_replacement_seg_qualified_mem_operand_keeps_prefix() {
 
 #[test]
 fn asm_main_stream_reference_binds_label_in_pushed_section() {
-    // A GNU-as local label defined inside a `.pushsection ...,"ax"` block is
+    // A numeric local label defined inside a `.pushsection ...,"ax"` block is
     // in scope for the surrounding asm's main instruction stream: `jmp 6f`
     // reaches a `6:` placed in that section. The two land in different object
     // sections, so the branch cannot carry an in-stream displacement; it
     // becomes a PC-relative relocation against the section symbol, the label's
     // placed offset folded into the addend less the 4-byte field skew. Here
-    // `6:` sits 3 bytes into the section, so the addend is `3 - 4 == -1`,
-    // byte-identical to gas. Before the fix the reference reported the label
-    // undefined, so the emit succeeding is itself part of the guard.
+    // `6:` sits 3 bytes into the section, so the addend is `3 - 4 == -1`.
+    // Before the fix the reference reported the label undefined, so the emit
+    // succeeding is itself part of the guard.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PC32: u32 = 2;
@@ -3211,8 +3256,7 @@ fn asm_label_difference_in_a_function_body_stream() {
     // function-body asm -- the position a `.pushsection` does not cover. A
     // backward difference is a value when the
     // instruction is assembled and takes the narrow field, a forward one
-    // keeps the wide field the encoding chose. Bytes from GNU as 2.46.1 for
-    // the same template.
+    // keeps the wide field the encoding chose.
     use crate::c5::Target;
     use crate::c5::linker::parse_native_elf;
     let src = r#"
@@ -3264,7 +3308,7 @@ fn asm_label_difference_in_an_aarch64_function_body_stream() {
     // The AArch64 form of the same rule: a data directive's value and an
     // instruction's immediate both take the difference, forward or backward.
     // The immediate field is the encoding's either way, so only the value
-    // waits on the layout. Bytes from GNU as 2.46.1 for the same template.
+    // waits on the layout.
     use crate::c5::Target;
     use crate::c5::linker::parse_native_elf;
     let src = r#"
@@ -3312,10 +3356,9 @@ fn asm_label_difference_in_an_aarch64_function_body_stream() {
 #[test]
 fn asm_label_address_immediate_relocates_absolute() {
     // `pushq $1f` pushes the address of a template-local label as an absolute
-    // immediate: gas encodes it as `68 <imm32>` (push imm32, never the imm8
+    // immediate: it encodes as `68 <imm32>` (push imm32, never the imm8
     // form, which has no room for the address) and relocates the field as
-    // `R_X86_64_32S` against `.text` with the label's offset as addend. Both
-    // the encoding and the reloc are byte-identical to `gcc -O2 -c`.
+    // `R_X86_64_32S` against `.text` with the label's offset as addend.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_32S: u32 = 11;
@@ -3376,11 +3419,10 @@ fn asm_label_address_immediate_relocates_absolute() {
 #[test]
 fn asm_label_address_immediate_into_register_relocates_absolute() {
     // `movq $1f, %reg` takes a template-local label's address as an absolute
-    // immediate the same way `pushq $1f` does. gas encodes it as the
-    // sign-extended imm32 form (`48 C7 C0+r`) and relocates the field
-    // `R_X86_64_32S`; the label may sit in a pushed section, in which case the
-    // reference binds that section's symbol instead of `.text`. Both
-    // encodings are byte-identical to the reference assembler.
+    // immediate the same way `pushq $1f` does: the sign-extended imm32 form
+    // (`48 C7 C0+r`) with the field relocated `R_X86_64_32S`; the label may
+    // sit in a pushed section, in which case the reference binds that
+    // section's symbol instead of `.text`.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_32S: u32 = 11;
@@ -3519,7 +3561,7 @@ fn elf_symbol_st_other(bytes: &[u8], want: &str) -> u8 {
     let e_shoff = rd64(0x28) as usize;
     let e_shentsize = rd16(0x3a) as usize;
     let e_shnum = rd16(0x3c) as usize;
-    const SHT_SYMTAB: u32 = 2;
+    use crate::c5::object::elf_abi::SHT_SYMTAB;
     for i in 0..e_shnum {
         let sh = e_shoff + i * e_shentsize;
         if rd32(sh + 4) != SHT_SYMTAB {
@@ -3561,8 +3603,7 @@ fn weak_hidden_undef_addressof_is_pc_relative_direct() {
     const R_X86_64_PC32: u32 = 2;
     const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
     const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
-    const STB_WEAK: u8 = 2;
-    const STV_HIDDEN: u8 = 2;
+    use crate::c5::object::elf_abi::{STB_WEAK, STV_HIDDEN};
     let src = "extern int probe(void);\n\
                #define weak_addr(x) \
                ({ extern typeof(x) x __attribute__((weak, visibility(\"hidden\"))); &(x); })\n\
@@ -3638,8 +3679,7 @@ fn pragma_gcc_visibility_extent_sets_symbol_visibility() {
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PC32: u32 = 2;
     const R_X86_64_REX_GOTPCRELX: u32 = 42;
-    const STV_DEFAULT: u8 = 0;
-    const STV_HIDDEN: u8 = 2;
+    use crate::c5::object::elf_abi::{STV_DEFAULT, STV_HIDDEN};
     let src = "#pragma GCC visibility push(hidden)\n\
                extern unsigned long in_extent;\n\
                extern unsigned long stated_default __attribute__((visibility(\"default\")));\n\
@@ -3729,16 +3769,16 @@ fn file_scope_asm_assembles_instructions_in_rodata() {
     // Before the fix the `pushq` reported an unsupported directive, so a
     // successful emit is itself part of the guard.
     let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
-    // `pushq $0x18; pushq %rsp; pushfq` is `6A 18 54 9C`, byte-identical to gas.
+    // `pushq $0x18; pushq %rsp; pushfq` is `6A 18 54 9C`.
     assert!(
         bytes.windows(4).any(|w| w == [0x6a, 0x18, 0x54, 0x9c]),
         "the trampoline body must assemble to bytes in the object"
     );
-    const SHF_ALLOC: u64 = 0x2;
+    use crate::c5::object::elf_abi::SHF_ALLOC;
     assert_eq!(
         elf_section_flags(&bytes, b".rodata") & SHF_ALLOC,
         SHF_ALLOC,
-        "`.rodata` given without flags is allocatable, as gas knows the name"
+        "`.rodata` given without flags takes the gABI special section's SHF_ALLOC"
     );
 }
 
@@ -3782,9 +3822,8 @@ fn file_scope_asm_assembles_a_trampoline_body() {
     // rejected as linkage-only. The symbol carries STT_FUNC / STB_GLOBAL and
     // the `.size` byte span, matching `gcc -O2 -c`.
     use crate::c5::linker::parse_native_elf;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_FUNC};
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STB_GLOBAL: u8 = 1;
-    const STT_FUNC: u8 = 2;
     let src = r#"
         asm(".global handler\n\t"
             ".type handler, @function\n\t"
@@ -3914,7 +3953,7 @@ fn file_scope_asm_symbol_riprel_displacement_relocates_pc32() {
     // is a link-time symbol plus a constant, optionally parenthesized and
     // segment-prefixed (`sarq $5, %gs:(sym + 8)(%rip)`): each disp32 field
     // takes an `R_X86_64_PC32` whose addend folds the constant less the
-    // 4-byte PC skew and any trailing immediate, byte-identical to gas:
+    // 4-byte PC skew and any trailing immediate:
     //   65 48 c1 3d <disp32> 05    sarq $5, %gs:(sym + 8)(%rip)   sym + 3
     //   48 8b 05 <disp32>          movq sym(%rip), %rax           sym - 4
     //   65 ff 05 <disp32>          incl %gs:sym(%rip)             sym - 4
@@ -3947,7 +3986,7 @@ fn file_scope_asm_symbol_riprel_displacement_relocates_pc32() {
         .relro
         .windows(template.len())
         .position(|w| w == template)
-        .expect("the template instructions must encode byte-identically to gas");
+        .expect("the template instructions must encode to the expected bytes");
     // (field offset within the template, addend).
     for (field, addend) in [(4, 3), (12, -4), (19, -4), (26, 4), (33, -12)] {
         let r = obj
@@ -3990,7 +4029,7 @@ fn single_tu_image_binds_asm_symbol_riprel_to_defined_data() {
 
 #[test]
 fn asm_data_directive_quoted_symbol_matches_bare() {
-    // `.quad "name"` -- a GNU as double-quoted symbol name in a data
+    // `.quad "name"` -- a double-quoted symbol name in a data
     // directive: the same absolute relocation as the bare spelling, not
     // string data.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -4038,8 +4077,8 @@ fn asm_data_directive_quoted_symbol_matches_bare() {
 fn file_scope_asm_jcc_to_section_label_and_lock_prefix() {
     // `jne .slowpath` inside a pushed section branches to a label defined
     // later in the same section: resolved at assembly with no relocation,
-    // and at the `75` rel8 width the two-byte displacement fits,
-    // byte-identical to GNU as. The `lock cmpxchg` line keeps the `f0` prefix.
+    // and at the `75` rel8 width the two-byte displacement fits. The
+    // `lock cmpxchg` line keeps the `f0` prefix.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = super::load_fixture("file_scope_asm_local_label_branch.c");
@@ -4164,8 +4203,7 @@ fn file_scope_asm_reference_to_global_or_weak_keeps_its_relocation() {
     // which relaxation settles. Every other reference keeps
     // its relocation so the link binds the definition that wins: PC32 for a
     // data-class reference (`lea`), PLT32 for `call`, PC8 for a rel8-only
-    // branch (`loop`), which has no relaxable form. Measured against GNU as
-    // 2.46.1 on the same source.
+    // branch (`loop`), which has no relaxable form.
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
@@ -4284,10 +4322,10 @@ int main(void) { return 0; }
 #[test]
 fn i386_asm_branch_to_global_keeps_a_pc32_relocation() {
     // The i386 boot shape, through the standalone assembler driver: the
-    // unit defines `.globl memcpy` and branches to it. GNU as 2.46.1 emits
-    // `R_386_PC32 memcpy` for the `call` (REL, the -4 addend lives in the
-    // field) and relaxes the `jmp` in place, the same split as in long
-    // mode; the numeric label resolves in place too.
+    // unit defines `.globl memcpy` and branches to it. The `call` takes
+    // `R_386_PC32 memcpy` (REL, the -4 addend lives in the field) and the
+    // `jmp` relaxes in place, the same split as in long mode; the numeric
+    // label resolves in place too.
     use crate::c5::linker::parse_lds_object;
     use crate::c5::{
         CompileOptions, ElfClass, NativeOptions, OutputKind, Target, emit_native_with_options,
@@ -4312,7 +4350,7 @@ fn i386_asm_branch_to_global_keeps_a_pc32_relocation() {
     };
     let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
     let obj = parse_lds_object("a.o", bytes).expect("parse ET_REL");
-    const EM_386: u16 = 3;
+    use crate::c5::object::elf_abi::EM_386;
     const R_386_PC32: u32 = 2;
     assert_eq!(obj.machine, EM_386);
     // The writer emits its fixed empty `.text` first; the assembled unit's
@@ -4353,9 +4391,8 @@ fn assembler_macro_register_arguments_separate_on_whitespace() {
     // A keyword invocation binds two registers, and the body forwards them
     // to a nested macro as positional arguments separated by whitespace.
     // Each `%`-led operand is its own argument (`\a \b` is two), so the
-    // inner body encodes; binding both to one parameter produced
-    // `mov %cr3, %r8 %r9`, which no source spells. Bytes measured with GNU
-    // as 2.46.1.
+    // inner body encodes; binding both to one parameter produced `mov
+    // %cr3, %r8 %r9`, which no source spells.
     use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = ".macro switch_scratch scratch_reg:req scratch_reg2:req\n\
                \tmov\t%cr3, \\scratch_reg\n\
@@ -4388,8 +4425,8 @@ fn assembler_macro_register_arguments_separate_on_whitespace() {
 fn assembler_macro_invocation_in_a_substituted_argument_expands() {
     // One quoted argument carries a `;`-separated instruction sequence, and
     // the expansion is re-scanned, so the embedded keyword invocation is
-    // recognized as a macro rather than reaching the encoder as
-    // `annotate type=2`. Bytes measured with GNU as 2.46.1.
+    // recognized as a macro rather than reaching the encoder as `annotate
+    // type=2`.
     use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = ".macro annotate type\n\
                \t.pushsection .note.ann, \"a\"\n\
@@ -4439,7 +4476,7 @@ fn asm_lsl_encodes_32bit_destination_form() {
     // as 32-bit registers (`lsl %edx, %eax`). The instruction database's
     // uniform-width `r/m` model omits that `r32/m16` form, so the encoder
     // reported no encoding; the 32-bit form is `0F 03 /r` (no operand-size
-    // prefix, no REX.W), byte-identical to gas.
+    // prefix, no REX.W).
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
@@ -4602,7 +4639,7 @@ fn thread_local_storage_links_into_pt_tls_executable() {
     let phoff = u64::from_le_bytes(exe[0x20..0x28].try_into().unwrap()) as usize;
     let phentsize = u16::from_le_bytes(exe[0x36..0x38].try_into().unwrap()) as usize;
     let phnum = u16::from_le_bytes(exe[0x38..0x3a].try_into().unwrap()) as usize;
-    const PT_TLS: u32 = 7;
+    use crate::c5::object::elf_abi::PT_TLS;
     let pt_tls = (0..phnum).find_map(|i| {
         let base = phoff + i * phentsize;
         let p_type = u32::from_le_bytes(exe[base..base + 4].try_into().unwrap());
@@ -4909,7 +4946,7 @@ fn thread_local_blocks_merge_on_their_alignment() {
             "{target:?}: the merged block takes the widest alignment"
         );
         assert_eq!(
-            merged.tls_data.len(),
+            merged.tls_data.len() + merged.tls_zero_fill_len,
             98,
             "{target:?}: the second block starts at 32, not 17"
         );
@@ -5720,89 +5757,91 @@ fn a_dllimport_reference_reads_the_import_address_slot() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_pe_image_takes_a_function_imports_address_from_its_stub() {
-    use crate::c5::linker::link::MergedTarget;
-    use crate::c5::linker::{emit_plt_for, link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
-        let program = Compiler::with_target(
-            String::from(
-                "#include <stdio.h>\n#include <stdlib.h>\n\
-                 int (*fp)(const char *) = puts;\n\
-                 int *nerr(void) { return &_sys_nerr; }\n\
-                 int main(void) { int (*volatile q)(const char *) = puts; return fp == q; }\n",
-            ),
-            target,
-        )
-        .compile()
-        .expect("compile");
-        let opts = NativeOptions {
-            output_kind: OutputKind::Relocatable,
-            ..Default::default()
-        };
-        let bytes = emit_native_with_options(&program, target, opts).expect("emit");
-        let mut merged =
-            link_native_objects(&[parse_native_elf(&bytes).expect("parse")]).expect("link");
-        let puts = merged
-            .imports
-            .iter()
-            .position(|n| n == "puts")
-            .expect("import");
-        let stubs = emit_plt_for(&mut merged, target, false).expect("plt");
-        let stub = stubs
-            .iter()
-            .find(|t| t.import_index == puts)
-            .expect("stub")
-            .text_offset;
-        assert!(
-            (merged.data_abs_relocs.iter())
-                .any(|r| matches!(r.target, MergedTarget::Text(t) if t == stub as i64)),
-            "{target:?}: the data slot holds the stub"
-        );
-        assert!(
-            !merged
-                .pending_imports
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::c5::linker::link::MergedTarget;
+        use crate::c5::linker::{emit_plt_for, link_native_objects, parse_native_elf};
+        use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+        for target in [Target::WindowsX64, Target::WindowsAarch64] {
+            let program = Compiler::with_target(
+                String::from(
+                    "#include <stdio.h>\n#include <stdlib.h>\n\
+                     int (*fp)(const char *) = puts;\n\
+                     int *nerr(void) { return &_sys_nerr; }\n\
+                     int main(void) { int (*volatile q)(const char *) = puts; return fp == q; }\n",
+                ),
+                target,
+            )
+            .compile()
+            .expect("compile");
+            let opts = NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..Default::default()
+            };
+            let bytes = emit_native_with_options(&program, target, opts).expect("emit");
+            let mut merged =
+                link_native_objects(&[parse_native_elf(&bytes).expect("parse")]).expect("link");
+            let puts = merged
+                .imports
                 .iter()
-                .any(|r| r.import_index == puts),
-            "{target:?}: no site reads the import's slot"
-        );
-        let nerr = merged.imports.iter().position(|n| n == "_sys_nerr");
-        let nerr = nerr.expect("data import");
-        assert!(
-            !stubs.iter().any(|t| t.import_index == nerr)
-                && (merged.pending_imports.iter()).any(|r| r.import_index == nerr),
-            "{target:?}: a data import keeps its slot"
-        );
-        match target {
-            Target::WindowsX64 => {
-                let text = &merged.text;
-                let reaches = |at: usize| {
-                    let disp = i32::from_le_bytes(text[at + 3..at + 7].try_into().unwrap());
-                    at as i64 + 7 + disp as i64 == stub as i64
-                };
-                assert!(
-                    (0..text.len().saturating_sub(7)).any(|at| text[at] == 0x48
-                        && text[at + 1] == 0x8D
-                        && text[at + 2] & 0xC7 == 0x05
-                        && reaches(at)),
-                    "{target:?}: `lea reg, [rip + stub]`"
-                );
-            }
-            _ => {
-                let parked: alloc::vec::Vec<u32> = (merged.pending_imports.iter())
-                    .filter(|r| r.addend == stub as i64)
-                    .map(|r| {
-                        let at = r.text_offset as usize;
-                        u32::from_le_bytes(merged.text[at..at + 4].try_into().unwrap())
-                    })
-                    .collect();
-                assert!(
-                    parked.iter().any(|w| w & 0x9F00_0000 == 0x9000_0000)
-                        && parked.iter().any(|w| w & 0xFFC0_0000 == 0x9100_0000),
-                    "{target:?}: `adrp` + `add` reach the stub: {parked:#010x?}"
-                );
+                .position(|n| n == "puts")
+                .expect("import");
+            let stubs = emit_plt_for(&mut merged, target, false).expect("plt");
+            let stub = stubs
+                .iter()
+                .find(|t| t.import_index == puts)
+                .expect("stub")
+                .text_offset;
+            assert!(
+                (merged.data_abs_relocs.iter())
+                    .any(|r| matches!(r.target, MergedTarget::Text(t) if t == stub as i64)),
+                "{target:?}: the data slot holds the stub"
+            );
+            assert!(
+                !merged
+                    .pending_imports
+                    .iter()
+                    .any(|r| r.import_index == puts),
+                "{target:?}: no site reads the import's slot"
+            );
+            let nerr = merged.imports.iter().position(|n| n == "_sys_nerr");
+            let nerr = nerr.expect("data import");
+            assert!(
+                !stubs.iter().any(|t| t.import_index == nerr)
+                    && (merged.pending_imports.iter()).any(|r| r.import_index == nerr),
+                "{target:?}: a data import keeps its slot"
+            );
+            match target {
+                Target::WindowsX64 => {
+                    let text = &merged.text;
+                    let reaches = |at: usize| {
+                        let disp = i32::from_le_bytes(text[at + 3..at + 7].try_into().unwrap());
+                        at as i64 + 7 + disp as i64 == stub as i64
+                    };
+                    assert!(
+                        (0..text.len().saturating_sub(7)).any(|at| text[at] == 0x48
+                            && text[at + 1] == 0x8D
+                            && text[at + 2] & 0xC7 == 0x05
+                            && reaches(at)),
+                        "{target:?}: `lea reg, [rip + stub]`"
+                    );
+                }
+                _ => {
+                    let parked: alloc::vec::Vec<u32> = (merged.pending_imports.iter())
+                        .filter(|r| r.addend == stub as i64)
+                        .map(|r| {
+                            let at = r.text_offset as usize;
+                            u32::from_le_bytes(merged.text[at..at + 4].try_into().unwrap())
+                        })
+                        .collect();
+                    assert!(
+                        parked.iter().any(|w| w & 0x9F00_0000 == 0x9000_0000)
+                            && parked.iter().any(|w| w & 0xFFC0_0000 == 0x9100_0000),
+                        "{target:?}: `adrp` + `add` reach the stub: {parked:#010x?}"
+                    );
+                }
             }
         }
-    }
+    })
 }
 
 /// A function a unit only takes the address of keeps the function type its
@@ -6962,9 +7001,8 @@ fn inline_linkage_follows_c99_6_7_4p7() {
     // function resolves against it.
     use crate::c5::linker::object::NativeSymSection;
     use crate::c5::linker::parse_native_elf;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL};
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STB_LOCAL: u8 = 0;
-    const STB_GLOBAL: u8 = 1;
 
     fn binding_of(src: &str, name: &str) -> u8 {
         let program = Compiler::with_options(src.to_string(), Target::LinuxX64, Default::default())
@@ -7042,55 +7080,57 @@ fn inline_linkage_follows_c99_6_7_4p7() {
 
 #[test]
 fn cpuid_xgetbv_asm_emit_for_x86_64() {
-    // The `cpuid` / `xgetbv` inline-asm forms (a common CPU feature
-    // probe) lower to dedicated intrinsics on x86_64: the `cpuid` (0F A2)
-    // and `xgetbv` (0F 01 D0) opcodes appear, and rbx, which `cpuid`
-    // writes and System V makes callee-saved, is pushed by the prologue
-    // and popped ahead of the frame teardown.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    let program = Compiler::new(
-        "static void cpuid(unsigned f, unsigned s, unsigned o[4]) {\n\
-         __asm__ __volatile__(\"cpuid\" : \"=a\"(o[0]),\"=b\"(o[1]),\"=c\"(o[2]),\"=d\"(o[3]) : \"a\"(f),\"c\"(s));\n\
-         }\n\
-         static unsigned long long xgetbv(unsigned r) {\n\
-         unsigned lo, hi;\n\
-         __asm__ __volatile__(\"xgetbv\" : \"=a\"(lo),\"=d\"(hi) : \"c\"(r));\n\
-         return ((unsigned long long)hi << 32) | lo;\n\
-         }\n\
-         unsigned long long use_both(unsigned o[4]) { cpuid(1,0,o); return xgetbv(0); }\n\
-         int main(void){ unsigned o[4]; return (int)use_both(o); }\n"
-            .to_string(),
-    )
-    .compile()
-    .expect("compile");
-    let opts = NativeOptions {
-        output_kind: OutputKind::Relocatable,
-        ..Default::default()
-    };
-    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
-    assert!(
-        bytes.windows(2).any(|w| w == [0x0F, 0xA2]),
-        "cpuid opcode (0F A2) must be emitted"
-    );
-    assert!(
-        bytes.windows(3).any(|w| w == [0x0F, 0x01, 0xD0]),
-        "xgetbv opcode (0F 01 D0) must be emitted"
-    );
-    let code = super::codegen::function_bytes(&bytes, "cpuid");
-    let n = code.len() as u32;
-    let uw = crate::c5::codegen::decode_x86_64_prologue_unwind(&code, 0, n, n, 0);
-    assert!(!uw.leaf, "{code:02x?}");
-    // `push rbx` directly after the frame allocation.
-    let saves_at = uw.steps.last().map_or(0, |s| s.0) as usize;
-    assert_eq!(
-        code[saves_at], 0x53,
-        "rbx (callee-saved, clobbered by cpuid) must be pushed: {code:02x?}"
-    );
-    // `pop rbx; leave; ret`.
-    assert!(
-        code.ends_with(&[0x5B, 0xC9, 0xC3]),
-        "rbx must be popped ahead of the teardown: {code:02x?}"
-    );
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // The `cpuid` / `xgetbv` inline-asm forms (a common CPU feature
+        // probe) lower to dedicated intrinsics on x86_64: the `cpuid` (0F A2)
+        // and `xgetbv` (0F 01 D0) opcodes appear, and rbx, which `cpuid`
+        // writes and System V makes callee-saved, is pushed by the prologue
+        // and popped ahead of the frame teardown.
+        use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+        let program = Compiler::new(
+            "static void cpuid(unsigned f, unsigned s, unsigned o[4]) {\n\
+             __asm__ __volatile__(\"cpuid\" : \"=a\"(o[0]),\"=b\"(o[1]),\"=c\"(o[2]),\"=d\"(o[3]) : \"a\"(f),\"c\"(s));\n\
+             }\n\
+             static unsigned long long xgetbv(unsigned r) {\n\
+             unsigned lo, hi;\n\
+             __asm__ __volatile__(\"xgetbv\" : \"=a\"(lo),\"=d\"(hi) : \"c\"(r));\n\
+             return ((unsigned long long)hi << 32) | lo;\n\
+             }\n\
+             unsigned long long use_both(unsigned o[4]) { cpuid(1,0,o); return xgetbv(0); }\n\
+             int main(void){ unsigned o[4]; return (int)use_both(o); }\n"
+                .to_string(),
+        )
+        .compile()
+        .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+        assert!(
+            bytes.windows(2).any(|w| w == [0x0F, 0xA2]),
+            "cpuid opcode (0F A2) must be emitted"
+        );
+        assert!(
+            bytes.windows(3).any(|w| w == [0x0F, 0x01, 0xD0]),
+            "xgetbv opcode (0F 01 D0) must be emitted"
+        );
+        let code = super::codegen::function_bytes(&bytes, "cpuid");
+        let n = code.len() as u32;
+        let uw = crate::c5::codegen::decode_x86_64_prologue_unwind(&code, 0, n, n, 0);
+        assert!(!uw.leaf, "{code:02x?}");
+        // `push rbx` directly after the frame allocation.
+        let saves_at = uw.steps.last().map_or(0, |s| s.0) as usize;
+        assert_eq!(
+            code[saves_at], 0x53,
+            "rbx (callee-saved, clobbered by cpuid) must be pushed: {code:02x?}"
+        );
+        // `pop rbx; leave; ret`.
+        assert!(
+            code.ends_with(&[0x5B, 0xC9, 0xC3]),
+            "rbx must be popped ahead of the teardown: {code:02x?}"
+        );
+    })
 }
 
 #[test]
@@ -8396,7 +8436,7 @@ fn aarch64_pcrel_relocations_reproduce_gnu_ld_bytes() {
         ],
         false,
     );
-    // `ret`, the body of GNU as's `gfar`.
+    // `ret`, the body of `gfar`.
     let def = aarch64_pcrel_object(0xd65f_03c0u32.to_le_bytes().to_vec(), &[], true);
     let merged = link_native_objects(&[refs, def]).expect("link");
     let gfar = merged.defined.get("gfar").expect("gfar is defined").value as i64;
@@ -8495,9 +8535,8 @@ fn aarch64_absolute_text_relocations_take_the_image_base() {
 // The AArch64 ELF ABI relocates the page and in-page halves of an
 // address reference separately, so one `adrp` may serve any number of
 // in-page references and an in-page reference may precede its `adrp`.
-// The expected words below are the ones GNU as 2.46.1 emitted and GNU
-// ld 2.46.1 patched for the same sequences, with the target symbol at
-// in-page offset 0xd0.
+// The expected words below are the ones GNU ld 2.46.1 patched for the
+// same sequences, with the target symbol at in-page offset 0xd0.
 // ------------------------------------------------------------------
 
 /// `.data` offset the shared-`adrp` objects place `blob` at, chosen so
@@ -8811,7 +8850,7 @@ fn elf_section_offsets_respect_their_claimed_alignment() {
     let shentsize = u16::from_le_bytes(exe[0x3a..0x3c].try_into().unwrap()) as usize;
     let shnum = u16::from_le_bytes(exe[0x3c..0x3e].try_into().unwrap()) as usize;
     assert!(shnum > 0, "executable must carry section headers");
-    const SHT_NOBITS: u32 = 8;
+    use crate::c5::object::elf_abi::SHT_NOBITS;
     for i in 0..shnum {
         let base = shoff + i * shentsize;
         let sh_type = u32::from_le_bytes(exe[base + 4..base + 8].try_into().unwrap());
@@ -10061,6 +10100,80 @@ fn interprocedural_param_range_folds_out_of_line_sign_assert() {
     );
 }
 
+/// `.text N` and `.data N` assemble onto subsection N of the section, laid
+/// out after every lower-numbered one, as `.subsection N` does.
+#[test]
+fn a_section_directives_operand_is_the_subsection() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let src = "asm(\".text\\n.globl f\\nf:\\n\\tnop\\n\"\n\
+               \".text 1\\n.globl r\\nr:\\n\\tnop\\n\"\n\
+               \".text\\n.globl g\\ng:\\n\\tnop\\n\"\n\
+               \".data\\n.globl a\\na:\\n\\t.byte 1\\n\"\n\
+               \".data 2\\n.globl c\\nc:\\n\\t.byte 3\\n\"\n\
+               \".data\\n.globl b\\nb:\\n\\t.byte 2\\n\");\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let options = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, target, opts).expect("emit");
+        let obj = parse_native_elf(&bytes).expect("parse ET_REL");
+        let at = |name: &str| {
+            let found = obj.symbols.iter().find(|s| s.name == name);
+            found.unwrap_or_else(|| panic!("{name}")).value
+        };
+        assert!(at("f") < at("g") && at("g") < at("r"), "{target:?}: text");
+        assert!(at("a") < at("b") && at("b") < at("c"), "{target:?}: data");
+    }
+}
+
+/// A name assigned another's location and bound weak or global is a symbol
+/// of its own: a call to it relocates against it. An assignment to an
+/// undefined name is a reference to that name.
+#[test]
+fn a_call_to_a_weak_alias_relocates_against_the_alias() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    for (target, call, ret) in [
+        (Target::LinuxX64, "call", "ret"),
+        (Target::LinuxAarch64, "bl", "ret"),
+    ] {
+        let src = format!(
+            "asm(\".text\\n.globl impl\\nimpl:\\n\\t{ret}\\n\"\n\
+             \".globl caller\\ncaller:\\n\\t{call} api\\n\\t{call} gapi\\n\"\n\
+             \"\\t{call} lapi\\n\\t{call} uapi\\n\\t{ret}\\n\"\n\
+             \".weak api\\napi = impl\\n.globl gapi\\ngapi = impl\\nlapi = impl\\n\"\n\
+             \".weak uapi\\nuapi = elsewhere\\n\");\n"
+        );
+        let options = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src, target, options)
+            .compile()
+            .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, target, opts).expect("emit");
+        let obj = parse_native_elf(&bytes).expect("parse ET_REL");
+        let mut targets: Vec<&str> = (obj.text_relocs.iter())
+            .map(|r| obj.symbols[r.sym_idx].name.as_str())
+            .collect();
+        targets.sort_unstable();
+        // The local name's call is resolved in place.
+        assert_eq!(targets, ["api", "elsewhere", "gapi"], "{target:?}");
+        let api = obj.symbols.iter().find(|s| s.name == "api").expect("api");
+        let imp = obj.symbols.iter().find(|s| s.name == "impl").expect("impl");
+        assert_eq!((api.binding, api.value), (2, imp.value), "{target:?}");
+    }
+}
+
 #[test]
 fn weak_alias_used_bindings_in_relocatable() {
     // `weak` binds STB_WEAK on definitions and declarations;
@@ -10134,7 +10247,7 @@ fn interposable_call_keeps_relocation_under_optimize() {
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PLT32: u32 = 4;
     const R_AARCH64_CALL26: u32 = 283;
-    const STB_WEAK: u8 = 2;
+    use crate::c5::object::elf_abi::STB_WEAK;
     let src = "int real_fn(void) { return 41; }\n\
                int alias_fn(void) __attribute__((weak, alias(\"real_fn\")));\n\
                int caller(void) { return alias_fn() + 1; }\n\
@@ -10273,11 +10386,7 @@ fn section_attribute_places_symbols_in_named_sections() {
     for i in 0..shnum {
         idx_of.insert(name_at(u32le(shdr(i)) as usize).to_string(), i);
     }
-    const SHT_PROGBITS: u32 = 1;
-    const SHT_RELA: u32 = 4;
-    const SHF_WRITE: u64 = 1;
-    const SHF_ALLOC: u64 = 2;
-    const SHF_EXECINSTR: u64 = 4;
+    use crate::c5::object::elf_abi::{SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHT_PROGBITS, SHT_RELA};
 
     let init_i = *idx_of.get(".init.text").expect(".init.text present");
     assert_eq!(u32le(shdr(init_i) + 4), SHT_PROGBITS);
@@ -10901,9 +11010,178 @@ fn single_tu_image_folds_called_asm_section_code() {
     );
 }
 
+/// The operands of `.ascii`, `.asciz` and `.string` are data bytes, never
+/// label or symbol references: a numeric label spelled twice in them, after
+/// an escaped quote too, and an `.equ` name stay as written, in a source
+/// file and in a function's asm on both targets.
+#[test]
+fn string_directive_operands_are_data_not_labels() {
+    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    let data = r#".ascii "a 5: b"
+.ascii "c 5: d"
+.ascii "e\" 5: 1b"
+.asciz "g\" 5: 1f"
+1: .byte 1
+1: .byte 2
+"#;
+    let want: &[u8] = b"a 5: bc 5: de\" 5: 1bg\" 5: 1f\0\x01\x02";
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let section = |bytes: &[u8], name: &str| {
+        let sections = elf_sections(bytes);
+        let found = sections.into_iter().find(|(n, _, _, _)| n == name);
+        found.unwrap_or_else(|| panic!("{name} missing")).3
+    };
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let file = format!(".equ n, 7\n.section .str,\"a\"\n{data}.ascii \"n\"\n.byte n\n");
+        let copts = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::assemble(&file, target, copts).expect("assemble");
+        let bytes = emit_native_with_options(&program, target, opts.clone()).expect("emit");
+        let mut file_want = want.to_vec();
+        file_want.extend_from_slice(b"n\x07");
+        assert_eq!(
+            section(&bytes, ".str"),
+            file_want,
+            "{target:?}: source file"
+        );
+
+        let quote = |l: &str| l.replace('\\', "\\\\").replace('"', "\\\"");
+        let lines: String = data.lines().map(|l| format!("{}\\n", quote(l))).collect();
+        let c = format!(
+            "void f(void) {{ __asm__(\".pushsection .str,\\\"a\\\"\\n{lines}.popsection\"); }}\n\
+             int main(void) {{ f(); return 0; }}\n"
+        );
+        let program = Compiler::new(c).compile().expect("compile");
+        let bytes = emit_native_with_options(&program, target, opts.clone()).expect("emit");
+        assert_eq!(section(&bytes, ".str"), want, "{target:?}: function asm");
+    }
+}
+
+/// The bytes of section `name` in the ELF relocatable `target` emits for C
+/// source `src`, or for assembler source `src` when `assemble` is set.
+fn emitted_section(src: &str, target: crate::c5::Target, assemble: bool, name: &str) -> Vec<u8> {
+    use crate::c5::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
+    let program = if assemble {
+        let copts = CompileOptions::default().with_no_entry_point(true);
+        Compiler::assemble(src, target, copts).expect("assemble")
+    } else {
+        let copts = CompileOptions::default().with_no_entry_point(true);
+        Compiler::with_options(String::from(src), target, copts)
+            .compile()
+            .expect("compile")
+    };
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let bytes = emit_native_with_options(&program, target, opts).expect("emit");
+    let found = elf_sections(&bytes)
+        .into_iter()
+        .find(|(n, _, _, _)| n == name);
+    found
+        .unwrap_or_else(|| panic!("{target:?}: {name} missing"))
+        .3
+}
+
+/// `%` is an operand reference only in an extended-asm template; in an
+/// assembler source file and in basic asm it is an ordinary character, so
+/// `%%` stays two, with or without a `.set` for the macro expansion to fold.
+#[test]
+fn percent_is_an_ordinary_character_outside_an_extended_template() {
+    use crate::c5::Target;
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for set in ["", ".set x, 1\n"] {
+            let file = format!("{set}.section .str,\"a\"\n.ascii \"a%%b\"\n");
+            assert_eq!(emitted_section(&file, target, true, ".str"), b"a%%b");
+            let c = format!(
+                "void f(void) {{ __asm__(\"{set}.pushsection .str,\\\"a\\\"\\n\
+                 .ascii \\\"a%%b\\\"\\n.popsection\"); }}\n"
+            );
+            assert_eq!(emitted_section(&c, target, false, ".str"), b"a%%b");
+        }
+    }
+}
+
+/// The macro expansion runs for a statement that starts with one of its
+/// directives; the same name inside a symbol (`bytes.equal`) or a string
+/// (`".set"`) leaves an extended template's `%%`, in a string and in the
+/// `%%k1` opmask register, as it is in a template without them.
+#[test]
+fn a_directive_name_inside_a_symbol_or_string_does_not_start_the_expansion() {
+    use crate::c5::Target;
+    let template = |sym: &str, word: &str, code: &str| {
+        format!(
+            "void f(int a) {{ __asm__ volatile(\".pushsection .x,\\\"ax\\\"\\n{code}\
+             .ascii \\\"%%\\\"\\n.popsection\\n.pushsection .y,\\\"a\\\"\\n\
+             .quad {sym}\\n.ascii \\\"{word}\\\"\\n.popsection\" : : \"r\"(a)); }}\n"
+        )
+    };
+    for (target, code) in [
+        (Target::LinuxX64, "kmovw %%k1, %%eax\\n"),
+        (Target::LinuxAarch64, ""),
+    ] {
+        let plain = emitted_section(&template("bytes_eqal", "set", code), target, false, ".x");
+        let named = emitted_section(&template("bytes.equal", ".set", code), target, false, ".x");
+        assert_eq!(named, plain, "{target:?}");
+    }
+}
+
+/// In an extended template `%%` is `%` and an operand reference is
+/// substituted everywhere, strings included; basic asm takes no `%`
+/// processing (GCC's Extended Asm and Basic Asm). Each cell holds with and
+/// without a `.set` that starts the macro expansion, and the bytes are the
+/// ones clang emits: x86-64 `%%eax`, the `%%k1` opmask, `%k1` as operand 1's
+/// 32-bit register, AArch64 `%w1`, and `.ascii` data holding `%%`, `%k1` /
+/// `%w1` and `%c2`.
+#[test]
+fn an_extended_template_reads_percent_alike_whether_or_not_it_expands() {
+    use crate::c5::Target;
+    let x86_ext = r#"void f(int a, int b) { __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov %%eax, %%ecx\n kmovw %%k1, %%eax\n mov %k1, %%edx\n .ascii \"%%|%k1|%c2\"\n .popsection" : : "D"(a), "S"(b), "i"(5)); }"#;
+    let x86_basic = r#"void f(void) { __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov %eax, %ecx\n kmovw %k1, %eax\n .ascii \"%%|%k1\"\n .popsection"); }"#;
+    let a64_ext = r#"void f(long a, long v) { register long b __asm__("x5") = v; __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov w2, %w1\n .ascii \"%%|%w1|%c2\"\n .popsection" : : "r"(a), "r"(b), "i"(5)); }"#;
+    let a64_basic = r#"void f(void) { __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov w2, w5\n .ascii \"%%|%w1\"\n .popsection"); }"#;
+    // mov %eax, %ecx; kmovw %k1, %eax; mov %esi, %edx.
+    let x86_code: &[u8] = &[0x89, 0xc1, 0xc5, 0xf8, 0x93, 0xc1];
+    let x86_edx: &[u8] = &[0x89, 0xf2];
+    // mov w2, w5.
+    let a64_code: &[u8] = &[0xe2, 0x03, 0x05, 0x2a];
+    let cells: [(Target, &str, Vec<u8>); 4] = [
+        (
+            Target::LinuxX64,
+            x86_ext,
+            [x86_code, x86_edx, b"%|%esi|5"].concat(),
+        ),
+        (Target::LinuxX64, x86_basic, [x86_code, b"%%|%k1"].concat()),
+        (
+            Target::LinuxAarch64,
+            a64_ext,
+            [a64_code, b"%|w5|5"].concat(),
+        ),
+        (
+            Target::LinuxAarch64,
+            a64_basic,
+            [a64_code, b"%%|%w1"].concat(),
+        ),
+    ];
+    // The directives the expansion evaluates read `%%` as `%` as well: an
+    // `.ifc` and a register equate (`.set mk, %%k1`), each against clang.
+    let x86_eval = r#"void f(int a, int b) { __asm__ volatile(".pushsection .x,\"ax\"\n .ifc %%k1, %%k1\n .byte 1\n .endif\n .ifc %k1, %%k1\n .byte 2\n .endif\n .set mk, %%k1\n kmovw mk, %%eax\n .popsection" : : "D"(a), "S"(b)); }"#;
+    let got = emitted_section(x86_eval, Target::LinuxX64, false, ".x");
+    assert_eq!(got, [&[1u8][..], &x86_code[2..]].concat(), "{x86_eval}");
+    for (target, src, want) in &cells {
+        for set in ["", r#"".set gate, 1\n" "#] {
+            let c = src.replace("SET ", set);
+            let got = emitted_section(&c, *target, false, ".x");
+            assert_eq!(&got, want, "{target:?}: {c}");
+        }
+    }
+}
+
 #[test]
 fn file_scope_asm_numeric_labels_bind_per_definition() {
-    // GNU as numeric labels are redefinable: each `10:` is a new instance
+    // Numeric labels are redefinable: each `10:` is a new instance
     // and a `10b` reference binds to the nearest definition backward,
     // across a nested pushed section. Each definition gets its own
     // per-instance local symbol, so the two table entries relocate
@@ -10969,7 +11247,7 @@ fn file_scope_asm_weak_and_set_emit_weak_symbols() {
     // in the unit (an optional entry point aliased to a stub): FUNC, WEAK,
     // the target's value and size. `.weak` on a section label binds the label
     // weak; `.weak` of a name the unit neither defines nor references
-    // yields no entry at all (measured against GNU as 2.46.1).
+    // yields no entry at all.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         long ni_syscall(void) { return -38; }\n\
@@ -10995,8 +11273,7 @@ fn file_scope_asm_weak_and_set_emit_weak_symbols() {
                 .find(|s| s.0 == n)
                 .unwrap_or_else(|| panic!("{target:?}: symbol `{n}` missing"))
         };
-        const STB_WEAK: u8 = 2;
-        const STT_FUNC: u8 = 2;
+        use crate::c5::object::elf_abi::{STB_WEAK, STT_FUNC};
         let tgt = by_name("ni_syscall");
         let alias = by_name("sys_alias");
         assert_eq!(
@@ -11059,8 +11336,7 @@ fn self_referential_global_stays_defined_in_object() {
             "{target:?}: one `s_obj` symbol, no import twin"
         );
         let s = entries[0];
-        const STB_GLOBAL: u8 = 1;
-        const STT_OBJECT: u8 = 1;
+        use crate::c5::object::elf_abi::{STB_GLOBAL, STT_OBJECT};
         assert_eq!(
             s.1,
             (STB_GLOBAL << 4) | STT_OBJECT,
@@ -11176,7 +11452,7 @@ fn inline_asm_pushsection_lands_in_relocatable_object() {
 
 #[test]
 fn asm_section_align_fill_byte() {
-    // GNU as `.balign n, fill` / `.p2align e, fill` pad with the given fill
+    // `.balign n, fill` / `.p2align e, fill` pad with the given fill
     // byte, except that a code-section fill equal to the one-byte NOP selects
     // the NOP-sequence path instead of repeating the byte. Both operands are
     // exercised: 0x90 takes the NOP run, 0xcc is applied literally.
@@ -11231,11 +11507,10 @@ fn asm_section_align_fill_byte() {
 
 #[test]
 fn asm_section_space_and_fill_family() {
-    // The GNU as space-and-fill family inside a named section. `.skip` and
-    // `.space` are the same directive, `.zero` fixes the fill at zero, and
+    // The space-and-fill family inside a named section. `.skip` and `.space`
+    // are the same directive, `.zero` fixes the fill at zero, and
     // `.fill repeat, size, value` repeats the low `size` bytes of the value
-    // zero-extended to eight. The expected bytes are the reference
-    // assembler's output for the same directives.
+    // zero-extended to eight.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int f(void) {\n\
@@ -11321,8 +11596,7 @@ fn asm_section_local_binding_and_elf_type_spelling() {
         .iter()
         .find(|s| s.name == "probe_id")
         .expect("`probe_id` must be a symbol");
-    const STT_OBJECT: u8 = 1;
-    const STB_LOCAL: u8 = 0;
+    use crate::c5::object::elf_abi::{STB_LOCAL, STT_OBJECT};
     assert_eq!(sym.kind, STT_OBJECT, "`STT_OBJECT` spelling honored");
     assert_eq!(sym.binding, STB_LOCAL, "`.local` keeps local binding");
     assert_eq!(sym.size, 4, "`.size` applies to the local object");
@@ -11690,7 +11964,7 @@ fn asm_section_numeric_labels_are_per_instance_unique() {
 fn asm_section_org_pads_to_label_plus_operand() {
     // `.org 2b + %c0` (a table entry's size) pads to a section-local
     // label's offset plus an `i`-class operand constant. Two instances of the
-    // numeric label `2` stay independent. Byte-identical padding to gas.
+    // numeric label `2` stay independent.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let entry = "__asm__ volatile(\
         \"1:\\tnop\\n\"\
@@ -11740,8 +12014,8 @@ fn asm_hidden_and_reloc_directives_reach_the_object() {
     // addend` places a relocation of the named type at a section-relative
     // offset with no field to derive it from. The nVHE hyp relocation table
     // is built entirely out of the latter.
+    use crate::c5::object::elf_abi::STV_HIDDEN;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STV_HIDDEN: u8 = 2;
     for (target, rtype, spelling) in [
         (Target::LinuxX64, 2u32, "R_X86_64_PC32"),
         (Target::LinuxAarch64, 261u32, "R_AARCH64_PREL32"),
@@ -11795,8 +12069,7 @@ fn asm_hidden_and_reloc_directives_reach_the_object() {
 #[test]
 fn asm_visibility_directives_set_st_other() {
     // `.hidden` / `.internal` / `.protected` each name an `st_other`
-    // visibility; a name no directive covers keeps STV_DEFAULT. The values are
-    // what GNU as 2.46.1 writes for the same directives.
+    // visibility; a name no directive covers keeps STV_DEFAULT.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let cases = [
         ("vh", ".hidden", 2u8),
@@ -11919,8 +12192,8 @@ int main(void) { int x = 0; return f(&x); }
 }
 
 #[test]
-fn inline_asm_gas_macro_register_number_encodes() {
-    // A GNU as `.macro` invoked with keyword arguments, using `.irp` to scan a
+fn inline_asm_macro_register_number_encodes() {
+    // A `.macro` invoked with keyword arguments, using `.irp` to scan a
     // register-name list, `.ifc` to match the operand's register, a
     // self-referential `.set` counter, and `.if`/`.error` to reject a
     // no-match. The body emits one `.long type + (regnr << 8)`. Binding the
@@ -12112,7 +12385,7 @@ fn asm_section_operand_symbol_relocates_to_data() {
     // PC-relative to that data. The string must be emitted -- it is interned
     // while lexing the operand and referenced only by the section field. A
     // second field adds a constant operand to the base (`.quad %c1 + %c2 - .`,
-    // a patch-site entry's key). Byte-structure identical to gas.
+    // a patch-site entry's key).
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int probe(void) {\n\
@@ -12184,8 +12457,8 @@ fn asm_section_operand_extern_symbol_relocates_to_symbol() {
     // defined in another unit) relocates against that symbol, not this unit's
     // `.data` image -- a `.data + off` relocation would name unrelated local
     // bytes. A constant offset folds into the addend, whether spelled
-    // `%c0 + %c1` or folded into the operand (`&sym + n`). Byte-identical to
-    // gas: the referenced symbol, PC-relative type by field width, and the
+    // `%c0 + %c1` or folded into the operand (`&sym + n`). The checks cover
+    // the referenced symbol, the PC-relative type by field width, and the
     // addend.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
@@ -12921,12 +13194,12 @@ fn text_absolute_field_stays_refused_in_a_position_independent_image() {
 }
 
 #[test]
-fn asm_section_pcrel_extern_with_addend_relocates_like_gas() {
+fn asm_section_pcrel_extern_with_addend_relocates() {
     // A static-call trampoline emits `jmp.d32 func` as section data:
     // `.byte 0xe9; .long func - (. + 4)`, `func` an external symbol. The
     // `.long` is a PC-relative relocation against `func` with the inner `+ 4`
-    // folded into the addend, byte-identical to gas: R_X86_64_PC32 against
-    // `func`, addend -4, at the field's own offset (past the 0xe9 opcode).
+    // folded into the addend: R_X86_64_PC32 against `func`, addend -4, at the
+    // field's own offset (past the 0xe9 opcode).
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         extern void extfn(void);\n\
@@ -12971,11 +13244,11 @@ fn asm_section_pcrel_extern_with_addend_relocates_like_gas() {
     assert_eq!(r_off, 1, "field follows the 0xe9 opcode byte");
     assert_eq!(r_info & 0xFFFF_FFFF, 2, "R_X86_64_PC32");
     assert_eq!(r_info >> 32, extfn_idx as u64, "relocates against extfn");
-    assert_eq!(r_add, -4, "gas addend for `- (. + 4)`");
+    assert_eq!(r_add, -4, "addend for `- (. + 4)`");
 }
 
 #[test]
-fn asm_section_pcrel_label_minus_operand_const_relocates_like_gas() {
+fn asm_section_pcrel_label_minus_operand_const_relocates() {
     // The user-pointer bound emits `.long 1b - %c2 - .` as section data: a
     // PC-relative relocation against the template text label `1b`, with the
     // operand constant `%c2` (`sizeof(long)`, 8) folded into the addend.
@@ -13385,8 +13658,8 @@ fn aarch64_file_scope_section_assembles_instructions() {
         .iter()
         .map(|c| u32::from_le_bytes(*c))
         .collect();
-    // mov x10, x30 / mov x30, x9 / ret x10, as the reference assembler encodes
-    // them (orr Xd, xzr, Xm; ret Xn).
+    // mov x10, x30 / mov x30, x9 / ret x10, which encode as `orr Xd, xzr, Xm`
+    // and `ret Xn`.
     assert_eq!(&words[..3], &[0xaa1e_03ea, 0xaa09_03fe, 0xd65f_0140]);
 }
 
@@ -13713,7 +13986,7 @@ fn asm_section_values_fold_constant_expressions() {
             .find(|(n, _, _, _)| n == ".cexpr")
             .unwrap_or_else(|| panic!("{target:?}: .cexpr section missing"));
         // Four longs, one word, one byte. `.word` is 2 bytes on x86 ELF and
-        // 4 on aarch64 (GNU as convention), so the section size and the byte's
+        // 4 on aarch64, so the section size and the byte's
         // offset follow the target's word width.
         let word_width = if matches!(target, Target::LinuxAarch64) {
             4
@@ -13744,10 +14017,9 @@ fn asm_section_values_fold_constant_expressions() {
 fn asm_section_operand_expression_and_parenthesised_label() {
     // Two section-value forms: an `i`-class operand folded into a constant
     // expression (`.hword (1 << 15) | (%0)`) and a parenthesised label
-    // reference (`.long (1b) - .`, an exception-table entry). Byte-identical
-    // to gas: 0x8000 | 37 = 0x8025, followed by a
-    // 4-byte PC-relative field. The `.hword` / `.long` widths are the same on
-    // both targets, so the layout is too.
+    // reference (`.long (1b) - .`, an exception-table entry): 0x8000 | 37 =
+    // 0x8025, followed by a 4-byte PC-relative field. The `.hword` / `.long`
+    // widths are the same on both targets, so the layout is too.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int probe(void) {\n\
@@ -13782,7 +14054,7 @@ fn asm_section_double_parenthesised_label_relocates() {
     // The aarch64 exception table wraps the whole PC-relative expression in
     // an outer paren: `.long ((insn) - .)`. It must relocate exactly like the
     // single-paren form: a 4-byte PC-relative field per label, no folded
-    // constant. Byte-structure identical to gas.
+    // constant.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int load_ex(int *p) {\n\
@@ -13834,10 +14106,10 @@ fn asm_section_double_parenthesised_label_relocates() {
 #[test]
 fn asm_section_label_difference_is_a_constant() {
     // `label_a - label_b` between two template labels is the constant byte
-    // distance in the emitted code, sized to the directive. Byte-for-byte
-    // identical to GNU as: the nop between the labels is 1 byte on x86-64 and
-    // 4 bytes on aarch64, so the diffs are those constants; `.long 661b - .`
-    // stays a PC-relative relocation and is the section's only reloc.
+    // distance in the emitted code, sized to the directive. The nop between
+    // the labels is 1 byte on x86-64 and 4 bytes on aarch64, so the diffs are
+    // those constants; `.long 661b - .` stays a PC-relative relocation and is
+    // the section's only reloc.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         void f(void) {\n\
@@ -13886,10 +14158,9 @@ fn asm_section_label_difference_is_a_constant() {
 fn asm_section_local_label_difference_is_a_constant() {
     // A label difference between two labels defined inside the same section is
     // the constant byte distance there, not only for main-stream template
-    // labels. Byte-for-byte identical to GNU as: `.byte sb - sa` is 3 (the
-    // three data bytes between them), and `.long 1b - .` stays the section's
-    // one PC-relative relocation. Target-independent -- the distance is section
-    // data, not emitted code.
+    // labels: `.byte sb - sa` is 3 (the three data bytes between them), and
+    // `.long 1b - .` stays the section's one PC-relative relocation.
+    // Target-independent -- the distance is section data, not emitted code.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         void f(void) {\n\
@@ -13935,12 +14206,12 @@ fn asm_section_local_label_difference_is_a_constant() {
 fn x86_data_replacement_pads_and_relocates() {
     // An x86 patch site with a raw-byte replacement: `.skip` pads the old
     // site to the replacement length with `0x90` nops, the replacement bytes go
-    // to the pushed replacement section, and the table section records the entry.
-    // Byte-for-byte identical to GNU as: a 3-byte replacement (`clac`), an empty
-    // old site padded to 3, and the entry's `.byte 773b-771b` / `.byte
-    // 775f-774f` both folding to 3. Two PC-relative relocations aim the entry at
-    // the old site and at the replacement. x86-only: `.skip` sizing against the
-    // replacement length is an x86 main-stream directive.
+    // to the pushed replacement section, and the table section records the entry:
+    // a 3-byte replacement (`clac`), an empty old site padded to 3, and the
+    // entry's `.byte 773b-771b` / `.byte 775f-774f` both folding to 3. Two
+    // PC-relative relocations aim the entry at the old site and at the
+    // replacement. x86-only: `.skip` sizing against the replacement length is
+    // an x86 main-stream directive.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         void clac(void) {\n\
@@ -13997,9 +14268,9 @@ fn x86_call_replacement_encodes_and_relocates() {
     // An x86 patch site with a real-instruction replacement: a `call
     // %c[new]` naming a function goes to the replacement section as `E8` +
     // rel32, with a `R_X86_64_PLT32` branch relocation (addend -4) against the
-    // callee -- byte-for-byte identical to GNU as. The empty old site is padded
-    // to the 5-byte replacement length by `.skip`, and the table section
-    // records both lengths as 5. Contrast the data-only replacement above.
+    // callee. The empty old site is padded to the 5-byte replacement length
+    // by `.skip`, and the table section records both lengths as 5. Contrast
+    // the data-only replacement above.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         extern void repfn(void);\n\
@@ -14033,7 +14304,7 @@ fn x86_call_replacement_encodes_and_relocates() {
             .clone()
     };
     // The replacement is `call rel32` with a zero displacement (the reloc fills
-    // it): `E8 00 00 00 00`, identical to GNU as.
+    // it): `E8 00 00 00 00`.
     assert_eq!(body(".altinstr_replacement"), [0xe8, 0, 0, 0, 0]);
     // `.long 771b-.`(0) `.long 774f-.`(0) `.4byte 7` `.byte 773b-771b`(5)
     // `.byte 775f-774f`(5): both lengths are the 5-byte call.
@@ -14070,104 +14341,106 @@ fn x86_call_replacement_encodes_and_relocates() {
 
 #[test]
 fn x86_replacement_goto_branch_relocates_to_block() {
-    // An `asm goto` places a `jnz %l[t_yes]` / `jmp %l[t_no]` in a pushed
-    // executable section. Each `asm goto` branch encodes to the
-    // rel32 form (`0F 85` / `E9` with a zero displacement) and a `R_X86_64_PC32`
-    // relocation to the label's caller block, deferred as `TextBlock` and
-    // rewritten to the block's text offset after layout -- byte-for-byte the GNU
-    // as cross-section branch. The same `.jtab` field (`.long %l - .`, the
-    // known-good data path) targets the same blocks; a rel32 branch's addend is
-    // the field's less 4 (the rel32 is measured from the byte after it).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    let src = "\
-        int probe(int n) {\n\
-            __asm__ goto(\n\
-                \".pushsection .altinstr_replacement, \\\"ax\\\"\\n\"\n\
-                \"774:\\n jnz %l[t_yes]\\n jmp %l[t_no]\\n775:\\n\"\n\
-                \".popsection\\n\"\n\
-                \".pushsection .jtab,\\\"aw\\\"\\n\"\n\
-                \".long %l[t_yes] - ., %l[t_no] - .\\n\"\n\
-                \".popsection\\n\" : : : : t_yes, t_no);\n\
-            return n;\n\
-        t_yes:\n\
-            return 0x11;\n\
-        t_no:\n\
-            return 0x22;\n\
-        }\n\
-        int main(void) { return probe(0); }\n";
-    let program = Compiler::new(String::from(src)).compile().expect("compile");
-    let opts = NativeOptions {
-        output_kind: OutputKind::Relocatable,
-        ..Default::default()
-    };
-    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
-    let sections = elf_sections(&bytes);
-    let body = |name: &str| {
-        sections
-            .iter()
-            .find(|(n, _, _, _)| n == name)
-            .unwrap_or_else(|| panic!("{name} missing"))
-            .3
-            .clone()
-    };
-    // `jnz %l0` -> `0F 85` + rel32(0); `jmp %l1` -> `E9` + rel32(0). The reloc
-    // fills each displacement -- identical to GNU as.
-    assert_eq!(
-        body(".altinstr_replacement"),
-        [0x0f, 0x85, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0]
-    );
-    const R_X86_64_PC32: u64 = 2;
-    // Find the reloc at byte offset `off` in a `.rela.*` body; return
-    // `(r_info, r_addend)`.
-    let at = |rela: &[u8], off: u64| -> (u64, i64) {
-        for b in rela.as_chunks::<24>().0.iter() {
-            if u64::from_le_bytes(b[0..8].try_into().unwrap()) == off {
-                return (
-                    u64::from_le_bytes(b[8..16].try_into().unwrap()),
-                    i64::from_le_bytes(b[16..24].try_into().unwrap()),
-                );
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // An `asm goto` places a `jnz %l[t_yes]` / `jmp %l[t_no]` in a pushed
+        // executable section. Each `asm goto` branch encodes to the
+        // rel32 form (`0F 85` / `E9` with a zero displacement) and a `R_X86_64_PC32`
+        // relocation to the label's caller block, deferred as `TextBlock` and
+        // rewritten to the block's text offset after layout -- byte-for-byte the GNU
+        // as cross-section branch. The same `.jtab` field (`.long %l - .`, the
+        // known-good data path) targets the same blocks; a rel32 branch's addend is
+        // the field's less 4 (the rel32 is measured from the byte after it).
+        use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+        let src = "\
+            int probe(int n) {\n\
+                __asm__ goto(\n\
+                    \".pushsection .altinstr_replacement, \\\"ax\\\"\\n\"\n\
+                    \"774:\\n jnz %l[t_yes]\\n jmp %l[t_no]\\n775:\\n\"\n\
+                    \".popsection\\n\"\n\
+                    \".pushsection .jtab,\\\"aw\\\"\\n\"\n\
+                    \".long %l[t_yes] - ., %l[t_no] - .\\n\"\n\
+                    \".popsection\\n\" : : : : t_yes, t_no);\n\
+                return n;\n\
+            t_yes:\n\
+                return 0x11;\n\
+            t_no:\n\
+                return 0x22;\n\
+            }\n\
+            int main(void) { return probe(0); }\n";
+        let program = Compiler::new(String::from(src)).compile().expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+        let sections = elf_sections(&bytes);
+        let body = |name: &str| {
+            sections
+                .iter()
+                .find(|(n, _, _, _)| n == name)
+                .unwrap_or_else(|| panic!("{name} missing"))
+                .3
+                .clone()
+        };
+        // `jnz %l0` -> `0F 85` + rel32(0); `jmp %l1` -> `E9` + rel32(0). The reloc
+        // fills each displacement.
+        assert_eq!(
+            body(".altinstr_replacement"),
+            [0x0f, 0x85, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0]
+        );
+        const R_X86_64_PC32: u64 = 2;
+        // Find the reloc at byte offset `off` in a `.rela.*` body; return
+        // `(r_info, r_addend)`.
+        let at = |rela: &[u8], off: u64| -> (u64, i64) {
+            for b in rela.as_chunks::<24>().0.iter() {
+                if u64::from_le_bytes(b[0..8].try_into().unwrap()) == off {
+                    return (
+                        u64::from_le_bytes(b[8..16].try_into().unwrap()),
+                        i64::from_le_bytes(b[16..24].try_into().unwrap()),
+                    );
+                }
             }
-        }
-        panic!("no reloc at offset {off}");
-    };
-    let code = body(".rela.altinstr_replacement");
-    let data = body(".rela.jtab");
-    // Two code branches: `jnz` rel32 at offset 2, `jmp` rel32 at offset 7.
-    let (ci_yes, ca_yes) = at(&code, 2);
-    let (ci_no, ca_no) = at(&code, 7);
-    // Two data fields: `%l0` at offset 0, `%l1` at offset 4.
-    let (di_yes, da_yes) = at(&data, 0);
-    let (di_no, da_no) = at(&data, 4);
-    assert_eq!(ci_yes & 0xffff_ffff, R_X86_64_PC32, "jnz field is PC32");
-    assert_eq!(ci_no & 0xffff_ffff, R_X86_64_PC32, "jmp field is PC32");
-    // Every field targets one symbol -- the `.text` section symbol the data
-    // path already resolves to; the branch is a cross-section reference to it.
-    assert_eq!(
-        ci_yes >> 32,
-        di_yes >> 32,
-        "jnz targets .text like the field"
-    );
-    assert_eq!(ci_no >> 32, di_no >> 32, "jmp targets .text like the field");
-    assert_eq!(di_yes >> 32, di_no >> 32, "both fields target .text");
-    // The branch addend is the field's less 4: `jmp rel32` counts from the byte
-    // after the displacement, `.long %l - .` from the field itself.
-    assert_eq!(ca_yes + 4, da_yes, "jnz addend = t_yes block off - 4");
-    assert_eq!(ca_no + 4, da_no, "jmp addend = t_no block off - 4");
-    assert_ne!(da_yes, da_no, "the two labels are different blocks");
-    // Each addend + 4 indexes the target block in `.text`: `t_yes` returns
-    // 0x11, `t_no` returns 0x22 (`mov $imm32, %eax` = `B8 imm32`).
-    let text = body(".text");
-    let at_block = |a: i64| &text[(a + 4) as usize..(a + 4) as usize + 5];
-    assert_eq!(
-        at_block(ca_yes),
-        [0xb8, 0x11, 0, 0, 0],
-        "t_yes: mov $0x11,%eax"
-    );
-    assert_eq!(
-        at_block(ca_no),
-        [0xb8, 0x22, 0, 0, 0],
-        "t_no: mov $0x22,%eax"
-    );
+            panic!("no reloc at offset {off}");
+        };
+        let code = body(".rela.altinstr_replacement");
+        let data = body(".rela.jtab");
+        // Two code branches: `jnz` rel32 at offset 2, `jmp` rel32 at offset 7.
+        let (ci_yes, ca_yes) = at(&code, 2);
+        let (ci_no, ca_no) = at(&code, 7);
+        // Two data fields: `%l0` at offset 0, `%l1` at offset 4.
+        let (di_yes, da_yes) = at(&data, 0);
+        let (di_no, da_no) = at(&data, 4);
+        assert_eq!(ci_yes & 0xffff_ffff, R_X86_64_PC32, "jnz field is PC32");
+        assert_eq!(ci_no & 0xffff_ffff, R_X86_64_PC32, "jmp field is PC32");
+        // Every field targets one symbol -- the `.text` section symbol the data
+        // path already resolves to; the branch is a cross-section reference to it.
+        assert_eq!(
+            ci_yes >> 32,
+            di_yes >> 32,
+            "jnz targets .text like the field"
+        );
+        assert_eq!(ci_no >> 32, di_no >> 32, "jmp targets .text like the field");
+        assert_eq!(di_yes >> 32, di_no >> 32, "both fields target .text");
+        // The branch addend is the field's less 4: `jmp rel32` counts from the byte
+        // after the displacement, `.long %l - .` from the field itself.
+        assert_eq!(ca_yes + 4, da_yes, "jnz addend = t_yes block off - 4");
+        assert_eq!(ca_no + 4, da_no, "jmp addend = t_no block off - 4");
+        assert_ne!(da_yes, da_no, "the two labels are different blocks");
+        // Each addend + 4 indexes the target block in `.text`: `t_yes` returns
+        // 0x11, `t_no` returns 0x22 (`mov $imm32, %eax` = `B8 imm32`).
+        let text = body(".text");
+        let at_block = |a: i64| &text[(a + 4) as usize..(a + 4) as usize + 5];
+        assert_eq!(
+            at_block(ca_yes),
+            [0xb8, 0x11, 0, 0, 0],
+            "t_yes: mov $0x11,%eax"
+        );
+        assert_eq!(
+            at_block(ca_no),
+            [0xb8, 0x22, 0, 0, 0],
+            "t_no: mov $0x22,%eax"
+        );
+    })
 }
 
 #[test]
@@ -14178,8 +14451,8 @@ fn x86_memory_operand_replacement_encodes_and_relocates() {
     // link-time address (`&cap[2]`) and lowers to a RIP-relative reference:
     // `F6 05` + a zero disp32 + the imm8, with a `R_X86_64_PC32` relocation at
     // the disp32 field against `cap` with addend `2 - 5` (the operand offset
-    // less the PC-relative end skew and the trailing imm8) -- byte-for-byte
-    // GNU as. The two goto branches encode as before.
+    // less the PC-relative end skew and the trailing imm8). The two goto
+    // branches encode as before.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         extern const char cap[64];\n\
@@ -14212,7 +14485,7 @@ fn x86_memory_operand_replacement_encodes_and_relocates() {
             .clone()
     };
     // `testb $2, cap+2(%rip)` -> `F6 05` + disp32(0) + imm8(2); `jnz %l0` ->
-    // `0F 85` + rel32(0); `jmp %l1` -> `E9` + rel32(0). Byte-for-byte GNU as.
+    // `0F 85` + rel32(0); `jmp %l1` -> `E9` + rel32(0).
     assert_eq!(
         body(".altinstr_aux"),
         [
@@ -14224,7 +14497,7 @@ fn x86_memory_operand_replacement_encodes_and_relocates() {
     const R_X86_64_PC32: u64 = 2;
     let rela = body(".rela.altinstr_aux");
     // The `testb` disp32 reloc: at byte offset 2, PC32 against `cap`, addend
-    // `2 - 5 = -3` (GNU as: `cap - 3`).
+    // `2 - 5 = -3` (`cap - 3`).
     let at = |off: u64| -> (u64, i64) {
         for b in rela.as_chunks::<24>().0.iter() {
             if u64::from_le_bytes(b[0..8].try_into().unwrap()) == off {
@@ -14257,8 +14530,7 @@ fn x86_register_and_memory_replacement_encodes() {
     // references (`popcntl %1, %0`, both constraint-fixed registers) and one
     // with a register-indirect memory operand (`movb $0, (%rdi)`) encode
     // through the table with no relocation.
-    // `popcntl %edi, %eax` = `F3 0F B8 C7`; `movb $0, (%rdi)` = `C6 07 00`,
-    // byte-for-byte GNU as.
+    // `popcntl %edi, %eax` = `F3 0F B8 C7`; `movb $0, (%rdi)` = `C6 07 00`.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned hw(unsigned w) {\n\
@@ -14310,9 +14582,9 @@ fn x86_register_and_memory_replacement_encodes() {
 #[test]
 fn x86_file_scope_asm_section_near_return_encodes() {
     // A file-scope basic `asm` that pushes a named executable section and emits
-    // a near return assembles the `ret` to 0xC3, byte-for-byte GNU as. The
-    // section-instruction encoder runs at file scope with an empty operand
-    // context, so a self-contained instruction like `ret` still assembles.
+    // a near return assembles the `ret` to 0xC3. The section-instruction
+    // encoder runs at file scope with an empty operand context, so a
+    // self-contained instruction like `ret` still assembles.
     // `with_target` selects the x86-64 encoder for the compile-time check.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
@@ -14350,8 +14622,8 @@ fn aarch64_subsection_replacement_defers_and_relocates() {
     // sequence's fall-through path. badc encodes the replacement into a
     // deferred region emitted after the body; the table entry's
     // `.word 663f - .` relocates against the replacement's final text offset,
-    // `.word 661b - .` against the original, both R_AARCH64_PREL32 -- the same
-    // construct GNU as emits. Equal `.byte` lengths make the `.org` a no-op.
+    // `.word 661b - .` against the original, both R_AARCH64_PREL32. Equal
+    // `.byte` lengths make the `.org` a no-op.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned long f(void) {\n\
@@ -14388,7 +14660,7 @@ fn aarch64_subsection_replacement_defers_and_relocates() {
     };
     // The table entry: word(661b-.) word(663f-.) hword(key) byte(old_len)
     // byte(new_len). The two words are reloc placeholders (0); key 0x0134,
-    // both lengths the 4-byte instruction -- the GNU as bytes.
+    // both lengths the 4-byte instruction.
     let alt = body(".altinstructions");
     assert_eq!(alt.len(), 12);
     assert_eq!(&alt[0..8], &[0u8; 8], "two PREL32 placeholders");
@@ -14586,9 +14858,9 @@ fn aarch64_replacement_rept_nop_padding_expands_to_repeated_instructions() {
     // An LSE replacement pads itself to the original length with
     // `.rept n\nnop\n.endr` (a repeated `nop`). The deferred region must expand
     // `.rept 3` to three `nop`s so the replacement (`swpb` + 3 nops) matches
-    // the four-instruction LL/SC original, recording both lengths as 16 --
-    // byte-identical to GNU as. A rejected or mis-counted `.rept` would leave
-    // the replacement short and the length byte and `.org` wrong.
+    // the four-instruction LL/SC original, recording both lengths as 16. A
+    // rejected or mis-counted `.rept` would leave the replacement short and
+    // the length byte and `.org` wrong.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned char f(unsigned char x, volatile void *ptr) {\n\
@@ -16244,7 +16516,7 @@ int main(void) { return 0; }
 }
 
 #[test]
-fn inline_asm_string_directives_follow_gas() {
+fn inline_asm_string_directives_assemble() {
     // `.ascii`/`.asciz`/`.string` take a comma-separated operand list;
     // adjacent literals concatenate as in C; escapes cover the C set
     // plus octal and `\x`. An export record writes its namespace as
@@ -16263,7 +16535,7 @@ fn inline_asm_string_directives_follow_gas() {
     ".previous\n");
 int main(void) { return 0; }
 "#;
-    // gas emits: GPL\0, \0, \0, XYZ\0, a\0b\0, AB, s\0.
+    // The section holds: GPL\0, \0, \0, XYZ\0, a\0b\0, AB, s\0.
     const WANT: &[u8] = b"GPL\0\0\0XYZ\0a\0b\0ABs\0";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let program = Compiler::new(String::from(src)).compile().expect("compile");
@@ -16286,8 +16558,8 @@ fn inline_asm_section_label_is_relocation_target() {
     // A data reference to a label defined in the same named section
     // resolves to that definition, not to an undefined import. The
     // label is local and untyped, so the reference reduces to the
-    // section symbol with the label's offset in the addend -- gas
-    // emits `.tbl + 8` for this input.
+    // section symbol with the label's offset in the addend: `.tbl + 8` for
+    // this input.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"asm(".section \".tbl\",\"a\"\n"
     "\t.quad 0\n"
@@ -16337,10 +16609,8 @@ fn asm_section_pointer_to_global_object_names_the_object_symbol() {
     // the reference to section+addend presents the definition to a reader as
     // local. An internal-linkage object has no such symbol and stays
     // section-relative, matching how an assembler reduces a local name.
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_SECTION};
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STB_LOCAL: u8 = 0;
-    const STB_GLOBAL: u8 = 1;
-    const STT_SECTION: u8 = 3;
     let src = r#"int plain_obj = 1;
 const int const_obj = 2;
 int placed_obj __attribute__((section(".placed"))) = 3;
@@ -16930,8 +17200,8 @@ fn addr_null_compare_folds_only_for_defined_nonweak() {
 /// binding is what a reader needs from it.
 #[test]
 fn asm_section_local_label_reloc_reduces_to_section_symbol() {
+    use crate::c5::object::elf_abi::STT_SECTION;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STT_SECTION: u8 = 3;
     let src = "int probe(int v) {\n\
         \t__asm__(\"1: nop\\n\"\n\
         \t\t\".pushsection .discard.holder,\\\"a\\\"\\n\"\n\
@@ -17003,7 +17273,7 @@ fn asm_section_local_label_reloc_reduces_to_section_symbol() {
 pub(super) fn elf_data_objects(
     bytes: &[u8],
 ) -> alloc::collections::BTreeMap<String, (String, u8, u64, u64)> {
-    const STT_OBJECT: u8 = 1;
+    use crate::c5::object::elf_abi::STT_OBJECT;
     let sections = elf_sections(bytes);
     elf_symbols(bytes)
         .into_iter()
@@ -17032,8 +17302,7 @@ fn internal_linkage_data_objects_get_local_symbols() {
         int g_open = 9;\n\
         int bump(void) { static int seen = 1; return seen++ + counter + tab[0] + g_open; }\n\
         int again(void) { static int seen = 2; return seen++; }\n";
-    const STB_LOCAL: u8 = 0;
-    const STB_GLOBAL: u8 = 1;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL};
     for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
         let objs = elf_data_objects(&reloc_tu(src, target, false));
         let get = |n: &str| -> &(String, u8, u64, u64) {
@@ -17066,7 +17335,7 @@ fn local_symbols_precede_globals_in_symtab() {
         static const int tab[2] = {1,2};\n\
         int g = 3;\n\
         int use(void) { return tab[0] + g; }\n";
-    const STB_LOCAL: u8 = 0;
+    use crate::c5::object::elf_abi::STB_LOCAL;
     for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
         let bytes = reloc_tu(src, target, false);
         let symbols = elf_symbols(&bytes);
@@ -17147,7 +17416,7 @@ fn relocated_const_storage_follows_the_pic_model() {
         static const int plain[2] = {1,2};\n\
         const struct ops *get(void) { return &tbl; }\n\
         int use(void) { return plain[0]; }\n";
-    const SHF_WRITE: u64 = 0x1;
+    use crate::c5::object::elf_abi::SHF_WRITE;
     for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
         for pic in [false, true] {
             let copts = CompileOptions {
@@ -17234,12 +17503,8 @@ fn relro_stream_separates_relocated_const_from_read_only() {
     use crate::c5::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
+    use crate::c5::object::elf_abi::{PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_LOAD};
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const PT_LOAD: u32 = 1;
-    const PT_DYNAMIC: u32 = 2;
-    const PT_GNU_RELRO: u32 = 0x6474_E552;
-    const PF_W: u32 = 2;
-    const PF_R: u32 = 4;
     let src_clean = "const char clean_tab[16] = \"CLEANTBLCLEANTB\";\n";
     let src_mixed = "\
         extern const char clean_tab[16];\n\
@@ -17392,9 +17657,8 @@ fn relro_segment_covers_dynamic_and_got_without_relro_content() {
     use crate::c5::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
+    use crate::c5::object::elf_abi::{PT_DYNAMIC, PT_GNU_RELRO};
     use crate::c5::{NativeOptions, OutputKind, emit_native_with_options};
-    const PT_DYNAMIC: u32 = 2;
-    const PT_GNU_RELRO: u32 = 0x6474_E552;
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         unwind_tables: false,
@@ -17447,7 +17711,7 @@ fn label_addr_table_is_relocated_read_only_data() {
     // The section-attributed spelling keeps its relocations in the named
     // section, which a
     // guard-and-stores scheme could not express.
-    const SHF_WRITE: u64 = 0x1;
+    use crate::c5::object::elf_abi::SHF_WRITE;
     let src = "\
         int a(void) { static const void *const t[2] = {&&L0, &&L1};\n\
           goto *t[0]; L0: return 1; L1: return 2; }\n\
@@ -17584,7 +17848,7 @@ fn runtime_initialized_const_storage_stays_writable() {
     // `const` spelling may put it on a read-only page -- and its trailing
     // once-guard byte sits past the symbol's extent, so a carve would
     // separate the two.
-    const SHF_WRITE: u64 = 0x1;
+    use crate::c5::object::elf_abi::SHF_WRITE;
     let src = "\
         void *runtime_target(void);\n\
         int a(int k) { static const void *const t[2] = {&&L0, (void *)runtime_target()};\n\
@@ -17801,7 +18065,8 @@ fn link_map_reports_contributions_symbols_and_archive_members() {
     arch_o.source = "liba.a(archmem.o)".to_string();
     let mut merged = link_native_objects(&[main_o, helper_o, arch_o]).expect("link");
     let plt = emit_x86_64_plt(&mut merged, crate::DataImportSlots::Stub).expect("plt");
-    let exe = crate::write_native_image_and_pdb(
+    let opts = crate::ImageOptions::default();
+    let kept = crate::write_native_image_from_merged_ex(
         &merged,
         &plt,
         "main",
@@ -17809,11 +18074,26 @@ fn link_map_reports_contributions_symbols_and_archive_members() {
         OutputKind::Executable,
         target,
         None,
-        &crate::ImageOptions::default(),
+        &opts,
+    )
+    .expect("write executable");
+    assert!(!merged.text.is_empty());
+    let exe = crate::write_native_image_and_pdb(
+        &mut merged,
+        &plt,
+        "main",
+        None,
+        OutputKind::Executable,
+        target,
+        None,
+        &opts,
         None,
         &[],
     )
     .expect("write executable");
+    // The image's build takes the merged streams where the borrowing call
+    // copies them; the map below reads what stays.
+    assert!(exe.image == kept && merged.text.is_empty() && merged.data.is_empty());
     let pulls = [ArchiveInclusion {
         member: "liba.a(archmem.o)".to_string(),
         referenced_by: "main.o".to_string(),
@@ -17990,8 +18270,7 @@ fn mapping_symbols(bytes: &[u8]) -> alloc::vec::Vec<(String, u64, String)> {
 #[test]
 fn a_compiled_object_states_a_non_executable_stack() {
     use crate::c5::Target;
-    const SHT_PROGBITS: u32 = 1;
-    const SHF_EXECINSTR: u64 = 4;
+    use crate::c5::object::elf_abi::{SHF_EXECINSTR, SHT_PROGBITS};
     let note = |bytes: &[u8]| {
         elf_sections(bytes)
             .into_iter()
@@ -18107,7 +18386,7 @@ fn mergeable_sections_carry_their_alignment_entsize_and_own_labels() {
     // local label in such a section keeps its own symbol instead of
     // reducing to `section + addend`, which the pc-relative -4 would
     // turn into an offset no entry covers. A plain section still takes
-    // the reduction. Read off binutils 2.46.
+    // the reduction.
     use crate::c5::Target;
     let src = "\
         .section .rodata.cst16.k1, \"aM\", @progbits, 16\n\
@@ -18127,8 +18406,7 @@ fn mergeable_sections_carry_their_alignment_entsize_and_own_labels() {
         \tmovdqa .Lp1(%rip), %xmm2\n\
         \tret\n";
     let bytes = asm_reloc_tu(src, Target::LinuxX64);
-    const SHF_ALLOC: u64 = 0x2;
-    const SHF_MERGE: u64 = 0x10;
+    use crate::c5::object::elf_abi::{SHF_ALLOC, SHF_MERGE};
     for (name, align, entsize, merge) in [
         (".rodata.cst16.k1", 16u64, 16u64, true),
         (".rodata.cst32.k2", 32, 32, true),
@@ -18243,14 +18521,13 @@ fn assembled_mergeable_constants_link_to_aligned_addresses() {
 }
 
 #[test]
-fn aarch64_assembled_shapes_carry_the_mapping_symbols_gnu_as_emits() {
+fn aarch64_assembled_shapes_carry_their_mapping_symbols() {
     // `$x` opens a run of A64 instructions and `$d` a run of data, each
-    // reaching the next mapping symbol or the end of its section. Every
-    // expectation below was read off `as` (binutils 2.46) for the same
-    // input. x86_64 has no mapping symbols, so a unit of it carries none.
+    // reaching the next mapping symbol or the end of its section. x86_64 has
+    // no mapping symbols, so a unit of it carries none.
     use crate::c5::Target;
-    /// A shape: what it is, its source, and the mapping symbols GNU as
-    /// gives it as `(section, offset, name)`.
+    /// A shape: what it is, its source, and its mapping symbols as
+    /// `(section, offset, name)`.
     type Shape = (
         &'static str,
         &'static str,
@@ -18294,7 +18571,7 @@ fn aarch64_assembled_shapes_carry_the_mapping_symbols_gnu_as_emits() {
             &[(".text", 0, "$d")],
         ),
         (
-            "a writable data-only section, which GNU as leaves bare",
+            "a writable data-only section, which carries no mapping symbol",
             ".data\n\t.word 7\n",
             &[],
         ),
@@ -18336,7 +18613,7 @@ fn aarch64_assembled_shapes_carry_the_mapping_symbols_gnu_as_emits() {
             ],
         ),
         (
-            "a `.org` gap, which GNU as leaves inside the run around it",
+            "a `.org` gap, which stays inside the run around it",
             ".section .o1,\"ax\",@progbits\nS:\n\tnop\n\t.org S + 32\n\tret\n",
             &[(".o1", 0, "$x")],
         ),
@@ -18362,19 +18639,17 @@ fn aarch64_assembled_shapes_carry_the_mapping_symbols_gnu_as_emits() {
 
 #[test]
 fn aarch64_mapping_symbols_open_on_the_class_not_the_frag() {
-    // GNU as opens a run at a frag boundary, so it emits a start where the
-    // class is unchanged and it classifies padding by the frag that follows
-    // rather than by the bytes. badc opens a run only where the class
-    // changes, and classifies the bytes. The bytes and relocations are
-    // identical; what the difference is worth was measured with GNU objdump
-    // 2.46.1 and llvm-objdump against `as` (binutils 2.46.1). A redundant
-    // start gives every byte the same class either way. For the `.ltorg`
-    // padding both disassemblers decode gas's as `udf` and badc's as data.
-    // In a section that is not executable only `llvm-objdump -D` reads the
-    // symbol at all, and there gas's placement decodes the first data byte
-    // as an instruction.
+    // Opening a run at each frag boundary emits a start where the class is
+    // unchanged and classifies padding by the frag that follows rather than
+    // by the bytes. badc opens a run only where the class changes, and
+    // classifies the bytes. The bytes and relocations are identical either
+    // way, and a redundant start gives every byte the same class. For the
+    // `.ltorg` padding GNU objdump and llvm-objdump decode the frag placement
+    // as `udf` and badc's as data. In a section that is not executable only
+    // `llvm-objdump -D` reads the symbol at all, and there the frag placement
+    // decodes the first data byte as an instruction.
     use crate::c5::Target;
-    /// A shape, its source, badc's mapping symbols, and gas's.
+    /// A shape, its source, badc's mapping symbols, and the frag placement's.
     type Shape = (
         &'static str,
         &'static str,
@@ -18383,52 +18658,52 @@ fn aarch64_mapping_symbols_open_on_the_class_not_the_frag() {
     );
     let shapes: &[Shape] = &[
         (
-            "alignment padding after data, which gas opens a second data run for",
+            "alignment padding after data, which the frag placement opens a second data run for",
             ".text\n\t.byte 9\n\tnop\n",
             &[(".text", 0, "$d"), (".text", 4, "$x")],
             &[(".text", 0, "$d"), (".text", 1, "$d"), (".text", 4, "$x")],
         ),
         (
-            "a `.skip 0`, which gas reopens the instruction run after",
+            "a `.skip 0`, which the frag placement reopens the instruction run after",
             ".text\n\tnop\n\t.skip 0\n\tnop\n",
             &[(".text", 0, "$x")],
             &[(".text", 0, "$x"), (".text", 4, "$x")],
         ),
         (
-            "leading data in a section that is not executable, which gas \
-             opens at the alignment frag rather than at the data",
+            "leading data in a section that is not executable, which the frag \
+             placement opens at the alignment frag rather than at the data",
             ".section .ro,\"a\",@progbits\n\t.byte 9\n\t.balign 4\n\t.word 7\n",
             &[(".ro", 0, "$d")],
             &[(".ro", 1, "$d")],
         ),
         (
-            "a `.ltorg` pool's alignment padding, which gas leaves in the \
-             instruction run it pads out of",
+            "a `.ltorg` pool's alignment padding, which the frag placement leaves \
+             in the instruction run it pads out of",
             ".text\n\tldr x0, =0x123456789abcdef\n\t.ltorg\n",
             &[(".text", 0, "$x"), (".text", 4, "$d")],
             &[(".text", 0, "$x"), (".text", 8, "$d")],
         ),
     ];
-    for (what, src, want, gas) in shapes {
+    for (what, src, want, frag_placement) in shapes {
         let want: alloc::vec::Vec<(String, u64, String)> = want
             .iter()
             .map(|&(s, o, n)| (String::from(s), o, String::from(n)))
             .collect();
-        let gas: alloc::vec::Vec<(String, u64, String)> = gas
+        let frag_placement: alloc::vec::Vec<(String, u64, String)> = frag_placement
             .iter()
             .map(|&(s, o, n)| (String::from(s), o, String::from(n)))
             .collect();
         let got = mapping_symbols(&asm_reloc_tu(src, Target::LinuxAarch64));
         assert_eq!(got, want, "aarch64 mapping symbols for {what}");
         assert_ne!(
-            got, gas,
-            "the divergence from GNU as for {what} is deliberate"
+            got, frag_placement,
+            "the divergence from the frag placement for {what} is deliberate"
         );
     }
 }
 
 #[test]
-fn aarch64_literal_pool_is_per_subsection_like_gnu_as() {
+fn aarch64_literal_pool_is_per_subsection() {
     // An AArch64 literal pool is kept per section and subsection. The
     // pool is flushed at the end of the content of the subsection its loads
     // were assembled in, so a pool of subsection 0 lands before subsection 1
@@ -18436,8 +18711,7 @@ fn aarch64_literal_pool_is_per_subsection_like_gnu_as() {
     // `.ltorg` in one subsection leaves another subsection's pool pending.
     // A patch site that puts its replacement sequence in subsection 1 is
     // where a unit mixing it with `ldr Rt, =value` depends on the
-    // placement. Every expectation was read off `as`
-    // (binutils 2.46.1).
+    // placement.
     use crate::c5::Target;
     let words =
         |ws: &[u32]| -> alloc::vec::Vec<u8> { ws.iter().flat_map(|w| w.to_le_bytes()).collect() };
@@ -18507,7 +18781,7 @@ fn aarch64_literal_pool_is_per_subsection_like_gnu_as() {
 }
 
 #[test]
-fn aarch64_code_section_alignment_matches_gnu_as() {
+fn aarch64_code_section_alignment_assembles() {
     // A code section's alignment gap pads with the sub-word remainder as
     // zeros and the rest as whole NOPs, and the location counter comes to
     // the instruction boundary before an instruction
@@ -18516,8 +18790,7 @@ fn aarch64_code_section_alignment_matches_gnu_as() {
     // max skip leave the counter where they put it, so an instruction
     // after one of those is not realigned. An alignment of one moves
     // nothing. A section that is not executable pads with zeros only and
-    // never realigns. Every expectation was read off `as` (binutils 2.46)
-    // for the same input.
+    // never realigns.
     use crate::c5::Target;
     const NOP: &str = "1f2003d5";
     /// A shape: what it is, its source, the section it lays out, that
@@ -18689,7 +18962,7 @@ fn aarch64_code_section_alignment_matches_gnu_as() {
             &[(0, "$d"), (4, "$x")][..],
         ),
         (
-            "a pushed section whose data run ends it, which GNU as leaves short",
+            "a pushed section whose data run ends it, left unpadded",
             ".text\n\t.pushsection .ps,\"ax\",@progbits\nstart:\n\tnop\nafter:\n\t.byte 0x11\n\
              \t.popsection\n",
             ".ps",
@@ -18730,14 +19003,13 @@ fn aarch64_code_section_alignment_matches_gnu_as() {
 }
 
 #[test]
-fn aarch64_function_body_asm_realigns_after_data_like_gnu_as() {
+fn aarch64_function_body_asm_realigns_after_data() {
     // A function-body `asm` main stream lays its bytes into `.text`, an
     // executable section, so the mapping rule applies there as it does
     // to a pushed section: an instruction after a sub-word data run brings
     // the counter to the instruction boundary first, the gap pads with
     // zeros, and the padding belongs to the data run. The block's exit work
-    // is instructions, so a template ending in data pads too. Every
-    // expectation is the byte string `as` lays down for the same statement.
+    // is instructions, so a template ending in data pads too.
     use crate::c5::Target;
     const NOP: &str = "1f2003d5";
     /// A shape: what it is, the template, the bytes it lays down, and the
@@ -18946,6 +19218,207 @@ fn aarch64_compiled_objects_mark_their_code_and_data() {
             of(want),
             alloc::vec![(0, String::from("$d"))],
             "expected {want} to be data throughout, got {got:?}"
+        );
+    }
+}
+
+/// An executable link that names no entry starts at `_start`, so
+/// `--gc-sections` keeps it as a root with what it reaches: of three
+/// functions in sections of their own, only the one nothing calls goes.
+#[test]
+fn gc_sections_keeps_the_default_entry_and_what_it_reaches() {
+    use crate::c5::Target;
+    use crate::c5::linker::lds::parse_linker_script;
+    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    let src = "__attribute__((section(\".text.helper\"))) int helper(void) { return 7; }\n\
+               __attribute__((section(\".text.dead\"))) int dead(void) { return 9; }\n\
+               __attribute__((section(\".text.start\"))) void _start(void) { helper(); }\n";
+    let script = parse_linker_script("SECTIONS { . = 0x400000; .text : { *(.text .text.*) } }")
+        .expect("parses");
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let objs =
+            alloc::vec![parse_lds_object("a.o", reloc_tu(src, target, false)).expect("parses")];
+        let opts = LdsOptions {
+            gc_sections: true,
+            ..Default::default()
+        };
+        let res = link_with_script(&script, objs, &opts).expect("links");
+        let syms = elf_symbols(&res.image);
+        let has = |name: &str| syms.iter().any(|s| s.0 == name);
+        assert!(has("_start") && has("helper"), "{target:?}: {syms:?}");
+        assert!(!has("dead"), "{target:?}: {syms:?}");
+    }
+}
+
+/// `SECTIONS` followed by `INSERT BEFORE` / `INSERT AFTER` (the GNU ld manual,
+/// "INSERT") add to the default script: the hooks land before `.data` between
+/// their bounds, and the tail after it although `.data`'s pattern matches it.
+#[test]
+fn an_insert_script_adds_its_sections_to_the_default_script() {
+    use crate::c5::Target;
+    use crate::c5::linker::lds::parse_linker_script;
+    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    let src = "extern char __hooks_start[], __hooks_end[];\n\
+               __attribute__((section(\".data.hooks\"))) long hook_a = 1;\n\
+               __attribute__((section(\".data.hooks\"))) long hook_b = 2;\n\
+               long data_word = 3;\n\
+               __attribute__((section(\".data.tail\"))) long tail_word = 4;\n\
+               long hooks_size(void) { return __hooks_end - __hooks_start; }\n\
+               void _start(void) { hooks_size(); }\n";
+    let script = parse_linker_script(
+        "SECTIONS {\n\
+           .data.hooks : {\n\
+             PROVIDE_HIDDEN(__hooks_start = .);\n\
+             KEEP(*(.data.hooks))\n\
+             PROVIDE_HIDDEN(__hooks_end = .);\n\
+           }\n\
+         } INSERT BEFORE .data\n\
+         SECTIONS { .data.tail : { *(.data.tail) } } INSERT AFTER .data\n",
+    )
+    .expect("parses");
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let objs =
+            alloc::vec![parse_lds_object("a.o", reloc_tu(src, target, false)).expect("parses")];
+        let res = link_with_script(&script, objs, &LdsOptions::default()).expect("links");
+        let addr = |name: &str| section_header(&res.image, name).0;
+        let (text, hooks, data, tail) = (
+            addr(".text"),
+            addr(".data.hooks"),
+            addr(".data"),
+            addr(".data.tail"),
+        );
+        assert!(text < hooks && hooks < data && data < tail, "{target:?}");
+        let syms = elf_symbols(&res.image);
+        let value = |name: &str| {
+            syms.iter()
+                .find(|s| s.0 == name)
+                .unwrap_or_else(|| panic!("{target:?}: no {name}"))
+                .3
+        };
+        assert_eq!(value("__hooks_start"), hooks, "{target:?}");
+        assert_eq!(value("__hooks_end"), hooks + 16, "{target:?}");
+        assert_eq!(value("tail_word"), tail, "{target:?}");
+    }
+}
+
+/// Thread-local objects linked by a script get a `PT_TLS` segment over
+/// `.tdata` and `.tbss`, and their local-exec offsets from the thread
+/// pointer are the ELF TLS ABI's: below it by the block's aligned size on
+/// x86-64 (variant II), above it past the 16-byte TCB on AArch64
+/// (variant I). `.tbss` takes no room in the load image, so `.data` follows
+/// `.tdata`.
+#[test]
+fn a_script_link_lays_out_thread_local_storage() {
+    use crate::c5::Target;
+    use crate::c5::linker::default_script::default_script;
+    use crate::c5::linker::lds::parse_linker_script;
+    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::c5::object::elf_abi::PT_TLS;
+    use crate::c5::object::elf_reloc_types::{
+        R_AARCH64_TLSLE_ADD_TPREL_HI12, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, R_X86_64_TPOFF32,
+    };
+    let src = "_Thread_local int counter = 5;\n\
+               _Thread_local long zeroed[4];\n\
+               long data_word = 3;\n\
+               int bump(void) { zeroed[1] += 2; return ++counter + (int)zeroed[1]; }\n\
+               void _start(void) { bump(); }\n";
+    let script = parse_linker_script(&default_script(false)).expect("parses");
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let obj = reloc_tu(src, target, false);
+        let objs = alloc::vec![parse_lds_object("a.o", obj.clone()).expect("parses")];
+        let res = link_with_script(&script, objs, &LdsOptions::default()).expect("links");
+        let img = &res.image;
+        let u64le = |o: usize| u64::from_le_bytes(img[o..o + 8].try_into().unwrap());
+        let phoff = u64le(0x20) as usize;
+        let phnum = u16::from_le_bytes(img[0x38..0x3a].try_into().unwrap()) as usize;
+        let tls = (0..phnum)
+            .map(|i| phoff + i * 56)
+            .find(|&p| u32::from_le_bytes(img[p..p + 4].try_into().unwrap()) == PT_TLS)
+            .unwrap_or_else(|| panic!("{target:?}: no PT_TLS"));
+        let (vaddr, filesz, memsz, align) = (
+            u64le(tls + 0x10),
+            u64le(tls + 0x20),
+            u64le(tls + 0x28),
+            u64le(tls + 0x30),
+        );
+        let (tdata, _, tdata_align, _) = section_header(img, ".tdata");
+        let (tbss, _, tbss_align, _) = section_header(img, ".tbss");
+        let (data, _, data_align, _) = section_header(img, ".data");
+        let tdata_size = elf_sections(img)
+            .into_iter()
+            .find(|s| s.0 == ".tdata")
+            .expect(".tdata")
+            .3
+            .len() as u64;
+        assert_eq!(vaddr, tdata, "{target:?}");
+        assert_eq!(
+            (filesz, memsz, align),
+            (tdata_size, tbss + 32 - tdata, tdata_align.max(tbss_align)),
+            "{target:?}"
+        );
+        assert_eq!(
+            data,
+            (tdata + tdata_size).next_multiple_of(data_align),
+            "{target:?}: `.data` follows `.tdata`"
+        );
+        // A symbol of type STT_TLS holds its offset in the block.
+        let syms = elf_symbols(img);
+        let offset = |name: &str| syms.iter().find(|s| s.0 == name).expect(name).3;
+        let zeroed = tbss - tdata;
+        assert_eq!(
+            (offset("counter"), offset("zeroed")),
+            (0, zeroed),
+            "{target:?}"
+        );
+        let text = elf_sections(img)
+            .into_iter()
+            .find(|s| s.0 == ".text")
+            .expect(".text")
+            .3;
+        let misalign = vaddr % align;
+        let base = match target {
+            Target::LinuxX64 => -(((memsz + misalign).next_multiple_of(align) - misalign) as i64),
+            _ => (16 + (vaddr.wrapping_sub(16) & (align - 1))) as i64,
+        };
+        // Each local-exec site, found by its relocation in the object, holds
+        // its target's offset from the thread pointer: the target section's
+        // place in the block plus the symbol's value and the addend.
+        let (obj_secs, obj_syms) = (elf_sections(&obj), elf_symbols(&obj));
+        let bump =
+            |syms: &[(String, u8, u16, u64, u64)]| syms.iter().find(|s| s.0 == "bump").unwrap().3;
+        let start = (bump(&syms) - section_header(img, ".text").0 - bump(&obj_syms)) as usize;
+        let rela = &obj_secs
+            .iter()
+            .find(|s| s.0 == ".rela.text")
+            .expect(".rela.text")
+            .3;
+        let mut seen = alloc::collections::BTreeSet::new();
+        for e in rela.as_chunks::<24>().0 {
+            let word = |k: usize| u64::from_le_bytes(e[k * 8..k * 8 + 8].try_into().unwrap());
+            let (offset, sym, rtype, addend) =
+                (word(0), word(1) >> 32, word(1) as u32, word(2) as i64);
+            let (_, _, shndx, value, _) = &obj_syms[sym as usize];
+            let section = obj_secs[*shndx as usize].0.as_str();
+            let at = start + offset as usize;
+            let field = u32::from_le_bytes(text[at..at + 4].try_into().unwrap());
+            let block = section_header(img, section).0 - vaddr + value;
+            let want = base + block as i64 + addend;
+            let (got, want) = match rtype {
+                R_X86_64_TPOFF32 => (i64::from(field as i32), want),
+                R_AARCH64_TLSLE_ADD_TPREL_HI12 => (i64::from(field >> 10 & 0xfff), want >> 12),
+                R_AARCH64_TLSLE_ADD_TPREL_LO12_NC => (i64::from(field >> 10 & 0xfff), want & 0xfff),
+                _ => continue,
+            };
+            assert_eq!(
+                got, want,
+                "{target:?}: the site at {offset:#x} in `{section}`"
+            );
+            seen.insert(section);
+        }
+        assert_eq!(
+            seen.into_iter().collect::<alloc::vec::Vec<_>>(),
+            [".tbss", ".tdata"],
+            "{target:?}"
         );
     }
 }
@@ -19160,7 +19633,7 @@ fn link_map_places_pe_and_mach_o_streams_in_their_sections() {
         }
         .expect("plt");
         let image = crate::write_native_image_and_pdb(
-            &merged,
+            &mut merged,
             &plt,
             "main",
             None,
@@ -19221,6 +19694,60 @@ fn link_map_places_pe_and_mach_o_streams_in_their_sections() {
                 seen.iter().any(|&(s, _)| s == sym),
                 "`{sym}` missing:\n{map}"
             );
+        }
+    }
+}
+
+/// The script link and the relocatable link read an object through one
+/// reader, so a damaged one fails both the same way: a `.symtab` whose entry
+/// size is not the class's, and a relocation naming a symbol past the table.
+#[test]
+fn both_link_readers_reject_the_same_damaged_object() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let program = Compiler::with_options(
+        "extern int g; int f(void) { return g; }\n".to_string(),
+        Target::LinuxX64,
+        CompileOptions::default().with_no_entry_point(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..NativeOptions::new()
+    };
+    let obj = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let u64_at = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let shoff = u64_at(&obj, 0x28) as usize;
+    let shnum = u16::from_le_bytes([obj[0x3c], obj[0x3d]]) as usize;
+    let header_of = |sh_type: u32| {
+        (0..shnum)
+            .map(|i| shoff + i * 64)
+            .find(|&h| u32::from_le_bytes(obj[h + 4..h + 8].try_into().unwrap()) == sh_type)
+            .expect("section")
+    };
+    let mut bad_entsize = obj.clone();
+    let symtab = header_of(2);
+    bad_entsize[symtab + 56..symtab + 64].copy_from_slice(&23u64.to_le_bytes());
+    let mut bad_symbol = obj.clone();
+    let rela = header_of(4);
+    let first = u64_at(&obj, rela + 24) as usize;
+    let info = u64_at(&obj, first + 8);
+    bad_symbol[first + 8..first + 16]
+        .copy_from_slice(&((0xffffu64 << 32) | (info & 0xffff_ffff)).to_le_bytes());
+    for (bytes, expect) in [
+        (bad_entsize, ".symtab entry size mismatch"),
+        (bad_symbol, "names symbol 65535"),
+    ] {
+        let relocatable = crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o")
+            .err()
+            .map(|e| e.to_string());
+        let script = crate::c5::linker::parse_lds_object("a.o", bytes)
+            .err()
+            .map(|e| e.to_string());
+        for (path, err) in [("relocatable", relocatable), ("script", script)] {
+            let err = err.unwrap_or_else(|| panic!("{path}: accepted"));
+            assert!(err.contains(expect), "{path}: {err}");
         }
     }
 }

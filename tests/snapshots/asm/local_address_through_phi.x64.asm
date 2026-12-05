@@ -42,32 +42,20 @@ Disassembly of section .text:
                	retq
 
 <dir_length>:
-               	subq	$0x50, %rsp
-               	pushq	%rbx
-               	movq	%rdi, %rbx
-               	leaq	0x10(%rsp), %rdi
+               	subq	$0x48, %rsp
+               	leaq	(%rsp), %rdi
                	movl	$0x3f, %esi
                	callq	<addr>
-               	movq	%rax, %rcx
-               	testq	%rcx, %rcx
-               	jle	<addr>
-               	leaq	0x10(%rsp), %rax
-               	movb	$0x0, 0x10(%rsp,%rcx)
-               	testq	%rax, %rax
+               	leaq	(%rsp), %rdi
+               	movb	$0x0, 0xd(%rsp)
+               	testq	%rdi, %rdi
                	je	<addr>
-               	movq	%rax, %rdi
                	callq	<addr>
                	movq	%rax, %rdi
                	callq	<addr>
-               	popq	%rbx
-               	addq	$0x50, %rsp
+               	addq	$0x48, %rsp
                	retq
                	movq	$-0x1, %rax
-               	jmp	<addr>
-               	testq	%rbx, %rbx
-               	je	<addr>
-               	movq	%rbx, %rdi
-               	callq	<addr>
                	jmp	<addr>
 
 <main>:

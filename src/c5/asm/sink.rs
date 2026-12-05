@@ -29,6 +29,8 @@ pub(crate) struct AsmSectionSink {
     /// measurement. Keyed by identity rather than index so a lookup stays
     /// disjoint from a mutable borrow of the section being laid out.
     pub(crate) labels: AsmSinkLabels,
+    /// Where every label of a name sits, pending ones included.
+    pub(crate) label_slots: AsmLabelSlots,
     /// Per section, how many of its labels the binding counts below hold.
     /// A call's labels join them where it publishes them, so a rebinding
     /// under the mark adjusts the counts and one over it does not.
@@ -41,6 +43,11 @@ pub(crate) struct AsmSectionSink {
     /// section, merged by name. Applied by the object writer, which is where
     /// every definition the unit holds is known.
     pub(crate) sym_decls: alloc::vec::Vec<AsmSymDecl>,
+    /// Each name's place in `sym_decls`.
+    decl_slot: hashbrown::HashMap<alloc::string::String, usize>,
+    /// What a declaration held ahead of each merge onto it, with its place,
+    /// oldest first: a [`Self::restore`] takes the merges back from the end.
+    decl_log: alloc::vec::Vec<(usize, AsmSymDecl)>,
     /// `.cfi_*` directives in the order the unit wrote them, each carrying
     /// the section and offset it reached. Turned into frame tables by
     /// [`Self::emit_cfi_sections`] once every section is laid out.
@@ -63,6 +70,75 @@ pub(crate) fn sink_section_key<'a>(names: &'a AsmSinkSectionNames, name: &str) -
 pub(crate) type AsmSinkLabels =
     hashbrown::HashMap<alloc::string::String, (alloc::string::String, i64)>;
 
+/// Label name -> every label of that name the sections hold: (section
+/// index, index in the section's `labels`), ascending within a section.
+/// Every push, settle and restore keeps it, so a directive naming a label
+/// finds it without walking a section's labels.
+#[derive(Debug, Default)]
+pub(crate) struct AsmLabelSlots(
+    hashbrown::HashMap<alloc::string::String, alloc::vec::Vec<(u32, u32)>>,
+);
+
+impl AsmLabelSlots {
+    /// Every label named `name`.
+    pub(crate) fn all(&self, name: &str) -> &[(u32, u32)] {
+        self.0.get(name).map_or(&[], |v| v.as_slice())
+    }
+
+    /// The first label of `sec`, section `si`, named `name` at or past
+    /// index `from`.
+    pub(crate) fn find(
+        &self,
+        sec: &AsmSection,
+        si: usize,
+        name: &str,
+        from: usize,
+    ) -> Option<usize> {
+        let found = (self.all(name).iter())
+            .find(|&&(s, l)| s as usize == si && l as usize >= from)
+            .map(|&(_, l)| l as usize);
+        debug_assert_eq!(
+            found,
+            (sec.labels.iter().enumerate().skip(from))
+                .find(|(_, l)| l.name == name)
+                .map(|(i, _)| i),
+            "label slots of `{name}`"
+        );
+        found
+    }
+
+    /// Append `label` to `sec`, section `si`.
+    pub(crate) fn push(&mut self, sec: &mut AsmSection, si: usize, label: AsmSectionLabel) {
+        let at = (si as u32, sec.labels.len() as u32);
+        self.0.entry_ref(label.name.as_str()).or_default().push(at);
+        sec.labels.push(label);
+    }
+
+    /// Take in the labels of section `si` from index `from` on.
+    pub(crate) fn record(&mut self, si: usize, labels: &[AsmSectionLabel], from: usize) {
+        for (li, l) in labels.iter().enumerate().skip(from) {
+            let at = (si as u32, li as u32);
+            self.0.entry_ref(l.name.as_str()).or_default().push(at);
+        }
+    }
+
+    /// Drop the labels of section `si` from index `from` on, ahead of
+    /// their removal or reordering.
+    pub(crate) fn forget(&mut self, si: usize, labels: &[AsmSectionLabel], from: usize) {
+        for (li, l) in labels.iter().enumerate().skip(from) {
+            let Some(v) = self.0.get_mut(l.name.as_str()) else {
+                continue;
+            };
+            if let Some(at) = v.iter().rposition(|&p| p == (si as u32, li as u32)) {
+                v.remove(at);
+            }
+            if v.is_empty() {
+                self.0.remove(l.name.as_str());
+            }
+        }
+    }
+}
+
 /// The sink state an expression resolves a name against: the labels
 /// earlier statements published and the sections the unit holds.
 pub(crate) struct AsmSinkNames<'a> {
@@ -80,10 +156,13 @@ impl AsmSinkNames<'_> {
     }
 }
 
-/// Name -> how many labels and declarations give it one binding. Shared:
-/// a statement's binding tests read the counts as its materialization
-/// found them, while the same materialization keeps adding to the sink's.
-pub(crate) type AsmBindCounts = alloc::rc::Rc<hashbrown::HashMap<alloc::string::String, u32>>;
+/// Name -> how many labels and declarations give it one binding. Shared
+/// with a statement's binding tests, which read it while the statement's
+/// materialization keeps adding to it: every name that adds is one of the
+/// statement's own, which the tests take from the statement
+/// ([`super::layout::AsmBindingNames`]).
+pub(crate) type AsmBindCounts =
+    alloc::rc::Rc<core::cell::RefCell<hashbrown::HashMap<alloc::string::String, u32>>>;
 
 /// The sink's sections, behind an interface that records every walk of
 /// them. Materialization resolves what it needs through the sink's
@@ -246,6 +325,7 @@ impl AsmSectionSink {
             .push(key.clone());
         self.by_key.insert(key, i);
         self.published.push(0);
+        self.label_slots.record(i, &s.labels, 0);
         self.sections.push(s);
         i
     }
@@ -369,16 +449,21 @@ impl AsmSectionSink {
         Ok(())
     }
 
-    /// The unit's declaration slot for `name`, appended when it has none.
+    /// The unit's declaration slot for `name`, for the caller to merge
+    /// onto: appended when the name has none, logged as it stands when it
+    /// has.
     fn sym_decl_slot(&mut self, name: &str) -> usize {
-        if let Some(i) = self.sym_decls.iter().position(|d| d.name == name) {
+        if let Some(&i) = self.decl_slot.get(name) {
+            self.decl_log.push((i, self.sym_decls[i].clone()));
             return i;
         }
         self.sym_decls.push(AsmSymDecl {
             name: alloc::string::String::from(name),
             ..Default::default()
         });
-        self.sym_decls.len() - 1
+        let i = self.sym_decls.len() - 1;
+        self.decl_slot.insert(alloc::string::String::from(name), i);
+        i
     }
 
     pub(crate) fn record_common(&mut self, name: &str, size: u64, align: u64) {
@@ -454,7 +539,8 @@ impl AsmSectionSink {
     pub(crate) fn snapshot(&self) -> AsmSectionsSnapshot {
         AsmSectionsSnapshot {
             len: self.sections.len(),
-            decls: self.sym_decls.clone(),
+            decls: self.sym_decls.len(),
+            decl_log: self.decl_log.len(),
             cfi: self.cfi.len(),
             warnings: self.warnings.len(),
             per_section: self
@@ -481,14 +567,32 @@ impl AsmSectionSink {
     /// snapshot the sink has already shrunk past restores nothing, so a
     /// caller may restore the same one more than once.
     pub(crate) fn restore(&mut self, snap: &AsmSectionsSnapshot) {
-        if self.sym_decls.len() >= snap.decls.len() {
-            for d in &self.sym_decls {
-                count_bind(&mut self.non_local, &mut self.weak, &d.name, d.bind, false);
-            }
-            self.sym_decls.clone_from(&snap.decls);
-            for d in &self.sym_decls {
-                count_bind(&mut self.non_local, &mut self.weak, &d.name, d.bind, true);
-            }
+        // The merges since the snapshot, newest first, then the names it
+        // did not hold; the counts follow each binding.
+        while self.decl_log.len() > snap.decl_log {
+            let Some((i, was)) = self.decl_log.pop() else {
+                break;
+            };
+            let now = core::mem::replace(&mut self.sym_decls[i], was);
+            count_bind(
+                &mut self.non_local,
+                &mut self.weak,
+                &now.name,
+                now.bind,
+                false,
+            );
+            let was = &self.sym_decls[i];
+            count_bind(
+                &mut self.non_local,
+                &mut self.weak,
+                &was.name,
+                was.bind,
+                true,
+            );
+        }
+        for d in self.sym_decls.drain(snap.decls.min(self.sym_decls.len())..) {
+            count_bind(&mut self.non_local, &mut self.weak, &d.name, d.bind, false);
+            self.decl_slot.remove(&d.name);
         }
         self.cfi.truncate(snap.cfi.min(self.cfi.len()));
         self.warnings
@@ -502,6 +606,7 @@ impl AsmSectionSink {
                 v.remove(at);
             }
             self.by_key.remove(&key);
+            self.label_slots.forget(keep + i, &s.labels, 0);
             for (li, l) in s.labels.iter().enumerate() {
                 if li < self.published[keep + i] {
                     count_label_bind(&mut self.non_local, &mut self.weak, l, false);
@@ -520,6 +625,7 @@ impl AsmSectionSink {
             s.bytes.truncate(bytes);
             s.map.truncate(bytes);
             s.relocs.truncate(relocs);
+            self.label_slots.forget(i, &s.labels, labels);
             for (li, l) in s.labels.drain(labels.min(s.labels.len())..).enumerate() {
                 if labels + li < self.published[i] {
                     count_label_bind(&mut self.non_local, &mut self.weak, &l, false);
@@ -543,10 +649,10 @@ fn count_bind(
     add: bool,
 ) {
     match bind {
-        AsmSymBind::Global => count_name(alloc::rc::Rc::make_mut(non_local), name, add),
+        AsmSymBind::Global => count_name(&mut non_local.borrow_mut(), name, add),
         AsmSymBind::Weak => {
-            count_name(alloc::rc::Rc::make_mut(non_local), name, add);
-            count_name(alloc::rc::Rc::make_mut(weak), name, add);
+            count_name(&mut non_local.borrow_mut(), name, add);
+            count_name(&mut weak.borrow_mut(), name, add);
         }
         _ => {}
     }
@@ -560,10 +666,10 @@ fn count_label_bind(
     add: bool,
 ) {
     if l.global || l.weak {
-        count_name(alloc::rc::Rc::make_mut(non_local), &l.name, add);
+        count_name(&mut non_local.borrow_mut(), &l.name, add);
     }
     if l.weak {
-        count_name(alloc::rc::Rc::make_mut(weak), &l.name, add);
+        count_name(&mut weak.borrow_mut(), &l.name, add);
     }
 }
 

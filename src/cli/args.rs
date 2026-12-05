@@ -797,6 +797,9 @@ struct Parser {
     /// compiler defines and badc does not implement, reported once the
     /// whole line is read.
     unimplemented_warnings: Vec<String>,
+    /// gcc options taken and not applied, each with the row that reports
+    /// it and its text, reported once the whole line is read.
+    unapplied: Vec<(badc::diag::Code, String)>,
     #[cfg(feature = "codegen_test")]
     pressure_caps: Vec<(&'static str, String)>,
 }
@@ -1220,7 +1223,8 @@ impl Parser {
     /// in: no family's prefix match covers a spelling a later family
     /// takes exactly.
     fn option(&mut self, arg: &str, iter: &mut Args<'_>) -> Result<bool, ParseError> {
-        Ok(self.mode_option(arg, iter)?
+        Ok(self.gcc_option(arg)?
+            || self.mode_option(arg, iter)?
             || self.preprocess_option(arg, iter)?
             || self.assembler_option(arg, iter)?
             || self.codegen_option(arg)?
@@ -1515,6 +1519,79 @@ impl Parser {
 
     /// Output mode, driver behavior, and the flags that shape the whole
     /// run rather than one phase.
+    /// gcc options badc takes without a setting of its own. A request
+    /// badc's output already satisfies is silent; an optimization request it
+    /// does not follow is reported as `ignored-optimization-argument`, and
+    /// instrumentation it does not emit as `unsupported-option`, an error
+    /// `-Wno-error=unsupported-option` lowers so the unit builds without it.
+    fn gcc_option(&mut self, arg: &str) -> Result<bool, ParseError> {
+        use badc::diag::Code;
+        let (name, value) = arg.split_once('=').unwrap_or((arg, ""));
+        let not_applied = |code, why: &str| Some((code, format!("`{arg}` is not applied: {why}")));
+        let report = match name {
+            // badc emits no common symbol and no `-fstack-check` probe,
+            // invents no store, keeps every null check, and writes one text
+            // and one data section per object.
+            "-fno-common"
+            | "-fno-stack-check"
+            | "-fno-allow-store-data-races"
+            | "-fno-delete-null-pointer-checks"
+            | "-fno-function-sections"
+            | "-fno-data-sections" => None,
+            // Passes badc does not run: global CSE, loop-invariant motion,
+            // code hoisting, IPA cloning, partial inlining and instruction
+            // scheduling; its inliner weighs no call count.
+            "-fno-gcse"
+            | "-fno-tree-loop-im"
+            | "-fno-code-hoisting"
+            | "-fno-ipa-cp-clone"
+            | "-fno-partial-inlining"
+            | "-fno-schedule-insns"
+            | "-fno-schedule-insns2"
+            | "-fsched-pressure"
+            | "-fno-inline-functions-called-once" => None,
+            // badc writes one DWARF form per construct.
+            "-fno-var-tracking"
+            | "-femit-struct-debug-baseonly"
+            | "-femit-struct-debug-detailed" => None,
+            // Padding badc does not emit; an alignment of 1 asks for none.
+            "-falign-jumps" | "-falign-loops" | "-falign-labels" => {
+                match value.split(':').next().map(str::parse::<u32>) {
+                    Some(Ok(0 | 1)) => None,
+                    Some(Err(_)) if arg.contains('=') => {
+                        return Err(ParseError::diag(format!(
+                            "badc: error: `{arg}` takes an alignment in bytes"
+                        )));
+                    }
+                    _ => not_applied(
+                        Code::IGNORED_OPTIMIZATION_ARGUMENT,
+                        "badc pads no branch target",
+                    ),
+                }
+            }
+            "-fno-reorder-blocks" => not_applied(
+                Code::IGNORED_OPTIMIZATION_ARGUMENT,
+                "badc's block layout reorders blocks",
+            ),
+            "-fprofile-arcs"
+            | "-ftest-coverage"
+            | "-fprofile-update"
+            | "-fsanitize-coverage"
+            | "-fasan-shadow-offset" => not_applied(
+                Code::UNSUPPORTED_OPTION,
+                "badc does not emit this instrumentation",
+            ),
+            // TODO(#2365): the register-clearing epilogue.
+            "-fzero-call-used-regs" => not_applied(
+                Code::UNSUPPORTED_OPTION,
+                "badc clears no register before a return",
+            ),
+            _ => return Ok(false),
+        };
+        self.unapplied.extend(report);
+        Ok(true)
+    }
+
     fn mode_option(&mut self, arg: &str, iter: &mut Args<'_>) -> Result<bool, ParseError> {
         match arg {
             "--interp" => self.claim(Mode::Interp)?,
@@ -1975,7 +2052,11 @@ impl Parser {
                 || s.starts_with("-fno-sanitize")
                 || s == "-fsanitize-undefined-trap-on-error" =>
             {
-                sanitize_option(&mut front.sanitize, s)?
+                let absent = sanitize_option(&mut front.sanitize, s)?;
+                self.unapplied.extend(absent.into_iter().map(|name| {
+                    let text = format!("`{s}`: badc does not emit `{name}` instrumentation");
+                    (badc::diag::Code::UNSUPPORTED_OPTION, text)
+                }));
             }
             s if s.starts_with("-fvisibility=") => {
                 let spec = &s["-fvisibility=".len()..];
@@ -2194,8 +2275,25 @@ impl Parser {
             // 32-byte boundary.
             "-mbranches-within-32B-boundaries" => code.branches_within_32b = Some(true),
             "-mno-branches-within-32B-boundaries" => code.branches_within_32b = Some(false),
-            // The x86 baseline, which every x86-64 unit already targets.
-            "-mmmx" | "-msse" | "-msse2" => self.isa_args.push(arg.to_string()),
+            // The x86 baseline, which every x86-64 unit already targets,
+            // the x87 and MMX register files, and the stack and register
+            // conventions of a function.
+            "-mmmx" | "-msse" | "-msse2" | "-mno-mmx" | "-mno-sse2" | "-mno-80387"
+            | "-mno-fp-ret-in-387" | "-mhard-float" | "-mskip-rax-setup" => {
+                self.isa_args.push(arg.to_string())
+            }
+            s if [
+                "-mregparm=",
+                "-mpreferred-stack-boundary=",
+                "-mincoming-stack-boundary=",
+            ]
+            .iter()
+            .any(|p| s.starts_with(p)) =>
+            {
+                self.isa_args.push(arg.to_string())
+            }
+            // The AArch64 data model badc emits, little-endian LP64.
+            "-mlittle-endian" | "-mabi=lp64" => self.aarch64_args.push(arg.to_string()),
             s if s.starts_with("-march=") || s.starts_with("-mtune=") => {
                 self.isa_args.push(arg.to_string())
             }
@@ -2529,6 +2627,14 @@ impl Parser {
                         "badc: error: `--param` takes `<name>=<value>`, got `{spec}`"
                     )));
                 };
+                // A sanitizer's tuning applies to instrumentation badc does
+                // not emit, which the sanitizer's own option reports.
+                if ["asan-", "hwasan-", "tsan-"]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+                {
+                    return Ok(true);
+                }
                 if name != "ssp-buffer-size" {
                     return Err(ParseError::diag(format!(
                         "badc: error: unsupported `--param` name `{name}` \
@@ -2943,6 +3049,9 @@ impl Parser {
                 ),
             );
         }
+        for (code, text) in &self.unapplied {
+            sink.emit(*code, None, text.clone());
+        }
         // Nothing is written without debug information, so nothing can
         // differ from a DWARF request.
         let dwarf = self.codegen.emit_debug_info && mode.writes_debug_info();
@@ -3015,13 +3124,6 @@ impl Parser {
         {
             self.link.required.push(String::from("__badc_crash_report"));
         }
-        let mut diagnostics = self.report_option_requests(mode)?;
-        if self.verbose {
-            diagnostics.insert(0, String::from(badc::BUILD_INFO));
-        }
-        if self.verbose_ld {
-            diagnostics.push(badc::ld_identity());
-        }
         let target = Target::parse(self.target_spec.as_deref()).ok_or_else(|| {
             let names = Target::ALL
                 .iter()
@@ -3067,6 +3169,14 @@ impl Parser {
         self.check_code_model(mode, target)?;
         self.check_exec_form(mode, target)?;
         self.link.check_groups()?;
+        // After the target's resolution, which reports what it does not apply.
+        let mut diagnostics = self.report_option_requests(mode)?;
+        if self.verbose {
+            diagnostics.insert(0, String::from(badc::BUILD_INFO));
+        }
+        if self.verbose_ld {
+            diagnostics.push(badc::ld_identity());
+        }
         // VM-only flags.
         if (self.track_pointers || self.trace) && mode != Mode::Interp {
             return Err(ParseError::plain(format!(
@@ -3446,9 +3556,13 @@ impl Parser {
                     )));
                 }
             } else {
+                let ext = arg.strip_prefix("-mno-").or(arg.strip_prefix("-m"));
+                let what = match ext.map(badc::X86Features::classify) {
+                    Some(badc::X86ExtOption::Unknown) | None => "is an x86 option",
+                    Some(_) => "names an x86 extension",
+                };
                 return Err(ParseError::diag(format!(
-                    "badc: error: `{arg}` names an x86 extension; the AArch64 targets take \
-                     `-march=` and `-mcpu=`"
+                    "badc: error: `{arg}` {what}; the AArch64 targets take `-march=` and `-mcpu=`"
                 )));
             }
         }
@@ -3517,6 +3631,16 @@ impl Parser {
         if self.isa_args.is_empty() || !target.is_x86_64() {
             return Ok(());
         }
+        // `-m16` / `-m32` assemble; the CPU and the conventions these
+        // options name apply to C, which badc compiles to 64-bit code only.
+        if self.codegen.code_mode_flag.is_some() {
+            let unused = self.isa_args.iter().map(|arg| {
+                let text = format!("`{arg}` selects nothing: badc compiles no 32-bit C");
+                (badc::diag::Code::UNUSED_COMMAND_LINE_ARGUMENT, text)
+            });
+            self.unapplied.extend(unused.collect::<Vec<_>>());
+            return Ok(());
+        }
         let mut features = badc::X86Features::NONE;
         let mut no_fp = false;
         for arg in self.isa_args.iter().rev() {
@@ -3532,7 +3656,7 @@ impl Parser {
             }
         }
         let cpu = features;
-        for arg in &self.isa_args {
+        for arg in &self.isa_args.clone() {
             if matches!(&arg[..], "-mno-sse" | "-mgeneral-regs-only") {
                 no_fp = true;
                 features = features.without_sse(cpu);
@@ -3541,6 +3665,29 @@ impl Parser {
                 }
             } else if matches!(&arg[..], "-msse" | "-msse2") {
                 no_fp = false;
+            } else if arg == "-mno-mmx" {
+                features = features.with_mmx(false);
+            } else if matches!(&arg[..], "-mno-sse2" | "-mno-80387" | "-mno-fp-ret-in-387") {
+                // Floating point uses SSE2, and `long double` the x87; under
+                // `-mno-sse` no code uses either.
+                if !no_fp {
+                    return Err(ParseError::diag(format!(
+                        "badc: error: `{arg}` needs `-mno-sse` before it: badc's floating-point \
+                         code uses SSE2 and the x87"
+                    )));
+                }
+            } else if arg == "-mhard-float" {
+            } else if arg == "-mskip-rax-setup" {
+                let text = format!("`{arg}` is not applied: badc sets `al` before a variadic call");
+                self.unapplied
+                    .push((badc::diag::Code::IGNORED_OPTIMIZATION_ARGUMENT, text));
+            } else if let Some((option, n)) = arg.split_once('=')
+                && matches!(
+                    option,
+                    "-mregparm" | "-mpreferred-stack-boundary" | "-mincoming-stack-boundary"
+                )
+            {
+                self.x86_convention(option, n, arg)?;
             } else if let Some(cpu) = arg.strip_prefix("-mtune=") {
                 if !(badc::X86Features::is_cpu(cpu)
                     || matches!(cpu, "generic" | "intel" | "native"))
@@ -3577,6 +3724,35 @@ impl Parser {
         }
         self.codegen.x86_features = features;
         self.codegen.no_fp_regs = no_fp;
+        Ok(())
+    }
+
+    /// `-mregparm=` and the stack-boundary options on x86-64: `-mregparm=`
+    /// is an i386 convention; badc keeps the psABI's 16-byte stack
+    /// alignment, which satisfies a boundary up to 2^4 at a call and assumes
+    /// it on entry.
+    fn x86_convention(&mut self, option: &str, n: &str, arg: &str) -> Result<(), ParseError> {
+        let range = if option == "-mregparm" { 0..=3 } else { 3..=12 };
+        let n = n
+            .parse::<u32>()
+            .ok()
+            .filter(|n| range.contains(n))
+            .ok_or_else(|| {
+                ParseError::diag(format!(
+                    "badc: error: `{arg}` takes {} to {}",
+                    range.start(),
+                    range.end()
+                ))
+            })?;
+        let why = match option {
+            "-mregparm" => "it is an i386 convention",
+            _ if n == 4 => return Ok(()),
+            "-mpreferred-stack-boundary" if n > 4 => return Ok(()),
+            _ => "badc assumes the psABI's 16-byte stack alignment on entry",
+        };
+        let text = format!("`{arg}` is not applied: {why}");
+        self.unapplied
+            .push((badc::diag::Code::UNSUPPORTED_OPTION, text));
         Ok(())
     }
 
@@ -3830,18 +4006,62 @@ fn sanitize_choices() -> String {
     )
 }
 
+/// gcc's `-fsanitize=` names (GCC manual, "Instrumentation Options").
+const GCC_SANITIZERS: &[&str] = &[
+    "address",
+    "kernel-address",
+    "hwaddress",
+    "kernel-hwaddress",
+    "pointer-compare",
+    "pointer-subtract",
+    "shadow-call-stack",
+    "thread",
+    "leak",
+    "undefined",
+    "shift",
+    "shift-exponent",
+    "shift-base",
+    "integer-divide-by-zero",
+    "unreachable",
+    "vla-bound",
+    "null",
+    "return",
+    "signed-integer-overflow",
+    "bounds",
+    "bounds-strict",
+    "alignment",
+    "object-size",
+    "float-divide-by-zero",
+    "float-cast-overflow",
+    "nonnull-attribute",
+    "returns-nonnull-attribute",
+    "bool",
+    "enum",
+    "vptr",
+    "pointer-overflow",
+    "builtin",
+];
+
 /// Apply a `-fsanitize` family option to `s`, a list of checks and groups.
-/// Enabling a name that is neither is refused; disabling one is accepted,
-/// as it is never on. `all`, as an empty list, names every check where
-/// checks are turned off, trapped or recovered; it enables nothing, so
-/// `-fsanitize=all` is refused.
-fn sanitize_option(s: &mut badc::Sanitize, arg: &str) -> Result<(), ParseError> {
+/// Enabling a gcc sanitizer badc does not implement returns its name, for
+/// the caller to report; enabling any other name that is neither a check
+/// nor a group is refused; disabling, trapping or recovering one is
+/// accepted, as it is never on. `all`, as an empty list, names every check
+/// where checks are turned off, trapped or recovered; it enables nothing,
+/// so `-fsanitize=all` is refused.
+fn sanitize_option(s: &mut badc::Sanitize, arg: &str) -> Result<Vec<String>, ParseError> {
     let (flag, list) = arg.split_once('=').unwrap_or((arg, ""));
     let every = (badc::SanitizerCheck::ALL.iter()).fold(0, |m, c| m | c.bit());
     let mut bits = 0;
+    let mut absent = Vec::new();
     for name in list.split(',').filter(|n| !n.is_empty()) {
         match badc::SanitizerCheck::named(name) {
             Some(b) => bits |= b,
+            None if GCC_SANITIZERS.contains(&name) => {
+                if flag == "-fsanitize" {
+                    absent.push(name.to_string());
+                }
+            }
             None if name == "all" && flag == "-fsanitize" => {
                 return Err(ParseError::plain(format!(
                     "badc: error: -fsanitize=all: `all` enables no check; name the checks or \
@@ -3869,7 +4089,7 @@ fn sanitize_option(s: &mut badc::Sanitize, arg: &str) -> Result<(), ParseError> 
         "-fno-sanitize-recover" => s.recover &= !some,
         _ => return Err(ParseError::plain(format!("badc: unknown option `{arg}`"))),
     }
-    Ok(())
+    Ok(absent)
 }
 
 #[cfg(test)]
@@ -4198,6 +4418,141 @@ mod tests {
                 message.contains("error: `-gdwarf-5` asks for DWARF version 5")
                     && message.ends_with("badc: error: warnings treated as errors"),
                 "{args:?}: {message}"
+            );
+        }
+    }
+
+    /// gcc options badc takes without a setting of its own: a request its
+    /// output satisfies is silent, an optimization it does not follow is
+    /// `ignored-optimization-argument`, and instrumentation it does not emit
+    /// is `unsupported-option`, an error `-Wno-error=` lowers.
+    #[test]
+    fn gcc_options_badc_does_not_follow_are_reported_by_kind() {
+        for flag in [
+            "-fno-common",
+            "-fno-delete-null-pointer-checks",
+            "-fno-gcse",
+            "-fno-tree-loop-im",
+            "-falign-jumps=1",
+            "-falign-loops=0",
+            "-fno-var-tracking",
+            "--param=asan-stack=1",
+            "-fno-sanitize=kernel-address",
+            "-fsanitize-trap=thread",
+        ] {
+            assert!(parse(&[flag, "-c", "a.c"]).diagnostics.is_empty(), "{flag}");
+        }
+        let warned = parse(&["-fno-reorder-blocks", "-falign-loops=32", "-c", "a.c"]).diagnostics;
+        assert!(
+            warned.len() == 2
+                && (warned.iter()).all(|d| d.contains("[-Wignored-optimization-argument]")),
+            "{warned:?}"
+        );
+        for flag in [
+            "-fprofile-arcs",
+            "-fsanitize-coverage=trace-pc",
+            "-fsanitize=kernel-address",
+            "-fzero-call-used-regs=used-gpr",
+        ] {
+            let (message, status) = reject(&[flag, "-c", "a.c"]);
+            assert!(
+                status == 1 && message.contains("[-Wunsupported-option]"),
+                "{flag}: {message}"
+            );
+            let lowered = parse(&[
+                "-Werror",
+                flag,
+                "-Wno-error=unsupported-option",
+                "-c",
+                "a.c",
+            ]);
+            assert!(
+                lowered.diagnostics[0].contains("warning: `"),
+                "{flag}: {:?}",
+                lowered.diagnostics
+            );
+        }
+        let (message, _) = reject(&["-fsanitize=kernel-adress", "-c", "a.c"]);
+        assert!(
+            message.contains("`kernel-adress` is neither a check nor a group"),
+            "{message}"
+        );
+        assert!(
+            reject(&["-falign-jumps=x", "-c", "a.c"])
+                .0
+                .contains("takes an alignment")
+        );
+    }
+
+    /// The register-file options the kernel orders after `-mno-sse` ask for
+    /// what it already withholds; before it they are refused. Under `-m16` /
+    /// `-m32`, which only assemble, the C options select nothing; on x86-64
+    /// a stack boundary below the psABI's is not applied.
+    #[test]
+    fn x86_register_file_and_convention_options() {
+        let line = [
+            X64,
+            "-mno-sse",
+            "-mno-mmx",
+            "-mno-sse2",
+            "-mno-3dnow",
+            "-mno-avx",
+            "-mno-80387",
+            "-mno-fp-ret-in-387",
+            "-mhard-float",
+            "-c",
+            "a.c",
+        ];
+        assert!(parse(&line).diagnostics.is_empty());
+        let (message, _) = reject(&[X64, "-mno-80387", "-mno-sse", "-c", "a.c"]);
+        assert!(
+            message.contains("`-mno-80387` needs `-mno-sse` before it"),
+            "{message}"
+        );
+        let asm = [
+            X64,
+            "-m32",
+            "-march=i386",
+            "-mregparm=3",
+            "-mpreferred-stack-boundary=2",
+            "-c",
+            "a.S",
+        ];
+        assert!(parse(&asm).diagnostics.is_empty());
+        let (message, _) = reject(&[X64, "-mpreferred-stack-boundary=3", "-c", "a.c"]);
+        assert!(
+            message.contains("16-byte stack alignment on entry"),
+            "{message}"
+        );
+        assert!(
+            parse(&[X64, "-mpreferred-stack-boundary=4", "-c", "a.c"])
+                .diagnostics
+                .is_empty()
+        );
+        let (message, _) = reject(&[X64, "-mregparm=3", "-c", "a.c"]);
+        assert!(message.contains("an i386 convention"), "{message}");
+        let warned = parse(&[X64, "-mskip-rax-setup", "-c", "a.c"]).diagnostics;
+        assert!(
+            warned[0].contains("[-Wignored-optimization-argument]"),
+            "{warned:?}"
+        );
+        for flag in ["-mskip-rax-setup", "-mregparm=3", "-mno-80387"] {
+            let (message, _) = reject(&[A64, flag, "-c", "a.c"]);
+            assert!(
+                message.contains(&format!("`{flag}` is an x86 option")),
+                "{message}"
+            );
+        }
+        for flag in ["-mlittle-endian", "-mabi=lp64"] {
+            assert!(
+                parse(&[A64, flag, "-c", "a.c"]).diagnostics.is_empty(),
+                "{flag}"
+            );
+            assert!(
+                reject(&[X64, flag, "-c", "a.c"])
+                    .0
+                    .contains("is an AArch64 option"),
+                "{flag}"
             );
         }
     }

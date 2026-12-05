@@ -391,6 +391,9 @@ catalog! {
     7012, "unimplemented-warning-option", [], Warning, Controllable,
         [DEFAULT], Live,
         "a diagnostic pragma or a `-W` option turns on a gcc or clang warning that badc does not implement, so it has no effect";
+    7013, "ignored-optimization-argument", [], Warning, Controllable,
+        [DEFAULT], Live,
+        "a gcc optimization option badc accepts and does not follow";
 
     9001, "internal-error", [], Error, Hard,
         [], Live,
@@ -552,6 +555,9 @@ impl Code {
     pub const FREESTANDING_IMPORT: Code = Code::new(7010);
     pub const DWARF_OUTPUT: Code = Code::new(7011);
     pub const UNIMPLEMENTED_WARNING_OPTION: Code = Code::new(7012);
+    pub const IGNORED_OPTIMIZATION_ARGUMENT: Code = Code::new(7013);
+    pub const UNSUPPORTED_OPTION: Code = Code::new(7007);
+    pub const UNUSED_COMMAND_LINE_ARGUMENT: Code = Code::new(7003);
 
     pub const DIRECTIVE: Code = Code::new(1010);
     pub const INVALID_PRAGMA: Code = Code::new(1011);

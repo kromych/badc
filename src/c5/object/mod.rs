@@ -593,7 +593,9 @@ pub fn emit_native_reporting(
     );
     let listing_files = match listing_lines.is_empty() {
         true => Vec::new(),
-        false => program.source_files.clone(),
+        false => (0..program.source_files.len())
+            .map(|i| program.source_file_name(i).to_string())
+            .collect(),
     };
     if freed_by_exit {
         core::mem::forget(build);

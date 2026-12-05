@@ -35,7 +35,7 @@ pub use ast::{
 pub use diag::{ErrorKind, ParseError, to_c5_error};
 pub use dump::dump_ast;
 pub use hir::{TypedProc, TypedProgram};
-pub use irgen::{lower_to_program, lower_to_program_with_options};
+pub use irgen::{lower_to_program, lower_to_program_named, lower_to_program_with_options};
 pub use lexer::{LexOutput, lex, lex_with_defines, lex_with_defines_and_undefines};
 pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
@@ -56,6 +56,9 @@ pub struct CompileOptions {
     pub parse: ParseOptions,
     pub use_stdlib: bool,
     pub runtime_checks: bool,
+    /// Each parse unit's file name, by unit number
+    /// ([`ParseOptions::with_unit`]), for the program's file table.
+    pub source_names: Vec<(u32, String)>,
 }
 
 impl Default for CompileOptions {
@@ -65,6 +68,7 @@ impl Default for CompileOptions {
             parse: ParseOptions::default(),
             use_stdlib: true,
             runtime_checks: true,
+            source_names: Vec::new(),
         }
     }
 }
@@ -76,6 +80,7 @@ impl CompileOptions {
             parse: ParseOptions::iso(),
             use_stdlib: true,
             runtime_checks: true,
+            source_names: Vec::new(),
         }
     }
 
@@ -91,6 +96,12 @@ impl CompileOptions {
 
     pub const fn with_runtime_checks(mut self, enabled: bool) -> Self {
         self.runtime_checks = enabled;
+        self
+    }
+
+    /// Name each parse unit's file; see [`Self::source_names`].
+    pub fn with_source_names(mut self, names: Vec<(u32, String)>) -> Self {
+        self.source_names = names;
         self
     }
 
@@ -153,10 +164,11 @@ pub fn compile_parsed_modules(
         impl_refs.push(u);
     }
     let typed = analyze_modules(&def_refs, &impl_refs, main_unit)?;
-    Ok(lower_to_program_with_options(
+    Ok(lower_to_program_named(
         &typed,
         options.target,
         options.runtime_checks,
+        &options.source_names,
     ))
 }
 

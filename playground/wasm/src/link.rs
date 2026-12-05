@@ -105,6 +105,10 @@ fn compile_modula2(unit: &ProjectFile, target: Target) -> Result<Program, C5Erro
     let mut opts = m2::CompileOptions::default().with_dialect(unit.frontend.m2_dialect);
     opts.target = target;
     opts.runtime_checks = unit.frontend.m2_checks;
+    // Parse units are numbered from 1, in the group's order.
+    opts.source_names = (unit.group.iter().enumerate())
+        .map(|(k, (name, _))| (k as u32 + 1, name.clone()))
+        .collect();
     let maps: Vec<LineMap> = (unit.group.iter()).map(|(_, s)| LineMap::new(s)).collect();
     // Parse units are numbered from 1; an error's span names its file.
     let report = |errors: Vec<ParseError>| {

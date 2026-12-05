@@ -4810,3 +4810,37 @@ END HighTests.
     run_all_backends(src, 0);
     run_all_backends_in(Dialect::Pim, src, 0);
 }
+
+/// Each statement names the file of the parse unit it came from, by the
+/// names the caller gave the units; the first is the program's
+/// `source_path`, `<source>` in its table.
+#[test]
+fn statements_name_the_file_of_their_unit() {
+    let main =
+        "MODULE hello;\nIMPORT Twice;\nVAR x: INTEGER;\nBEGIN\n  x := Twice.Of(3)\nEND hello.\n";
+    let def = "DEFINITION MODULE Twice;\nPROCEDURE Of(n: INTEGER): INTEGER;\nEND Twice.\n";
+    let imp = "IMPLEMENTATION MODULE Twice;\nPROCEDURE Of(n: INTEGER): INTEGER;\nBEGIN\n  \
+               RETURN n * 2\nEND Of;\nEND Twice.\n";
+    let names = alloc::vec![
+        (1, alloc::string::String::from("hello.mod")),
+        (2, alloc::string::String::from("Twice.def")),
+        (3, alloc::string::String::from("Twice.mod")),
+    ];
+    let opts = CompileOptions::default().with_source_names(names);
+    let unit = |src: &str, n: u32| {
+        parse_with_options(src, opts.parse.clone().with_unit(n)).expect("parses")
+    };
+    let (defs, impls) = ([unit(def, 2)], [unit(imp, 3)]);
+    let program =
+        compile_parsed_modules(&defs, &impls, &unit(main, 1), opts.clone()).expect("compiles");
+    let lines: alloc::collections::BTreeSet<(&str, u32)> = (program.user_ssa_funcs.iter())
+        .flat_map(|f| f.inst_src.iter())
+        .filter(|s| s.line != 0)
+        .map(|s| (program.source_file_name(s.file as usize), s.line))
+        .collect();
+    assert!(
+        lines.contains(&("Twice.mod", 4)) && lines.contains(&("hello.mod", 5)),
+        "{lines:?}"
+    );
+    assert_eq!(program.source_path, "hello.mod");
+}

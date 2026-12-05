@@ -604,6 +604,16 @@ pub struct Program {
 }
 
 impl Program {
+    /// The name of `source_files[i]`: `<source>` stands for `source_path`
+    /// when the program has one, the file DWARF numbers 1.
+    pub fn source_file_name(&self, i: usize) -> &str {
+        match self.source_files.get(i).map(String::as_str) {
+            Some("<source>") if !self.source_path.is_empty() => &self.source_path,
+            Some(name) => name,
+            None => "",
+        }
+    }
+
     /// The extent of the data image: the file-backed bytes and the
     /// zero-filled storage past them.
     pub fn image_len(&self) -> usize {

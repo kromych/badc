@@ -1487,3 +1487,13 @@ export fn main() void = { _ = test_main(); };
     let full_rt_src = format!("{MINI_RT}\n{rt_src}");
     run_vm_and_jit(&full_rt_src, 77);
 }
+
+/// The program's file table names the source the caller gave: `<source>`
+/// stands for `source_path`, which DWARF's file 1 and a listing read.
+#[test]
+fn the_file_table_names_the_callers_source() {
+    let src = "export fn main() void = {\n\tlet x = 3;\n\tx += 1;\n};\n";
+    let opts = crate::hare::CheckOptions::new(Target::LinuxX64);
+    let out = crate::hare::compile(&[("prog.ha", src)], opts).expect("compiles");
+    assert_eq!(out.program.source_file_name(0), "prog.ha");
+}

@@ -1511,3 +1511,36 @@ fn the_runtime_fallback_supplies_every_entry_point() {
                \treturn xs[0] + xs[3] + len(xs): int;\n};\n";
     run_vm_and_jit(src, 9);
 }
+
+/// The fallback defines only the runtime functions the program calls: one
+/// that calls none, as a UEFI image or a driver may, takes no fallback and
+/// so none of its references to the C library.
+#[test]
+fn the_runtime_fallback_joins_only_what_the_program_calls() {
+    let compile = |src: &str| {
+        let mut opts = crate::hare::CheckOptions::new(Target::LinuxX64);
+        opts.runtime_fallback = true;
+        crate::hare::compile(&[("prog.ha", src)], opts)
+            .expect("compiles")
+            .program
+    };
+    let plain = compile("export fn f(x: int) int = x * 3;\n");
+    assert!(!plain.source_files.iter().any(|f| f == "<badc_rt_fallback>"));
+    assert!(
+        !plain
+            .symbols
+            .iter()
+            .any(|s| s.link_name().starts_with("__badc_"))
+    );
+    // An index the checker cannot bound calls the fixed abort, and only it.
+    let indexes =
+        compile("export fn f(i: size) u8 = {\n\tlet a: [16]u8 = [7...];\n\treturn a[i];\n};\n");
+    let defined = |name: &str| indexes.symbols.iter().any(|s| s.link_name() == name);
+    assert!(
+        indexes
+            .source_files
+            .iter()
+            .any(|f| f == "<badc_rt_fallback>")
+    );
+    assert!(defined("rt.abort_fixed") && !defined("rt.memcpy") && !defined("rt.ensure"));
+}

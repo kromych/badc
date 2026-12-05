@@ -91,7 +91,12 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
     let target = opts.target;
     let fallback = opts.runtime_fallback.then(|| opts.clone());
     let (mut hir, mut typedefs) = parse_and_check(sources, opts)?;
+    let mut program = lower::lower_unit(&hir, target);
     if let Some(opts) = fallback {
+        // The lowering names a runtime function in the program only where it
+        // calls it, so an image without a C library, which calls none, takes
+        // none of the fallback's references to it.
+        let calls = |name: &str| (program.symbols.iter()).any(|s| s.link_name() == name);
         let defines = |name: &str| {
             (hir.symbols.iter()).any(|s| {
                 s.link_name == name
@@ -105,16 +110,16 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
             })
         };
         let missing: Vec<&str> = (RUNTIME_ENTRY_POINTS.iter().copied())
-            .filter(|n| !defines(n))
+            .filter(|n| calls(n) && !defines(n))
             .collect();
         if !missing.is_empty() {
             let src = runtime_fallback_source(target, &missing);
             let mut all = sources.to_vec();
             all.push(("<badc_rt_fallback>", &src));
             (hir, typedefs) = parse_and_check(&all, opts)?;
+            program = lower::lower_unit(&hir, target);
         }
     }
-    let program = lower::lower_unit(&hir, target);
     Ok(HareOutput { program, typedefs })
 }
 

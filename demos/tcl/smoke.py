@@ -93,6 +93,9 @@ TIMED = {
     # A 5 ms timer against a 720000-byte client write, and a 200 ms one
     # against a failed asynchronous connect's writable and readable events.
     "socket.test": ("socket_*-2.13", "socket-14.2", "socket-14.14"),
+    # A 10 ms timer that `after info` must find after `update`: when more
+    # than 10 ms pass before the `update`, it fires and is gone.
+    "timer.test": ("timer-6.29",),
 }
 TEST_SETS = ("all", "untimed", "timed")
 

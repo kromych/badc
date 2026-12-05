@@ -17,6 +17,12 @@ use link::{ProjectFile, UnitKind, build_multi_unit, compile_unit};
 
 /// Hard source-size cap (total across all files in a project) enforced on UI and WASM.
 const MAX_SOURCE_BYTES: usize = 32 * 1024;
+/// The module's memory is the tab's: a program's static storage, a line's
+/// macro expansion and the interpreter's memory are bounded, so a program
+/// past them is refused, or its allocation fails, rather than exhausting it.
+const STATIC_STORAGE_LIMIT: usize = 64 << 20;
+const MACRO_EXPANSION_LIMIT: usize = 1 << 20;
+const VM_MEMORY_LIMIT: u64 = 512 << 20;
 /// Maximum number of files in a single playground project.
 const MAX_PROJECT_FILES: usize = 32;
 /// Maximum captured stdout/stderr bytes per run so runaway prints cannot OOM the tab.
@@ -963,7 +969,9 @@ fn handle_request(req: &[u8]) -> u64 {
     };
     let target = parsed.target;
     let binary_kind = parsed.binary_kind_override.unwrap_or(req_binary_kind);
-    let mut copts = parsed.copts;
+    let mut copts = (parsed.copts)
+        .with_static_storage_limit(STATIC_STORAGE_LIMIT)
+        .with_macro_expansion_limit(MACRO_EXPANSION_LIMIT);
     let mut nopts = parsed.nopts;
 
     if binary_kind == BinaryKind::Freestanding {
@@ -1198,7 +1206,9 @@ fn handle_request(req: &[u8]) -> u64 {
             let host = BrowserHost::new();
             let primary = programs.remove(0);
             let sources = badc::OnDemandSources::new(target, run_copts).with_programs(programs);
-            let mut vm = Vm::with_sources(primary, host, &sources).with_args(argv);
+            let mut vm = Vm::with_sources(primary, host, &sources)
+                .with_args(argv)
+                .with_memory_limit(VM_MEMORY_LIMIT);
             if parsed.track_pointers {
                 vm = vm.with_pointer_tracking();
             }

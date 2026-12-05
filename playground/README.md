@@ -64,8 +64,10 @@ The pages workflow builds the module and publishes `site/` at
 
 ## Limits
 
-* Each request is capped at 32 KiB of source; the compiler's own limits are
-  those of a native build.
+* A request holds at most 32 KiB of source. A program's static storage is
+  bounded at 64 MiB and a line's macro expansion at 2^20 tokens, both refused
+  past the bound, and the interpreter's memory at 512 MiB, past which an
+  allocation returns a null pointer: the module's memory is the tab's.
 * Hare's standard library is not bundled: a Hare program calls the C library
   through `@symbol` declarations, and an abort or a failed bounds check is
   reported by the library's runtime fallback. Modula-2 and C3 use their

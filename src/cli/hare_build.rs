@@ -73,8 +73,8 @@ struct ModuleCompileCfg<'a> {
 
 struct CompiledModule {
     typedefs: String,
-    defines_rt_abort_fixed: bool,
-    defines_rt_abort: bool,
+    /// The [`badc::hare::RUNTIME_ENTRY_POINTS`] the module defines.
+    defines_rt: Vec<&'static str>,
 }
 
 fn usage(subcmd: SubCmd) -> &'static str {
@@ -823,8 +823,9 @@ fn compile_hare_module(
             ) && s.link_name == name
         })
     };
-    let defines_rt_abort_fixed = defines_fn("rt.abort_fixed");
-    let defines_rt_abort = defines_fn("rt.abort");
+    let defines_rt: Vec<&'static str> = (badc::hare::RUNTIME_ENTRY_POINTS.iter().copied())
+        .filter(|n| defines_fn(n))
+        .collect();
 
     let program = lower_unit(&hir, cli.target);
     let nopts = NativeOptions {
@@ -849,8 +850,7 @@ fn compile_hare_module(
         .map_err(|e| format!("failed to write '{}': {e}", obj_out.display()))?;
     Ok(CompiledModule {
         typedefs,
-        defines_rt_abort_fixed,
-        defines_rt_abort,
+        defines_rt,
     })
 }
 
@@ -1048,15 +1048,13 @@ pub(crate) fn mark_executable(path: &Path) {
     }
 }
 
-fn emit_rt_abort_fallback(
+fn emit_rt_fallback(
     cli: &BuildCli,
     module_tds: &BTreeMap<String, String>,
     work_dir: &Path,
-    has_rt_abort_fixed: bool,
-    has_rt_abort: bool,
+    missing: &[&str],
 ) -> Result<PathBuf, String> {
-    let rt_stub =
-        badc::hare::runtime_fallback_source(cli.target, !has_rt_abort_fixed, !has_rt_abort);
+    let rt_stub = badc::hare::runtime_fallback_source(cli.target, missing);
     let stub_o = work_dir.join("998_rt_fallback.o");
     compile_hare_module(
         &[],
@@ -1237,8 +1235,7 @@ fn build_and_maybe_run(
     let mut module_tds: BTreeMap<String, String> = BTreeMap::new();
     let mut objs: Vec<PathBuf> = Vec::new();
     let mut standalone_test_count: Option<usize> = None;
-    let mut has_rt_abort_fixed = false;
-    let mut has_rt_abort = false;
+    let mut defined_rt: BTreeSet<&'static str> = BTreeSet::new();
 
     for (idx, mod_name) in order.iter().enumerate() {
         let mf = &files_map[mod_name];
@@ -1285,8 +1282,7 @@ fn build_and_maybe_run(
             },
             &obj_path,
         )?;
-        has_rt_abort_fixed |= cm.defines_rt_abort_fixed;
-        has_rt_abort |= cm.defines_rt_abort;
+        defined_rt.extend(cm.defines_rt);
         objs.push(obj_path);
         if !mod_name.is_empty() {
             module_tds.insert(mod_name.clone(), cm.typedefs);
@@ -1300,14 +1296,11 @@ fn build_and_maybe_run(
         objs.extend(mf.o_files.iter().cloned());
     }
 
-    if !rt.linux_rt && (!has_rt_abort_fixed || !has_rt_abort) {
-        objs.push(emit_rt_abort_fallback(
-            cli,
-            &module_tds,
-            work_dir,
-            has_rt_abort_fixed,
-            has_rt_abort,
-        )?);
+    let missing: Vec<&str> = (badc::hare::RUNTIME_ENTRY_POINTS.iter().copied())
+        .filter(|n| !defined_rt.contains(n))
+        .collect();
+    if !rt.linux_rt && !missing.is_empty() {
+        objs.push(emit_rt_fallback(cli, &module_tds, work_dir, &missing)?);
     }
 
     if is_test && hare_sc.is_some() && !rt.module_runner {

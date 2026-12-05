@@ -187,11 +187,13 @@ The results below are from `demos/hare/smoke.py` on macOS arm64 and from
   `--interp`. Upstream Hare's own standard library (`rt`, `sys`, `os`) targets
   POSIX/Linux, so full stdlib programs target Linux (native or cross-compiled).
 - **Without Hare's runtime**: a single module run under `--interp` or `--jit`,
-  or built as an executable, links the library's fallback for `rt.abort_fixed`
-  and `rt.abort` (`hare::runtime_fallback_source`, `CheckOptions::runtime_fallback`),
-  which writes the runtime's `Abort: path:line:col: message` line through the C
-  library and calls `abort`; an executable links the target's C library through
-  badc's C driver, as `badc --hare build` links a program without `rt`.
+  or built as an executable, links the library's fallback for the runtime
+  functions the lowering calls (`hare::RUNTIME_ENTRY_POINTS`:
+  `hare::runtime_fallback_source`, `CheckOptions::runtime_fallback`), through the
+  C library: the aborts write the runtime's `Abort: path:line:col: message` line
+  and call `abort`, the copies and fills call `memcpy` / `memmove` / `memset`, and
+  a slice grows with `realloc`; an executable links the target's C library
+  through badc's C driver, as `badc --hare build` links a program without `rt`.
 - **Toolchain self-hosting demo**: see [`demos/hare/README.md`](../../demos/hare/README.md)
   for the C-based `harec` + QBE + `hare` self-hosting smoke test alongside the
   `badc --hare` builds it makes.

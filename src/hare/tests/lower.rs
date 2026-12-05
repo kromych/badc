@@ -1497,3 +1497,17 @@ fn the_file_table_names_the_callers_source() {
     let out = crate::hare::compile(&[("prog.ha", src)], opts).expect("compiles");
     assert_eq!(out.program.source_file_name(0), "prog.ha");
 }
+
+/// A program linked without Hare's runtime takes every runtime function the
+/// lowering calls from the fallback, through the C library: an array
+/// initializer copies with `rt.memcpy`, an `append` grows the slice with
+/// `rt.ensure`.
+#[test]
+fn the_runtime_fallback_supplies_every_entry_point() {
+    let src = "export fn test_main() int = {\n\
+               \tlet digits: [4]u8 = [1, 2, 3, 4];\n\
+               \tlet xs: []int = [];\n\
+               \tfor (let i = 0z; i < len(digits); i += 1) append(xs, digits[i]: int)!;\n\
+               \treturn xs[0] + xs[3] + len(xs): int;\n};\n";
+    run_vm_and_jit(src, 9);
+}

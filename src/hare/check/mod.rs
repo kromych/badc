@@ -42,8 +42,8 @@ pub struct CheckOptions {
     /// and embedded `rt.abort` / `rt.fixedabort` source paths.
     pub mod_path: Option<String>,
     /// The module is the whole program, linked without Hare's `rt`: [`crate::hare::compile`]
-    /// joins [`crate::hare::runtime_fallback_source`] for the `rt.abort_fixed` and `rt.abort`
-    /// the module does not define.
+    /// joins [`crate::hare::runtime_fallback_source`] for the
+    /// [`crate::hare::RUNTIME_ENTRY_POINTS`] the module does not define.
     pub runtime_fallback: bool,
 }
 

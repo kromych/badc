@@ -1094,21 +1094,11 @@ pub(crate) fn parse_section_item(
         });
     }
     if let Some(w) = data_directive_width(tok, is_aarch64) {
-        let mut values = alloc::vec::Vec::new();
-        // Split the value list on commas outside double quotes (a quoted
-        // symbol name may contain any character).
-        let (mut start, mut quoted) = (0usize, false);
-        for (i, c) in rest.bytes().enumerate() {
-            match c {
-                b'"' => quoted = !quoted,
-                b',' if !quoted => {
-                    values.push(parse_section_value(rest[start..i].trim())?);
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        values.push(parse_section_value(rest[start..].trim())?);
+        // A quoted symbol name in the value list may contain any character.
+        let values = split_unquoted_commas(rest)
+            .into_iter()
+            .map(|v| parse_section_value(v.trim()))
+            .collect::<Result<alloc::vec::Vec<_>, _>>()?;
         return Ok(AsmSectionItem::Data {
             width: w as u8,
             values,
@@ -1170,7 +1160,7 @@ pub(crate) fn parse_section_item(
         // directive on ELF targets; `.zero` fixes the fill at zero; `.fill`
         // repeats a multi-byte unit.
         ".skip" | ".space" | ".zero" | ".fill" => parse_fill_directive(tok, rest),
-        ".ascii" | ".asciz" | ".string" => parse_string_directive(tok, rest),
+        _ if is_string_directive(tok) => parse_string_directive(tok, rest),
         ".globl" | ".global" => {
             let name = parse_asm_symbol(rest.trim())
                 .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
@@ -1440,6 +1430,12 @@ fn parse_quoted_text(
         Ok(_) => unreachable!(),
         Err(_) => Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`")),
     }
+}
+
+/// `.ascii`, `.asciz` and `.string`, whose operands are string literals: data
+/// bytes, never symbol or label references.
+pub(crate) fn is_string_directive(tok: &str) -> bool {
+    matches!(tok, ".ascii" | ".asciz" | ".string")
 }
 
 pub(crate) fn parse_string_directive(
@@ -1976,13 +1972,17 @@ pub(crate) fn flatten_addsub_terms<'a>(
     if matches!(b.get(i), Some(b'+' | b'-')) {
         i += 1;
     }
-    let (mut depth, mut start, mut quoted, mut esc) = (0i32, i, false, false);
+    let (mut depth, mut start) = (0i32, i);
     while i < b.len() {
         match b[i] {
-            _ if esc => esc = false,
-            b'\\' if quoted => esc = true,
-            b'"' => quoted = !quoted,
-            _ if quoted => {}
+            b'"' => {
+                let (end, closed) = quoted_run(b, i);
+                if !closed {
+                    return false;
+                }
+                i = end;
+                continue;
+            }
             b'(' => depth += 1,
             b')' => {
                 depth -= 1;
@@ -2001,7 +2001,7 @@ pub(crate) fn flatten_addsub_terms<'a>(
         }
         i += 1;
     }
-    depth == 0 && !quoted && push_reloc_term(&s[start..], neg, out)
+    depth == 0 && push_reloc_term(&s[start..], neg, out)
 }
 
 /// Parse a section data value as a relocatable expression: a single symbolic

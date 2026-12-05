@@ -11010,6 +11010,55 @@ fn single_tu_image_folds_called_asm_section_code() {
     );
 }
 
+/// The operands of `.ascii`, `.asciz` and `.string` are data bytes, never
+/// label or symbol references: a numeric label spelled twice in them, after
+/// an escaped quote too, and an `.equ` name stay as written, in a source
+/// file and in a function's asm on both targets.
+#[test]
+fn string_directive_operands_are_data_not_labels() {
+    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    let data = r#".ascii "a 5: b"
+.ascii "c 5: d"
+.ascii "e\" 5: 1b"
+.asciz "g\" 5: 1f"
+1: .byte 1
+1: .byte 2
+"#;
+    let want: &[u8] = b"a 5: bc 5: de\" 5: 1bg\" 5: 1f\0\x01\x02";
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let section = |bytes: &[u8], name: &str| {
+        let sections = elf_sections(bytes);
+        let found = sections.into_iter().find(|(n, _, _, _)| n == name);
+        found.unwrap_or_else(|| panic!("{name} missing")).3
+    };
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let file = format!(".equ n, 7\n.section .str,\"a\"\n{data}.ascii \"n\"\n.byte n\n");
+        let copts = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::assemble(&file, target, copts).expect("assemble");
+        let bytes = emit_native_with_options(&program, target, opts.clone()).expect("emit");
+        let mut file_want = want.to_vec();
+        file_want.extend_from_slice(b"n\x07");
+        assert_eq!(
+            section(&bytes, ".str"),
+            file_want,
+            "{target:?}: source file"
+        );
+
+        let quote = |l: &str| l.replace('\\', "\\\\").replace('"', "\\\"");
+        let lines: String = data.lines().map(|l| format!("{}\\n", quote(l))).collect();
+        let c = format!(
+            "void f(void) {{ __asm__(\".pushsection .str,\\\"a\\\"\\n{lines}.popsection\"); }}\n\
+             int main(void) {{ f(); return 0; }}\n"
+        );
+        let program = Compiler::new(c).compile().expect("compile");
+        let bytes = emit_native_with_options(&program, target, opts.clone()).expect("emit");
+        assert_eq!(section(&bytes, ".str"), want, "{target:?}: function asm");
+    }
+}
+
 #[test]
 fn file_scope_asm_numeric_labels_bind_per_definition() {
     // Numeric labels are redefinable: each `10:` is a new instance

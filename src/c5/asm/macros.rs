@@ -227,24 +227,33 @@ fn forward_set_names(
             }
             assigned.insert(sym);
         }
-        // The names `body` reads, bare and double-quoted.
-        let mut i = 0usize;
+        // The names `body` reads, bare and double-quoted. A string
+        // directive's operands are data bytes and read none.
+        if is_string_directive(tok) {
+            continue;
+        }
         let bytes = body.as_bytes();
-        while i < bytes.len() {
-            if bytes[i] == b'"'
-                && let Some((qsym, len)) = scan_quoted_symbol(&body[i..])
-            {
-                used.insert(qsym);
-                i += len;
+        let (mut i, mut code) = (0usize, 0usize);
+        while i <= bytes.len() {
+            if i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
                 continue;
             }
-            i += 1;
+            used.extend(
+                body[code..i]
+                    .split(|c: char| !ident(c))
+                    .filter(|t| !t.is_empty())
+                    .map(alloc::string::String::from),
+            );
+            if i == bytes.len() {
+                break;
+            }
+            if let Some((qsym, _)) = scan_quoted_symbol(&body[i..]) {
+                used.insert(qsym);
+            }
+            i = quoted_run(bytes, i).0;
+            code = i;
         }
-        used.extend(
-            body.split(|c: char| !ident(c))
-                .filter(|t| !t.is_empty())
-                .map(alloc::string::String::from),
-        );
     }
     out
 }
@@ -1284,12 +1293,13 @@ pub(crate) fn split_top_commas(s: &str) -> alloc::vec::Vec<&str> {
     let mut parts = alloc::vec::Vec::new();
     let b = s.as_bytes();
     let mut depth = 0i32;
-    let mut quoted = false;
-    let mut start = 0usize;
-    for (i, &c) in b.iter().enumerate() {
-        match c {
-            b'"' => quoted = !quoted,
-            _ if quoted => {}
+    let (mut start, mut i) = (0usize, 0usize);
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i = quoted_run(b, i).0;
+                continue;
+            }
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
             b',' if depth == 0 => {
@@ -1301,6 +1311,7 @@ pub(crate) fn split_top_commas(s: &str) -> alloc::vec::Vec<&str> {
             }
             _ => {}
         }
+        i += 1;
     }
     let p = s[start..].trim();
     if !p.is_empty() {

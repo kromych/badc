@@ -265,7 +265,7 @@ pub(super) fn run(
         {
             g.x[r] = frame.regs[args[i] as usize] as u64;
         } else if op.is_rw {
-            let addr = frame.regs[args[i] as usize] as usize;
+            let addr = super::host_index(frame.regs[args[i] as usize]);
             g.x[r] = load_from_memory(mem, addr, width_load_kind(op.width))? as u64;
         }
     }
@@ -317,7 +317,7 @@ pub(super) fn run(
                 }
                 continue;
             }
-            let addr = frame.regs[args[i] as usize] as usize;
+            let addr = super::host_index(frame.regs[args[i] as usize]);
             store_to_memory(mem, addr, v, width_store_kind(op.width))?;
         }
     }

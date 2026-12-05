@@ -10,6 +10,22 @@ pub(crate) mod eval;
 mod fenv;
 mod link;
 mod ssa;
+
+/// A guest value -- an address, a size, a count -- as a host index: its 64
+/// bits where the host's `usize` holds them, `usize::MAX` otherwise. A value
+/// past a 32-bit host's width so stays out of range, as it is on a 64-bit
+/// host, rather than aliasing its low bits. The interpreter converts every
+/// guest value it indexes with through it.
+#[inline]
+pub(crate) fn host_index(v: i64) -> usize {
+    host_index_u64(v as u64)
+}
+
+/// [`host_index`] of an unsigned guest value.
+#[inline]
+pub(crate) fn host_index_u64(v: u64) -> usize {
+    usize::try_from(v).unwrap_or(usize::MAX)
+}
 pub(crate) use ssa::{CtfeConfig, ctfe_mutable_objects, run_ctfe_agg_call, run_ctfe_call};
 
 /// Whether the VM prints each SSA instruction it executes to stderr --

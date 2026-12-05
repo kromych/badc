@@ -394,11 +394,11 @@ fn compute(
                 }
                 false => libm::frexp(x),
             };
-            mem.write_checked(arg(1)? as usize, &e.to_le_bytes())?;
+            mem.write_checked(super::host_index(arg(1)?), &e.to_le_bytes())?;
             put(m)
         }
         "modf" => {
-            let (x, at) = (get(0)?, arg(1)? as usize);
+            let (x, at) = (get(0)?, super::host_index(arg(1)?));
             let frac = match single {
                 true => {
                     let (f, i) = libm::modff(x as f32);
@@ -422,7 +422,7 @@ fn compute(
                 }
                 false => libm::remquo(x, y),
             };
-            mem.write_checked(arg(2)? as usize, &q.to_le_bytes())?;
+            mem.write_checked(super::host_index(arg(2)?), &q.to_le_bytes())?;
             report(mem, base, &[x, y], r);
             put(r)
         }

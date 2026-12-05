@@ -81,7 +81,7 @@ impl Stream {
                 None
             }
             n => {
-                self.pending.extend(&buf[..n as usize]);
+                self.pending.extend(&buf[..super::host_index(n)]);
                 self.pending.pop_front()
             }
         }
@@ -112,7 +112,7 @@ impl<H: Host> Input for StreamInput<'_, H> {
 /// The stream `file` names, taken out of the table while a call uses it.
 fn take(mem: &mut Memory, file: i64) -> Result<Stream, C5Error> {
     mem.streams
-        .remove(&(file as usize))
+        .remove(&super::host_index(file))
         .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: 0x{file:x} is not an open stream")))
 }
 
@@ -130,7 +130,7 @@ pub(super) fn scan_stream<H: Host>(
         host,
     };
     let n = scan::scan(fmt, &mut input, args, mem);
-    mem.streams.insert(file as usize, stream);
+    mem.streams.insert(super::host_index(file), stream);
     n
 }
 
@@ -140,9 +140,11 @@ fn arg(name: &str, args: &[i64], i: usize) -> Result<i64, C5Error> {
 }
 
 fn stream<'m>(mem: &'m mut Memory, name: &str, file: i64) -> Result<&'m mut Stream, C5Error> {
-    mem.streams.get_mut(&(file as usize)).ok_or_else(|| {
-        C5Error::Runtime(format!("vm_ssa: {name}: 0x{file:x} is not an open stream"))
-    })
+    mem.streams
+        .get_mut(&super::host_index(file))
+        .ok_or_else(|| {
+            C5Error::Runtime(format!("vm_ssa: {name}: 0x{file:x} is not an open stream"))
+        })
 }
 
 /// Characters through the first `delim`, at most `max`; `None` when the
@@ -181,7 +183,7 @@ pub(super) fn call<H: Host>(
 fn open_stream(mem: &mut Memory, fd: i64) -> i64 {
     let file = super::guest_alloc(mem, Some(super::STDIO_FILE_BYTES as u64));
     if file != 0 {
-        mem.streams.insert(file as usize, Stream::new(fd));
+        mem.streams.insert(super::host_index(file), Stream::new(fd));
     }
     file
 }
@@ -191,8 +193,8 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
     let long_offset = |v: i64| if long32 { v as i32 as i64 } else { v };
     match name {
         "fopen" => {
-            let path = mem.c_string(arg(name, args, 0)? as usize)?;
-            let mode = mem.c_string(arg(name, args, 1)? as usize)?;
+            let path = mem.c_string(super::host_index(arg(name, args, 0)?))?;
+            let mode = mem.c_string(super::host_index(arg(name, args, 1)?))?;
             let fd = host.open_mode(
                 &alloc::string::String::from_utf8_lossy(&path),
                 &alloc::string::String::from_utf8_lossy(&mode),
@@ -249,7 +251,7 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
                 return Ok(0);
             };
             text.push(0);
-            mem.write_checked(buf as usize, &text)?;
+            mem.write_checked(super::host_index(buf), &text)?;
             Ok(buf)
         }
         "fread" => {
@@ -258,19 +260,22 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
                 arg(name, args, 1)?,
                 arg(name, args, 2)?,
             );
-            let total = (size as u64).saturating_mul(count as u64) as usize;
+            let total = super::host_index_u64((size as u64).saturating_mul(count as u64));
             if total == 0 {
                 return Ok(0);
             }
             let s = stream(mem, name, arg(name, args, 3)?)?;
             let text = line(s, host, None, total).unwrap_or_default();
-            mem.write_checked(buf as usize, &text)?;
-            Ok((text.len() / size as usize) as i64)
+            mem.write_checked(super::host_index(buf), &text)?;
+            Ok((text.len() / super::host_index(size)) as i64)
         }
         // POSIX.1-2008: the line through `delim` into `*lineptr`, grown as
         // glibc grows it, from 120 bytes, doubling.
         "getline" | "getdelim" => {
-            let (lineptr, np) = (arg(name, args, 0)? as usize, arg(name, args, 1)? as usize);
+            let (lineptr, np) = (
+                super::host_index(arg(name, args, 0)?),
+                super::host_index(arg(name, args, 1)?),
+            );
             let (delim, file) = if name == "getline" {
                 (b'\n', arg(name, args, 2)?)
             } else {
@@ -298,7 +303,7 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
                 mem.write_checked(lineptr, &buf.to_le_bytes())?;
                 mem.write_checked(np, &cap.to_le_bytes())?;
             }
-            mem.write_checked(buf as usize, &text)?;
+            mem.write_checked(super::host_index(buf), &text)?;
             Ok(len)
         }
         // A true indicator is glibc's and Apple's 1, msvcrt's flag bit:

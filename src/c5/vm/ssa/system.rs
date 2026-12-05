@@ -327,7 +327,7 @@ pub(super) fn call<H: Host>(
             let now = host.time();
             let out = arg(name, args, 0)?;
             if out != 0 {
-                mem.write_checked(out as usize, &now.to_le_bytes())?;
+                mem.write_checked(super::host_index(out), &now.to_le_bytes())?;
             }
             Ok(now)
         }
@@ -357,7 +357,7 @@ pub(super) fn call<H: Host>(
                 mem.set_errno(super::strtox::EINVAL);
                 return Ok(-1);
             };
-            let out = arg(name, args, 1)? as usize;
+            let out = super::host_index(arg(name, args, 1)?);
             mem.write_checked(out, &sec.to_le_bytes())?;
             let long = mem.target.long_width_bytes();
             mem.write_checked(out + 8, &nsec.to_le_bytes()[..long])?;
@@ -391,7 +391,7 @@ pub(super) fn call<H: Host>(
             )? as i32;
             let mut line = match arg(name, args, 0)? {
                 0 => Vec::new(),
-                s => mem.c_string(s as usize)?,
+                s => mem.c_string(super::host_index(s))?,
             };
             if !line.is_empty() {
                 line.extend_from_slice(b": ");

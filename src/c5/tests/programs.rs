@@ -9780,3 +9780,21 @@ fn an_allocation_past_the_memory_limit_returns_null() {
     let limited = crate::Vm::new(program).with_memory_limit(8 << 20);
     assert_eq!(limited.run().expect("run"), 3);
 }
+
+/// The interpreter converts a guest value to a host index through one rule:
+/// the value's 64 bits where the host's `usize` holds them, `usize::MAX`
+/// otherwise. On a 32-bit host an address past 4 GiB so stays out of range,
+/// and the bounds check that follows refuses it, rather than aliasing its
+/// low bits; on a 64-bit host the conversion is the plain one.
+#[test]
+fn a_guest_value_past_the_host_width_stays_out_of_range() {
+    use crate::c5::vm::{host_index, host_index_u64};
+    assert_eq!(host_index(0x10), 0x10);
+    assert_eq!(host_index(-1), usize::MAX);
+    let wide = 0x1_0000_0010_u64;
+    let held = usize::try_from(wide).unwrap_or(usize::MAX);
+    assert_eq!(host_index_u64(wide), held);
+    if usize::BITS == 32 {
+        assert_eq!(host_index_u64(wide), usize::MAX);
+    }
+}

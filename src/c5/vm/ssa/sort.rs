@@ -291,9 +291,9 @@ pub(super) fn call(
         let sort = name.starts_with("qsort");
         let first = usize::from(!sort);
         let (base, n, size) = (
-            a(first)? as usize,
-            a(first + 1)? as usize,
-            a(first + 2)? as usize,
+            super::host_index(a(first)?),
+            super::host_index(a(first + 1)?),
+            super::host_index(a(first + 2)?),
         );
         let mut cmp = Compare {
             call,
@@ -316,6 +316,6 @@ pub(super) fn call(
             }
             return Ok(0);
         }
-        Ok(search(mem, &mut cmp, a(0)? as usize, base, n, size)? as i64)
+        Ok(search(mem, &mut cmp, super::host_index(a(0)?), base, n, size)? as i64)
     })())
 }

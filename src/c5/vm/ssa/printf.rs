@@ -79,15 +79,15 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
         "sprintf" | "vsprintf" => {
             let mut text = out;
             text.push(0);
-            mem.write_checked(arg(name, args, 0)? as usize, &text)?;
+            mem.write_checked(super::host_index(arg(name, args, 0)?), &text)?;
         }
         // C99 7.19.6.5: at most n - 1 characters and a null character.
         "snprintf" | "vsnprintf" => {
-            let n = arg(name, args, 1)? as u64 as usize;
+            let n = super::host_index_u64(arg(name, args, 1)? as u64);
             if n > 0 {
                 let mut text = out[..out.len().min(n - 1)].to_vec();
                 text.push(0);
-                mem.write_checked(arg(name, args, 0)? as usize, &text)?;
+                mem.write_checked(super::host_index(arg(name, args, 0)?), &text)?;
             }
         }
         // msvcrt writes at most `n` characters, a null character only when
@@ -98,20 +98,20 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             if out.len() < n {
                 text.push(0);
             }
-            mem.write_checked(arg(name, args, 0)? as usize, &text)?;
+            mem.write_checked(super::host_index(arg(name, args, 0)?), &text)?;
             if out.len() > n {
                 return Ok(-1);
             }
         }
         "asprintf" | "vasprintf" => {
-            let strp = arg(name, args, 0)? as usize;
+            let strp = super::host_index(arg(name, args, 0)?);
             let buf = guest_alloc(mem, Some(out.len() as u64 + 1));
             if buf == 0 {
                 return Ok(-1);
             }
             let mut text = out;
             text.push(0);
-            mem.write_bytes(buf as usize, &text)?;
+            mem.write_bytes(super::host_index(buf), &text)?;
             mem.check_data_access(strp, 8, AccessKind::Write)?;
             mem.write_bytes(strp, &buf.to_le_bytes())?;
         }

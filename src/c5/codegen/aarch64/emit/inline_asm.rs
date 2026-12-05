@@ -2538,6 +2538,8 @@ fn lower_inline_asm(
     };
     let subst = |tok: &str| ops.macro_subst(tok);
     let subst: Option<crate::c5::asm::OperandSubst<'_>> = (!asm.basic).then_some(&subst);
+    let quoted = subst.and_then(|s| crate::c5::asm::subst_quoted_operands(&text, s));
+    let text = quoted.unwrap_or(text);
     let expansion = crate::c5::asm::expand_asm_macros(&text, 4, subst)?;
     (out.asm_warnings).extend(
         expansion

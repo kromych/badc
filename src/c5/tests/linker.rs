@@ -11128,6 +11128,57 @@ fn a_directive_name_inside_a_symbol_or_string_does_not_start_the_expansion() {
     }
 }
 
+/// In an extended template `%%` is `%` and an operand reference is
+/// substituted everywhere, strings included; basic asm takes no `%`
+/// processing (GCC's Extended Asm and Basic Asm). Each cell holds with and
+/// without a `.set` that starts the macro expansion, and the bytes are the
+/// ones clang emits: x86-64 `%%eax`, the `%%k1` opmask, `%k1` as operand 1's
+/// 32-bit register, AArch64 `%w1`, and `.ascii` data holding `%%`, `%k1` /
+/// `%w1` and `%c2`.
+#[test]
+fn an_extended_template_reads_percent_alike_whether_or_not_it_expands() {
+    use crate::c5::Target;
+    let x86_ext = r#"void f(int a, int b) { __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov %%eax, %%ecx\n kmovw %%k1, %%eax\n mov %k1, %%edx\n .ascii \"%%|%k1|%c2\"\n .popsection" : : "D"(a), "S"(b), "i"(5)); }"#;
+    let x86_basic = r#"void f(void) { __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov %eax, %ecx\n kmovw %k1, %eax\n .ascii \"%%|%k1\"\n .popsection"); }"#;
+    let a64_ext = r#"void f(long a, long v) { register long b __asm__("x5") = v; __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov w2, %w1\n .ascii \"%%|%w1|%c2\"\n .popsection" : : "r"(a), "r"(b), "i"(5)); }"#;
+    let a64_basic = r#"void f(void) { __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov w2, w5\n .ascii \"%%|%w1\"\n .popsection"); }"#;
+    // mov %eax, %ecx; kmovw %k1, %eax; mov %esi, %edx.
+    let x86_code: &[u8] = &[0x89, 0xc1, 0xc5, 0xf8, 0x93, 0xc1];
+    let x86_edx: &[u8] = &[0x89, 0xf2];
+    // mov w2, w5.
+    let a64_code: &[u8] = &[0xe2, 0x03, 0x05, 0x2a];
+    let cells: [(Target, &str, Vec<u8>); 4] = [
+        (
+            Target::LinuxX64,
+            x86_ext,
+            [x86_code, x86_edx, b"%|%esi|5"].concat(),
+        ),
+        (Target::LinuxX64, x86_basic, [x86_code, b"%%|%k1"].concat()),
+        (
+            Target::LinuxAarch64,
+            a64_ext,
+            [a64_code, b"%|w5|5"].concat(),
+        ),
+        (
+            Target::LinuxAarch64,
+            a64_basic,
+            [a64_code, b"%%|%w1"].concat(),
+        ),
+    ];
+    // The directives the expansion evaluates read `%%` as `%` as well: an
+    // `.ifc` and a register equate (`.set mk, %%k1`), each against clang.
+    let x86_eval = r#"void f(int a, int b) { __asm__ volatile(".pushsection .x,\"ax\"\n .ifc %%k1, %%k1\n .byte 1\n .endif\n .ifc %k1, %%k1\n .byte 2\n .endif\n .set mk, %%k1\n kmovw mk, %%eax\n .popsection" : : "D"(a), "S"(b)); }"#;
+    let got = emitted_section(x86_eval, Target::LinuxX64, false, ".x");
+    assert_eq!(got, [&[1u8][..], &x86_code[2..]].concat(), "{x86_eval}");
+    for (target, src, want) in &cells {
+        for set in ["", r#"".set gate, 1\n" "#] {
+            let c = src.replace("SET ", set);
+            let got = emitted_section(&c, *target, false, ".x");
+            assert_eq!(&got, want, "{target:?}: {c}");
+        }
+    }
+}
+
 #[test]
 fn file_scope_asm_numeric_labels_bind_per_definition() {
     // Numeric labels are redefinable: each `10:` is a new instance

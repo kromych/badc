@@ -1846,6 +1846,8 @@ fn prepare_template(
     };
     let subst = |tok: &str| macro_operand_subst(stmt, &op_reg, tok);
     let subst: Option<crate::c5::asm::OperandSubst<'_>> = (!asm.basic).then_some(&subst);
+    let quoted = subst.and_then(|s| crate::c5::asm::subst_quoted_operands(text, s));
+    let text = quoted.as_deref().unwrap_or(text);
     let expansion = match crate::c5::asm::expand_asm_macros(text, 4, subst) {
         Ok(e) => e,
         Err(m) => return fail(m),

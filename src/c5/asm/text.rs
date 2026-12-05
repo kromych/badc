@@ -395,6 +395,23 @@ pub(crate) fn quoted_run(b: &[u8], start: usize) -> (usize, bool) {
     (i, false)
 }
 
+/// The runs of `text` in order, each with whether it is a double-quoted run
+/// ([`quoted_run`]) or the text between two.
+pub(crate) fn asm_text_runs(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let b = text.as_bytes();
+    let mut i = 0;
+    core::iter::from_fn(move || {
+        let start = i;
+        let quoted = *b.get(i)? == b'"';
+        i = if quoted {
+            quoted_run(b, i).0
+        } else {
+            text[i..].find('"').map_or(b.len(), |p| i + p)
+        };
+        Some((&text[start..i], quoted))
+    })
+}
+
 /// The first `needle` in `s` outside double-quoted runs.
 pub(crate) fn find_unquoted_byte(s: &str, needle: u8) -> Option<usize> {
     let b = s.as_bytes();

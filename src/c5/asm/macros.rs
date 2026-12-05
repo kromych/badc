@@ -120,6 +120,41 @@ const EXPANDED_DIRECTIVES: &[&str] = &[
     ".warning",
 ];
 
+/// The directives whose operands the expansion evaluates, not passes on.
+const EVALUATED_DIRECTIVES: &[&str] = &[
+    ".rept",
+    ".rep",
+    ".inst",
+    ".inst.n",
+    ".inst.w",
+    ".equ",
+    ".set",
+    ".equiv",
+    ".if",
+    ".ifeq",
+    ".ifne",
+    ".ifgt",
+    ".iflt",
+    ".ifge",
+    ".ifle",
+    ".ifc",
+    ".ifnc",
+    ".ifb",
+    ".ifnb",
+    ".ifdef",
+    ".ifndef",
+    ".ifnotdef",
+    ".elseif",
+    ".error",
+    ".warning",
+];
+
+/// Whether the expansion evaluates the operands of the statement `tok rest`:
+/// one of [`EVALUATED_DIRECTIVES`] or a `name = expr` assignment.
+fn evaluates(tok: &str, rest: &str) -> bool {
+    EVALUATED_DIRECTIVES.contains(&tok) || split_assignment(tok, rest).is_some()
+}
+
 /// Whether a statement of `text`, its labels aside, is one the expansion
 /// acts on: it starts with one of [`EXPANDED_DIRECTIVES`], defines a `.req`
 /// alias, or is a `name = expr` assignment. A directive's name elsewhere --
@@ -152,6 +187,7 @@ fn expand_macros(
             .unzip();
     let mut st = ExpandState {
         keep_sets,
+        extended: subst.is_some(),
         exported: asm_exported_names(&stmts),
         forward_set: forward_set_names(&stmts),
         ..Default::default()
@@ -176,6 +212,9 @@ struct ExpandState {
     equ: alloc::collections::BTreeMap<alloc::string::String, i64>,
     aliases: alloc::collections::BTreeMap<alloc::string::String, alloc::string::String>,
     altmacro: bool,
+    /// Whether the text is an extended-asm template, whose `%%` is `%` to
+    /// the directives the expansion evaluates.
+    extended: bool,
     /// Whether every folded assignment is re-emitted, which the file-scope
     /// stream takes and a function body's does not.
     keep_sets: bool,
@@ -407,6 +446,17 @@ fn expand_statements(
                 (&tok[..p], &s[p..])
             }
             _ => (tok, rest),
+        };
+        // A statement the expansion evaluates reads an extended template as
+        // GCC outputs it, `%%` as `%`; the text it passes on stays a template
+        // for the parser.
+        let (raw, output);
+        raw = rest;
+        let rest = if st.extended && rest.contains("%%") && evaluates(tok, rest) {
+            output = rest.replace("%%", "%");
+            output.as_str()
+        } else {
+            rest
         };
         // Conditional directives are tracked whether or not the enclosing
         // branch emits, so nesting stays balanced across dead branches.
@@ -641,7 +691,12 @@ fn expand_statements(
                         st.equ.insert(key.clone(), v);
                         st.keep_exported_set(&key, v, out);
                     }
-                    None if bind_register_equate(&key, expr, st) => {}
+                    None if bind_register_equate(
+                        &key,
+                        expr,
+                        split_sym_comma(raw).map_or(expr, |(_, e)| e),
+                        st,
+                    ) => {}
                     // A value the expander cannot fold names a symbol or reads
                     // the location counter; neither is known before layout, so
                     // pass it through for the section parser.
@@ -681,6 +736,8 @@ fn expand_statements(
                 // locations is rewritten to `.set` for the section parser.
                 if let Some((aname, aexpr)) = split_assignment(tok, rest) {
                     let aexpr = aexpr.trim();
+                    let raw_expr = split_assignment(tok, raw).map(|(_, e)| e);
+                    let raw_expr = raw_expr.as_deref().map_or(aexpr, str::trim);
                     st.defined.insert(alloc::string::String::from(aname));
                     let table = &st.equ;
                     match eval_asm_expr_with_labels(aexpr, &|t| table.get(t).copied()) {
@@ -688,7 +745,7 @@ fn expand_statements(
                             st.equ.insert(alloc::string::String::from(aname), v);
                             st.keep_exported_set(aname, v, out);
                         }
-                        None if bind_register_equate(aname, aexpr, st) => {}
+                        None if bind_register_equate(aname, aexpr, raw_expr, st) => {}
                         None => {
                             out.push_str(&alloc::format!(".set {aname}, {aexpr}\n"));
                         }
@@ -767,10 +824,11 @@ fn split_assignment<'a>(tok: &'a str, rest: &str) -> Option<(&'a str, alloc::str
 }
 
 /// `name = %reg` / `.set name, %reg`: the register equate, the same
-/// binding `name .req reg` makes. Records the alias and reports that the
-/// assignment defined no symbol; a value that is neither a register name nor
-/// an established alias leaves the assignment for the section parser.
-fn bind_register_equate(name: &str, expr: &str, st: &mut ExpandState) -> bool {
+/// binding `name .req reg` makes. Records the alias, spelled as `raw`, the
+/// value as the template writes it, and reports that the assignment defined
+/// no symbol; a value that is neither a register name nor an established
+/// alias leaves the assignment for the section parser.
+fn bind_register_equate(name: &str, expr: &str, raw: &str, st: &mut ExpandState) -> bool {
     let reg = match st.aliases.get(expr) {
         Some(r) => r.clone(),
         None => {
@@ -778,7 +836,9 @@ fn bind_register_equate(name: &str, expr: &str, st: &mut ExpandState) -> bool {
             if bare.is_empty() || !bare.bytes().all(|c| c.is_ascii_alphanumeric()) {
                 return false;
             }
-            alloc::string::String::from(expr)
+            // The alias substitutes into text the parser reads, so it keeps
+            // the template's spelling.
+            alloc::string::String::from(raw)
         }
     };
     st.aliases.insert(alloc::string::String::from(name), reg);
@@ -1190,21 +1250,62 @@ fn subst_params(
     out
 }
 
-/// Substitute operand references (`%0` / `%w0` / `%c0`) with the text `subst`
-/// yields; `%%` is a literal percent. An unresolved reference stays a bare `%`,
-/// which the downstream parser rejects rather than mis-encodes.
-fn subst_asm_operands(
-    text: &str,
-    subst: &dyn Fn(&str) -> Option<alloc::string::String>,
-) -> alloc::string::String {
+/// Substitute the operand references (`%0` / `%w0` / `%c0`) of an extended
+/// template's text outside its double-quoted runs with the text `subst`
+/// yields. The result stays a template for the parser, which reads `%%` as a
+/// literal percent: `%%` and a reference `subst` does not resolve are kept
+/// as written. The quoted runs are left to [`subst_quoted_operands`].
+fn subst_asm_operands(text: &str, subst: OperandSubst<'_>) -> alloc::string::String {
     let mut out = alloc::string::String::with_capacity(text.len());
+    for (run, quoted) in asm_text_runs(text) {
+        if quoted {
+            out.push_str(run);
+        } else {
+            subst_operand_refs(run, subst, false, &mut out);
+        }
+    }
+    out
+}
+
+/// An extended template's double-quoted runs, string data and quoted symbol
+/// names, as GCC outputs the template (Extended Asm): `%%` is `%`, and an
+/// operand reference `subst` resolves is its text, inside strings as
+/// elsewhere. No later pass reads a quoted run as a template, so every
+/// extended template takes this, expanded or not. `None` when no run holds
+/// a `%`.
+pub(crate) fn subst_quoted_operands(
+    text: &str,
+    subst: OperandSubst<'_>,
+) -> Option<alloc::string::String> {
+    if !asm_text_runs(text).any(|(run, quoted)| quoted && run.contains('%')) {
+        return None;
+    }
+    let mut out = alloc::string::String::with_capacity(text.len());
+    for (run, quoted) in asm_text_runs(text) {
+        if quoted {
+            subst_operand_refs(run, subst, true, &mut out);
+        } else {
+            out.push_str(run);
+        }
+    }
+    Some(out)
+}
+
+/// Write `text` to `out` with each operand reference `subst` resolves
+/// replaced by its text; `%%` becomes `%` when `collapse`, else stays.
+fn subst_operand_refs(
+    text: &str,
+    subst: OperandSubst<'_>,
+    collapse: bool,
+    out: &mut alloc::string::String,
+) {
     let mut rest = text;
     while let Some(pos) = rest.find('%') {
         out.push_str(&rest[..pos]);
         let after = &rest[pos + 1..];
         let ab = after.as_bytes();
         if ab.first() == Some(&b'%') {
-            out.push('%');
+            out.push_str(if collapse { "%" } else { "%%" });
             rest = &after[1..];
             continue;
         }
@@ -1228,7 +1329,6 @@ fn subst_asm_operands(
         rest = after;
     }
     out.push_str(rest);
-    out
 }
 
 /// Split a macro invocation's arguments: commas separate; whitespace

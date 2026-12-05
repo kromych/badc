@@ -580,12 +580,34 @@ Disassembly of section .text:
                	pushq	%rbx
                	xorl	%eax, %eax
                	imulq	$0xd, %rax, %rsi
-               	imulq	$0x24924925, %rax, %rcx # imm = 0x24924925
-               	shrq	$0x20, %rcx
-               	addq	%rsi, %rcx
-               	andq	$0x7, %rcx
-               	movb	%cl, 0xf8(%rsp,%rax)
-               	incq	%rax
+               	imulq	$0x24924925, %rax, %rdx # imm = 0x24924925
+               	shrq	$0x20, %rdx
+               	addq	%rsi, %rdx
+               	andq	$0x7, %rdx
+               	movb	%dl, 0xf8(%rsp,%rax)
+               	leaq	0x1(%rax), %rdx
+               	imulq	$0xd, %rdx, %rsi
+               	imulq	$0x24924925, %rdx, %rdx # imm = 0x24924925
+               	shrq	$0x20, %rdx
+               	addq	%rsi, %rdx
+               	andq	$0x7, %rdx
+               	movb	%dl, 0xf9(%rsp,%rax)
+               	leaq	0x2(%rax), %rdx
+               	imulq	$0xd, %rdx, %rsi
+               	imulq	$0x24924925, %rdx, %rdx # imm = 0x24924925
+               	shrq	$0x20, %rdx
+               	addq	%rsi, %rdx
+               	andq	$0x7, %rdx
+               	movb	%dl, 0xfa(%rsp,%rax)
+               	leaq	0x3(%rax), %rdx
+               	imulq	$0xd, %rdx, %rsi
+               	imulq	$0x24924925, %rdx, %rdx # imm = 0x24924925
+               	shrq	$0x20, %rdx
+               	addq	%rsi, %rdx
+               	andq	$0x7, %rdx
+               	movb	%dl, 0xfb(%rsp,%rax)
+               	addq	$0x4, %rax
+               	nopw	(%rax,%rax)
                	cmpl	$0xc8, %eax
                	jl	<addr>
                	movq	$0x1234567, 0xa0(%rsp)  # imm = 0x1234567

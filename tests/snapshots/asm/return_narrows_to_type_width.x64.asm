@@ -25,42 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<uret>:
-               	movl	$0x92000007, %eax       # imm = 0x92000007
-               	retq
-
-<sret>:
-               	movq	$-0x80000000, %rax      # imm = 0x80000000
-               	retq
-
-<hret>:
-               	movl	$0xffff, %eax           # imm = 0xFFFF
-               	retq
-
 <main>:
-               	pushq	%rax
-               	movl	$0x7, %edi
-               	callq	<addr>
-               	cmpl	$0x92000007, %eax       # imm = 0x92000007
-               	je	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x80000000, %edi       # imm = 0x80000000
-               	callq	<addr>
-               	cmpl	$0x80000000, %eax       # imm = 0x80000000
-               	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x1ffff, %edi          # imm = 0x1FFFF
-               	callq	<addr>
-               	andq	$0xffff, %rax           # imm = 0xFFFF
-               	cmpl	$0xffff, %eax           # imm = 0xFFFF
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

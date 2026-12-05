@@ -41,6 +41,8 @@ impl<'a> Walker<'a> {
                     GloAddr::Resolved(off) => Ok(b.imm_data(off)),
                 }
             }
+        } else if let Some(index) = bound_later(self.symbols, *sym, *class) {
+            Ok(b.imm_ext_code(index))
         } else if *class == Token::Fun as i64 || binding_defined_here(self.symbols, *sym, *class) {
             // A sys trampoline's `val` is filled in after the Ident
             // node snapshotted 0, so the live value comes off the
@@ -151,6 +153,8 @@ impl<'a> Walker<'a> {
             };
             let kind = load_kind_for(ty, self.target);
             Ok(b.load_vol(addr, kind, vol))
+        } else if let Some(index) = bound_later(self.symbols, _sym, class) {
+            Ok(b.imm_ext_code(index))
         } else if class == Token::Fun as i64 {
             if val == 0 {
                 Ok(b.imm_code_extern(_sym))

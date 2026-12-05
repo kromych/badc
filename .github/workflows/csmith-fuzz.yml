@@ -66,6 +66,10 @@ jobs:
     timeout-minutes: 120
     env:
       CSMITH_COMMIT: 0cdc710315cfee9035e22ef4363ca479270d1934
+      # That commit's archive on the vendor-deps release
+      # (scripts/vendor_deps/README.md).
+      CSMITH_ASSET: csmith-20260302-0cdc7103.tar.gz
+      CSMITH_SHA256: d4d34820a910e7ab8a5e5978cc4ccf1c7687f6bc4ed1e3731a7338e38e0ba9a5
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -92,8 +96,10 @@ jobs:
         if: steps.csmith24.outputs.cache-hit != 'true'
         run: |
           src="$RUNNER_TEMP/csmith"
-          git clone https://github.com/csmith-project/csmith "$src"
-          git -C "$src" checkout --detach "$CSMITH_COMMIT"
+          python3 scripts/vendor_deps/_fetch.py vendor-deps-v1 "$CSMITH_ASSET" \
+            "$CSMITH_SHA256" "$RUNNER_TEMP/csmith.tar.gz"
+          mkdir -p "$src"
+          tar -xzf "$RUNNER_TEMP/csmith.tar.gz" -C "$src" --strip-components=1
           cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$HOME/csmith-2.4.0"
           cmake --build "$src/build" -j "$(nproc)"
@@ -139,6 +145,16 @@ jobs:
               $publish || status=1
           done
           exit $status
+      - name: generated shapes
+        # The constructs csmith does not emit, 200 programs of each from a
+        # seed that moves with the run. A mismatch fails the step and its
+        # program is published with the run's cases.
+        if: ${{ !cancelled() }}
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          python3 scripts/shape_fuzz.py --badc target/release/badc-full \
+            --seed "$((RUN * 1000))" --count 200 --keep fuzz-cases/shapes
       - name: publish the run's cases and reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

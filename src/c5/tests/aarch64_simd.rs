@@ -1132,8 +1132,9 @@ fn the_lane_indexed_forms_are_by_element_rows() {
 /// The dot products and the FEAT_I8MM mixed-sign and matrix products are
 /// rows: over seeded lanes the interpreter's results hash to the
 /// hardware's (the I8MM fixture's on hardware that has it, which the M1
-/// host lacks), and each is one instruction under -O, a lane form naming
-/// its 4-byte group.
+/// host lacks; the interpreter implements the feature, so the fixture does
+/// not ask the system), and each is one instruction under -O, a lane form
+/// naming its 4-byte group.
 #[cfg(feature = "linker")]
 #[test]
 fn the_dot_products_are_rows() {
@@ -1141,7 +1142,10 @@ fn the_dot_products_are_rows() {
         "arm_neon_dot_products_on_seeded_lanes.c",
         "arm_neon_i8mm_dot_and_matrix_products.c",
     ] {
-        let src = super::load_fixture(fixture);
+        let src = format!(
+            "#define ASSUME_FEAT_I8MM 1\n{}",
+            super::load_fixture(fixture)
+        );
         let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
         let rc = super::Vm::new(program).run().expect("interpreted run");
         assert_eq!(rc, 0, "{fixture}");

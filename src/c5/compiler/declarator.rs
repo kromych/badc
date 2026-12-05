@@ -29,9 +29,9 @@ use super::super::diag::Code;
 use alloc::format;
 
 use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
-use super::types::{add_ptr_level, is_decl_modifier};
+use super::types::is_decl_modifier;
 
 /// One derivation an abstract declarator spells (C99 6.7.6).
 pub(super) enum Derivation {
@@ -141,7 +141,7 @@ impl Compiler {
                 None
             };
             // A type attribute among them applies to the return type.
-            let ret = lbt + ret_ptr_levels * Ty::Ptr as i64;
+            let ret = self.ptr_levels(lbt, ret_ptr_levels);
             let ret = self.apply_function_declarator_attributes(ret)?;
             let f = super::locals::BlockFunction {
                 ret: super::redeclaration::Spelled {
@@ -480,6 +480,23 @@ impl Compiler {
         (elem, stores)
     }
 
+    /// [`Self::parse_declarator`] for a declaration, a member or a typedef,
+    /// whose declarator names what it declares (C17 6.7.6p1; the abstract
+    /// form is a type name's and a parameter's, 6.7.7).
+    pub(super) fn parse_named_declarator(
+        &mut self,
+        base: i64,
+    ) -> Result<(usize, i64, i64, bool), C5Error> {
+        let declared = self.parse_declarator(base)?;
+        match declared.0 {
+            usize::MAX => Err(self.compile_err(
+                Code::SYNTAX,
+                "identifier expected in declaration (the declarator names nothing)",
+            )),
+            _ => Ok(declared),
+        }
+    }
+
     /// Parse a declarator over `base`. Returns the symbol it declares
     /// (`usize::MAX` for an abstract one), its type (the element type for
     /// an array), its outermost array count (0 for no array, -1 for `[]`
@@ -510,6 +527,393 @@ impl Compiler {
     /// applied to `base`, a function adjusted to a pointer included.
     fn parse_declarator_levels(&mut self, base: i64) -> Result<(usize, i64, i64, i64), C5Error> {
         self.with_nesting("declarator", |c| c.parse_declarator_inner(base))
+    }
+
+    /// A declarator that opens a group, `( declarator )`: a function
+    /// pointer `RET (*Name)(args)`, nested or abstract. `ty` is the type
+    /// this frame's pointers gave the base; `own_levels` and `path_levels`
+    /// count those pointers and the enclosing frames' with them.
+    fn parse_declarator_group(
+        &mut self,
+        ty: i64,
+        param_ctx: bool,
+        (entity_start, own_levels, path_levels): (bool, i64, i64),
+    ) -> Result<(usize, i64, i64, i64), C5Error> {
+        self.next()?; // consume the outer `(`
+        let outer_ty_before_inner = ty;
+        // The group's suffixes derive from this frame's type before its
+        // content does (C99 6.7.5p4): an array typedef no derivation
+        // took yet is the operand of the first.
+        let base_array_open = !self.pending.base_array_taken;
+        // Discard any stale marker, then read what this recursion's
+        // subtree produced: true when an inner group already fixed
+        // the identifier's fn-pointer lineage, so this frame's
+        // pointer levels describe the return type instead.
+        core::mem::take(&mut self.pending.fn_ptr_group_resolved);
+        self.pending.declarator_in_group = true;
+        self.pending.declarator_path_levels = path_levels;
+        let frame_conv = self.pending.group_conv.take();
+        let (idx, mut inner_ty, inner_array_size, inner_ptr_levels) =
+            self.parse_declarator_levels(ty)?;
+        let mut inner_conv = core::mem::replace(&mut self.pending.group_conv, frame_conv);
+        let inner_resolved = core::mem::take(&mut self.pending.fn_ptr_group_resolved);
+        // Pending count right after the inner declarator: a fn-pointer
+        // typedef base seeded it and the inner leading `*`s added to
+        // it. Captured here because the signature parses below drain
+        // the pending carriers per parameter.
+        let prior_pending_fpi = self.pending.fn_ptr_indirection.unwrap_or(0);
+        // The pointer levels the group spells, nested groups' included,
+        // are the derefs from the variable's value to the function
+        // pointer, plus 1 (`T (*name)(args)`: 1, `T (**name)(args)`: 2).
+        // The nested declarator counts them: a pointer to an array
+        // re-encodes the tag, so its difference from the base does not.
+        // Whether the group is a function pointer is known only after
+        // its suffixes: `(args)` makes one, `[N]` a pointer to an array.
+        let mut group_levels = inner_ptr_levels;
+        // The inner declarator stops on `(` when the group holds the
+        // entity's own parameter list: `foo` in `void (*foo(args1))(args2)`
+        // or `int (*foo(args1))[3]` is a function, and the group's
+        // suffixes derive the type its result points to. The params go
+        // to `self.pending.fn_params` so `run_compile` binds `foo` as
+        // `Token::Fun` and parses the body that follows.
+        let mut own_sig = false;
+        if self.lex.tk == '(' {
+            self.next()?;
+            // parse_function_params consumes the matching `)`,
+            // so on return we're already past the inner args1.
+            let params = self.parse_function_params()?;
+            self.pending.fn_params = Some(params);
+            self.pending.fn_own_sig = true;
+            self.pending.fn_chain_levels = 0;
+            self.pending.fn_chain_array_levels = 0;
+            self.pending.fn_base_levels = path_levels + inner_ptr_levels;
+            own_sig = true;
+        }
+        if self.lex.tk != ')' {
+            return Err(self.compile_err(Code::SYNTAX, "close paren expected in nested declarator"));
+        }
+        self.next()?;
+        // C99 6.7.5p6: a parenthesised declarator `(D)` is
+        // equivalent to `D`. When the inner is a plain
+        // identifier with no `*` and no fn-pointer signature
+        // got consumed already, the parens are redundant and
+        // must NOT promote a following `(args)` to a function-
+        // pointer or a following `[N]` to a pointer-to-array.
+        // Return immediately so the dispatch in `run_compile`
+        // parses `(args)` as a regular function signature on
+        // the identifier, and take a following `[N]` as the
+        // identifier's own bounds.
+        // In parameter position a `(name)(args)` shape is a
+        // function-typed parameter that decays to a pointer to
+        // function (C99 6.7.5.3p8), so it must fall through to the
+        // function-signature handling below rather than return the
+        // bare identifier for `run_compile` to treat as a function
+        // definition.
+        let redundant = !own_sig && inner_ptr_levels == 0 && idx != usize::MAX;
+        if redundant && !param_ctx && self.lex.tk == '(' {
+            // The group's convention names the signature the caller parses.
+            let outer = if entity_start {
+                self.pending.attrs.call_conv
+            } else {
+                self.pending.group_conv
+            };
+            let conv = self.add_conv(outer, inner_conv)?;
+            if entity_start {
+                self.pending.attrs.call_conv = conv;
+            } else {
+                self.pending.group_conv = conv;
+            }
+            return Ok((idx, inner_ty, inner_array_size, own_levels + group_levels));
+        }
+        if redundant && self.lex.tk == Token::Brak {
+            if inner_array_size == 0 {
+                return self.parse_declarator_bounds(idx, inner_ty, param_ctx, own_levels, true);
+            }
+            // TODO: bounds after a parenthesized variable-length array.
+            if inner_array_size == super::VLA_ARRAY_SIZE {
+                return Err(self.compile_err(
+                    Code::UNSUPPORTED,
+                    "bounds after a parenthesized variable-length array are not supported",
+                ));
+            }
+            // `(x[2])[3]`: the bounds follow the group's own, a deferred
+            // outer one recorded by its placeholder, and precede an
+            // array typedef base's, which the group took (C99 6.7.7p3).
+            let mut dims = core::mem::take(&mut self.symbols[idx].array_dims);
+            if dims.is_empty() {
+                dims.push(inner_array_size.max(0));
+            }
+            let typedef_dims = if base_array_open && self.pending.typedef_base_array_size > 0 {
+                self.typedef_base_dims().len()
+            } else {
+                0
+            };
+            let at = dims.len().saturating_sub(typedef_dims).max(1);
+            let inner = self.parse_inner_bounds(param_ctx)?;
+            let mut array_size = inner_array_size;
+            if array_size > 0 {
+                array_size *= inner.iter().product::<i64>();
+            }
+            dims.splice(at..at, inner);
+            if dims.len() >= 2 {
+                self.symbols[idx].inner_array_size = dims[1];
+                self.symbols[idx].array_dims = dims;
+            }
+            return Ok((idx, inner_ty, array_size, own_levels));
+        }
+        // Trailing decorations on the parenthesised group: a
+        // signature makes a pointer to a function (`(*pf)(args)`),
+        // bounds a pointer to an array (`(*p)[N]`), whose
+        // dimensions fold into the aggregate-backed pointee below.
+        let mut pointee_dims: alloc::vec::Vec<i64> = alloc::vec::Vec::new();
+        // C99 6.7.5.2p2: at block scope the outermost pointee bound may
+        // be variable (`T (*p)[n]`), the pointer's type variably modified;
+        // a parameter's bound is evaluated on entry (6.9.1p10).
+        // A block-scope pointee's variable bounds, by position.
+        let mut vm_dims: alloc::vec::Vec<(usize, super::super::ast::ExprId)> =
+            alloc::vec::Vec::new();
+        // Each variable bound of a parameter's pointee, by position, with
+        // the size expression a definition evaluates on entry.
+        let mut vm_params: alloc::vec::Vec<(usize, Option<super::function::ParamSize>)> =
+            alloc::vec::Vec::new();
+        let mut after_sig = false;
+        loop {
+            if self.lex.tk == '(' {
+                if !pointee_dims.is_empty() {
+                    return Err(self.compile_err(Code::INVALID_DECLARATION, "array of functions"));
+                }
+                self.next()?;
+                // Capture the pointee signature's prototype on the
+                // first function-signature paren so a fn-pointer
+                // declarator records its callee's variadic-ness and
+                // named-parameter count. A later signature -- past
+                // the entity's own, in this frame or an inner one --
+                // is the function type a result points to.
+                if !self.pending.fn_own_sig {
+                    // Capture the pointee signature's parameter types (not
+                    // just the count) so an indirect call through the
+                    // pointer narrows each argument to its declared
+                    // parameter type instead of applying the default
+                    // argument promotions. parse_function_params binds
+                    // each named parameter as a Loc symbol; restore the
+                    // shadowed bindings since a fn-pointer declarator has
+                    // no body to scope them.
+                    let saved_proto = self.pending.parsing_fn_ptr_proto;
+                    self.pending.parsing_fn_ptr_proto = true;
+                    let pp = self.parse_function_params()?;
+                    self.pending.parsing_fn_ptr_proto = saved_proto;
+                    for &pidx in &pp.indices {
+                        Self::restore_shadowed_symbol(&mut self.symbols[pidx]);
+                    }
+                    let conv = inner_conv.take();
+                    self.pending.fn_ptr_type = Some(crate::c5::symbol::FnType {
+                        params: pp.fn_params(),
+                        conv: conv.unwrap_or_default(),
+                        conv_named: conv.is_some(),
+                        ret: None,
+                    });
+                    self.pending.fn_own_sig = true;
+                    self.pending.fn_chain_levels = inner_ptr_levels;
+                    self.pending.fn_chain_array_levels = 0;
+                } else {
+                    // A later signature is the function type the
+                    // previous one's result points to.
+                    let saved_proto = self.pending.parsing_fn_ptr_proto;
+                    self.pending.parsing_fn_ptr_proto = true;
+                    let pp = self.parse_function_params()?;
+                    self.pending.parsing_fn_ptr_proto = saved_proto;
+                    for &pidx in &pp.indices {
+                        Self::restore_shadowed_symbol(&mut self.symbols[pidx]);
+                    }
+                    let depth = inner_ptr_levels - self.pending.fn_chain_levels
+                        + core::mem::take(&mut self.pending.fn_chain_array_levels);
+                    self.pending.fn_chain_levels = inner_ptr_levels;
+                    let conv = inner_conv.take();
+                    let f = crate::c5::symbol::FnType {
+                        params: pp.fn_params(),
+                        conv: conv.unwrap_or_default(),
+                        conv_named: conv.is_some(),
+                        ret: None,
+                    };
+                    self.pending.fn_ret_chain.push((f, depth));
+                }
+                self.pending.fn_base_levels = path_levels;
+                after_sig = true;
+            } else if self.lex.tk == Token::Brak {
+                // C99 6.7.5.3p1: a result is no array; the entity's
+                // own list with `*`s before it returns a pointer.
+                if after_sig || (own_sig && inner_ptr_levels == 0) {
+                    return Err(
+                        self.compile_err(Code::INVALID_DECLARATION, "function returning an array")
+                    );
+                }
+                self.next()?;
+                if self.lex.tk == ']' {
+                    self.next()?;
+                    // `T (*p)[]` -- pointer to an incomplete array,
+                    // whose unspecified bound (C99 6.7.5.2p4) is the
+                    // negative sentinel `array_agg_type` keeps.
+                    pointee_dims.push(-1);
+                } else {
+                    let vm = self.pending.vla_allowed || param_ctx;
+                    let m = if vm {
+                        self.with_const_object_fold_masked(|c| c.try_parse_constant_dim())?
+                    } else {
+                        Some(self.parse_constant_int()?)
+                    };
+                    let Some(m) = m else {
+                        if param_ctx {
+                            let size = self.parse_param_array_size()?;
+                            self.accept(']')?;
+                            vm_params.push((pointee_dims.len(), size));
+                            pointee_dims.push(-1);
+                            continue;
+                        }
+                        let dim = self.parse_vla_bound()?;
+                        vm_dims.push((pointee_dims.len(), dim));
+                        pointee_dims.push(-1);
+                        self.accept(']')?;
+                        continue;
+                    };
+                    if m < 0 {
+                        return Err(self.compile_err(
+                            Code::INVALID_DECLARATION,
+                            format!("array dimension must be positive (got {m})"),
+                        ));
+                    }
+                    // `T (*p)[0]` -- a GNU C zero-length array pointee:
+                    // a complete type of zero size. The 0 dimension
+                    // rides into the aggregate tag so `sizeof(*p)`
+                    // folds to 0.
+                    pointee_dims.push(m);
+                    self.accept(']')?;
+                }
+            } else {
+                break;
+            }
+        }
+        // Now the shape is fully known. Only expose the
+        // fn-pointer lineage if a function signature actually
+        // appeared in the declarator; pointer-to-array shapes
+        // share the parenthesised form but must NOT be
+        // tagged as fn-ptr lineage (otherwise the unary `*`
+        // handler treats `*p` on `T (*p)[N]` as the fn-ptr
+        // decay no-op and the row deref never fires).
+        if after_sig && inner_ptr_levels > 0 {
+            if inner_resolved {
+                // An inner group already fixed the identifier's
+                // lineage; the levels above it belong to the return
+                // type. The outermost signature frame writes last,
+                // recording the whole return-side chain.
+                self.pending.fn_ptr_ret_indirection = inner_ptr_levels - prior_pending_fpi;
+            } else {
+                // The innermost signature frame fixes the lineage:
+                // the levels between the identifier and this
+                // signature are the derefs from the variable's
+                // value down to the fn-pointer rvalue, plus 1. A
+                // pending count above that came from a fn-pointer
+                // typedef base (`fn_t (*tp)(int)`), whose lineage
+                // is the return type's.
+                if prior_pending_fpi > inner_ptr_levels {
+                    self.pending.fn_ptr_ret_indirection = prior_pending_fpi - inner_ptr_levels;
+                }
+                self.pending.fn_ptr_indirection = Some(inner_ptr_levels);
+            }
+            self.pending.fn_ptr_group_resolved = true;
+        } else if (own_sig || after_sig) && inner_ptr_levels == 0 && param_ctx {
+            // `RET (name)(args)` parameter: the function type decays
+            // to a pointer to function, the same encoding as
+            // `RET (*name)(args)` (one indirection level).
+            inner_ty = self.ptr_level(inner_ty);
+            group_levels += 1;
+            self.pending.fn_ptr_indirection = Some(1);
+            self.pending.fn_ptr_group_resolved = true;
+        }
+        if !pointee_dims.is_empty() && !after_sig && inner_ptr_levels > 0 {
+            // Pointer-to-array shape `T (*p)[M1]...[Mn]`: fold
+            // the pointee dimensions into the aggregate-backed
+            // tag, one pointer level per inner `*`. Also covers
+            // the abstract form `T (*)[N]` (no symbol) and a
+            // function's result (`T (*f(void))[N]`). An array
+            // typedef base adds its bounds inside these.
+            if base_array_open && self.typedef_base_sized() {
+                pointee_dims.extend(self.typedef_base_dims());
+            } else if base_array_open && self.typedef_base_incomplete() {
+                return Err(self.unknown_size_element_err());
+            }
+            let var_at: alloc::vec::Vec<usize> = (vm_params.iter().map(|&(at, _)| at))
+                .chain(vm_dims.iter().map(|&(at, _)| at))
+                .collect();
+            let variable = |i: usize| var_at.contains(&i);
+            let checked: alloc::vec::Vec<i64> = (pointee_dims.iter().enumerate())
+                .map(|(i, &d)| if variable(i) { 1 } else { d })
+                .collect();
+            self.require_complete_elements(outer_ty_before_inner, &checked)?;
+            self.pending.fn_chain_array_levels += pointee_dims.len() as i64;
+            // A variable bound below the outermost leaves every array
+            // from it outward of a size the declaration does not fix: a
+            // variable-length array of unspecified size (C99 6.7.5.2p4),
+            // which the definition replaces on entry.
+            let deep = (vm_params.iter().map(|&(at, _)| at).max()).filter(|&at| at > 0);
+            if !var_at.is_empty() && checked.iter().skip(1).any(|&d| d < 0)
+                || deep.is_some() && checked.contains(&-1)
+            {
+                return Err(self.compile_err(
+                    Code::UNSUPPORTED,
+                    "an array of unknown size of variable-length arrays is not supported",
+                ));
+            }
+            let pointee = match deep {
+                Some(_) => {
+                    let variable: alloc::vec::Vec<bool> =
+                        (0..pointee_dims.len()).map(variable).collect();
+                    self.unspecified_vla_type(outer_ty_before_inner, &pointee_dims, &variable)?
+                }
+                // A block-scope pointee's types take their sizes where the
+                // declaration is reached.
+                None if !vm_dims.is_empty() => {
+                    let bounds: alloc::vec::Vec<VlaBound> = (pointee_dims.iter().enumerate())
+                        .map(|(i, &d)| match vm_dims.iter().find(|&&(at, _)| at == i) {
+                            Some(&(_, e)) => Err(e),
+                            None => Ok(d),
+                        })
+                        .collect();
+                    let (t, stores) = self.vla_inner_type(outer_ty_before_inner, &bounds);
+                    self.pending.vm_bound_stores.extend(stores);
+                    t
+                }
+                None => self.array_agg_type(outer_ty_before_inner, &pointee_dims),
+            };
+            // A definition evaluates each variable bound on entry, in
+            // order, the first one's size carrying the shape.
+            let sizes: Option<alloc::vec::Vec<_>> = core::mem::take(&mut vm_params)
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect();
+            if let Some(mut sizes) = sizes.filter(|s| !s.is_empty() && idx != usize::MAX) {
+                let mut size = sizes.remove(0);
+                let dims = (pointee_dims.iter().enumerate())
+                    .map(|(i, &d)| (!variable(i)).then_some(d))
+                    .collect();
+                for more in &sizes {
+                    size.outer_names.extend(&more.outer_names);
+                }
+                size.vm = Some(super::function::VmParam {
+                    sym: idx,
+                    base: outer_ty_before_inner,
+                    dims,
+                    more: sizes.iter().map(|s| s.at.clone()).collect(),
+                    levels: inner_ptr_levels,
+                });
+                self.param_sizes.push(size);
+            }
+            inner_ty = (self.ptr_levels(pointee, inner_ptr_levels))
+                | super::types::ptr_quals_over_array(
+                    inner_ty,
+                    super::types::ptr_depth_of(outer_ty_before_inner),
+                );
+        }
+        Ok((idx, inner_ty, inner_array_size, own_levels + group_levels))
     }
 
     fn parse_declarator_inner(&mut self, base: i64) -> Result<(usize, i64, i64, i64), C5Error> {
@@ -555,9 +959,10 @@ impl Compiler {
         // so only the last derivation's qualifiers count.
         let mut outer_const = false;
         let mut outer_restrict = false;
+        let mut decl_addr_space = (0u32, 0u8);
         while self.lex.tk == Token::MulOp {
             self.next()?;
-            ty = add_ptr_level(ty);
+            ty = self.ptr_level(ty);
             leading_ptr_count += 1;
             outer_const = false;
             outer_restrict = false;
@@ -575,6 +980,9 @@ impl Compiler {
                     ty = self.apply_pointer_qualifier(ty, &mut uptr)?;
                 } else if self.at_attribute_specifier() {
                     self.skip_declarator_attributes(entity_start)?;
+                    if let Some(n) = self.pending.attrs.addr_space.take() {
+                        decl_addr_space = (n, super::types::ptr_depth_of(ty) as u8);
+                    }
                 } else {
                     break;
                 }
@@ -582,6 +990,7 @@ impl Compiler {
         }
         self.pending.declarator_outer_const = outer_const;
         self.pending.declarator_outer_restrict = outer_restrict;
+        self.pending.declarator_addr_space = decl_addr_space;
         // C99 6.7.7p3 + 6.7.6.1: `A *p` for an array typedef `A` declares
         // a pointer to the array. Rebuild the flat tag into the
         // aggregate-backed pointer-to-array form so the array layer rides
@@ -664,7 +1073,7 @@ impl Compiler {
         if self.lex.tk == '(' && self.paren_opens_param_type_list() {
             self.next()?; // consume `(`
             self.parse_function_params()?; // consumes the matching `)`
-            ty += Ty::Ptr as i64;
+            ty = self.ptr_level(ty);
             self.pending.fn_ptr_indirection = Some(1);
             // An abstract parameter binds no name.
             return Ok((usize::MAX, ty, 0, own_levels + 1));
@@ -681,387 +1090,11 @@ impl Compiler {
                 || self.lex.peek_after_whitespace(b'(')
                 || self.lex.peek_after_whitespace_starts_ident())
         {
-            self.next()?; // consume the outer `(`
-            let outer_ty_before_inner = ty;
-            // The group's suffixes derive from this frame's type before its
-            // content does (C99 6.7.5p4): an array typedef no derivation
-            // took yet is the operand of the first.
-            let base_array_open = !self.pending.base_array_taken;
-            // Discard any stale marker, then read what this recursion's
-            // subtree produced: true when an inner group already fixed
-            // the identifier's fn-pointer lineage, so this frame's
-            // pointer levels describe the return type instead.
-            core::mem::take(&mut self.pending.fn_ptr_group_resolved);
-            self.pending.declarator_in_group = true;
-            self.pending.declarator_path_levels = path_levels;
-            let frame_conv = self.pending.group_conv.take();
-            let (idx, mut inner_ty, inner_array_size, inner_ptr_levels) =
-                self.parse_declarator_levels(ty)?;
-            let mut inner_conv = core::mem::replace(&mut self.pending.group_conv, frame_conv);
-            let inner_resolved = core::mem::take(&mut self.pending.fn_ptr_group_resolved);
-            // Pending count right after the inner declarator: a fn-pointer
-            // typedef base seeded it and the inner leading `*`s added to
-            // it. Captured here because the signature parses below drain
-            // the pending carriers per parameter.
-            let prior_pending_fpi = self.pending.fn_ptr_indirection.unwrap_or(0);
-            // The pointer levels the group spells, nested groups' included,
-            // are the derefs from the variable's value to the function
-            // pointer, plus 1 (`T (*name)(args)`: 1, `T (**name)(args)`: 2).
-            // The nested declarator counts them: a pointer to an array
-            // re-encodes the tag, so its difference from the base does not.
-            // Whether the group is a function pointer is known only after
-            // its suffixes: `(args)` makes one, `[N]` a pointer to an array.
-            let mut group_levels = inner_ptr_levels;
-            // The inner declarator stops on `(` when the group holds the
-            // entity's own parameter list: `foo` in `void (*foo(args1))(args2)`
-            // or `int (*foo(args1))[3]` is a function, and the group's
-            // suffixes derive the type its result points to. The params go
-            // to `self.pending.fn_params` so `run_compile` binds `foo` as
-            // `Token::Fun` and parses the body that follows.
-            let mut own_sig = false;
-            if self.lex.tk == '(' {
-                self.next()?;
-                // parse_function_params consumes the matching `)`,
-                // so on return we're already past the inner args1.
-                let params = self.parse_function_params()?;
-                self.pending.fn_params = Some(params);
-                self.pending.fn_own_sig = true;
-                self.pending.fn_chain_levels = 0;
-                self.pending.fn_chain_array_levels = 0;
-                self.pending.fn_base_levels = path_levels + inner_ptr_levels;
-                own_sig = true;
-            }
-            if self.lex.tk != ')' {
-                return Err(
-                    self.compile_err(Code::SYNTAX, "close paren expected in nested declarator")
-                );
-            }
-            self.next()?;
-            // C99 6.7.5p6: a parenthesised declarator `(D)` is
-            // equivalent to `D`. When the inner is a plain
-            // identifier with no `*` and no fn-pointer signature
-            // got consumed already, the parens are redundant and
-            // must NOT promote a following `(args)` to a function-
-            // pointer or a following `[N]` to a pointer-to-array.
-            // Return immediately so the dispatch in `run_compile`
-            // parses `(args)` as a regular function signature on
-            // the identifier, and take a following `[N]` as the
-            // identifier's own bounds.
-            // In parameter position a `(name)(args)` shape is a
-            // function-typed parameter that decays to a pointer to
-            // function (C99 6.7.5.3p8), so it must fall through to the
-            // function-signature handling below rather than return the
-            // bare identifier for `run_compile` to treat as a function
-            // definition.
-            let redundant = !own_sig && inner_ptr_levels == 0 && idx != usize::MAX;
-            if redundant && !param_ctx && self.lex.tk == '(' {
-                // The group's convention names the signature the caller parses.
-                let outer = if entity_start {
-                    self.pending.attrs.call_conv
-                } else {
-                    self.pending.group_conv
-                };
-                let conv = self.add_conv(outer, inner_conv)?;
-                if entity_start {
-                    self.pending.attrs.call_conv = conv;
-                } else {
-                    self.pending.group_conv = conv;
-                }
-                return Ok((idx, inner_ty, inner_array_size, own_levels + group_levels));
-            }
-            if redundant && self.lex.tk == Token::Brak {
-                if inner_array_size == 0 {
-                    return self
-                        .parse_declarator_bounds(idx, inner_ty, param_ctx, own_levels, true);
-                }
-                // TODO: bounds after a parenthesized variable-length array.
-                if inner_array_size == super::VLA_ARRAY_SIZE {
-                    return Err(self.compile_err(
-                        Code::UNSUPPORTED,
-                        "bounds after a parenthesized variable-length array are not supported",
-                    ));
-                }
-                // `(x[2])[3]`: the bounds follow the group's own, a deferred
-                // outer one recorded by its placeholder, and precede an
-                // array typedef base's, which the group took (C99 6.7.7p3).
-                let mut dims = core::mem::take(&mut self.symbols[idx].array_dims);
-                if dims.is_empty() {
-                    dims.push(inner_array_size.max(0));
-                }
-                let typedef_dims = if base_array_open && self.pending.typedef_base_array_size > 0 {
-                    self.typedef_base_dims().len()
-                } else {
-                    0
-                };
-                let at = dims.len().saturating_sub(typedef_dims).max(1);
-                let inner = self.parse_inner_bounds(param_ctx)?;
-                let mut array_size = inner_array_size;
-                if array_size > 0 {
-                    array_size *= inner.iter().product::<i64>();
-                }
-                dims.splice(at..at, inner);
-                if dims.len() >= 2 {
-                    self.symbols[idx].inner_array_size = dims[1];
-                    self.symbols[idx].array_dims = dims;
-                }
-                return Ok((idx, inner_ty, array_size, own_levels));
-            }
-            // Trailing decorations on the parenthesised group: a
-            // signature makes a pointer to a function (`(*pf)(args)`),
-            // bounds a pointer to an array (`(*p)[N]`), whose
-            // dimensions fold into the aggregate-backed pointee below.
-            let mut pointee_dims: alloc::vec::Vec<i64> = alloc::vec::Vec::new();
-            // C99 6.7.5.2p2: at block scope the outermost pointee bound may
-            // be variable (`T (*p)[n]`), the pointer's type variably modified;
-            // a parameter's bound is evaluated on entry (6.9.1p10).
-            // A block-scope pointee's variable bounds, by position.
-            let mut vm_dims: alloc::vec::Vec<(usize, super::super::ast::ExprId)> =
-                alloc::vec::Vec::new();
-            // Each variable bound of a parameter's pointee, by position, with
-            // the size expression a definition evaluates on entry.
-            let mut vm_params: alloc::vec::Vec<(usize, Option<super::function::ParamSize>)> =
-                alloc::vec::Vec::new();
-            let mut after_sig = false;
-            loop {
-                if self.lex.tk == '(' {
-                    if !pointee_dims.is_empty() {
-                        return Err(
-                            self.compile_err(Code::INVALID_DECLARATION, "array of functions")
-                        );
-                    }
-                    self.next()?;
-                    // Capture the pointee signature's prototype on the
-                    // first function-signature paren so a fn-pointer
-                    // declarator records its callee's variadic-ness and
-                    // named-parameter count. A later signature -- past
-                    // the entity's own, in this frame or an inner one --
-                    // is the function type a result points to.
-                    if !self.pending.fn_own_sig {
-                        // Capture the pointee signature's parameter types (not
-                        // just the count) so an indirect call through the
-                        // pointer narrows each argument to its declared
-                        // parameter type instead of applying the default
-                        // argument promotions. parse_function_params binds
-                        // each named parameter as a Loc symbol; restore the
-                        // shadowed bindings since a fn-pointer declarator has
-                        // no body to scope them.
-                        let saved_proto = self.pending.parsing_fn_ptr_proto;
-                        self.pending.parsing_fn_ptr_proto = true;
-                        let pp = self.parse_function_params()?;
-                        self.pending.parsing_fn_ptr_proto = saved_proto;
-                        for &pidx in &pp.indices {
-                            Self::restore_shadowed_symbol(&mut self.symbols[pidx]);
-                        }
-                        let conv = inner_conv.take();
-                        self.pending.fn_ptr_type = Some(crate::c5::symbol::FnType {
-                            params: pp.fn_params(),
-                            conv: conv.unwrap_or_default(),
-                            conv_named: conv.is_some(),
-                            ret: None,
-                        });
-                        self.pending.fn_own_sig = true;
-                        self.pending.fn_chain_levels = inner_ptr_levels;
-                        self.pending.fn_chain_array_levels = 0;
-                    } else {
-                        // A later signature is the function type the
-                        // previous one's result points to.
-                        let saved_proto = self.pending.parsing_fn_ptr_proto;
-                        self.pending.parsing_fn_ptr_proto = true;
-                        let pp = self.parse_function_params()?;
-                        self.pending.parsing_fn_ptr_proto = saved_proto;
-                        for &pidx in &pp.indices {
-                            Self::restore_shadowed_symbol(&mut self.symbols[pidx]);
-                        }
-                        let depth = inner_ptr_levels - self.pending.fn_chain_levels
-                            + core::mem::take(&mut self.pending.fn_chain_array_levels);
-                        self.pending.fn_chain_levels = inner_ptr_levels;
-                        let conv = inner_conv.take();
-                        let f = crate::c5::symbol::FnType {
-                            params: pp.fn_params(),
-                            conv: conv.unwrap_or_default(),
-                            conv_named: conv.is_some(),
-                            ret: None,
-                        };
-                        self.pending.fn_ret_chain.push((f, depth));
-                    }
-                    self.pending.fn_base_levels = path_levels;
-                    after_sig = true;
-                } else if self.lex.tk == Token::Brak {
-                    // C99 6.7.5.3p1: a result is no array; the entity's
-                    // own list with `*`s before it returns a pointer.
-                    if after_sig || (own_sig && inner_ptr_levels == 0) {
-                        return Err(self.compile_err(
-                            Code::INVALID_DECLARATION,
-                            "function returning an array",
-                        ));
-                    }
-                    self.next()?;
-                    if self.lex.tk == ']' {
-                        self.next()?;
-                        // `T (*p)[]` -- pointer to an incomplete array,
-                        // whose unspecified bound (C99 6.7.5.2p4) is the
-                        // negative sentinel `array_agg_type` keeps.
-                        pointee_dims.push(-1);
-                    } else {
-                        let vm = self.pending.vla_allowed || param_ctx;
-                        let m = if vm {
-                            self.with_const_object_fold_masked(|c| c.try_parse_constant_dim())?
-                        } else {
-                            Some(self.parse_constant_int()?)
-                        };
-                        let Some(m) = m else {
-                            if param_ctx {
-                                let size = self.parse_param_array_size()?;
-                                self.accept(']')?;
-                                vm_params.push((pointee_dims.len(), size));
-                                pointee_dims.push(-1);
-                                continue;
-                            }
-                            let dim = self.parse_vla_bound()?;
-                            vm_dims.push((pointee_dims.len(), dim));
-                            pointee_dims.push(-1);
-                            self.accept(']')?;
-                            continue;
-                        };
-                        if m < 0 {
-                            return Err(self.compile_err(
-                                Code::INVALID_DECLARATION,
-                                format!("array dimension must be positive (got {m})"),
-                            ));
-                        }
-                        // `T (*p)[0]` -- a GNU C zero-length array pointee:
-                        // a complete type of zero size. The 0 dimension
-                        // rides into the aggregate tag so `sizeof(*p)`
-                        // folds to 0.
-                        pointee_dims.push(m);
-                        self.accept(']')?;
-                    }
-                } else {
-                    break;
-                }
-            }
-            // Now the shape is fully known. Only expose the
-            // fn-pointer lineage if a function signature actually
-            // appeared in the declarator; pointer-to-array shapes
-            // share the parenthesised form but must NOT be
-            // tagged as fn-ptr lineage (otherwise the unary `*`
-            // handler treats `*p` on `T (*p)[N]` as the fn-ptr
-            // decay no-op and the row deref never fires).
-            if after_sig && inner_ptr_levels > 0 {
-                if inner_resolved {
-                    // An inner group already fixed the identifier's
-                    // lineage; the levels above it belong to the return
-                    // type. The outermost signature frame writes last,
-                    // recording the whole return-side chain.
-                    self.pending.fn_ptr_ret_indirection = inner_ptr_levels - prior_pending_fpi;
-                } else {
-                    // The innermost signature frame fixes the lineage:
-                    // the levels between the identifier and this
-                    // signature are the derefs from the variable's
-                    // value down to the fn-pointer rvalue, plus 1. A
-                    // pending count above that came from a fn-pointer
-                    // typedef base (`fn_t (*tp)(int)`), whose lineage
-                    // is the return type's.
-                    if prior_pending_fpi > inner_ptr_levels {
-                        self.pending.fn_ptr_ret_indirection = prior_pending_fpi - inner_ptr_levels;
-                    }
-                    self.pending.fn_ptr_indirection = Some(inner_ptr_levels);
-                }
-                self.pending.fn_ptr_group_resolved = true;
-            } else if (own_sig || after_sig) && inner_ptr_levels == 0 && param_ctx {
-                // `RET (name)(args)` parameter: the function type decays
-                // to a pointer to function, the same encoding as
-                // `RET (*name)(args)` (one indirection level).
-                inner_ty += Ty::Ptr as i64;
-                group_levels += 1;
-                self.pending.fn_ptr_indirection = Some(1);
-                self.pending.fn_ptr_group_resolved = true;
-            }
-            if !pointee_dims.is_empty() && !after_sig && inner_ptr_levels > 0 {
-                // Pointer-to-array shape `T (*p)[M1]...[Mn]`: fold
-                // the pointee dimensions into the aggregate-backed
-                // tag, one pointer level per inner `*`. Also covers
-                // the abstract form `T (*)[N]` (no symbol) and a
-                // function's result (`T (*f(void))[N]`). An array
-                // typedef base adds its bounds inside these.
-                if base_array_open && self.typedef_base_sized() {
-                    pointee_dims.extend(self.typedef_base_dims());
-                } else if base_array_open && self.typedef_base_incomplete() {
-                    return Err(self.unknown_size_element_err());
-                }
-                let var_at: alloc::vec::Vec<usize> = (vm_params.iter().map(|&(at, _)| at))
-                    .chain(vm_dims.iter().map(|&(at, _)| at))
-                    .collect();
-                let variable = |i: usize| var_at.contains(&i);
-                let checked: alloc::vec::Vec<i64> = (pointee_dims.iter().enumerate())
-                    .map(|(i, &d)| if variable(i) { 1 } else { d })
-                    .collect();
-                self.require_complete_elements(outer_ty_before_inner, &checked)?;
-                self.pending.fn_chain_array_levels += pointee_dims.len() as i64;
-                // A variable bound below the outermost leaves every array
-                // from it outward of a size the declaration does not fix: a
-                // variable-length array of unspecified size (C99 6.7.5.2p4),
-                // which the definition replaces on entry.
-                let deep = (vm_params.iter().map(|&(at, _)| at).max()).filter(|&at| at > 0);
-                if !var_at.is_empty() && checked.iter().skip(1).any(|&d| d < 0)
-                    || deep.is_some() && checked.contains(&-1)
-                {
-                    return Err(self.compile_err(
-                        Code::UNSUPPORTED,
-                        "an array of unknown size of variable-length arrays is not supported",
-                    ));
-                }
-                let pointee = match deep {
-                    Some(_) => {
-                        let variable: alloc::vec::Vec<bool> =
-                            (0..pointee_dims.len()).map(variable).collect();
-                        self.unspecified_vla_type(outer_ty_before_inner, &pointee_dims, &variable)?
-                    }
-                    // A block-scope pointee's types take their sizes where the
-                    // declaration is reached.
-                    None if !vm_dims.is_empty() => {
-                        let bounds: alloc::vec::Vec<VlaBound> = (pointee_dims.iter().enumerate())
-                            .map(|(i, &d)| match vm_dims.iter().find(|&&(at, _)| at == i) {
-                                Some(&(_, e)) => Err(e),
-                                None => Ok(d),
-                            })
-                            .collect();
-                        let (t, stores) = self.vla_inner_type(outer_ty_before_inner, &bounds);
-                        self.pending.vm_bound_stores.extend(stores);
-                        t
-                    }
-                    None => self.array_agg_type(outer_ty_before_inner, &pointee_dims),
-                };
-                // A definition evaluates each variable bound on entry, in
-                // order, the first one's size carrying the shape.
-                let sizes: Option<alloc::vec::Vec<_>> = core::mem::take(&mut vm_params)
-                    .into_iter()
-                    .map(|(_, s)| s)
-                    .collect();
-                if let Some(mut sizes) = sizes.filter(|s| !s.is_empty() && idx != usize::MAX) {
-                    let mut size = sizes.remove(0);
-                    let dims = (pointee_dims.iter().enumerate())
-                        .map(|(i, &d)| (!variable(i)).then_some(d))
-                        .collect();
-                    for more in &sizes {
-                        size.outer_names.extend(&more.outer_names);
-                    }
-                    size.vm = Some(super::function::VmParam {
-                        sym: idx,
-                        base: outer_ty_before_inner,
-                        dims,
-                        more: sizes.iter().map(|s| s.at.clone()).collect(),
-                        levels: inner_ptr_levels,
-                    });
-                    self.param_sizes.push(size);
-                }
-                inner_ty = (pointee + inner_ptr_levels * (Ty::Ptr as i64))
-                    | super::types::ptr_quals_over_array(
-                        inner_ty,
-                        super::types::ptr_depth_of(outer_ty_before_inner),
-                    );
-            }
-            return Ok((idx, inner_ty, inner_array_size, own_levels + group_levels));
+            return self.parse_declarator_group(
+                ty,
+                param_ctx,
+                (entity_start, own_levels, path_levels),
+            );
         }
 
         // Abstract declarator: type-only, no identifier. Most
@@ -1112,7 +1145,7 @@ impl Compiler {
             });
             self.pending.fn_ptr_indirection = Some(1);
             self.pending.fn_own_sig = true;
-            return Ok((idx, ty + Ty::Ptr as i64, 0, own_levels + 1));
+            return Ok((idx, self.ptr_level(ty), 0, own_levels + 1));
         }
 
         self.parse_declarator_bounds(idx, ty, param_ctx, own_levels, false)
@@ -1143,10 +1176,13 @@ impl Compiler {
             // C99 6.7.5.3p7 + 6.7.5.2p1: `[`'s contents may be
             // prefixed by `static` and / or any type qualifier
             // (`const` / `volatile` / `restrict`) in a parameter
-            // declarator. The keywords are hints to the compiler;
-            // c5 doesn't act on them but consumes them so the
-            // dimension expression parses cleanly.
+            // declarator, where the outermost array derivation decays to
+            // a qualified pointer (`T p[restrict]`).
+            let mut outer_restrict = false;
             while self.lex.tk == Token::Static || self.lex.tk == Token::TypeQual {
+                if param_ctx && self.lex.tk == Token::TypeQual {
+                    outer_restrict |= self.lex_is_restrict_qual();
+                }
                 self.next()?;
             }
             if self.lex.tk == ']' {
@@ -1257,7 +1293,7 @@ impl Compiler {
             for m in inner.into_iter().flatten() {
                 dims.push(m);
                 if array_size > 0 {
-                    array_size *= m;
+                    array_size = self.element_count(array_size, m)?;
                 }
             }
             // C99 6.7.7p3: when the base type is a typedef whose
@@ -1287,7 +1323,7 @@ impl Compiler {
                         dims.push(typedef_dim);
                     }
                     if array_size > 0 {
-                        array_size *= typedef_dim;
+                        array_size = self.element_count(array_size, typedef_dim)?;
                     }
                 } else if typedef_dim < 0 && self.pending.typedef_base_zero_len {
                     // The elements are zero-length arrays, of size zero
@@ -1296,6 +1332,9 @@ impl Compiler {
                     // to the alias points to.
                     ty = self.array_agg_type(ty, &[0]);
                 }
+            }
+            if array_size > 0 {
+                self.element_count(array_size, self.size_of_type(ty) as i64)?;
             }
             // Deferred-outer multi-dim arrays (`T arr[][N]`,
             // `T arr[][N][M]`, ...): the outermost dimension's count
@@ -1368,6 +1407,9 @@ impl Compiler {
                 } else {
                     alloc::vec::Vec::new()
                 };
+            }
+            if param_ctx {
+                self.pending.declarator_outer_restrict = outer_restrict;
             }
         } else if idx != usize::MAX {
             // No `[` suffix at all -- the declarator is a scalar or

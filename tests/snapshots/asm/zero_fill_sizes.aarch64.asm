@@ -223,9 +223,6 @@ Disassembly of section .text:
                	ret
 
 <main>:
-               	str	x20, [sp, #-0x20]!
-               	stp	x29, x30, [sp, #0x10]
-               	add	x29, sp, #0x10
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	adrp	x1, <page>
@@ -264,30 +261,9 @@ Disassembly of section .text:
                	b.ne	<addr>
                	stp	xzr, xzr, [x16]
                	str	wzr, [x16, #0x10]
-               	mov	x0, #0x3                // =3
-               	bl	<addr>
-               	mov	x20, x0
-               	mov	x0, #0x3                // =3
-               	bl	<addr>
-               	add	x20, x20, x0
-               	mov	x0, #0x3                // =3
-               	bl	<addr>
-               	add	x20, x20, x0
-               	mov	x0, #0x3                // =3
-               	bl	<addr>
-               	add	x0, x20, x0
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldr	x1, [x1, #0x100]
-               	add	x0, x0, x1
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
+               	ldr	x0, [x0, #0x100]
                	ldr	x1, [x1, #0xff8]
                	add	x0, x0, x1
-               	adrp	x1, <addr>
-               	add	x1, x1, <lo12>
-               	ldrsw	x1, [x1, #0xff0]
+               	ldrsw	x1, [x2, #0xff0]
                	add	x0, x0, x1
-               	ldp	x29, x30, [sp, #0x10]
-               	ldr	x20, [sp], #0x20
                	ret

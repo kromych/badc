@@ -15,50 +15,9 @@ Disassembly of section .text:
 
 <main>:
                	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	add	x1, x0, #0x10
-               	sub	x0, x1, x0
-               	asr	x1, x0, #63
-               	add	x0, x0, x1, lsr #62
-               	asr	x0, x0, #2
-               	cmp	x0, #0x4
-               	b.ne	<addr>
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	add	x1, x0, #0x30
-               	sub	x1, x1, x0
-               	asr	x2, x1, #63
-               	add	x1, x1, x2, lsr #62
-               	asr	x1, x1, #2
-               	cmp	x1, #0xc
-               	b.ne	<addr>
-               	add	x1, x0, #0x10
-               	sub	x0, x1, x0
-               	asr	x1, x0, #63
-               	add	x0, x0, x1, lsr #62
-               	asr	x0, x0, #2
-               	cmp	x0, #0x4
-               	b.ne	<addr>
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	add	x1, x0, #0x6
-               	sub	x0, x1, x0
-               	add	x0, x0, x0, lsr #63
-               	asr	x0, x0, #1
-               	cmp	x0, #0x3
-               	b.ne	<addr>
-               	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
                	cbnz	x0, <addr>
                	mov	x0, #0x0                // =0
                	ret
                	mov	x0, #0x5                // =5
-               	ret
-               	mov	x0, #0x4                // =4
-               	ret
-               	mov	x0, #0x3                // =3
-               	ret
-               	mov	x0, #0x2                // =2
-               	ret
-               	mov	x0, #0x1                // =1
                	ret

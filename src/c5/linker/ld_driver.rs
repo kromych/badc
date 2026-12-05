@@ -1,5 +1,5 @@
 //! GNU-ld-compatible driver. Entered when badc is invoked as `ld`
-//! (argv[0] basename `ld` / `ld.badc` / `*-ld`) or with a leading
+//! (`argv[0]` basename `ld` / `ld.badc` / `*-ld`) or with a leading
 //! `--ld`, so a build system can set `LD=badc` unchanged.
 //!
 //! Two link kinds share one option surface and one input resolver:
@@ -10,6 +10,7 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::{EM_386, EM_AARCH64, EM_X86_64};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -23,10 +24,9 @@ use super::lds::parse_linker_script;
 use super::lds_link::{
     LdsEmit, LdsObject, LdsOptions, OrphanHandling, SharedInput, parse_lds_object,
 };
-use super::object::read_dynamic_image;
 use super::relocatable::{
-    DiscardLocals, EM_386, EM_AARCH64, EM_X86_64, EtRel, LdScript, RelinkOptions, link_relocatable,
-    link_relocatable_with_map, parse_et_rel, parse_module_script,
+    DiscardLocals, EtRel, LdScript, RelinkOptions, link_relocatable, link_relocatable_with_map,
+    parse_et_rel, parse_module_script,
 };
 use super::zkeyword::{ZKeyword, ZKeywords, parse_z_keyword};
 use crate::c5::codegen::BuildId;
@@ -767,34 +767,30 @@ fn collect_inputs<T: InputObject>(
                         defined: &mut HashSet<String>,
                         span: &mut [PendingArchive]|
      -> Result<(), i32> {
-        loop {
-            let mut changed = false;
-            for ar in span.iter_mut() {
-                for i in 0..ar.members.len() {
-                    if ar.taken[i] {
-                        continue;
-                    }
-                    if let Some(names) = ar.index.as_ref().and_then(|x| x.get(i))
-                        && !names.iter().any(|n| undef.contains(n))
-                    {
-                        continue;
-                    }
-                    let (name, bytes) = &ar.members[i];
-                    let o = match T::parse(name, bytes.clone()) {
-                        Ok(o) => o,
-                        Err(e) => return Err(ld_err(e)),
-                    };
-                    if o.defined().iter().any(|d| undef.contains(*d)) {
-                        ar.taken[i] = true;
-                        note(objs, undef, defined, o);
-                        changed = true;
-                    }
-                }
+        let at: Vec<(usize, usize)> = (span.iter().enumerate())
+            .flat_map(|(a, ar)| (0..ar.members.len()).map(move |i| (a, i)))
+            .collect();
+        let pull = |_: &mut (), k: usize| {
+            let (a, i) = at[k];
+            let ar = &mut span[a];
+            if ar.taken[i] {
+                return Ok(false);
             }
-            if !changed {
-                return Ok(());
+            if let Some(names) = ar.index.as_ref().and_then(|x| x.get(i))
+                && !names.iter().any(|n| undef.contains(n))
+            {
+                return Ok(false);
             }
-        }
+            let (name, bytes) = &ar.members[i];
+            let o = T::parse(name, bytes.clone()).map_err(ld_err)?;
+            if !o.defined().iter().any(|d| undef.contains(*d)) {
+                return Ok(false);
+            }
+            ar.taken[i] = true;
+            note(objs, undef, defined, o);
+            Ok(true)
+        };
+        super::rescan_members(at.len(), &mut (), pull, |_| false)
     };
     type Loaded = (Vec<(String, Vec<u8>)>, Option<Vec<Vec<String>>>);
     let load_archive = |path: &Path| -> Result<Loaded, i32> {
@@ -960,16 +956,13 @@ fn collect_inputs<T: InputObject>(
             let bytes = std::fs::read(path)
                 .map_err(|e| ld_err(format!("cannot read `{}`: {e}", path.display())))?;
             if is_shared_object(&bytes) {
-                let mut lib = read_dynamic_image(&bytes)
+                let name = (path.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let lib = SharedInput::read(&bytes, &name, as_needed)
                     .map_err(|e| ld_err(format!("`{}`: {e}", path.display())))?;
-                if lib.soname.is_empty() {
-                    lib.soname = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                }
                 lib_paths.push(path.to_path_buf());
-                libs.push(SharedInput { lib, as_needed });
+                libs.push(lib);
                 continue;
             }
             // A non-ELF input is a linker script naming further ones,
@@ -1143,7 +1136,7 @@ fn built_for(path: &Path, machine: u16) -> bool {
 
 /// True when the bytes are an ELF shared object.
 fn is_shared_object(bytes: &[u8]) -> bool {
-    const ET_DYN: u16 = 3;
+    use crate::c5::object::elf_abi::ET_DYN;
     bytes.len() >= 18
         && bytes.starts_with(b"\x7fELF")
         && u16::from_le_bytes([bytes[16], bytes[17]]) == ET_DYN
@@ -1163,6 +1156,14 @@ fn run_final_link(a: &LdArgs, machine: Option<u16>) -> i32 {
     let script = match parse_linker_script(&text) {
         Ok(s) => s,
         Err(e) => return ld_err(format!("{e}")),
+    };
+    // `-dT` names the default script an `INSERT` script augments.
+    let default_script_text = match &a.default_script {
+        Some(dpath) if script.has_insert() => match std::fs::read_to_string(dpath) {
+            Ok(t) => Some(t),
+            Err(e) => return ld_err(script_unreadable(dpath, &e)),
+        },
+        _ => None,
     };
     let (objs, libs): (Vec<LdsObject>, Vec<SharedInput>) = match collect_inputs(a, machine) {
         Ok(o) => o,
@@ -1192,6 +1193,7 @@ fn run_final_link(a: &LdArgs, machine: Option<u16>) -> i32 {
         } else {
             LdsEmit::Exec
         },
+        map: a.map_path.is_some() || a.print_map,
         shared: a.shared_object,
         entry_override: a.entry.clone(),
         gc_sections: a.gc_sections,
@@ -1239,6 +1241,7 @@ fn run_final_link(a: &LdArgs, machine: Option<u16>) -> i32 {
         rpath: a.rpath.clone(),
         new_dtags: a.new_dtags,
         fix_cortex_a53_843419: a.fix_cortex_a53_843419,
+        default_script: default_script_text,
         ..Default::default()
     };
     if let Err((kw, why)) = opts.take_z_keywords(&a.z) {

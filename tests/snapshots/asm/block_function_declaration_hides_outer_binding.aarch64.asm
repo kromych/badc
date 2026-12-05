@@ -13,40 +13,12 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<hides_local>:
-               	mov	x0, #0x70               // =112
-               	ret
-
-<hides_parameter>:
-               	mov	x0, #0x8                // =8
-               	ret
-
-<hides_static>:
-               	mov	x0, #0x3c               // =60
-               	ret
-
-<hides_block_local>:
-               	mov	x0, #0x46               // =70
-               	ret
-
-<hides_enumerator>:
-               	mov	x0, #0x10               // =16
-               	ret
-
-<hides_typedef>:
-               	mov	x0, #0x5a               // =90
-               	ret
-
 <hides_library>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	mov	x0, #-0x5               // =-5
                	bl	<addr>
                	ldp	x29, x30, [sp], #0x10
-               	ret
-
-<composite_prototype>:
-               	mov	x0, #0x78               // =120
                	ret
 
 <hides_with_variadic>:
@@ -206,37 +178,9 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x10]
                	add	x29, sp, #0x10
                	bl	<addr>
-               	cmp	w0, #0x70
-               	cset	x20, ne
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	cmp	w0, #0x8
-               	cset	x0, ne
-               	orr	x20, x20, x0, lsl #1
-               	bl	<addr>
-               	cmp	w0, #0x3c
-               	cset	x0, ne
-               	orr	x20, x20, x0, lsl #2
-               	bl	<addr>
-               	cmp	w0, #0x46
-               	cset	x0, ne
-               	orr	x20, x20, x0, lsl #3
-               	bl	<addr>
-               	cmp	w0, #0x10
-               	cset	x0, ne
-               	orr	x20, x20, x0, lsl #4
-               	bl	<addr>
-               	cmp	w0, #0x5a
-               	cset	x0, ne
-               	orr	x20, x20, x0, lsl #5
-               	bl	<addr>
                	cmp	w0, #0x5
                	cset	x0, ne
-               	orr	x20, x20, x0, lsl #6
-               	bl	<addr>
-               	cmp	w0, #0x78
-               	cset	x0, ne
-               	orr	x20, x20, x0, lsl #7
+               	lsl	x20, x0, #6
                	bl	<addr>
                	adrp	x16, <page>
                	ldr	d1, [x16]

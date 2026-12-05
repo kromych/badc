@@ -33,7 +33,7 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
     if !objects.is_empty() || !archives.is_empty() {
         eprint_diagnostic(format!(
             "badc: error: {} runs a single `.c` source and does not link \
-             object / archive inputs",
+             object / archive inputs; `--jit` links them",
             cli.mode.flag_name()
         ));
         std::process::exit(1);

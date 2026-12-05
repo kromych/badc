@@ -178,11 +178,11 @@ Disassembly of section .text:
                	imulq	$0x7, %r12, %rax
                	addq	$0x64, %rax
                	leaq	0x1(%rax), %r14
-               	imulq	$0x7, %r13, %rbp
-               	leaq	0x64(%r12), %r15
+               	movl	$0xc8, %r15d
+               	subq	%r12, %r15
+               	leaq	0x64(%r12), %rbp
                	movq	%r12, %rdi
                	movq	%rbx, %rsi
-               	nop
                	callq	<addr>
                	testl	%ebx, %ebx
                	jl	<addr>
@@ -195,41 +195,41 @@ Disassembly of section .text:
                	jl	<addr>
                	cmpl	$0xc, %r12d
                	jge	<addr>
-               	movl	$0xc8, %ecx
-               	subq	%r12, %rcx
+               	movq	%r15, %rdx
                	movq	%r14, %r8
-               	nop
+               	nopl	(%rax)
                	testl	%r13d, %r13d
                	jl	<addr>
                	cmpl	$0xc, %r13d
                	jge	<addr>
-               	leaq	(%r8,%rbp), %rdx
-               	leaq	0x1(%rdx), %rdi
-               	movq	%rcx, %rdx
-               	subq	%r13, %rdx
+               	imulq	$0x7, %r13, %rcx
+               	addq	%r8, %rcx
+               	leaq	0x1(%rcx), %rdi
+               	movq	%rdx, %rcx
+               	subq	%r13, %rcx
                	imulq	$0x3e8, %r8, %r8        # imm = 0x3E8
                	addq	%r8, %rsi
-               	addq	%rsi, %rcx
+               	addq	%rsi, %rdx
                	imulq	$0xa, %rdi, %rsi
-               	addq	%rsi, %rcx
+               	addq	%rsi, %rdx
                	addq	%rcx, %rdx
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	testl	%r12d, %r12d
                	jl	<addr>
                	cmpl	$0xa, %r12d
                	jg	<addr>
-               	movq	%r15, %rcx
+               	movq	%rbp, %rcx
                	addq	%rdx, %rcx
                	cmpq	%rcx, %rax
                	je	<addr>
                	jmp	<addr>
                	movq	$-0x1, %rcx
                	jmp	<addr>
-               	movq	$-0x1, %rdx
-               	movq	%rdx, %rdi
-               	jmp	<addr>
                	movq	$-0x1, %rcx
-               	movq	%rcx, %r8
+               	movq	%rcx, %rdi
+               	jmp	<addr>
+               	movq	$-0x1, %rdx
+               	movq	%rdx, %r8
                	jmp	<addr>
                	movl	$0x3e8, %esi            # imm = 0x3E8
                	jmp	<addr>

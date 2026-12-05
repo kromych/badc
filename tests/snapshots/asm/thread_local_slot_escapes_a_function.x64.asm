@@ -31,21 +31,16 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbx
-               	movl	$0x5, %edi
-               	callq	<addr>
-               	movq	%rax, %rbx
+               	pushq	%rax
                	movq	%fs:0x0, %rax
                	addq	$-0x8, %rax
                	movq	(%rax), %rax
                	movl	$0x7, %edi
                	callq	*%rax
-               	cmpl	$0xa, %ebx
-               	jne	<addr>
+               	xorl	%ecx, %ecx
+               	movl	$0x1, %edx
                	cmpl	$0xe, %eax
-               	jne	<addr>
-               	xorl	%eax, %eax
-               	popq	%rbx
+               	cmovneq	%rdx, %rcx
+               	movq	%rcx, %rax
+               	popq	%r11
                	retq
-               	movl	$0x1, %eax
-               	jmp	<addr>

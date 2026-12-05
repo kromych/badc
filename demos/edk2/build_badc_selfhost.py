@@ -11,10 +11,10 @@ next self-host blocker) with the failing command and badc's diagnostic.
 On a clean pass it reports the produced FV directory.
 
 Point badc via $BADC (default: the release binary in this tree). NASM is
-found on PATH or via $NASM_PREFIX. Reuses the edk2 checkout / BaseTools
-build from build_ovmf.py's work dir when present.
+found on PATH or via $NASM_PREFIX. The edk2 tree is build_ovmf.py's: the
+vendored tree of its tag, reused from its work dir when present.
 
-Host requirements match build_ovmf.py: git, gcc, make, nasm, iasl, and
+Host requirements match build_ovmf.py: gcc, make, nasm, iasl, and
 the uuid dev files GenFw/GenFv link and include (Debian/Ubuntu: uuid-dev;
 Fedora: libuuid-devel). Without root, the dev files can be extracted from
 the distro package and exposed via $CPATH / $LIBRARY_PATH.
@@ -29,17 +29,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-EDK2_URL = "https://github.com/tianocore/edk2.git"
-EDK2_TAG = "edk2-stable202508"
-SUBMODULES = (
-    "CryptoPkg/Library/OpensslLib/openssl",
-    "CryptoPkg/Library/MbedTlsLib/mbedtls",
-    "MdeModulePkg/Library/BrotliCustomDecompressLib/brotli",
-    "BaseTools/Source/C/BrotliCompress/brotli",
-    "MdePkg/Library/MipiSysTLib/mipisyst",
-    "MdePkg/Library/BaseFdtLib/libfdt",
-    "SecurityPkg/DeviceSecurity/SpdmLib/libspdm",
-)
+sys.path.insert(0, str(HERE))
+from build_ovmf import ensure_tree  # noqa: E402
+
 # Platform -> (arch, DSC). A single -m module can be passed to stop early.
 PLATFORMS = {
     "ovmf": ("X64", "OvmfPkg/OvmfPkgX64.dsc"),
@@ -135,7 +127,7 @@ def main() -> int:
     work: Path = args.work
     src = work / "edk2"
 
-    for tool in ("git", "gcc", "make"):
+    for tool in ("gcc", "make"):
         if shutil.which(tool) is None:
             print(f"error: `{tool}` not on PATH", file=sys.stderr)
             return 1
@@ -162,13 +154,7 @@ def main() -> int:
         return 1
 
     work.mkdir(parents=True, exist_ok=True)
-    if not (src / ".git").exists():
-        run(["git", "clone", "--depth", "1", "--branch", EDK2_TAG,
-             EDK2_URL, str(src)])
-    for sub in SUBMODULES:
-        if (src / sub).exists() and not any((src / sub).iterdir()):
-            run(["git", "submodule", "update", "--init", "--depth", "1", sub],
-                cwd=src)
+    src = ensure_tree(work)
     if not (src / "BaseTools" / "Source" / "C" / "bin" / "GenFw").exists():
         # BaseTools' C utilities predate current host gcc's stricter default
         # warnings (e.g. -Wunused-but-set-variable), which its -Werror then

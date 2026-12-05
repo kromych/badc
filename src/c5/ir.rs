@@ -17,9 +17,10 @@
 //! stable across producers so the allocator and emitters need no
 //! parallel paths.
 
-#![allow(dead_code)]
-
 use alloc::vec::Vec;
+
+mod stamped;
+pub(crate) use stamped::{Derived, Stamped};
 
 /// Index into a function's instruction list.
 pub(crate) type ValueId = u32;
@@ -27,6 +28,73 @@ pub(crate) const NO_VALUE: ValueId = u32::MAX;
 
 /// Index into a function's block list.
 pub(crate) type BlockId = u32;
+
+/// The operands of a call, which few instructions carry: boxed in
+/// [`Inst::Call`], [`Inst::CallIndirect`] and [`Inst::CallExt`] so every
+/// instruction stays small.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CallOperands {
+    pub args: Vec<ValueId>,
+    /// Count of named (fixed) parameters the callee declares.
+    /// For a variadic callee this is the prototype's
+    /// pre-ellipsis parameter count; `args[fixed_args..]` are
+    /// the variadic arguments. For a non-variadic callee it
+    /// equals `args.len()`, or 0 for a call without a prototype
+    /// under the Microsoft x64 convention, which places its
+    /// arguments as a variadic call's. The per-arch emit feeds it to
+    /// `plan_call_args` so a host variadic ABI (macOS arm64:
+    /// AAPCS64 6.4.1 for the named args, all-stack at 8-byte
+    /// stride for the variadic tail) places the variadic
+    /// arguments correctly.
+    pub fixed_args: usize,
+    /// True when the callee's return type is a floating-point
+    /// scalar (C99 6.2.5p10). The return value lives in the FP
+    /// return register (xmm0 / d0), so the call's result is
+    /// FP-classed and read from there.
+    pub fp_return: bool,
+    /// Per-argument FP-ness mask: bit `i` set when argument `i`
+    /// is a floating-point scalar passed in an FP argument
+    /// register (System V AMD64 3.2.3 / AAPCS64 6.4.1). Derived
+    /// from the argument's C type, not its register placement: a
+    /// floating-point constant can ride an integer register as its
+    /// `Imm` bit pattern, so the placement alone cannot classify
+    /// it. The per-arch emit feeds this to `plan_call_args`.
+    pub fp_arg_mask: FpMask,
+    /// Bit `i` set when the callee reads argument `i` in the low 32
+    /// bits alone: a named integer parameter no wider than 32 bits,
+    /// whose upper half every supported ABI leaves unspecified (System
+    /// V AMD64 3.2.3, AAPCS64 6.8.2), or such an argument past the
+    /// prototype, which `va_arg` reads as a promoted `int`; a narrower
+    /// one still arrives extended to 32 bits (Apple arm64). Clear past
+    /// bit 63.
+    pub low_word_args: u64,
+    /// The width of each argument narrower than 8 bytes: a named
+    /// parameter's type, past the prototype the promoted argument's.
+    pub arg_widths: ArgWidths,
+    /// The calling convention the callee's declaration names.
+    pub callee_conv: crate::c5::codegen::CallConv,
+    /// Host-ABI aggregate metadata. Parallel to `args`:
+    /// `arg_aggs[k] = Some(i)` marks `args[k]` as the address of
+    /// an aggregate laid out by the function's `agg_descs[i]`,
+    /// passed by value per the host ABI; `None` is a scalar arg.
+    /// Empty (treated as all-`None`) for a scalar-only call.
+    pub arg_aggs: Vec<Option<u32>>,
+    /// `Some(i)` when the callee returns the aggregate
+    /// `agg_descs[i]` by value; `None` for scalar / void.
+    pub ret_agg: Option<u32>,
+    /// Negative frame slot of the caller-allocated result
+    /// temporary an aggregate return materializes into: through the
+    /// host ABI when `ret_agg` is set, else through the c5
+    /// out-pointer the call passes as `args[0]`. A frame slot rather
+    /// than a `ValueId` so it survives value renumbering. `0` for a
+    /// call returning no aggregate, and for one whose `RetPart`s read
+    /// the result registers.
+    pub ret_slot_local: i64,
+    /// The parts of each argument given as an `Inst::AggParts`, read
+    /// here: the marshalling moves them from their places, so they live
+    /// up to the call whatever comes between it and the `AggParts`.
+    pub parts: Vec<ValueId>,
+}
 
 /// A single SSA instruction. Each variant carries enough operand
 /// metadata for the per-arch lowering to emit native code
@@ -182,16 +250,18 @@ pub(crate) enum Inst {
         index: ValueId,
         index_ext: IndexExt,
         scale: u8,
+        disp: i32,
         kind: LoadKind,
         abs_base: bool,
     },
-    /// Store to `base + index * scale`. Companion to
+    /// Store to `base + index * scale + disp`. Companion to
     /// [`Self::LoadIndexed`].
     StoreIndexed {
         base: ValueId,
         index: ValueId,
         index_ext: IndexExt,
         scale: u8,
+        disp: i32,
         value: ValueId,
         kind: StoreKind,
         abs_base: bool,
@@ -342,78 +412,18 @@ pub(crate) enum Inst {
     /// Floating-point <-> integer cast.
     FpCast { kind: FpCastKind, value: ValueId },
     /// Direct call to a c5 user function at ent_pc `target_pc`.
-    /// The call site marshals `args` per the host ABI; the per-arch
-    /// emit picks per-arg placements. The instruction's defined
-    /// value is the call's return slot.
+    /// The call site marshals the arguments of `call` per the host ABI;
+    /// the per-arch emit picks per-arg placements. The instruction's
+    /// defined value is the call's return slot.
     Call {
         target_pc: usize,
-        args: Vec<ValueId>,
-        /// Count of named (fixed) parameters the callee declares.
-        /// For a variadic callee this is the prototype's
-        /// pre-ellipsis parameter count; `args[fixed_args..]` are
-        /// the variadic arguments. For a non-variadic callee it
-        /// equals `args.len()`, or 0 for a call without a prototype
-        /// under the Microsoft x64 convention, which places its
-        /// arguments as a variadic call's. The per-arch emit feeds it to
-        /// `plan_call_args` so a host variadic ABI (macOS arm64:
-        /// AAPCS64 6.4.1 for the named args, all-stack at 8-byte
-        /// stride for the variadic tail) places the variadic
-        /// arguments correctly.
-        fixed_args: usize,
-        /// True when the callee's return type is a floating-point
-        /// scalar (C99 6.2.5p10). The return value lives in the FP
-        /// return register (xmm0 / d0), so the call's result is
-        /// FP-classed and read from there.
-        fp_return: bool,
-        /// Per-argument FP-ness mask: bit `i` set when argument `i`
-        /// is a floating-point scalar passed in an FP argument
-        /// register (System V AMD64 3.2.3 / AAPCS64 6.4.1). Derived
-        /// from the argument's C type, not its register placement: a
-        /// floating-point constant can ride an integer register as its
-        /// `Imm` bit pattern, so the placement alone cannot classify
-        /// it. The per-arch emit feeds this to `plan_call_args`.
-        fp_arg_mask: FpMask,
-        /// Bit `i` set when the callee reads argument `i` in the low 32
-        /// bits alone: a named integer parameter no wider than 32 bits,
-        /// whose upper half every supported ABI leaves unspecified (System
-        /// V AMD64 3.2.3, AAPCS64 6.8.2), or such an argument past the
-        /// prototype, which `va_arg` reads as a promoted `int`; a narrower
-        /// one still arrives extended to 32 bits (Apple arm64). Clear past
-        /// bit 63.
-        low_word_args: u64,
-        /// The width of each argument narrower than 8 bytes: a named
-        /// parameter's type, past the prototype the promoted argument's.
-        arg_widths: ArgWidths,
-        /// The calling convention the callee's declaration names.
-        callee_conv: crate::c5::codegen::CallConv,
-        /// Host-ABI aggregate metadata. Parallel to `args`:
-        /// `arg_aggs[k] = Some(i)` marks `args[k]` as the address of
-        /// an aggregate laid out by the function's `agg_descs[i]`,
-        /// passed by value per the host ABI; `None` is a scalar arg.
-        /// Empty (treated as all-`None`) for a scalar-only call.
-        arg_aggs: Vec<Option<u32>>,
-        /// `Some(i)` when the callee returns the aggregate
-        /// `agg_descs[i]` by value; `None` for scalar / void.
-        ret_agg: Option<u32>,
-        /// Negative frame slot of the caller-allocated result
-        /// temporary an aggregate return materializes into: through the
-        /// host ABI when `ret_agg` is set, else through the c5
-        /// out-pointer the call passes as `args[0]`. A frame slot rather
-        /// than a `ValueId` so it survives value renumbering. `0` for a
-        /// call returning no aggregate, and for one whose `RetPart`s read
-        /// the result registers.
-        ret_slot_local: i64,
-        /// The parts of each argument given as an `Inst::AggParts`, read
-        /// here: the marshalling moves them from their places, so they live
-        /// up to the call whatever comes between it and the `AggParts`.
-        parts: Vec<ValueId>,
+        call: alloc::boxed::Box<CallOperands>,
     },
     /// Indirect call: the target's address comes from `target`
     /// (typically the loaded value of a function pointer). Args
     /// flow through the same planner.
     CallIndirect {
         target: ValueId,
-        args: Vec<ValueId>,
         /// True when the pointed-to function's prototype is variadic.
         /// The walker reads it off the callee fn-pointer's declared
         /// type; an unprototyped callee counts as variadic with no
@@ -422,66 +432,15 @@ pub(crate) enum Inst {
         /// does. Drives the per-arch emit's choice of the host
         /// variadic ABI vs the c5 cdecl stack-push shape.
         callee_variadic: bool,
-        /// Named (fixed) parameter count of the pointed-to function;
-        /// see [`Self::Call::fixed_args`]. Equals `args.len()` unless
-        /// `callee_variadic`.
-        fixed_args: usize,
-        /// See [`Self::Call::fp_return`].
-        fp_return: bool,
-        /// See [`Self::Call::fp_arg_mask`].
-        fp_arg_mask: FpMask,
-        /// See [`Self::Call::low_word_args`].
-        low_word_args: u64,
-        /// See [`Self::Call::arg_widths`].
-        arg_widths: ArgWidths,
-        /// Calling convention the pointed-to function follows, read off
-        /// the callee pointer's declared type
-        /// (`__attribute__((ms_abi))` / `((sysv_abi))`). Selects the
-        /// argument placement, shadow space and variadic dialect the
-        /// call site marshals to.
-        callee_conv: crate::c5::codegen::CallConv,
-        /// See [`Self::Call::arg_aggs`].
-        arg_aggs: Vec<Option<u32>>,
-        /// See [`Self::Call::ret_agg`].
-        ret_agg: Option<u32>,
-        /// See [`Self::Call::ret_slot_local`].
-        ret_slot_local: i64,
-        /// See [`Self::Call::parts`].
-        parts: Vec<ValueId>,
+        call: alloc::boxed::Box<CallOperands>,
     },
-    /// External library call.
+    /// External library call. Its `call` leaves `fixed_args`,
+    /// `callee_conv` and `parts` at their defaults, which no lowering of a
+    /// library call reads.
     CallExt {
         binding_idx: i64,
-        args: Vec<ValueId>,
-        fp_arg_mask: FpMask,
-        /// See [`Self::Call::low_word_args`].
-        low_word_args: u64,
-        /// See [`Self::Call::arg_widths`].
-        arg_widths: ArgWidths,
-        /// True when the callee returns a floating-point scalar, so the
-        /// result is delivered in the FP return register (d0 / xmm0) and
-        /// the value is FP-classed. Mirrors [`Self::Call::fp_return`];
-        /// without it an FP libc result is force-bridged through a GPR.
-        fp_return: bool,
-        /// Per-argument aggregate tags, as for [`Self::Call::arg_aggs`]:
-        /// `arg_aggs[k] = Some(i)` marks `args[k]` as the address of a
-        /// by-value struct laid out by `agg_descs[i]`, so the emitter packs
-        /// its bytes into the platform-ABI argument registers. Empty for the
-        /// common scalar-only libc call.
-        arg_aggs: Vec<Option<u32>>,
-        /// Host-ABI by-value struct return, as for [`Self::Call::ret_agg`]:
-        /// `Some(i)` marks the callee as returning `agg_descs[i]` by value in
-        /// the platform return registers, gathered into the result temp at
-        /// `ret_slot_local`. `None` for a scalar / void return.
-        ret_agg: Option<u32>,
-        /// Frame slot of the aggregate-return result temp. `0` unless
-        /// `ret_agg` is set.
-        ret_slot_local: i64,
+        call: alloc::boxed::Box<CallOperands>,
     },
-    /// Tail-jump to an external symbol. Used only as the body
-    /// of an address-take trampoline; never has a defined value
-    /// (control transfers out).
-    TailExt(i64),
     /// Whole-object zero fill: `size` bytes at `dst` become zero. What
     /// an assignment from a zero image lowers to once the image is not
     /// built; `align` is what `dst` is known to satisfy. Has no value.
@@ -723,14 +682,16 @@ pub(crate) enum Inst {
     /// leaves it in a `kind` register. Emits nothing.
     AsmOut { op: u8, kind: LoadKind },
     /// The aggregate `agg_descs[desc]` as the values of its register
-    /// parts in class order, `fp_mask` naming the floating-point ones,
-    /// for a `Terminator::Return` in registers. Produces no value. The
-    /// last instruction of its block, so the parts are still in their
-    /// places when the return moves them.
+    /// parts in class order, bit `k` of `fp_mask` set where part `k` is
+    /// floating-point (a calling convention passes an aggregate in a few
+    /// registers), for a `Terminator::Return` or a call argument in
+    /// registers. Produces no value. Ahead of a return, the last
+    /// instruction of its block, so the parts are still in their places
+    /// when the return moves them.
     AggParts {
         desc: u32,
         parts: Vec<ValueId>,
-        fp_mask: FpMask,
+        fp_mask: u64,
     },
     /// SSA phi: at a join block where a promoted slot has more
     /// than one reaching definition, mem2reg synthesizes one of
@@ -773,16 +734,6 @@ impl Inst {
         }
     }
 
-    /// Whether the inst's only effect is defining its result, so it can be
-    /// dropped when nothing reads that result. The allocator's use-count
-    /// fixed point and the per-arch emit's dead-value skip must agree on
-    /// this: an inst pure to one and not the other loses its operands'
-    /// materialization yet is still emitted, so the access reads whatever
-    /// the operand register happens to hold.
-    ///
-    /// A volatile load is an access the abstract machine performs even
-    /// when the value is unused (C99 5.1.2.3p2, 6.7.3p6), so it is never
-    /// pure.
     /// Whether the instruction raises a floating-point exception flag or
     /// reads a floating-point control mode (C17 7.6, F.9.1): floating
     /// arithmetic and comparisons, scalar or vector, a fused multiply-add,
@@ -798,6 +749,16 @@ impl Inst {
         }
     }
 
+    /// Whether the inst's only effect is defining its result, so it can be
+    /// dropped when nothing reads that result. The allocator's use-count
+    /// fixed point and the per-arch emit's dead-value skip must agree on
+    /// this: an inst pure to one and not the other loses its operands'
+    /// materialization yet is still emitted, so the access reads whatever
+    /// the operand register happens to hold.
+    ///
+    /// A volatile load is an access the abstract machine performs even
+    /// when the value is unused (C99 5.1.2.3p2, 6.7.3p6), so it is never
+    /// pure.
     pub(crate) fn is_pure(&self) -> bool {
         matches!(
             self,
@@ -865,7 +826,6 @@ impl Inst {
                 | Inst::Call { .. }
                 | Inst::CallIndirect { .. }
                 | Inst::CallExt { .. }
-                | Inst::TailExt(_)
                 | Inst::Mcpy { .. }
                 | Inst::Mzero { .. }
                 | Inst::AtomicRmw { .. }
@@ -892,7 +852,8 @@ impl Inst {
     /// library import.
     pub(crate) fn call_conv(&self) -> Option<crate::c5::codegen::CallConv> {
         match self {
-            Inst::Call { callee_conv, .. } | Inst::CallIndirect { callee_conv, .. } => {
+            Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
+                let CallOperands { callee_conv, .. } = &**call;
                 Some(*callee_conv)
             }
             Inst::CallExt { .. } => Some(crate::c5::codegen::CallConv::Target),
@@ -939,7 +900,6 @@ impl Inst {
             Inst::Call { .. } => "Call",
             Inst::CallIndirect { .. } => "CallIndirect",
             Inst::CallExt { .. } => "CallExt",
-            Inst::TailExt(_) => "TailExt",
             Inst::Mcpy { .. } => "Mcpy",
             Inst::Mzero { .. } => "Mzero",
             Inst::AtomicRmw { .. } => "AtomicRmw",
@@ -987,7 +947,6 @@ impl Inst {
             | Inst::LocalAddr(_)
             | Inst::TlsAddr(_)
             | Inst::LoadLocal { .. }
-            | Inst::TailExt(_)
             | Inst::AllocaInit(_)
             | Inst::LifetimeEnd(_)
             | Inst::ParamRef { .. }
@@ -1052,15 +1011,18 @@ impl Inst {
             Inst::Bswap { value, .. } | Inst::BitCount { value, .. } => f(*value),
             Inst::Copy { value, .. } => f(*value),
             Inst::FpCast { value, .. } => f(*value),
-            Inst::Call { args, parts, .. } => {
+            Inst::Call { call, .. } => {
+                let CallOperands { args, parts, .. } = &**call;
                 for &a in args.iter().chain(parts) {
                     f(a);
                 }
             }
-            Inst::CallExt { args, .. }
-            | Inst::Intrinsic { args, .. }
-            | Inst::Simd { args, .. }
-            | Inst::SimdVal { args, .. } => {
+            Inst::CallExt { call, .. } => {
+                for &a in &call.args {
+                    f(a);
+                }
+            }
+            Inst::Intrinsic { args, .. } | Inst::Simd { args, .. } | Inst::SimdVal { args, .. } => {
                 for &a in args {
                     f(a);
                 }
@@ -1073,12 +1035,8 @@ impl Inst {
                     }
                 }
             }
-            Inst::CallIndirect {
-                target,
-                args,
-                parts,
-                ..
-            } => {
+            Inst::CallIndirect { target, call, .. } => {
+                let CallOperands { args, parts, .. } = &**call;
                 f(*target);
                 for &a in args.iter().chain(parts) {
                     f(a);
@@ -1133,7 +1091,6 @@ impl Inst {
             | Inst::LocalAddr(_)
             | Inst::TlsAddr(_)
             | Inst::LoadLocal { .. }
-            | Inst::TailExt(_)
             | Inst::AllocaInit(_)
             | Inst::LifetimeEnd(_)
             | Inst::ParamRef { .. }
@@ -1198,15 +1155,18 @@ impl Inst {
             Inst::Bswap { value, .. } | Inst::BitCount { value, .. } => f(value),
             Inst::Copy { value, .. } => f(value),
             Inst::FpCast { value, .. } => f(value),
-            Inst::Call { args, parts, .. } => {
+            Inst::Call { call, .. } => {
+                let CallOperands { args, parts, .. } = &mut **call;
                 for a in args.iter_mut().chain(parts) {
                     f(a);
                 }
             }
-            Inst::CallExt { args, .. }
-            | Inst::Intrinsic { args, .. }
-            | Inst::Simd { args, .. }
-            | Inst::SimdVal { args, .. } => {
+            Inst::CallExt { call, .. } => {
+                for a in &mut call.args {
+                    f(a);
+                }
+            }
+            Inst::Intrinsic { args, .. } | Inst::Simd { args, .. } | Inst::SimdVal { args, .. } => {
                 for a in args {
                     f(a);
                 }
@@ -1216,12 +1176,8 @@ impl Inst {
                     f(a);
                 }
             }
-            Inst::CallIndirect {
-                target,
-                args,
-                parts,
-                ..
-            } => {
+            Inst::CallIndirect { target, call, .. } => {
+                let CallOperands { args, parts, .. } = &mut **call;
                 f(target);
                 for a in args.iter_mut().chain(parts) {
                     f(a);
@@ -1264,7 +1220,7 @@ impl Inst {
 
 /// The element type of a 16-byte vector operation: its width and whether it
 /// is a floating type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum VecLane {
     I8,
     I16,
@@ -1286,6 +1242,61 @@ impl VecLane {
 
     pub(crate) fn is_float(self) -> bool {
         matches!(self, VecLane::F32 | VecLane::F64)
+    }
+
+    /// Narrower than the 64-bit scalar register width SSA integer ops run at.
+    pub(crate) fn is_narrow_int(self) -> bool {
+        matches!(self, VecLane::I8 | VecLane::I16 | VecLane::I32)
+    }
+
+    pub(crate) fn matches_load_kind(self, kind: LoadKind) -> bool {
+        Self::from_load_kind(kind) == Some(self)
+    }
+
+    pub(crate) fn from_store_kind(kind: StoreKind) -> Option<Self> {
+        match kind {
+            StoreKind::I8 => Some(VecLane::I8),
+            StoreKind::I16 => Some(VecLane::I16),
+            StoreKind::I32 => Some(VecLane::I32),
+            StoreKind::I64 => Some(VecLane::I64),
+            StoreKind::F32 => Some(VecLane::F32),
+            StoreKind::F64 => Some(VecLane::F64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn from_load_kind(kind: LoadKind) -> Option<Self> {
+        match kind {
+            LoadKind::I8 | LoadKind::U8 => Some(VecLane::I8),
+            LoadKind::I16 | LoadKind::U16 => Some(VecLane::I16),
+            LoadKind::I32 | LoadKind::U32 => Some(VecLane::I32),
+            LoadKind::I64 => Some(VecLane::I64),
+            LoadKind::F32 => Some(VecLane::F32),
+            LoadKind::F64 => Some(VecLane::F64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn store_kind(self) -> StoreKind {
+        match self {
+            VecLane::I8 => StoreKind::I8,
+            VecLane::I16 => StoreKind::I16,
+            VecLane::I32 => StoreKind::I32,
+            VecLane::I64 => StoreKind::I64,
+            VecLane::F32 => StoreKind::F32,
+            VecLane::F64 => StoreKind::F64,
+        }
+    }
+
+    pub(crate) fn load_kind(self) -> LoadKind {
+        match self {
+            VecLane::I8 => LoadKind::I8,
+            VecLane::I16 => LoadKind::I16,
+            VecLane::I32 => LoadKind::I32,
+            VecLane::I64 => LoadKind::I64,
+            VecLane::F32 => LoadKind::F32,
+            VecLane::F64 => LoadKind::F64,
+        }
     }
 
     /// Whether the target has one instruction for the element-wise `op` on
@@ -1406,6 +1417,13 @@ impl LoadKind {
             | LoadKind::SvePredicate => None,
         }
     }
+
+    /// An integer kind's byte width and whether it sign-extends; `(0,
+    /// false)` for the floating and vector kinds.
+    pub(crate) fn int_shape(self) -> (u32, bool) {
+        let signed = matches!(self, LoadKind::I32 | LoadKind::I16 | LoadKind::I8);
+        (u32::from(self.int_bytes().unwrap_or(0)), signed)
+    }
 }
 
 /// How much of an indexed access's `index` forms the address: all 64
@@ -1462,6 +1480,24 @@ impl StoreKind {
             StoreKind::V256 => 32,
             StoreKind::V512 => 64,
         }
+    }
+
+    /// The size of the object the store writes into, as [`LoadKind::bytes`]
+    /// has it: 16 for the x87 format, whose store writes 10.
+    pub(crate) fn object_bytes(self) -> u8 {
+        match self {
+            StoreKind::F80 => 16,
+            k => k.bytes(),
+        }
+    }
+
+    /// The bytes of an integer store; `None` for the other kinds.
+    pub(crate) fn int_bytes(self) -> Option<u8> {
+        matches!(
+            self,
+            StoreKind::I8 | StoreKind::I16 | StoreKind::I32 | StoreKind::I64
+        )
+        .then(|| self.bytes())
     }
 }
 
@@ -2038,8 +2074,9 @@ pub(crate) struct AsmBlock {
     /// A `"memory"` clobber was listed: an ordering barrier for memory
     /// accesses (C practice for `asm volatile("" ::: "memory")`).
     pub clobber_memory: bool,
-    /// The statement carried the `volatile` qualifier.
-    pub volatile: bool,
+    /// A basic asm statement, with no operand lists: its template reaches the
+    /// assembler without substitution (`%k1` is an opmask register).
+    pub basic: bool,
 }
 
 /// The register class operand `i` of `operands` takes: a matching input
@@ -2367,10 +2404,9 @@ pub(crate) enum Terminator {
         target: BlockId,
         fall_through: BlockId,
     },
-    /// Return the accumulator value. The per-arch lowering moves
-    /// `value` into the host's int / FP return register; a `void`
-    /// function's `NO_VALUE` moves nothing.
-    Return(ValueId),
+    /// Return a value, which the per-arch lowering moves into the host's
+    /// int / FP return register, or none from a `void` function.
+    Return(Option<ValueId>),
     /// Tail-jump to a libc symbol. The trampoline shape doesn't
     /// return through here.
     TailExt(i64),
@@ -2396,11 +2432,6 @@ pub(crate) enum Terminator {
     /// `Terminator` is `Copy`; every edge is opaque to the branch
     /// folds (the asm decides at runtime).
     AsmGoto { table: u32 },
-    /// Synthetic fall-through to a successor block. Preserved
-    /// on the variant for object-file round-trips of SSA bodies
-    /// that already carry it; new IR producers should use the
-    /// explicit branch terminators instead.
-    FallThrough(BlockId),
     /// Control cannot reach here: the block's last real instruction
     /// diverges (a call to a `_Noreturn` function, C11 6.7.4p8). The
     /// block has no successor and yields no value; the per-arch
@@ -2416,24 +2447,24 @@ impl Terminator {
     /// passes that renumber values. Exhaustive, so a new terminator does
     /// not compile until it answers here; a variant missed by a
     /// hand-maintained copy keeps a pre-rewrite value id.
-    ///
-    /// `Return` may carry `NO_VALUE` for a void return, which is passed
-    /// through unchanged.
     pub(crate) fn for_each_operand(&self, mut f: impl FnMut(ValueId)) {
+        if let Some(v) = self.operand() {
+            f(v);
+        }
+    }
+
+    /// The value the terminator reads; a return of none, a jump, and an
+    /// end that is not reached read none.
+    pub(crate) fn operand(&self) -> Option<ValueId> {
         match self {
-            Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => f(*cond),
-            Terminator::GotoIndirect { target } => f(*target),
-            Terminator::JumpTable { idx, .. } => f(*idx),
-            Terminator::Return(v) => {
-                if *v != NO_VALUE {
-                    f(*v);
-                }
-            }
+            Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => Some(*cond),
+            Terminator::GotoIndirect { target } => Some(*target),
+            Terminator::JumpTable { idx, .. } => Some(*idx),
+            Terminator::Return(v) => *v,
             Terminator::Jmp(_)
-            | Terminator::FallThrough(_)
             | Terminator::TailExt(_)
             | Terminator::AsmGoto { .. }
-            | Terminator::Unreachable => {}
+            | Terminator::Unreachable => None,
         }
     }
 
@@ -2445,12 +2476,11 @@ impl Terminator {
             Terminator::GotoIndirect { target } => f(target),
             Terminator::JumpTable { idx, .. } => f(idx),
             Terminator::Return(v) => {
-                if *v != NO_VALUE {
+                if let Some(v) = v {
                     f(v);
                 }
             }
             Terminator::Jmp(_)
-            | Terminator::FallThrough(_)
             | Terminator::TailExt(_)
             | Terminator::AsmGoto { .. }
             | Terminator::Unreachable => {}
@@ -2471,12 +2501,6 @@ pub(crate) struct Block {
     /// order.
     pub inst_range: core::ops::Range<u32>,
     pub terminator: Terminator,
-    /// Accumulator value at the end of the block (before the
-    /// terminator's branch). For a `Return` block this is the
-    /// returned value. `NO_VALUE` if the accumulator wasn't
-    /// written in this block (rare; e.g. a block consisting of
-    /// just an unconditional branch to a synthetic target).
-    pub exit_acc: ValueId,
 }
 
 /// A `__try` region: an exception raised in a block of the region, or of a
@@ -2543,45 +2567,58 @@ impl ArgWidths {
             _ => 8,
         }
     }
-
-    /// Every position moved up by `by`, for a hidden leading argument.
-    pub(crate) fn shifted(self, by: usize) -> ArgWidths {
-        ArgWidths(self.0.checked_shl(2 * by as u32).unwrap_or(0))
-    }
 }
 
 /// The positions of a call's arguments, or of a function's parameters, that
-/// hold a floating-point scalar, for any argument count.
+/// hold a floating-point scalar, for any argument count: positions below 64
+/// in `low`, the rest by 64-bit word in `high`, which ends at the word of the
+/// highest position set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct FpMask(Vec<u64>);
+pub(crate) struct FpMask {
+    low: u64,
+    high: Vec<u64>,
+}
 
 impl FpMask {
-    pub(crate) const EMPTY: FpMask = FpMask(Vec::new());
+    pub(crate) const EMPTY: FpMask = FpMask {
+        low: 0,
+        high: Vec::new(),
+    };
 
     pub(crate) fn set(&mut self, i: usize) {
-        let word = i / 64;
-        if self.0.len() <= word {
-            self.0.resize(word + 1, 0);
+        let Some(word) = (i / 64).checked_sub(1) else {
+            self.low |= 1 << i;
+            return;
+        };
+        if self.high.len() <= word {
+            self.high.resize(word + 1, 0);
         }
-        self.0[word] |= 1 << (i % 64);
+        self.high[word] |= 1 << (i % 64);
     }
 
     pub(crate) fn has(&self, i: usize) -> bool {
-        self.0.get(i / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
+        match (i / 64).checked_sub(1) {
+            None => self.low & (1 << i) != 0,
+            Some(word) => self
+                .high
+                .get(word)
+                .is_some_and(|w| w & (1 << (i % 64)) != 0),
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.low == 0 && self.high.is_empty()
     }
 
     pub(crate) fn count(&self) -> usize {
-        self.0.iter().map(|w| w.count_ones() as usize).sum()
+        let high: u32 = self.high.iter().map(|w| w.count_ones()).sum();
+        (self.low.count_ones() + high) as usize
     }
 
     /// Every position moved up by `by`, for a hidden leading argument.
     pub(crate) fn shifted(&self, by: usize) -> FpMask {
         let mut out = FpMask::EMPTY;
-        for i in (0..self.0.len() * 64).filter(|&i| self.has(i)) {
+        for i in (0..(self.high.len() + 1) * 64).filter(|&i| self.has(i)) {
             out.set(i + by);
         }
         out
@@ -2590,11 +2627,10 @@ impl FpMask {
     /// The mask whose positions are the set bits of `bits`.
     #[cfg(test)]
     pub(crate) fn from_bits(bits: u64) -> FpMask {
-        let mut out = FpMask::EMPTY;
-        for i in (0..64).filter(|i| (bits >> i) & 1 != 0) {
-            out.set(i);
+        FpMask {
+            low: bits,
+            high: Vec::new(),
         }
-        out
     }
 }
 
@@ -2604,11 +2640,12 @@ impl core::fmt::LowerHex for FpMask {
         if f.alternate() {
             f.write_str("0x")?;
         }
-        let Some((top, rest)) = self.0.split_last() else {
-            return f.write_str("0");
+        let Some((top, rest)) = self.high.split_last() else {
+            return write!(f, "{:x}", self.low);
         };
         write!(f, "{top:x}")?;
-        rest.iter().rev().try_for_each(|w| write!(f, "{w:016x}"))
+        rest.iter().rev().try_for_each(|w| write!(f, "{w:016x}"))?;
+        write!(f, "{:016x}", self.low)
     }
 }
 
@@ -2683,6 +2720,13 @@ impl Arm {
             Arm::FallThrough
         }
     }
+}
+
+/// See [`FunctionSsa::body_key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BodyKey {
+    stamps: [u64; 5],
+    fenv_access: bool,
 }
 
 /// Per-function SSA program. Consumed by the allocator and the
@@ -2781,10 +2825,13 @@ pub(crate) struct FunctionSsa {
     /// argument register has no reader left, so the entry spill of
     /// their frame cell buys nothing. Indices past 63 are not tracked.
     pub const_params: u64,
+    /// Bit `i` set when SSA parameter `i` (`Inst::ParamRef { idx: i }`, 0..64)
+    /// was declared `restrict` (C99 6.7.3.1).
+    pub restrict_params: u64,
     /// Flat list of all SSA instructions in the function, indexed
     /// by [`ValueId`]. Each [`Block::inst_range`] is a contiguous
     /// slice of this list.
-    pub insts: Vec<Inst>,
+    pub insts: Stamped<Inst>,
     /// Source position per `Inst`, parallel to `insts`. Line 0 means "no
     /// source information"; the DWARF line table skips those rows. Filled
     /// in by the walker as it lowers AST nodes; empty for SSA produced
@@ -2792,7 +2839,15 @@ pub(crate) struct FunctionSsa {
     pub inst_src: Vec<InstSrc>,
     /// Basic blocks in source / execution order. Block 0 is the
     /// entry block.
-    pub blocks: Vec<Block>,
+    pub blocks: Stamped<Block>,
+    /// The use counts of the body, held with the state of `insts`,
+    /// `blocks` and `fenv_access` they were counted at.
+    pub use_counts: Derived<(u64, u64, bool), Vec<u32>>,
+    /// The states at which passes found nothing to change.
+    pub settled: crate::c5::codegen::ssa::settled::Settled,
+    /// The successor graph and dominator tree, held with the state of
+    /// `blocks`, `jump_tables` and `computed_goto_targets` they were derived at.
+    pub cfg: crate::c5::codegen::ssa::mem2reg::HeldCfg,
     /// Per-Inst extern symbol references: `(inst_idx, sym_idx)`
     /// pairs where `sym_idx` indexes the unit's
     /// [`super::program::Program::symbols`] for an `Inst::Call::target_pc`
@@ -2824,17 +2879,17 @@ pub(crate) struct FunctionSsa {
     /// binops, `Fneg`, and FP comparisons, and to reinterpret an
     /// f32-typed `Imm` constant through a 32-bit `fmov` / `movd`.
     /// Empty (treated as all-false) for SSA built outside the walker.
-    pub f32_values: Vec<bool>,
+    pub f32_values: Stamped<bool>,
     /// Per-value table, parallel to `insts`: the instruction is an
     /// integer comparison whose operands are read at 32 bits
     /// (`super::codegen::passes::narrow`), or a select that tests the low
     /// 32 bits of its condition. Set once, after every pass
     /// that adds, removes or rewrites instructions; a shorter table is
     /// read as all-false, which is the 64-bit form.
-    pub cmp32: Vec<bool>,
+    pub cmp32: Stamped<bool>,
     /// `cmp32`'s counterpart for divisions and remainders issued in the
     /// 32-bit form, whose result is zero-extended.
-    pub div32: Vec<bool>,
+    pub div32: Stamped<bool>,
     /// Per-block table: the block's `Bz` / `Bnz` reads only the low 32
     /// bits of its condition, which `constfold_branch::strip_zero_test_conds`
     /// took from a compare `narrow` marked 32-bit. Set immediately before
@@ -2911,7 +2966,7 @@ pub(crate) struct FunctionSsa {
     /// (GNU C computed goto). The CFG, liveness, and the allocator
     /// treat an indirect branch as a branch to all of these. Empty
     /// for functions with no computed goto.
-    pub computed_goto_targets: Vec<BlockId>,
+    pub computed_goto_targets: Stamped<BlockId>,
     /// Static-initializer data slots holding a `&&label` address: the
     /// slot at `data_offset` in the program's data image receives the
     /// runtime code address of `block` plus `addend`. Native emit
@@ -2925,7 +2980,7 @@ pub(crate) struct FunctionSsa {
     /// `i` is the successor for a runtime index of `i`; blocks may
     /// repeat (case-value holes point at the default block). Empty
     /// for functions with no jump table.
-    pub jump_tables: Vec<Vec<BlockId>>,
+    pub jump_tables: Stamped<Vec<BlockId>>,
     /// Boundary between the parser's declared local slots and the SSA
     /// builder's synthetic slots. `set_locals` records the declared-
     /// plus-alloca count here; every slot reserved afterward by
@@ -3086,6 +3141,18 @@ impl SspFacts {
     }
 }
 
+/// The entries of [`FunctionSsa::f32_values`], [`FunctionSsa::cmp32`] and
+/// [`FunctionSsa::div32`] for one value. Two instructions of one shape over
+/// the same operands are one value only under equal marks: `(float)x` and
+/// `(double)x` are one `FpCast`, and a comparison of the low words one
+/// `Binop` with the comparison of the full values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) struct Marks {
+    pub f32: bool,
+    pub cmp32: bool,
+    pub div32: bool,
+}
+
 impl FunctionSsa {
     /// [`Inst::is_pure`] in this function: under `FENV_ACCESS` on, an
     /// instruction that [touches the floating-point environment](Inst::touches_fenv)
@@ -3096,6 +3163,65 @@ impl FunctionSsa {
 
     pub(crate) fn has_seh(&self) -> bool {
         !self.seh_scopes.is_empty()
+    }
+
+    /// The stamps of the body and of its per-value marks: equal keys name
+    /// equal instructions, blocks, marks and `fenv_access`.
+    pub(crate) fn body_key(&self) -> BodyKey {
+        BodyKey {
+            stamps: [
+                self.insts.stamp(),
+                self.blocks.stamp(),
+                self.f32_values.stamp(),
+                self.cmp32.stamp(),
+                self.div32.stamp(),
+            ],
+            fenv_access: self.fenv_access,
+        }
+    }
+
+    /// Rewrite each operand `v` of the instructions and terminators to
+    /// `map(v)`, writing only those whose operands change, so an unchanged
+    /// body keeps its stamps. Returns whether any changed.
+    pub(crate) fn map_operands(&mut self, map: impl Fn(ValueId) -> ValueId) -> bool {
+        let mut changed = false;
+        for i in 0..self.insts.len() {
+            let mut moves = false;
+            self.insts[i].for_each_operand(|v| moves |= map(v) != v);
+            if moves {
+                self.insts[i].for_each_operand_mut(|v| *v = map(*v));
+                changed = true;
+            }
+        }
+        for b in 0..self.blocks.len() {
+            let mut moves = false;
+            self.blocks[b]
+                .terminator
+                .for_each_operand(|v| moves |= map(v) != v);
+            if moves {
+                self.blocks[b]
+                    .terminator
+                    .for_each_operand_mut(|v| *v = map(*v));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Whether value `v` holds a single-precision pattern
+    /// ([`FunctionSsa::f32_values`]); a value past the table does not.
+    pub(crate) fn is_f32(&self, v: ValueId) -> bool {
+        self.f32_values.get(v as usize).copied().unwrap_or(false)
+    }
+
+    /// What value `v` is besides its instruction, from the per-value tables.
+    pub(crate) fn marks(&self, v: ValueId) -> Marks {
+        use super::codegen::passes::narrow;
+        Marks {
+            f32: self.is_f32(v),
+            cmp32: narrow::is_cmp32(&self.cmp32, v),
+            div32: narrow::is_narrow_div(self, v),
+        }
     }
 
     /// The SVE kind of value `v`, through the copies a live-range split made.
@@ -3258,16 +3384,29 @@ pub(crate) fn sp_asm_reachers(funcs: &[FunctionSsa]) -> alloc::collections::BTre
         .collect()
 }
 
-/// External functions that may return twice into the caller's frame:
-/// the setjmp family (C99 7.13.1.1) plus vfork(2). Matched on the
-/// c5-side symbol name; `__c5_msvcrt_setjmp` is the target of the
-/// Windows `setjmp` macro (libc/include/setjmp.h). The AArch64 inline
-/// setjmp an in-process image takes is an intrinsic, recognized
-/// structurally by `codegen::ssa::reg_alloc::is_setjmp_barrier`.
+/// External functions that may return twice into the caller's frame, as
+/// GCC treats them without the attribute: `setjmp` and `sigsetjmp` (C99
+/// 7.13.1.1, POSIX) under up to two leading underscores, `vfork`,
+/// `getcontext` and `savectx`; the Windows CRT's `_setjmpex`; and
+/// `__c5_msvcrt_setjmp`, the target of the Windows `setjmp` macro
+/// (libc/include/setjmp.h). `Symbol::is_returns_twice_callee` matches the C
+/// name and an `asm` label alike. The AArch64 inline setjmp an in-process
+/// image takes is an intrinsic, recognized structurally by
+/// `codegen::ssa::reg_alloc::is_setjmp_barrier`.
 pub(crate) fn returns_twice_fn_name(name: &str) -> bool {
     matches!(
         name,
-        "setjmp" | "_setjmp" | "sigsetjmp" | "__sigsetjmp" | "__c5_msvcrt_setjmp" | "vfork"
+        "setjmp"
+            | "_setjmp"
+            | "__setjmp"
+            | "_setjmpex"
+            | "sigsetjmp"
+            | "_sigsetjmp"
+            | "__sigsetjmp"
+            | "__c5_msvcrt_setjmp"
+            | "vfork"
+            | "getcontext"
+            | "savectx"
     )
 }
 
@@ -3317,7 +3456,6 @@ impl crate::c5::layout::DataOffsets for Inst {
             | Inst::Call { .. }
             | Inst::CallIndirect { .. }
             | Inst::CallExt { .. }
-            | Inst::TailExt { .. }
             | Inst::Mcpy { .. }
             | Inst::Mzero { .. }
             | Inst::AtomicRmw { .. }
@@ -3377,9 +3515,13 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
             no_instrument: _,
             no_stack_protector: _,
             const_params: _,
+            restrict_params: _,
             insts,
             inst_src: _,
             blocks: _,
+            use_counts: _,
+            settled: _,
+            cfg: _,
             extern_call_refs: _,
             extern_imm_code_refs: _,
             extern_imm_data_refs: _,
@@ -3427,6 +3569,41 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The call operands live out of line and an aggregate's part mask is
+    /// one word, so an instruction is five words, not the twenty of the
+    /// call variants' fields.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn an_instruction_is_five_words() {
+        assert_eq!(core::mem::size_of::<Inst>(), 40);
+        assert_eq!(core::mem::align_of::<Inst>(), 8);
+    }
+
+    /// Positions below 64 are held inline and allocate nothing; a mask is
+    /// equal to another with the same positions whatever order set them.
+    #[test]
+    fn fp_mask_holds_its_first_word_inline() {
+        let mut m = FpMask::EMPTY;
+        for i in [63, 0, 5] {
+            m.set(i);
+        }
+        assert_eq!(m.high.capacity(), 0);
+        assert_eq!(m, FpMask::from_bits(1 | 1 << 5 | 1 << 63));
+        let mut wide = FpMask::EMPTY;
+        for i in [130, 3] {
+            wide.set(i);
+        }
+        let mut other = FpMask::from_bits(1 << 3);
+        other.set(130);
+        assert_eq!(wide, other);
+        assert_eq!(wide.high.len(), 2);
+        assert!(wide.has(130) && !wide.has(66) && !wide.has(194));
+        assert_eq!(
+            alloc::format!("{wide:#x}"),
+            "0x400000000000000000000000000000008"
+        );
+    }
 
     /// One instance of every operand-bearing `Inst` shape, with distinct
     /// operand ids so a dropped field is visible in the visit order.
@@ -3491,6 +3668,7 @@ mod tests {
                     index: 2,
                     index_ext: IndexExt::None,
                     scale: 8,
+                    disp: 0,
                     kind: LoadKind::I64,
                     abs_base: false,
                 },
@@ -3502,6 +3680,7 @@ mod tests {
                     index: 2,
                     index_ext: IndexExt::Sxtw,
                     scale: 8,
+                    disp: 0,
                     value: 3,
                     kind: StoreKind::I64,
                     abs_base: false,
@@ -3651,6 +3830,33 @@ mod tests {
     /// Renumbering through the walker must reach a segment access's address
     /// and stored value. A walk that dropped them left the operands pointing
     /// at pre-rewrite values.
+    /// A store kind's object takes what the load kind of its name reads,
+    /// the x87 store writing 10 of those 16 bytes; the integer kinds alone
+    /// have an integer width.
+    #[test]
+    fn a_store_kinds_object_is_its_load_kinds() {
+        use {LoadKind as L, StoreKind as S};
+        let pairs = [
+            (S::I8, L::I8),
+            (S::I16, L::I16),
+            (S::I32, L::I32),
+            (S::I64, L::I64),
+            (S::F32, L::F32),
+            (S::F64, L::F64),
+            (S::F80, L::F80),
+            (S::F128, L::F128),
+            (S::V128, L::V128),
+            (S::V256, L::V256),
+            (S::V512, L::V512),
+        ];
+        for (s, l) in pairs {
+            assert_eq!(s.object_bytes(), l.bytes(), "{s:?}");
+            assert_eq!(s.int_bytes(), l.int_bytes(), "{s:?}");
+            assert_eq!(s.bytes() == s.object_bytes(), s != S::F80, "{s:?}");
+        }
+        assert_eq!(S::F80.bytes(), 10);
+    }
+
     #[test]
     fn segment_access_operands_are_renumbered() {
         let mut load = Inst::SegLoad {

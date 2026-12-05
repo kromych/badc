@@ -182,14 +182,14 @@ mod tests {
         let n = insts.len() as u32;
         FunctionSsa {
             inst_src: alloc::vec![Default::default(); n as usize],
-            f32_values: alloc::vec![false; n as usize],
+            f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
-                terminator: Terminator::Return(n - 1),
-                exit_acc: n - 1,
-            }],
-            insts,
+                terminator: Terminator::Return(Some(n - 1)),
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }

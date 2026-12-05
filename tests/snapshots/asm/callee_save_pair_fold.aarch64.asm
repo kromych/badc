@@ -26,38 +26,24 @@ Disassembly of section .text:
                	ret
 
 <quad>:
-               	stp	x20, x21, [sp, #-0x40]!
-               	stp	x22, x23, [sp, #0x10]
-               	str	x24, [sp, #0x20]
-               	stp	x29, x30, [sp, #0x30]
-               	add	x29, sp, #0x30
-               	mov	x20, x0
-               	mov	x24, x4
-               	mov	x23, x3
-               	mov	x22, x2
-               	mov	x21, x1
-               	mov	x0, x20
-               	bl	<addr>
-               	add	x0, x0, x20
-               	add	x0, x0, x21
-               	add	x0, x0, x22
-               	add	x0, x0, x23
-               	add	x0, x0, x24
-               	ldp	x29, x30, [sp, #0x30]
-               	ldr	x24, [sp, #0x20]
-               	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x40
+               	mov	x6, x0
+               	mov	x5, #0x0                // =0
+               	mov	x0, x6
+               	cmp	w0, #0x0
+               	b.le	<addr>
+               	sub	x7, x0, #0x1
+               	add	x5, x5, x0
+               	mov	x0, x7
+               	cmp	w0, #0x0
+               	b.gt	<addr>
+               	add	x0, x5, #0x1
+               	add	x0, x0, x6
+               	add	x0, x0, x1
+               	add	x0, x0, x2
+               	add	x0, x0, x3
+               	add	x0, x0, x4
                	ret
 
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	add	x0, x0, #0x1
-               	add	x0, x0, #0x2
-               	add	x0, x0, #0x3
-               	add	x0, x0, #0x4
-               	add	x0, x0, #0x5
-               	ldp	x29, x30, [sp], #0x10
+               	mov	x0, #0x11               // =17
                	ret

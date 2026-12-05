@@ -10,7 +10,6 @@
 //!
 //! ```text
 //! let mut b = SsaBuilder::new(ent_pc, n_params, is_variadic);
-//! let entry = b.entry_block();
 //! let v_n = b.load_local(2, LoadKind::I32);
 //! let v_test = b.binop_imm(BinOp::Lt, v_n, 2);
 //! let then_b = b.new_block();
@@ -28,8 +27,7 @@
 //! defined earlier in the same block or in a dominating block
 //! ([`super::verify`]); the entry block is block 0.
 
-#![allow(dead_code)]
-
+use crate::c5::ir::CallOperands;
 use alloc::vec::Vec;
 
 use super::super::ir::{
@@ -37,20 +35,14 @@ use super::super::ir::{
     LoadKind, MemOrder, NO_VALUE, StoreKind, Terminator, ValueId, quotient_op,
 };
 
-/// Cached `(off, kind, value)` for a previously-pushed
-/// `Inst::LoadLocal` or `Inst::StoreLocal`. A subsequent
-/// `load_local` with the same `(off, kind)` returns the cached
-/// `value` without emitting a new instruction, matching standard
-/// in-block common-subexpression elimination for stack slots.
-/// Entries clear on stores / calls / address-of-local / block
-/// transitions -- anything that could write the slot through
-/// aliasing.
-#[derive(Clone, Copy)]
-struct LocalCacheEntry {
-    off: i64,
-    kind: LoadKind,
-    value: ValueId,
-}
+/// The `Inst::LoadLocal` values a block holds, by slot offset: a
+/// `load_local` of a slot and kind it holds returns that value without a
+/// new instruction, the in-block common-subexpression elimination for
+/// stack slots. A slot's entries go when it is stored to, and all of them
+/// on a call, a store through a pointer, an address-of-local or a block
+/// transition -- anything that could write a slot through aliasing. A
+/// slot is read at a kind or two, so its list is scanned.
+type LocalCache = hashbrown::HashMap<i64, alloc::vec::Vec<(LoadKind, ValueId)>>;
 
 /// A funclet's view of the frames enclosing it: the function a filter or
 /// `__finally` block belongs to and, for a funclet inside a `__finally`
@@ -175,13 +167,8 @@ pub(crate) struct SsaBuilder {
     expected: Option<bool>,
     /// In a filter funclet, the frame of the function it filters for.
     parent_frame: Option<ParentFrame>,
-    /// Per-block CSE cache for `load_local` / `store_local`. The
-    /// list stays short in practice (typical block touches a
-    /// handful of slots), so a linear scan beats a BTreeMap. The
-    /// cache invalidates entirely on calls / generic stores /
-    /// address-of-local / block transitions; individual entries
-    /// invalidate when their slot is `store_local`-overwritten.
-    local_cache: Vec<LocalCacheEntry>,
+    /// Per-block CSE cache for `load_local` / `store_local`.
+    local_cache: LocalCache,
     /// Per-block CSE cache for pure values (`Inst::Imm`,
     /// `Inst::ImmData`, `Inst::ImmCode`, the SSA binops, ...). Keyed
     /// by the value's identity so a repeat lands in O(1); resets on
@@ -205,11 +192,6 @@ pub(crate) struct SsaBuilder {
     /// Per-block terminator. Mirrors [`Block::terminator`] until
     /// [`Self::finish`] folds it into the final block list.
     block_terminators: Vec<Option<Terminator>>,
-    /// Per-block exit accumulator. Mirrors [`Block::exit_acc`].
-    block_exit_accs: Vec<ValueId>,
-    /// Last value defined in the current block. Used as the default
-    /// `exit_acc` if the block's terminator doesn't specify one.
-    last_def: ValueId,
     /// When set, a modulo with a register divisor is built as a
     /// divide plus `n - q*d` so a division over the same operands
     /// shares the quotient. See [`Self::binop`].
@@ -258,16 +240,20 @@ impl SsaBuilder {
             no_instrument: false,
             no_stack_protector: false,
             const_params: 0,
-            insts: Vec::new(),
+            restrict_params: 0,
+            insts: Default::default(),
             inst_src: Vec::new(),
-            blocks: Vec::new(),
+            blocks: Default::default(),
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
             extern_tls_refs: Vec::new(),
-            f32_values: Vec::new(),
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: Default::default(),
+            cmp32: Default::default(),
+            div32: Default::default(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -279,9 +265,9 @@ impl SsaBuilder {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: -1,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -303,14 +289,12 @@ impl SsaBuilder {
             seh_current: None,
             expected: None,
             parent_frame: None,
-            local_cache: Vec::new(),
+            local_cache: LocalCache::new(),
             pure_cache: hashbrown::HashMap::new(),
             operand_free: Vec::new(),
             block_starts: Vec::new(),
             block_ends: Vec::new(),
             block_terminators: Vec::new(),
-            block_exit_accs: Vec::new(),
-            last_def: NO_VALUE,
             cur_src: Default::default(),
             split_modulo: false,
             defer_divmod: false,
@@ -501,6 +485,10 @@ impl SsaBuilder {
         self.func.conv = conv;
     }
 
+    pub(crate) fn set_restrict_params(&mut self, mask: u64) {
+        self.func.restrict_params = mask;
+    }
+
     /// Enable the register-divisor modulo split. See [`Self::binop`].
     pub(crate) fn set_split_modulo(&mut self, on: bool) {
         self.split_modulo = on;
@@ -592,7 +580,6 @@ impl SsaBuilder {
         self.block_starts.push(self.func.insts.len() as u32);
         self.block_ends.push(self.func.insts.len() as u32);
         self.block_terminators.push(None);
-        self.block_exit_accs.push(NO_VALUE);
         id
     }
 
@@ -606,18 +593,12 @@ impl SsaBuilder {
         let idx = block as usize;
         self.block_starts[idx] = self.func.insts.len() as u32;
         self.current = Some(block);
-        self.last_def = NO_VALUE;
         // Entering a new block starts a fresh CSE region. Stale
         // entries from the prior block don't dominate the new
         // block's first uses (would need phi to merge them).
         self.local_cache.clear();
         self.pure_cache.clear();
         self.operand_free.clear();
-    }
-
-    /// The implicit entry block (block 0). Always exists.
-    pub(crate) fn entry_block(&self) -> BlockId {
-        0
     }
 
     /// Scan the in-block pure-value cache for a previously-built
@@ -656,7 +637,6 @@ impl SsaBuilder {
         self.func.insts.push(inst);
         self.func.inst_src.push(self.cur_src);
         self.func.f32_values.push(false);
-        self.last_def = id;
         id
     }
 
@@ -765,22 +745,15 @@ impl SsaBuilder {
         if vector && !self.func.vector_objects.contains(&ret_slot_local) {
             self.func.vector_objects.push(ret_slot_local);
         }
-        if let Inst::Call {
-            ret_agg: ra,
-            ret_slot_local: rs,
-            ..
-        }
-        | Inst::CallIndirect {
-            ret_agg: ra,
-            ret_slot_local: rs,
-            ..
-        }
-        | Inst::CallExt {
-            ret_agg: ra,
-            ret_slot_local: rs,
-            ..
-        } = &mut self.func.insts[v as usize]
+        if let Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. } = &mut self.func.insts[v as usize]
         {
+            let CallOperands {
+                ret_agg: ra,
+                ret_slot_local: rs,
+                ..
+            } = &mut **call;
             *ra = Some(ret_agg);
             *rs = ret_slot_local;
         }
@@ -793,10 +766,11 @@ impl SsaBuilder {
     /// first argument, `ret_agg` left unset.
     pub(crate) fn set_call_out_slot(&mut self, v: ValueId, slot: i64) {
         let slot = self.call_result_slot(slot);
-        if let Inst::Call { ret_slot_local, .. }
-        | Inst::CallIndirect { ret_slot_local, .. }
-        | Inst::CallExt { ret_slot_local, .. } = &mut self.func.insts[v as usize]
+        if let Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. } = &mut self.func.insts[v as usize]
         {
+            let CallOperands { ret_slot_local, .. } = &mut **call;
             *ret_slot_local = slot;
         }
     }
@@ -811,31 +785,38 @@ impl SsaBuilder {
         self.own_slot(slot).unwrap_or(slot)
     }
 
-    /// Record the call's [`Inst::Call::arg_widths`].
+    /// Record the call's `arg_widths` ([`Inst::Call`]).
     pub(crate) fn set_call_arg_widths(&mut self, v: ValueId, widths: crate::c5::ir::ArgWidths) {
         match &mut self.func.insts[v as usize] {
-            Inst::Call { arg_widths, .. }
-            | Inst::CallIndirect { arg_widths, .. }
-            | Inst::CallExt { arg_widths, .. } => *arg_widths = widths,
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { arg_widths, .. } = &mut **call;
+                *arg_widths = widths
+            }
             _ => {}
         }
     }
 
-    /// Record the call's [`Inst::Call::low_word_args`].
+    /// Record the call's `low_word_args` ([`Inst::Call`]).
     pub(crate) fn set_call_low_word_args(&mut self, v: ValueId, mask: u64) {
         match &mut self.func.insts[v as usize] {
-            Inst::Call { low_word_args, .. }
-            | Inst::CallIndirect { low_word_args, .. }
-            | Inst::CallExt { low_word_args, .. } => *low_word_args = mask,
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { low_word_args, .. } = &mut **call;
+                *low_word_args = mask
+            }
             _ => {}
         }
     }
 
     pub(crate) fn set_call_arg_aggs(&mut self, v: ValueId, arg_aggs: Vec<Option<u32>>) {
         match &mut self.func.insts[v as usize] {
-            Inst::Call { arg_aggs: a, .. }
-            | Inst::CallIndirect { arg_aggs: a, .. }
-            | Inst::CallExt { arg_aggs: a, .. } => {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { arg_aggs: a, .. } = &mut **call;
                 *a = arg_aggs;
             }
             _ => {}
@@ -844,11 +825,7 @@ impl SsaBuilder {
 
     /// True when value `v` was previously marked single-precision.
     pub(crate) fn is_f32(&self, v: ValueId) -> bool {
-        self.func
-            .f32_values
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
+        self.func.is_f32(v)
     }
 
     /// Set the source position stamped on every subsequent [`Self::push`]
@@ -951,7 +928,7 @@ impl SsaBuilder {
     /// (`goto *expr`); `target` holds the destination code
     /// address.
     pub(crate) fn goto_indirect(&mut self, target: ValueId) {
-        self.close(Terminator::GotoIndirect { target }, target);
+        self.close(Terminator::GotoIndirect { target });
     }
 
     /// Close the current block with `Terminator::JumpTable`:
@@ -961,7 +938,7 @@ impl SsaBuilder {
     pub(crate) fn jump_table(&mut self, idx: ValueId, targets: alloc::vec::Vec<BlockId>) {
         let table = self.func.jump_tables.len() as u32;
         self.func.jump_tables.push(targets);
-        self.close(Terminator::JumpTable { idx, table }, idx);
+        self.close(Terminator::JumpTable { idx, table });
     }
 
     /// `Inst::ImmCode(0)` whose target lives in another TU.
@@ -1246,12 +1223,11 @@ impl SsaBuilder {
             }
         };
         let volatile = volatile || self.in_seh_region();
-        if !volatile {
-            for entry in &self.local_cache {
-                if entry.off == off && entry.kind == kind {
-                    return entry.value;
-                }
-            }
+        if !volatile
+            && let Some(held) = self.local_cache.get(&off)
+            && let Some(&(_, value)) = held.iter().find(|(k, _)| *k == kind)
+        {
+            return value;
         }
         let v = self.push(Inst::LoadLocal {
             off,
@@ -1266,11 +1242,7 @@ impl SsaBuilder {
             self.mark_f32(v);
         }
         if !volatile {
-            self.local_cache.push(LocalCacheEntry {
-                off,
-                kind,
-                value: v,
-            });
+            self.local_cache.entry(off).or_default().push((kind, v));
         }
         v
     }
@@ -1317,7 +1289,7 @@ impl SsaBuilder {
             }
         };
         let volatile = volatile || self.in_seh_region();
-        self.local_cache.retain(|e| e.off != off);
+        self.local_cache.remove(&off);
         self.push(Inst::StoreLocal {
             off,
             disp: 0,
@@ -1796,17 +1768,20 @@ impl SsaBuilder {
         self.cross_call();
         self.push(Inst::Call {
             target_pc,
-            args,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv,
-            arg_aggs: alloc::vec::Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args,
+                fixed_args,
+                fp_return,
+                fp_arg_mask,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv,
+                arg_aggs: alloc::vec::Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         })
     }
 
@@ -1826,17 +1801,20 @@ impl SsaBuilder {
         self.cross_call();
         let v = self.push(Inst::Call {
             target_pc: 0,
-            args,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv,
-            arg_aggs: alloc::vec::Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args,
+                fixed_args,
+                fp_return,
+                fp_arg_mask,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv,
+                arg_aggs: alloc::vec::Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         });
         self.func.extern_call_refs.push((v, sym_idx));
         v
@@ -1857,18 +1835,21 @@ impl SsaBuilder {
         self.cross_call();
         self.push(Inst::CallIndirect {
             target,
-            args,
             callee_variadic,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv,
-            arg_aggs: alloc::vec::Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args,
+                fixed_args,
+                fp_return,
+                fp_arg_mask,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv,
+                arg_aggs: alloc::vec::Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         })
     }
 
@@ -2070,7 +2051,7 @@ impl SsaBuilder {
         let _ = self.push(Inst::InlineAsm { asm, args });
         let table = self.func.jump_tables.len() as u32;
         self.func.jump_tables.push(targets);
-        self.close(Terminator::AsmGoto { table }, NO_VALUE);
+        self.close(Terminator::AsmGoto { table });
     }
 
     /// Record that the function calls a returns-twice function (the
@@ -2125,20 +2106,24 @@ impl SsaBuilder {
         self.cross_call();
         self.push(Inst::CallExt {
             binding_idx,
-            args,
-            fp_arg_mask,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return,
-            arg_aggs: alloc::vec::Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
+            call: CallOperands {
+                args,
+                fp_arg_mask,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return,
+                arg_aggs: alloc::vec::Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                ..Default::default()
+            }
+            .into(),
         })
     }
 
     /// Close the current block with `Terminator::Jmp`.
     pub(crate) fn jmp(&mut self, target: BlockId) {
-        self.close(Terminator::Jmp(target), self.last_def);
+        self.close(Terminator::Jmp(target));
     }
 
     /// Close the current block with `Terminator::Bz`. `cond` is the
@@ -2146,32 +2131,31 @@ impl SsaBuilder {
     /// falls through to `fall_through`.
     pub(crate) fn branch_zero(&mut self, cond: ValueId, target: BlockId, fall_through: BlockId) {
         self.predict(false);
-        self.close(
-            Terminator::Bz {
-                cond,
-                target,
-                fall_through,
-            },
+        self.close(Terminator::Bz {
             cond,
-        );
+            target,
+            fall_through,
+        });
     }
 
     /// Close the current block with `Terminator::Bnz`.
     pub(crate) fn branch_nonzero(&mut self, cond: ValueId, target: BlockId, fall_through: BlockId) {
         self.predict(true);
-        self.close(
-            Terminator::Bnz {
-                cond,
-                target,
-                fall_through,
-            },
+        self.close(Terminator::Bnz {
             cond,
-        );
+            target,
+            fall_through,
+        });
     }
 
-    /// Close the current block with `Terminator::Return`.
+    /// Close the current block with a `Terminator::Return` of `value`.
     pub(crate) fn return_(&mut self, value: ValueId) {
-        self.close(Terminator::Return(value), value);
+        self.close(Terminator::Return(Some(value)));
+    }
+
+    /// Close the current block with a `Terminator::Return` of no value.
+    pub(crate) fn return_none(&mut self) {
+        self.close(Terminator::Return(None));
     }
 
     /// Close the current block with `Terminator::Unreachable`: the
@@ -2180,7 +2164,7 @@ impl SsaBuilder {
     /// `return`, this is not counted as a return path by the inliner and
     /// lowers to a trap.
     pub(crate) fn unreachable(&mut self) {
-        self.close(Terminator::Unreachable, NO_VALUE);
+        self.close(Terminator::Unreachable);
     }
 
     /// Close the current block with `Terminator::TailExt`. Used
@@ -2189,7 +2173,7 @@ impl SsaBuilder {
     /// setup owns the host ABI; the trampoline itself doesn't
     /// touch the stack.
     pub(crate) fn tail_ext(&mut self, binding_idx: i64) {
-        self.close(Terminator::TailExt(binding_idx), NO_VALUE);
+        self.close(Terminator::TailExt(binding_idx));
     }
 
     /// True if a block is currently open (the caller can still
@@ -2233,7 +2217,7 @@ impl SsaBuilder {
         }
     }
 
-    fn close(&mut self, term: Terminator, exit_acc: ValueId) {
+    fn close(&mut self, term: Terminator) {
         self.expected = None;
         let id = self
             .current
@@ -2244,10 +2228,8 @@ impl SsaBuilder {
             "SsaBuilder: block {idx} already terminated",
         );
         self.block_terminators[idx] = Some(term);
-        self.block_exit_accs[idx] = exit_acc;
         self.block_ends[idx] = self.func.insts.len() as u32;
         self.current = None;
-        self.last_def = NO_VALUE;
     }
 
     /// Finalize the builder and return the populated [`FunctionSsa`].
@@ -2278,10 +2260,9 @@ impl SsaBuilder {
                 start_pc: 0,
                 inst_range: start..end,
                 terminator,
-                exit_acc: self.block_exit_accs[i],
             });
         }
-        self.func.blocks = blocks;
+        self.func.blocks = blocks.into();
         if self.func.seh_scopes.is_empty() {
             self.func.block_seh.clear();
         } else {
@@ -2487,7 +2468,6 @@ mod tests {
         b.set_locals(8);
         let i_off: i64 = -1; // c5 slot index; codegen multiplies by 8.
 
-        let _entry = b.entry_block();
         let header = b.new_block();
         let body = b.new_block();
         let exit = b.new_block();

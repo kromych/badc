@@ -52,18 +52,24 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	jle	<addr>
                	leaq	-0x1(%rax), %rdi
+               	movl	$0x2a, %esi
                	popq	%r11
                	jmp	<addr>
                	leaq	<rip>, %rdi # <addr>
+               	movl	$0x2a, %esi
                	callq	<addr>
                	ud2
                	leaq	<rip>, %rdi # <addr>
+               	movl	$0x2a, %esi
                	callq	<addr>
                	ud2
                	leaq	<rip>, %rdi # <addr>
+               	movl	$0x2a, %esi
+               	nopl	(%rax)
                	callq	<addr>
                	ud2
                	leaq	<rip>, %rdi # <addr>
+               	movl	$0x2a, %esi
                	callq	<addr>
                	ud2
 

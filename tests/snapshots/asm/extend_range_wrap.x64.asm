@@ -25,22 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<count_down>:
-               	movslq	%esi, %rsi
-               	xorl	%eax, %eax
-               	testl	%esi, %esi
-               	jl	<addr>
-               	movslq	(%rdi,%rsi,4), %rcx
-               	addq	%rcx, %rax
-               	decq	%rsi
-               	testl	%esi, %esi
-               	jge	<addr>
-               	retq
-
-<guard_then_join>:
-               	movl	$0x7, %eax
-               	retq
-
 <guarded>:
                	movslq	%edi, %rdi
                	xorl	%eax, %eax
@@ -156,33 +140,6 @@ Disassembly of section .text:
                	movl	$0x80000000, 0x18(%rsp) # imm = 0x80000000
                	movl	$0xffffffff, 0x20(%rsp) # imm = 0xFFFFFFFF
                	movl	$0x80000000, 0x28(%rsp) # imm = 0x80000000
-               	leaq	<rip>, %rdi # <addr>
-               	movl	$0x3, %esi
-               	callq	<addr>
-               	cmpq	$0x10e1, %rax           # imm = 0x10E1
-               	je	<addr>
-               	movl	$0x8, %eax
-               	addq	$0x38, %rsp
-               	retq
-               	leaq	<rip>, %rdi # <addr>
-               	movq	$-0x1, %rsi
-               	callq	<addr>
-               	testq	%rax, %rax
-               	je	<addr>
-               	movl	$0x9, %eax
-               	addq	$0x38, %rsp
-               	retq
-               	movl	$0x5, %edi
-               	callq	<addr>
-               	cmpq	$0x7, %rax
-               	je	<addr>
-               	movl	$0xe, %eax
-               	addq	$0x38, %rsp
-               	retq
-               	movl	$0x63, %edi
-               	callq	<addr>
-               	cmpq	$0x64, %rax
-               	jne	<addr>
                	movl	0x18(%rsp), %edi
                	callq	<addr>
                	cmpq	$-0x7fffffff, %rax      # imm = 0x80000001

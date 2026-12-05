@@ -1,11 +1,12 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 
 /// Caller-saved registers an indirect call can stage its target in; see
 /// `emit_call_indirect`. The outgoing area holds it when none is free.
 pub(super) const TARGET_SCRATCH_CANDIDATES: &[u8] = &[9, 10, 11, 12, 13, 14, 15];
 
 /// AAPCS64 `va_start` (Appendix B): initialize the 32-byte `__va_list`
-/// at args[0] (args[1], `&last`, is unused; the named counts come from
+/// at `args[0]` (`args[1]`, `&last`, is unused; the named counts come from
 /// the prototype):
 ///   __stack   (+0)  = first incoming stack argument
 ///   __gr_top  (+8)  = high edge of the general save area
@@ -136,7 +137,7 @@ pub(super) fn va_arg_cursor_takes_third_scratch(
 /// arm64, 8-byte stride): return `*ap` and advance it by the argument's
 /// eightbyte span. The stride is the target's `va_list` layout, not the
 /// current function's, so a non-variadic forwarder walks the same
-/// stride. args[1] is the packed `VaArgDesc`.
+/// stride. `args[1]` is the packed `VaArgDesc`.
 pub(super) fn emit_va_arg_cursor(
     code: &mut CodeBuf,
     func: &FunctionSsa,
@@ -206,7 +207,7 @@ fn va_arg_result(code: &mut CodeBuf, dst: Place, src: Reg, frame: Frame) -> Emit
 }
 
 /// AAPCS64 `va_copy`: a 32-byte `__va_list` struct copy (Appendix B),
-/// three pointers plus two offsets. args[0] = &dst struct, args[1] = &src
+/// three pointers plus two offsets. `args[0]` = &dst struct, `args[1]` = &src
 /// struct.
 pub(super) fn emit_va_copy_aapcs64(
     code: &mut CodeBuf,
@@ -444,7 +445,7 @@ pub(super) fn emit_va_arg_aapcs64(
 /// them are floating-point, the by-value aggregate tags, and the aggregate
 /// result temp when the callee returns one.
 #[derive(Clone, Copy)]
-pub(super) struct CallOperands<'a> {
+pub(super) struct CallSite<'a> {
     pub(super) args: &'a [u32],
     pub(super) fp_arg_mask: &'a crate::c5::ir::FpMask,
     pub(super) arg_widths: crate::c5::ir::ArgWidths,
@@ -455,7 +456,22 @@ pub(super) struct CallOperands<'a> {
     pub(super) ends_path: bool,
 }
 
-impl CallOperands<'_> {
+impl<'a> CallSite<'a> {
+    /// The operands of `call`; `ends_path` when nothing runs after it.
+    pub(super) fn of(call: &'a crate::c5::ir::CallOperands, ends_path: bool) -> Self {
+        Self {
+            args: &call.args,
+            fp_arg_mask: &call.fp_arg_mask,
+            arg_widths: call.arg_widths,
+            arg_aggs: &call.arg_aggs,
+            ret_agg: call.ret_agg,
+            ret_slot_off: call.ret_slot_local,
+            ends_path,
+        }
+    }
+}
+
+impl CallSite<'_> {
     /// The placement of the arguments, the same for every call form: the
     /// leading [`super::named_args`] of them as named, the rest by the
     /// callee convention's variadic rules. `fixed_args` is the prototype's
@@ -489,7 +505,7 @@ pub(super) fn emit_call_ext(
     dst: Place,
     v: super::super::ir::ValueId,
     fcx: &FnCtx,
-    ops: CallOperands,
+    ops: CallSite,
     binding_idx: i64,
     plt_call_fixups: &mut Vec<PltCallFixup>,
 ) -> Emit {
@@ -504,7 +520,7 @@ pub(super) fn emit_call_ext(
         ..
     } = *fcx;
     let agg_descs = &func.agg_descs;
-    let CallOperands {
+    let CallSite {
         args,
         arg_aggs,
         ret_agg,
@@ -605,7 +621,7 @@ pub(super) enum TailTarget {
 pub(super) struct TailCall<'a> {
     pub(super) pc: usize,
     target: TailTarget,
-    ops: CallOperands<'a>,
+    ops: CallSite<'a>,
     fixed_args: usize,
 }
 
@@ -633,7 +649,7 @@ pub(super) fn detect_tail_call<'a>(
     let (v, void) = super::ssa::emit_common::tail_call_site(func, alloc, block)?;
     let ext = |tag: i64| super::return_extension(tag, target);
     let own = ext(func.ret_type_tag?);
-    let operands = |args, fp_arg_mask, arg_widths, arg_aggs| CallOperands {
+    let operands = |args, fp_arg_mask, arg_widths, arg_aggs| CallSite {
         args,
         fp_arg_mask,
         arg_widths,
@@ -645,15 +661,18 @@ pub(super) fn detect_tail_call<'a>(
     let (callee, ops, fixed_args) = match &func.insts[v as usize] {
         Inst::Call {
             target_pc,
-            args,
-            fixed_args,
-            fp_arg_mask,
-            arg_widths,
-            arg_aggs,
-            callee_conv,
-            ret_agg: None,
+            call: cop,
             ..
-        } => {
+        } if cop.ret_agg.is_none() => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                callee_conv,
+                fixed_args,
+                fp_arg_mask,
+                ..
+            } = &**cop;
             if variadic_targets.contains(target_pc)
                 || *fixed_args < args.len()
                 || *callee_conv != func.conv
@@ -671,13 +690,16 @@ pub(super) fn detect_tail_call<'a>(
         }
         Inst::CallExt {
             binding_idx,
-            args,
-            fp_arg_mask,
-            arg_widths,
-            arg_aggs,
-            ret_agg: None,
+            call: cop,
             ..
-        } => {
+        } if cop.ret_agg.is_none() => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**cop;
             let index = imports.index_of_binding(*binding_idx)?;
             let imp = &imports.imports[index];
             // The caller extends a library function's result, which the
@@ -791,7 +813,7 @@ pub(super) fn emit_call(
     code: &mut CodeBuf,
     dst: Place,
     fcx: &FnCtx,
-    ops: CallOperands,
+    ops: CallSite,
     target_pc: usize,
     fixed_args: usize,
     fixups: &mut Vec<Fixup>,
@@ -807,7 +829,7 @@ pub(super) fn emit_call(
         ..
     } = *fcx;
     let agg_descs = &func.agg_descs;
-    let CallOperands {
+    let CallSite {
         args,
         arg_aggs,
         ret_agg,
@@ -1042,7 +1064,7 @@ pub(super) fn emit_call_indirect(
     code: &mut CodeBuf,
     dst: Place,
     fcx: &FnCtx,
-    ops: CallOperands,
+    ops: CallSite,
     target: u32,
     callee_variadic: bool,
     fixed_args: usize,
@@ -1058,7 +1080,7 @@ pub(super) fn emit_call_indirect(
         ..
     } = *fcx;
     let agg_descs = &func.agg_descs;
-    let CallOperands {
+    let CallSite {
         args,
         arg_aggs,
         ret_agg,
@@ -1343,7 +1365,7 @@ impl CallArgs<'_> {
     fn arg_int(&self, code: &mut CodeBuf, i: usize, into: Reg) -> Option<Reg> {
         // A value the allocator left to the call (`Allocation::call_set`),
         // an sp-based address reaching over the call's sp lowering.
-        match self.alloc.call_set.get(&self.args[i]) {
+        match self.alloc.folded.call_set.get(&self.args[i]) {
             Some(&ArgSet::Imm(k)) => {
                 load_imm64(code, into, k as u64);
                 return Some(into);
@@ -1363,7 +1385,7 @@ impl CallArgs<'_> {
         }
         // A frame load it left to the call (`Allocation::stack_load`): an
         // ordinary local, read while sp stands lowered for the call.
-        if let Some(&(off, disp, kind)) = self.alloc.stack_load.get(&self.args[i]) {
+        if let Some(&(off, disp, kind)) = self.alloc.folded.stack_load.get(&self.args[i]) {
             let op = int_load_op(kind)?;
             let fp_off =
                 super::ssa::emit_common::c5_slot_to_fp_offset(off, 16, self.frame.locals_shift());
@@ -1408,7 +1430,7 @@ impl CallArgs<'_> {
                 emit_mem(code, op, dn, Reg(31), off.into(), self.scratch.primary);
             } else {
                 // A zero constant the call sets is stored from xzr / wzr.
-                let zero = self.alloc.call_set.get(&self.args[i]) == Some(&ArgSet::Imm(0));
+                let zero = self.alloc.folded.call_set.get(&self.args[i]) == Some(&ArgSet::Imm(0));
                 let src = if zero {
                     Reg(31)
                 } else {

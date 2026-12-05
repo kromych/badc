@@ -56,7 +56,7 @@ Disassembly of section .text:
                	mov	x17, #0x5               // =5
                	orr	x1, x1, x17
                	str	x1, [x0]
-               	mov	w0, w1
+               	mov	x0, #0x5                // =5
                	ret
 
 <bitfield_copy>:
@@ -460,8 +460,6 @@ Disassembly of section .text:
                	orr	x1, x0, x20, lsl #32
                	sub	x0, x29, #0x280
                	bl	<addr>
-               	cmp	x0, #0x5
-               	b.ne	<addr>
                	ldrsw	x0, [sp, #0x20]
                	cmp	w0, #0x5
                	b.eq	<addr>

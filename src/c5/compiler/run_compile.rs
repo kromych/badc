@@ -17,8 +17,8 @@ use super::decl_base;
 use super::initializer::DataStore;
 use super::redeclaration::{DeclaredType, Definition, LinkClaim, Params, Spelled};
 use super::types::{
-    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_void_ty, strip_unsigned, struct_id_of,
-    struct_ptr_depth,
+    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_void_ty, remove_ptr_level, strip_unsigned,
+    struct_id_of, struct_ptr_depth,
 };
 use super::{Compiler, Site};
 
@@ -31,6 +31,7 @@ struct FileScopeDecl {
     static_seen: bool,
     extern_seen: bool,
     thread_local: bool,
+    is_constexpr: bool,
     implicit_int: bool,
     base_spelling: crate::c5::symbol::DeclSpelling,
     /// The base type named an enum tag that had no definition yet.
@@ -93,12 +94,9 @@ impl Compiler {
         inner_span: i64,
         string_rows: Option<(i64, i64)>,
     ) -> Result<i64, C5Error> {
-        let snap = self.lex.snapshot();
-        let saved_data = self.data.len();
-        let saved_pc = self.next_ent_pc;
+        let snap = self.mark_parse();
         let result = self.designated_array_count_inner(fallback, inner_span, string_rows);
-        self.rewind_speculation(snap, saved_data);
-        self.next_ent_pc = saved_pc;
+        self.rewind_parse(snap);
         // A non-constant designator (invalid, or a shape this peek can't
         // fold) falls back to the positional count; the real fill re-parses
         // and reports any genuine error.
@@ -207,7 +205,7 @@ impl Compiler {
     /// TODO: top-level instruction emission.
     fn parse_file_scope_asm(&mut self) -> Result<(), C5Error> {
         let line = self.lex.line;
-        let (template, tstart, _is_volatile, is_goto) = self.parse_asm_head()?;
+        let (template, tstart, is_goto) = self.parse_asm_head()?;
         self.truncate_data(tstart);
         if is_goto {
             return Err(self.compile_err(
@@ -254,7 +252,7 @@ impl Compiler {
         }
     }
 
-    /// Run one GNU-as source unit through the section-directive engine and
+    /// Run one assembly source unit through the section-directive engine and
     /// record it for the object writers. `globl_shortcut` routes a stream of
     /// nothing but `.globl` at C symbols, which only a translation unit has.
     ///
@@ -270,7 +268,7 @@ impl Compiler {
             return Err(crate::c5::asm::NO_ASSEMBLER.into());
         }
         use crate::c5::asm::{AsmError, AsmErrors, AsmSectionItem};
-        // Comment stripping, GNU as macro expansion, and the per-definition
+        // Comment stripping, assembler macro expansion, and the per-definition
         // rename of redefined numeric labels, once; the stored text is the
         // prepared form so the codegen materialization sees the same
         // statements the validation below does.
@@ -328,13 +326,13 @@ impl Compiler {
                     // definition.
                     AsmSectionItem::Weak(name) => {
                         let name = sym(name);
-                        if !self.asm_weak_names.contains(&name) {
+                        if self.asm_bound_names[0].insert(name.clone()) {
                             self.asm_weak_names.push(name);
                         }
                     }
                     AsmSectionItem::Global(name) => {
                         let name = sym(name);
-                        if !self.asm_global_names.contains(&name) {
+                        if self.asm_bound_names[1].insert(name.clone()) {
                             self.asm_global_names.push(name);
                         }
                     }
@@ -575,12 +573,20 @@ impl Compiler {
         let mut storage = decl_base::DeclStorage::default();
         self.reset_file_scope_decl_state();
         let bt = self.parse_decl_specifiers(Some(&mut storage))?;
+        if storage.is_constexpr {
+            self.validate_constexpr_storage_classes(
+                storage.is_extern,
+                storage.is_thread_local,
+                storage.is_typedef,
+            )?;
+        }
         let decl = FileScopeDecl {
             bt,
             is_typedef: storage.is_typedef,
             static_seen: storage.is_static,
             extern_seen: storage.is_extern,
             thread_local: storage.is_thread_local,
+            is_constexpr: storage.is_constexpr,
             implicit_int: core::mem::take(&mut self.pending.base_implicit_int),
             base_spelling: self.take_base_spelling(),
             base_enum_tag: self.pending.base_enum_tag.take(),
@@ -639,7 +645,8 @@ impl Compiler {
         // list -- for diagnostics that would otherwise point at the
         // function body's opening brace parsed further below.
         let signature_at = self.site();
-        let (id_idx, mut ty, mut array_size, mut zero_len_array) = self.parse_declarator(bt)?;
+        let (id_idx, mut ty, mut array_size, mut zero_len_array) =
+            self.parse_named_declarator(bt)?;
         // A list the declarator consumed (`T (*f(args))(...)`) may name a
         // parameter like `f`; the rest of the declarator describes `f`.
         if let Some(params) = self.pending.fn_params.take() {
@@ -735,6 +742,9 @@ impl Compiler {
             zero_len_array = self.pending.typedef_base_zero_len;
             self.apply_typedef_array_dims(id_idx);
         }
+        if decl.is_constexpr && !own_signature && !is_typedef {
+            ty = super::types::add_object_const(ty);
+        }
         self.ty = ty;
         let prior_array_size = self.symbols[id_idx].array_size;
         self.symbols[id_idx].array_size = array_size;
@@ -747,9 +757,13 @@ impl Compiler {
         }
         // A `const`-qualified plain integer scalar folds its value
         // in later constant expressions (read back from `.data`).
-        let object_const = self.declared_object_is_const(ty);
-        self.symbols[id_idx].is_const_qualified =
-            object_const && array_size == 0 && super::types::is_integer_scalar_ty(ty);
+        let object_const = decl.is_constexpr || self.declared_object_is_const(ty);
+        self.symbols[id_idx].is_constexpr = decl.is_constexpr;
+        self.symbols[id_idx].is_const_qualified = object_const
+            && array_size == 0
+            && (super::types::is_integer_scalar_ty(ty)
+                || (decl.is_constexpr
+                    && (super::types::is_floating_scalar(ty) || super::types::is_pointer_ty(ty))));
         // The declared object's own storage is const-qualified (C99
         // 6.7.3p5 then makes modifying it undefined, so its
         // initializer is its value for the whole execution). A
@@ -812,7 +826,7 @@ impl Compiler {
         // the typedef's prototype and result, so a following definition of
         // the same name merges as a redeclaration rather than colliding.
         if bare_function_type && preconsumed_params.is_none() && self.lex.tk != '(' {
-            b.ty -= Ty::Ptr as i64;
+            b.ty = remove_ptr_level(b.ty);
             let f = decl_fn.unwrap_or_default();
             b.base_conv = f.conv_named.then_some(f.conv);
             self.symbols[id_idx].fn_type.ret = f.ret;
@@ -871,7 +885,7 @@ impl Compiler {
                 // The type is pre-decayed to a function pointer
                 // (`RET` + one pointer level); the flag lets a
                 // later `NAME *p` declarator absorb the first `*`.
-                let fty = ty + Ty::Ptr as i64;
+                let fty = self.ptr_level(ty);
                 (fty, 1i64, Some(pp), true)
             } else if let Some(pp) = preconsumed_params {
                 // `typedef RET (*NAME)(args);`: the `(*NAME)`
@@ -1055,9 +1069,13 @@ impl Compiler {
         let &FileScopeDecl {
             static_seen,
             extern_seen,
+            is_constexpr,
             implicit_int,
             ..
         } = decl;
+        if is_constexpr {
+            self.symbols[b.id_idx].is_constexpr = true;
+        }
         let &DeclaratorBinding {
             id_idx,
             ty,
@@ -1652,50 +1670,48 @@ impl Compiler {
                 ) = base_fn.clone();
                 self.pending.param_decl_context = true;
                 let decl_at = self.site();
-                let (decl_idx, mut decl_ty, decl_arr, _) = self.parse_declarator(base)?;
+                let (decl_idx, mut decl_ty, decl_arr, _) = self.parse_named_declarator(base)?;
                 if implicit_int {
                     let what = decl_base::ImplicitInt::Declarator(decl_idx);
                     self.report_implicit_int(what, decl_at)?;
                 }
                 let carriers = self.take_param_fn_ptr_carriers()?;
                 let (fn_ptr_indirection, fn_ptr_ret_indirection, _) = carriers;
-                if decl_idx != usize::MAX {
-                    // An array parameter is adjusted to a pointer to its
-                    // element type (6.7.5.3p7), a row for more than one
-                    // bound; the bounds leave the symbol with it. An array
-                    // typedef no derivation took is the parameter's type.
-                    let typedef_array =
-                        self.pending.typedef_base_array_size != 0 && !self.pending.base_array_taken;
-                    if decl_arr != 0 {
-                        let dims = core::mem::take(&mut self.symbols[decl_idx].array_dims);
-                        self.symbols[decl_idx].inner_array_size = 0;
-                        decl_ty = self.array_value_ty(decl_ty, &dims);
-                    } else if typedef_array {
-                        let dims = self.typedef_base_dims();
-                        decl_ty = self.array_value_ty(decl_ty, &dims);
-                    }
-                    if let Some(pos) = params.indices.iter().position(|&pi| pi == decl_idx) {
-                        declared[pos] = true;
-                        self.symbols[decl_idx].type_ = decl_ty;
-                        self.symbols[decl_idx].incomplete_enum_tag = base_enum_tag;
-                        // The adjusted pointer is one more level above a
-                        // function-pointer element.
-                        let adjusted = decl_arr != 0 || typedef_array;
-                        let fn_type = super::function::param_fn_type(carriers, adjusted);
-                        self.symbols[decl_idx].fn_type =
-                            fn_type.as_ref().map(|(f, _)| f.clone()).unwrap_or_default();
-                        params.note_fn_type(pos, fn_type);
-                        self.symbols[decl_idx].fn_ptr_indirection =
-                            fn_ptr_indirection + i64::from(adjusted && fn_ptr_indirection > 0);
-                        self.symbols[decl_idx].fn_ptr_ret_indirection = fn_ptr_ret_indirection;
-                        params.types[pos] = decl_ty;
-                        params.note_enum_tag(pos, base_enum_tag);
-                    } else {
-                        return Err(self.compile_err(
-                            Code::INVALID_DECLARATION,
-                            "old-style parameter declaration names a non-parameter",
-                        ));
-                    }
+                // An array parameter is adjusted to a pointer to its
+                // element type (6.7.5.3p7), a row for more than one
+                // bound; the bounds leave the symbol with it. An array
+                // typedef no derivation took is the parameter's type.
+                let typedef_array =
+                    self.pending.typedef_base_array_size != 0 && !self.pending.base_array_taken;
+                if decl_arr != 0 {
+                    let dims = core::mem::take(&mut self.symbols[decl_idx].array_dims);
+                    self.symbols[decl_idx].inner_array_size = 0;
+                    decl_ty = self.array_value_ty(decl_ty, &dims);
+                } else if typedef_array {
+                    let dims = self.typedef_base_dims();
+                    decl_ty = self.array_value_ty(decl_ty, &dims);
+                }
+                if let Some(pos) = params.indices.iter().position(|&pi| pi == decl_idx) {
+                    declared[pos] = true;
+                    self.symbols[decl_idx].type_ = decl_ty;
+                    self.symbols[decl_idx].incomplete_enum_tag = base_enum_tag;
+                    // The adjusted pointer is one more level above a
+                    // function-pointer element.
+                    let adjusted = decl_arr != 0 || typedef_array;
+                    let fn_type = super::function::param_fn_type(carriers, adjusted);
+                    self.symbols[decl_idx].fn_type =
+                        fn_type.as_ref().map(|(f, _)| f.clone()).unwrap_or_default();
+                    params.note_fn_type(pos, fn_type);
+                    self.symbols[decl_idx].fn_ptr_indirection =
+                        fn_ptr_indirection + i64::from(adjusted && fn_ptr_indirection > 0);
+                    self.symbols[decl_idx].fn_ptr_ret_indirection = fn_ptr_ret_indirection;
+                    params.types[pos] = decl_ty;
+                    params.note_enum_tag(pos, base_enum_tag);
+                } else {
+                    return Err(self.compile_err(
+                        Code::INVALID_DECLARATION,
+                        "old-style parameter declaration names a non-parameter",
+                    ));
                 }
                 self.accept_declarator_separator()?;
             }
@@ -1773,7 +1789,7 @@ impl Compiler {
             }
             let declared = self.symbols[vm.sym].type_;
             let quals = super::types::ptr_quals_over_array(declared, 0);
-            self.symbols[vm.sym].type_ = (vla_ty + vm.levels * Ty::Ptr as i64) | quals;
+            self.symbols[vm.sym].type_ = self.ptr_levels(vla_ty, vm.levels) | quals;
         }
         self.restore_lex(resume);
         Ok(items)
@@ -2159,6 +2175,16 @@ impl Compiler {
             ret_ty_for_finish,
             alloca_top_slot_finish,
         );
+        let mut restrict_params = 0u64;
+        for (p, &idx) in params.indices.iter().enumerate().take(64) {
+            let sym = &self.symbols[idx];
+            if super::types::is_pointer_ty(sym.type_) && sym.binding.decl_spelling.outer_restrict {
+                restrict_params |= 1u64 << p;
+            }
+        }
+        if let Some(ff) = self.finished_functions.last_mut() {
+            ff.restrict_params = restrict_params;
+        }
         self.current_function_name.clear();
         self.current_func_returns_void = false;
         self.current_func_variadic = false;
@@ -2417,9 +2443,21 @@ impl Compiler {
             static_seen,
             extern_seen,
             thread_local,
+            is_constexpr,
             base_type_align,
             ..
         } = decl;
+        if is_constexpr {
+            let restrict_qual =
+                decl.base_spelling.base_restrict || decl.base_spelling.outer_restrict;
+            self.validate_constexpr_object_type(b.ty, b.array_size, restrict_qual)?;
+            if self.lex.tk != Token::Assign {
+                return Err(self.compile_err(
+                    Code::INVALID_DECLARATION,
+                    "`constexpr` object declaration requires an initializer",
+                ));
+            }
+        }
         // A dllimport object is declared, never defined, here.
         let extern_seen = extern_seen
             || self.pending.attrs.dllimport
@@ -2525,9 +2563,12 @@ impl Compiler {
         // reserved after parsing it. Disallow on TLS
         // globals -- the per-target rebase ordering
         // needs design work.
-        if array_size == -1 {
+        if is_constexpr {
+            self.constexpr_init += 1;
+        }
+        let init_result = if array_size == -1 {
             let initialized = self.lex.tk == Token::Assign;
-            self.define_deferred_size_array(
+            let r = self.define_deferred_size_array(
                 id_idx,
                 ty,
                 decl_align,
@@ -2535,11 +2576,11 @@ impl Compiler {
                 extern_seen,
                 was_tentative_glo,
                 prior_array_size,
-            )?;
-            if initialized {
+            );
+            if r.is_ok() && initialized {
                 self.complete_linked_bound(id_idx);
             }
-            Ok(())
+            r
         } else {
             self.define_sized_object(
                 id_idx,
@@ -2550,7 +2591,11 @@ impl Compiler {
                 was_tentative_glo,
                 was_extern_only_decl,
             )
+        };
+        if is_constexpr {
+            self.constexpr_init -= 1;
         }
+        init_result
     }
 
     /// The section MSVC's segment pragmas give a definition that names none of
@@ -3355,7 +3400,7 @@ impl Compiler {
     fn apply_pragma_weak(&mut self) -> Result<(), C5Error> {
         use crate::c5::symbol::Linkage;
         for (name, target) in core::mem::take(&mut self.pragma_weak) {
-            if !self.asm_weak_names.contains(&name) {
+            if self.asm_bound_names[0].insert(name.clone()) {
                 self.asm_weak_names.push(name.clone());
             }
             let Some(target) = target else {
@@ -3703,6 +3748,9 @@ impl Compiler {
         }
         if self.pending.attrs.is_noinline {
             self.symbols[id_idx].is_noinline = true;
+        }
+        if self.pending.attrs.returns_twice {
+            self.symbols[id_idx].is_returns_twice = true;
         }
         Ok(())
     }

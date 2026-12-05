@@ -453,7 +453,7 @@ Disassembly of section .text:
                	mov	d4, v1.d[1]
                	fcvtzs	x1, d4
                	stur	x1, [x29, #-0x18]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	fcvtzu	x1, d4
                	stur	x1, [x29, #-0x8]
                	adrp	x1, <page>
@@ -642,7 +642,7 @@ Disassembly of section .text:
                	fcvtns	d4, d4
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x18]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	fcvtnu	d4, d4
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x8]
@@ -832,7 +832,7 @@ Disassembly of section .text:
                	fcvtms	d4, d4
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x18]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	fcvtmu	d4, d4
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x8]
@@ -1022,7 +1022,7 @@ Disassembly of section .text:
                	fcvtps	d4, d4
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x18]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	fcvtpu	d4, d4
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x8]
@@ -1212,7 +1212,7 @@ Disassembly of section .text:
                	fcvtas	d4, d4
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x18]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	fcvtau	d4, d4
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x8]
@@ -1373,7 +1373,7 @@ Disassembly of section .text:
                	scvtf	v4.4s, v3.4s, #0x1
                	sub	x2, x29, #0x310
                	str	q4, [sp, #0x160]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ucvtf	v4.2s, v4.2s, #0x1
                	stur	d4, [x29, #-0xc0]
                	scvtf	v4.2d, v0.2d, #0x1
@@ -1394,7 +1394,7 @@ Disassembly of section .text:
                	fmov	s4, w1
                	scvtf	v4.2s, v4.2s, #0x1
                	stur	s4, [x29, #-0x18]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	fcvtzs	d4, d4, #0x1
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x8]
@@ -1529,7 +1529,7 @@ Disassembly of section .text:
                	scvtf	v4.4s, v3.4s, #0x8
                	sub	x2, x29, #0x2d0
                	str	q4, [sp, #0x1a0]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ucvtf	v4.2s, v4.2s, #0x8
                	stur	d4, [x29, #-0xa0]
                	scvtf	v4.2d, v0.2d, #0x8
@@ -1550,7 +1550,7 @@ Disassembly of section .text:
                	fmov	s4, w1
                	scvtf	v4.2s, v4.2s, #0x8
                	stur	s4, [x29, #-0x18]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	fcvtzs	d4, d4, #0x8
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x8]
@@ -1685,7 +1685,7 @@ Disassembly of section .text:
                	scvtf	v4.4s, v3.4s, #0x10
                	sub	x2, x29, #0x290
                	str	q4, [sp, #0x1e0]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ucvtf	v4.2s, v4.2s, #0x10
                	stur	d4, [x29, #-0x80]
                	scvtf	v4.2d, v0.2d, #0x10
@@ -1706,7 +1706,7 @@ Disassembly of section .text:
                	fmov	s4, w1
                	scvtf	v4.2s, v4.2s, #0x10
                	stur	s4, [x29, #-0x18]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	fcvtzs	d4, d4, #0x10
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x8]
@@ -1841,7 +1841,7 @@ Disassembly of section .text:
                	scvtf	v4.4s, v3.4s, #0x20
                	sub	x2, x29, #0x250
                	str	q4, [sp, #0x220]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ucvtf	v4.2s, v4.2s, #0x20
                	stur	d4, [x29, #-0x60]
                	scvtf	v4.2d, v0.2d, #0x20
@@ -1862,7 +1862,7 @@ Disassembly of section .text:
                	fmov	s4, w1
                	scvtf	v4.2s, v4.2s, #0x20
                	stur	s4, [x29, #-0x18]
-               	mov	d4, v1.d[0]
+               	fmov	d4, d1
                	fcvtzs	d4, d4, #0x20
                	mov	x1, v4.d[0]
                	stur	x1, [x29, #-0x8]
@@ -1997,7 +1997,7 @@ Disassembly of section .text:
                	scvtf	v4.4s, v3.4s, #0x20
                	sub	x2, x29, #0x210
                	str	q4, [sp, #0x260]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ucvtf	v4.2s, v4.2s, #0x20
                	stur	d4, [x29, #-0x40]
                	scvtf	v4.2d, v0.2d, #0x40
@@ -2152,7 +2152,7 @@ Disassembly of section .text:
                	scvtf	v1.4s, v3.4s
                	sub	x2, x29, #0x1d0
                	str	q1, [sp, #0x2a0]
-               	mov	d1, v0.d[0]
+               	fmov	d1, d0
                	mov	x0, v1.d[0]
                	scvtf	d1, x0
                	stur	d1, [x29, #-0x20]

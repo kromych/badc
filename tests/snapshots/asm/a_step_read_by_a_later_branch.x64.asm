@@ -110,74 +110,6 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x28, %rsp
-               	xorl	%edi, %edi
-               	callq	<addr>
-               	testl	%eax, %eax
-               	je	<addr>
-               	xorl	%eax, %eax
-               	incq	%rax
-               	addq	$0x28, %rsp
-               	retq
-               	movl	$0x1, %edi
-               	callq	<addr>
-               	testl	%eax, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	jmp	<addr>
-               	movl	$0x2, %edi
-               	callq	<addr>
-               	testl	%eax, %eax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	jmp	<addr>
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	testl	%eax, %eax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	jmp	<addr>
-               	movl	$0x4, %edi
-               	callq	<addr>
-               	cmpl	$0x1, %eax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	jmp	<addr>
-               	movl	$0x5, %edi
-               	callq	<addr>
-               	cmpl	$0x1, %eax
-               	je	<addr>
-               	movl	$0x5, %eax
-               	jmp	<addr>
-               	movl	$0x6, %edi
-               	callq	<addr>
-               	cmpl	$0x1, %eax
-               	je	<addr>
-               	movl	$0x6, %eax
-               	jmp	<addr>
-               	movl	$0x7, %edi
-               	callq	<addr>
-               	cmpl	$0x2, %eax
-               	je	<addr>
-               	movl	$0x7, %eax
-               	jmp	<addr>
-               	movl	$0x8, %edi
-               	callq	<addr>
-               	cmpl	$0x2, %eax
-               	je	<addr>
-               	movl	$0x8, %eax
-               	jmp	<addr>
-               	movl	$0x9, %edi
-               	callq	<addr>
-               	cmpl	$0x2, %eax
-               	je	<addr>
-               	movl	$0x9, %eax
-               	jmp	<addr>
-               	movl	$0xa, %edi
-               	callq	<addr>
-               	cmpl	$0x3, %eax
-               	je	<addr>
-               	movl	$0xa, %eax
-               	jmp	<addr>
                	leaq	<rip>, %rdi
                	leaq	(%rsp), %rsi
                	callq	<addr>
@@ -192,7 +124,7 @@ Disassembly of section .text:
                	incq	%rax
                	incq	%rcx
                	movsbq	(%rax), %rdx
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	testq	%rdx, %rdx
                	jne	<addr>
                	movsbq	(%rax), %rax

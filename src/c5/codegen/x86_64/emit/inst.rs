@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BranchFixup {
@@ -173,6 +174,7 @@ pub(super) fn fused_branch_cc(
     negate: bool,
 ) -> Option<FusedBranch> {
     if !alloc
+        .selection
         .branch_fused
         .get(cond as usize)
         .copied()
@@ -334,7 +336,7 @@ pub(super) fn emit_inst(
             spill_dst_to_slot(code, dst, rd, frame);
             Ok(())
         }
-        Inst::Imm(_) if alloc.imm_held.get(v as usize).copied().unwrap_or(false) => Ok(()),
+        Inst::Imm(_) if alloc.imm_held(v) => Ok(()),
         Inst::Imm(value) => {
             let Some(rd) = int_or_spill_dst(code, dst) else {
                 return fail("Imm: dst not int reg / spill");
@@ -386,7 +388,7 @@ pub(super) fn emit_inst(
             emit_abs_indexed(code, &mut *out.abs_addr_refs, inst, v, dst, fcx)
         }
         // Read by the next instruction as its memory operand.
-        Inst::Load { pc_rel: true, .. } if alloc.fp_mem_operand.contains(&v) => Ok(()),
+        Inst::Load { pc_rel: true, .. } if alloc.fp_mem_operand(v) => Ok(()),
         Inst::Load { pc_rel: true, .. } | Inst::Store { pc_rel: true, .. } => {
             emit_pc_rel(code, data_fixups, inst, v, dst, fcx)
         }
@@ -401,31 +403,26 @@ pub(super) fn emit_inst(
         // A comparison reads a folded constant as its memory operand.
         Inst::Binop { op, lhs, rhs }
             if crate::c5::ir::is_fp_comparison_op(*op)
-                && (alloc.fp_mem_operand.contains(rhs) || alloc.fp_mem_operand.contains(lhs)) =>
+                && (alloc.fp_mem_operand(*rhs) || alloc.fp_mem_operand(*lhs)) =>
         {
-            let end =
-                super::arith::emit_fp_compare_folded(code, *op, v, dst, *lhs, *rhs, alloc, frame)?;
+            let end = super::arith::emit_fp_compare_folded(
+                code, *op, v, dst, *lhs, *rhs, func, alloc, frame,
+            )?;
             if let Some(end) = end {
-                let folded = if alloc.fp_mem_operand.contains(rhs) {
+                let folded = if alloc.fp_mem_operand(*rhs) {
                     *rhs
                 } else {
                     *lhs
                 };
-                note_literal(
-                    &mut out.fp_literals,
-                    end,
-                    func,
-                    folded,
-                    alloc.is_f32(folded),
-                );
+                note_literal(&mut out.fp_literals, end, func, folded, func.is_f32(folded));
             }
             Ok(())
         }
         // The allocator folds a commuting operation's first operand only.
         Inst::Binop { op, lhs, rhs }
-            if alloc.fp_mem_operand.contains(rhs) || alloc.fp_mem_operand.contains(lhs) =>
+            if alloc.fp_mem_operand(*rhs) || alloc.fp_mem_operand(*lhs) =>
         {
-            let (held, folded) = if alloc.fp_mem_operand.contains(rhs) {
+            let (held, folded) = if alloc.fp_mem_operand(*rhs) {
                 (*lhs, *rhs)
             } else {
                 (*rhs, *lhs)
@@ -435,13 +432,15 @@ pub(super) fn emit_inst(
             };
             let held = place_of(alloc, held);
             let end =
-                super::arith::emit_fp_binop_mem(code, *op, alloc.is_f32(v), dst, held, mem, frame)?;
-            note_folded(out, end, func, folded, alloc.is_f32(v));
+                super::arith::emit_fp_binop_mem(code, *op, func.is_f32(v), dst, held, mem, frame)?;
+            note_folded(out, end, func, folded, func.is_f32(v));
             Ok(())
         }
-        Inst::Binop { op, lhs, rhs } => emit_binop(code, *op, v, dst, *lhs, *rhs, alloc, frame),
+        Inst::Binop { op, lhs, rhs } => {
+            emit_binop(code, *op, v, dst, *lhs, *rhs, func, alloc, frame)
+        }
         Inst::BinopI { op, lhs, rhs_imm } => {
-            emit_binop_imm(code, *op, v, dst, *lhs, *rhs_imm, alloc, frame)
+            emit_binop_imm(code, *op, v, dst, *lhs, *rhs_imm, func, alloc, frame)
         }
         Inst::Call { .. } | Inst::CallExt { .. } | Inst::CallIndirect { .. } => {
             emit_call_inst(out, inst, v, dst, fcx)
@@ -536,7 +535,8 @@ pub(super) fn emit_inst(
                     Some(crate::c5::op::Intrinsic::Fabs | crate::c5::op::Intrinsic::Fabsf)
                 ) =>
         {
-            let literal = super::arith::emit_fp_sign(code, dst, v, args[0], true, alloc, frame)?;
+            let literal =
+                super::arith::emit_fp_sign(code, dst, v, args[0], true, func, alloc, frame)?;
             out.fp_literals.push(literal);
             Ok(())
         }
@@ -590,7 +590,8 @@ pub(super) fn emit_inst(
             super::arith::emit_select(code, dst, (v, *cond, *a, *b, *kind), func, alloc, frame)
         }
         Inst::Fneg(value) => {
-            let literal = super::arith::emit_fp_sign(code, dst, v, *value, false, alloc, frame)?;
+            let literal =
+                super::arith::emit_fp_sign(code, dst, v, *value, false, func, alloc, frame)?;
             out.fp_literals.push(literal);
             Ok(())
         }
@@ -601,9 +602,7 @@ pub(super) fn emit_inst(
             neg_product,
             neg_addend,
         } => {
-            let folded = [*a, *b, *c]
-                .into_iter()
-                .find(|x| alloc.fp_mem_operand.contains(x));
+            let folded = [*a, *b, *c].into_iter().find(|x| alloc.fp_mem_operand(*x));
             let mem = match folded {
                 Some(f) => match folded_operand(code, f, fcx) {
                     Some(mem) => Some(mem),
@@ -612,9 +611,9 @@ pub(super) fn emit_inst(
                 None => None,
             };
             let negate = (*neg_product, *neg_addend);
-            let end = emit_fma(code, dst, v, *a, *b, *c, negate, mem, alloc, frame)?;
+            let end = emit_fma(code, dst, v, *a, *b, *c, negate, mem, func, alloc, frame)?;
             if let (Some(f), Some(end)) = (folded, end) {
-                note_folded(out, end, func, f, alloc.is_f32(v));
+                note_folded(out, end, func, f, func.is_f32(v));
             }
             Ok(())
         }
@@ -640,7 +639,9 @@ pub(super) fn emit_inst(
             frame,
         ),
         Inst::Copy { value, is_fp } => emit_copy(code, dst, *value, *is_fp, alloc, frame),
-        Inst::FpCast { kind, value } => emit_fp_cast(code, dst, v, *kind, *value, alloc, frame),
+        Inst::FpCast { kind, value } => {
+            emit_fp_cast(code, dst, v, *kind, *value, func, alloc, frame)
+        }
         Inst::TlsAddr(offset) => emit_tls_addr(
             code,
             dst,
@@ -683,15 +684,27 @@ fn emit_mem_inst(
         abi,
         ..
     } = *fcx;
-    if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+    if alloc
+        .selection
+        .branch_fused
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false)
+    {
         return emit_zero_test_of_load(code, inst, fcx);
     }
-    if alloc.imm_store.get(v as usize).copied().unwrap_or(false) {
+    if alloc
+        .folded
+        .imm_store
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false)
+    {
         return emit_store_of_imm(code, inst, func, alloc, frame, abi);
     }
     match inst {
         // Read by the next instruction as its memory operand.
-        Inst::Load { .. } | Inst::LoadIndexed { .. } if alloc.fp_mem_operand.contains(&v) => Ok(()),
+        Inst::Load { .. } | Inst::LoadIndexed { .. } if alloc.fp_mem_operand(v) => Ok(()),
         Inst::Load {
             addr,
             disp,
@@ -705,7 +718,7 @@ fn emit_mem_inst(
             *disp,
             *kind,
             None,
-            alloc.is_f32(v),
+            func.is_f32(v),
             !alloc.high_dead(v),
             alloc,
             frame,
@@ -727,6 +740,7 @@ fn emit_mem_inst(
             *value,
             *kind,
             None,
+            func,
             alloc,
             frame,
             narrow_bound(*align, abi),
@@ -740,7 +754,7 @@ fn emit_mem_inst(
             0,
             *kind,
             seg_prefix(*seg),
-            alloc.is_f32(v),
+            func.is_f32(v),
             !alloc.high_dead(v),
             alloc,
             frame,
@@ -761,6 +775,7 @@ fn emit_mem_inst(
             *value,
             *kind,
             seg_prefix(*seg),
+            func,
             alloc,
             frame,
             None,
@@ -773,7 +788,7 @@ fn emit_mem_inst(
             *off,
             *disp,
             *kind,
-            alloc.is_f32(v),
+            func.is_f32(v),
             !alloc.high_dead(v),
             frame,
             func,
@@ -793,6 +808,7 @@ fn emit_mem_inst(
             index,
             index_ext,
             scale,
+            disp,
             kind,
             ..
         } => emit_load_indexed(
@@ -800,9 +816,9 @@ fn emit_mem_inst(
             dst,
             *base,
             (*index, *index_ext),
-            *scale,
+            (*scale, *disp),
             *kind,
-            (!alloc.high_dead(v), alloc.is_f32(v)),
+            (!alloc.high_dead(v), func.is_f32(v)),
             alloc,
             frame,
             frame_object_base(func, *base, frame, abi),
@@ -812,6 +828,7 @@ fn emit_mem_inst(
             index,
             index_ext,
             scale,
+            disp,
             value,
             kind,
             ..
@@ -820,9 +837,10 @@ fn emit_mem_inst(
             dst,
             *base,
             (*index, *index_ext),
-            *scale,
+            (*scale, *disp),
             *value,
             *kind,
+            func,
             alloc,
             frame,
             frame_object_base(func, *base, frame, abi),
@@ -875,13 +893,18 @@ fn folded_operand(
             Some(super::super::encode::Mem::at(base, disp))
         }
         Inst::LoadIndexed {
-            base, index, scale, ..
+            base,
+            index,
+            scale,
+            disp: inst_disp,
+            ..
         } => {
             let (base, index, disp) = super::mem::indexed_operands(
                 code,
                 (place_of(alloc, base), place_of(alloc, index)),
                 frame,
                 frame_object_base(func, base, frame, abi),
+                inst_disp,
             )?;
             Some(super::super::encode::Mem::Base {
                 base,
@@ -964,97 +987,111 @@ fn emit_call_inst(
     let asm_extern_call_sites = &mut *cx.asm_extern_call_sites;
     match inst {
         Inst::Call {
-            target_pc,
-            args,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            callee_conv,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } => emit_call(
-            code,
-            dst,
-            *target_pc,
-            args,
-            *fixed_args,
-            alloc,
-            frame,
-            callee_abi(abi, target, *callee_conv),
-            fixups,
-            variadic_targets.contains(target_pc),
-            *fp_return,
-            fp_arg_mask,
-            arg_aggs,
-            &func.agg_descs,
-            *ret_agg,
-            *ret_slot_local,
-            func,
-            ends_path,
-        ),
+            target_pc, call, ..
+        } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                callee_conv,
+                fixed_args,
+                fp_arg_mask,
+                fp_return,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            emit_call(
+                code,
+                dst,
+                *target_pc,
+                args,
+                *fixed_args,
+                alloc,
+                frame,
+                callee_abi(abi, target, *callee_conv),
+                fixups,
+                variadic_targets.contains(target_pc),
+                *fp_return,
+                fp_arg_mask,
+                arg_aggs,
+                &func.agg_descs,
+                *ret_agg,
+                *ret_slot_local,
+                func,
+                ends_path,
+            )
+        }
         Inst::CallExt {
-            binding_idx,
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } => emit_call_ext(
-            code,
-            dst,
-            v,
-            *binding_idx,
-            args,
-            fp_arg_mask,
-            alloc,
-            frame,
-            // A libc import follows the target's convention, never the
-            // caller's.
-            callee_abi(abi, target, super::CallConv::Target),
-            target,
-            plt_call_fixups,
-            imports,
-            arg_aggs,
-            &func.agg_descs,
-            *ret_agg,
-            *ret_slot_local,
-            func,
-            ends_path,
-        ),
+            binding_idx, call, ..
+        } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fp_arg_mask,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            emit_call_ext(
+                code,
+                dst,
+                v,
+                *binding_idx,
+                args,
+                fp_arg_mask,
+                alloc,
+                frame,
+                // A libc import follows the target's convention, never the
+                // caller's.
+                callee_abi(abi, target, super::CallConv::Target),
+                target,
+                plt_call_fixups,
+                imports,
+                arg_aggs,
+                &func.agg_descs,
+                *ret_agg,
+                *ret_slot_local,
+                func,
+                ends_path,
+            )
+        }
         Inst::CallIndirect {
             target: callee,
-            args,
             callee_variadic,
-            fp_return,
-            fp_arg_mask,
-            callee_conv,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
+            call,
             ..
-        } => emit_call_indirect(
-            code,
-            dst,
-            *callee,
-            args,
-            *callee_variadic,
-            alloc,
-            frame,
-            callee_abi(abi, target, *callee_conv),
-            *fp_return,
-            fp_arg_mask,
-            arg_aggs,
-            &func.agg_descs,
-            *ret_agg,
-            *ret_slot_local,
-            func,
-            asm_extern_call_sites,
-            &mut *cx.user_extern_data_refs,
-            ends_path,
-        ),
+        } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                callee_conv,
+                fp_arg_mask,
+                fp_return,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            emit_call_indirect(
+                code,
+                dst,
+                *callee,
+                args,
+                *callee_variadic,
+                alloc,
+                frame,
+                callee_abi(abi, target, *callee_conv),
+                *fp_return,
+                fp_arg_mask,
+                arg_aggs,
+                &func.agg_descs,
+                *ret_agg,
+                *ret_slot_local,
+                func,
+                asm_extern_call_sites,
+                &mut *cx.user_extern_data_refs,
+                ends_path,
+            )
+        }
         _ => unreachable!(),
     }
 }

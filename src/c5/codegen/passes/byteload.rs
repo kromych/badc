@@ -25,7 +25,7 @@
 //! Rewrites are in place: the tape neither grows nor renumbers, and the
 //! parts drop out through the allocator's dead-pure scan.
 
-use crate::c5::codegen::ssa::reg_alloc::compute_use_counts;
+use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, StoreKind, ValueId};
 use alloc::vec::Vec;
 
@@ -142,38 +142,36 @@ pub(super) fn eval_const(func: &FunctionSsa, v: ValueId, depth: u32) -> Option<i
     }
 }
 
-/// Trace an access address to a base value plus a constant byte
-/// offset, seeded with the access's own `disp`.
+/// The `(base, displacement)` an access address denotes, seeded with the
+/// access's own `disp`: the constant additions the builder emits for a
+/// member or an element at a fixed offset are followed to their base, as
+/// `super::index_fold` folds them into `disp` later. A chain of more than
+/// 16, or one whose sum leaves 64 bits, stops where it stands.
 pub(super) fn resolve_base_offset(func: &FunctionSsa, addr: ValueId, disp: i32) -> (ValueId, i64) {
     let mut base = addr;
     let mut off = disp as i64;
     for _ in 0..16 {
-        match func.insts.get(base as usize) {
+        let (next, k) = match func.insts.get(base as usize) {
             Some(Inst::BinopI {
                 op: BinOp::Add,
                 lhs,
                 rhs_imm,
-            }) => {
-                off += *rhs_imm;
-                base = *lhs;
-            }
+            }) => (*lhs, *rhs_imm),
             Some(Inst::Binop {
                 op: BinOp::Add,
                 lhs,
                 rhs,
-            }) => {
-                if let Some(k) = eval_const(func, *rhs, 0) {
-                    off += k;
-                    base = *lhs;
-                } else if let Some(k) = eval_const(func, *lhs, 0) {
-                    off += k;
-                    base = *rhs;
-                } else {
-                    break;
-                }
-            }
+            }) => match (eval_const(func, *rhs, 0), eval_const(func, *lhs, 0)) {
+                (Some(k), _) => (*lhs, k),
+                (None, Some(k)) => (*rhs, k),
+                (None, None) => break,
+            },
             _ => break,
-        }
+        };
+        let Some(sum) = off.checked_add(k) else {
+            break;
+        };
+        (base, off) = (next, sum);
     }
     (base, off)
 }
@@ -763,14 +761,18 @@ fn run_one(func: &mut FunctionSsa, target_little_endian: bool) {
 #[cfg(test)]
 mod tests {
     use super::{run, run_one};
+    use crate::c5::ir::CallOperands;
     use crate::c5::ir::{
-        BinOp, Block, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator, ValueId,
+        BinOp, Block, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
     };
     use alloc::vec::Vec;
 
     fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -798,10 +800,11 @@ mod tests {
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; n].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -813,9 +816,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -830,13 +833,13 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
+            insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n as u32,
                 terminator: term,
-                exit_acc: NO_VALUE,
-            }],
+            }]
+            .into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -912,7 +915,7 @@ mod tests {
                 or(8, 5),      // v9
                 or(9, 7),      // v10
             ],
-            Terminator::Return(10),
+            Terminator::Return(Some(10)),
         );
         run_one(&mut f, true);
         assert!(
@@ -950,7 +953,7 @@ mod tests {
                 u8_load(0, 3), // v9
                 or(8, 9),      // v10
             ],
-            Terminator::Return(10),
+            Terminator::Return(Some(10)),
         );
         run_one(&mut f, true);
         let Inst::Bswap { value, width: 4 } = f.insts[10] else {
@@ -1000,7 +1003,7 @@ mod tests {
             });
         }
         let root = acc.unwrap();
-        let mut f = fresh(insts, Terminator::Return(root));
+        let mut f = fresh(insts, Terminator::Return(Some(root)));
         run_one(&mut f, true);
         let Inst::Bswap { value, width: 8 } = f.insts[root as usize] else {
             panic!(
@@ -1034,7 +1037,7 @@ mod tests {
                     rhs: 2,
                 },
             ],
-            Terminator::Return(3),
+            Terminator::Return(Some(3)),
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[3], Inst::Binop { op: BinOp::Add, .. }));
@@ -1058,7 +1061,7 @@ mod tests {
                 or(8, 6),      // v9
                 or(9, 7),      // v10
             ],
-            Terminator::Return(10),
+            Terminator::Return(Some(10)),
         );
         run_one(&mut f, false);
         assert!(
@@ -1075,7 +1078,7 @@ mod tests {
         // The little-endian assembly is the reversed one there.
         let mut g = fresh(
             alloc::vec![param(0), u8_load(0, 0), u8_load(0, 1), shl(2, 8), or(1, 3),],
-            Terminator::Return(4),
+            Terminator::Return(Some(4)),
         );
         run_one(&mut g, false);
         assert!(
@@ -1104,7 +1107,7 @@ mod tests {
                 shl(2, 8),     // v3
                 or(1, 3),      // v4
             ],
-            Terminator::Return(4),
+            Terminator::Return(Some(4)),
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[4], Inst::Binop { op: BinOp::Or, .. }));
@@ -1116,7 +1119,7 @@ mod tests {
     fn strict_align_declines() {
         let mut f = fresh(
             alloc::vec![param(0), u8_load(0, 0), u8_load(0, 1), shl(2, 8), or(1, 3),],
-            Terminator::Return(4),
+            Terminator::Return(Some(4)),
         );
         run(core::slice::from_mut(&mut f), true, true);
         assert!(matches!(f.insts[4], Inst::Binop { op: BinOp::Or, .. }));
@@ -1143,7 +1146,7 @@ mod tests {
                 shl(4, 8),         // v5
                 or(2, 5),          // v6
             ],
-            Terminator::Return(6),
+            Terminator::Return(Some(6)),
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[6], Inst::Binop { op: BinOp::Or, .. }));
@@ -1159,23 +1162,26 @@ mod tests {
                 u8_load(0, 0), // v1
                 Inst::Call {
                     target_pc: 0,
-                    args: Vec::new(),
-                    fixed_args: 0,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: Vec::new(),
+                        fixed_args: 0,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new()
+                    }
+                    .into()
                 }, // v2
                 u8_load(0, 1), // v3
                 shl(3, 8),     // v4
                 or(1, 4),      // v5
             ],
-            Terminator::Return(5),
+            Terminator::Return(Some(5)),
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[5], Inst::Binop { op: BinOp::Or, .. }));
@@ -1195,7 +1201,7 @@ mod tests {
                 or(1, 3),      // v6
                 or(6, 5),      // v7
             ],
-            Terminator::Return(7),
+            Terminator::Return(Some(7)),
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[7], Inst::Binop { op: BinOp::Or, .. }));
@@ -1218,7 +1224,7 @@ mod tests {
                 or(8, 5),      // v9
                 or(9, 7),      // v10
             ],
-            Terminator::Return(10),
+            Terminator::Return(Some(10)),
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[10], Inst::Binop { op: BinOp::Or, .. }));
@@ -1242,7 +1248,7 @@ mod tests {
                 or(8, 5),      // v9
                 or(9, 7),      // v10
             ],
-            Terminator::Return(10),
+            Terminator::Return(Some(10)),
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[10], Inst::Binop { op: BinOp::Or, .. }));
@@ -1267,7 +1273,7 @@ mod tests {
                 or(8, 5),      // v9
                 or(9, 7),      // v10
             ],
-            Terminator::Return(10),
+            Terminator::Return(Some(10)),
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[10], Inst::Binop { op: BinOp::Or, .. }));
@@ -1290,7 +1296,7 @@ mod tests {
                 }, // v4 clears byte 1
                 or(1, 4),      // v5
             ],
-            Terminator::Return(5),
+            Terminator::Return(Some(5)),
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[5], Inst::Binop { op: BinOp::Or, .. }));
@@ -1308,10 +1314,33 @@ mod tests {
                 or(1, 3),      // v4
                 or(4, 1),      // v5 second use of v1
             ],
-            Terminator::Return(5),
+            Terminator::Return(Some(5)),
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[4], Inst::Binop { op: BinOp::Or, .. }));
+    }
+
+    /// An address is its base and the sum of the constants added to it,
+    /// either side of an addition; a sum that leaves 64 bits is not taken,
+    /// and the address stays where the chain stood.
+    #[test]
+    fn an_address_resolves_to_its_base_and_offset() {
+        let add = |lhs, rhs_imm| Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm,
+        };
+        let sum = Inst::Binop {
+            op: BinOp::Add,
+            lhs: 2,
+            rhs: 1,
+        };
+        let insts = alloc::vec![param(0), add(0, 8), Inst::Imm(4), sum, add(3, i64::MAX)];
+        let f = fresh(insts, Terminator::Return(None));
+        assert_eq!(super::resolve_base_offset(&f, 3, 2), (0, 14));
+        assert_eq!(super::resolve_base_offset(&f, 4, -12), (0, i64::MAX));
+        assert_eq!(super::resolve_base_offset(&f, 4, 0), (3, i64::MAX));
+        assert_eq!(super::resolve_base_offset(&f, 4, 1), (4, 1));
     }
 
     /// `p[0]=v; p[1]=v>>8; p[2]=v>>16; p[3]=v>>24` is the target's
@@ -1330,7 +1359,7 @@ mod tests {
                 shru(1, 24),       // v7
                 i8_store(0, 3, 7), // v8
             ],
-            Terminator::Return(NO_VALUE),
+            Terminator::Return(None),
         );
         run_one(&mut f, true);
         assert!(
@@ -1367,7 +1396,7 @@ mod tests {
             }
         }
         let last = (insts.len() - 1) as ValueId;
-        let mut f = fresh(insts, Terminator::Return(NO_VALUE));
+        let mut f = fresh(insts, Terminator::Return(None));
         run_one(&mut f, true);
         let Inst::Store {
             value,
@@ -1403,7 +1432,7 @@ mod tests {
                 i8_store(0, 2, 1), // v5
                 i8_store(0, 3, 3), // v6
             ],
-            Terminator::Return(NO_VALUE),
+            Terminator::Return(None),
         );
         run_one(&mut f, true);
         assert!(
@@ -1444,7 +1473,7 @@ mod tests {
                 shru(1, 8),        // v4
                 i8_store(0, 1, 4), // v5
             ],
-            Terminator::Return(NO_VALUE),
+            Terminator::Return(None),
         );
         run_one(&mut f, true);
         assert!(matches!(
@@ -1472,7 +1501,7 @@ mod tests {
                     rhs_imm: 1
                 }, // v5 reads the store's value
             ],
-            Terminator::Return(5),
+            Terminator::Return(Some(5)),
         );
         run_one(&mut f, true);
         assert!(matches!(

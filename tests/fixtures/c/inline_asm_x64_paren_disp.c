@@ -1,5 +1,5 @@
-// A memory operand's displacement is an expression, so gas reads
-// `(2f)(%rip)` and `2f(%rip)` as the same address. Headers use the
+// A memory operand's displacement is an expression, so `(2f)(%rip)`
+// and `2f(%rip)` are the same address. Headers use the
 // parenthesized spelling to take the address of a template-local label:
 //
 //     asm("lea (2f)(%%rip), %[addr]\n1:\n" ... : [addr] "=r" (addr));

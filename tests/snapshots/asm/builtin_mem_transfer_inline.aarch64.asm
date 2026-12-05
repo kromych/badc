@@ -49,22 +49,8 @@ Disassembly of section .text:
                	movk	x1, #0x1122, lsl #16
                	stur	w1, [x0, #0x1d]
                	ldrb	w1, [sp, #0x1c]
-               	strb	w1, [x0]
-               	strb	w1, [x0, #0x1]
-               	strb	w1, [x0, #0x2]
-               	strb	w1, [x0, #0x3]
-               	strb	w1, [x0, #0x4]
-               	strb	w1, [x0, #0x5]
-               	strb	w1, [x0, #0x6]
-               	strb	w1, [x0, #0x7]
-               	strb	w1, [x0, #0x8]
-               	strb	w1, [x0, #0x9]
-               	strb	w1, [x0, #0xa]
-               	strb	w1, [x0, #0xb]
-               	strb	w1, [x0, #0xc]
-               	strb	w1, [x0, #0xd]
-               	strb	w1, [x0, #0xe]
-               	strb	w1, [x0, #0xf]
+               	dup	v0.16b, w1
+               	str	q0, [x0]
                	cmp	w1, #0x5a
                	b.eq	<addr>
                	mov	x0, #0x4                // =4
@@ -119,8 +105,16 @@ Disassembly of section .text:
                	cmp	w1, #0x5a
                	b.ne	<addr>
                	mov	x1, #0x0                // =0
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
                	strb	w1, [x0, x1]
-               	add	x1, x1, #0x1
+               	add	x3, x1, #0x1
+               	strb	w3, [x2, x3]
+               	add	x3, x1, #0x2
+               	strb	w3, [x2, x3]
+               	add	x3, x1, #0x3
+               	strb	w3, [x2, x3]
+               	add	x1, x1, #0x4
                	cmp	w1, #0x18
                	b.lt	<addr>
                	adrp	x1, <page>
@@ -185,7 +179,13 @@ Disassembly of section .text:
                	b.ne	<addr>
                	mov	x0, #0x0                // =0
                	strb	w0, [x1, x0]
-               	add	x0, x0, #0x1
+               	add	x2, x0, #0x1
+               	strb	w2, [x1, x2]
+               	add	x2, x0, #0x2
+               	strb	w2, [x1, x2]
+               	add	x2, x0, #0x3
+               	strb	w2, [x1, x2]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x18
                	b.lt	<addr>
                	adrp	x0, <page>
@@ -249,14 +249,51 @@ Disassembly of section .text:
                	ldrb	w0, [x0, #0xf]
                	cmp	w0, #0x13
                	b.ne	<addr>
+               	mov	x1, #0x200              // =512
+               	sub	x2, x29, #0x400
                	mov	x0, #0x0                // =0
-               	sub	x1, x29, #0x400
-               	add	x2, x0, x0, lsl #1
-               	and	x2, x2, #0xff
-               	strb	w2, [x1, x0]
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x200
-               	b.lt	<addr>
+               	movi	v0.2d, #0000000000000000
+               	mov	x3, #0x1                // =1
+               	mov	v0.b[1], w3
+               	mov	x3, #0x2                // =2
+               	mov	v0.b[2], w3
+               	mov	x3, #0x3                // =3
+               	mov	v0.b[3], w3
+               	mov	x3, #0x4                // =4
+               	mov	v0.b[4], w3
+               	mov	x3, #0x5                // =5
+               	mov	v0.b[5], w3
+               	mov	x3, #0x6                // =6
+               	mov	v0.b[6], w3
+               	mov	x3, #0x7                // =7
+               	mov	v0.b[7], w3
+               	mov	x3, #0x8                // =8
+               	mov	v0.b[8], w3
+               	mov	x3, #0x9                // =9
+               	mov	v0.b[9], w3
+               	mov	x3, #0xa                // =10
+               	mov	v0.b[10], w3
+               	mov	x3, #0xb                // =11
+               	mov	v0.b[11], w3
+               	mov	x3, #0xc                // =12
+               	mov	v0.b[12], w3
+               	mov	x3, #0xd                // =13
+               	mov	v0.b[13], w3
+               	mov	x3, #0xe                // =14
+               	mov	v0.b[14], w3
+               	mov	x3, #0xf                // =15
+               	mov	v0.b[15], w3
+               	movi	v1.16b, #0x10
+               	movi	v2.16b, #0x3
+               	movi	v3.2d, #0xffffffffffffffff
+               	mul	v4.16b, v0.16b, v2.16b
+               	and	v4.16b, v4.16b, v3.16b
+               	add	x3, x2, x0
+               	str	q4, [x3]
+               	add	v0.16b, v0.16b, v1.16b
+               	add	x0, x0, #0x10
+               	cmp	x0, x1
+               	b.ne	<addr>
                	sub	x0, x29, #0x200
                	sub	x1, x29, #0x400
                	mov	x2, #0x200              // =512

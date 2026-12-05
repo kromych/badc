@@ -4,23 +4,19 @@
 //! carrying the offending node. This module holds the walk context and
 //! the error type; each submodule lowers one part of the grammar.
 
-#![allow(dead_code)]
-
-use alloc::string::String;
-
 use super::ast::{
-    Ast, AtomicKind, BitfieldDesc, BlockItem, Decl, DeclId, Expr, ExprId, FinishedFunction,
-    LabelId, LocalInit, LocalInitPrelude, MAX_MEM_FILL_ACCESSES, MemTransferOp, RuntimeInitValue,
+    Ast, AtomicKind, BitfieldDesc, Decl, DeclId, Expr, ExprId, FinishedFunction, LabelId,
+    LocalInit, LocalInitPrelude, MAX_MEM_FILL_ACCESSES, MemTransferOp, RuntimeInitValue,
     SLOT_ALIGN, ShortCircuitOp, Stmt, StmtId, UnOp, bitfield_slice_mask, mem_transfer_accesses,
     mem_transfer_chunks,
 };
 use super::codegen::ssa::build::SsaBuilder;
 use super::codegen::{ArgPlacement, LongDoubleKind, Target, offset_align, plan_param_regs_aggs};
 use super::compiler::types::{
-    STRUCT_BASE, STRUCT_STRIDE, Segment, UNSIGNED_BIT, is_atomic_object_ty, is_long_double_scalar,
-    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty,
-    is_volatile_object_ty, is_volatile_ty, load_kind, segment_of_object_ty, strip_unsigned,
-    struct_id_of, struct_ptr_depth,
+    Segment, is_atomic_object_ty, is_long_double_scalar, is_pointer_ty, is_struct_ty,
+    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, is_volatile_object_ty,
+    is_volatile_ty, load_kind, segment_of_object_ty, strip_unsigned, struct_id_of,
+    struct_ptr_depth, unsigned_ty, with_signedness_of,
 };
 use super::ir::{
     AsmSeg, AtomicRmwOp, BinOp, BlockId, FpCastKind, FunctionSsa, LoadKind, MemOrder, NO_VALUE,
@@ -70,11 +66,25 @@ type Halves = (ValueId, ValueId);
 /// invariant did not hold, and carry the AST node.
 #[derive(Debug)]
 pub(crate) enum WalkError {
-    UnsupportedExpr { id: ExprId, kind: &'static str },
+    UnsupportedExpr {
+        /// The node, which the `Debug` form shows.
+        #[allow(dead_code)]
+        id: ExprId,
+        kind: &'static str,
+    },
     Unsupported(&'static str),
-    InvalidExpr { id: ExprId, kind: &'static str },
-    InvalidStmt { id: StmtId, kind: &'static str },
-    UnknownSymbolClass { sym: u32, class: i64 },
+    InvalidExpr {
+        id: ExprId,
+        kind: &'static str,
+    },
+    InvalidStmt {
+        id: StmtId,
+        kind: &'static str,
+    },
+    UnknownSymbolClass {
+        sym: u32,
+        class: i64,
+    },
 }
 
 impl core::fmt::Display for WalkError {
@@ -115,10 +125,6 @@ impl core::fmt::Display for WalkError {
 }
 
 impl WalkError {
-    pub(crate) fn into_string(self) -> String {
-        alloc::format!("{self}")
-    }
-
     /// `true` when the error reports a broken compiler invariant rather
     /// than a construct the target does not provide. Only these carry the
     /// `internal compiler error` marker.
@@ -166,6 +172,14 @@ pub(crate) fn binding_defined_here(symbols: &[Symbol], sym: u32, class: i64) -> 
         && symbols
             .get(sym as usize)
             .is_some_and(|s| s.class == Token::Fun as i64)
+}
+
+/// The binding index of a `Token::Fun` snapshot whose name a later
+/// `#pragma binding` gave to the library: every declaration of the name
+/// denotes the one function (C17 6.2.2p2), the library's.
+pub(crate) fn bound_later(symbols: &[Symbol], sym: u32, class: i64) -> Option<i64> {
+    let s = symbols.get(sym as usize)?;
+    (class == Token::Fun as i64 && s.class == Token::Sys as i64).then_some(s.val)
 }
 
 /// The address the non-TLS `Token::Glo` identifier node `id` lowers to.
@@ -242,6 +256,8 @@ struct AddrConst {
 struct SwitchLabels {
     /// `(value, block)` per `case`.
     cases: alloc::vec::Vec<(i128, BlockId)>,
+    /// The block of each value in `cases`.
+    block_of: hashbrown::HashMap<i128, BlockId>,
     /// `(low, high, block)` per GNU `case lo ... hi`.
     ranges: alloc::vec::Vec<(i128, i128, BlockId)>,
     /// The block for `default`, when the switch has one.
@@ -307,6 +323,13 @@ struct Walker<'a> {
     /// it wherever it sits -- C99 6.8.4.2 admits a case label at any
     /// depth, including inside a nested loop.
     switch_dispatch: alloc::vec::Vec<SwitchLabels>,
+    /// [`Self::expected_truth`] of the expressions asked so far: an operand
+    /// of a chain is asked for again at each operator after it.
+    truths: core::cell::RefCell<hashbrown::HashMap<ExprId, Option<bool>>>,
+    /// [`Self::object_align`] and [`Self::expr_is_volatile`] of the member
+    /// and element expressions asked so far.
+    aligns: core::cell::RefCell<hashbrown::HashMap<ExprId, Option<u32>>>,
+    volatiles: core::cell::RefCell<hashbrown::HashMap<ExprId, bool>>,
     /// True when the declared return type is a struct returned through
     /// the c5 out-pointer convention, where `return s;` copies the
     /// struct into the hidden out-pointer from slot 2 and returns it.
@@ -332,9 +355,6 @@ struct Walker<'a> {
     returns_no_value: bool,
     /// The function is naked: it keeps no frame record.
     naked: bool,
-    /// Body-local slot holding the saved x8 indirect-result pointer
-    /// when `ret_indirect` is true; zero otherwise.
-    indirect_result_slot: i64,
     /// True when the SSA optimization passes will run on this walk's
     /// output, which defers `__builtin_constant_p` to
     /// `Intrinsic::ConstantP` for the post-inline folds instead of

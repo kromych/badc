@@ -3,6 +3,7 @@
 use crate::c5::linker::dynamic::{self, DynSym, VerDef};
 use crate::c5::linker::lds::glob_match;
 use crate::c5::linker::object::DynamicImage;
+use crate::c5::object::elf_abi::VER_NDX_GLOBAL;
 use crate::c5::object::elf_reloc_types::{self as rt, GOT_BASE_SYMBOL as GOT_SYMBOL};
 use crate::c5::object::relr::encode_relr;
 use alloc::collections::BTreeSet;
@@ -402,7 +403,7 @@ impl<'a> LdsLinker<'a> {
     pub(super) fn version_of(&self, name: &str) -> Option<u16> {
         let nodes = self.script.versions().unwrap_or(&[]);
         if nodes.is_empty() {
-            return Some(dynamic::VER_NDX_GLOBAL);
+            return Some(VER_NDX_GLOBAL);
         }
         let mut ndx: u16 = 1;
         let mut wildcard: Option<Option<u16>> = None;
@@ -414,18 +415,18 @@ impl<'a> LdsLinker<'a> {
             for (pats, keep) in [(&n.globals, true), (&n.locals, false)] {
                 for p in pats {
                     if p == name {
-                        return keep.then_some(here.unwrap_or(dynamic::VER_NDX_GLOBAL));
+                        return keep.then_some(here.unwrap_or(VER_NDX_GLOBAL));
                     }
                     if !crate::c5::linker::lds::is_literal_pattern(p)
                         && wildcard.is_none()
                         && glob_match(p, name)
                     {
-                        wildcard = Some(keep.then_some(here.unwrap_or(dynamic::VER_NDX_GLOBAL)));
+                        wildcard = Some(keep.then_some(here.unwrap_or(VER_NDX_GLOBAL)));
                     }
                 }
             }
         }
-        wildcard.unwrap_or(Some(dynamic::VER_NDX_GLOBAL))
+        wildcard.unwrap_or(Some(VER_NDX_GLOBAL))
     }
 
     /// Defined symbols a loader may resolve against: global or weak,
@@ -461,7 +462,7 @@ impl<'a> LdsLinker<'a> {
             shndx: SHN_UNDEF,
             value: 0,
             size: 0,
-            version: dynamic::VER_NDX_GLOBAL,
+            version: VER_NDX_GLOBAL,
         };
         if let (Some(at), Some(o)) = (self.copy_addr(name), self.copy_out(name)) {
             let size = self.copies[self.copy_of[name]].size;

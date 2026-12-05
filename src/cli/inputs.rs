@@ -349,6 +349,7 @@ fn ingest_linker_input(
         return Ok(());
     };
     inputs.shared_libs.push(lib);
+    inputs.shared_lib_paths.push(path.to_string());
     inputs
         .ordered
         .push(LinkInput::Shared(inputs.shared_libs.len() - 1));
@@ -456,6 +457,8 @@ pub(crate) struct Inputs {
     /// only `--jit` / `--interp` have one.
     pub(crate) prog_args_start: usize,
     pub(crate) shared_libs: Vec<badc::SharedLibrary>,
+    /// The path each of `shared_libs` was found at.
+    pub(crate) shared_lib_paths: Vec<String>,
     pub(crate) target_libc: Option<badc::TargetCLibrary>,
 }
 
@@ -527,10 +530,16 @@ impl Inputs {
             let kind = match ext {
                 _ if a == "-" || cli.front.languages.contains_key(a) => InputKind::Source,
                 "c" | "i" | "" | "s" | "S" | "sx" => InputKind::Source,
+                #[cfg(feature = "modula2")]
+                _ if super::m2::is_modula2_path(a) => InputKind::Source,
+                #[cfg(feature = "c3")]
+                "c3" | "c3i" => InputKind::Source,
                 // link.exe takes rc.exe's compiled resources and module-definition
                 // files among the objects.
                 "o" | "obj" | "res" | "def" => InputKind::Object,
-                "so" | "dylib" | "tbd" | "dll" if !takes_prog_args => InputKind::Shared,
+                "so" | "dylib" | "tbd" | "dll" if !takes_prog_args || cli.mode == Mode::Jit => {
+                    InputKind::Shared
+                }
                 "a" | "lib" => InputKind::Archive,
                 // In --jit / --interp the first unrecognized entry starts the
                 // program's argv (`badc --jit foo.c arg1 arg2`).
@@ -540,9 +549,13 @@ impl Inputs {
                 }
                 // Any other suffix goes to the linker, which reads its content.
                 _ => linker_input_kind(a, cli.target).unwrap_or_else(|why| {
+                    #[cfg(feature = "modula2")]
+                    let src_exts = "`.c` / `.i` / `.s` / `.S` / `.mod` / `.def` / `.m2` / `.mi`";
+                    #[cfg(not(feature = "modula2"))]
+                    let src_exts = "`.c` / `.i` / `.s` / `.S`";
                     eprint_diagnostic(format!(
                         "badc: error: unrecognized input file extension: `{a}` \
-                         (expected a `.c` / `.i` / `.s` / `.S` source, `.o` / `.obj` \
+                         (expected a {src_exts} source, `.o` / `.obj` \
                          object, `.a` / `.lib` archive, or `.so` / `.dylib` / `.tbd` / `.dll` \
                          shared library); {why}"
                     ));
@@ -559,7 +572,10 @@ impl Inputs {
                     link_inputs.push(LinkInputCli::Object(a.clone()));
                     named.push(Named::Input(LinkInput::Object(a.clone())));
                 }
-                InputKind::Shared => named.push(Named::SharedPath(a.clone())),
+                InputKind::Shared => {
+                    link_inputs.push(LinkInputCli::Shared(a.clone()));
+                    named.push(Named::SharedPath(a.clone()));
+                }
                 InputKind::Archive => {
                     archives.push(a.clone());
                     link_inputs.push(LinkInputCli::Archive {
@@ -583,6 +599,7 @@ impl Inputs {
             named,
             prog_args_start,
             shared_libs: Vec::new(),
+            shared_lib_paths: Vec::new(),
             target_libc: None,
         }
     }
@@ -604,8 +621,18 @@ impl Inputs {
         }
         search_paths.extend(super::paths::pe_lib_env_paths(cli.target));
         // `--jit` and `--interp` run against the process's C library and link
-        // nothing else: a part of it passes, any other library is refused.
-        let in_process = matches!(cli.mode, Mode::Jit | Mode::Interp);
+        // nothing else for C-only runs: a part of it passes, any other library
+        // is refused. Modula-2 `--jit` runs resolve user libraries so prebuilt
+        // archives and shared libraries can be loaded in-process.
+        #[cfg(feature = "modula2")]
+        let m2_jit_links = cli.mode == Mode::Jit
+            && self
+                .sources
+                .iter()
+                .any(|s| cli.front.source_kind(s).is_modula2());
+        #[cfg(not(feature = "modula2"))]
+        let m2_jit_links = false;
+        let in_process = matches!(cli.mode, Mode::Jit | Mode::Interp) && !m2_jit_links;
         let refuse = |what: String| -> ! {
             eprintln!(
                 "badc: error: {} links no library but the C library's: {what}",
@@ -631,7 +658,10 @@ impl Inputs {
                     continue;
                 }
             };
-            if in_process && !cli.freestanding && c_library_part(&name, cli.target) {
+            if (in_process || m2_jit_links)
+                && !cli.freestanding
+                && c_library_part(&name, cli.target)
+            {
                 continue;
             }
             match find_library(&name, &search_paths, cli.target) {
@@ -691,6 +721,13 @@ impl Inputs {
         self.target_libc =
             (hosted && !cli.freestanding).then(|| badc::TargetCLibrary::new(cli.target));
     }
+    /// Append a library name (as from a C3 manifest's `linked-libraries`) to be
+    /// resolved on the next [`Self::resolve_libraries`] pass.
+    #[cfg(feature = "c3")]
+    pub(crate) fn push_linked_library(&mut self, name: String) {
+        self.named.push(Named::Lib { name, whole: false });
+    }
+
     /// Fall back to stdin when no positional source was given
     /// and stdin isn't a terminal -- the `cat foo.c | badc`
     /// pipeline.

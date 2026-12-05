@@ -14,7 +14,7 @@ Disassembly of section .text:
                	brk	#0x1
 
 <main>:
-               	stp	x20, x21, [sp, #-0xb0]!
+               	str	x20, [sp, #-0xb0]!
                	stp	x29, x30, [sp, #0xa0]
                	add	x29, sp, #0xa0
                	adrp	x0, <page>
@@ -34,18 +34,16 @@ Disassembly of section .text:
                	cbnz	x20, <addr>
                	adrp	x20, <page>
                	add	x20, x20, <lo12>
-               	mov	x0, #0x0                // =0
                	bl	<addr>
-               	mov	x21, x0
-               	bl	<addr>
-               	mov	x5, x0
+               	sxtw	x0, w0
+               	mov	x4, x0
                	mov	x3, x20
-               	mov	x4, x21
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	mov	x1, #0x200              // =512
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
+               	sub	x5, x29, #0x90
                	bl	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
@@ -55,7 +53,7 @@ Disassembly of section .text:
                	cbnz	x0, <addr>
                	mov	x0, #0x1                // =1
                	ldp	x29, x30, [sp, #0xa0]
-               	ldp	x20, x21, [sp], #0xb0
+               	ldr	x20, [sp], #0xb0
                	ret
                	bl	<addr>
                	adrp	x0, <page>
@@ -70,7 +68,7 @@ Disassembly of section .text:
                	bl	<addr>
                	mov	x0, x20
                	ldp	x29, x30, [sp, #0xa0]
-               	ldp	x20, x21, [sp], #0xb0
+               	ldr	x20, [sp], #0xb0
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

@@ -214,6 +214,7 @@ pub(crate) fn emit_function(
     sibling_calls: bool,
     ret_tags: &alloc::collections::BTreeMap<usize, i64>,
 ) -> Emit {
+    alloc.prepare_emit(func, target);
     let abi = {
         let mut a = target.abi();
         a.sibling_calls = sibling_calls;
@@ -809,7 +810,7 @@ impl FunctionEmitter<'_, '_> {
                 continue;
             };
             let v = vid as super::super::ir::ValueId;
-            if super::ssa::emit_common::is_dead_pure(inst, v, alloc) {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
                 continue;
             }
             let dst = place_of(alloc, vid as u32);
@@ -865,7 +866,7 @@ impl FunctionEmitter<'_, '_> {
             ) {
                 continue;
             }
-            if super::ssa::emit_common::is_dead_pure(inst, vid as super::super::ir::ValueId, alloc)
+            if super::ssa::emit_common::is_dead_pure(func, vid as super::super::ir::ValueId, alloc)
             {
                 continue;
             }
@@ -1080,7 +1081,7 @@ impl FunctionEmitter<'_, '_> {
         let inst = &func.insts[v as usize];
         let place = place_of(alloc, v);
         self.cx.code.begin_instruction();
-        if super::ssa::emit_common::inst_emits_nothing(inst, v, alloc) {
+        if super::ssa::emit_common::inst_emits_nothing(func, v, alloc) {
             return Ok(());
         }
         // The terminator lowers the tail call.
@@ -1109,9 +1110,9 @@ impl FunctionEmitter<'_, '_> {
             return self.emit_block_addr(v, place, *tb);
         }
         if let (Inst::Imm(bits), Place::FpReg(d)) = (inst, place)
-            && !alloc.imm_held.get(v as usize).copied().unwrap_or(false)
+            && !alloc.imm_held(v)
         {
-            let (x, single) = (self.fcx.scratch.primary, alloc.is_f32(v));
+            let (x, single) = (self.fcx.scratch.primary, func.is_f32(v));
             let literals = &mut self.fp_literals;
             emit_fp_imm(self.cx.code, d, *bits as u64, single, x, literals);
             return Ok(());
@@ -1308,7 +1309,7 @@ impl FunctionEmitter<'_, '_> {
                 )?;
                 return self.record_exit(start, steps);
             }
-            Terminator::Jmp(t) | Terminator::FallThrough(t) => {
+            Terminator::Jmp(t) => {
                 return self.branch_unless_next(block_idx, t);
             }
             Terminator::Bz {
@@ -1659,43 +1660,21 @@ impl FunctionEmitter<'_, '_> {
         Ok(())
     }
 
-    /// Materialize each jump table into the read-only blob: one address
-    /// fixup for the adrp+add site, then one slot per entry (a 4-byte
-    /// `target - table_base` difference, or the relocatable form's 8-byte
-    /// absolute address left for the object's relocations). Runs past the
-    /// last bail site so a bailed function leaves the blob untouched.
+    /// Materialize each jump table into the read-only blob
+    /// ([`super::ssa::emit_common::lay_jump_tables`]), the adrp+add site
+    /// taking the table's address. Runs past the last bail site so a bailed
+    /// function leaves the blob untouched.
     fn materialize_jump_tables(&mut self) {
-        let func = self.fcx.func;
-        let width: usize = if self.abs_jump_tables { 8 } else { 4 };
-        for (addr_site, table) in core::mem::take(&mut self.jump_table_fixups) {
-            let rodata = &mut *self.rodata;
-            while !rodata.bytes.len().is_multiple_of(width) {
-                rodata.bytes.push(0);
-            }
-            let base = rodata.bytes.len() as u64;
-            rodata.addr_fixups.push(super::RodataAddrFixup {
-                code_offset: addr_site,
-                rodata_offset: base,
-                part: crate::c5::codegen::AddrPart::Whole,
-            });
-            for (i, &t) in func.jump_tables[table as usize].iter().enumerate() {
-                let slot_offset = base + (i * width) as u64;
-                let text_offset = self.block_offsets[t as usize] as u64;
-                if self.abs_jump_tables {
-                    rodata.abs64.push(super::RodataAbs64 {
-                        slot_offset,
-                        text_offset,
-                    });
-                } else {
-                    rodata.rel32.push(super::RodataRel32 {
-                        slot_offset,
-                        base_offset: base,
-                        text_offset,
-                    });
-                }
-                rodata.bytes.resize(rodata.bytes.len() + width, 0);
-            }
-        }
+        let fixups = core::mem::take(&mut self.jump_table_fixups);
+        let width = if self.abs_jump_tables { 8 } else { 4 };
+        super::ssa::emit_common::lay_jump_tables(
+            &mut *self.rodata,
+            &fixups,
+            &self.fcx.func.jump_tables,
+            &self.block_offsets,
+            width,
+            super::ssa::emit_common::rodata_site_fixup,
+        );
     }
 }
 
@@ -2360,6 +2339,7 @@ pub(super) fn fused_branch_cond(
     negate: bool,
 ) -> Option<super::encode::Cond> {
     if !alloc
+        .selection
         .branch_fused
         .get(cond as usize)
         .copied()
@@ -2384,6 +2364,7 @@ fn fused_branch_cond_pair(
     negate: bool,
 ) -> Option<(super::encode::Cond, super::encode::Cond)> {
     if !alloc
+        .selection
         .branch_fused
         .get(cond as usize)
         .copied()
@@ -2406,6 +2387,7 @@ fn fused_bit_test(
     cond: super::super::ir::ValueId,
 ) -> Option<(super::super::ir::ValueId, u8)> {
     if !alloc
+        .selection
         .branch_fused
         .get(cond as usize)
         .copied()
@@ -2454,7 +2436,7 @@ fn push_sp_from_fp(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_return(
     code: &mut CodeBuf,
-    value: u32,
+    value: Option<u32>,
     alloc: &Allocation,
     frame: Frame,
     scratch: &ScratchPool,
@@ -2464,12 +2446,16 @@ pub(super) fn emit_return(
     extern_data_refs: &mut Vec<super::UserExternDataRef>,
     uw: Option<&mut Vec<super::A64Step>>,
 ) -> Emit<usize> {
-    if let Some(ai) = func.ret_agg {
-        emit_aggregate_return(code, value, ai, alloc, frame, scratch, func, abi)?;
-    } else if value != super::super::ir::NO_VALUE && func.value_sve_kind(value).is_some() {
-        super::sve::emit_return(code, func, value, alloc, frame)?;
-    } else if value != super::super::ir::NO_VALUE {
-        emit_scalar_return(code, value, alloc, frame, scratch, func);
+    // A function that reaches its closing brace returns no value, whatever
+    // its type (C17 6.9.1p12): there is no object to load.
+    if let Some(value) = value {
+        if let Some(ai) = func.ret_agg {
+            emit_aggregate_return(code, value, ai, alloc, frame, scratch, func, abi)?;
+        } else if func.value_sve_kind(value).is_some() {
+            super::sve::emit_return(code, func, value, alloc, frame)?;
+        } else {
+            emit_scalar_return(code, value, alloc, frame, scratch, func);
+        }
     }
     let start = emit_frame_exit(
         code,
@@ -2572,59 +2558,36 @@ pub(super) fn emit_frame_exit(
     start
 }
 
-/// A return in registers: each part moves into its class's register
-/// (AAPCS64 6.9), the integer parts as one parallel copy through x16 /
-/// x17, the floating-point ones through the FP scratch, and a constant's bit
-/// pattern crossing banks between the two.
+/// A return in registers (AAPCS64 6.9): the integer parts in x0 and x1,
+/// the floating-point ones in v0 to v3
+/// ([`super::ssa::emit_common::emit_parts_return`]).
 fn emit_parts_return(
     code: &mut CodeBuf,
     parts: &[super::super::ir::ValueId],
-    fp_mask: &super::super::ir::FpMask,
+    fp_mask: u64,
     alloc: &Allocation,
     frame: Frame,
     scratch: &ScratchPool,
 ) -> Emit {
-    let regs = super::ssa::reg_alloc::agg_part_regs(fp_mask, parts.len(), (&[0, 1], &[0, 1, 2, 3]));
-    let mut int_moves: Vec<PlaceMove> = Vec::new();
-    let mut fp_moves: Vec<(Place, Place, crate::c5::codegen::ssa::reg_alloc::VecWidth)> =
-        Vec::new();
-    let mut cross: Vec<(u8, Reg)> = Vec::new();
-    for (&p, &(is_fp, r)) in parts.iter().zip(&regs) {
-        let src = place_of(alloc, p);
-        match (is_fp, src) {
-            (false, Place::IntReg(_) | Place::Spill(_)) => {
-                int_moves.push(PlaceMove::copy(src, Place::IntReg(r)));
-            }
-            (true, Place::FpReg(_) | Place::Spill(_)) => {
-                fp_moves.push((src, Place::FpReg(r), alloc.width(p)))
-            }
-            (true, Place::IntReg(s)) => cross.push((r, Reg(s))),
-            _ => return fail("AggParts: part not in a register or spill slot of its bank"),
-        }
-    }
-    super::ssa::emit_common::schedule_fp_place_moves(
-        &super::ssa::emit_common::Aarch64Backend::default(),
-        code,
-        &mut fp_moves,
-        frame,
-        frame.fp_scratch[1],
-        frame.fp_scratch[0],
+    let regs: (&[u8], &[u8]) = (&[0, 1], &[0, 1, 2, 3]);
+    let b = super::ssa::emit_common::Aarch64Backend::default();
+    let scratch = (
+        (scratch.primary.0, scratch.secondary.0),
+        (frame.fp_scratch[1], frame.fp_scratch[0]),
     );
-    for (d, s) in cross {
-        emit(code, enc_fmov_x_to_d(d, s));
-    }
-    schedule_place_moves(
+    super::ssa::emit_common::emit_parts_return(
+        &b,
         code,
-        &mut int_moves,
+        (parts, fp_mask, alloc),
         frame,
-        scratch.primary,
-        scratch.secondary,
+        regs,
+        scratch,
     )
 }
 
 /// Host-ABI aggregate return (AAPCS64 6.9). `value` is the struct's
 /// address, or an `AggParts` of the registers' values. An HFA returns
-/// member k in v[k]; an aggregate of at most 16 bytes returns its
+/// member k in `v[k]`; an aggregate of at most 16 bytes returns its
 /// eightbytes in x0/x1; a larger one is copied through the caller-supplied
 /// x8 pointer (saved to `indirect_result_slot` by the prologue) and that
 /// pointer is returned in x0.
@@ -2640,7 +2603,7 @@ fn emit_aggregate_return(
     abi: super::Abi,
 ) -> Emit {
     if let Some(Inst::AggParts { parts, fp_mask, .. }) = func.insts.get(value as usize) {
-        return emit_parts_return(code, parts, fp_mask, alloc, frame, scratch);
+        return emit_parts_return(code, parts, *fp_mask, alloc, frame, scratch);
     }
     let desc = &func.agg_descs[ai as usize];
     let size = desc.size;

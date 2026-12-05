@@ -173,20 +173,19 @@ fn reg_number(name: &str, t: CfiTarget) -> Option<u64> {
     if let Some(rest) = n.strip_prefix('r').filter(|_| t.arch == CfiArch::Aarch64) {
         return rest.parse::<u64>().ok().filter(|&v| v < 32);
     }
+    // Each view of a register names its column.
+    let numbered = |prefix: char, below: u64| {
+        let digits = n.strip_prefix(prefix)?;
+        digits.parse::<u64>().ok().filter(|&v| v < below)
+    };
     match t.arch {
         CfiArch::Aarch64 => match n {
-            "sp" => Some(31),
+            "sp" | "wsp" => Some(31),
             "lr" => Some(30),
-            _ => n
-                .strip_prefix('x')
-                .and_then(|d| d.parse::<u64>().ok())
-                .filter(|&v| v < 31)
-                .or_else(|| {
-                    n.strip_prefix('v')
-                        .and_then(|d| d.parse::<u64>().ok())
-                        .filter(|&v| v < 32)
-                        .map(|v| v + 64)
-                }),
+            _ => numbered('x', 31).or_else(|| numbered('w', 31)).or_else(|| {
+                let vector = ['v', 'b', 'h', 's', 'd', 'q'].into_iter();
+                vector.flat_map(|p| numbered(p, 32)).next().map(|v| v + 64)
+            }),
         },
         CfiArch::X86_64 => X86_64_REGS.iter().position(|r| *r == n).map(|i| i as u64),
         CfiArch::X86 => X86_REGS
@@ -247,7 +246,7 @@ pub(crate) enum CfiOp {
     Seh(SehOp),
 }
 
-/// GNU as's `.seh_*` directives: a function's start (`.seh_proc`) and end,
+/// The `.seh_*` directives: a function's start (`.seh_proc`) and end,
 /// its prologue steps as the PE unwind codes describe them, and on arm64
 /// each epilogue's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1816,6 +1815,35 @@ mod seh_tests {
 
 #[cfg(test)]
 mod frame_tests {
+    /// A `.cfi_*` operand names a register by any of its views (`w29`,
+    /// `b8`). The columns are the AArch64 DWARF register numbers.
+    #[test]
+    fn an_aarch64_register_view_names_the_registers_column() {
+        let t = CfiTarget {
+            arch: CfiArch::Aarch64,
+            addr_bytes: 8,
+        };
+        for (name, column) in [
+            ("x29", 29),
+            ("w29", 29),
+            ("w30", 30),
+            ("w19", 19),
+            ("sp", 31),
+            ("wsp", 31),
+            ("v8", 72),
+            ("b8", 72),
+            ("d9", 73),
+            ("q31", 95),
+            ("s0", 64),
+            ("h15", 79),
+        ] {
+            assert_eq!(reg_number(name, t), Some(column), "{name}");
+        }
+        for name in ["w31", "x31", "b32", "z0", "wzr"] {
+            assert_eq!(reg_number(name, t), None, "{name}");
+        }
+    }
+
     use super::*;
     use crate::c5::codegen::{A64Exit, A64Save, A64Step as S, A64Unwind};
     use alloc::collections::BTreeMap;

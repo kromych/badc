@@ -227,10 +227,6 @@ Disassembly of section .text:
                	popq	%r13
                	addq	$0x30, %rsp
                	retq
-               	xorl	%edi, %edi
-               	callq	<addr>
-               	testq	%rax, %rax
-               	jne	<addr>
                	movq	<rip>, %rdi # <addr>
                	callq	<addr>
                	cmpq	$0x4, %rax

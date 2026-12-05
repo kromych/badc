@@ -52,6 +52,52 @@ DB_FIXES = {
     # The ldset 64-bit forms are shipped with a 32-bit `Wd` destination; the
     # assembler rejects that width mix (the field is width-independent, so the
     # bytes are already correct -- only the spelling is wrong).
+    # The bitwise selects are shipped with bit 24 set (and the 8B destination
+    # spelled `Dx`); the dup-from-GP S and D rows with imm5 11011, not the
+    # one-hot element size; the vector fabd S and D rows with bit 21 clear,
+    # the 4S one also without Q.
+    ("bsl Dx.8B, Vn.8B, Vm.8B", "00101111|01|1|Rm|00011|1|Rn|Rx"):
+        ("bsl Vx.8B, Vn.8B, Vm.8B", "00101110|01|1|Rm|00011|1|Rn|Rx"),
+    ("bsl Vx.16B, Vn.16B, Vm.16B", "01101111|01|1|Rm|00011|1|Rn|Rx"):
+        (None, "01101110|01|1|Rm|00011|1|Rn|Rx"),
+    ("bit Dx.8B, Vn.8B, Vm.8B", "00101111|10|1|Rm|00011|1|Rn|Rx"):
+        ("bit Vx.8B, Vn.8B, Vm.8B", "00101110|10|1|Rm|00011|1|Rn|Rx"),
+    ("bit Vx.16B, Vn.16B, Vm.16B", "01101111|10|1|Rm|00011|1|Rn|Rx"):
+        (None, "01101110|10|1|Rm|00011|1|Rn|Rx"),
+    ("bif Dx.8B, Vn.8B, Vm.8B", "00101111|11|1|Rm|00011|1|Rn|Rx"):
+        ("bif Vx.8B, Vn.8B, Vm.8B", "00101110|11|1|Rm|00011|1|Rn|Rx"),
+    ("bif Vx.16B, Vn.16B, Vm.16B", "01101111|11|1|Rm|00011|1|Rn|Rx"):
+        (None, "01101110|11|1|Rm|00011|1|Rn|Rx"),
+    ("dup Vd.2S, Wn", "00001110|00|0|11011|00001|1|Rn|Rd"):
+        (None, "00001110|00|0|00100|00001|1|Rn|Rd"),
+    ("dup Vd.4S, Wn", "01001110|00|0|11011|00001|1|Rn|Rd"):
+        (None, "01001110|00|0|00100|00001|1|Rn|Rd"),
+    ("dup Vd.2D, Xn", "01001110|00|0|11011|00001|1|Rn|Rd"):
+        (None, "01001110|00|0|01000|00001|1|Rn|Rd"),
+    ("fabd Vd.2S, Vn.2S, Vm.2S", "00101110|10|0|Rm|11010|1|Rn|Rd"):
+        (None, "00101110|10|1|Rm|11010|1|Rn|Rd"),
+    ("fabd Vd.4S, Vn.4S, Vm.4S", "00101110|10|0|Rm|11010|1|Rn|Rd"):
+        (None, "01101110|10|1|Rm|11010|1|Rn|Rd"),
+    ("fabd Vd.2D, Vn.2D, Vm.2D", "01101110|11|0|Rm|11010|1|Rn|Rd"):
+        (None, "01101110|11|1|Rm|11010|1|Rn|Rd"),
+    # The scalar facge / facgt D rows are shipped with bit 21 clear, and the
+    # fsqrt S and D rows with the ftype of the next wider format.
+    ("facge Dd, Dn, Dm", "01111110|01|0|Rm|11101|1|Rn|Rd"):
+        (None, "01111110|01|1|Rm|11101|1|Rn|Rd"),
+    ("facgt Dd, Dn, Dm", "01111110|11|0|Rm|11101|1|Rn|Rd"):
+        (None, "01111110|11|1|Rm|11101|1|Rn|Rd"),
+    ("fsqrt Sd, Sn", "00011110|10|10000|11100|00|Rn|Rd"):
+        (None, "00011110|00|10000|11100|00|Rn|Rd"),
+    ("fsqrt Dd, Dn", "00011110|11|10000|11100|00|Rn|Rd"):
+        (None, "00011110|01|10000|11100|00|Rn|Rd"),
+    # The scalar sqxtun rows are shipped with sqxtn's encoding (U = 0,
+    # opcode 10100); SQXTUN is U = 1, opcode 10010.
+    ("sqxtun Bd, Hn", "01011110|00|10000|10100|10|Rn|Rd"):
+        (None, "01111110|00|10000|10010|10|Rn|Rd"),
+    ("sqxtun Hd, Sn", "01011110|01|10000|10100|10|Rn|Rd"):
+        (None, "01111110|01|10000|10010|10|Rn|Rd"),
+    ("sqxtun Sd, Dn", "01011110|10|10000|10100|10|Rn|Rd"):
+        (None, "01111110|10|10000|10010|10|Rn|Rd"),
     ("ldset Xs, Wd, [Xn|SP]", "11111000|001|Rs|0|01100|Rn|Rd"):
         ("ldset Xs, Xd, [Xn|SP]", None),
     ("ldseta Xs, Wd, [Xn|SP]", "11111000|101|Rs|0|01100|Rn|Rd"):
@@ -239,12 +285,19 @@ EXCLUDED_ROWS = {
     'addg Xd|SP, Xn|SP, #imm1, #imm2',
     'subg Xd|SP, Xn|SP, #imm1, #imm2',
     'andv Vd, Pg, Zn.t',
+    # No such form: FCVTXN has the double source only.
+    'fcvtx2 Vd.4S, Vn.8H',
+    'fcvtx Vd.4S, Vn.4H',
+    # CRn and CRm are written `cN`, not immediates.
+    'sysp #op1, #CRn, #CRm, #op2, 2x{Xt}+',
+    # No such form: MVNI has no 64-bit scalar.
+    'mvni Dd, #imm, {lsl #n}',
 }
 
 # Forms the instruction database does not carry as rows.
 # `bic (immediate)` assembles as `and Rd, Rn, #~imm`; the LogicalImmNot field
 # encodes the complement at the operand width. `bics (immediate)` is not
-# accepted by GNU as, so only `bic` is added.
+# an accepted spelling, so only `bic` is added.
 # `ldxp` is the non-acquire load-exclusive pair, identical to the database's
 # `ldaxp` with the acquire `o0` bit (15) cleared; it is the load half of the
 # pre-LSE cmpxchg128 loop. Keyed as the catalog is:
@@ -275,16 +328,15 @@ for _e in range(4):
 # The FEAT_LSUI unprivileged atomics, absent from the database. Operand layout
 # is the LSE one -- Rs at 16, Rt at 0, base register at 5 -- so only the base
 # words differ. Acquire is bit 23, release bit 22, the 64-bit width bit 30; the
-# no-order 32-bit word of each read-modify-write stem is below. Base words taken
-# from GNU as under `.arch armv9.6-a+lsui`. The family has no exclusive-or form:
-# the assembler rejects `ldteor`.
+# no-order 32-bit word of each read-modify-write stem is below. The family has
+# no exclusive-or form, so `ldteor` is rejected.
 LSE_RMW_FIELDS = ['Reg { op: 0, shift: 16 }', 'Reg { op: 1, shift: 0 }',
                   'Reg { op: 2, shift: 5 }']
 LSUI_RMW = {'ldtadd': 0x19200400, 'ldtclr': 0x19201400,
             'ldtset': 0x19203400, 'swpt': 0x19208400}
 LSUI_ORDER = {'': 0, 'a': 1 << 23, 'l': 1 << 22, 'al': (1 << 23) | (1 << 22)}
-# The LSUI compare-and-swap forms are 64-bit only; GNU as rejects a W register
-# pair, so there is no 32-bit row to derive.
+# The LSUI compare-and-swap forms are 64-bit only, so there is no 32-bit row
+# to derive.
 LSUI_CAS = {'cast': 0xC9807C00, 'casat': 0xC9C07C00,
             'caslt': 0xC980FC00, 'casalt': 0xC9C0FC00}
 
@@ -457,6 +509,97 @@ SVE_FP_PAIRS = {
 
 # An SVE register operand: the field name, an element-size suffix, and a
 # governing predicate's qualifier.
+# The fcvtn{2} rows of FCVTN's encoding are shipped with the destination and
+# source arrangements swapped, and fcvtxn2 as `fcvtx2`, the same way.
+for _a, _b, _sz in (('4S', '4H', '00'), ('2D', '2S', '01')):
+    DB_FIXES[(f'fcvtn Vd.{_a}, Vn.{_b}', f'00001110|{_sz}|10000|10110|10|Rn|Rd')] = (
+        f'fcvtn Vd.{_b}, Vn.{_a}', None)
+for _a, _b, _w, _sz in (('4S', '8H', '8H', '00'), ('2D', '4S', '4S', '01')):
+    DB_FIXES[(f'fcvtn2 Vd.{_a}, Vn.{_b}', f'01001110|{_sz}|10000|10110|10|Rn|Rd')] = (
+        f'fcvtn2 Vd.{_w}, Vn.{_a}', None)
+DB_FIXES[('fcvtx2 Vd.2D, Vn.4S', '01101110|01|10000|10110|10|Rn|Rd')] = (
+    'fcvtxn2 Vd.4S, Vn.2D', None)
+DB_FIXES[('fcvtx Vd.2D, Vn.2S', '00101110|01|10000|10110|10|Rn|Rd')] = (
+    'fcvtxn Vd.2S, Vn.2D', None)
+DB_FIXES[('fcvtx Sd, Dn', '01111110|01|10000|10110|10|Rn|Rd')] = ('fcvtxn Sd, Dn', None)
+# The one-register table is shipped as a register; it is written `{Vn.16B}`,
+# a list.
+for _m, _d in (('tbl', 'Vd'), ('tbx', 'Vx')):
+    for _q, _t in (('0', '8B'), ('1', '16B')):
+        _rd = 'Rd' if _d == 'Vd' else 'Rx'
+        _o = '000' if _m == 'tbl' else '100'
+        DB_FIXES[(f'{_m} {_d}.{_t}, Vn.16B, Vm.{_t}', f'0{_q}001110|00|0|Rm|0|00|{_o}|Rn|{_rd}')] = (
+            f'{_m} {_d}.{_t}, 1x{{Vn.16B}}, Vm.{_t}', None)
+# The ld3 / st3 post-index amounts are shipped as ld2's: three registers
+# move 24 or 48 bytes.
+for _m, _r, _l, _rd in (('ld3', 'Vd', '110', 'Rd'), ('st3', 'Vs', '100', 'Rs')):
+    _plus = '+' if _m == 'st3' else ''
+    for _q, _was, _is in (('0', 16, 24), ('1', 32, 48)):
+        DB_FIXES[(f'{_m} 3x{{{_r}.t}}{_plus}, [Xn|SP, #off=={_was}]@',
+                  f'0{_q}001100|{_l}|11111|0100|sz|Rn|{_rd}')] = (
+            f'{_m} 3x{{{_r}.t}}{_plus}, [Xn|SP, #off=={_is}]@', None)
+# By element: the 4S fmla / fmls / fmul rows are shipped with the D size,
+# the vector sqdmlal / sqdmlsl rows with the scalar forms' bit 28, and the
+# bfmlalb / bfmlalt rows with bit 10 set.
+for _m, _op, _rd in (('fmla', '0001', 'Rx'), ('fmls', '0101', 'Rx'), ('fmul', '1001', 'Rd')):
+    _v = 'Vx' if _rd == 'Rx' else 'Vd'
+    DB_FIXES[(f'{_m} {_v}.4S, Vn.4S, Vm.S[#idx]',
+              f'01001111|11|idx[0]|Rm|{_op}|idx[1]|0|Rn|{_rd}')] = (
+        None, f'01001111|10|idx[0]|Rm|{_op}|idx[1]|0|Rn|{_rd}')
+for _m, _op in (('sqdmlal', '0011'), ('sqdmlsl', '0111')):
+    for _two, _q, _a, _b in (('', '0', '4S', '4H'), ('2', '1', '4S', '8H')):
+        DB_FIXES[(f'{_m}{_two} Vx.{_a}, Vn.{_b}, Vm.H[#idx]',
+                  f'0{_q}011111|01|idx[1:0]|Rm:4|{_op}|idx[2]|0|Rn|Rx')] = (
+            None, f'0{_q}001111|01|idx[1:0]|Rm:4|{_op}|idx[2]|0|Rn|Rx')
+    for _two, _q, _b in (('', '0', '2S'), ('2', '1', '4S')):
+        DB_FIXES[(f'{_m}{_two} Vx.2D, Vn.{_b}, Vm.S[#idx]',
+                  f'0{_q}011111|10|idx[0]  |Rm  |{_op}|idx[1]|0|Rn|Rx')] = (
+            None, f'0{_q}001111|10|idx[0]|Rm|{_op}|idx[1]|0|Rn|Rx')
+for _m, _q in (('bfmlalb', '0'), ('bfmlalt', '1')):
+    DB_FIXES[(f'{_m} Vx.4S, Vn.8H, Vm.H[#idx]', f'0{_q}001111|11|idx[1:0]|Rm:4|1111|idx[2]|1|Rn|Rx')] = (
+        None, f'0{_q}001111|11|idx[1:0]|Rm:4|1111|idx[2]|0|Rn|Rx')
+# The vector usdot rows name the second source `Vm.tb`, with no pair list:
+# it is the first source's arrangement.
+for _q, _a, _b in (('0', '2S', '8B'), ('1', '4S', '16B')):
+    DB_FIXES[(f'usdot Vx.{_a}, Vn.{_b}, Vm.tb', f'0{_q}001110|10|0|Rm|10011|1|Rn|Rx')] = (
+        f'usdot Vx.{_a}, Vn.{_b}, Vm.{_b}', None)
+# The vector sqdmull rows are shipped with sqdmulh's opcode (10110 1, not
+# 11010 0).
+DB_FIXES[('sqdmull Vd.ta, Vn.tb, Vm.tb', '00001110|sz|1|Rm|10110|1|Rn|Rd')] = (
+    None, '00001110|sz|1|Rm|11010|0|Rn|Rd')
+DB_FIXES[('sqdmull2 Vd.ta, Vn.tb, Vm.tb', '01001110|sz|1|Rm|10110|1|Rn|Rd')] = (
+    None, '01001110|sz|1|Rm|11010|0|Rn|Rd')
+# The scalar frecpx rows are shipped with a second source FRECPX does not
+# take, and the sm3tt rows with their word element written `Vm.4[#idx]`.
+for _r, _op in (('S', '01011110|10|10000|11111|10|Rn|Rd'), ('D', '01011110|11|10000|11111|10|Rn|Rd'),
+                ('H', '01011110|11|11100|11111|10|Rn|Rd')):
+    DB_FIXES[(f'frecpx {_r}d, {_r}n, {_r}m', _op)] = (f'frecpx {_r}d, {_r}n', None)
+for _m, _o in (('sm3tt1a', '00'), ('sm3tt1b', '01'), ('sm3tt2a', '10'), ('sm3tt2b', '11')):
+    DB_FIXES[(f'{_m} Vx.4S, Vn.4S, Vm.4[#idx]', f'11001110|01|0|Rm|10|idx:2|{_o}|Rn|Rx')] = (
+        f'{_m} Vx.4S, Vn.4S, Vm.S[#idx]', None)
+# The vector cmeq-with-zero rows are shipped with cmle's U (bit 29) set.
+for _q in '01':
+    DB_FIXES[('cmeq Vd.t, Vn.t, #0', f'0{_q}101110|sz|10000|01001|10|Rn|Rd')] = (
+        None, f'0{_q}001110|sz|10000|01001|10|Rn|Rd')
+# The sqrshrun rows are shipped with sqrshrn's opcode (10011, not 10001), the
+# vector uqshrn rows without U (bit 29), and the vector sqxtun rows with
+# sqxtn's word.
+for _t, _ops in (('B', 'Bd, Hn'), ('H', 'Hd, Sn'), ('S', 'Sd, Dn'), ('8B', 'Vd.8B, Vn.8H'),
+                 ('4H', 'Vd.4H, Vn.4S'), ('2S', 'Vd.2S, Vn.2D')):
+    _hi = '01111111' if len(_t) == 1 else '00101111'
+    DB_FIXES[(f'sqrshrun {_ops}, #n', f'{_hi}|0|immh:4|immb:3|10011|1|Rn|Rd')] = (
+        None, f'{_hi}|0|immh:4|immb:3|10001|1|Rn|Rd')
+for _ops in ('Vx.16B, Vn.8H', 'Vx.8H, Vn.4S', 'Vx.4S, Vn.2D'):
+    DB_FIXES[(f'sqrshrun2 {_ops}, #n', '01101111|0|immh:4|immb:3|10011|1|Rn|Rx')] = (
+        None, '01101111|0|immh:4|immb:3|10001|1|Rn|Rx')
+for _m, _q, _rd in (('uqshrn', '0', 'Rd'), ('uqshrn2', '1', 'Rx')):
+    _v = 'Vx' if _rd == 'Rx' else 'Vd'
+    DB_FIXES[(f'{_m} {_v}.ta, Vn.tb, #n', f'0{_q}001111|0|immh:4|immb:3|10010|1|Rn|{_rd}')] = (
+        None, f'0{_q}101111|0|immh:4|immb:3|10010|1|Rn|{_rd}')
+    _m = _m.replace('uqshrn', 'sqxtun')
+    DB_FIXES[(f'{_m} {_v}.ta, Vn.tb', f'0{_q}001110|sz|10000|10100|10|Rn|{_rd}')] = (
+        None, f'0{_q}101110|sz|10000|10010|10|Rn|{_rd}')
+
 SVE_REG = re.compile(
     r'([ZP](?:da|dn|dm|[dnmgatk]))(?:\.(ta|tb|t|[BHSDQ]))?(\[#idx\])?(/MZ|/M|/Z)?')
 
@@ -482,7 +625,7 @@ def split_ops(rest):
     return out
 
 
-def parse_op(op, sve=False):
+def parse_op(op, sve=False, asimd=False):
     """'10001011|sop:2|0|Rm|...' -> (base, {name:(width,shift)}, {name:[shift]})
     or None. A repeated field name (cinc-style Rn twice) is not expressible in
     the GP rows; an SVE row's repeats (the register an alias writes into two
@@ -490,22 +633,43 @@ def parse_op(op, sve=False):
     An SVE bit group may name one-bit fields inline (`01000M001`)."""
     base, fields, pos, dups = 0, {}, 0, {}
     bare = SVE_BARE if sve else BARE
+    if asimd:
+        # An ASIMD `sz` is the element size's two bits, or one (single or
+        # double) where the bit beside it is fixed: the width the rest of
+        # the word leaves it. `Rx` is the register a form reads and writes.
+        known = dict(BARE, Rx=5)
+        toks = [t.strip() for t in op.split('|')]
+        width = lambda t: (len(t) if re.fullmatch(r'[01]+', t) else
+                           int(m.group(1)) if (m := re.fullmatch(r'\w+:(\d+)', t)) else
+                           int(m.group(1)) - int(m.group(2) or m.group(1)) + 1
+                           if (m := re.fullmatch(r'idx\[(\d+)(?::(\d+))?\]', t)) else
+                           known.get(t, 0))
+        rest = sum(width(t) for t in toks if t != 'sz')
+        bare = dict(known, sz=32 - rest)
 
     def field(name, width):
         nonlocal pos
         if name in fields:
-            if not sve:
+            # An ASIMD lane's index spans Q and S:size, its low bits the
+            # lower field.
+            if not sve and not (asimd and name == 'idx'):
                 return False
             dups.setdefault(name, []).append((width, pos))
         else:
             fields[name] = (width, pos)
         pos += width
         return True
+    slices = []
     for tok in reversed(op.split('|')):
         tok = tok.strip()
         if re.fullmatch(r'[01]+', tok):
             base |= int(tok, 2) << pos
             pos += len(tok)
+        elif asimd and (m := re.fullmatch(r'idx\[(\d+)(?::(\d+))?\]', tok)):
+            # A slice of an element index, its bits hi..lo.
+            hi, lo = int(m.group(1)), int(m.group(2) or m.group(1))
+            slices.append((lo, hi - lo + 1, pos))
+            pos += hi - lo + 1
         elif (m := re.fullmatch(r'(\w+):(\d+)', tok)):
             if not field(m.group(1), int(m.group(2))):
                 return None
@@ -521,6 +685,16 @@ def parse_op(op, sve=False):
                     return None
         else:
             return None
+    if slices:
+        # The index's low bits in one field and the rest in a second, the
+        # split an indexed form's encoder places.
+        slices.sort()
+        if len(slices) > 2 or slices[0][0] != 0 or (
+                len(slices) == 2 and slices[1][0] != slices[0][1]) or 'idx' in fields:
+            return None
+        fields['idx'] = slices[0][1:]
+        if len(slices) == 2:
+            dups['idx'] = [slices[1][1:]]
     return (base & 0xFFFFFFFF, fields, dups) if pos == 32 else None
 
 
@@ -531,6 +705,16 @@ REG_FIELD = {'d': 'Rd', 'n': 'Rn', 'm': 'Rm', 'a': 'Ra', 's': 'Rs',
              't': 'Rt', 't2': 'Rt2', 'd2': 'Rd2', 's2': 'Rs2', 'dn': 'Rdn'}
 
 
+def vec_arrangement(a):
+    """`8B` .. `2D` -> (element size log2, Q), or (None, None)."""
+    m = re.fullmatch(r'(\d+)([BHSDQ])', a)
+    if not m:
+        return None, None
+    size = 'BHSDQ'.index(m.group(2))
+    bits = int(m.group(1)) << (3 + size)
+    return (size, bits == 128) if bits in (64, 128) else (None, None)
+
+
 def classify(heads, toks, op, im, scaled_wb=False, meta=None):
     """Map one row's written operands onto the field model.
     -> ('ok', ops, fields, base, sp) or ('residual', reason). `sp` is the
@@ -538,14 +722,18 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
     pointer (the row's `|SP` / `|WSP` marks); 31 is the zero register
     everywhere else. `meta` marks an SVE row and carries its element sizes."""
     meta = meta or {}
+    # A general register pair, `2x{Xs}+`, is written out as two registers.
+    toks = [x for t in toks for x in (
+        [t[3:5], t[3:5] + '+1'] if re.fullmatch(r'2x\{[WX][sdt]\}\+', t) else [t])]
     sve = meta.get('sve', False)
+    asimd = meta.get('asimd', False)
     if 'mov' in heads and not (sve and not (len(toks) > 1 and toks[1].startswith('#'))):
         # mov's row set is an alias family whose member choice depends on the
         # operand values (wide/inverted/bitmask immediate, SP form); selecting
         # among them is the encoder caller's job. The SVE register aliases
         # differ in their operand kinds.
         return ('residual', 'mov alias selection is value-dependent')
-    p = parse_op(op, sve)
+    p = parse_op(op, sve, asimd)
     if p is None:
         return ('residual', 'op not field-expressible (repeated or unknown token)')
     base, fl, dups = p
@@ -553,14 +741,16 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
     logm = re.match(r'(?:LogicalImm|ImmLogical)\((\w+), ([01])\)', im or '')
     widem = re.match(r'ImmWide(?:Inv)?\((\w+), (\w+), ([01])\)', im or '')
     # `ImmBFM(immr, imms)` tags the base bfm/ubfm/sbfm, whose two immediates are
-    # the raw immr/imms fields (unlike the ImmBFX/ImmBFIZ aliases, whose written
-    # lsb/width are value-transformed and stay unexpressible).
+    # the raw immr/imms fields; the aliases' written lsb / width are the
+    # `Bitfield` field's.
     bfmm = re.match(r'ImmBFM\(', im or '')
     i, rd_width, width, sp = 0, None, None, 0
     t_ops, tb_ops = [], []
     # The element size an immediate encodes, for a row without an sz field,
     # and whether the indexed dup's quadword element is one of them.
     size_in_imm, dup_q = False, False
+    # The element sizes a form's operation takes, where its rows list more.
+    only_sizes = None
     while i < len(toks):
         t = toks[i]
         t0 = t.split('|')[0]
@@ -635,15 +825,158 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
                 ops.append(kind)
             i += 1
             continue
-        if sve and (m := re.fullmatch(r'([BHSD])([dnm])', t)):
-            # A scalar SIMD&FP register (the reductions' destination).
-            fname = REG_FIELD[m.group(2)]
+        if (sve or asimd) and (m := re.fullmatch(r'([BHSDQ])(d2|s2|[dnmastx])', t)):
+            # A scalar SIMD&FP register: an SVE reduction's destination, an
+            # ASIMD scalar form's operand.
+            fname = 'Rx' if m.group(2) == 'x' else REG_FIELD[m.group(2)]
             fv = fl.get(fname)
             if fv is None or fv[0] != 5 or fname in consumed:
                 return ('residual', f'scalar register field {fname} not a 5-bit field')
             consumed.add(fname)
-            ops.append(f'Fpr({"BHSD".index(m.group(1))})')
+            ops.append(f'Fpr({"BHSDQ".index(m.group(1))})')
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            i += 1
+            continue
+        if asimd and (m := re.fullmatch(r'V([dn])\.([BHSD])\[#(\d)\]', t)):
+            # An element of an index the form fixes (`fmov Vd.D[1], Xn`).
+            fname = REG_FIELD[m.group(1)]
+            fv = fl.get(fname)
+            if fv is None or fv[0] != 5 or fname in consumed:
+                return ('residual', 'element register field')
+            consumed.add(fname)
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            fields.append(f'ElemIndexIs {{ op: {i}, index: {m.group(3)} }}')
+            ops.append(f'VecElem({"BHSD".index(m.group(2))})')
+            i += 1
+            continue
+        if asimd and (m := re.fullmatch(r'V([dnmax])\.(4B|2H|[BHSD])\[#(idx2?)\]', t)):
+            # An element of a fixed size: its register and the index, in one
+            # field.
+            fname = 'Rx' if m.group(1) == 'x' else REG_FIELD[m.group(1)]
+            name = m.group(3)
+            fv, iv = fl.get(fname), fl.get(name)
+            if fv is None or fv[0] not in (4, 5) or fname in consumed or iv is None:
+                return ('residual', 'element register or index field')
+            consumed.update((fname, name))
+            # A halfword element's register is v0..v15, in four bits.
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}' if fv[0] == 5 else
+                          f'ZLow {{ op: {i}, shift: {fv[1]}, width: 4 }}')
+            hi_w, hi = dups[name][0] if name in dups else (0, 0)
+            fields.append(f'SveIndex {{ op: {i}, lo: {iv[1]}, lo_w: {iv[0]}, hi: {hi}, hi_w: {hi_w} }}')
+            # A dot product's group of four bytes or two halfwords: a word.
+            ops.append(f'VecGroup({"BH".index(m.group(2)[1])})' if len(m.group(2)) == 2
+                       else f'VecElem({"BHSD".index(m.group(2))})')
+            i += 1
+            continue
+        if asimd and (m := re.fullmatch(
+                r'(\d)x\{V([dstnx])\.(t|\d+[BHSD]|[BHSD])\}\+?(\[#idx\])?', t)):
+            # A list of consecutive registers: of the form's arrangement, a
+            # fixed one, or a lane of every register.
+            count, arr, lane = int(m.group(1)), m.group(3), m.group(4)
+            fname = 'Rx' if m.group(2) == 'x' else REG_FIELD[m.group(2)]
+            if fname == 'Rd' and 'Rd' not in fl and 'Rx' in fl:
+                fname = 'Rx'
+            fv = fl.get(fname)
+            if fv is None or fv[0] != 5 or fname in consumed:
+                return ('residual', f'list register field {fname} not a 5-bit field')
+            consumed.add(fname)
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            if lane:
+                iv = fl.get('idx')
+                if len(arr) != 1 or iv is None or len(dups.get('idx', ())) > 1:
+                    return ('residual', 'lane index fields')
+                consumed.add('idx')
+                hi_w, hi = dups['idx'][0] if 'idx' in dups else (0, 0)
+                fields.append(f'SveIndex {{ op: {i}, lo: {iv[1]}, lo_w: {iv[0]}, '
+                              f'hi: {hi}, hi_w: {hi_w} }}')
+                ops.append(f'VecLane({count}, {"BHSD".index(arr)})')
+            elif lane is None and arr == 't':
+                ops.append(f'VtList({count}, {"true" if base >> 30 & 1 else "false"})')
+                t_ops.append(i)
+            else:
+                size, q = vec_arrangement(arr)
+                if size is None:
+                    return ('residual', f'list arrangement {arr}')
+                ops.append(f'VecList({count}, {size}, {"true" if q else "false"})')
+            i += 1
+            continue
+        if asimd and i == len(toks) - 1 and (
+                mm := re.fullmatch(r'\[Xn\|SP, (Xm|#off==?(\d+)(<<sz)?)\]@', t)):
+            # Post-index by a register or by the transfer's size, written
+            # after the base: `[Xn], Xm`, `[Xn], #16`.
+            fv, mv = fl.get('Rn'), fl.get('Rm')
+            if fv is None or fv[0] != 5 or (mm.group(2) is None and (mv is None or mv[0] != 5)):
+                return ('residual', 'post-index fields')
+            consumed.add('Rn')
+            ops.append('Mem')
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            sp |= 1 << i
+            if mm.group(2) is None:
+                consumed.add('Rm')
+                ops.append('X')
+                fields.append(f'Reg {{ op: {i + 1}, shift: {mv[1]} }}')
+            elif mm.group(3):
+                # A replicating load's amount: the count of its elements.
+                if not t_ops:
+                    return ('residual', 'an element-count amount without a list')
+                ops.append('Imm')
+                fields.append(f'ImmIsElems {{ op: {i + 1}, vop: {t_ops[0]}, count: {mm.group(2)} }}')
+            else:
+                ops.append('Imm')
+                fields.append(f'ImmIs {{ op: {i + 1}, value: {mm.group(2)} }}')
+            i += 1
+            continue
+        if asimd and (m := re.fullmatch(r'V([dnmax])\.(t|ta|tb|\d+[BHSDQ])', t)):
+            # A SIMD vector register: the form's arrangement, its Q the base
+            # word's bit 30, or a fixed one.
+            fname = 'Rx' if m.group(1) == 'x' else REG_FIELD[m.group(1)]
+            if fname == 'Rd' and 'Rd' not in fl and 'Rx' in fl:
+                # A row naming its written destination's field `Rx`.
+                fname = 'Rx'
+            fv = fl.get(fname)
+            if fv is None or fv[0] != 5 or fname in consumed:
+                return ('residual', f'vector register field {fname} not a 5-bit field')
+            consumed.add(fname)
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            if m.group(2) in ('t', 'ta'):
+                ops.append(f'Vt({"true" if base >> 30 & 1 else "false"})')
+                t_ops.append(i)
+            elif m.group(2) == 'tb':
+                ops.append('Vt(false)')
+                tb_ops.append(i)
+            else:
+                size, q = vec_arrangement(m.group(2))
+                if size is None:
+                    return ('residual', f'arrangement {m.group(2)}')
+                ops.append(f'Vec({size}, {"true" if q else "false"})')
+            i += 1
+            continue
+        if asimd and t in ('#n', '#bits', '#fbits') and (
+                sm := re.fullmatch(r'ASimd(SHL|ShiftPImm|ShiftNImm|SHRN|FBitsHBImm)\((\w+), (\w+)\)', im)):
+            # immh:immb, the element size and the shift: `esize + n` left,
+            # `2 * esize - n` right or for the fraction bits. The size is the
+            # narrow operand's, fixed or the form's (`sz`); the fraction bits'
+            # is given in bits.
+            if fl.get('immh') != (4, 19) or fl.get('immb') != (3, 16):
+                return ('residual', 'shift immediate not immh:immb')
+            consumed.update(('immh', 'immb'))
+            ops.append('Imm')
+            left = 'true' if sm.group(1) in ('SHL', 'ShiftPImm') else 'false'
+            size = sm.group(3)
+            if sm.group(1) == 'FBitsHBImm':
+                size = str({'16': 1, '32': 2, '64': 3}.get(size, 'x'))
+            if size == 'sz':
+                fields.append(f'VecShiftImm {{ op: {i}, vop: VOP, left: {left} }}')
+            else:
+                vop = next((k for k, o in enumerate(ops)
+                            if re.fullmatch(rf'(Fpr|Vec)\({size}(, \w+)?\)', o)), None)
+                if vop is None and (t_ops or tb_ops):
+                    # A size given over the form's arrangements: the narrow
+                    # operand's.
+                    vop = 'VOP'
+                if vop is None:
+                    return ('residual', 'no operand of the shift\'s element size')
+                fields.append(f'VecShiftImm {{ op: {i}, vop: {vop}, left: {left} }}')
             i += 1
             continue
         if sve and t == '#imm' and im.startswith('SveShiftImm7') and t_ops:
@@ -743,6 +1076,24 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
             i += 1
             continue
+        if re.fullmatch(r'[WX][sdt]\+1', t):
+            # A pair's second register: the first's successor, in no field.
+            ops.append(t[0])
+            fields.append(f'RegPair {{ op: {i - 1} }}')
+            i += 1
+            continue
+        if (mm := re.fullmatch(r'\[X([ds])\]!|X(n)!', t)):
+            # The memory copy / set family's written-back pointers and size:
+            # `[Xd]!`, `[Xs]!` (a pre-index with no offset) and `Xn!`.
+            fname = REG_FIELD[mm.group(1) or mm.group(2)]
+            fv = fl.get(fname)
+            if fv is None or fv[0] != 5 or fname in consumed:
+                return ('residual', f'writeback register field {fname}')
+            consumed.add(fname)
+            ops.append('MemPre' if mm.group(1) else 'XWb')
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            i += 1
+            continue
         if (mm := re.fullmatch(
                 r'\[Xn(\|SP)?(?:, #(\w+)(?:\*(\d+))?)?\]([!@]?)', t)):
             # A memory reference: the base feeds Rn, an optional immediate
@@ -804,7 +1155,10 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             consumed.update(('Rn', 'Rm', 'option', sname))
             ops.append('MemReg')
             fields.append(f'Reg {{ op: {i}, shift: 5 }}')
-            fields.append(f'MemRegIdx {{ op: {i}, sl2: {(base >> 30) & 3} }}')
+            # The access size log2: `size`, and for a SIMD&FP register
+            # (bit 26) `opc<1>:size`, which makes a Q access 4.
+            sl2 = (base >> 30) & 3 | ((base >> 23) & 1 & (base >> 26)) << 2
+            fields.append(f'MemRegIdx {{ op: {i}, sl2: {sl2} }}')
             if mr.group(1):
                 sp |= 1 << i
             i += 1
@@ -870,6 +1224,77 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             ops += ['Imm', 'OptLsl']
             fields.append(f'AddSubImm {{ op: {i}, shift_op: {i + 1} }}')
             i += 2
+            continue
+        if asimd and t == '#imm' and i + 1 < len(toks) and toks[i + 1] == '{lsl #n}' and (
+                mi := re.fullmatch(r'ASimd(MovPImm|MovNImm|LogicalImm)\((.*)\)', im)):
+            # A modified immediate: cmode and op are chosen from the value,
+            # the element size and the shift, so they are the field's.
+            want = {'abc': (3, 16), 'defgh': (5, 5), 'cmode': (4, 12)}
+            if any(fl.get(k) != v for k, v in want.items()) or fl.get('op', (1, 29)) != (1, 29):
+                return ('residual', 'modified immediate fields')
+            consumed.update(k for k in ('abc', 'defgh', 'cmode', 'op') if k in fl)
+            args = [x.strip() for x in mi.group(2).split(',')]
+            kind = {'MovPImm': 0, 'MovNImm': 1}.get(mi.group(1))
+            if kind is None:
+                kind = 2 + (args[1] == '1')
+            vop = 'VOP' if t_ops else next(
+                (k for k, o in enumerate(ops) if o.startswith(('Fpr', 'Vec('))), None)
+            if vop is None:
+                return ('residual', 'a modified immediate without its register')
+            if kind == 1:
+                # MVNI takes halfwords and words only; the rows list movi's.
+                only_sizes = {1, 2}
+            ops += ['Imm', 'OptModShift']
+            fields.append(f'ModImm {{ op: {i}, shift_op: {i + 1}, vop: {vop}, kind: {kind} }}')
+            i += 2
+            continue
+        if asimd and t == '#fimm' and im == 'ASimdFMovImm(fimm)':
+            # The 8-bit VFP constant: in one field, or split as a SIMD modified
+            # immediate.
+            if fl.get('imm', (0,))[0] == 8:
+                consumed.add('imm')
+                fields.append(f'VfpImm8 {{ op: {i}, shift: {fl["imm"][1]} }}')
+            elif fl.get('abc') == (3, 16) and fl.get('defgh') == (5, 5):
+                consumed.update(('abc', 'defgh'))
+                fields.append(f'VfpImm8Split {{ op: {i} }}')
+            else:
+                return ('residual', 'FP immediate fields')
+            ops.append('FImm8')
+            i += 1
+            continue
+        if t == '#lsb' and i + 1 < len(toks) and toks[i + 1] == '#width' and \
+                fl.get('immr') == (6, 16) and fl.get('imms') == (6, 10):
+            # A bitfield alias of the bfm family: the written lsb and width
+            # become immr and imms, by whether it inserts or extracts.
+            insert = heads[0] in ('bfi', 'bfc', 'sbfiz', 'ubfiz')
+            if not insert and heads[0] not in ('bfxil', 'sbfx', 'ubfx'):
+                return ('residual', 'an lsb / width pair of no bitfield alias')
+            consumed.update(('immr', 'imms'))
+            ops += ['Imm', 'Imm']
+            fields.append(f'Bitfield {{ op: {i}, insert: {"true" if insert else "false"}, '
+                          f'wide: {"true" if base >> 31 else "false"} }}')
+            i += 2
+            continue
+        if asimd and t == '#fbits' and (
+                fm := re.fullmatch(r'ASimdFBitsScaleImm\(fbits, (32|64)\)', im)):
+            # A fixed-point conversion's fraction bits, as 64 - fbits.
+            if fl.get('scale') != (6, 10):
+                return ('residual', 'fraction bits not scale:6 at 10')
+            consumed.add('scale')
+            ops.append('Imm')
+            fields.append(f'FBitsScale {{ op: {i}, max: {fm.group(1)} }}')
+            i += 1
+            continue
+        if asimd and t == '#0':
+            # A compare against zero: the literal, no field.
+            ops.append('Zero')
+            i += 1
+            continue
+        if asimd and (m := re.fullmatch(r'#(\d+)', t)):
+            # An immediate the form fixes, written out (`shll ..., #8`).
+            ops.append('Imm')
+            fields.append(f'ImmIs {{ op: {i}, value: {m.group(1)} }}')
+            i += 1
             continue
         # ImmPRF tags prfm's prefetch-op slot, a raw 5-bit code.
         if (m := re.fullmatch(r'#(\w+)', t0)) and (
@@ -963,8 +1388,77 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
         mask = meta.get('t') or ('BHSDQ' if dup_q else 'BHSD')
         fields.append(f'SveSizeAgree {{ a: 0b{sum(1 << k for k in t_ops):b}, '
                       f'sizes: 0b{sum(1 << k for k, c in enumerate(mask) if c != "~"):04b} }}')
+    elif asimd and (t_ops or tb_ops):
+        # The arrangements the row lists: `t` of one Q, the row's, or `ta`.`tb`
+        # pairs, one of them one size wider, each of one Q. The element size
+        # is the narrow one's: the sz field (less 2 for a one-bit single /
+        # double one), the shift immediate's, or the row's one.
+        pairs = meta.get('tatb') or meta.get('t') or ''
+        if tb_ops:
+            arr = [tuple(vec_arrangement(x) for x in p.split('.')) for p in pairs.split() if p != '~']
+            if not arr or any(len(p) != 2 or None in (p[0][0], p[1][0]) for p in arr):
+                return ('residual', 'arrangement pairs')
+            qa, qb = {p[0][1] for p in arr}, {p[1][1] for p in arr}
+            delta = {p[1][0] - p[0][0] for p in arr}
+            if len(qa) != 1 or len(qb) != 1 or delta not in ({1}, {-1}):
+                return ('residual', 'arrangement pairs not of one Q and one widening')
+            for slots, (sq,) in ((t_ops, qa), (tb_ops, qb)):
+                for k in slots:
+                    ops[k] = f'Vt({"true" if sq else "false"})'
+            narrow, wide = (t_ops, tb_ops) if delta == {1} else (tb_ops, t_ops)
+            sizes = sorted({min(p[0][0], p[1][0]) for p in arr})
+        else:
+            q = base >> 30 & 1
+            arr = [vec_arrangement(a) for a in pairs.split() if a != '~']
+            if arr and all(sz is not None and sz < 3 and aq != q for sz, aq in arr):
+                # A row that lists the other Q's arrangements: the base word's
+                # Q decides, at the same element sizes.
+                arr = [(sz, bool(q)) for sz, _ in arr]
+            if not arr or any(sz is None or aq != q for sz, aq in arr):
+                return ('residual', 'arrangements not of the row\'s Q')
+            narrow, wide = t_ops, []
+            sizes = sorted({sz for sz, _ in arr if only_sizes is None or sz in only_sizes})
+        a, b = sum(1 << k for k in narrow), sum(1 << k for k in wide)
+        if 'immh' in fl and 'immh' not in consumed and fl.get('immh') == (4, 19) \
+                and base >> 16 & 7 == 0 and tb_ops:
+            # The shift by 0 of an alias: immh:immb is the element size.
+            consumed.add('immh')
+            fields.append('VecEsize { vop: VOP }')
+        shifted = any('vop: VOP' in f for f in fields)
+        fields = [f.replace('vop: VOP', f'vop: {narrow[0]}') for f in fields]
+        if 'sz' in fl:
+            width, shift = fl['sz']
+            bias = 2 if width == 1 else 0
+            if width not in (1, 2) or any(not 0 <= sz - bias < 1 << width for sz in sizes):
+                return ('residual', 'sizes outside the sz field')
+            consumed.add('sz')
+        elif shifted:
+            width, shift = 0, 0
+        elif len(sizes) == 1 and not wide:
+            for k in narrow:
+                ops[k] = f'Vec({sizes[0]}, {"true" if q else "false"})'
+            width = None
+        else:
+            return ('residual', 'arrangements without an sz field')
+        if width is not None:
+            fields.append(f'VecSize {{ a: 0b{a:b}, b: 0b{b:b}, shift: {shift}, width: {width}, '
+                          f'sizes: 0b{sum(1 << k for k in sizes):04b} }}')
     elif t_ops or tb_ops:
         return ('residual', 'a .t operand without an sz field')
+    if asimd and 'sz' in fl and 'sz' not in consumed and not t_ops and not tb_ops:
+        # Fixed arrangements or scalar registers of one element size over an
+        # sz field: the size.
+        vsizes = {int(m.group(2)) for o in ops
+                  if (m := re.fullmatch(r'(Vec|Fpr)\((\d)(, \w+)?\)', o))}
+        width, shift = fl['sz']
+        if len(vsizes) == 1 and width == 2:
+            base |= vsizes.pop() << shift
+            consumed.add('sz')
+    if toks[:1] == ['[Xd]!']:
+        # The three registers are distinct, and none of the pointers or the
+        # size is register 31; a set's value may be xzr.
+        fields.append(f'Distinct {{ a: 0b{(1 << len(ops)) - 1:b} }}')
+        fields.append(f'NoZr {{ a: 0b{0b111 if ops[1] == "MemPre" else 0b11:b} }}')
     left = set(fl) - consumed - {'n', 'sop'}
     if left:
         return ('residual', 'unmapped fields: ' + ','.join(sorted(left)))
@@ -1009,22 +1503,75 @@ def fix_long_indexed(inst, op):
     return inst, op
 
 
+# Rows whose arrangement list leaves out one the instruction takes, by row:
+# the Q = 1 trn1 / trn2 rows lack 2D.
+ARR_FIXES = {
+    (f'{_m} Vd.t, Vn.t, Vm.t', f'01001110|sz|0|Rm|0{_op}|0|Rn|Rd'): '16B 8H 4S 2D'
+    for _m, _op in (('trn1', '0101'), ('trn2', '1101'))
+}
+
+
+def fix_lane1(inst):
+    """The one-register lane rows are shipped as an element (`ld1 Vx.B[#idx]`);
+    the lane is written `{Vx.B}[i]`, a list."""
+    return re.sub(r'^(ld1|st1|ldap1|stl1) (V\w)\.([BHSD])\[#idx\], \[',
+                  r'\1 1x{\2.\3}[#idx], [', inst)
+
+
+def fix_lane4_post(inst, op):
+    """The post-index ld4 / st4 lane rows are shipped with R (bit 21) clear,
+    which makes them ld3 / st3; their no-offset rows have it."""
+    if inst.startswith(('ld4 4x{', 'st4 4x{')) and '[#idx]' in inst and inst.endswith('@'):
+        return re.sub(r'^(0\|idx:1\|001101\|1)(10|00)\|',
+                      lambda m: f'{m.group(1)}{m.group(2)[0]}1|', op)
+    return op
+
+
+# ASIMD rows the database does not carry, in its notation: `umov` of a word
+# or doubleword element, `ins` from a general register or an element and the
+# scalar `dup` of an element, which it lists only as `mov` aliases or not at
+# all. imm5 is the element's one-hot size above its index; imm4 the source
+# element's index above as many zeros as the size.
+ASIMD_EXTRA_ROWS = [
+    ('umov Wd, Vn.S[#idx]', '00001110|00|0|idx:2|100|00111|1|Rn|Rd'),
+    ('umov Xd, Vn.D[#idx]', '01001110|00|0|idx:1|1000|00111|1|Rn|Rd'),
+    ('ins Vd.B[#idx], Wn', '01001110|00|0|idx:4|1|00011|1|Rn|Rd'),
+    ('ins Vd.H[#idx], Wn', '01001110|00|0|idx:3|10|00011|1|Rn|Rd'),
+    ('ins Vd.S[#idx], Wn', '01001110|00|0|idx:2|100|00011|1|Rn|Rd'),
+    ('ins Vd.D[#idx], Xn', '01001110|00|0|idx:1|1000|00011|1|Rn|Rd'),
+    ('dup Bd, Vn.B[#idx]', '01011110|00|0|idx:4|1|00000|1|Rn|Rd'),
+    ('dup Hd, Vn.H[#idx]', '01011110|00|0|idx:3|10|00000|1|Rn|Rd'),
+    ('dup Sd, Vn.S[#idx]', '01011110|00|0|idx:2|100|00000|1|Rn|Rd'),
+    ('dup Dd, Vn.D[#idx]', '01011110|00|0|idx:1|1000|00000|1|Rn|Rd'),
+    ('ins Vd.B[#idx], Vn.B[#idx2]', '01101110|00|0|idx:4|1|0|idx2:4|1|Rn|Rd'),
+    ('ins Vd.H[#idx], Vn.H[#idx2]', '01101110|00|0|idx:3|10|0|idx2:3|0|1|Rn|Rd'),
+    ('ins Vd.S[#idx], Vn.S[#idx2]', '01101110|00|0|idx:2|100|0|idx2:2|00|1|Rn|Rd'),
+    ('ins Vd.D[#idx], Vn.D[#idx2]', '01101110|00|0|idx:1|1000|0|idx2:1|000|1|Rn|Rd'),
+]
+
+
 def load_rows(db):
     rows = []
-    for g in json.load(open(db))['instructions']:
+    groups = json.load(open(db))['instructions']
+    groups.append({'category': 'ASIMD', 'data': [{'inst': i, 'op': o} for i, o in ASIMD_EXTRA_ROWS]})
+    for g in groups:
         gp = 'GP' in g['category']
-        if not gp and not g['category'].startswith('SVE'):
+        asimd = g['category'].startswith('ASIMD')
+        if not gp and not asimd and not g['category'].startswith('SVE'):
             continue
         for it in g['data']:
             inst, op = it['inst'], it['op']
             # The vector-length and element-count rows read the GP model.
-            sve = not gp and not SVE_SCALAR_ROW(inst)
-            meta = {'sve': sve, 't': SIZE_FIXES.get(inst) or it.get('t') or it.get('T'),
-                    'ta': it.get('ta'), 'tb': it.get('tb')}
+            sve = not gp and not asimd and not SVE_SCALAR_ROW(inst)
+            meta = {'sve': sve, 'asimd': asimd,
+                    't': ARR_FIXES.get((inst, op)) or SIZE_FIXES.get(inst) or it.get('t') or it.get('T'),
+                    'ta': it.get('ta'), 'tb': it.get('tb'), 'tatb': it.get('ta.tb')}
             if inst in EXCLUDED_ROWS or UNDEFINED_ROW(inst):
                 continue
             fi, fo = DB_FIXES.get((inst, op), (None, None))
             fi, fo = fix_long_indexed(fi or inst, fo or op)
+            fo = fix_lane4_post(fi, fo)
+            fi = fix_lane1(fi)
             for winst, wop in expand_width(fi, fo):
                 for einst, eop, scaled_wb in expand_wb(winst, wop):
                     rows.append((einst, eop, it.get('imm', ''), scaled_wb, meta))

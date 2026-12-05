@@ -39,35 +39,6 @@ use alloc::vec::Vec;
 
 use crate::c5::ir::{BinOp, FunctionSsa, IndexExt, Inst, LoadKind, StoreKind, ValueId};
 
-/// Access width in bytes for a load kind. Used by the displacement
-/// fold, which applies to integer and floating accesses alike (the
-/// immediate-offset emit honors `disp` for every kind on both targets).
-pub(crate) fn load_width(kind: LoadKind) -> u8 {
-    match kind {
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
-
-/// Access width in bytes for a store kind. See [`load_width`].
-pub(crate) fn store_width(kind: StoreKind) -> u8 {
-    match kind {
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I16 => 2,
-        StoreKind::I8 => 1,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
 /// The transfer unit an emit's scaled displacement field is expressed
 /// in. A 16-byte `long double` object moves as two 8-byte halves, so
 /// its displacement scales by 8 and reaches half as far.
@@ -83,21 +54,21 @@ pub(crate) fn displacement_fits(disp: i64, w: u8) -> bool {
     disp >= 0 && disp % w as i64 == 0 && disp + w as i64 <= disp_unit(w) * 4096
 }
 
-/// [`load_width`] restricted to the integer kinds, `None` for the
+/// [`LoadKind::bytes`](crate::c5::ir::LoadKind::bytes) restricted to the integer kinds, `None` for the
 /// floating kinds.
 fn int_load_width(kind: LoadKind) -> Option<u8> {
     match kind {
         LoadKind::F32 | LoadKind::F64 | LoadKind::F80 | LoadKind::F128 => None,
-        k => Some(load_width(k)),
+        k => Some(k.bytes()),
     }
 }
 
-/// [`store_width`] restricted to the integer kinds; the scaled-index
+/// [`StoreKind::bytes`](crate::c5::ir::StoreKind::bytes) restricted to the integer kinds; the scaled-index
 /// emit and the narrowing-store rewrite apply to integer values only.
 fn int_store_width(kind: StoreKind) -> Option<u8> {
     match kind {
         StoreKind::F32 | StoreKind::F64 | StoreKind::F80 | StoreKind::F128 => None,
-        k => Some(store_width(k)),
+        k => Some(k.object_bytes()),
     }
 }
 
@@ -105,7 +76,7 @@ fn int_store_width(kind: StoreKind) -> Option<u8> {
 /// a double.
 fn scaled_load_width(kind: LoadKind) -> Option<u8> {
     match kind {
-        LoadKind::F32 | LoadKind::F64 => Some(load_width(kind)),
+        LoadKind::F32 | LoadKind::F64 => Some(kind.bytes()),
         k => int_load_width(k),
     }
 }
@@ -113,8 +84,68 @@ fn scaled_load_width(kind: LoadKind) -> Option<u8> {
 /// [`scaled_load_width`] for a store.
 fn scaled_store_width(kind: StoreKind) -> Option<u8> {
     match kind {
-        StoreKind::F32 | StoreKind::F64 => Some(store_width(kind)),
+        StoreKind::F32 | StoreKind::F64 => Some(kind.object_bytes()),
         k => int_store_width(k),
+    }
+}
+
+/// Fold a constant offset on the index of an x86-64 `LoadIndexed` /
+/// `StoreIndexed` (`base + (i +/- c) * scale`) into the SIB displacement
+/// (`disp + (+/-c) * scale`).
+pub(crate) fn fold_indexed_disp(func: &mut FunctionSsa) {
+    let rewrites: Vec<(usize, ValueId, i32)> = func
+        .insts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, inst)| {
+            let (index, scale, disp) = match *inst {
+                Inst::LoadIndexed {
+                    index,
+                    index_ext: IndexExt::None,
+                    scale,
+                    disp,
+                    abs_base: false,
+                    ..
+                }
+                | Inst::StoreIndexed {
+                    index,
+                    index_ext: IndexExt::None,
+                    scale,
+                    disp,
+                    abs_base: false,
+                    ..
+                } => (index, scale, disp),
+                _ => return None,
+            };
+            let (lhs, offset) = match func.insts.get(index as usize)? {
+                Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs,
+                    rhs_imm,
+                } => (*lhs, *rhs_imm),
+                Inst::BinopI {
+                    op: BinOp::Sub,
+                    lhs,
+                    rhs_imm,
+                } => (*lhs, rhs_imm.checked_neg()?),
+                _ => return None,
+            };
+            let delta = offset.checked_mul(i64::from(scale))?;
+            let new_disp = i64::from(disp).checked_add(delta)?;
+            if new_disp.abs() > 0x0FFF_FFFF {
+                return None;
+            }
+            Some((i, lhs, new_disp as i32))
+        })
+        .collect();
+    for (i, new_index, new_disp) in rewrites {
+        match &mut func.insts[i] {
+            Inst::LoadIndexed { index, disp, .. } | Inst::StoreIndexed { index, disp, .. } => {
+                *index = new_index;
+                *disp = new_disp;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -219,8 +250,6 @@ pub(crate) fn mark_pc_rel_accesses(func: &mut FunctionSsa, strict_align: bool) {
     }
 }
 
-/// Count uses of every value across instructions, terminators, and
-/// block exit accumulators.
 /// A pure value nothing reads, which [`use_counts`] does not count as a
 /// use of its operands.
 fn dead(func: &FunctionSsa, counts: &[u32], inst: &Inst, i: usize) -> bool {
@@ -228,14 +257,14 @@ fn dead(func: &FunctionSsa, counts: &[u32], inst: &Inst, i: usize) -> bool {
 }
 
 fn use_counts(func: &FunctionSsa) -> Vec<u32> {
-    let mut counts = crate::c5::codegen::ssa::reg_alloc::value_reads(func);
+    let mut counts = crate::c5::codegen::ssa::operands::operand_reads(func);
     // A pure value nothing reads goes with the emit's dead-pure skip, and
     // its operands lose that use.
     let mut dead: Vec<usize> = (0..counts.len())
         .filter(|&i| counts[i] == 0 && func.is_pure(&func.insts[i]))
         .collect();
     while let Some(i) = dead.pop() {
-        crate::c5::codegen::ssa::reg_alloc::for_each_operand(&func.insts[i], |v| {
+        crate::c5::codegen::ssa::operands::for_each_operand(&func.insts[i], |v| {
             if let Some(c) = counts.get_mut(v as usize)
                 && *c > 0
             {
@@ -440,7 +469,7 @@ fn foldable_displaced_addresses(
                 align,
                 pc_rel: false,
                 ..
-            } => (*addr, load_width(*kind), *disp, *align),
+            } => (*addr, kind.bytes(), *disp, *align),
             Inst::Store {
                 addr,
                 disp,
@@ -448,7 +477,7 @@ fn foldable_displaced_addresses(
                 align,
                 pc_rel: false,
                 ..
-            } => (*addr, store_width(*kind), *disp, *align),
+            } => (*addr, kind.object_bytes(), *disp, *align),
             _ => continue,
         };
         if cand.contains_key(&addr) {
@@ -522,7 +551,7 @@ pub(crate) fn local_form(inst: &Inst, off: i64, strict_align: bool) -> Option<In
             volatile,
             align,
             ..
-        } if !under(load_width(kind), align) => Some(Inst::LoadLocal {
+        } if !under(kind.bytes(), align) => Some(Inst::LoadLocal {
             off,
             disp,
             kind,
@@ -535,7 +564,7 @@ pub(crate) fn local_form(inst: &Inst, off: i64, strict_align: bool) -> Option<In
             volatile,
             align,
             ..
-        } if !under(store_width(kind), align) => Some(Inst::StoreLocal {
+        } if !under(kind.object_bytes(), align) => Some(Inst::StoreLocal {
             off,
             disp,
             value,
@@ -640,6 +669,8 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
     use crate::c5::codegen::ssa::mem2reg::{predecessors, successors};
     use crate::c5::ir::BlockId;
     let mut steps: Vec<(BlockId, ValueId, ValueId, i64)> = Vec::new();
+    // The first step of a value in a block is the one taken.
+    let mut stepped_in: hashbrown::HashSet<(BlockId, ValueId)> = hashbrown::HashSet::new();
     for (b, block) in func.blocks.iter().enumerate() {
         for q in block.inst_range.clone() {
             let (p, k) = match func.insts[q as usize] {
@@ -662,14 +693,14 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
             if k != 0
                 && (p as usize) < func.insts.len()
                 && !set_again(&func.insts[p as usize])
-                && !steps.iter().any(|s| s.0 == b as BlockId && s.2 == p)
+                && stepped_in.insert((b as BlockId, p))
             {
                 steps.push((b as BlockId, q, p, k));
             }
         }
     }
     // A step nothing reads would be set only for the rebased accesses.
-    let live = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(func);
+    let live = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     steps.retain(|s| live[s.1 as usize] > 0);
     if steps.is_empty() {
         return;
@@ -704,7 +735,7 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
                     align,
                     pc_rel: false,
                     ..
-                }) if addr == p => Some((disp, load_width(kind), align)),
+                }) if addr == p => Some((disp, kind.bytes(), align)),
                 Some(&Inst::Store {
                     addr,
                     disp,
@@ -713,7 +744,7 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
                     align,
                     pc_rel: false,
                     ..
-                }) if addr == p && value != p => Some((disp, store_width(kind), align)),
+                }) if addr == p && value != p => Some((disp, kind.object_bytes(), align)),
                 _ => None,
             };
             access.is_some_and(|(disp, w, align)| {
@@ -776,6 +807,7 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
                                 index,
                                 index_ext: IndexExt::None,
                                 scale,
+                                disp: 0,
                                 kind: *kind,
                                 abs_base: false,
                             },
@@ -816,6 +848,7 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
                                 index,
                                 index_ext: IndexExt::None,
                                 scale,
+                                disp: 0,
                                 value: *value,
                                 kind: *kind,
                                 abs_base: false,
@@ -850,7 +883,7 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::ir::{NO_VALUE, Terminator};
+    use crate::c5::ir::Terminator;
     use alloc::vec;
 
     // v0 = Imm (the pre-normalize w); v1 = Shl(v0, k); v2 = Shr(v1, k).
@@ -909,18 +942,18 @@ mod tests {
         let n = insts.len() as u32;
         let mut funcs = vec![FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: vec![false; insts.len()],
-            insts,
+            f32_values: vec![false; insts.len()].into(),
+            insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
-                terminator: Terminator::Return(n - 1),
-                exit_acc: NO_VALUE,
-            }],
+                terminator: Terminator::Return(Some(n - 1)),
+            }]
+            .into(),
             ..Default::default()
         }];
         run(&mut funcs);
-        funcs.pop().unwrap().insts
+        funcs.pop().unwrap().insts.to_vec()
     }
 
     fn param(idx: u8, kind: LoadKind) -> Inst {

@@ -53,8 +53,8 @@ Disassembly of section .text:
                	sub	x1, x29, #0x40
                	stur	q4, [x29, #-0x40]
                	sub	x2, x29, #0x10
-               	mov	s4, v1.s[0]
-               	mov	s5, v2.s[0]
+               	fmov	s4, s1
+               	fmov	s5, s2
                	fadd	s4, s4, s5
                	stur	s4, [x29, #-0x10]
                	mov	s4, v1.s[1]
@@ -83,8 +83,8 @@ Disassembly of section .text:
                	sub	x1, x29, #0x40
                	stur	q4, [x29, #-0x40]
                	sub	x2, x29, #0x10
-               	mov	s4, v1.s[0]
-               	mov	s5, v2.s[0]
+               	fmov	s4, s1
+               	fmov	s5, s2
                	fsub	s4, s4, s5
                	stur	s4, [x29, #-0x10]
                	mov	s4, v1.s[1]
@@ -113,8 +113,8 @@ Disassembly of section .text:
                	sub	x1, x29, #0x40
                	stur	q4, [x29, #-0x40]
                	sub	x2, x29, #0x10
-               	mov	s4, v1.s[0]
-               	mov	s5, v2.s[0]
+               	fmov	s4, s1
+               	fmov	s5, s2
                	fmul	s4, s4, s5
                	stur	s4, [x29, #-0x10]
                	mov	s4, v1.s[1]
@@ -143,8 +143,8 @@ Disassembly of section .text:
                	sub	x1, x29, #0x40
                	stur	q4, [x29, #-0x40]
                	sub	x2, x29, #0x10
-               	mov	s4, v1.s[0]
-               	mov	s5, v2.s[0]
+               	fmov	s4, s1
+               	fmov	s5, s2
                	fdiv	s4, s4, s5
                	stur	s4, [x29, #-0x10]
                	mov	s4, v1.s[1]
@@ -171,8 +171,8 @@ Disassembly of section .text:
                	sub	x1, x29, #0x40
                	stur	q1, [x29, #-0x40]
                	sub	x2, x29, #0x10
-               	mov	d1, v0.d[0]
-               	mov	d2, v3.d[0]
+               	fmov	d1, d0
+               	fmov	d2, d3
                	fadd	d1, d1, d2
                	stur	d1, [x29, #-0x10]
                	mov	d1, v0.d[1]
@@ -191,8 +191,8 @@ Disassembly of section .text:
                	sub	x1, x29, #0x40
                	stur	q1, [x29, #-0x40]
                	sub	x2, x29, #0x10
-               	mov	d1, v0.d[0]
-               	mov	d2, v3.d[0]
+               	fmov	d1, d0
+               	fmov	d2, d3
                	fsub	d1, d1, d2
                	stur	d1, [x29, #-0x10]
                	mov	d1, v0.d[1]
@@ -211,8 +211,8 @@ Disassembly of section .text:
                	sub	x1, x29, #0x40
                	stur	q1, [x29, #-0x40]
                	sub	x2, x29, #0x10
-               	mov	d1, v0.d[0]
-               	mov	d2, v3.d[0]
+               	fmov	d1, d0
+               	fmov	d2, d3
                	fmul	d1, d1, d2
                	stur	d1, [x29, #-0x10]
                	mov	d1, v0.d[1]
@@ -231,8 +231,8 @@ Disassembly of section .text:
                	sub	x1, x29, #0x40
                	stur	q1, [x29, #-0x40]
                	sub	x2, x29, #0x10
-               	mov	d1, v0.d[0]
-               	mov	d2, v3.d[0]
+               	fmov	d1, d0
+               	fmov	d2, d3
                	fdiv	d1, d1, d2
                	stur	d1, [x29, #-0x10]
                	mov	d1, v0.d[1]
@@ -257,8 +257,8 @@ Disassembly of section .text:
                	stur	q4, [x29, #-0x40]
                	stur	q5, [x29, #-0x30]
                	sub	x2, x29, #0x20
-               	mov	s4, v1.s[0]
-               	mov	s5, v2.s[0]
+               	fmov	s4, s1
+               	fmov	s5, s2
                	fadd	s4, s4, s5
                	stur	s4, [x29, #-0x20]
                	mov	s1, v1.s[1]
@@ -307,8 +307,8 @@ Disassembly of section .text:
                	stur	q4, [x29, #-0x40]
                	stur	q5, [x29, #-0x30]
                	sub	x2, x29, #0x20
-               	mov	s4, v1.s[0]
-               	mov	s5, v2.s[0]
+               	fmov	s4, s1
+               	fmov	s5, s2
                	fmul	s4, s4, s5
                	stur	s4, [x29, #-0x20]
                	mov	s1, v1.s[1]
@@ -412,7 +412,7 @@ Disassembly of section .text:
                	cmp	w0, #0x10
                	b.lt	<addr>
                	fmov	d1, #4.00000000
-               	mov	d2, v0.d[0]
+               	fmov	d2, d0
                	fdiv	d2, d2, d1
                	mov	d4, v0.d[1]
                	fdiv	d4, d4, d1
@@ -420,7 +420,7 @@ Disassembly of section .text:
                	stur	d2, [x29, #-0x40]
                	stur	d4, [x29, #-0x38]
                	sub	x2, x29, #0x10
-               	mov	d2, v0.d[0]
+               	fmov	d2, d0
                	fdiv	d2, d2, d1
                	stur	d2, [x29, #-0x10]
                	mov	d2, v0.d[1]
@@ -435,7 +435,7 @@ Disassembly of section .text:
                	cmp	w0, #0x10
                	b.lt	<addr>
                	fmov	d1, #3.00000000
-               	mov	d2, v0.d[0]
+               	fmov	d2, d0
                	fadd	d2, d2, d1
                	mov	d4, v0.d[1]
                	fadd	d4, d4, d1
@@ -443,7 +443,7 @@ Disassembly of section .text:
                	stur	d2, [x29, #-0x40]
                	stur	d4, [x29, #-0x38]
                	sub	x2, x29, #0x10
-               	mov	d2, v0.d[0]
+               	fmov	d2, d0
                	fadd	d2, d2, d1
                	stur	d2, [x29, #-0x10]
                	mov	d2, v0.d[1]
@@ -585,7 +585,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xa0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	d1, v0.d[0]
+               	fmov	d1, d0
                	fneg	d1, d1
                	mov	d2, v0.d[1]
                	fneg	d2, d2
@@ -593,7 +593,7 @@ Disassembly of section .text:
                	stur	d1, [x29, #-0x40]
                	stur	d2, [x29, #-0x38]
                	sub	x1, x29, #0x10
-               	mov	d1, v0.d[0]
+               	fmov	d1, d0
                	fneg	d1, d1
                	stur	d1, [x29, #-0x10]
                	mov	d0, v0.d[1]
@@ -613,7 +613,7 @@ Disassembly of section .text:
                	ldur	q1, [x29, #-0x90]
                	fadd	v1.4s, v0.4s, v1.4s
                	fmov	s0, #2.00000000
-               	mov	s2, v1.s[0]
+               	fmov	s2, s1
                	fmul	s2, s2, s0
                	mov	s3, v1.s[1]
                	fmul	s3, s3, s0

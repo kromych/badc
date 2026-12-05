@@ -325,9 +325,9 @@ fn emit_store_kind_mem(
     }
     match kind {
         StoreKind::I64 => emit_mov_mem_r(code, base, disp, src),
-        StoreKind::I32 => super::encode::emit_mov_mem32_r(code, base, disp, src),
-        StoreKind::I16 => super::encode::emit_mov_mem16_r(code, base, disp, src),
-        StoreKind::I8 => super::encode::emit_mov_mem8_r(code, base, disp, src),
+        StoreKind::I32 => super::encode::emit_mov_mem_r32(code, base, disp, src),
+        StoreKind::I16 => super::encode::emit_mov_mem_r16(code, base, disp, src),
+        StoreKind::I8 => super::encode::emit_mov_mem_r8(code, base, disp, src),
         StoreKind::F32
         | StoreKind::F64
         | StoreKind::F80
@@ -669,7 +669,7 @@ pub(super) fn emit_store_local(
             code,
             dst,
             value_place,
-            alloc.is_f32(value),
+            func.is_f32(value),
             kind,
             base,
             disp,
@@ -713,7 +713,7 @@ pub(super) fn emit_load_indexed(
     dst: Place,
     base: u32,
     (index, ext): (u32, IndexExt),
-    scale: u8,
+    (scale, extra_disp): (u8, i32),
     kind: LoadKind,
     (hi, keep_f32): (bool, bool),
     alloc: &Allocation,
@@ -727,6 +727,7 @@ pub(super) fn emit_load_indexed(
             (place_of(alloc, base), place_of(alloc, index)),
             frame,
             frame_base,
+            extra_disp,
         ) else {
             return fail("LoadIndexed: base / index not int reg / spill");
         };
@@ -759,6 +760,7 @@ pub(super) fn emit_load_indexed(
             (place_of(alloc, base), place_of(alloc, index)),
             frame,
             frame_base,
+            extra_disp,
         ) else {
             return fail("LoadIndexed: base / index not int reg / spill");
         };
@@ -766,7 +768,14 @@ pub(super) fn emit_load_indexed(
             return fail("LoadIndexed: dst not fp reg / spill");
         };
         let single = kind == LoadKind::F32;
-        super::encode::emit_sse_mov_sib(code, single, false, dd, (rbase, rindex, scale, disp));
+        super::encode::emit_fp_mov_sib(
+            code,
+            single,
+            false,
+            dd,
+            (rbase, rindex, scale, disp),
+            frame.wide_regs,
+        );
         if single && !keep_f32 {
             emit_cvtss2sd(code, dd, dd);
         }
@@ -806,6 +815,7 @@ pub(super) fn emit_load_indexed(
         (place_of(alloc, base), place_of(alloc, index)),
         frame,
         frame_base,
+        extra_disp,
     ) else {
         return fail("LoadIndexed: base / index not int reg / spill");
     };
@@ -845,26 +855,32 @@ pub(super) fn indexed_operands(
     (base, index): (Place, Place),
     frame: Frame,
     frame_base: Option<(Reg, i32)>,
+    extra_disp: i32,
 ) -> Option<(Reg, Reg, i32)> {
     match frame_base {
-        Some((fb, disp)) => Some((fb, materialize_int(code, index, S0, frame)?, disp)),
+        Some((fb, disp)) => Some((
+            fb,
+            materialize_int(code, index, S0, frame)?,
+            disp.checked_add(extra_disp)?,
+        )),
         None => {
             let regs = materialize_int_operands_distinct(code, &[base, index], frame)?;
-            Some((regs[0], regs[1], 0))
+            Some((regs[0], regs[1], extra_disp))
         }
     }
 }
 
-/// Lower `Inst::StoreIndexed`: `*(kind*)(base + index * scale) = value`.
+/// Lower `Inst::StoreIndexed`: `*(kind*)(base + index * scale + disp) = value`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_store_indexed(
     code: &mut CodeBuf,
     dst: Place,
     base: u32,
     (index, ext): (u32, IndexExt),
-    scale: u8,
+    (scale, extra_disp): (u8, i32),
     value: u32,
     kind: StoreKind,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     frame_base: Option<(Reg, i32)>,
@@ -882,6 +898,7 @@ pub(super) fn emit_store_indexed(
             (place_of(alloc, base), place_of(alloc, index)),
             frame,
             frame_base,
+            extra_disp,
         ) else {
             return fail("StoreIndexed: base / index not int reg / spill");
         };
@@ -894,14 +911,21 @@ pub(super) fn emit_store_indexed(
             return fail("StoreIndexed: value not fp reg / spill / int reg");
         };
         let single = kind == StoreKind::F32;
-        let src = if single && !alloc.is_f32(value) {
+        let src = if single && !func.is_f32(value) {
             let narrow = Reg(frame.fp_scratch[1]);
             emit_cvtsd2ss(code, narrow, dn);
             narrow
         } else {
             dn
         };
-        super::encode::emit_sse_mov_sib(code, single, true, src, (rbase, rindex, scale, disp));
+        super::encode::emit_fp_mov_sib(
+            code,
+            single,
+            true,
+            src,
+            (rbase, rindex, scale, disp),
+            frame.wide_regs,
+        );
         mirror_fp_dst(code, dst, dn, frame);
         return Ok(());
     }
@@ -932,6 +956,7 @@ pub(super) fn emit_store_indexed(
         (place_of(alloc, base), place_of(alloc, index)),
         frame,
         frame_base,
+        extra_disp,
     ) else {
         return fail("StoreIndexed: base / index not int reg / spill");
     };
@@ -1033,14 +1058,7 @@ pub(super) fn emit_zero_test_of_load(code: &mut CodeBuf, inst: &Inst, fcx: &FnCt
             let Some(base) = materialize_int(code, place_of(alloc, *addr), S0, frame) else {
                 return fail("Load: addr Place not int reg / spill");
             };
-            super::encode::emit_mi(
-                code,
-                Mnem::Cmp,
-                int_load_shape(*kind).0 as u8,
-                base,
-                *disp,
-                0,
-            );
+            super::encode::emit_mi(code, Mnem::Cmp, kind.int_shape().0 as u8, base, *disp, 0);
         }
         Inst::LoadLocal {
             off, disp, kind, ..
@@ -1049,30 +1067,25 @@ pub(super) fn emit_zero_test_of_load(code: &mut CodeBuf, inst: &Inst, fcx: &FnCt
             let Ok(disp) = i32::try_from(bytes + i64::from(*disp)) else {
                 return fail("LoadLocal: offset doesn't fit in disp32");
             };
-            super::encode::emit_mi(
-                code,
-                Mnem::Cmp,
-                int_load_shape(*kind).0 as u8,
-                base,
-                disp,
-                0,
-            );
+            super::encode::emit_mi(code, Mnem::Cmp, kind.int_shape().0 as u8, base, disp, 0);
         }
         Inst::LoadIndexed {
             base,
             index,
             scale,
+            disp: inst_disp,
             kind,
             ..
         } => {
             let places = (place_of(alloc, *base), place_of(alloc, *index));
             let frame_base = super::inst::frame_object_base(fcx.func, *base, frame, fcx.abi);
-            let Some((rbase, rindex, disp)) = indexed_operands(code, places, frame, frame_base)
+            let Some((rbase, rindex, disp)) =
+                indexed_operands(code, places, frame, frame_base, *inst_disp)
             else {
                 return fail("LoadIndexed: base / index not int reg / spill");
             };
             let operand = (rbase, rindex, *scale, disp);
-            super::encode::emit_mi_sib(code, Mnem::Cmp, int_load_shape(*kind).0 as u8, operand, 0);
+            super::encode::emit_mi_sib(code, Mnem::Cmp, kind.int_shape().0 as u8, operand, 0);
         }
         _ => return fail("zero test: not a load"),
     }
@@ -1154,6 +1167,7 @@ pub(super) fn emit_store_of_imm(
             index,
             index_ext,
             scale,
+            disp: inst_disp,
             ..
         } => {
             if *index_ext != IndexExt::None || *scale != width {
@@ -1161,7 +1175,8 @@ pub(super) fn emit_store_of_imm(
             }
             let places = (place_of(alloc, *base), place_of(alloc, *index));
             let frame_base = super::inst::frame_object_base(func, *base, frame, abi);
-            let Some((rbase, rindex, disp)) = indexed_operands(code, places, frame, frame_base)
+            let Some((rbase, rindex, disp)) =
+                indexed_operands(code, places, frame, frame_base, *inst_disp)
             else {
                 return fail("StoreIndexed: base / index not int reg / spill");
             };
@@ -1212,7 +1227,7 @@ pub(super) fn emit_abs_indexed(
             scale,
             kind,
             ..
-        } => (*base, *index, *scale, int_load_shape(*kind).0),
+        } => (*base, *index, *scale, kind.int_shape().0),
         Inst::StoreIndexed {
             base,
             index,
@@ -1220,7 +1235,7 @@ pub(super) fn emit_abs_indexed(
             scale,
             kind,
             ..
-        } => (*base, *index, *scale, int_store_width(*kind)),
+        } => (*base, *index, *scale, kind.int_bytes().map_or(0, u32::from)),
         _ => return fail("indexed access: absolute base on a widening index"),
     };
     if width == 0 || u32::from(scale) != width {
@@ -1239,9 +1254,9 @@ pub(super) fn emit_abs_indexed(
     };
     let marked = |set: &[bool]| set.get(v as usize).copied().unwrap_or(false);
     let width = width as u8;
-    let field = if marked(&alloc.branch_fused) {
+    let field = if marked(&alloc.selection.branch_fused) {
         super::encode::emit_mi_disp32(code, Mnem::Cmp, width, Disp32Mem::Index(ri, scale), 0)
-    } else if marked(&alloc.imm_store) {
+    } else if marked(&alloc.folded.imm_store) {
         let (_, imm) = store_imm_operand(inst, func)?;
         super::encode::emit_mi_disp32(code, Mnem::Mov, width, Disp32Mem::Index(ri, scale), imm)
     } else {
@@ -1316,16 +1331,16 @@ pub(super) fn emit_pc_rel(
         code.name_last(|| t::Operand::Data(*off + i64::from(*disp)));
     };
     let marked = |set: &[bool]| set.get(v as usize).copied().unwrap_or(false);
-    if marked(&alloc.branch_fused) {
+    if marked(&alloc.selection.branch_fused) {
         let Inst::Load { kind, .. } = inst else {
             return fail("zero test: not a load");
         };
-        let width = int_load_shape(*kind).0 as u8;
+        let width = kind.int_shape().0 as u8;
         let field = super::encode::emit_mi_disp32(code, Mnem::Cmp, width, Disp32Mem::Rip, 0);
         record(code, field);
         return Ok(());
     }
-    if marked(&alloc.imm_store) {
+    if marked(&alloc.folded.imm_store) {
         let (width, imm) = store_imm_operand(inst, func)?;
         let field = super::encode::emit_mi_disp32(code, Mnem::Mov, width, Disp32Mem::Rip, imm);
         record(code, field);
@@ -1337,10 +1352,15 @@ pub(super) fn emit_pc_rel(
                 return fail("Load: dst not fp reg / spill");
             };
             let single = *kind == LoadKind::F32;
-            let field =
-                super::encode::emit_sse_mov_rip(code, if single { 0xF3 } else { 0xF2 }, false, dd);
+            let field = super::encode::emit_fp_mov_rip(
+                code,
+                if single { 0xF3 } else { 0xF2 },
+                false,
+                dd,
+                frame.wide_regs,
+            );
             record(code, field);
-            if single && !alloc.is_f32(v) {
+            if single && !func.is_f32(v) {
                 emit_cvtss2sd(code, dd, dd);
             }
             fp_spill_dst_to_slot(code, dst, dd, frame);
@@ -1364,14 +1384,19 @@ pub(super) fn emit_pc_rel(
                 return fail("Store: value not fp reg / spill / int reg");
             };
             let single = *kind == StoreKind::F32;
-            let src = if single && !alloc.is_f32(*value) {
+            let src = if single && !func.is_f32(*value) {
                 emit_cvtsd2ss(code, Reg(frame.fp_scratch[1]), dn);
                 Reg(frame.fp_scratch[1])
             } else {
                 dn
             };
-            let field =
-                super::encode::emit_sse_mov_rip(code, if single { 0xF3 } else { 0xF2 }, true, src);
+            let field = super::encode::emit_fp_mov_rip(
+                code,
+                if single { 0xF3 } else { 0xF2 },
+                true,
+                src,
+                frame.wide_regs,
+            );
             record(code, field);
             mirror_fp_dst(code, dst, dn, frame);
         }
@@ -1379,7 +1404,7 @@ pub(super) fn emit_pc_rel(
             let Some(rs) = materialize_int(code, place_of(alloc, *value), S1, frame) else {
                 return fail("Store: value Place not int reg / spill");
             };
-            let width = int_store_width(*kind) as u8;
+            let width = kind.int_bytes().unwrap_or(0);
             let field = super::encode::emit_store_disp32(code, width, Disp32Mem::Rip, rs);
             record(code, field);
             mirror_int_dst(code, dst, rs, frame);
@@ -1438,6 +1463,7 @@ pub(super) fn emit_store(
     value: u32,
     kind: StoreKind,
     seg: Option<u8>,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     bound: Option<u32>,
@@ -1453,7 +1479,7 @@ pub(super) fn emit_store(
             code,
             dst,
             value_place,
-            alloc.is_f32(value),
+            func.is_f32(value),
             kind,
             base,
             disp,
@@ -1468,7 +1494,14 @@ pub(super) fn emit_store(
         return fail("Store: value Place not int reg / spill");
     };
     match bound {
-        Some(a) => emit_narrow_store(code, frame, rs, (base, disp), int_store_width(kind), a),
+        Some(a) => emit_narrow_store(
+            code,
+            frame,
+            rs,
+            (base, disp),
+            kind.int_bytes().map_or(0, u32::from),
+            a,
+        ),
         None => emit_store_kind_mem(code, kind, base, disp, rs, seg),
     }
     // Stored value also feeds dst when the allocator wants it
@@ -1691,9 +1724,9 @@ impl SiteRegs {
 pub(super) fn emit_store_unit(code: &mut CodeBuf, width: u32, base: Reg, disp: i32, src: Reg) {
     match width {
         8 => emit_mov_mem_r(code, base, disp, src),
-        4 => super::encode::emit_mov_mem32_r(code, base, disp, src),
-        2 => super::encode::emit_mov_mem16_r(code, base, disp, src),
-        _ => super::encode::emit_mov_mem8_r(code, base, disp, src),
+        4 => super::encode::emit_mov_mem_r32(code, base, disp, src),
+        2 => super::encode::emit_mov_mem_r16(code, base, disp, src),
+        _ => super::encode::emit_mov_mem_r8(code, base, disp, src),
     }
 }
 
@@ -1850,45 +1883,6 @@ fn narrow_borrow(avoid: &[u8]) -> Reg {
     unreachable!("narrow access: no free borrow register")
 }
 
-/// Byte width of an integer load kind, and whether it sign-extends.
-fn int_load_shape(kind: LoadKind) -> (u32, bool) {
-    match kind {
-        LoadKind::I64 => (8, false),
-        LoadKind::I32 => (4, true),
-        LoadKind::U32 => (4, false),
-        LoadKind::I16 => (2, true),
-        LoadKind::U16 => (2, false),
-        LoadKind::I8 => (1, true),
-        LoadKind::U8 => (1, false),
-        LoadKind::F32
-        | LoadKind::F64
-        | LoadKind::F80
-        | LoadKind::F128
-        | LoadKind::V128
-        | LoadKind::V256
-        | LoadKind::V512
-        | LoadKind::SveVector
-        | LoadKind::SvePredicate => (0, false),
-    }
-}
-
-/// Byte width of an integer store kind.
-fn int_store_width(kind: StoreKind) -> u32 {
-    match kind {
-        StoreKind::I64 => 8,
-        StoreKind::I32 => 4,
-        StoreKind::I16 => 2,
-        StoreKind::I8 => 1,
-        StoreKind::F32
-        | StoreKind::F64
-        | StoreKind::F80
-        | StoreKind::F128
-        | StoreKind::V128
-        | StoreKind::V256
-        | StoreKind::V512 => 0,
-    }
-}
-
 /// Compose `width` bytes at `[base + disp]`, whose address is proven
 /// only `align`-aligned, into `acc`, which is not `base`.
 #[allow(clippy::too_many_arguments)]
@@ -1921,7 +1915,7 @@ fn emit_narrow_load(
     kind: LoadKind,
     align: u32,
 ) {
-    let (width, signed) = int_load_shape(kind);
+    let (width, signed) = kind.int_shape();
     emit_narrow_compose(code, frame, acc, base, disp, width, align, &[rd.0]);
     match (signed, width) {
         (true, 4) => super::encode::emit_movsxd_r_r(code, rd, acc),

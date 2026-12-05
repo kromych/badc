@@ -519,7 +519,11 @@ def governor(cpu: int, cpu_root: Path = CPU_ROOT) -> str:
 def clock_cpu(pin: int | None, cpu_root: Path = CPU_ROOT) -> int | None:
     """The CPU the runs go to: `pin`, else on Linux, where a ramping
     governor clocks the CPUs, the last one this process may run on, so that
-    its clock can be held; none where the runs need not stay on one CPU."""
+    its clock can be held, and on Windows the last one, so that a run stays
+    on one core; none where the runs need not stay on one CPU."""
+    if pin is None and os.name == "nt":
+        mask = windows_affinity()
+        return mask.bit_length() - 1 if mask else None
     if pin is not None or not sys.platform.startswith("linux"):
         return pin
     cpu = max(os.sched_getaffinity(0))
@@ -537,6 +541,9 @@ def hold_clock(cpu: int | None, cpu_root: Path = CPU_ROOT
     if cpu is None:
         return ("not held: the runs are not pinned to a CPU whose governor "
                 "this host exposes", None, "")
+    if os.name == "nt":
+        return (f"CPU {cpu} runs each binary at high priority; not held: "
+                "Windows exposes no governor", None, "")
     gov = governor(cpu, cpu_root)
     if gov not in RAMPING_GOVERNORS:
         return (f"CPU {cpu} runs {f'the {gov} governor' if gov else 'without a governor'}, "
@@ -577,16 +584,50 @@ def spread(times: list[float]) -> float:
     return max(times) / min(times) - 1 if times and min(times) > 0 else 0.0
 
 
+def windows_affinity(mask: int = 0) -> int:
+    """This process's CPU mask on Windows, set to `mask` first when it is
+    not zero. A process the harness starts inherits the mask it holds."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    size_p = ctypes.POINTER(ctypes.c_size_t)
+    k32.GetProcessAffinityMask.argtypes = [wintypes.HANDLE, size_p, size_p]
+    k32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+    me = k32.GetCurrentProcess()
+    if mask:
+        k32.SetProcessAffinityMask(me, ctypes.c_size_t(mask))
+    own, system = ctypes.c_size_t(), ctypes.c_size_t()
+    if not k32.GetProcessAffinityMask(me, ctypes.byref(own), ctypes.byref(system)):
+        return 0
+    return own.value
+
+
+def run_pinned(argv: list[str], pin: int | None) -> subprocess.CompletedProcess:
+    """Run `argv` on CPU `pin` when set: on Linux by its own affinity, on
+    Windows by the harness's, which it inherits, at high priority."""
+    if pin is None:
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace")
+    if os.name != "nt":
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                              preexec_fn=lambda: os.sched_setaffinity(0, {pin}))
+    held = windows_affinity()
+    windows_affinity(1 << pin)
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                              creationflags=subprocess.HIGH_PRIORITY_CLASS)
+    finally:
+        windows_affinity(held)
+
+
 def run_one(out: Path, pin: int | None = None) -> tuple[float, float, int] | None:
     """The median of the binary's timed runs, each on CPU `pin` when set,
     their spread and their count: RUNS_PER_FIXTURE runs, and more up to
     MAX_RUNS while they spread past SPREAD_TOLERANCE."""
-    pinned = None if pin is None else (lambda: os.sched_setaffinity(0, {pin}))
     times: list[float] = []
     while len(times) < RUNS_PER_FIXTURE or (
             spread(times) > SPREAD_TOLERANCE and len(times) < MAX_RUNS):
-        r = subprocess.run([str(out)], capture_output=True, text=True,
-                           errors="replace", preexec_fn=pinned)
+        r = run_pinned([str(out)], pin)
         if r.returncode != 0:
             print(
                 f"run fail: {out.name} -> exit {r.returncode}",
@@ -598,6 +639,13 @@ def run_one(out: Path, pin: int | None = None) -> tuple[float, float, int] | Non
         m = TIMING_LINE_RE.search(r.stdout)
         if not m:
             print(f"run: no timing line in output of {out.name}", file=sys.stderr)
+            print(r.stdout, file=sys.stderr)
+            return None
+        # A fixture whose work the compiler did while translating it times
+        # nothing; its zero is no measurement of the code it emitted.
+        if float(m.group(1)) <= 0.0:
+            print(f"run: {out.name} timed 0 ms: the work ran at compile time",
+                  file=sys.stderr)
             print(r.stdout, file=sys.stderr)
             return None
         times.append(float(m.group(1)))
@@ -1029,6 +1077,16 @@ def self_test() -> int:
         assert doc["results"][0]["run_spread"] == 0.0123, doc["results"]
         assert doc["results"][0]["runs"] == 4, doc["results"]
         assert doc["machine"]["clock"].startswith("CPU 2"), doc["machine"]
+        # A run that timed nothing is no measurement; one that timed its
+        # work is.
+        if os.name != "nt":
+            for ms, kept in (("0.00", False), ("12.50", True)):
+                prog = d / f"timed-{ms}"
+                prog.write_text(f"#!/bin/sh\necho 'fib(38) = 1 in {ms} ms'\n")
+                prog.chmod(0o755)
+                got = run_one(prog)
+                assert (got is not None) == kept, (ms, got)
+                assert not kept or got[0] == float(ms), got
     print("[perf run] self-test OK")
     return 0
 
@@ -1059,6 +1117,9 @@ def main() -> int:
         # Digit loop over a counted range: division and modulo by a
         # constant, a table load, and an early-exit compare.
         "munchausen.c",
+        # Interprocedural specialization: const-aggregate CTFE, KnownBits
+        # and Range pruning across two call sites, and a live stream loop.
+        "packet_filter.c",
         # Floating point: register-held doubles with square roots and
         # divisions, a small helper to inline, an early-exit loop, and a
         # serial multiply-add chain beside its tree-shaped split.
@@ -1066,6 +1127,9 @@ def main() -> int:
         "spectral_norm.c",
         "mandelbrot.c",
         "horner.c",
+        "rk_implicit.c",
+        "h2o_rhf.c",
+        "h2o_vib.c",
         # Integer search: permutation flips, bitmask backtracking, a
         # constraint solver over small arrays; allocation-bound tree walks.
         "fannkuch.c",
@@ -1098,6 +1162,15 @@ def main() -> int:
 
     out_dir = PERF_DIR / "build" / "bins"
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Each leg's first compile loads the compiler cold -- on Windows the
+    # process start and the scan of a new executable alone take hundreds of
+    # milliseconds -- so one untimed compile per leg goes first, and every
+    # timed one is a warm compile.
+    for c in compilers:
+        warm = PERF_DIR / fixtures[0]
+        if warm.is_file():
+            compile_one(c, warm, out_dir / f"warm-{SLUG_OK.sub('_', c.name)}{EXE}")
 
     clock, spinner, restore = hold_clock(pin)
     try:

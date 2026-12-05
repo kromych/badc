@@ -104,8 +104,8 @@ Disassembly of section .text:
                	vmovups	-0x80(%rbp), %ymm1
                	testl	%eax, %eax
                	jne	<addr>
-               	movl	$0x1, %eax
                	vzeroupper
+               	movl	$0x1, %eax
                	leave
                	retq
                	vmovdqa	%xmm0, %xmm2
@@ -150,8 +150,8 @@ Disassembly of section .text:
                	vmovups	-0x80(%rbp), %ymm1
                	testl	%eax, %eax
                	jne	<addr>
-               	movl	$0x2, %eax
                	vzeroupper
+               	movl	$0x2, %eax
                	leave
                	retq
                	vmovdqa	%xmm0, %xmm2
@@ -196,8 +196,8 @@ Disassembly of section .text:
                	vmovups	-0x80(%rbp), %ymm1
                	testl	%eax, %eax
                	jne	<addr>
-               	movl	$0x3, %eax
                	vzeroupper
+               	movl	$0x3, %eax
                	leave
                	retq
                	vmovdqa	%xmm0, %xmm2
@@ -242,8 +242,8 @@ Disassembly of section .text:
                	vmovups	-0x80(%rbp), %ymm1
                	testl	%eax, %eax
                	jne	<addr>
-               	movl	$0x4, %eax
                	vzeroupper
+               	movl	$0x4, %eax
                	leave
                	retq
                	vmovdqa	%xmm0, %xmm2
@@ -288,8 +288,8 @@ Disassembly of section .text:
                	vmovups	-0x80(%rbp), %ymm1
                	testl	%eax, %eax
                	jne	<addr>
-               	movl	$0x5, %eax
                	vzeroupper
+               	movl	$0x5, %eax
                	leave
                	retq
                	vmovdqa	%xmm0, %xmm2
@@ -334,8 +334,8 @@ Disassembly of section .text:
                	vmovups	-0x80(%rbp), %ymm1
                	testl	%eax, %eax
                	jne	<addr>
-               	movl	$0x6, %eax
                	vzeroupper
+               	movl	$0x6, %eax
                	leave
                	retq
                	leaq	<rip>, %rax
@@ -362,7 +362,7 @@ Disassembly of section .text:
                	movl	$0x7, %edx
                	cmpl	$0xffff, %eax           # imm = 0xFFFF
                	cmovneq	%rdx, %rcx
-               	movq	%rcx, %rax
                	vzeroupper
+               	movq	%rcx, %rax
                	leave
                	retq

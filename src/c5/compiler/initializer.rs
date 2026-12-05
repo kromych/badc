@@ -222,6 +222,54 @@ pub(super) enum InitTarget {
     Runtime { local_val: i64, base: i64 },
 }
 
+/// The stores a runtime aggregate initializer has staged, in list order,
+/// and the bytes they write as disjoint spans, end by start.
+#[derive(Default)]
+pub(super) struct RuntimeInitStores {
+    list: Vec<super::super::ast::RuntimeInitElement>,
+    written: alloc::collections::BTreeMap<i64, i64>,
+}
+
+impl RuntimeInitStores {
+    /// Stage `e`, which writes `bytes` bytes.
+    fn push(&mut self, e: super::super::ast::RuntimeInitElement, bytes: i64) {
+        let (mut lo, mut hi) = (e.offset, e.offset + bytes.max(0));
+        self.list.push(e);
+        if let Some((&start, &end)) = self.written.range(..lo).next_back()
+            && end >= lo
+        {
+            (lo, hi) = (start, hi.max(end));
+        }
+        while let Some((&start, &end)) = self.written.range(lo..=hi).next() {
+            self.written.remove(&start);
+            hi = hi.max(end);
+        }
+        if lo < hi {
+            self.written.insert(lo, hi);
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Whether a staged store writes a byte of `[lo, hi)`.
+    fn writes_into(&self, lo: i64, hi: i64) -> bool {
+        let below = self.written.range(..hi).next_back();
+        below.is_some_and(|(_, &end)| end > lo)
+    }
+
+    pub(super) fn take(&mut self) -> Vec<super::super::ast::RuntimeInitElement> {
+        self.written.clear();
+        core::mem::take(&mut self.list)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.list.clear();
+        self.written.clear();
+    }
+}
+
 /// The sub-object a C99 6.7.8p7 designator list resolves to: its byte
 /// offset and field record, plus the run a GNU `[lo ... hi]` step selects
 /// (`extra` sub-objects after the first, `stride` bytes apart), which the
@@ -302,21 +350,34 @@ impl InitTarget {
     }
 }
 
-/// Lengths of the append-only initializer output buffers, the lexer
-/// position and the diagnostics reported so far, captured so a speculative
-/// parse can be undone exactly; the parse that follows reports what
-/// applies again. See [`Compiler::init_checkpoint`].
-pub(super) struct InitCheckpoint {
+/// Where a parse stands, for undoing it exactly: the lexer, the
+/// diagnostics reported, the lengths of the data, its relocation lists and
+/// the block-scope statics' records, the jump records, and every field
+/// `compiler_state!` gives a discipline. A speculation, a lookahead that may
+/// stage a literal, and an initializer pre-scan each rewind to one
+/// ([`Compiler::rewind_parse`]); the parse that follows reports what
+/// applies again.
+#[derive(Clone)]
+pub(super) struct ParseMark {
     lex: LexerSnapshot,
     reported: (usize, usize),
-    next_ent_pc: usize,
-    data: usize,
-    data_object_starts: usize,
+    pub(super) data: usize,
     data_relocs: usize,
     code_relocs: usize,
     code_reloc_sym_idx: usize,
     extern_data_relocs: usize,
     pending_label_relocs: usize,
+    block_statics: usize,
+    jumps: super::jumps::JumpsMark,
+    fields: super::FieldsMark,
+}
+
+impl ParseMark {
+    /// The lexer position alone, for re-reading the tokens while what was
+    /// staged since stays: a parse that returns forward to a later mark.
+    pub(super) fn tokens(&self) -> LexerSnapshot {
+        self.lex.clone()
+    }
 }
 
 #[cfg(test)]
@@ -452,6 +513,12 @@ impl Compiler {
     /// in the zero region: its bytes stay out of `.data`, which the unit's
     /// image places them past.
     pub(super) fn reserve_zero_bytes(&mut self, align: usize, bytes: usize) -> i64 {
+        // Each object is at most `MAX_OBJECT_BYTES`; a region of 2^15 of
+        // them is past what an image holds, and its offsets stay in `i64`.
+        if self.zero_region.len > (super::types::MAX_OBJECT_BYTES as usize) << 15 {
+            self.size_past.set(true);
+            return crate::c5::layout::ZERO_REGION_BASE;
+        }
         self.zero_region.reserve(align, bytes)
     }
 
@@ -696,7 +763,7 @@ impl Compiler {
         is_pointer_ty(ty)
             || (!floating
                 && !is_bool_ty(ty)
-                && self.size_of_type(ty) >= self.size_of_type(Ty::Ptr as i64))
+                && self.size_of_type(ty) >= self.size_of_type(add_ptr_level(Ty::Char as i64)))
     }
 
     /// The relocation an initializer value takes in an object of type
@@ -804,7 +871,7 @@ impl Compiler {
     }
 
     /// Relocation records staged so far: what a walk over all of them examines.
-    fn init_reloc_records(&self) -> usize {
+    pub(super) fn init_reloc_records(&self) -> usize {
         self.code_relocs.len()
             + self.data_relocs.len()
             + self.extern_data_relocs.len()
@@ -906,7 +973,7 @@ impl Compiler {
     /// The type `__func__` decays to: a pointer to `const char`.
     pub(super) fn func_name_ptr_ty(&self) -> i64 {
         let c = super::types::plain_char_ty(self.lex.char_signed);
-        add_ptr_level(super::types::apply_qual_bits(c, super::types::CONST_BIT))
+        self.ptr_level(super::types::apply_qual_bits(c, super::types::CONST_BIT))
     }
 
     /// Internal-linkage symbol naming the `__func__` storage at `off`, as
@@ -1020,7 +1087,7 @@ impl Compiler {
         &mut self,
         elem_ty: i64,
     ) -> Result<Option<StagedStringLiteral>, C5Error> {
-        let (snap, data_snap) = (self.lex.snapshot(), self.data.len());
+        let snap = self.mark_parse();
         let braced = self.accept('{')?;
         let mut parens = 0usize;
         while self.accept('(')? {
@@ -1054,7 +1121,7 @@ impl Compiler {
                 self.at_initializer_end()
             };
         let Some((start, staged)) = span.filter(|_| whole) else {
-            self.rewind_speculation(snap, data_snap);
+            self.rewind_parse(snap.clone());
             return Ok(None);
         };
         let elem_bytes = if wide { self.size_of_type(elem_ty) } else { 1 };
@@ -1121,9 +1188,9 @@ impl Compiler {
 
     /// The length a string initializer gives an unsized array of `elem_ty`.
     pub(super) fn string_init_len(&mut self, elem_ty: i64) -> Result<Option<i64>, C5Error> {
-        let (snap, data_snap) = (self.lex.snapshot(), self.data.len());
+        let snap = self.mark_parse();
         let lit = self.take_string_init(elem_ty)?;
-        self.rewind_speculation(snap, data_snap);
+        self.rewind_parse(snap.clone());
         Ok(lit.map(|l| l.elem_count(None) as i64))
     }
 
@@ -1198,13 +1265,12 @@ impl Compiler {
         for k in 0..count {
             let v = self.string_init_elem(lit, k);
             let value = self.ast_emit_int_lit(v, elem_ty);
-            self.pending_local_runtime_elements
-                .push(super::super::ast::RuntimeInitElement {
-                    offset: base + (k * lit.elem_bytes) as i64,
-                    value: super::super::ast::RuntimeInitValue::Expr(value),
-                    ty: elem_ty,
-                    bitfield: None,
-                });
+            self.stage_runtime_store(super::super::ast::RuntimeInitElement {
+                offset: base + (k * lit.elem_bytes) as i64,
+                value: super::super::ast::RuntimeInitValue::Expr(value),
+                ty: elem_ty,
+                bitfield: None,
+            });
         }
     }
 
@@ -1755,13 +1821,8 @@ impl Compiler {
     /// The leading `&` / `(` and a balancing `)` are skipped; the byte
     /// offset accumulates the array-index strides and field offsets.
     pub(super) fn parse_const_address(&mut self) -> Result<Option<ConstAddress>, C5Error> {
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         let snap_start = self.lex.tok_start();
-        // The speculative scan may lex a string literal (whose bytes are
-        // appended to the data segment) before deciding this is not an
-        // address constant; the lexer snapshot does not cover the data
-        // segment, so truncate it back on every bail-out.
-        let data_snap = self.data.len();
         // Byte stride for a trailing `+ N` / `- N` (C99 6.6 address
         // constant `&object + integer`). A pointer cast before the `&`
         // (`(uint8_t*)&g + offsetof(...)`) sets the stride to its
@@ -1798,14 +1859,14 @@ impl Compiler {
                     // group or under `&` it retypes an operand the scan
                     // would go on to designate with the uncast type.
                     if ampersands > 0 || group_depth > 0 {
-                        self.rewind_speculation(snap, data_snap);
+                        self.rewind_parse(snap.clone());
                         return Ok(None);
                     }
                     let cast_ty = self.parse_const_type_name()?.ty;
                     // A cast to a type that cannot hold the address
                     // converts it (to `_Bool`, 1); the evaluator folds that.
                     if self.lex.tk == ')' && !self.holds_address(cast_ty) {
-                        self.rewind_speculation(snap, data_snap);
+                        self.rewind_parse(snap.clone());
                         return Ok(None);
                     }
                     if self.lex.tk == ')' && !is_struct_value_ty(cast_ty) {
@@ -1831,7 +1892,7 @@ impl Compiler {
                         // pointer, array). Skip the whole group by token
                         // balance; such casts do not appear before a
                         // pointer-arithmetic address constant.
-                        cast_type.get_or_insert(add_ptr_level(cast_ty));
+                        cast_type.get_or_insert(self.ptr_level(cast_ty));
                         self.restore_lex(paren_snap);
                         self.next()?; // re-consume `(`
                         let mut depth: i64 = 1;
@@ -1862,7 +1923,7 @@ impl Compiler {
         if self.lex.tk != Token::Id || self.symbols[self.lex.curr_id_idx].class != Token::Glo as i64
         {
             self.address_probe_miss = Some((snap_start, self.lex.tok_start()));
-            self.rewind_speculation(snap, data_snap);
+            self.rewind_parse(snap.clone());
             return Ok(None);
         }
         let sym_idx = self.lex.curr_id_idx;
@@ -1894,14 +1955,14 @@ impl Compiler {
             // pointer; neither designates.
             let on_address = closed_amps > 0 && self.lex.tk != Token::Arrow;
             if on_address && (self.lex.tk == Token::Brak || self.lex.tk == Token::Dot) {
-                self.rewind_speculation(snap, data_snap);
+                self.rewind_parse(snap.clone());
                 return Ok(None);
             }
             if self.lex.tk == Token::Brak {
                 self.next()?;
                 let n = self.parse_constant_int_folding_const_objects()?;
                 if self.lex.tk != ']' {
-                    self.rewind_speculation(snap, data_snap);
+                    self.rewind_parse(snap.clone());
                     return Ok(None);
                 }
                 self.next()?;
@@ -1920,13 +1981,13 @@ impl Compiler {
                         closed_amps -= 1;
                         ampersands -= 1;
                     } else if level >= rank {
-                        self.rewind_speculation(snap, data_snap);
+                        self.rewind_parse(snap.clone());
                         return Ok(None);
                     }
                 }
                 self.next()?;
                 if self.lex.tk != Token::Id || !(is_struct_value_ty(cur_ty)) {
-                    self.rewind_speculation(snap, data_snap);
+                    self.rewind_parse(snap.clone());
                     return Ok(None);
                 }
                 let fname = self.symbols[self.lex.curr_id_idx].name.clone();
@@ -1936,7 +1997,7 @@ impl Compiler {
                     .iter()
                     .position(|f| f.name == fname)
                 else {
-                    self.rewind_speculation(snap, data_snap);
+                    self.rewind_parse(snap.clone());
                     return Ok(None);
                 };
                 let field = self.structs[sid].fields[fpos].clone();
@@ -1956,15 +2017,14 @@ impl Compiler {
                 // for the caller's full evaluator, which folds the pointer
                 // difference (6.5.6p9).
                 let subtract = self.lex.tk == Token::SubOp;
-                let op_snap = self.lex.snapshot();
-                let op_data = self.data.len();
+                let op_snap = self.mark_parse();
                 self.next()?;
                 // A pointer operand, a null one included, makes the
                 // expression a difference (`(char *)&g - (char *)0`).
                 let n = match self.parse_constant_folding_const_objects() {
                     Ok(v) if !is_pointer_ty(v.expr_ty()) && v.addr().is_none() => v.as_int(),
                     _ => {
-                        self.rewind_speculation(op_snap, op_data);
+                        self.rewind_parse(op_snap.clone());
                         break;
                     }
                 };
@@ -2022,7 +2082,7 @@ impl Compiler {
         // const-qualified scalar) makes it constant.
         // The address of an address is not an lvalue (C99 6.5.3.2p1).
         if (ampersands == 0 && !final_is_array) || ampersands > 1 {
-            self.rewind_speculation(snap, data_snap);
+            self.rewind_parse(snap.clone());
             return Ok(None);
         }
         // An array designation decays to a pointer to its first element
@@ -2043,7 +2103,7 @@ impl Compiler {
             off,
             sym_idx,
             is_array: final_is_array,
-            ty: cast_type.unwrap_or(add_ptr_level(designated)),
+            ty: cast_type.unwrap_or(self.ptr_level(designated)),
         }))
     }
 
@@ -2059,7 +2119,7 @@ impl Compiler {
         // relocations; roll back the full initializer state, not just the
         // lexer, or the stale relocations patch whatever lands at those
         // offsets next.
-        let cp = self.init_checkpoint();
+        let cp = self.mark_parse();
         let nonconst = self.pending.const_expr_nonconst;
         self.const_unevaluated += 1;
         let arm = self.parse_const_expr_cond_val();
@@ -2067,7 +2127,7 @@ impl Compiler {
         if let Ok(v) = arm {
             return Ok(Some(Some(v)));
         }
-        self.restore_init_checkpoint(cp);
+        self.rewind_parse(cp);
         self.pending.const_expr_nonconst = nonconst;
         Ok(self
             .parse_constant_init_value()
@@ -2133,7 +2193,7 @@ impl Compiler {
         }
         // A bail-out may leave behind a speculatively staged compound
         // literal; restore the full initializer state.
-        let cp = self.init_checkpoint();
+        let cp = self.mark_parse();
         note_init_bookkeeping(0, 0, 1);
         // The condition runs up to `?` (a logical-OR expression). A
         // non-integer leaf (e.g. a bare `(T*)&g` with no conditional)
@@ -2141,22 +2201,22 @@ impl Compiler {
         let cond = match self.parse_const_expr_or() {
             Ok(c) => c,
             Err(_) => {
-                self.restore_init_checkpoint(cp);
+                self.rewind_parse(cp);
                 return Ok(None);
             }
         };
         if self.lex.tk != Token::Cond {
-            self.restore_init_checkpoint(cp);
+            self.rewind_parse(cp);
             return Ok(None);
         }
         self.next()?; // consume `?`
         let selected = self.parse_selected_cond_arms(cond != 0)?;
         let Some(v) = selected else {
-            self.restore_init_checkpoint(cp);
+            self.rewind_parse(cp);
             return Ok(None);
         };
         if self.lex.tk != ')' {
-            self.restore_init_checkpoint(cp);
+            self.rewind_parse(cp);
             return Ok(None);
         }
         self.next()?; // consume the closing `)`
@@ -2271,7 +2331,7 @@ impl Compiler {
         if self.lex.scan_ahead_for_cond(i64::from(
             self.lex.tk == '(' || self.lex.tk == '{' || self.lex.tk == Token::Brak,
         )) {
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             note_init_bookkeeping(0, 0, 1);
             let mut selected: Option<InitLeaf> = None;
             if let Ok(cond) = self.parse_const_expr_or()
@@ -2283,7 +2343,7 @@ impl Compiler {
             if let Some(v) = selected {
                 return Ok(v);
             }
-            self.restore_init_checkpoint(cp);
+            self.rewind_parse(cp);
         }
         // A float literal is stored as its f64 bit pattern; the element
         // type drives the interpretation. C99 6.6 allows arithmetic over
@@ -2362,7 +2422,7 @@ impl Compiler {
             return self.parse_const_init_paren();
         }
         if self.lex.tk == '"' {
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             let (addr, elem_ty, _) = self.stage_const_string()?;
             // A subscript or an operator makes the literal an operand
             // (`"..."[i]`, `"..." + n`); rewind past the staged bytes and
@@ -2373,10 +2433,10 @@ impl Compiler {
                 || self.lex.tk == ')'
                 || self.lex.tk == ':';
             if !complete {
-                self.restore_init_checkpoint(cp);
+                self.rewind_parse(cp);
                 return self.parse_constant_init_scalar();
             }
-            let ty = add_ptr_level(elem_ty);
+            let ty = self.ptr_level(elem_ty);
             return Ok(InitLeaf::of(addr as i128, InitElemReloc::Data(None), ty));
         }
         if self.lex.tk == Token::AndOp {
@@ -2388,7 +2448,7 @@ impl Compiler {
             // recurses through parentheses and casts, so `&foo`, `&(foo)`,
             // and `&arr[i]` all fold uniformly; a symbol root yields a Code /
             // Data relocation, and the offsetof form yields a bare offset.
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             let a = self.parse_const_address_of()?;
             // A trailing operator means the address is an operand of a
             // larger constant expression (`&s.b - &s.a`, C99 6.5.6p9);
@@ -2400,7 +2460,7 @@ impl Compiler {
                 || self.lex.tk == ')'
                 || self.lex.tk == ':';
             if !complete {
-                self.restore_init_checkpoint(cp);
+                self.rewind_parse(cp);
                 return self.parse_constant_init_scalar();
             }
             return Ok(InitLeaf::of(
@@ -2423,7 +2483,7 @@ impl Compiler {
         // The cast and float-content probes both look past the `(`,
         // and the integer fall-through has to start outside it so a
         // trailing operator (`{ (127-13) << 23 }`) joins the chain.
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         self.next()?;
         if self.lex_is_type_start() {
             return self.parse_const_init_cast(snap);
@@ -2462,13 +2522,11 @@ impl Compiler {
         // method-table idiom -- or an arithmetic constant, which seeds
         // the operator chain past the `)`.
         {
-            let inner_snap = self.lex.snapshot();
-            let cp = self.init_checkpoint();
+            let inner = self.mark_parse();
             let leaf = self.parse_constant_init_value()?;
             // A comma operand: the evaluator folds the comma expression.
             if self.lex.tk == ',' {
-                self.restore_init_checkpoint(cp);
-                self.restore_lex(snap);
+                self.rewind_parse(snap);
                 return self.parse_constant_init_scalar();
             }
             if self.lex.tk == ')'
@@ -2486,10 +2544,10 @@ impl Compiler {
                     return Ok(leaf);
                 }
                 // An operand of a trailing operator (`((char *)f) + 6`).
-                self.restore_lex(snap);
+                self.rewind_parse(snap.clone());
                 return self.parse_constant_init_scalar();
             }
-            self.restore_lex(inner_snap);
+            self.rewind_parse(inner);
         }
         // A float token anywhere up to the matching `)` puts the whole
         // sub-expression through the f64 folder, so `(1.0f + 2.0f) *
@@ -2510,10 +2568,7 @@ impl Compiler {
         // evaluator would drop for the parse-time offset. The shape
         // `(<type-tokens>*) "..."` is peeked for before the recursion.
         if self.lex.tk == '(' {
-            let peek_snap = self.lex.snapshot();
-            // The peek may lex the string literal itself, staging its
-            // bytes; reclaim them so only the real parse's copy stays.
-            let peek_data = self.data.len();
+            let peek_snap = self.mark_parse();
             self.next()?; // consume inner `(`
             let inner_is_cast = self.lex_is_type_start();
             let mut is_cast_of_string = false;
@@ -2524,7 +2579,7 @@ impl Compiler {
                     is_cast_of_string = self.lex.tk == '"';
                 }
             }
-            self.rewind_speculation(peek_snap, peek_data);
+            self.rewind_parse(peek_snap.clone());
             if is_cast_of_string {
                 let leaf = self.parse_constant_init_value()?;
                 if self.lex.tk != ')' {
@@ -2539,7 +2594,7 @@ impl Compiler {
         // Rewind, so the integer evaluator below takes the whole
         // `(expr) op rhs` chain as one expression; its primaries cover
         // the string-literal and offsetof forms.
-        self.restore_lex(snap);
+        self.rewind_parse(snap.clone());
         self.parse_constant_init_scalar()
     }
 
@@ -2548,7 +2603,7 @@ impl Compiler {
     /// constant operand (C99 6.5.2.5, 6.6). `snap` is the cursor at the `(`,
     /// restored where the leaf turns out to be an arithmetic expression the
     /// const-expr evaluator has to read whole.
-    fn parse_const_init_cast(&mut self, snap: LexerSnapshot) -> Result<InitLeaf, C5Error> {
+    fn parse_const_init_cast(&mut self, snap: ParseMark) -> Result<InitLeaf, C5Error> {
         let name = self.parse_const_type_name()?;
         let cast_ty = name.ty;
         // C99 6.5.2.5 array-typed compound literal:
@@ -2577,7 +2632,7 @@ impl Compiler {
         self.reject_cast_type(!name.dims.is_empty(), name.is_function)?;
         // A `void` operand of a comma; see `parse_const_expr_comma_val`.
         if is_void_ty(cast_ty) {
-            self.restore_lex(snap);
+            self.rewind_parse(snap);
             self.parse_const_expr_discarded()?;
             if self.lex.tk != ',' {
                 self.reject_void_value(cast_ty)?;
@@ -2588,10 +2643,7 @@ impl Compiler {
         // brace holds a single value; the result is that value
         // converted to `T`, keeping any relocation it carries.
         if self.lex.tk == ')' && !is_struct_value_ty(cast_ty) {
-            let paren_snap = self.lex.snapshot();
-            // The peeked token may be a string literal whose bytes
-            // the lexer stages; reclaim them on the non-`{` path.
-            let paren_data = self.data.len();
+            let paren_snap = self.mark_parse();
             self.next()?;
             if self.lex.tk == '{' {
                 self.next()?;
@@ -2615,7 +2667,7 @@ impl Compiler {
                     ..leaf
                 });
             }
-            self.rewind_speculation(paren_snap, paren_data);
+            self.rewind_parse(paren_snap.clone());
         }
         // The whole element folds with the cast applied first: a cast
         // in arithmetic strides by its pointee (`(char *)&s.b - (char
@@ -2624,9 +2676,9 @@ impl Compiler {
         // element: an arithmetic one only when it staged nothing, an
         // address with the relocation against what it staged.
         {
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             let data_before = self.data.len();
-            self.restore_lex(snap.clone());
+            self.restore_lex(snap.tokens());
             let whole = self.parse_const_expr_cond_val();
             let ends = self.lex.tk == ','
                 || self.lex.tk == '}'
@@ -2644,7 +2696,7 @@ impl Compiler {
                 Ok(v @ ConstVal::Addr(a)) if ends && a.root.is_symbolic() => {
                     return self.init_scalar_of(v);
                 }
-                _ => self.restore_init_checkpoint(cp),
+                _ => self.rewind_parse(cp),
             }
         }
         // A cast of an arithmetic operand converts to the target type
@@ -2654,7 +2706,7 @@ impl Compiler {
         // through `int`. A cast of a relocation-bearing leaf only
         // retypes the address and takes the skip-and-recurse path below.
         if !self.post_cast_is_reloc_leaf()? {
-            self.restore_lex(snap);
+            self.rewind_parse(snap);
             return self.parse_constant_init_scalar();
         }
         if self.lex.tk != ')' {
@@ -2701,13 +2753,12 @@ impl Compiler {
         // evaluator and fall through when it cannot, leaving the
         // diagnostics below to report the shape.
         if self.lex.peek_after_whitespace(b'(') {
-            let snap = self.lex.snapshot();
-            let data_snap = self.data.len();
+            let snap = self.mark_parse();
             let nonconst = self.pending.const_expr_nonconst;
             if let Ok(leaf) = self.parse_constant_init_scalar() {
                 return Ok(leaf);
             }
-            self.rewind_speculation(snap, data_snap);
+            self.rewind_parse(snap.clone());
             self.pending.const_expr_nonconst = nonconst;
         }
         // `f + 3`: GNU arithmetic on a function address, an evaluator operand.
@@ -2720,7 +2771,7 @@ impl Compiler {
             self.symbols[idx].binding.was_referenced = true;
             let ent_pc = self.symbols[idx].val;
             self.next()?;
-            let ty = add_ptr_level(self.symbols[idx].type_);
+            let ty = self.ptr_level(self.symbols[idx].type_);
             return Ok(InitLeaf::of(ent_pc as i128, InitElemReloc::Code(idx), ty));
         }
         if class == Token::Num as i64 {
@@ -2739,7 +2790,7 @@ impl Compiler {
             // slot sees an ordinary function pointer.
             let tr_idx = self.ensure_sys_trampoline_sym(idx);
             self.next()?;
-            let ty = add_ptr_level(self.symbols[idx].type_);
+            let ty = self.ptr_level(self.symbols[idx].type_);
             return Ok(InitLeaf::of(0, InitElemReloc::Code(tr_idx), ty));
         }
         if class == Token::Glo as i64 {
@@ -2752,7 +2803,7 @@ impl Compiler {
             }
             // C99 6.3.2.1p3 array decay: the value is the array's
             // data-segment offset plus a DataReloc.
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             let mut off = self.symbols[idx].val;
             let array_size = self.symbols[idx].array_size;
             let inner_dim = self.symbols[idx].inner_array_size;
@@ -2771,7 +2822,7 @@ impl Compiler {
                 // One that reaches an element designates its value (C99
                 // 6.3.2.1p2), which only the evaluator folds or rejects.
                 if depth + 1 >= rank {
-                    self.restore_init_checkpoint(cp);
+                    self.rewind_parse(cp);
                     return self.parse_constant_init_scalar();
                 }
                 self.next()?;
@@ -2817,10 +2868,10 @@ impl Compiler {
                 depth += 1;
             }
             if self.lex.tk == Token::Dot || self.lex.tk == Token::Arrow {
-                self.restore_init_checkpoint(cp);
+                self.rewind_parse(cp);
                 return self.parse_constant_init_scalar();
             }
-            let ty = add_ptr_level(elem_ty);
+            let ty = self.ptr_level(elem_ty);
             return Ok(InitLeaf::of(
                 off as i128,
                 InitElemReloc::Data(Some(idx)),
@@ -3431,7 +3482,7 @@ impl Compiler {
     /// so a positional member, a `.<fam> =` designator, brace elision,
     /// and string / struct element forms are all counted exactly as the
     /// real fill lays them out. Every speculative write is rolled back
-    /// through [`InitCheckpoint`]. The lexer must be at the struct
+    /// through [`ParseMark`]. The lexer must be at the struct
     /// initializer's opening `{`; it is restored before returning.
     /// Returns 0 when the struct has no FAM or the initializer does not
     /// reach it.
@@ -3442,7 +3493,7 @@ impl Compiler {
         if self.lex.tk != '{' {
             return Ok(0);
         }
-        let cp = self.init_checkpoint();
+        let cp = self.mark_parse();
         // Reserve the fixed part so the non-FAM members' writes land in
         // bounds, then let the FAM fill grow the tail. The FAM's offset
         // is not that size on its own: sharing a union with a wider arm
@@ -3460,36 +3511,43 @@ impl Compiler {
         } else {
             None
         };
-        self.restore_init_checkpoint(cp);
+        self.rewind_parse(cp);
         Ok(count.unwrap_or(0))
     }
 
-    /// Capture the lengths of every append-only initializer output
-    /// buffer plus the lexer position, so a speculative measuring parse
-    /// can be undone exactly. The lexer snapshot does not cover these
-    /// compiler-owned buffers, and identifier interning done during the
-    /// parse is left in place (it is idempotent -- a later lex of the
-    /// same name reuses the entry).
-    pub(super) fn init_checkpoint(&self) -> InitCheckpoint {
-        InitCheckpoint {
+    /// The [`ParseMark`] of the parse as it stands. Identifier interning
+    /// is left to the rewound parse: it is idempotent, and a later lex of
+    /// the same name reuses the entry.
+    pub(super) fn mark_parse(&self) -> ParseMark {
+        ParseMark {
             lex: self.lex.snapshot(),
             reported: self.sink.mark(),
-            next_ent_pc: self.next_ent_pc,
             data: self.data.len(),
-            data_object_starts: self.data_object_starts.len(),
             data_relocs: self.data_relocs.len(),
             code_relocs: self.code_relocs.len(),
             code_reloc_sym_idx: self.code_reloc_sym_idx.len(),
             extern_data_relocs: self.extern_data_relocs.len(),
             pending_label_relocs: self.pending_label_relocs.len(),
+            block_statics: self.pending_block_static_syms.len(),
+            jumps: self.mark_jumps(),
+            fields: self.mark_fields(),
         }
     }
 
-    pub(super) fn restore_init_checkpoint(&mut self, cp: InitCheckpoint) {
-        self.next_ent_pc = cp.next_ent_pc;
-        // The records below are about to go, so their slots are free
-        // again. One record per slot, so releasing a popped record's
-        // offset cannot release a surviving record's.
+    /// [`Self::rewind_parse`] for a parse no other reads again: its
+    /// diagnostics stay.
+    pub(super) fn rewind_parse_keeping_reports(&mut self, mut cp: ParseMark) {
+        cp.reported = self.sink.mark();
+        self.rewind_parse(cp);
+    }
+
+    /// Undo the parse since `cp` was marked.
+    pub(super) fn rewind_parse(&mut self, cp: ParseMark) {
+        // By length, ahead of the data: a record staged since the
+        // checkpoint may name a slot below the checkpoint's data end, in
+        // an object reserved before it. The records are about to go, so
+        // their slots are free again; one record per slot, so releasing a
+        // popped record's offset cannot release a surviving record's.
         let mut popped = alloc::vec::Vec::new();
         let off = |r: &crate::c5::program::DataReloc| r.data_offset;
         popped.extend(self.data_relocs.iter().skip(cp.data_relocs).map(off));
@@ -3516,15 +3574,24 @@ impl Compiler {
             self.init_reloc_slots.remove(&slot);
         }
         self.data_relocs.truncate(cp.data_relocs);
-        self.truncate_data(cp.data);
-        self.data_object_starts.truncate(cp.data_object_starts);
         self.code_relocs.truncate(cp.code_relocs);
         self.code_reloc_sym_idx.truncate(cp.code_reloc_sym_idx);
         self.extern_data_relocs.truncate(cp.extern_data_relocs);
         self.pending_label_relocs.truncate(cp.pending_label_relocs);
+        self.truncate_data(cp.data);
+        // The records the truncation by offset keeps go by length.
+        self.rewind_fields(cp.fields);
+        // A block-scope static the parse defined is no object: its storage
+        // went with the truncation, and a parse that follows names its own.
+        for i in self.pending_block_static_syms.split_off(cp.block_statics) {
+            self.symbols[i].defined_here = false;
+            self.symbols[i].has_initializer = false;
+        }
+        self.rewind_jumps(cp.jumps);
         self.sink.rollback(cp.reported);
         // Last: a restored string literal re-records its boundary, which
-        // has to land on the truncated list (`rewind_speculation`).
+        // has to land on the truncated list, above none of the stale ones
+        // the truncation pops from its tail.
         self.restore_lex(cp.lex);
     }
 
@@ -3592,9 +3659,58 @@ impl Compiler {
             ));
         }
         self.next()?;
+        self.restart_subobject(target, self.structs[struct_id].size);
         self.fill_struct_fields_t(struct_id, target, true)?;
         self.next()?; // consume `}`
         Ok(())
+    }
+
+    /// A brace-enclosed initializer initializes all of its subobject, the
+    /// members it leaves out to zero (C17 6.7.9p21), and overrides what an
+    /// earlier initializer gave a part of it (p19): the `bytes` bytes at
+    /// `target` start over as zero ahead of the list.
+    fn restart_subobject(&mut self, target: InitTarget, bytes: usize) {
+        match target {
+            InitTarget::Data { base } => {
+                let end = (base + bytes).min(self.data.len());
+                if base < end {
+                    if self.init_reloc_in(base, end) {
+                        self.clear_init_relocs_in(base, end);
+                    }
+                    self.data[base..end].fill(0);
+                }
+            }
+            InitTarget::Runtime { base, .. } => self.restart_runtime_subobject(base, bytes as i64),
+        }
+    }
+
+    /// [`Self::restart_subobject`] for a local: a zero fill where a staged
+    /// store wrote into the subobject, which the object's own zero fill
+    /// came before.
+    pub(super) fn restart_runtime_subobject(&mut self, base: i64, bytes: i64) {
+        use super::super::ast::{RuntimeInitElement, RuntimeInitValue};
+        if bytes > 0
+            && self
+                .pending_local_runtime_elements
+                .writes_into(base, base + bytes)
+        {
+            self.stage_runtime_store(RuntimeInitElement {
+                offset: base,
+                value: RuntimeInitValue::Zero { bytes },
+                ty: Ty::Char as i64,
+                bitfield: None,
+            });
+        }
+    }
+
+    /// Stage a store of the local being initialized.
+    pub(super) fn stage_runtime_store(&mut self, e: super::super::ast::RuntimeInitElement) {
+        use super::super::ast::RuntimeInitValue;
+        let bytes = match e.value {
+            RuntimeInitValue::Copy { bytes, .. } | RuntimeInitValue::Zero { bytes } => bytes,
+            RuntimeInitValue::Expr(_) => self.size_of_type(e.ty) as i64,
+        };
+        self.pending_local_runtime_elements.push(e, bytes);
     }
 
     /// A GNU cast to union `struct_id` as a constant initializer at `base`,
@@ -3604,7 +3720,7 @@ impl Compiler {
         if self.lex.tk != '(' || !self.structs[struct_id].is_union {
             return Ok(false);
         }
-        let (snap, data_snap) = (self.lex.snapshot(), self.data.len());
+        let snap = self.mark_parse();
         let union_ty = struct_ty_for(struct_id);
         self.next()?;
         let cast = self.lex_is_type_start() && {
@@ -3613,7 +3729,7 @@ impl Compiler {
             self.accept(')')? && self.lex.tk != '{' && to == union_ty
         };
         if !cast {
-            self.rewind_speculation(snap, data_snap);
+            self.rewind_parse(snap.clone());
             return Ok(false);
         }
         let v = self.parse_const_expr_unary_val()?;
@@ -4030,7 +4146,7 @@ impl Compiler {
         if self.lex.tk != '(' {
             return Ok(false);
         }
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         // C99 6.5.1/6.5.2.5: a compound literal is a primary expression and
         // may be wrapped in grouping parentheses (`((T){...})`), a common
         // macro-body shape. Consume any leading grouping parens (a `(` not
@@ -4047,7 +4163,7 @@ impl Compiler {
                 grouping += 1;
                 continue;
             }
-            self.restore_lex(snap);
+            self.rewind_parse(snap);
             return Ok(false);
         }
         // Skip the balanced token run to the matching `)`. The type name
@@ -4077,11 +4193,7 @@ impl Compiler {
             // expression parser instead. The `;` terminator matters because
             // this detector also fronts the outer literal of a declaration
             // initializer (`T v = (T){ ... };`).
-            let at_brace = self.lex.snapshot();
-            // `next` appends string literals to `data`; this is a lookahead, so
-            // record the length and truncate any bytes the scan appends before
-            // the real parse re-reads the same tokens.
-            let data_mark = self.data.len();
+            let at_brace = self.mark_parse();
             let mut brace_depth: i64 = 0;
             while self.lex.tk != 0 {
                 if self.lex.tk == '{' {
@@ -4106,16 +4218,15 @@ impl Compiler {
                 || self.lex.tk == ';'
                 || self.lex.tk == ')'
                 || self.lex.tk == ']';
-            self.truncate_data(data_mark);
             if complete {
-                self.restore_lex(at_brace);
+                self.rewind_parse(at_brace);
                 self.pending.compound_lit_close_parens = grouping;
                 return Ok(true);
             }
-            self.restore_lex(snap);
+            self.rewind_parse(snap);
             return Ok(false);
         }
-        self.restore_lex(snap);
+        self.rewind_parse(snap);
         Ok(false)
     }
 
@@ -4616,7 +4727,9 @@ impl Compiler {
             // char rows) string literals.
             let elem_size = self.size_of_type(field.ty);
             let region = elem_size * field.array_size as usize;
-            self.clear_init_relocs_in(field_base, field_base + region);
+            if self.init_reloc_in(field_base, field_base + region) {
+                self.clear_init_relocs_in(field_base, field_base + region);
+            }
             for b in &mut self.data[field_base..field_base + region] {
                 *b = 0;
             }
@@ -4872,13 +4985,12 @@ impl Compiler {
             let elem_ty = self.ty;
             self.ast_assign();
             if let Some(value) = value {
-                self.pending_local_runtime_elements
-                    .push(super::super::ast::RuntimeInitElement {
-                        offset: field_base,
-                        value: super::super::ast::RuntimeInitValue::Expr(value),
-                        ty: elem_ty,
-                        bitfield: None,
-                    });
+                self.stage_runtime_store(super::super::ast::RuntimeInitElement {
+                    offset: field_base,
+                    value: super::super::ast::RuntimeInitValue::Expr(value),
+                    ty: elem_ty,
+                    bitfield: None,
+                });
             }
             return Ok(true);
         }
@@ -4913,13 +5025,12 @@ impl Compiler {
             } else {
                 None
             };
-            self.pending_local_runtime_elements
-                .push(super::super::ast::RuntimeInitElement {
-                    offset: field_base,
-                    value: super::super::ast::RuntimeInitValue::Expr(value),
-                    ty: field.ty,
-                    bitfield,
-                });
+            self.stage_runtime_store(super::super::ast::RuntimeInitElement {
+                offset: field_base,
+                value: super::super::ast::RuntimeInitValue::Expr(value),
+                ty: field.ty,
+                bitfield,
+            });
         }
         Ok(false)
     }
@@ -4991,14 +5102,12 @@ impl Compiler {
                 let v = self.ast_acc;
                 self.ast_assign();
                 if let Some(value) = v {
-                    self.pending_local_runtime_elements.push(
-                        super::super::ast::RuntimeInitElement {
-                            offset: at,
-                            value: super::super::ast::RuntimeInitValue::Expr(value),
-                            ty,
-                            bitfield: None,
-                        },
-                    );
+                    self.stage_runtime_store(super::super::ast::RuntimeInitElement {
+                        offset: at,
+                        value: super::super::ast::RuntimeInitValue::Expr(value),
+                        ty,
+                        bitfield: None,
+                    });
                 }
                 Ok(())
             }
@@ -5031,6 +5140,29 @@ impl Compiler {
         reloc: InitElemReloc,
         elem_ty: i64,
     ) -> Result<(), C5Error> {
+        if self.constexpr_init > 0 {
+            match reloc {
+                InitElemReloc::Data(_) | InitElemReloc::Code(_) | InitElemReloc::Label(_) => {
+                    return Err(self.compile_err(
+                        Code::CONSTANT_EXPRESSION,
+                        "`constexpr` pointer initializer must be a null pointer constant",
+                    ));
+                }
+                InitElemReloc::Float64Bits => {
+                    let cv =
+                        super::const_expr::ConstVal::float(f64::from_bits(value as u64), elem_ty);
+                    self.check_constexpr_representable(&cv, elem_ty)?;
+                }
+                InitElemReloc::None => {
+                    let cv = super::const_expr::ConstVal::Int {
+                        val: value,
+                        ty: elem_ty,
+                        enumeration: None,
+                    };
+                    self.check_constexpr_representable(&cv, elem_ty)?;
+                }
+            }
+        }
         let kept = self.init_reloc_for(reloc, elem_ty)?;
         let bits = self.to_storage_bits(value, reloc, elem_ty);
         self.write_init_bytes(here, bits, field_size);
@@ -5153,7 +5285,7 @@ impl Compiler {
     }
 
     /// Emit the store sequence for a local-variable initializer:
-    ///   Lea local_val ; Psh ; <init expr> ; Si | Sc | Mcpy
+    ///   `Lea local_val ; Psh ; <init expr> ; Si | Sc | Mcpy`
     /// On entry `tk` is positioned just past the `=`; on exit it
     /// is at the comma or semicolon following the initializer.
     pub(super) fn emit_local_init_store(
@@ -5265,5 +5397,64 @@ impl Compiler {
             || self.lex.tk == Token::SubOp
             || self.lex.tk == Token::MulOp
             || self.lex.tk == Token::DivOp
+    }
+}
+
+#[cfg(test)]
+mod parse_mark_tests {
+    use super::super::Compiler;
+    use crate::c5::program::DataReloc;
+
+    /// A rewind retires what the parse staged since its mark: the data, an
+    /// object start, a function entry, and a relocation record into an
+    /// object reserved before the mark, whose slot is free again; a by-offset
+    /// truncation of the data keeps that record.
+    #[test]
+    fn a_rewind_retires_what_the_parse_staged() {
+        let mut c = Compiler::new("int x;".into());
+        c.data.extend_from_slice(&[0; 16]);
+        c.data_object_starts.push(0);
+        let mark = c.mark_parse();
+        let (data, starts, entries) = (c.data.len(), c.data_object_starts.clone(), c.next_ent_pc);
+        c.data.extend_from_slice(&[1; 8]);
+        c.data_object_starts.push(data as i64);
+        c.data_relocs.push(DataReloc {
+            data_offset: 8,
+            target_offset: data as u64,
+            target_anchor: data as u64,
+            target_sym: None,
+        });
+        c.init_reloc_slots.insert(8);
+        c.next_ent_pc += 1;
+        c.rewind_parse(mark);
+        assert_eq!(c.data.len(), data);
+        assert_eq!(c.data_object_starts, starts);
+        assert!(c.data_relocs.is_empty());
+        assert!(!c.init_reloc_slots.contains(&8));
+        assert_eq!(c.next_ent_pc, entries);
+    }
+
+    /// The data records the parse pushed for storage below the mark's data
+    /// end -- a boundary inside an object reserved before it -- go by
+    /// length, as the truncation by offset keeps them; the empty literal
+    /// awaiting its bytes is the lexer's and returns with it.
+    #[test]
+    fn a_rewind_retires_records_below_its_data_end() {
+        let mut c = Compiler::new("int x;".into());
+        c.data.extend_from_slice(&[0; 32]);
+        c.data_align_marks.push((8, 16));
+        let mark = c.mark_parse();
+        let aligns = c.data_align_marks.clone();
+        c.data_align_marks.push((16, 16));
+        c.data_object_starts.push(24);
+        c.data_pad_ranges.push((20, 24));
+        c.const_data_ranges.push((24, 28));
+        c.pending_empty_literal = Some(30);
+        c.rewind_parse(mark);
+        assert_eq!(c.data_align_marks, aligns);
+        assert!(c.data_object_starts.is_empty());
+        assert!(c.data_pad_ranges.is_empty());
+        assert!(c.const_data_ranges.is_empty());
+        assert_eq!(c.pending_empty_literal, None);
     }
 }

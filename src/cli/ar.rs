@@ -189,11 +189,17 @@ pub(crate) fn run(ranlib: bool, args: &[String]) -> i32 {
         }
         'x' => {
             for m in members.iter().filter(|m| selected(m)) {
+                // A member is a file of the current directory, named by the
+                // last component of its name (POSIX `ar`, OPERANDS).
+                let Some(file) = std::path::Path::new(&m.name).file_name() else {
+                    fail(format!("ar: member `{}` names no file", m.name));
+                };
                 if verbose {
-                    let _ = writeln!(out, "x - {}", m.name);
+                    let _ = writeln!(out, "x - {}", file.to_string_lossy());
                 }
-                std::fs::write(&m.name, &m.bytes)
-                    .unwrap_or_else(|e| fail(format!("cannot write `{}`: {e}", m.name)));
+                std::fs::write(file, &m.bytes).unwrap_or_else(|e| {
+                    fail(format!("cannot write `{}`: {e}", file.to_string_lossy()))
+                });
             }
         }
         _ => fail(format!("ar: operation `{op}` is not supported")),

@@ -61,7 +61,10 @@ Disassembly of section .text:
                	movq	%rcx, %rsp
                	xorl	%eax, %eax
                	movb	$0x7, (%rcx,%rax)
-               	addq	$0x1000, %rax           # imm = 0x1000
+               	movb	$0x7, 0x1000(%rcx,%rax)
+               	movb	$0x7, 0x2000(%rcx,%rax)
+               	movb	$0x7, 0x3000(%rcx,%rax)
+               	addq	$0x4000, %rax           # imm = 0x4000
                	cmpl	$0x100000, %eax         # imm = 0x100000
                	jl	<addr>
                	leaq	0xfffff(%rcx), %rdx

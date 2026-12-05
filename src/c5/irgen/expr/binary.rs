@@ -1,7 +1,7 @@
 //! Binary, assignment and compound-assignment expressions
 //! (C99 6.5.5 - 6.5.16).
 
-use super::super::access::{seg_copy_bytes, store_kind_for, store_kind_width, store_place};
+use super::super::access::{seg_copy_bytes, store_kind_for, store_place};
 use super::super::atomic::{RmwOpen, RmwPlace};
 use super::super::types::is_floating_scalar;
 use super::super::*;
@@ -548,7 +548,7 @@ impl<'a> Walker<'a> {
         if matches!(kind, StoreKind::F32) {
             value = b.fp_narrow_to_f32(value);
         }
-        let align = self.lvalue_align(lhs, store_kind_width(kind));
+        let align = self.lvalue_align(lhs, u32::from(kind.object_bytes()));
         store_place(b, addr, value, kind, seg, vol, align);
         // C99 6.5.16p3: the expression's value has the left operand's
         // converted type, so it narrows as the store did.

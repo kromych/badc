@@ -229,7 +229,6 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbx
                	leaq	<rip>, %rax # <addr>
                	leaq	<rip>, %rcx # <addr>
                	leaq	<rip>, %rdx # <addr>
@@ -266,23 +265,9 @@ Disassembly of section .text:
                	cmpq	%r11, %r10
                	jb	<addr>
                	movl	$0x0, (%r10)
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	movq	%rax, %rbx
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	addq	%rbx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	movq	<rip>, %rax # <addr>
                	movq	<rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	movl	<rip>, %ecx # <addr>
                	addq	%rcx, %rax
-               	popq	%rbx
                	retq

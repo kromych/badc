@@ -388,7 +388,7 @@ Disassembly of section .text:
                	ursqrte	v0.2s, v0.2s
                	stur	d0, [x29, #-0x30]
                	ldr	q0, [sp, #0x100]
-               	mov	s1, v0.s[0]
+               	fmov	s1, s0
                	mov	x0, #0x0                // =0
                	fmov	s1, s1
                	frecpe	v1.2s, v1.2s
@@ -401,7 +401,7 @@ Disassembly of section .text:
                	frsqrts	v0.2s, v0.2s, v1.2s
                	stur	s0, [x29, #-0x48]
                	ldr	q0, [sp, #0xe0]
-               	mov	d1, v0.d[0]
+               	fmov	d1, d0
                	frsqrte	d1, d1
                	stur	d1, [x29, #-0x40]
                	mov	d0, v0.d[1]

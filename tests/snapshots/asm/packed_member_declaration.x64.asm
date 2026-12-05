@@ -56,16 +56,11 @@ Disassembly of section .text:
                	andq	$-0xfffff1, %rax        # imm = 0xFF00000F
                	orq	$0xfffff0, %rax         # imm = 0xFFFFF0
                	movl	%eax, 0xb(%rsp)
-               	movl	0x8(%rsp), %ecx
-               	sarq	$0x8, %rcx
-               	shlq	$0x2c, %rcx
-               	sarq	$0x2c, %rcx
-               	cmpl	$0xfff80001, %ecx       # imm = 0xFFF80001
-               	jne	<addr>
-               	sarq	$0x4, %rax
+               	movl	0x8(%rsp), %eax
+               	sarq	$0x8, %rax
                	shlq	$0x2c, %rax
                	sarq	$0x2c, %rax
-               	cmpl	$-0x1, %eax
+               	cmpl	$0xfff80001, %eax       # imm = 0xFFF80001
                	jne	<addr>
                	movsbq	0xe(%rsp), %rax
                	cmpl	$0x4, %eax

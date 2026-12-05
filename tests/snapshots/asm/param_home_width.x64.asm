@@ -106,17 +106,6 @@ Disassembly of section .text:
                	movq	%rdi, %rax
                	retq
 
-<step_long>:
-               	xorl	%eax, %eax
-               	cmpl	%esi, %eax
-               	jge	<addr>
-               	subq	$0x3, %rdi
-               	incq	%rax
-               	cmpl	%esi, %eax
-               	jl	<addr>
-               	movq	%rdi, %rax
-               	retq
-
 <flip>:
                	xorl	%eax, %eax
                	cmpl	%esi, %eax
@@ -292,19 +281,6 @@ Disassembly of section .text:
                	cmpl	$-0xb, %eax
                	je	<addr>
                	movl	$0x8, %eax
-               	addq	$0x58, %rsp
-               	retq
-               	movq	$-0x5, %rdi
-               	movl	$0x2, %esi
-               	callq	<addr>
-               	cmpq	$-0xb, %rax
-               	jne	<addr>
-               	movl	$0x40000000, %edi       # imm = 0x40000000
-               	movl	$0x1, %esi
-               	callq	<addr>
-               	cmpq	$0x3ffffffd, %rax       # imm = 0x3FFFFFFD
-               	je	<addr>
-               	movl	$0x9, %eax
                	addq	$0x58, %rsp
                	retq
                	movq	0x30(%rsp), %rax

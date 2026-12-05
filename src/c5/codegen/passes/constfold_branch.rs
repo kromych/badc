@@ -48,11 +48,11 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
             _ => None,
         })
         .collect();
-    for (bidx, block) in func.blocks.iter_mut().enumerate() {
+    for bidx in 0..func.blocks.len() {
         let self_id = bidx as BlockId;
         let mut dropped: alloc::vec::Vec<BlockId> = alloc::vec::Vec::new();
         let nonzero = decisions[bidx];
-        let new_term = match block.terminator {
+        let new_term = match func.blocks[bidx].terminator {
             Terminator::Bz {
                 target,
                 fall_through,
@@ -104,7 +104,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
             _ => None,
         };
         if let Some(t) = new_term {
-            block.terminator = t;
+            func.blocks[bidx].terminator = t;
             for nt in dropped {
                 removed_edges.push((self_id, nt));
             }
@@ -130,7 +130,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
 /// nothing outside them reads, and each phi there that is read takes the
 /// same value over either arm. Returns whether any terminator changed.
 pub(crate) fn fold_converging_arms(func: &mut FunctionSsa) -> bool {
-    use crate::c5::codegen::ssa::reg_alloc::{compute_use_counts, for_each_operand};
+    use crate::c5::codegen::ssa::operands::{compute_use_counts, for_each_operand};
     let block_of = block_index(func);
     let n = func.insts.len();
     // A value read outside its block other than by a phi on an edge out
@@ -152,7 +152,7 @@ pub(crate) fn fold_converging_arms(func: &mut FunctionSsa) -> bool {
     }
     let forwards_to = |s: BlockId| -> Option<BlockId> {
         let block = func.blocks.get(s as usize)?;
-        let (Terminator::Jmp(next) | Terminator::FallThrough(next)) = block.terminator else {
+        let Terminator::Jmp(next) = block.terminator else {
             return None;
         };
         let quiet = block.inst_range.clone().all(|i| {
@@ -173,17 +173,17 @@ pub(crate) fn fold_converging_arms(func: &mut FunctionSsa) -> bool {
         (at, from)
     };
     let uses = compute_use_counts(func);
+    let merges = crate::c5::codegen::ssa::mem2reg::MergeIndex::new(func);
     let agree = |d: BlockId, p: BlockId, q: BlockId| {
-        let income = |incoming: &[(BlockId, crate::c5::ir::ValueId)], e: BlockId| {
-            incoming.iter().find(|&&(x, _)| x == e).map(|&(_, v)| v)
-        };
+        use crate::c5::codegen::ssa::mem2reg::income;
+        let (at_p, at_q) = (merges.position(d, p), merges.position(d, q));
         p == q
             || func.blocks[d as usize]
                 .inst_range
                 .clone()
                 .all(|i| match &func.insts[i as usize] {
                     Inst::Phi { incoming, .. } if uses[i as usize] > 0 => {
-                        match (income(incoming, p), income(incoming, q)) {
+                        match (income(incoming, at_p, p), income(incoming, at_q, q)) {
                             (Some(x), Some(y)) => {
                                 x == y
                                     || fold(&func.insts, x)
@@ -252,7 +252,7 @@ pub(crate) fn fold_converging_arms(func: &mut FunctionSsa) -> bool {
 /// symbol address, a range-settled comparison), so stripping it any
 /// earlier starves them.
 pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
-    use crate::c5::codegen::ssa::reg_alloc::{compute_use_counts, for_each_operand};
+    use crate::c5::codegen::ssa::operands::{compute_use_counts, for_each_operand};
     use crate::c5::ir::{BinOp, LoadKind};
     // `(lhs, negate)` when `v` is an integer zero test of `lhs`;
     // `negate` for the `==` form, which inverts the branch sense.
@@ -276,9 +276,7 @@ pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
             _ => return None,
         };
         let producer = func.insts.get(lhs as usize)?;
-        if crate::c5::codegen::ssa::reg_alloc::produces_fp_result(producer)
-            || matches!(func.f32_values.get(lhs as usize), Some(true))
-        {
+        if crate::c5::codegen::ssa::reg_alloc::produces_fp_result(producer) || func.is_f32(lhs) {
             return None;
         }
         Some((lhs, negate, super::narrow::is_cmp32(&func.cmp32, v)))
@@ -448,7 +446,8 @@ fn narrow_param(func: &FunctionSsa, v: crate::c5::ir::ValueId) -> bool {
 ///
 /// Runs after [`strip_zero_test_conds`], which leaves the low-word test.
 pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> bool {
-    use crate::c5::codegen::ssa::reg_alloc::{compute_use_counts, flags_survive};
+    use crate::c5::codegen::ssa::operands::compute_use_counts;
+    use crate::c5::codegen::ssa::reg_alloc::flags_survive;
     use crate::c5::ir::BinOp;
     let uses = compute_use_counts(func);
     let mut changed = false;
@@ -535,7 +534,7 @@ pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> b
 pub(crate) fn test_decrements(func: &mut FunctionSsa) {
     use crate::c5::codegen::ssa::liveness::{self, AT_END};
     use crate::c5::codegen::ssa::mem2reg::{predecessors, successors};
-    use crate::c5::codegen::ssa::reg_alloc::compute_use_counts;
+    use crate::c5::codegen::ssa::operands::compute_use_counts;
     use crate::c5::codegen::ssa::tape::{self, At, Insertion};
     use crate::c5::ir::{BinOp, NO_VALUE, ValueId};
     let live = compute_use_counts(func);
@@ -738,6 +737,9 @@ mod tests {
 
     fn fresh(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -765,10 +767,11 @@ mod tests {
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; insts.len()].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -780,9 +783,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -797,8 +800,8 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -816,7 +819,6 @@ mod tests {
             start_pc: 0,
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         };
         fresh(
             vec![
@@ -842,7 +844,7 @@ mod tests {
                 ),
                 block(1..2, Terminator::Jmp(3)),
                 block(2..3, Terminator::Jmp(3)),
-                block(3..4, Terminator::Return(ret)),
+                block(3..4, Terminator::Return(Some(ret))),
             ],
         )
     }
@@ -907,7 +909,6 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             }],
         );
         run_one(&mut f);
@@ -926,7 +927,6 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             }],
         );
         run_one(&mut f);
@@ -945,7 +945,6 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             }],
         );
         run_one(&mut f);
@@ -964,7 +963,6 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             }],
         );
         run_one(&mut f);
@@ -988,7 +986,6 @@ mod tests {
                     start_pc: 0,
                     inst_range: 0..1,
                     terminator: Terminator::Jmp(1),
-                    exit_acc: 0,
                 },
                 Block {
                     start_pc: 0,
@@ -998,7 +995,6 @@ mod tests {
                         target: 2,
                         fall_through: 3,
                     },
-                    exit_acc: 1,
                 },
             ],
         );
@@ -1030,25 +1026,21 @@ mod tests {
                         target: 1,
                         fall_through: 2,
                     },
-                    exit_acc: 0,
                 }, // b0
                 Block {
                     start_pc: 0,
                     inst_range: 2..3,
-                    terminator: Terminator::Return(2),
-                    exit_acc: 2,
+                    terminator: Terminator::Return(Some(2)),
                 }, // b1
                 Block {
                     start_pc: 0,
                     inst_range: 1..2,
-                    terminator: Terminator::Return(1),
-                    exit_acc: 1,
+                    terminator: Terminator::Return(Some(1)),
                 }, // b2
                 Block {
                     start_pc: 0,
                     inst_range: 3..3,
                     terminator: Terminator::Jmp(1),
-                    exit_acc: NO_VALUE as ValueId,
                 }, // b3 -> b1
             ],
         );
@@ -1088,7 +1080,6 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 2,
             }],
         );
         run_one(&mut f);
@@ -1107,7 +1098,6 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             }],
         );
         let before = f.blocks[0].terminator;
@@ -1130,7 +1120,6 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             }],
         );
         run_one(&mut f);
@@ -1143,19 +1132,16 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: term,
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
                 inst_range: 2..2,
-                terminator: Terminator::Return(NO_VALUE as ValueId),
-                exit_acc: NO_VALUE as ValueId,
+                terminator: Terminator::Return(None),
             },
             Block {
                 start_pc: 0,
                 inst_range: 2..2,
-                terminator: Terminator::Return(NO_VALUE as ValueId),
-                exit_acc: NO_VALUE as ValueId,
+                terminator: Terminator::Return(None),
             },
         ]
     }
@@ -1243,7 +1229,7 @@ mod tests {
             vec![load(LoadKind::I32), sum, test.clone()],
             zero_test_blocks(term),
         );
-        f.cmp32 = vec![false, false, true];
+        f.cmp32 = vec![false, false, true].into();
         assert!(strip_zero_test_conds(&mut f));
         assert!(matches!(
             f.blocks[0].terminator,
@@ -1254,7 +1240,7 @@ mod tests {
             vec![load(LoadKind::I64), load(LoadKind::I32), test],
             zero_test_blocks(term),
         );
-        g.cmp32 = vec![false, false, false];
+        g.cmp32 = vec![false, false, false].into();
         assert!(strip_zero_test_conds(&mut g));
         assert!(matches!(
             g.blocks[0].terminator,
@@ -1293,7 +1279,7 @@ mod tests {
             };
             let mut f = fresh(vec![load, narrow], zero_test_blocks(term));
             if read_again {
-                f.blocks[1].terminator = Terminator::Return(1);
+                f.blocks[1].terminator = Terminator::Return(Some(1));
             }
             strip_zero_test_conds(&mut f);
             let Terminator::Bz { cond, .. } = f.blocks[0].terminator else {
@@ -1341,9 +1327,9 @@ mod tests {
                 }),
             );
             f.blocks[0].inst_range = 0..3;
-            f.cmp32 = vec![false, false, true];
+            f.cmp32 = vec![false, false, true].into();
             if read_again {
-                f.blocks[1].terminator = Terminator::Return(2);
+                f.blocks[1].terminator = Terminator::Return(Some(2));
             }
             assert!(strip_zero_test_conds(&mut f));
             let Terminator::Bz { cond, .. } = f.blocks[0].terminator else {

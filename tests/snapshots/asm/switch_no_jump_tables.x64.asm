@@ -25,241 +25,95 @@ Disassembly of section .text:
                	int3
                	int3
 
-<dense_signed>:
-               	cmpl	$0xb, %edi
-               	jl	<addr>
-               	cmpl	$0x10, %edi
-               	jl	<addr>
-               	cmpl	$0x12, %edi
-               	jl	<addr>
-               	cmpl	$0x13, %edi
-               	jl	<addr>
-               	cmpl	$0x13, %edi
+<main>:
+               	movl	$0x3, %ecx
+               	jmp	<addr>
+               	incq	%rcx
+               	cmpl	$0x13, %ecx
+               	jg	<addr>
+               	cmpl	$0xf, %ecx
                	je	<addr>
-               	movq	$-0x1, %rax
-               	retq
+               	leaq	-0x2(%rcx), %rax
+               	leaq	-0x3(%rcx), %rdx
+               	cmpl	$0xf, %ecx
+               	cmovlq	%rax, %rdx
+               	cmpl	$0xb, %ecx
+               	jl	<addr>
+               	cmpl	$0x10, %ecx
+               	jl	<addr>
+               	cmpl	$0x12, %ecx
+               	jl	<addr>
+               	nopw	(%rax,%rax)
+               	cmpl	$0x13, %ecx
+               	jl	<addr>
                	movl	$0x10, %eax
-               	retq
+               	cmpl	%edx, %eax
+               	je	<addr>
+               	jmp	<addr>
                	movl	$0xf, %eax
-               	retq
-               	cmpl	$0x11, %edi
+               	jmp	<addr>
+               	nopw	(%rax,%rax)
+               	cmpl	$0x11, %ecx
                	jl	<addr>
                	movl	$0xe, %eax
-               	retq
+               	jmp	<addr>
                	movl	$0xd, %eax
-               	retq
-               	cmpl	$0xd, %edi
+               	jmp	<addr>
+               	cmpl	$0xd, %ecx
                	jl	<addr>
-               	cmpl	$0xe, %edi
+               	nopl	(%rax,%rax)
+               	cmpl	$0xe, %ecx
                	jl	<addr>
-               	cmpl	$0xe, %edi
-               	jne	<addr>
-               	movl	$0xc, %eax
-               	retq
-               	movl	$0xb, %eax
-               	retq
-               	cmpl	$0xc, %edi
-               	jl	<addr>
-               	movl	$0xa, %eax
-               	retq
-               	movl	$0x9, %eax
-               	retq
-               	cmpl	$0x7, %edi
-               	jl	<addr>
-               	cmpl	$0x9, %edi
-               	jl	<addr>
-               	cmpl	$0xa, %edi
-               	jl	<addr>
-               	movl	$0x8, %eax
-               	retq
-               	movl	$0x7, %eax
-               	retq
-               	cmpl	$0x8, %edi
-               	jl	<addr>
-               	movl	$0x6, %eax
-               	retq
-               	movl	$0x5, %eax
-               	retq
-               	cmpl	$0x5, %edi
-               	jl	<addr>
-               	cmpl	$0x6, %edi
-               	jl	<addr>
-               	movl	$0x4, %eax
-               	retq
-               	movl	$0x3, %eax
-               	retq
-               	cmpl	$0x4, %edi
-               	jl	<addr>
-               	movl	$0x2, %eax
-               	retq
-               	cmpl	$0x3, %edi
-               	jne	<addr>
-               	movl	$0x1, %eax
-               	retq
-
-<fallthrough_sum>:
-               	xorl	%eax, %eax
-               	cmpl	$0x4, %edi
-               	jl	<addr>
-               	cmpl	$0x6, %edi
-               	jl	<addr>
-               	cmpl	$0x7, %edi
-               	jl	<addr>
-               	cmpl	$0x7, %edi
+               	cmpl	$0xe, %ecx
                	je	<addr>
                	movq	$-0x1, %rax
-               	retq
-               	addq	$0x80, %rax
                	jmp	<addr>
-               	addq	$0x40, %rax
+               	movl	$0xc, %eax
                	jmp	<addr>
-               	cmpl	$0x5, %edi
+               	movl	$0xb, %eax
+               	jmp	<addr>
+               	cmpl	$0xc, %ecx
                	jl	<addr>
-               	addq	$0x20, %rax
+               	movl	$0xa, %eax
                	jmp	<addr>
-               	addq	$0x10, %rax
+               	movl	$0x9, %eax
+               	nopl	(%rax,%rax)
                	jmp	<addr>
-               	cmpl	$0x2, %edi
+               	cmpl	$0x7, %ecx
                	jl	<addr>
-               	cmpl	$0x3, %edi
+               	cmpl	$0x9, %ecx
                	jl	<addr>
-               	addq	$0x8, %rax
+               	cmpl	$0xa, %ecx
+               	jl	<addr>
+               	movl	$0x8, %eax
                	jmp	<addr>
-               	addq	$0x4, %rax
+               	movl	$0x7, %eax
                	jmp	<addr>
-               	movl	$0x1, %ecx
-               	cmpl	$0x1, %edi
-               	cmovgeq	%rax, %rcx
-               	leaq	0x2(%rcx), %rax
+               	cmpl	$0x8, %ecx
+               	jl	<addr>
+               	movl	$0x6, %eax
                	jmp	<addr>
-
-<main>:
-               	pushq	%rax
-               	pushq	%r12
-               	pushq	%rbx
-               	movl	$0x3, %ebx
+               	movl	$0x5, %eax
+               	nopl	(%rax)
                	jmp	<addr>
-               	incq	%rbx
-               	cmpl	$0x13, %ebx
-               	jg	<addr>
-               	cmpl	$0xf, %ebx
-               	je	<addr>
-               	leaq	-0x2(%rbx), %rax
-               	leaq	-0x3(%rbx), %rcx
-               	cmpl	$0xf, %ebx
-               	movq	%rcx, %r12
-               	cmovlq	%rax, %r12
-               	movq	%rbx, %rdi
-               	callq	<addr>
-               	cmpl	%r12d, %eax
+               	cmpl	$0x5, %ecx
+               	jl	<addr>
+               	cmpl	$0x6, %ecx
+               	jl	<addr>
+               	movl	$0x4, %eax
+               	jmp	<addr>
+               	movl	$0x3, %eax
+               	nop
+               	jmp	<addr>
+               	cmpl	$0x4, %ecx
+               	jl	<addr>
+               	movl	$0x2, %eax
+               	jmp	<addr>
+               	movl	$0x1, %eax
+               	nopl	(%rax)
+               	cmpl	%edx, %eax
                	je	<addr>
                	movl	$0x1, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
-               	retq
-               	movl	$0xf, %edi
-               	callq	<addr>
-               	cmpl	$-0x1, %eax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
-               	retq
-               	movl	$0x2, %edi
-               	callq	<addr>
-               	cmpl	$-0x1, %eax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
-               	retq
-               	movl	$0x14, %edi
-               	callq	<addr>
-               	cmpl	$-0x1, %eax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
-               	retq
-               	movq	$-0x1, %rdi
-               	callq	<addr>
-               	cmpl	$-0x1, %eax
-               	je	<addr>
-               	movl	$0x5, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
-               	retq
-               	movq	$-0x80000000, %rdi      # imm = 0x80000000
-               	callq	<addr>
-               	cmpl	$-0x1, %eax
-               	je	<addr>
-               	movl	$0x6, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
-               	retq
-               	movl	$0x7fffffff, %edi       # imm = 0x7FFFFFFF
-               	callq	<addr>
-               	cmpl	$-0x1, %eax
-               	je	<addr>
-               	movl	$0x7, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
-               	retq
-               	xorl	%edi, %edi
-               	callq	<addr>
-               	cmpl	$0xff, %eax
-               	je	<addr>
-               	movl	$0xf, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
-               	retq
-               	movl	$0x1, %edi
-               	callq	<addr>
-               	cmpl	$0xfe, %eax
-               	jne	<addr>
-               	movl	$0x2, %edi
-               	callq	<addr>
-               	cmpl	$0xfc, %eax
-               	jne	<addr>
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	cmpl	$0xf8, %eax
-               	jne	<addr>
-               	movl	$0x4, %edi
-               	callq	<addr>
-               	cmpl	$0xf0, %eax
-               	jne	<addr>
-               	movl	$0x5, %edi
-               	callq	<addr>
-               	cmpl	$0xe0, %eax
-               	jne	<addr>
-               	movl	$0x6, %edi
-               	callq	<addr>
-               	cmpl	$0xc0, %eax
-               	jne	<addr>
-               	movl	$0x7, %edi
-               	callq	<addr>
-               	cmpl	$0x80, %eax
-               	jne	<addr>
-               	movl	$0x8, %edi
-               	callq	<addr>
-               	cmpl	$-0x1, %eax
-               	je	<addr>
-               	movl	$0x10, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
                	retq
                	xorl	%eax, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
                	retq

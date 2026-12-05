@@ -56,7 +56,7 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	q0, [x0]
-               	mov	s1, v0.s[0]
+               	fmov	s1, s0
                	fmov	s2, #1.50000000
                	fcmp	s1, s2
                	b.ne	<addr>
@@ -83,7 +83,7 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	ldr	q0, [x0]
                	fmov	d1, #0.50000000
-               	mov	s2, v0.s[0]
+               	fmov	s2, s0
                	mov	x16, #0x42c80000        // =1120403456
                	fmov	s3, w16
                	mov	s0, v0.s[3]

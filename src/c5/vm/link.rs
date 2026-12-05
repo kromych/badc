@@ -221,7 +221,7 @@ fn pull_members(
             .cloned(),
     );
     let mut units = alloc::vec![user];
-    if undefined.is_empty() {
+    if undefined.is_empty() && !sources.has_extra_programs() {
         return Ok(units);
     }
     let members = sources.members()?;
@@ -328,7 +328,15 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
         }
     };
     let tls_block = (data as usize).next_multiple_of(tls_align);
-    let mut image = alloc::vec![0u8; tls_block + tls as usize];
+    let image_len = tls_block + tls as usize;
+    let mut image = crate::c5::zeroed_bytes(image_len).ok_or_else(|| {
+        C5Error::hard(
+            crate::c5::diag::Code::LIMIT,
+            alloc::format!(
+                "the program's static storage is {image_len} bytes, more than this run can hold"
+            ),
+        )
+    })?;
     let stdio = ssa::reserve_stdio(&mut image);
     let mut out = Linked {
         funcs: Vec::new(),
@@ -425,7 +433,7 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
                     Inst::TlsAddr(off) => *off += b.tls as i64,
                     Inst::ParentLocalAddr { parent, .. } => *parent += b.pc,
                     Inst::CallExt { binding_idx, .. } => *binding_idx += b.binding,
-                    Inst::ImmExtCode(idx) | Inst::TailExt(idx) => *idx += b.binding,
+                    Inst::ImmExtCode(idx) => *idx += b.binding,
                     _ => {}
                 }
             }

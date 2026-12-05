@@ -66,34 +66,6 @@ Disassembly of section .text:
                	jb	<addr>
                	retq
 
-<scalar_int>:
-               	xorl	%eax, %eax
-               	retq
-
-<scalar_short>:
-               	xorl	%eax, %eax
-               	retq
-
-<scalar_char>:
-               	xorl	%eax, %eax
-               	retq
-
-<scalar_long>:
-               	xorl	%eax, %eax
-               	retq
-
-<scalar_ptr>:
-               	xorl	%eax, %eax
-               	retq
-
-<scalar_double>:
-               	xorl	%eax, %eax
-               	retq
-
-<scalar_float>:
-               	xorl	%eax, %eax
-               	retq
-
 <scalar_long_double>:
                	subq	$0x18, %rsp
                	leaq	(%rsp), %rdi
@@ -112,10 +84,6 @@ Disassembly of section .text:
                	movl	$0x10, %esi
                	callq	<addr>
                	addq	$0x18, %rsp
-               	retq
-
-<array_sum>:
-               	xorl	%eax, %eax
                	retq
 
 <array_bytes>:
@@ -183,8 +151,7 @@ Disassembly of section .text:
                	pushq	%rbp
                	movq	%rsp, %rbp
                	subq	$0x10, %rsp
-               	movslq	%edi, %rsi
-               	shlq	$0x3, %rsi
+               	movl	$0x128, %esi            # imm = 0x128
                	movq	%rsi, %r11
                	addq	$0xf, %r11
                	andq	$-0x10, %r11
@@ -198,9 +165,7 @@ Disassembly of section .text:
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%rdi, %rsp
-               	leaq	0x7(%rsi), %rax
-               	andq	$-0x8, %rax
-               	leaq	(%rdi,%rax), %rcx
+               	leaq	0x128(%rdi), %rcx
                	movq	%rdi, %rax
                	cmpq	%rcx, %rax
                	jae	<addr>
@@ -243,26 +208,15 @@ Disassembly of section .text:
                	leave
                	retq
 
-<loop_block>:
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	testl	%ecx, %ecx
-               	cmoveq	%rax, %rax
-               	incq	%rcx
-               	cmpl	$0x2, %ecx
-               	jl	<addr>
-               	retq
-
-<addressed_int>:
-               	xorl	%eax, %eax
-               	retq
-
-<opted_out>:
-               	xorl	%eax, %eax
-               	retq
-
 <main>:
                	pushq	%rbx
+               	callq	<addr>
+               	callq	<addr>
+               	callq	<addr>
+               	callq	<addr>
+               	callq	<addr>
+               	callq	<addr>
+               	callq	<addr>
                	callq	<addr>
                	callq	<addr>
                	movq	%rax, %rbx
@@ -270,29 +224,6 @@ Disassembly of section .text:
                	callq	<addr>
                	addq	%rax, %rbx
                	callq	<addr>
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	callq	<addr>
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	callq	<addr>
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	callq	<addr>
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	callq	<addr>
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	callq	<addr>
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	callq	<addr>
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	callq	<addr>
-               	callq	<addr>
-               	addq	%rax, %rbx
                	callq	<addr>
                	callq	<addr>
                	addq	%rax, %rbx
@@ -314,21 +245,11 @@ Disassembly of section .text:
                	callq	<addr>
                	addq	%rax, %rbx
                	callq	<addr>
-               	xorl	%edi, %edi
-               	callq	<addr>
-               	addq	%rax, %rbx
                	callq	<addr>
                	callq	<addr>
-               	addq	%rax, %rbx
                	callq	<addr>
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	callq	<addr>
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	addq	%rbx, %rax
-               	movl	$0x64, %ecx
-               	cmpl	$0x64, %eax
-               	cmovgq	%rcx, %rax
+               	movl	$0x64, %eax
+               	cmpl	$0x64, %ebx
+               	cmovleq	%rbx, %rax
                	popq	%rbx
                	retq

@@ -550,11 +550,22 @@ mod rows {
         }
     }
 
+    /// A rendered listing and, per line of its text, the source position
+    /// (`Program::source_files` index, line) of the instruction the line
+    /// shows.
+    pub(crate) struct Rendered {
+        pub(crate) text: String,
+        pub(crate) sources: Vec<Option<(u32, u32)>>,
+    }
+
     /// The listing of a unit's text: each function's instructions with
     /// their offsets, bytes and text, the blocks' labels, and data the unit
     /// placed in the text as directives. A byte no row describes prints as
-    /// `.byte` marked `# no text`.
-    pub(crate) fn render(listing: &Listing, program: &Program, build: &Build) -> String {
+    /// `.byte` marked `# no text`. An instruction takes the source position
+    /// of the last line row at or before it in its function, and one ahead
+    /// of every row, the prologue, takes the function's first row, as the
+    /// DWARF line program places them; directives and padding take none.
+    pub(crate) fn render(listing: &Listing, program: &Program, build: &Build) -> Rendered {
         use crate::c5::token::Token;
         let bytes = listing.text.as_deref().unwrap_or(&build.text);
         let entries: BTreeMap<usize, &str> = (build.func_ent_pcs.iter().zip(&build.func_names))
@@ -644,7 +655,27 @@ mod rows {
             Some((from, _, name, base)) => (name.as_str(), at - from + base),
             None => (".text", at),
         };
+        let line_rows = &build.ssa_line_rows;
+        let source_at = |at: usize| {
+            let f = func_at.partition_point(|&e| e <= at).checked_sub(1)?;
+            let (start, stop) = (
+                func_at[f],
+                func_at.get(f + 1).copied().unwrap_or(usize::MAX),
+            );
+            let k = line_rows.partition_point(|r| r.0 <= at);
+            let mut before = line_rows[..k].iter().rev().take_while(|r| r.0 >= start);
+            let mut after = line_rows[k..].iter().take_while(|r| r.0 < stop);
+            let row = before
+                .find(|r| r.1 != 0)
+                .or_else(|| after.find(|r| r.1 != 0))?;
+            Some((row.2, row.1))
+        };
         let mut out = String::new();
+        let mut sources = Vec::new();
+        let mut line = |out: &mut String, text: core::fmt::Arguments<'_>, at| {
+            let _ = writeln!(out, "{text}");
+            sources.push(at);
+        };
         let mut section = "";
         let mut rows = listing.rows.iter().peekable();
         let mut at = 0;
@@ -653,13 +684,14 @@ mod rows {
         while at < end {
             let (s, offset) = place(at);
             if s != section {
-                let _ = writeln!(out, "\t.section\t{s}");
+                line(&mut out, format_args!("\t.section\t{s}"), None);
                 section = s;
             }
             if let Some(name) = names.entries.get(&at) {
-                let _ = writeln!(out, "\n{name}:");
+                line(&mut out, format_args!(""), None);
+                line(&mut out, format_args!("{name}:"), None);
             } else if let Some(label) = names.labels.get(&at) {
-                let _ = writeln!(out, "{label}:");
+                line(&mut out, format_args!("{label}:"), None);
             }
             while rows.peek().is_some_and(|r| r.at < at) {
                 rows.next();
@@ -695,26 +727,29 @@ mod rows {
                     None => (at + 1, format!(".byte\t{:#x}\t# no text", bytes[at])),
                 },
             };
-            let _ = write!(out, "{offset:>8x}:  ");
-            let mut col = 0;
+            let mut row = format!("{offset:>8x}:  ");
             if listing.words && to - at == 4 && !text.starts_with('.') {
                 let w =
                     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-                let _ = write!(out, "{w:08x} ");
-                col = 9;
+                let _ = write!(row, "{w:08x} ");
             } else {
                 for b in &bytes[at..to] {
-                    let _ = write!(out, "{b:02x} ");
-                    col += 3;
+                    let _ = write!(row, "{b:02x} ");
                 }
             }
-            for _ in col..30 {
-                out.push(' ');
+            while row.len() < 41 {
+                row.push(' ');
             }
-            let _ = writeln!(out, " {}", operands_tabbed(text));
+            let code = !text.starts_with('.') && !text.starts_with("nop");
+            let src = code.then(|| source_at(at)).flatten();
+            line(
+                &mut out,
+                format_args!("{row} {}", operands_tabbed(text)),
+                src,
+            );
             at = to;
         }
-        out
+        Rendered { text: out, sources }
     }
 
     #[cfg(test)]

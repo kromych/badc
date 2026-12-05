@@ -44,23 +44,24 @@
 //!
 //! The pass always coalesces the whole movable frame (declared locals
 //! included) so the emitted machine code is independent of whether debug
-//! info is requested. `run` returns, per function, a map from each original
-//! movable slot offset to its post-coalesce classification, which the DWARF
-//! emitter consumes: an EXCLUSIVE slot (the new offset backs exactly one
-//! original slot) carries `Some(new_off)` and its location is rewritten to
-//! the new offset; a SHARED slot (the new offset backs disjoint-lifetime
-//! storage) carries `None` and its location is dropped, since no single
-//! frame address holds it for the whole scope.
+//! info is requested. `run` returns, per function, where each original
+//! movable slot went ([`Moves`]), which the DWARF emitter consumes: an
+//! EXCLUSIVE slot (the new offset backs exactly one original slot) carries
+//! `Some(new_off)` and its location is rewritten to the new offset; a
+//! SHARED slot (the new offset backs disjoint-lifetime storage) carries
+//! `None` and its location is dropped, since no single frame address holds
+//! it for the whole scope.
 
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, RegionMember, ValueId};
 use super::mem2reg::SuccGraph;
+use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-/// Per-function map from an original movable slot offset to its
-/// post-coalesce DWARF classification (`Some(new_off)` = exclusive,
-/// `None` = shared), keyed by the function's `ent_pc`.
-pub(crate) type CoalesceDwarf = BTreeMap<usize, BTreeMap<i64, Option<i64>>>;
+/// Where each function's original movable slots went, by its `ent_pc`:
+/// the post-coalesce DWARF classification of a slot is `Some(new_off)`
+/// (exclusive) or `None` (shared).
+pub(crate) type CoalesceDwarf = BTreeMap<usize, Moves<Option<i64>>>;
 
 /// `compact` (the -O post-inline mode) repacks the frame even when fewer
 /// than two slots can share: slots whose every access mem2reg promoted or
@@ -122,10 +123,6 @@ impl Escapes {
     fn insert(&mut self, pc: u32, base: i64) {
         self.bases.insert(base);
         self.at.push((pc, base));
-    }
-
-    fn contains(&self, base: &i64) -> bool {
-        self.bases.contains(base)
     }
 }
 
@@ -246,487 +243,327 @@ const END: u8 = 8;
 /// The address flows where this pass does not follow, until the end marker.
 const ESCAPE: u8 = 16;
 
-fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64, Option<i64>> {
-    // A returns-twice call (setjmp family / vfork) re-enters the frame after
-    // the first-return path ran, and stack-pointer asm (longjmp / stack-switch
-    // idioms) parks an activation the CFG does not model. Live ranges from
-    // ordinary liveness do not bound slot lifetime in either case (C99
-    // 7.13.2.1p3), so no two slots may share storage -- the same rule the
-    // register allocator applies to spill slots. Sharing is what liveness
-    // justifies; keeping a slot no instruction and no `FunctionSsa` field
-    // names is not, so such a function still drops its unreferenced slots and
-    // renumbers the survivors one-to-one below.
-    let dedicated = !shares_storage(f);
-    // A non-negative `synthetic_base` marks a walker-built function, one
-    // with no declared locals included; hand-built SSA (sys-trampolines)
-    // carries -1 and is left alone -- its slot model is not the walker's.
-    let synth_base = f.synthetic_base;
-    let total = f.locals;
-    if synth_base < 0 || total <= 0 {
-        return BTreeMap::new();
-    }
-    // The whole movable frame is coalesced; a slot at offset 0 is not movable.
-    let floor = 0;
-    if total <= floor {
-        return BTreeMap::new();
-    }
-    let movable = |off: i64| off < 0 && -off > floor && -off <= total;
+/// What the use scan finds: each base's byte extent from its constant
+/// accesses, the group events by pc (`raw_events`, a direct slot event
+/// carrying its cell offset until groups form), and each
+/// `Inst::LifetimeEnd` as `(pc, base)` in tape order.
+struct UseScan {
+    extent: BTreeMap<i64, i64>,
+    raw_events: Vec<(u32, i64, u8)>,
+    end_events: Vec<(u32, i64)>,
+}
 
-    // A dynamic-sp function (alloca / VLA) coalesces like any other: the
-    // runtime allocations are sp-carved below the frame, disjoint from the
-    // fp-relative locals, and a pointer into them resolves to no slot base.
-    // The alloca-top slot named by `AllocaInit` is reserved with the
-    // prologue-written slots below.
-    let alloca_top = f
-        .insts
-        .iter()
-        .find_map(|i| match i {
-            Inst::AllocaInit(off) if *off < 0 => Some(*off),
-            _ => None,
-        })
-        .unwrap_or(0);
-
-    // Instructions covered by a block: the emitted tape. Branch folding
-    // deletes blocks but leaves their instructions in `insts`; an access
-    // reachable through no block never executes and must not reserve or
-    // keep a slot.
-    let mut in_block = alloc::vec![false; f.insts.len()];
-    for blk in &f.blocks {
-        for pc in blk.inst_range.clone() {
-            if let Some(b) = in_block.get_mut(pc as usize) {
-                *b = true;
-            }
-        }
-    }
-
-    let ni = f.insts.len();
-    let mut state = alloc::vec![0u8; ni];
-    let mut memo = alloc::vec![Ref::Other; ni];
-    let mut escaped = Escapes::default();
-    // Slots no lifetime bound may unpin: a volatile object must keep its
-    // own storage across the control transfers the CFG does not model
-    // (C99 5.1.2.3p2).
-    let mut sole: BTreeSet<i64> = BTreeSet::new();
-    for v in 0..ni {
-        resolve(
-            &f.insts,
-            v as ValueId,
-            &movable,
-            &mut state,
-            &mut memo,
-            &mut escaped,
-        );
-    }
-    let refs = memo;
+/// Use scan: classify every reference to a resolved address, extending
+/// each base's byte extent from constant-offset accesses (a parser
+/// temporary -- a struct call result, a compound literal -- carries no
+/// recorded size) and collecting per-instruction group events. Anything
+/// outside the whitelist escapes the base. A variable-offset access
+/// stays inside its object (C99 6.5.6p8), so it is admitted only for a
+/// base whose size is recorded; an unrecorded base gives it no bound.
+fn use_scan(
+    f: &FunctionSsa,
+    (in_block, refs, recorded): (&[bool], &[Ref], &BTreeMap<i64, i64>),
+    movable: &impl Fn(i64) -> bool,
+    (escaped, sole): (&mut Escapes, &mut BTreeSet<i64>),
+) -> UseScan {
     let base_of = |v: ValueId| match refs.get(v as usize) {
         Some(Ref::Ptr(b, o)) => Some((*b, *o)),
         _ => None,
     };
-
-    // Recorded object sizes: declared aggregates and struct-by-value
-    // parameter copies (seeded from the parser) plus synthetic aggregates
-    // (`alloc_synthetic_struct`). Pooled inline regions overlay different
-    // callees' objects at one base, so the max size bounds every access.
-    let mut recorded: BTreeMap<i64, i64> = BTreeMap::new();
-    for &(base, cells) in &f.multi_cell_slots {
-        if movable(base) && cells >= 1 {
-            let e = recorded.entry(base).or_insert(0);
-            *e = (*e).max(cells);
-        }
-    }
-
-    // Use scan: classify every reference to a resolved address, extending
-    // each base's byte extent from constant-offset accesses (a parser
-    // temporary -- a struct call result, a compound literal -- carries no
-    // recorded size) and collecting per-instruction group events. Anything
-    // outside the whitelist escapes the base. A variable-offset access
-    // stays inside its object (C99 6.5.6p8), so it is admitted only for a
-    // base whose size is recorded; an unrecorded base gives it no bound.
     let mut extent: BTreeMap<i64, i64> = BTreeMap::new();
-    // (pc, base_or_slot, kind); direct slot events carry the cell offset
-    // and are mapped to their group after group formation.
     let mut raw_events: Vec<(u32, i64, u8)> = Vec::new();
-    // (pc, base) per `Inst::LifetimeEnd`, in tape order.
     let mut end_events: Vec<(u32, i64)> = Vec::new();
-    {
-        // Constant access at `base+off..+width`: extend the extent; a range
-        // reaching below the base leaves the object and escapes it.
-        let touch = |extent: &mut BTreeMap<i64, i64>,
-                     escaped: &mut Escapes,
-                     pc: u32,
-                     base: i64,
-                     off: Option<i64>,
-                     width: i64| {
-            match off {
-                Some(o) if o >= 0 => {
-                    let e = extent.entry(base).or_insert(0);
-                    *e = (*e).max(o + width);
+    // Constant access at `base+off..+width`: extend the extent; a range
+    // reaching below the base leaves the object and escapes it.
+    let touch = |extent: &mut BTreeMap<i64, i64>,
+                 escaped: &mut Escapes,
+                 pc: u32,
+                 base: i64,
+                 off: Option<i64>,
+                 width: i64| {
+        match off {
+            Some(o) if o >= 0 => {
+                let e = extent.entry(base).or_insert(0);
+                *e = (*e).max(o + width);
+                true
+            }
+            Some(_) => {
+                escaped.insert(pc, base);
+                false
+            }
+            None => {
+                if recorded.contains_key(&base) {
                     true
-                }
-                Some(_) => {
+                } else {
                     escaped.insert(pc, base);
                     false
                 }
-                None => {
-                    if recorded.contains_key(&base) {
-                        true
-                    } else {
-                        escaped.insert(pc, base);
-                        false
-                    }
-                }
             }
-        };
-        for (i, inst) in f.insts.iter().enumerate().filter(|(i, _)| in_block[*i]) {
-            let pc = i as u32;
-            match inst {
-                // Address arithmetic and copies already consumed by `resolve`.
-                Inst::Copy { is_fp: false, .. }
-                | Inst::BinopI {
-                    op: BinOp::Add | BinOp::Sub,
-                    ..
-                }
-                | Inst::Binop {
-                    op: BinOp::Add | BinOp::Sub,
-                    ..
-                } => {}
-                // A pointer comparison reads no memory and its result
-                // carries no reconstructible address (C99 6.5.8), but it
-                // observes the object's identity: two objects whose
-                // addresses are compared must both hold their storage at
-                // that point (C99 6.5.9p6), so each operand's object is
-                // in use there.
-                Inst::Binop {
-                    op:
-                        BinOp::Eq
-                        | BinOp::Ne
-                        | BinOp::Lt
-                        | BinOp::Gt
-                        | BinOp::Le
-                        | BinOp::Ge
-                        | BinOp::Ult
-                        | BinOp::Ugt
-                        | BinOp::Ule
-                        | BinOp::Uge,
-                    lhs,
-                    rhs,
-                } => {
-                    for v in [*lhs, *rhs] {
-                        if let Some((base, _)) = base_of(v) {
-                            raw_events.push((pc, base, READ));
-                        }
-                    }
-                }
-                Inst::Load {
-                    addr,
-                    disp,
-                    kind,
-                    volatile,
-                    ..
-                } => {
-                    if let Some((base, off)) = base_of(*addr) {
-                        // A volatile object must keep its own storage across
-                        // control transfers the CFG does not model.
-                        if *volatile {
-                            sole.insert(base);
-                        } else if touch(
-                            &mut extent,
-                            &mut escaped,
-                            pc,
-                            base,
-                            off.map(|o| o + *disp as i64),
-                            load_width(*kind),
-                        ) {
-                            raw_events.push((pc, base, READ));
-                        }
-                    }
-                }
-                Inst::Store {
-                    addr,
-                    disp,
-                    value,
-                    kind,
-                    volatile,
-                    ..
-                } => {
-                    if let Some((base, off)) = base_of(*addr) {
-                        if *volatile {
-                            sole.insert(base);
-                        } else if touch(
-                            &mut extent,
-                            &mut escaped,
-                            pc,
-                            base,
-                            off.map(|o| o + *disp as i64),
-                            store_width(*kind),
-                        ) {
-                            raw_events.push((pc, base, WRITE));
-                        }
-                    }
-                    // A stored address flows to memory this pass does not
-                    // follow.
-                    if let Some((base, _)) = base_of(*value) {
-                        escaped.insert(pc, base);
-                    }
-                }
-                Inst::Mzero { dst, size, .. } => {
-                    if let Some((base, off)) = base_of(*dst) {
-                        if off.is_some() && touch(&mut extent, &mut escaped, pc, base, off, *size) {
-                            raw_events.push((pc, base, WRITE));
-                        } else if off.is_none() {
-                            escaped.insert(pc, base);
-                        }
-                    }
-                }
-                Inst::Mcpy { dst, src, size, .. } => {
-                    if let Some((base, off)) = base_of(*dst) {
-                        // A variable-offset block write has no field bound;
-                        // decline it rather than trust the recorded size.
-                        if off.is_some() && touch(&mut extent, &mut escaped, pc, base, off, *size) {
-                            raw_events.push((pc, base, WRITE));
-                        } else if off.is_none() {
-                            escaped.insert(pc, base);
-                        }
-                    }
-                    if let Some((base, off)) = base_of(*src) {
-                        if off.is_some() && touch(&mut extent, &mut escaped, pc, base, off, *size) {
-                            raw_events.push((pc, base, READ));
-                        } else if off.is_none() {
-                            escaped.insert(pc, base);
-                        }
-                    }
-                }
-                Inst::Call {
-                    args,
-                    arg_aggs,
-                    ret_agg,
-                    ret_slot_local,
-                    ..
-                }
-                | Inst::CallIndirect {
-                    args,
-                    arg_aggs,
-                    ret_agg,
-                    ret_slot_local,
-                    ..
-                }
-                | Inst::CallExt {
-                    args,
-                    arg_aggs,
-                    ret_agg,
-                    ret_slot_local,
-                    ..
-                } => {
-                    for (k, &a) in args.iter().enumerate() {
-                        let Some((base, off)) = base_of(a) else {
-                            continue;
-                        };
-                        // The out-pointer of an aggregate return outside the
-                        // host ABI addresses the recorded result temporary the
-                        // callee writes whole, bounded by the call as the host
-                        // ABI's result slot is below.
-                        if k == 0
-                            && ret_agg.is_none()
-                            && base == *ret_slot_local
-                            && off == Some(0)
-                            && let Some(&cells) = recorded.get(&base)
-                        {
-                            if touch(&mut extent, &mut escaped, pc, base, off, cells * 8) {
-                                raw_events.push((pc, base, WRITE));
-                            }
-                            continue;
-                        }
-                        // A by-value aggregate argument is read (and, on the
-                        // memory-passed ABIs, scratched) during the call and
-                        // the callee's copy dies at its return, so the call
-                        // is a bounded access. A plain pointer argument the
-                        // callee may retain escapes.
-                        match arg_aggs.get(k).copied().flatten() {
-                            Some(ai) if off.is_some() => {
-                                let size = f
-                                    .agg_descs
-                                    .get(ai as usize)
-                                    .map(|d| d.size as i64)
-                                    .unwrap_or(0);
-                                if touch(&mut extent, &mut escaped, pc, base, off, size) {
-                                    raw_events.push((pc, base, READ | WRITE));
-                                }
-                            }
-                            _ => {
-                                escaped.insert(pc, base);
-                            }
-                        }
-                    }
-                    if let Inst::CallIndirect { target, .. } = inst
-                        && let Some((base, _)) = base_of(*target)
-                    {
-                        escaped.insert(pc, base);
-                    }
-                    // An aggregate return writes its whole result through
-                    // the out-pointer; the pointer is emit-internal (never a
-                    // C-level lvalue address), so the call bounds it.
-                    if let Some(ai) = ret_agg
-                        && movable(*ret_slot_local)
-                        && let Some(d) = f.agg_descs.get(*ai as usize)
-                    {
-                        let e = extent.entry(*ret_slot_local).or_insert(0);
-                        *e = (*e).max(d.size as i64);
-                        raw_events.push((pc, *ret_slot_local, WRITE));
-                    }
-                }
-                Inst::LocalAddr(base) if movable(*base) => {
-                    raw_events.push((pc, *base, START));
-                }
-                // The front end states where the object's lifetime ends.
-                // Whether the group takes it as an event is decided once
-                // the groups are formed, below.
-                Inst::LifetimeEnd(off) if movable(*off) => {
-                    end_events.push((pc, *off));
-                }
-                Inst::LoadLocal { off, volatile, .. } if movable(*off) => {
-                    raw_events.push((pc, *off, READ));
-                    if *volatile {
-                        sole.insert(*off);
-                    }
-                }
-                Inst::StoreLocal {
-                    off,
-                    value,
-                    volatile,
-                    ..
-                } if movable(*off) => {
-                    raw_events.push((pc, *off, WRITE));
-                    if *volatile {
-                        sole.insert(*off);
-                    }
-                    if let Some((base, _)) = base_of(*value) {
-                        escaped.insert(pc, base);
-                    }
-                }
-                other => {
-                    // Everything else -- asm, atomics, intrinsics, phis,
-                    // segment accesses, non-address arithmetic -- launders
-                    // or retains the address.
-                    super::reg_alloc::for_each_operand(other, |v| {
-                        if let Some((base, _)) = base_of(v) {
-                            escaped.insert(pc, base);
-                        }
-                    });
-                }
-            }
-        }
-    }
-    // An address reaching a terminator escapes, at the end of its block.
-    let mut term_escapes: Vec<(usize, i64)> = Vec::new();
-    for (b, blk) in f.blocks.iter().enumerate() {
-        let mut t = blk.terminator;
-        t.for_each_operand_mut(|v| {
-            if let Some((base, _)) = base_of(*v) {
-                escaped.bases.insert(base);
-                term_escapes.push((b, base));
-            }
-        });
-    }
-    for &(pc, base) in &escaped.at {
-        raw_events.push((pc, base, ESCAPE));
-    }
-    // Group formation: one cell interval per address-reached object, from
-    // the recorded sizes, the derived extents, and a one-cell interval per
-    // bare taken address. Overlapping intervals merge (pooled inline
-    // regions overlay objects at one base); adjacent distinct objects stay
-    // distinct so they can share.
-    let mut ranges: Vec<(i64, i64)> = Vec::new();
-    for (&base, &cells) in &recorded {
-        ranges.push((base, base + cells - 1));
-    }
-    for (&base, &bytes) in &extent {
-        ranges.push((base, base + (bytes + 7) / 8 - 1));
-    }
-    for r in refs.iter() {
-        if let Ref::Ptr(b, _) = r {
-            ranges.push((*b, *b));
-        }
-    }
-    ranges.retain(|&(lo, _)| movable(lo));
-    for r in &mut ranges {
-        r.1 = r.1.min(-1 - floor);
-    }
-    ranges.sort_unstable();
-    let mut groups: Vec<(i64, i64)> = Vec::new();
-    for (lo, hi) in ranges {
-        match groups.last_mut() {
-            Some(g) if lo <= g.1 => g.1 = g.1.max(hi),
-            _ => groups.push((lo, hi)),
-        }
-    }
-    let group_of = |off: i64| -> Option<usize> {
-        match groups.binary_search_by(|g| g.0.cmp(&off)) {
-            Ok(i) => Some(i),
-            Err(i) => (i > 0 && groups[i - 1].1 >= off).then(|| i - 1),
         }
     };
-    let mut agg_cells: BTreeSet<i64> = BTreeSet::new();
-    for &(lo, hi) in &groups {
-        for off in lo..=hi {
-            agg_cells.insert(off);
-        }
-    }
-
-    // Slots the emit reaches only through a `FunctionSsa` field, never an
-    // instruction: the prologue stores of the indirect-result pointer, of a
-    // narrow float parameter, and of a by-value aggregate parameter all
-    // land here, so their lifetime starts at entry, as a filter funclet's
-    // access does.
-    let mut field_slots: BTreeSet<i64> = BTreeSet::new();
-    if movable(f.indirect_result_slot) {
-        field_slots.insert(f.indirect_result_slot);
-    }
-    for &s in f.param_local_slots.iter().chain(&f.funclet_slots) {
-        if movable(s) {
-            field_slots.insert(s);
-        }
-    }
-    // The alloca-top slot stays dedicated. Its `AllocaInit` operand is a
-    // positive slot index the emit reads only as a dynamic-sp flag, so it
-    // is not renumbered.
-    if movable(alloca_top) {
-        field_slots.insert(alloca_top);
-    }
-    // An over-aligned region member's storage is its region block, so its
-    // cells here hold nothing: a group that is exactly a member's cells is
-    // keyed past the storage below, and shares only with other members. A
-    // group reaching past a member's cells stays ordinary storage.
-    let region_slots: BTreeSet<i64> = f.over_aligned.iter().map(|m| m.slot).collect();
-    let region_cells: BTreeMap<i64, i64> = f
-        .over_aligned
-        .iter()
-        .map(|m| (m.slot, (m.size + 7) / 8))
-        .collect();
-
-    // Cells whose object states the end of its lifetime (C99 6.2.4p2).
-    // The object's footprint is what the pass already derived for it: its
-    // recorded cell count and the extent its own accesses reach, both of
-    // which stay inside the object -- an access below the base escapes it
-    // and one past the recorded size widened the group the same way.
-    let mut bounded_cells: BTreeSet<i64> = BTreeSet::new();
-    for &(_, base) in &end_events {
-        let cells = recorded
-            .get(&base)
-            .copied()
-            .unwrap_or(0)
-            .max(extent.get(&base).map_or(0, |&b| (b + 7) / 8))
-            .max(1);
-        for off in base..base + cells {
-            if movable(off) {
-                bounded_cells.insert(off);
+    for (i, inst) in f.insts.iter().enumerate().filter(|(i, _)| in_block[*i]) {
+        let pc = i as u32;
+        match inst {
+            // Address arithmetic and copies already consumed by `resolve`.
+            Inst::Copy { is_fp: false, .. }
+            | Inst::BinopI {
+                op: BinOp::Add | BinOp::Sub,
+                ..
+            }
+            | Inst::Binop {
+                op: BinOp::Add | BinOp::Sub,
+                ..
+            } => {}
+            // A pointer comparison reads no memory and its result
+            // carries no reconstructible address (C99 6.5.8), but it
+            // observes the object's identity: two objects whose
+            // addresses are compared must both hold their storage at
+            // that point (C99 6.5.9p6), so each operand's object is
+            // in use there.
+            Inst::Binop {
+                op:
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Gt
+                    | BinOp::Le
+                    | BinOp::Ge
+                    | BinOp::Ult
+                    | BinOp::Ugt
+                    | BinOp::Ule
+                    | BinOp::Uge,
+                lhs,
+                rhs,
+            } => {
+                for v in [*lhs, *rhs] {
+                    if let Some((base, _)) = base_of(v) {
+                        raw_events.push((pc, base, READ));
+                    }
+                }
+            }
+            Inst::Load {
+                addr,
+                disp,
+                kind,
+                volatile,
+                ..
+            } => {
+                if let Some((base, off)) = base_of(*addr) {
+                    // A volatile object must keep its own storage across
+                    // control transfers the CFG does not model.
+                    if *volatile {
+                        sole.insert(base);
+                    } else if touch(
+                        &mut extent,
+                        escaped,
+                        pc,
+                        base,
+                        off.map(|o| o + *disp as i64),
+                        i64::from(kind.bytes()),
+                    ) {
+                        raw_events.push((pc, base, READ));
+                    }
+                }
+            }
+            Inst::Store {
+                addr,
+                disp,
+                value,
+                kind,
+                volatile,
+                ..
+            } => {
+                if let Some((base, off)) = base_of(*addr) {
+                    if *volatile {
+                        sole.insert(base);
+                    } else if touch(
+                        &mut extent,
+                        escaped,
+                        pc,
+                        base,
+                        off.map(|o| o + *disp as i64),
+                        i64::from(kind.object_bytes()),
+                    ) {
+                        raw_events.push((pc, base, WRITE));
+                    }
+                }
+                // A stored address flows to memory this pass does not
+                // follow.
+                if let Some((base, _)) = base_of(*value) {
+                    escaped.insert(pc, base);
+                }
+            }
+            Inst::Mzero { dst, size, .. } => {
+                if let Some((base, off)) = base_of(*dst) {
+                    if off.is_some() && touch(&mut extent, escaped, pc, base, off, *size) {
+                        raw_events.push((pc, base, WRITE));
+                    } else if off.is_none() {
+                        escaped.insert(pc, base);
+                    }
+                }
+            }
+            Inst::Mcpy { dst, src, size, .. } => {
+                if let Some((base, off)) = base_of(*dst) {
+                    // A variable-offset block write has no field bound;
+                    // decline it rather than trust the recorded size.
+                    if off.is_some() && touch(&mut extent, escaped, pc, base, off, *size) {
+                        raw_events.push((pc, base, WRITE));
+                    } else if off.is_none() {
+                        escaped.insert(pc, base);
+                    }
+                }
+                if let Some((base, off)) = base_of(*src) {
+                    if off.is_some() && touch(&mut extent, escaped, pc, base, off, *size) {
+                        raw_events.push((pc, base, READ));
+                    } else if off.is_none() {
+                        escaped.insert(pc, base);
+                    }
+                }
+            }
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands {
+                    arg_aggs,
+                    args,
+                    ret_agg,
+                    ret_slot_local,
+                    ..
+                } = &**call;
+                for (k, &a) in args.iter().enumerate() {
+                    let Some((base, off)) = base_of(a) else {
+                        continue;
+                    };
+                    // The out-pointer of an aggregate return outside the
+                    // host ABI addresses the recorded result temporary the
+                    // callee writes whole, bounded by the call as the host
+                    // ABI's result slot is below.
+                    if k == 0
+                        && ret_agg.is_none()
+                        && base == *ret_slot_local
+                        && off == Some(0)
+                        && let Some(&cells) = recorded.get(&base)
+                    {
+                        if touch(&mut extent, escaped, pc, base, off, cells * 8) {
+                            raw_events.push((pc, base, WRITE));
+                        }
+                        continue;
+                    }
+                    // A by-value aggregate argument is read (and, on the
+                    // memory-passed ABIs, scratched) during the call and
+                    // the callee's copy dies at its return, so the call
+                    // is a bounded access. A plain pointer argument the
+                    // callee may retain escapes.
+                    match arg_aggs.get(k).copied().flatten() {
+                        Some(ai) if off.is_some() => {
+                            let size = f
+                                .agg_descs
+                                .get(ai as usize)
+                                .map(|d| d.size as i64)
+                                .unwrap_or(0);
+                            if touch(&mut extent, escaped, pc, base, off, size) {
+                                raw_events.push((pc, base, READ | WRITE));
+                            }
+                        }
+                        _ => {
+                            escaped.insert(pc, base);
+                        }
+                    }
+                }
+                if let Inst::CallIndirect { target, .. } = inst
+                    && let Some((base, _)) = base_of(*target)
+                {
+                    escaped.insert(pc, base);
+                }
+                // An aggregate return writes its whole result through
+                // the out-pointer; the pointer is emit-internal (never a
+                // C-level lvalue address), so the call bounds it.
+                if let Some(ai) = ret_agg
+                    && movable(*ret_slot_local)
+                    && let Some(d) = f.agg_descs.get(*ai as usize)
+                {
+                    let e = extent.entry(*ret_slot_local).or_insert(0);
+                    *e = (*e).max(d.size as i64);
+                    raw_events.push((pc, *ret_slot_local, WRITE));
+                }
+            }
+            Inst::LocalAddr(base) if movable(*base) => {
+                raw_events.push((pc, *base, START));
+            }
+            // The front end states where the object's lifetime ends.
+            // Whether the group takes it as an event is decided once
+            // the groups are formed, below.
+            Inst::LifetimeEnd(off) if movable(*off) => {
+                end_events.push((pc, *off));
+            }
+            Inst::LoadLocal { off, volatile, .. } if movable(*off) => {
+                raw_events.push((pc, *off, READ));
+                if *volatile {
+                    sole.insert(*off);
+                }
+            }
+            Inst::StoreLocal {
+                off,
+                value,
+                volatile,
+                ..
+            } if movable(*off) => {
+                raw_events.push((pc, *off, WRITE));
+                if *volatile {
+                    sole.insert(*off);
+                }
+                if let Some((base, _)) = base_of(*value) {
+                    escaped.insert(pc, base);
+                }
+            }
+            other => {
+                // Everything else -- asm, atomics, intrinsics, phis,
+                // segment accesses, non-address arithmetic -- launders
+                // or retains the address.
+                super::operands::for_each_operand(other, |v| {
+                    if let Some((base, _)) = base_of(v) {
+                        escaped.insert(pc, base);
+                    }
+                });
             }
         }
     }
+    UseScan {
+        extent,
+        raw_events,
+        end_events,
+    }
+}
 
-    // Split the groups: a group is shareable only when nothing pins it and
-    // its every access is on the event tape. An event-free group (all
-    // accesses promoted or pruned) is reserved so the compact repack can
-    // drop it whole.
+/// Which groups may share storage, which need a lifetime marker to bound
+/// them, and which are an over-aligned region member's whole block.
+struct GroupSplit {
+    shareable: Vec<bool>,
+    needs_bound: Vec<bool>,
+    region_group: Vec<bool>,
+}
+
+/// Split the groups: a group is shareable only when nothing pins it and
+/// its every access is on the event tape. An event-free group (all
+/// accesses promoted or pruned) is reserved so the compact repack can
+/// drop it whole.
+///
+/// `bounded_by_markers` says whether the lifetime markers speak for the
+/// cells `lo..=hi`; the slots of `escaped_bases`, `sole`, `field_slots`
+/// and `region_slots` pin the groups that hold them.
+#[allow(clippy::type_complexity)]
+fn split_groups(
+    groups: &[(i64, i64)],
+    raw_events: &[(u32, i64, u8)],
+    bounded_by_markers: impl Fn(i64, i64) -> bool,
+    (escaped_bases, region_cells): (&BTreeSet<i64>, &BTreeMap<i64, i64>),
+    (dedicated, sole, field_slots, region_slots): (
+        bool,
+        &BTreeSet<i64>,
+        &BTreeSet<i64>,
+        &BTreeSet<i64>,
+    ),
+) -> GroupSplit {
     let ng = groups.len();
     let mut shareable = alloc::vec![false; ng];
     let mut has_events = alloc::vec![false; ng];
@@ -734,8 +571,8 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     // reaches only through the cells the events already account for; it
     // takes no lifetime marker, so the repack can still drop it whole.
     let mut has_addr = alloc::vec![false; ng];
-    for &(_, base, kind) in &raw_events {
-        if let Some(g) = group_of(base) {
+    for &(_, base, kind) in raw_events {
+        if let Some(g) = group_containing(groups, base) {
             has_events[g] |= kind != START;
             has_addr[g] |= kind == START;
         }
@@ -752,9 +589,8 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         // whole scope and badc's DWARF has no lexical-block DIE to place
         // them in. At -O0 the declared objects keep their locations and
         // the frame keeps their slots; the repack mode takes the frame.
-        bounded[g] = compact && (lo..=hi).all(|off| bounded_cells.contains(&off));
-        needs_bound[g] =
-            has_addr[g] && (!has_events[g] || (lo..=hi).any(|off| escaped.contains(&off)));
+        bounded[g] = bounded_by_markers(lo, hi);
+        needs_bound[g] = has_addr[g] && (!has_events[g] || any_in(escaped_bases, lo, hi));
     }
     let region_group: Vec<bool> = groups
         .iter()
@@ -767,38 +603,34 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         let pinned = dedicated
             || !has_events[g]
             || (needs_bound[g] && !bounded[g])
-            || (lo..=hi).any(|off| {
-                sole.contains(&off)
-                    || field_slots.contains(&off)
-                    || (region_slots.contains(&off) && !region_group[g])
-            });
+            || any_in(sole, lo, hi)
+            || any_in(field_slots, lo, hi)
+            || (!region_group[g] && any_in(region_slots, lo, hi));
         shareable[g] = !pinned;
     }
-    // An escaped object is accessed through addresses this pass does not
-    // follow, so nothing bounds its storage but the end of its lifetime:
-    // take each marker as a read of the group, which runs its busy range
-    // from its first event to the marker. Two groups whose ranges overlap
-    // then always put one range's endpoint event inside the other's, which
-    // is what the interference walk below marks on.
-    let mut scoped = alloc::vec![false; ng];
-    for &(pc, base) in &end_events {
-        if let Some(g) = group_of(base)
-            && shareable[g]
-            && needs_bound[g]
-        {
-            scoped[g] = true;
-            raw_events.push((pc, base, END));
-        }
+    GroupSplit {
+        shareable,
+        needs_bound,
+        region_group,
     }
+}
 
-    // Reserved single slots and scalar candidates over the remaining
-    // directly-accessed cells.
+/// The directly accessed cells outside every group: the ones that keep a
+/// slot of their own (volatile, region and field slots, and every one under
+/// `dedicated`) and the scalar candidates for sharing.
+#[allow(clippy::type_complexity)]
+fn scalar_slots(
+    f: &FunctionSsa,
+    (in_block, movable, groups): (&[bool], &impl Fn(i64) -> bool, &[(i64, i64)]),
+    (region_slots, field_slots): (&BTreeSet<i64>, &BTreeSet<i64>),
+    dedicated: bool,
+) -> (BTreeSet<i64>, BTreeSet<i64>) {
     let mut reserved_single: BTreeSet<i64> = BTreeSet::new();
     let mut candidates: BTreeSet<i64> = BTreeSet::new();
     for (_, inst) in f.insts.iter().enumerate().filter(|(i, _)| in_block[*i]) {
         if let Inst::LoadLocal { off, volatile, .. } | Inst::StoreLocal { off, volatile, .. } = inst
             && movable(*off)
-            && !agg_cells.contains(off)
+            && group_containing(groups, *off).is_none()
         {
             if *volatile || region_slots.contains(off) || field_slots.contains(off) {
                 reserved_single.insert(*off);
@@ -807,8 +639,8 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
             }
         }
     }
-    for &off in &field_slots {
-        if !agg_cells.contains(&off) {
+    for &off in field_slots {
+        if group_containing(groups, off).is_none() {
             reserved_single.insert(off);
         }
     }
@@ -818,148 +650,53 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     if dedicated {
         reserved_single.append(&mut candidates);
     }
-    let n_shareable = shareable.iter().filter(|&&s| s).count();
-    // Nothing to share leaves the -O0 frame untouched; the compact mode
-    // still repacks so unreferenced slots are dropped, a protected frame so
-    // the ordering below is applied, and a region member so its cells go.
-    if !compact && !protected && region_cells.is_empty() && candidates.len() < 2 && n_shareable < 2
-    {
-        return BTreeMap::new();
+    (reserved_single, candidates)
+}
+
+/// The index of the group, of `groups` sorted by their first cell, that
+/// holds cell `off`.
+fn group_containing(groups: &[(i64, i64)], off: i64) -> Option<usize> {
+    match groups.binary_search_by(|g| g.0.cmp(&off)) {
+        Ok(i) => Some(i),
+        Err(i) => (i > 0 && groups[i - 1].1 >= off).then(|| i - 1),
     }
+}
 
-    let slots: Vec<i64> = candidates.iter().copied().collect();
-    let slot_bit: BTreeMap<i64, usize> = slots.iter().enumerate().map(|(i, &o)| (o, i)).collect();
-    let n = slots.len();
-    let words = n.div_ceil(64);
-    let nb = f.blocks.len();
+/// The shareable groups (`sidx`, with their index `sg_of` by group) and
+/// which of them interfere, as `sidx.len()` rows of `gwords` words.
+struct GroupInterference {
+    sidx: Vec<usize>,
+    sg_of: BTreeMap<usize, usize>,
+    gwords: usize,
+    g_interfere: Vec<u64>,
+}
 
-    // Per-block gen / kill over the candidate slots. gen = a slot loaded
-    // before it is stored in the block (upward-exposed use); kill = a slot
-    // stored in the block.
-    let mut gen_bits = alloc::vec![0u64; nb * words];
-    let mut kill = alloc::vec![0u64; nb * words];
-    for (b, blk) in f.blocks.iter().enumerate() {
-        let mut stored: BTreeSet<usize> = BTreeSet::new();
-        for inst in &f.insts[blk.inst_range.start as usize..blk.inst_range.end as usize] {
-            match inst {
-                Inst::LoadLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off)
-                        && !stored.contains(&bit)
-                    {
-                        gen_bits[b * words + bit / 64] |= 1u64 << (bit % 64);
-                    }
-                }
-                Inst::StoreLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off) {
-                        kill[b * words + bit / 64] |= 1u64 << (bit % 64);
-                        stored.insert(bit);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // Backward liveness to a fixed point. Unlike the SSA-value sets,
-    // which are sparse enough to carry one row of live ids per block,
-    // this relation is dense -- a slot read after a merge stays live
-    // back to its store on every path -- so a bit row per block is the
-    // compact form and each sweep is over words, not members.
-    //
-    // Off a worklist: a block is recomputed only when a successor's
-    // live-in grew, so the sweep count tracks loop depth rather than the
-    // block count. The dataflow is monotone from the empty set, so its
-    // least fixed point -- and hence the result -- does not depend on
-    // the visit order.
-    let graph = SuccGraph::new(f);
-    let mut live_in = alloc::vec![0u64; nb * words];
-    let mut live_out = alloc::vec![0u64; nb * words];
-    let mut work: Vec<usize> = (0..nb).collect();
-    let mut queued = alloc::vec![true; nb];
-    while let Some(b) = work.pop() {
-        queued[b] = false;
-        let mut grew = false;
-        for w in 0..words {
-            let mut out = 0u64;
-            for &s in graph.of(b as BlockId) {
-                out |= live_in[s as usize * words + w];
-            }
-            live_out[b * words + w] = out;
-            let v = gen_bits[b * words + w] | (out & !kill[b * words + w]);
-            if v != live_in[b * words + w] {
-                live_in[b * words + w] = v;
-                grew = true;
-            }
-        }
-        if grew {
-            for &p in graph.preds_of(b as BlockId) {
-                if !queued[p as usize] {
-                    queued[p as usize] = true;
-                    work.push(p as usize);
-                }
-            }
-        }
-    }
-
-    // Scalar interference. Walk each block backward; `live` starts at
-    // live_out[b]. At a StoreLocal def of slot s, s interferes with every
-    // other live slot, then leaves the live set; a LoadLocal use adds its
-    // slot. The walk fills s's row; the columns follow in one pass.
-    let mut interfere = alloc::vec![0u64; n * words];
-    let mut live = alloc::vec![0u64; words];
-    for (b, blk) in f.blocks.iter().enumerate() {
-        live.copy_from_slice(&live_out[b * words..(b + 1) * words]);
-        let r = blk.inst_range.start as usize..blk.inst_range.end as usize;
-        for inst in f.insts[r].iter().rev() {
-            match inst {
-                Inst::StoreLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off) {
-                        for w in 0..words {
-                            let mut m = live[w];
-                            if w == bit / 64 {
-                                m &= !(1u64 << (bit % 64));
-                            }
-                            interfere[bit * words + w] |= m;
-                        }
-                        live[bit / 64] &= !(1u64 << (bit % 64));
-                    }
-                }
-                Inst::LoadLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off) {
-                        live[bit / 64] |= 1u64 << (bit % 64);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    symmetrize(&mut interfere, n, words);
-
-    // Greedy coloring in slot order: interfering slots get distinct colors.
-    let mut greedy = Greedy::new(n);
-    for i in 0..n {
-        greedy.color(i, &interfere[i * words..(i + 1) * words], |_| true);
-    }
-    let ncolors = greedy.size.len();
-    let color = greedy.color;
-
-    // Group lifetime: a shareable group is busy from its first event (a
-    // store, or the address take that every access data-depends on) to its
-    // last read. Partial stores cannot kill a group, so reads gen and
-    // nothing kills: two reachability relations bound the busy range, "a
-    // read is still reachable" (backward) and "some event has happened"
-    // (forward), and two groups interfere when one has an access inside
-    // the other's busy range.
-    let sidx: Vec<usize> = (0..ng).filter(|&g| shareable[g]).collect();
+/// Group lifetime: a shareable group is busy from its first event (a
+/// store, or the address take that every access data-depends on) to its
+/// last read. Partial stores cannot kill a group, so reads gen and
+/// nothing kills: two reachability relations bound the busy range, "a
+/// read is still reachable" (backward) and "some event has happened"
+/// (forward), and two groups interfere when one has an access inside
+/// the other's busy range.
+#[allow(clippy::type_complexity)]
+fn group_interference(
+    f: &FunctionSsa,
+    graph: &SuccGraph,
+    groups: &[(i64, i64)],
+    (shareable, scoped): (&[bool], &[bool]),
+    (raw_events, term_escapes): (&[(u32, i64, u8)], &[(usize, i64)]),
+) -> GroupInterference {
+    let sidx: Vec<usize> = (0..groups.len()).filter(|&g| shareable[g]).collect();
     let sg_of: BTreeMap<usize, usize> = sidx.iter().enumerate().map(|(i, &g)| (g, i)).collect();
     let nsg = sidx.len();
     let gwords = nsg.div_ceil(64);
+    let nb = f.blocks.len();
+    let group_of = |off: i64| group_containing(groups, off);
     // Per-block event tape over the shareable groups, in pc order.
     let mut block_events: Vec<Vec<(u32, usize, u8)>> = alloc::vec![Vec::new(); nb];
     {
         let mut events_at: BTreeMap<u32, Vec<(usize, u8)>> = BTreeMap::new();
-        for &(pc, base, kind) in &raw_events {
+        for &(pc, base, kind) in raw_events {
             if let Some(g) = group_of(base)
                 && let Some(&sg) = sg_of.get(&g)
             {
@@ -973,7 +710,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
                 }
             }
         }
-        for &(b, base) in &term_escapes {
+        for &(b, base) in term_escapes {
             if let Some(g) = group_of(base)
                 && let Some(&sg) = sg_of.get(&g)
             {
@@ -1242,6 +979,280 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         }
     }
     symmetrize(&mut g_interfere, nsg, gwords);
+    GroupInterference {
+        sidx,
+        sg_of,
+        gwords,
+        g_interfere,
+    }
+}
+
+fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> Moves<Option<i64>> {
+    // A returns-twice call (setjmp family / vfork) re-enters the frame after
+    // the first-return path ran, and stack-pointer asm (longjmp / stack-switch
+    // idioms) parks an activation the CFG does not model. Live ranges from
+    // ordinary liveness do not bound slot lifetime in either case (C99
+    // 7.13.2.1p3), so no two slots may share storage -- the same rule the
+    // register allocator applies to spill slots. Sharing is what liveness
+    // justifies; keeping a slot no instruction and no `FunctionSsa` field
+    // names is not, so such a function still drops its unreferenced slots and
+    // renumbers the survivors one-to-one below.
+    let dedicated = !shares_storage(f);
+    // A non-negative `synthetic_base` marks a walker-built function, one
+    // with no declared locals included; hand-built SSA (sys-trampolines)
+    // carries -1 and is left alone -- its slot model is not the walker's.
+    let synth_base = f.synthetic_base;
+    let total = f.locals;
+    if synth_base < 0 || total <= 0 {
+        return Moves::default();
+    }
+    // The whole movable frame is coalesced; a slot at offset 0 is not movable.
+    let floor = 0;
+    if total <= floor {
+        return Moves::default();
+    }
+    let movable = |off: i64| off < 0 && -off > floor && -off <= total;
+
+    // A dynamic-sp function (alloca / VLA) coalesces like any other: the
+    // runtime allocations are sp-carved below the frame, disjoint from the
+    // fp-relative locals, and a pointer into them resolves to no slot base.
+    // The alloca-top slot named by `AllocaInit` is reserved with the
+    // prologue-written slots below.
+    let alloca_top = f
+        .insts
+        .iter()
+        .find_map(|i| match i {
+            Inst::AllocaInit(off) if *off < 0 => Some(*off),
+            _ => None,
+        })
+        .unwrap_or(0);
+
+    // Instructions covered by a block: the emitted tape. Branch folding
+    // deletes blocks but leaves their instructions in `insts`; an access
+    // reachable through no block never executes and must not reserve or
+    // keep a slot.
+    let mut in_block = alloc::vec![false; f.insts.len()];
+    for blk in &f.blocks {
+        for pc in blk.inst_range.clone() {
+            if let Some(b) = in_block.get_mut(pc as usize) {
+                *b = true;
+            }
+        }
+    }
+
+    let ni = f.insts.len();
+    let mut state = alloc::vec![0u8; ni];
+    let mut memo = alloc::vec![Ref::Other; ni];
+    let mut escaped = Escapes::default();
+    // Slots no lifetime bound may unpin: a volatile object must keep its
+    // own storage across the control transfers the CFG does not model
+    // (C99 5.1.2.3p2).
+    let mut sole: BTreeSet<i64> = BTreeSet::new();
+    for v in 0..ni {
+        resolve(
+            &f.insts,
+            v as ValueId,
+            &movable,
+            &mut state,
+            &mut memo,
+            &mut escaped,
+        );
+    }
+    let refs = memo;
+    let base_of = |v: ValueId| match refs.get(v as usize) {
+        Some(Ref::Ptr(b, o)) => Some((*b, *o)),
+        _ => None,
+    };
+
+    // Recorded object sizes: declared aggregates and struct-by-value
+    // parameter copies (seeded from the parser) plus synthetic aggregates
+    // (`alloc_synthetic_struct`). Pooled inline regions overlay different
+    // callees' objects at one base, so the max size bounds every access.
+    let mut recorded: BTreeMap<i64, i64> = BTreeMap::new();
+    for &(base, cells) in &f.multi_cell_slots {
+        if movable(base) && cells >= 1 {
+            let e = recorded.entry(base).or_insert(0);
+            *e = (*e).max(cells);
+        }
+    }
+
+    let UseScan {
+        extent,
+        mut raw_events,
+        end_events,
+    } = use_scan(
+        f,
+        (&in_block, &refs, &recorded),
+        &movable,
+        (&mut escaped, &mut sole),
+    );
+    // An address reaching a terminator escapes, at the end of its block.
+    let mut term_escapes: Vec<(usize, i64)> = Vec::new();
+    for (b, blk) in f.blocks.iter().enumerate() {
+        let mut t = blk.terminator;
+        t.for_each_operand_mut(|v| {
+            if let Some((base, _)) = base_of(*v) {
+                escaped.bases.insert(base);
+                term_escapes.push((b, base));
+            }
+        });
+    }
+    for &(pc, base) in &escaped.at {
+        raw_events.push((pc, base, ESCAPE));
+    }
+    // Group formation: one cell interval per address-reached object, from
+    // the recorded sizes, the derived extents, and a one-cell interval per
+    // bare taken address. Overlapping intervals merge (pooled inline
+    // regions overlay objects at one base); adjacent distinct objects stay
+    // distinct so they can share.
+    let mut ranges: Vec<(i64, i64)> = Vec::new();
+    for (&base, &cells) in &recorded {
+        ranges.push((base, base + cells - 1));
+    }
+    // A zero-byte access, as of an empty record, reaches no cell.
+    for (&base, &bytes) in extent.iter().filter(|e| *e.1 > 0) {
+        ranges.push((base, base + (bytes + 7) / 8 - 1));
+    }
+    for r in refs.iter() {
+        if let Ref::Ptr(b, _) = r {
+            ranges.push((*b, *b));
+        }
+    }
+    ranges.retain(|&(lo, _)| movable(lo));
+    for r in &mut ranges {
+        r.1 = r.1.min(-1 - floor);
+    }
+    ranges.sort_unstable();
+    let mut groups: Vec<(i64, i64)> = Vec::new();
+    for (lo, hi) in ranges {
+        match groups.last_mut() {
+            Some(g) if lo <= g.1 => g.1 = g.1.max(hi),
+            _ => groups.push((lo, hi)),
+        }
+    }
+    let group_of = |off: i64| group_containing(&groups, off);
+
+    // Slots the emit reaches only through a `FunctionSsa` field, never an
+    // instruction: the prologue stores of the indirect-result pointer, of a
+    // narrow float parameter, and of a by-value aggregate parameter all
+    // land here, so their lifetime starts at entry, as a filter funclet's
+    // access does.
+    let mut field_slots: BTreeSet<i64> = BTreeSet::new();
+    if movable(f.indirect_result_slot) {
+        field_slots.insert(f.indirect_result_slot);
+    }
+    for &s in f.param_local_slots.iter().chain(&f.funclet_slots) {
+        if movable(s) {
+            field_slots.insert(s);
+        }
+    }
+    // The alloca-top slot stays dedicated. Its `AllocaInit` operand is a
+    // positive slot index the emit reads only as a dynamic-sp flag, so it
+    // is not renumbered.
+    if movable(alloca_top) {
+        field_slots.insert(alloca_top);
+    }
+    // An over-aligned region member's storage is its region block, so its
+    // cells here hold nothing: a group that is exactly a member's cells is
+    // keyed past the storage below, and shares only with other members. A
+    // group reaching past a member's cells stays ordinary storage.
+    let region_slots: BTreeSet<i64> = f.over_aligned.iter().map(|m| m.slot).collect();
+    let region_cells: BTreeMap<i64, i64> = f
+        .over_aligned
+        .iter()
+        .map(|m| (m.slot, (m.size + 7) / 8))
+        .collect();
+
+    // Cells whose object states the end of its lifetime (C99 6.2.4p2).
+    // The object's footprint is what the pass already derived for it: its
+    // recorded cell count and the extent its own accesses reach, both of
+    // which stay inside the object -- an access below the base escapes it
+    // and one past the recorded size widened the group the same way.
+    let mut ends: Vec<(i64, i64)> = Vec::new();
+    for &(_, base) in &end_events {
+        let cells = recorded
+            .get(&base)
+            .copied()
+            .unwrap_or(0)
+            .max(extent.get(&base).map_or(0, |&b| (b + 7) / 8))
+            .max(1);
+        ends.push((base.max(-total), (base + cells - 1).min(-1 - floor)));
+    }
+    ends.sort_unstable();
+    let mut joined: Vec<(i64, i64)> = Vec::new();
+    for (lo, hi) in ends.into_iter().filter(|r| r.0 <= r.1) {
+        match joined.last_mut() {
+            Some(r) if lo <= r.1 + 1 => r.1 = r.1.max(hi),
+            _ => joined.push((lo, hi)),
+        }
+    }
+    let all_bounded = |lo: i64, hi: i64| {
+        let at = joined.partition_point(|r| r.0 <= lo);
+        at > 0 && joined[at - 1].1 >= hi
+    };
+
+    let ng = groups.len();
+    let GroupSplit {
+        shareable,
+        needs_bound,
+        region_group,
+    } = split_groups(
+        &groups,
+        &raw_events,
+        |lo, hi| compact && all_bounded(lo, hi),
+        (&escaped.bases, &region_cells),
+        (dedicated, &sole, &field_slots, &region_slots),
+    );
+    // An escaped object is accessed through addresses this pass does not
+    // follow, so nothing bounds its storage but the end of its lifetime:
+    // take each marker as a read of the group, which runs its busy range
+    // from its first event to the marker. Two groups whose ranges overlap
+    // then always put one range's endpoint event inside the other's, which
+    // is what the interference walk below marks on.
+    let mut scoped = alloc::vec![false; ng];
+    for &(pc, base) in &end_events {
+        if let Some(g) = group_of(base)
+            && shareable[g]
+            && needs_bound[g]
+        {
+            scoped[g] = true;
+            raw_events.push((pc, base, END));
+        }
+    }
+
+    let (reserved_single, candidates) = scalar_slots(
+        f,
+        (&in_block, &movable, &groups),
+        (&region_slots, &field_slots),
+        dedicated,
+    );
+    let n_shareable = shareable.iter().filter(|&&s| s).count();
+    // Nothing to share leaves the -O0 frame untouched; the compact mode
+    // still repacks so unreferenced slots are dropped, a protected frame so
+    // the ordering below is applied, and a region member so its cells go.
+    if !compact && !protected && region_cells.is_empty() && candidates.len() < 2 && n_shareable < 2
+    {
+        return Moves::default();
+    }
+
+    let slots: Vec<i64> = candidates.iter().copied().collect();
+    let slot_bit: BTreeMap<i64, usize> = slots.iter().enumerate().map(|(i, &o)| (o, i)).collect();
+    let graph = SuccGraph::current(f);
+    let (color, ncolors) = color_slots(f, &graph, &slot_bit);
+
+    let GroupInterference {
+        sidx,
+        sg_of,
+        gwords,
+        g_interfere,
+    } = group_interference(
+        f,
+        &graph,
+        &groups,
+        (&shareable, &scoped),
+        (&raw_events, &term_escapes),
+    );
+    let nsg = sidx.len();
     // Color the shareable groups, widest first, so a color's width is
     // fixed by its first member and later members always fit.
     let mut order: Vec<usize> = (0..nsg).collect();
@@ -1287,9 +1298,10 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
                 | Inst::StoreLocal { off, .. } => {
                     referenced.insert(*off);
                 }
-                Inst::Call { ret_slot_local, .. }
-                | Inst::CallIndirect { ret_slot_local, .. }
-                | Inst::CallExt { ret_slot_local, .. } => {
+                Inst::Call { call, .. }
+                | Inst::CallIndirect { call, .. }
+                | Inst::CallExt { call, .. } => {
+                    let CallOperands { ret_slot_local, .. } = &**call;
                     referenced.insert(*ret_slot_local);
                 }
                 _ => {}
@@ -1302,7 +1314,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     let mut units: Vec<Unit> = Vec::new();
     let group_live = |g: usize| {
         let (lo, hi) = groups[g];
-        !compact || (lo..=hi).any(|off| referenced.contains(&off))
+        !compact || any_in(&referenced, lo, hi)
     };
     for g in 0..ng {
         if !shareable[g] && !region_group[g] && group_live(g) {
@@ -1370,7 +1382,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
             .any(|w| !holds_array(&w[0]) && holds_array(&w[1]));
         units.sort_by_key(|u| !holds_array(u));
     }
-    let mut new_off: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut new_off = Moves::<i64>::default();
     let mut next_mag = floor;
     let mut g_color_mag: Vec<i64> = alloc::vec![0; g_ncolors];
     let mut color_off: Vec<i64> = alloc::vec![0; ncolors];
@@ -1378,9 +1390,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         match *u {
             Unit::Group(g) => {
                 let (lo, hi) = groups[g];
-                for off in lo..=hi {
-                    new_off.insert(off, -(next_mag + 1 + (hi - off)));
-                }
+                new_off.insert_run((lo, hi), -(next_mag + 1 + (hi - lo)));
                 next_mag += hi - lo + 1;
             }
             Unit::Single(off) => {
@@ -1399,7 +1409,8 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     }
     // Cells of a color's shared block map to the members' original
     // offsets; whether any is exclusive is decided per color below.
-    let mut shared_group_cells: BTreeSet<i64> = BTreeSet::new();
+    let mut shared_cells: BTreeSet<i64> = BTreeSet::new();
+    let mut shared_runs: BTreeSet<i64> = BTreeSet::new();
     let mut g_members = alloc::vec![0usize; g_ncolors];
     for sg in 0..nsg {
         g_members[g_color[sg]] += 1;
@@ -1411,11 +1422,9 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         let (lo, hi) = groups[sidx[sg]];
         let w = hi - lo + 1;
         let mag = g_color_mag[g_color[sg]];
-        for off in lo..=hi {
-            new_off.insert(off, -(mag + 1 + (hi - off)));
-            if g_members[g_color[sg]] > 1 {
-                shared_group_cells.insert(off);
-            }
+        new_off.insert_run((lo, hi), -(mag + 1 + (hi - lo)));
+        if g_members[g_color[sg]] > 1 {
+            shared_runs.insert(lo);
         }
         debug_assert!(w <= g_color_width[g_color[sg]]);
     }
@@ -1455,15 +1464,138 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     // A protected frame still applies one that reordered its storage,
     // which is the point of the repack there and is size-neutral.
     if new_locals > total || (new_locals == total && !reordered) {
-        return BTreeMap::new();
+        return Moves::default();
     }
+    retarget_slots(f, &new_off, &movable);
+    let color_of = |off: i64| keyed_group(off).and_then(|g| sg_of.get(&g).map(|&sg| g_color[sg]));
+    shared_cells.extend(relayout_region(f, &new_off, &movable, color_of));
+    f.multi_cell_slots.clear();
+    f.locals = new_locals;
+
+    dwarf_moves(&new_off, (&shared_cells, &shared_runs), (total, floor))
+}
+
+// An extended-precision access covers 10 bytes of the 16 its ABI object
+// reserves; the reserved size is the figure here, since a wider extent
+// only adds interference and the pass lets no store kill a group.
+
+/// Interfering slots take distinct colors: greedily in slot order over
+/// the interference matrix, or by spans where the matrix would not fit.
+/// Gives each candidate its color and the number of colors.
+fn color_slots(
+    f: &FunctionSsa,
+    graph: &SuccGraph,
+    slot_bit: &BTreeMap<i64, usize>,
+) -> (Vec<usize>, usize) {
+    let n = slot_bit.len();
+    let words = n.div_ceil(64);
+    let (exposed, stores) = slot_accesses(f, slot_bit);
+    let live_out = slot_live_out((graph, f.blocks.len()), n, (&exposed, &stores));
+    if n.saturating_mul(words) > MATRIX_MAX || spans_forced() {
+        #[cfg(test)]
+        SPANNED.with(|n| n.set(n.get() + 1));
+        color_by_spans(f, slot_bit, (&exposed, &stores), &live_out)
+    } else {
+        let interfere = scalar_interference(f, slot_bit, &live_out);
+        let mut greedy = Greedy::new(n);
+        for i in 0..n {
+            greedy.color(i, &interfere[i * words..(i + 1) * words], |_| true);
+        }
+        (greedy.color, greedy.size.len())
+    }
+}
+
+/// The slots live out of each block. A slot read after a merge stays
+/// live back to its store on every path, so in a function of long-lived
+/// locals the relation is dense and a bit row a block is its compact
+/// form, each sweep over words. In one of thousands of block-scoped
+/// locals the rows hold a member or two each and take a bit a slot in
+/// every block; past `ROWS_MAX` words the sets are sought slot by slot
+/// first, and the rows are taken only if those lists would hold more.
+fn slot_live_out(
+    (graph, nb): (&SuccGraph, usize),
+    n: usize,
+    (exposed, stores): (&[Vec<BlockId>], &[Vec<BlockId>]),
+) -> LiveOut {
+    let words = n.div_ceil(64);
+    let rows = nb.saturating_mul(words);
+    let listed = (rows > super::mem2reg::ROWS_MAX)
+        .then(|| super::mem2reg::slot_live_lists(graph, nb, exposed, stores, rows, true))
+        .flatten();
+    let dense = || {
+        let mut gen_bits = alloc::vec![0u64; nb * words];
+        let mut kill = alloc::vec![0u64; nb * words];
+        for bit in 0..n {
+            for &b in &exposed[bit] {
+                gen_bits[b as usize * words + bit / 64] |= 1u64 << (bit % 64);
+            }
+            for &b in &stores[bit] {
+                kill[b as usize * words + bit / 64] |= 1u64 << (bit % 64);
+            }
+        }
+        // Backward liveness to a fixed point off a worklist: a block is
+        // recomputed only when a successor's live-in grew, so the sweep
+        // count tracks loop depth rather than the block count. The
+        // dataflow is monotone from the empty set, so its least fixed
+        // point does not depend on the visit order.
+        let mut live_in = alloc::vec![0u64; nb * words];
+        let mut live_out = alloc::vec![0u64; nb * words];
+        let mut work: Vec<usize> = (0..nb).collect();
+        let mut queued = alloc::vec![true; nb];
+        while let Some(b) = work.pop() {
+            queued[b] = false;
+            let mut grew = false;
+            for w in 0..words {
+                let mut out = 0u64;
+                for &s in graph.of(b as BlockId) {
+                    out |= live_in[s as usize * words + w];
+                }
+                live_out[b * words + w] = out;
+                let v = gen_bits[b * words + w] | (out & !kill[b * words + w]);
+                if v != live_in[b * words + w] {
+                    live_in[b * words + w] = v;
+                    grew = true;
+                }
+            }
+            if grew {
+                for &p in graph.preds_of(b as BlockId) {
+                    if !queued[p as usize] {
+                        queued[p as usize] = true;
+                        work.push(p as usize);
+                    }
+                }
+            }
+        }
+        live_out
+    };
+    match listed {
+        Some((_, out)) => {
+            #[cfg(test)]
+            LISTED.with(|n| n.set(n.get() + 1));
+            #[cfg(debug_assertions)]
+            for (b, row) in dense().chunks(words).enumerate() {
+                let mut listed = alloc::vec![0u64; words];
+                for &r in &out[b] {
+                    listed[r as usize / 64] |= 1u64 << (r % 64);
+                }
+                debug_assert_eq!(listed, row, "live out of block {b}");
+            }
+            LiveOut::Lists(out)
+        }
+        None => LiveOut::Rows(dense()),
+    }
+}
+
+/// Point every instruction and `FunctionSsa` field that names a moved slot
+/// at its new offset.
+fn retarget_slots(f: &mut FunctionSsa, new_off: &Moves<i64>, movable: &impl Fn(i64) -> bool) {
     for inst in &mut f.insts {
         match inst {
             Inst::LocalAddr(off)
             | Inst::AllocaInit(off)
             | Inst::LoadLocal { off, .. }
             | Inst::StoreLocal { off, .. } => {
-                if let Some(&nn) = new_off.get(off) {
+                if let Some(nn) = new_off.get(*off) {
                     *off = nn;
                 }
             }
@@ -1472,40 +1604,69 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
             // so speaks for no object.
             Inst::LifetimeEnd(off) => {
                 if movable(*off) {
-                    *off = new_off.get(off).copied().unwrap_or(0);
+                    *off = new_off.get(*off).unwrap_or(0);
                 }
             }
-            Inst::Call { ret_slot_local, .. }
-            | Inst::CallIndirect { ret_slot_local, .. }
-            | Inst::CallExt { ret_slot_local, .. } => {
-                if let Some(&nn) = new_off.get(ret_slot_local) {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { ret_slot_local, .. } = &mut **call;
+                if let Some(nn) = new_off.get(*ret_slot_local) {
                     *ret_slot_local = nn;
                 }
             }
             _ => {}
         }
     }
-    if let Some(&nn) = new_off.get(&f.indirect_result_slot) {
+    if let Some(nn) = new_off.get(f.indirect_result_slot) {
         f.indirect_result_slot = nn;
     }
     for s in f.param_local_slots.iter_mut().chain(&mut f.funclet_slots) {
-        if let Some(&nn) = new_off.get(s) {
+        if let Some(nn) = new_off.get(*s) {
             *s = nn;
         }
     }
-    // Lay the region out again over the members that survive. The members
-    // of one color share a block, as disjoint lifetimes share frame storage;
-    // a movable member absent from `new_off` was dropped and frees its bytes.
+    // The array-holding objects follow their storage. A base the compact
+    // repack dropped goes with it; a base that shares a color's block
+    // keeps naming the cell it was given, which is inside that block.
+    f.array_slots
+        .retain(|&s| !movable(s) || new_off.get(s).is_some());
+    for s in &mut f.array_slots {
+        if let Some(nn) = new_off.get(*s) {
+            *s = nn;
+        }
+    }
+    // So do the objects of a vector type.
+    f.vector_objects
+        .retain(|&s| !movable(s) || new_off.get(s).is_some());
+    for s in &mut f.vector_objects {
+        if let Some(nn) = new_off.get(*s) {
+            *s = nn;
+        }
+    }
+}
+
+/// Lay the region out again over the members that survive. The members
+/// of one color share a block, as disjoint lifetimes share frame storage;
+/// a movable member absent from `new_off` was dropped and frees its bytes.
+/// Gives the original slots of each block that several members share: such
+/// a block has no single object behind it for the debug location.
+fn relayout_region(
+    f: &mut FunctionSsa,
+    new_off: &Moves<i64>,
+    movable: &impl Fn(i64) -> bool,
+    color_of: impl Fn(i64) -> Option<usize>,
+) -> Vec<i64> {
     let mut blocks: Vec<Vec<RegionMember>> = Vec::new();
     let mut color_block: BTreeMap<usize, usize> = BTreeMap::new();
     let mut block_slots: Vec<Vec<i64>> = Vec::new();
     for m in &f.over_aligned {
-        let slot = match new_off.get(&m.slot) {
-            Some(&nn) => nn,
+        let slot = match new_off.get(m.slot) {
+            Some(nn) => nn,
             None if movable(m.slot) => continue,
             None => m.slot,
         };
-        let color = keyed_group(m.slot).and_then(|g| sg_of.get(&g).map(|&sg| g_color[sg]));
+        let color = color_of(m.slot);
         let b = match color.and_then(|c| color_block.get(&c).copied()) {
             Some(b) => b,
             None => {
@@ -1520,88 +1681,305 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         blocks[b].push(RegionMember { slot, ..*m });
         block_slots[b].push(m.slot);
     }
-    // A shared block has no single object behind it for the debug location.
-    for slots in block_slots.iter().filter(|s| s.len() > 1) {
-        shared_group_cells.extend(slots.iter().copied());
-    }
     (f.over_aligned, f.frame_align, f.realign_region_bytes) = if blocks.is_empty() {
         (Vec::new(), 0, 0)
     } else {
         super::super::ir::place_region(blocks)
     };
-    // The array-holding objects follow their storage. A base the compact
-    // repack dropped goes with it; a base that shares a color's block
-    // keeps naming the cell it was given, which is inside that block.
-    f.array_slots
-        .retain(|&s| !movable(s) || new_off.contains_key(&s));
-    for s in &mut f.array_slots {
-        if let Some(&nn) = new_off.get(s) {
-            *s = nn;
-        }
-    }
-    // So do the objects of a vector type.
-    f.vector_objects
-        .retain(|&s| !movable(s) || new_off.contains_key(&s));
-    for s in &mut f.vector_objects {
-        if let Some(&nn) = new_off.get(s) {
-            *s = nn;
-        }
-    }
-    f.multi_cell_slots.clear();
-    f.locals = new_locals;
-
-    // Classify each original movable slot for the DWARF emitter. A new
-    // offset that backs exactly one original slot holds that slot's value
-    // for its whole scope, so the location is rewritten to the new offset
-    // (exclusive). Storage shared by disjoint lifetimes -- a multi-member
-    // scalar color, or any cell of a multi-member group color -- has no
-    // single stable location, so the slot's location is dropped (shared).
-    let mut reverse_count: BTreeMap<i64, usize> = BTreeMap::new();
-    for &new in new_off.values() {
-        *reverse_count.entry(new).or_insert(0) += 1;
-    }
-    new_off
+    block_slots
         .into_iter()
-        .map(|(orig, new)| {
-            if reverse_count.get(&new).copied().unwrap_or(0) == 1
-                && !shared_group_cells.contains(&orig)
-            {
-                (orig, Some(new))
-            } else {
-                (orig, None)
-            }
-        })
+        .filter(|s| s.len() > 1)
+        .flatten()
         .collect()
 }
 
-// An extended-precision access covers 10 bytes of the 16 its ABI object
-// reserves; the reserved size is the figure here, since a wider extent
-// only adds interference and the pass lets no store kill a group.
-fn load_width(kind: crate::c5::ir::LoadKind) -> i64 {
-    use crate::c5::ir::LoadKind::*;
-    match kind {
-        I8 | U8 => 1,
-        I16 | U16 => 2,
-        I32 | U32 | F32 => 4,
-        I64 | F64 => 8,
-        F80 | F128 | V128 => 16,
-        V256 => 32,
-        V512 => 64,
-        SveVector | SvePredicate => 0,
+/// Classify each original movable slot for the DWARF emitter: exclusive
+/// where its new offset backs it alone, shared in a multi-member scalar
+/// color or in a run of a multi-member group color.
+fn dwarf_moves(
+    new_off: &Moves<i64>,
+    (shared_cells, shared_runs): (&BTreeSet<i64>, &BTreeSet<i64>),
+    (total, floor): (i64, i64),
+) -> Moves<Option<i64>> {
+    let mut reverse_count: BTreeMap<i64, usize> = BTreeMap::new();
+    for &new in new_off.cells.values() {
+        *reverse_count.entry(new).or_insert(0) += 1;
+    }
+    let cells = new_off.cells.iter().map(|(&orig, &new)| {
+        let alone = reverse_count[&new] == 1 && !shared_cells.contains(&orig);
+        (orig, alone.then_some(new))
+    });
+    let runs = (new_off.runs.iter())
+        .map(|(&lo, &(hi, new))| (lo, (hi, (!shared_runs.contains(&lo)).then_some(new))));
+    Moves {
+        cells: cells.collect(),
+        runs: runs.collect(),
+        movable: Some((-total, -1 - floor)),
     }
 }
 
-fn store_width(kind: crate::c5::ir::StoreKind) -> i64 {
-    use crate::c5::ir::StoreKind::*;
-    match kind {
-        I8 => 1,
-        I16 => 2,
-        I32 | F32 => 4,
-        I64 | F64 => 8,
-        F80 | F128 | V128 => 16,
-        V256 => 32,
-        V512 => 64,
+/// Per slot, the blocks with an upward-exposed use of it (a load before any
+/// store of the slot in the block) and the blocks that store it.
+fn slot_accesses(
+    f: &FunctionSsa,
+    slot_bit: &BTreeMap<i64, usize>,
+) -> (Vec<Vec<BlockId>>, Vec<Vec<BlockId>>) {
+    let n = slot_bit.len();
+    let mut exposed: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
+    let mut stores: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
+    for (b, blk) in f.blocks.iter().enumerate() {
+        let b = b as BlockId;
+        for inst in &f.insts[blk.inst_range.start as usize..blk.inst_range.end as usize] {
+            match inst {
+                Inst::LoadLocal { off, .. } => {
+                    if let Some(&bit) = slot_bit.get(off)
+                        && stores[bit].last() != Some(&b)
+                        && exposed[bit].last() != Some(&b)
+                    {
+                        exposed[bit].push(b);
+                    }
+                }
+                Inst::StoreLocal { off, .. } => {
+                    if let Some(&bit) = slot_bit.get(off)
+                        && stores[bit].last() != Some(&b)
+                    {
+                        stores[bit].push(b);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
+    (exposed, stores)
+}
+
+/// Where the cells of a frame went: a cell that moved alone, or a run of
+/// cells `lo..=hi` that moved in order to `to` and above, as an aggregate
+/// does. In the pass's report `T` is `None` where storage is shared.
+#[derive(Debug, Default)]
+pub(crate) struct Moves<T> {
+    cells: BTreeMap<i64, T>,
+    runs: BTreeMap<i64, (i64, T)>,
+    /// In the report, the movable slots `lo..=hi`: one with no entry was
+    /// dropped and has no storage.
+    movable: Option<(i64, i64)>,
+}
+
+impl<T: Copy> Moves<T> {
+    fn insert(&mut self, off: i64, to: T) {
+        self.cells.insert(off, to);
+    }
+
+    fn insert_run(&mut self, (lo, hi): (i64, i64), to: T) {
+        self.runs.insert(lo, (hi, to));
+    }
+
+    /// Where the entry holding `off` went and how far into it `off` is. A
+    /// cell moved alone is where it was put, whatever run holds it.
+    fn find(&self, off: i64) -> Option<(T, i64)> {
+        if let Some(&to) = self.cells.get(&off) {
+            return Some((to, 0));
+        }
+        let (&lo, &(hi, to)) = self.runs.range(..=off).next_back()?;
+        (off <= hi).then_some((to, off - lo))
+    }
+
+    /// Whether the pass left the frame as it was. A repack that kept no
+    /// slot still reports the ones it dropped.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cells.is_empty() && self.runs.is_empty() && self.movable.is_none()
+    }
+}
+
+impl Moves<i64> {
+    fn get(&self, off: i64) -> Option<i64> {
+        self.find(off).map(|(to, k)| to + k)
+    }
+}
+
+impl Moves<Option<i64>> {
+    /// `None` for a slot the pass left where it was, `Some(None)` for one
+    /// with no frame address of its own: on shared storage, or dropped.
+    pub(crate) fn get(&self, off: i64) -> Option<Option<i64>> {
+        let dropped = || {
+            self.movable
+                .filter(|&(lo, hi)| (lo..=hi).contains(&off))
+                .map(|_| None)
+        };
+        self.find(off)
+            .map(|(to, k)| to.map(|to| to + k))
+            .or_else(dropped)
+    }
+}
+
+/// Whether `set` holds a cell of `lo..=hi`.
+fn any_in(set: &BTreeSet<i64>, lo: i64, hi: i64) -> bool {
+    set.range(lo..=hi).next().is_some()
+}
+
+/// The slots live out of each block: a bit row a block, or the slots' ranks.
+enum LiveOut {
+    Rows(Vec<u64>),
+    Lists(Vec<Vec<u32>>),
+}
+
+impl LiveOut {
+    /// Call `each` with every slot live out of block `b`, of `words` a row.
+    fn for_each(&self, b: usize, words: usize, mut each: impl FnMut(usize)) {
+        match self {
+            LiveOut::Lists(lists) => lists[b].iter().for_each(|&r| each(r as usize)),
+            LiveOut::Rows(rows) => {
+                for (w, &word) in rows[b * words..(b + 1) * words].iter().enumerate() {
+                    let mut bits = word;
+                    while bits != 0 {
+                        each(w * 64 + bits.trailing_zeros() as usize);
+                        bits &= bits - 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The words of scalar interference matrix [`coalesce`] builds, 32 MiB:
+/// 16,384 slots. A function of more colors its slots by their spans.
+const MATRIX_MAX: usize = 1 << 22;
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static SPANS_FORCED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Run `f` with this thread coloring every function's scalar slots by
+/// spans, as a function past [`MATRIX_MAX`] is.
+#[cfg(feature = "std")]
+#[allow(dead_code)]
+pub(crate) fn with_spans<R>(f: impl FnOnce() -> R) -> R {
+    let prior = SPANS_FORCED.with(|c| c.replace(true));
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SPANS_FORCED.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(prior);
+    f()
+}
+
+fn spans_forced() -> bool {
+    #[cfg(feature = "std")]
+    return SPANS_FORCED.with(|c| c.get());
+    #[cfg(not(feature = "std"))]
+    false
+}
+
+/// The scalar slots' interference, a symmetric bit row a slot. Each block
+/// is walked backward from its live-out set: a `StoreLocal`'s slot interferes
+/// with every other live slot and leaves the set; a `LoadLocal`'s joins it.
+fn scalar_interference(
+    f: &FunctionSsa,
+    slot_bit: &BTreeMap<i64, usize>,
+    live_out: &LiveOut,
+) -> Vec<u64> {
+    let n = slot_bit.len();
+    let words = n.div_ceil(64);
+    let mut interfere = alloc::vec![0u64; n * words];
+    let mut live = alloc::vec![0u64; words];
+    for (b, blk) in f.blocks.iter().enumerate() {
+        match live_out {
+            LiveOut::Rows(rows) => live.copy_from_slice(&rows[b * words..(b + 1) * words]),
+            LiveOut::Lists(_) => {
+                live.fill(0);
+                live_out.for_each(b, words, |r| live[r / 64] |= 1u64 << (r % 64));
+            }
+        }
+        let r = blk.inst_range.start as usize..blk.inst_range.end as usize;
+        for inst in f.insts[r].iter().rev() {
+            match inst {
+                Inst::StoreLocal { off, .. } => {
+                    if let Some(&bit) = slot_bit.get(off) {
+                        for w in 0..words {
+                            let mut m = live[w];
+                            if w == bit / 64 {
+                                m &= !(1u64 << (bit % 64));
+                            }
+                            interfere[bit * words + w] |= m;
+                        }
+                        live[bit / 64] &= !(1u64 << (bit % 64));
+                    }
+                }
+                Inst::LoadLocal { off, .. } => {
+                    if let Some(&bit) = slot_bit.get(off) {
+                        live[bit / 64] |= 1u64 << (bit % 64);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    symmetrize(&mut interfere, n, words);
+    interfere
+}
+
+/// Color the scalar slots by their spans of the tape, with no matrix: from
+/// a slot's first access to its last, out to the start of each block it is
+/// live into (an exposed load, or live out and not stored) and the end of
+/// each it is live out of. A store of a slot lies in the span of each slot
+/// live there, so interfering slots overlap; by span start each takes the
+/// lowest color no overlapping span holds. Returns the colors and their count.
+fn color_by_spans(
+    f: &FunctionSsa,
+    slot_bit: &BTreeMap<i64, usize>,
+    (exposed, stores): (&[Vec<BlockId>], &[Vec<BlockId>]),
+    live_out: &LiveOut,
+) -> (Vec<usize>, usize) {
+    use alloc::collections::BinaryHeap;
+    use core::cmp::Reverse;
+    let n = slot_bit.len();
+    let words = n.div_ceil(64);
+    let mut span = alloc::vec![(u32::MAX, 0u32); n];
+    let mut touch = |s: usize, at: u32| span[s] = (span[s].0.min(at), span[s].1.max(at));
+    for (b, blk) in f.blocks.iter().enumerate() {
+        for i in blk.inst_range.clone() {
+            if let Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } = &f.insts[i as usize]
+                && let Some(&s) = slot_bit.get(off)
+            {
+                touch(s, i);
+            }
+        }
+        live_out.for_each(b, words, |s| {
+            touch(s, blk.inst_range.end);
+            if stores[s].binary_search(&(b as BlockId)).is_err() {
+                touch(s, blk.inst_range.start);
+            }
+        });
+    }
+    for (s, blocks) in exposed.iter().enumerate() {
+        for &b in blocks {
+            touch(s, f.blocks[b as usize].inst_range.start);
+        }
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by_key(|&s| (span[s].0, s));
+    let mut color = alloc::vec![usize::MAX; n];
+    let mut busy: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
+    let mut free: BTreeSet<usize> = BTreeSet::new();
+    let mut ncolors = 0;
+    for s in order {
+        while let Some(&Reverse((end, c))) = busy.peek()
+            && end < span[s].0
+        {
+            busy.pop();
+            free.insert(c);
+        }
+        let c = free.pop_first().unwrap_or_else(|| {
+            ncolors += 1;
+            ncolors - 1
+        });
+        color[s] = c;
+        busy.push(Reverse((span[s].1, c)));
+    }
+    (color, ncolors)
 }
 
 /// Transpose a 64x64 bit block: bit `k` of `a[i]` moves to bit `i` of `a[k]`.
@@ -1617,6 +1995,15 @@ fn transpose64(a: &mut [u64; 64]) {
         j >>= 1;
         m ^= m << j;
     }
+}
+
+// The functions whose live-out sets this thread took as lists, for a test
+// that a function of block-scoped locals takes them, and those whose slots
+// it colored by spans.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static LISTED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    pub(crate) static SPANNED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// Make the `n`-node relation in `rows` (`words` words a row) symmetric:
@@ -1747,14 +2134,14 @@ mod tests {
             locals,
             synthetic_base: 1,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
-            f32_values: alloc::vec![false; n as usize],
+            f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
-                terminator: Terminator::Return(ret),
-                exit_acc: ret,
-            }],
-            insts,
+                terminator: Terminator::Return(Some(ret)),
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -1787,7 +2174,13 @@ mod tests {
         let map = coalesce(&mut f, true, false);
         assert_eq!(f.locals, 1);
         assert!(matches!(f.insts[0], Inst::LocalAddr(-1)));
-        assert_eq!(map, BTreeMap::from([(-7, Some(-1))]));
+        assert_eq!(map.get(-7), Some(Some(-1)));
+        assert_eq!(
+            [-5, -4, -1].map(|slot| map.get(slot)),
+            [Some(None); 3],
+            "dropped"
+        );
+        assert_eq!(map.cells.len() + map.runs.len(), 1);
 
         let mut f = build();
         assert!(coalesce(&mut f, false, false).is_empty());
@@ -1929,7 +2322,7 @@ mod tests {
                             clobber_regs: 0,
                             clobber_fp_regs: 0,
                             clobber_memory: true,
-                            volatile: true,
+                            basic: false,
                         }),
                         args: alloc::vec![],
                     },
@@ -2074,8 +2467,99 @@ mod tests {
             }
         ));
         assert_eq!(
-            map,
-            BTreeMap::from([(-9, None), (-8, None), (-3, Some(-2)), (-2, Some(-1))])
+            [-9, -8, -3, -2].map(|slot| map.get(slot)),
+            [Some(None), Some(None), Some(Some(-2)), Some(Some(-1))]
+        );
+        assert_eq!((map.cells.len(), map.runs.len()), (2, 1));
+    }
+
+    /// A compact repack that keeps no slot still reports the slots it
+    /// dropped, so their debug locations go rather than name the frame
+    /// that no longer holds them.
+    #[test]
+    fn a_repack_that_keeps_no_slot_reports_the_dropped_ones() {
+        let mut f = one_block(alloc::vec![Inst::Imm(0)], 0, 3);
+        let map = coalesce(&mut f, true, false);
+        assert_eq!(f.locals, 0);
+        assert!(!map.is_empty());
+        assert_eq!([-3, -2, -1].map(|slot| map.get(slot)), [Some(None); 3]);
+        assert_eq!([0, -4].map(|slot| map.get(slot)), [None; 2], "not movable");
+    }
+
+    /// An aggregate is one entry of the report whatever its size, and each
+    /// of its cells is found through it: an array with storage of its own at
+    /// -O0, and two arrays that share a block.
+    #[test]
+    fn an_aggregate_moves_as_one_run() {
+        const CELLS: i64 = 1 << 22;
+        let load = |addr| Inst::Load {
+            addr,
+            disp: 0,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        let store = |addr| Inst::Store {
+            addr,
+            disp: 0,
+            value: 0,
+            kind: StoreKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        let local = |off| Inst::LoadLocal {
+            disp: 0,
+            off,
+            kind: LoadKind::I64,
+            volatile: false,
+        };
+        // The two scalars share a cell, so the array moves up one.
+        let insts = alloc::vec![
+            local(-2),
+            Inst::LocalAddr(-CELLS - 2),
+            store(1),
+            Inst::StoreLocal {
+                disp: 0,
+                off: -1,
+                value: 0,
+                kind: StoreKind::I64,
+                volatile: false,
+                nsw: false,
+            },
+        ];
+        let mut f = one_block(insts, 0, CELLS + 2);
+        f.multi_cell_slots = alloc::vec![(-CELLS - 2, CELLS)];
+        let map = coalesce(&mut f, false, false);
+        assert_eq!(f.locals, CELLS + 1);
+        assert!(matches!(f.insts[1], Inst::LocalAddr(off) if off == -CELLS));
+        assert_eq!((map.cells.len(), map.runs.len()), (2, 1));
+        for k in [0, 12_345, CELLS - 1] {
+            assert_eq!(map.get(-CELLS - 2 + k), Some(Some(-CELLS + k)));
+        }
+        assert_eq!([-2, -1].map(|slot| map.get(slot)), [Some(None); 2]);
+        assert_eq!(map.get(-CELLS - 3), None);
+
+        let arr = |slot: i64, at: ValueId| {
+            let index = Inst::Binop {
+                op: BinOp::Add,
+                lhs: at,
+                rhs: 0,
+            };
+            [Inst::LocalAddr(slot), index, store(at + 1), load(at + 1)]
+        };
+        let mut insts = alloc::vec![local(2)];
+        insts.extend(arr(-2 * CELLS, 1));
+        insts.extend(arr(-CELLS, 5));
+        let mut f = one_block(insts, 8, 2 * CELLS);
+        f.multi_cell_slots = alloc::vec![(-2 * CELLS, CELLS), (-CELLS, CELLS)];
+        let map = coalesce(&mut f, true, false);
+        assert_eq!(f.locals, CELLS);
+        assert_eq!((map.cells.len(), map.runs.len()), (0, 2));
+        assert_eq!(
+            [-2 * CELLS, -CELLS - 1, -CELLS, -1].map(|slot| map.get(slot)),
+            [Some(None); 4]
         );
     }
 
@@ -2125,11 +2609,7 @@ mod tests {
         assert_eq!(f.locals, 4, "disjoint 4-cell arrays share one block");
         assert!(matches!(f.insts[1], Inst::LocalAddr(-4)));
         assert!(matches!(f.insts[5], Inst::LocalAddr(-4)));
-        assert_eq!(
-            map.get(&-8),
-            Some(&None),
-            "shared storage drops the location"
-        );
+        assert_eq!(map.get(-8), Some(None), "shared storage drops the location");
 
         // Interleaved: A write, B write, A read, B read.
         let mut insts = alloc::vec![Inst::LoadLocal {
@@ -2271,18 +2751,22 @@ mod tests {
                     },
                     Inst::CallExt {
                         binding_idx: 0,
-                        args: alloc::vec![1],
-                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                        low_word_args: 0,
-                        arg_widths: crate::c5::ir::ArgWidths::default(),
-                        fp_return: false,
-                        arg_aggs: if by_value {
-                            alloc::vec![Some(0)]
-                        } else {
-                            alloc::vec![]
-                        },
-                        ret_agg: None,
-                        ret_slot_local: 0,
+                        call: CallOperands {
+                            args: alloc::vec![1],
+                            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                            low_word_args: 0,
+                            arg_widths: crate::c5::ir::ArgWidths::default(),
+                            fp_return: false,
+                            arg_aggs: if by_value {
+                                alloc::vec![Some(0)]
+                            } else {
+                                alloc::vec![]
+                            },
+                            ret_agg: None,
+                            ret_slot_local: 0,
+                            ..Default::default()
+                        }
+                        .into()
                     },
                     Inst::LocalAddr(-4),
                     Inst::Binop {
@@ -2496,17 +2980,16 @@ mod tests {
             locals,
             synthetic_base: 1,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
+            f32_values: alloc::vec![false; n].into(),
             blocks: blocks
                 .into_iter()
                 .map(|(lo, hi, terminator)| Block {
                     start_pc: lo as usize,
                     inst_range: lo..hi,
                     terminator,
-                    exit_acc: NO_VALUE,
                 })
                 .collect(),
-            insts,
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -2587,7 +3070,7 @@ mod tests {
                             fall_through: 3,
                         },
                     ),
-                    (7, 8, Terminator::Return(NO_VALUE)),
+                    (7, 8, Terminator::Return(None)),
                 ],
                 8,
             );
@@ -2645,7 +3128,7 @@ mod tests {
                         fall_through: 2,
                     },
                 ),
-                (back, back + 1, Terminator::Return(NO_VALUE)),
+                (back, back + 1, Terminator::Return(None)),
             ];
             let mut f = multi_block(insts, blocks, 8);
             f.multi_cell_slots = alloc::vec![(-8, 4), (-4, 4)];
@@ -2709,8 +3192,8 @@ mod tests {
                         fall_through: 1,
                     },
                 ),
-                (b1, b2, Terminator::Return(NO_VALUE)),
-                (b2, end, Terminator::Return(NO_VALUE)),
+                (b1, b2, Terminator::Return(None)),
+                (b2, end, Terminator::Return(None)),
             ];
             let mut f = multi_block(insts, blocks, 8);
             f.multi_cell_slots = alloc::vec![(-8, 4), (-4, 4)];
@@ -2774,6 +3257,97 @@ mod tests {
             "{BLOCKS} blocks took {reads} edge-list reads: the group lifetimes \
              are being iterated rather than swept over the condensation"
         );
+    }
+
+    fn local(off: i64, store: bool) -> Inst {
+        match store {
+            true => Inst::StoreLocal {
+                disp: 0,
+                off,
+                value: 0,
+                kind: StoreKind::I64,
+                volatile: false,
+                nsw: false,
+            },
+            false => Inst::LoadLocal {
+                disp: 0,
+                off,
+                kind: LoadKind::I64,
+                volatile: false,
+            },
+        }
+    }
+
+    /// Random flow graphs of loads and stores of up to 12 slots: two slots
+    /// the interference matrix has apart never take one color by spans.
+    #[test]
+    fn spans_keep_interfering_slots_apart() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        for round in 0..4000 {
+            let (nb, n) = (1 + next(8), 2 + next(11));
+            let mut insts = alloc::vec![Inst::Imm(0)];
+            let mut blocks = Vec::new();
+            for b in 0..nb {
+                let lo = insts.len() as u32 - u32::from(b == 0);
+                for _ in 0..next(7) {
+                    insts.push(local(-1 - next(n) as i64, next(2) == 0));
+                }
+                let to = |b: usize| b as BlockId;
+                let end = match next(3) {
+                    _ if b + 1 == nb => Terminator::Return(None),
+                    0 => Terminator::Jmp(to(next(nb))),
+                    _ => Terminator::Bz {
+                        cond: 0,
+                        target: to(next(nb)),
+                        fall_through: to(next(nb)),
+                    },
+                };
+                blocks.push((lo, insts.len() as u32, end));
+            }
+            let f = multi_block(insts, blocks, n as i64);
+            let slot_bit: BTreeMap<i64, usize> = (0..n).map(|k| (-1 - k as i64, k)).collect();
+            let (exposed, stores) = slot_accesses(&f, &slot_bit);
+            let graph = SuccGraph::new(&f);
+            let lists = crate::c5::codegen::ssa::mem2reg::slot_live_lists;
+            let (_, out) = lists(&graph, nb, &exposed, &stores, usize::MAX, true).unwrap();
+            let live = LiveOut::Lists(out);
+            let apart = scalar_interference(&f, &slot_bit, &live);
+            let (color, ncolors) = color_by_spans(&f, &slot_bit, (&exposed, &stores), &live);
+            for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+                assert!(color[i] < ncolors);
+                if apart[i] >> j & 1 == 1 {
+                    assert_ne!(color[i], color[j], "round {round}: slots {i} and {j}");
+                }
+            }
+        }
+    }
+
+    /// More scalar slots in one block than the interference matrix is built
+    /// for: 9,000 stored and loaded at once, 9,000 held to the end. They are
+    /// colored by spans, and the first 9,000 share a slot.
+    #[test]
+    fn slots_past_the_matrix_are_colored_by_spans() {
+        const N: i64 = 9000;
+        let mut insts = alloc::vec![Inst::Imm(0)];
+        insts.extend((0..N).map(|k| local(-1 - k, true)));
+        insts.extend((0..N).flat_map(|k| [local(-1 - N - k, true), local(-1 - N - k, false)]));
+        insts.extend((0..N).map(|k| local(-1 - k, false)));
+        let end = insts.len() as u32;
+        let mut f = multi_block(
+            insts,
+            alloc::vec![(0, end, Terminator::Return(None))],
+            2 * N,
+        );
+        SPANNED.with(|n| n.set(0));
+        coalesce(&mut f, false, false);
+        assert_eq!(SPANNED.with(|n| n.get()), 1);
+        assert_eq!(f.locals, N + 1);
     }
 
     /// A relation of `n` nodes, each pair related with chance `1/odds`.

@@ -15,8 +15,8 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use super::super::ir::{
-    AsmBlock, AsmConstraint, AsmSeg, BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind,
-    Terminator, ValueId,
+    AsmBlock, AsmConstraint, AsmSeg, BinOp, FunctionSsa, Inst, LoadKind, StoreKind, Terminator,
+    ValueId,
 };
 use super::tape::{At, Insertion, insert};
 
@@ -321,9 +321,6 @@ pub(crate) fn split_wide_lanes(func: &mut FunctionSsa) {
     }
     for b in func.blocks.iter_mut() {
         b.terminator.for_each_operand_mut(to);
-        if b.exit_acc != NO_VALUE {
-            to(&mut b.exit_acc);
-        }
     }
 }
 
@@ -334,37 +331,38 @@ pub(crate) fn split_wide_lanes(func: &mut FunctionSsa) {
 fn same_value(func: &FunctionSsa, a: ValueId, b: ValueId, depth: u32) -> bool {
     let same = |x: &ValueId, y: &ValueId| depth > 0 && same_value(func, *x, *y, depth - 1);
     a == b
-        || match (&func.insts[a as usize], &func.insts[b as usize]) {
-            (Inst::Imm(x), Inst::Imm(y)) => x == y,
-            (Inst::Copy { value: x, is_fp: f }, Inst::Copy { value: y, is_fp: g }) => {
-                same(x, y) && f == g
+        || func.marks(a) == func.marks(b)
+            && match (&func.insts[a as usize], &func.insts[b as usize]) {
+                (Inst::Imm(x), Inst::Imm(y)) => x == y,
+                (Inst::Copy { value: x, is_fp: f }, Inst::Copy { value: y, is_fp: g }) => {
+                    same(x, y) && f == g
+                }
+                (
+                    Inst::Extend {
+                        value: x,
+                        kind: k,
+                        nsw: n,
+                    },
+                    Inst::Extend {
+                        value: y,
+                        kind: l,
+                        nsw: m,
+                    },
+                ) => same(x, y) && k == l && n == m,
+                (
+                    Inst::BinopI {
+                        op: o,
+                        lhs: x,
+                        rhs_imm: i,
+                    },
+                    Inst::BinopI {
+                        op: p,
+                        lhs: y,
+                        rhs_imm: j,
+                    },
+                ) => o == p && same(x, y) && i == j,
+                _ => false,
             }
-            (
-                Inst::Extend {
-                    value: x,
-                    kind: k,
-                    nsw: n,
-                },
-                Inst::Extend {
-                    value: y,
-                    kind: l,
-                    nsw: m,
-                },
-            ) => same(x, y) && k == l && n == m,
-            (
-                Inst::BinopI {
-                    op: o,
-                    lhs: x,
-                    rhs_imm: i,
-                },
-                Inst::BinopI {
-                    op: p,
-                    lhs: y,
-                    rhs_imm: j,
-                },
-            ) => o == p && same(x, y) && i == j,
-            _ => false,
-        }
 }
 
 fn kind_is_int(kind: StoreKind) -> bool {
@@ -389,9 +387,6 @@ pub(crate) fn form_splats(func: &mut FunctionSsa, max: u8) {
         .for_each(|inst| inst.for_each_operand(&mut count));
     for b in &func.blocks {
         b.terminator.for_each_operand(&mut count);
-        if b.exit_acc != NO_VALUE {
-            count(b.exit_acc);
-        }
     }
     for i in 0..func.insts.len() {
         let Inst::VecInsert {
@@ -463,9 +458,6 @@ pub(crate) fn form_parts(func: &mut FunctionSsa) {
         .for_each(|inst| inst.for_each_operand(&mut count));
     for b in &func.blocks {
         b.terminator.for_each_operand(&mut count);
-        if b.exit_acc != NO_VALUE {
-            count(b.exit_acc);
-        }
     }
     // The source vector, its width and the shift of the lane `value` reads,
     // for a lane extract of `width` bytes at `off` in the inserted vector.
@@ -609,9 +601,19 @@ fn split_wide_reads(func: &mut FunctionSsa) {
 /// lane over such a low insert makes the vector under it the zero, and a
 /// 64-bit lane read out only to be taken as a double is read as one.
 pub(crate) fn fp_lane_loads(func: &mut FunctionSsa) {
+    // Each rewrite below is of a 16-byte vector's lane insert or extract.
+    let lane = |i: &Inst| {
+        matches!(
+            i,
+            Inst::VecInsert { bytes: 16, .. } | Inst::VecExtract { bytes: 16, .. }
+        )
+    };
+    if !func.insts.iter().any(lane) {
+        return;
+    }
     zero_high_lanes(func);
     fp_lane_reads(func);
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     let lane_load = |inst: &Inst| {
         matches!(
             inst,
@@ -671,7 +673,7 @@ pub(crate) fn fp_lane_loads(func: &mut FunctionSsa) {
 /// A 64-bit lane of a 16-byte vector that only a bit cast to a double
 /// reads, read as the double (`FpCast { BitsFp }` of a `VecExtract`).
 fn fp_lane_reads(func: &mut FunctionSsa) {
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     for v in 0..func.insts.len() {
         let Inst::FpCast {
             kind: super::super::ir::FpCastKind::BitsFp,
@@ -715,7 +717,7 @@ fn bits_of_pair(func: &FunctionSsa, v: ValueId) -> Option<ValueId> {
 /// insert into the low lane of a vector of no value, each read once: the
 /// vector under the low insert becomes the zero and the high insert a copy.
 fn zero_high_lanes(func: &mut FunctionSsa) {
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     let half = |k: StoreKind| matches!(k, StoreKind::I64 | StoreKind::F64);
     let sites: Vec<(usize, ValueId, ValueId)> = (func.insts.iter().enumerate())
         .filter_map(|(v, inst)| {
@@ -909,19 +911,10 @@ fn eligible(func: &FunctionSsa, spliced: bool, w: Whole) -> BTreeSet<i64> {
                     }
                 }
             }
-            Inst::AllocaInit(off)
-            | Inst::Call {
-                ret_slot_local: off,
-                ..
-            }
-            | Inst::CallIndirect {
-                ret_slot_local: off,
-                ..
-            }
-            | Inst::CallExt {
-                ret_slot_local: off,
-                ..
-            } => reject.extend(covering(off)),
+            Inst::AllocaInit(off) => reject.extend(covering(off)),
+            Inst::Call { ref call, .. }
+            | Inst::CallIndirect { ref call, .. }
+            | Inst::CallExt { ref call, .. } => reject.extend(covering(call.ret_slot_local)),
             _ => {}
         }
     }
@@ -1376,7 +1369,6 @@ fn rewrite(func: &mut FunctionSsa, slots: &BTreeSet<i64>, w: Whole) {
         rw.ids[next - 1]
     };
     // A block accumulator naming a rewritten instruction loses that value.
-    let mut gone: BTreeSet<ValueId> = BTreeSet::new();
     let bytes = (w.cells * 8) as u8;
     for e in &edits {
         match e {
@@ -1404,12 +1396,10 @@ fn rewrite(func: &mut FunctionSsa, slots: &BTreeSet<i64>, w: Whole) {
                     kind: *kind,
                     bytes,
                 };
-                gone.insert(n);
             }
             Edit::Addr { at } => {
                 let n = rw.remap[*at as usize];
                 func.insts[n as usize] = Inst::Imm(0);
-                gone.insert(n);
             }
             Edit::Load { at, off } => {
                 func.insts[rw.remap[*at as usize] as usize] = slot_load(*off, w)
@@ -1435,13 +1425,11 @@ fn rewrite(func: &mut FunctionSsa, slots: &BTreeSet<i64>, w: Whole) {
                         pc_rel: false,
                     },
                 };
-                gone.insert(n);
             }
             Edit::Zero { at, off } => {
                 let zero = take();
                 let n = rw.remap[*at as usize];
                 func.insts[n as usize] = slot_store(*off, zero, w);
-                gone.insert(n);
             }
             Edit::Asm { at, inputs } => {
                 let loads: Vec<ValueId> = inputs.iter().map(|_| take()).collect();
@@ -1453,11 +1441,6 @@ fn rewrite(func: &mut FunctionSsa, slots: &BTreeSet<i64>, w: Whole) {
                     }
                 }
             }
-        }
-    }
-    for b in &mut func.blocks {
-        if gone.contains(&b.exit_acc) {
-            b.exit_acc = NO_VALUE;
         }
     }
 }
@@ -1681,20 +1664,14 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
                     && (disp == 0 && matches!(kind, StoreKind::I64 | StoreKind::F64)
                         || cell_lane(i64::from(disp), lane_store_bytes(kind))),
             ),
-            Inst::AllocaInit(off)
-            | Inst::Call {
-                ret_slot_local: off,
-                ..
-            }
-            | Inst::CallIndirect {
-                ret_slot_local: off,
-                ..
-            }
-            | Inst::CallExt {
-                ret_slot_local: off,
-                ..
-            } => {
+            Inst::AllocaInit(off) => {
                 reject.insert(off);
+                continue;
+            }
+            Inst::Call { ref call, .. }
+            | Inst::CallIndirect { ref call, .. }
+            | Inst::CallExt { ref call, .. } => {
+                reject.insert(call.ret_slot_local);
                 continue;
             }
             _ => continue,
@@ -1985,5 +1962,29 @@ fn retype_cells(func: &mut FunctionSsa, slots: &BTreeSet<i64>, int_reads: &BTree
             Inst::Store { value, kind, .. } if bits.contains(value) => *kind = StoreKind::F64,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::c5::ir::BinOp;
+
+    /// Two comparisons of one shape, one of them marked to read the low
+    /// words, are not one value.
+    #[test]
+    fn marks_separate_two_values_of_one_shape() {
+        let lt = Inst::BinopI {
+            op: BinOp::Lt,
+            lhs: 0,
+            rhs_imm: 5,
+        };
+        let mut f = FunctionSsa {
+            insts: alloc::vec![Inst::Imm(0), lt.clone(), lt].into(),
+            ..Default::default()
+        };
+        assert!(same_value(&f, 1, 2, 3));
+        f.cmp32 = alloc::vec![false, true, false].into();
+        assert!(!same_value(&f, 1, 2, 3));
     }
 }

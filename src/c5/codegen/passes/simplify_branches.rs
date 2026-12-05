@@ -162,6 +162,16 @@ fn thread_and_prune(func: &mut FunctionSsa) -> (bool, bool) {
     (threaded, pruned)
 }
 
+/// A step of the rounds that reads only the body and its marks, skipped on
+/// a state it already left unchanged.
+fn settled<R: Default + PartialEq + core::fmt::Debug>(
+    func: &mut FunctionSsa,
+    name: &'static str,
+    step: impl Fn(&mut FunctionSsa) -> R,
+) -> R {
+    crate::c5::codegen::ssa::settled::unless_settled(func, name, &[], step)
+}
+
 fn run_one(func: &mut FunctionSsa, opts: &Opts<'_>) {
     // Each productive round folds at least one conditional terminator,
     // prunes at least one block, or rewrites at least one instruction to
@@ -177,10 +187,11 @@ fn run_one(func: &mut FunctionSsa, opts: &Opts<'_>) {
         // prune and thread left. It enables folds and is not a reason
         // for another round by itself.
         if opts.merge_blocks {
-            super::merge_blocks::run_one(func);
+            settled(func, "merge_blocks", super::merge_blocks::run_one);
         }
-        super::constfold::run_one(func);
-        let selected = opts.fold_selects && super::constfold::fold_selects(func);
+        settled(func, "constfold", super::constfold::run_one);
+        let selected =
+            opts.fold_selects && settled(func, "fold_selects", super::constfold::fold_selects);
         let nulled = opts
             .addr_facts
             .is_some_and(|facts| super::constfold::fold_addr_compares(func, facts));
@@ -194,10 +205,20 @@ fn run_one(func: &mut FunctionSsa, opts: &Opts<'_>) {
             .const_data
             .is_some_and(|cd| super::const_global_fold::fold_data_queries(func, cd));
         let ranged = opts.implied_ranges && super::value_range::run_one(func, opts.param_ranges);
-        let stored = opts.const_stores && super::store_forward::fold_const_loads(func);
-        let folded = super::constfold_branch::run_one(func)
-            | (opts.converge_arms && super::constfold_branch::fold_converging_arms(func));
-        let (threaded, pruned) = thread_and_prune(func);
+        let stored = opts.const_stores
+            && settled(
+                func,
+                "fold_const_loads",
+                super::store_forward::fold_const_loads,
+            );
+        let folded = settled(func, "constfold_branch", super::constfold_branch::run_one)
+            | (opts.converge_arms
+                && settled(
+                    func,
+                    "fold_converging_arms",
+                    super::constfold_branch::fold_converging_arms,
+                ));
+        let (threaded, pruned) = settled(func, "thread_and_prune", thread_and_prune);
         bound -= 1;
         if (!folded
             && !threaded

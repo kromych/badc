@@ -533,6 +533,16 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
             ".inst 0x8b010000\n\tmov %0, %1",
             "an instruction word other than a hint or a barrier",
         ),
+        // A word of constants reaches the model as bytes, whatever the
+        // directive that wrote it.
+        (
+            ".long 0x8b010000\n\tmov %0, %1",
+            "an instruction word other than a hint or a barrier",
+        ),
+        (
+            ".word 0x8b010000\n\tmov %0, %1",
+            "an instruction word other than a hint or a barrier",
+        ),
         ("b 1f\n1:\tmov %0, %1", "`b`"),
         ("fmov v0.4s, #1.0\n\tmov %0, %1", "this `fmov` form"),
         (
@@ -1929,75 +1939,78 @@ fn msvc_scalar_intrinsics_give_the_documented_values() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn msvc_instruction_intrinsics_encode_their_instructions() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
-    let fixture = super::load_fixture("msvc_intrinsics_instructions.c");
-    let traps = "#include <intrin.h>\nvoid brk(void) { __debugbreak(); }\n\
-                 void ff(unsigned c) { __fastfail(c); }\n";
-    let object = |src: &str, t: Target| {
-        let copts = CompileOptions::default().with_no_entry_point(true);
-        let program = Compiler::with_options(src.to_string(), t, copts)
-            .compile()
-            .unwrap_or_else(|e| panic!("{t:?}: {e}"));
-        assert!(program.warnings.is_empty(), "{t:?}: {:?}", program.warnings);
-        let opts = NativeOptions {
-            output_kind: OutputKind::Relocatable,
-            ..Default::default()
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+        let fixture = super::load_fixture("msvc_intrinsics_instructions.c");
+        let traps = "#include <intrin.h>\nvoid brk(void) { __debugbreak(); }\n\
+                     void ff(unsigned c) { __fastfail(c); }\n";
+        let object = |src: &str, t: Target| {
+            let copts = CompileOptions::default().with_no_entry_point(true);
+            let program = Compiler::with_options(src.to_string(), t, copts)
+                .compile()
+                .unwrap_or_else(|e| panic!("{t:?}: {e}"));
+            assert!(program.warnings.is_empty(), "{t:?}: {:?}", program.warnings);
+            let opts = NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..Default::default()
+            };
+            crate::emit_native_with_options(&program, t, opts)
+                .unwrap_or_else(|e| panic!("{t:?}: {e}"))
         };
-        crate::emit_native_with_options(&program, t, opts).unwrap_or_else(|e| panic!("{t:?}: {e}"))
-    };
-    let x64 = [
-        object(&fixture, Target::WindowsX64),
-        object(traps, Target::WindowsX64),
-    ]
-    .concat();
-    // cpuid, rdtsc, pause, lock or [rsp], 0, a gs-relative 8-byte load,
-    // int3, int $0x29.
-    let x64_seqs: [&[u8]; 7] = [
-        &[0x0f, 0xa2],
-        &[0x0f, 0x31],
-        &[0xf3, 0x90],
-        &[0xf0, 0x83, 0x0c, 0x24, 0x00],
-        &[0x65, 0x48, 0x8b],
-        &[0xcc],
-        &[0xcd, 0x29],
-    ];
-    for seq in x64_seqs {
-        assert!(x64.windows(seq.len()).any(|w| w == seq), "x64: {seq:02x?}");
-    }
-    let words: Vec<u32> = [fixture.as_str(), traps]
-        .into_iter()
-        .flat_map(|src| {
-            let obj = object(src, Target::WindowsAarch64);
-            let (words, _) = obj.as_chunks::<4>();
-            words
-                .iter()
-                .map(|w| u32::from_le_bytes(*w))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    // brk #0xf000 and #0xf003, dmb ish, dsb sy, isb, yield, wfe, sev, sevl.
-    for w in [
-        0xd43e0000u32,
-        0xd43e0060,
-        0xd5033bbf,
-        0xd5033f9f,
-        0xd5033fdf,
-        0xd503203f,
-        0xd503205f,
-        0xd503209f,
-        0xd50320bf,
-    ] {
-        assert!(words.contains(&w), "arm64: {w:08x}");
-    }
-    // crc32b, crc32cx, and mrs / msr of FPCR, in any registers.
-    for (mask, bits) in [
-        (0xffe0fc00u32, 0x1ac04000u32),
-        (0xffe0fc00, 0x9ac05c00),
-        (0xffffffe0, 0xd53b4400),
-        (0xffffffe0, 0xd51b4400),
-    ] {
-        assert!(words.iter().any(|w| w & mask == bits), "arm64: {bits:08x}");
-    }
+        let x64 = [
+            object(&fixture, Target::WindowsX64),
+            object(traps, Target::WindowsX64),
+        ]
+        .concat();
+        // cpuid, rdtsc, pause, lock or [rsp], 0, a gs-relative 8-byte load,
+        // int3, int $0x29.
+        let x64_seqs: [&[u8]; 7] = [
+            &[0x0f, 0xa2],
+            &[0x0f, 0x31],
+            &[0xf3, 0x90],
+            &[0xf0, 0x83, 0x0c, 0x24, 0x00],
+            &[0x65, 0x48, 0x8b],
+            &[0xcc],
+            &[0xcd, 0x29],
+        ];
+        for seq in x64_seqs {
+            assert!(x64.windows(seq.len()).any(|w| w == seq), "x64: {seq:02x?}");
+        }
+        let words: Vec<u32> = [fixture.as_str(), traps]
+            .into_iter()
+            .flat_map(|src| {
+                let obj = object(src, Target::WindowsAarch64);
+                let (words, _) = obj.as_chunks::<4>();
+                words
+                    .iter()
+                    .map(|w| u32::from_le_bytes(*w))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        // brk #0xf000 and #0xf003, dmb ish, dsb sy, isb, yield, wfe, sev, sevl.
+        for w in [
+            0xd43e0000u32,
+            0xd43e0060,
+            0xd5033bbf,
+            0xd5033f9f,
+            0xd5033fdf,
+            0xd503203f,
+            0xd503205f,
+            0xd503209f,
+            0xd50320bf,
+        ] {
+            assert!(words.contains(&w), "arm64: {w:08x}");
+        }
+        // crc32b, crc32cx, and mrs / msr of FPCR, in any registers.
+        for (mask, bits) in [
+            (0xffe0fc00u32, 0x1ac04000u32),
+            (0xffe0fc00, 0x9ac05c00),
+            (0xffffffe0, 0xd53b4400),
+            (0xffffffe0, 0xd51b4400),
+        ] {
+            assert!(words.iter().any(|w| w & mask == bits), "arm64: {bits:08x}");
+        }
+    })
 }
 
 /// Each `_Interlocked` intrinsic of the compare-exchange, exchange,
@@ -2445,6 +2458,14 @@ fn struct_arg_by_stack() {
     // MEMORY class, passed inline on the caller's outgoing stack; the
     // callee copies it from the incoming stack into its own local.
     assert_eq!(run_fixture("struct_arg_by_stack.c"), 0);
+}
+
+#[test]
+fn struct_arg_by_stack_large() {
+    // System V AMD64 3.2.3: MEMORY-class aggregates past the size the copy
+    // loops at, each leaving a different tail, reach the callee whole and
+    // leave the caller's object and the register arguments as they were.
+    assert_eq!(run_fixture("struct_arg_by_stack_large.c"), 0);
 }
 
 #[test]
@@ -3312,6 +3333,111 @@ fn speculative_init_parse_data_rewind() {
     // conditional emits data and rewinds it; the padding and boundary
     // records must rewind with it.
     assert_eq!(run_fixture("speculative_init_parse_data_rewind.c"), 0);
+}
+
+/// A relocated static object declared in an operand that is parsed and
+/// dropped (C17 6.5.1.1p3, 6.5.3.4p2) goes whole, whatever its pointer
+/// names: data, an external, a function, a label. A label's relocation
+/// stayed behind a rewound association and relocated the first word of the
+/// object placed there next, and a function's left its symbol list a
+/// record short of its relocations.
+#[test]
+fn a_dropped_operands_static_takes_its_relocations_with_it() {
+    let statics = [
+        ("static int *q = &e;", "*q"),
+        ("static int *q = &e2;", "*q"),
+        ("static int (*q)(void) = fn2;", "q()"),
+        ("static void *q = &&l; l:;", "(q != 0)"),
+        (
+            "static void *q[4] = {&e2, fn2, \"s\", &&l}; l:;",
+            "(q[x] != 0)",
+        ),
+    ];
+    let operands = [
+        ("_Generic(x, int: 1, default: ({ D U; }))", 1),
+        ("_Generic(({ D U; }), int: 1, default: 2)", 1),
+        ("(int)sizeof(({ D U; })) == sizeof(int)", 1),
+        ("(int)_Alignof(__typeof__(({ D U; }))) == _Alignof(int)", 1),
+        (
+            "__builtin_types_compatible_p(__typeof__(({ D U; })), int)",
+            1,
+        ),
+        ("__builtin_choose_expr(1, 1, ({ D U; }))", 1),
+        ("__builtin_constant_p(({ D U; })) + 1", 1),
+    ];
+    for (decl, used) in statics {
+        for (operand, want) in operands {
+            let operand = operand.replace('D', decl).replace('U', used);
+            let src = format!(
+                "int e = 7;
+                 int e2 = 9;
+                 int fn2(void) {{ return 4; }}
+                 int f(int x) {{ return {operand}; }}
+                 static long tail[4] = {{1, 2, 3, 4}};
+                 static const char *names[2] = {{\"a\", \"b\"}};
+                 int main(void) {{
+                     if (tail[0] != 1 || tail[1] != 2 || tail[2] != 3 || tail[3] != 4) return 1;
+                     if (names[0][0] != 'a' || names[1][0] != 'b') return 2;
+                     return f(0) == {want} ? 0 : 3;
+                 }}"
+            );
+            assert_eq!(run_str(&src), 0, "{decl} in {operand}");
+        }
+    }
+}
+
+/// C17 6.7.9p19, p21: a brace-enclosed initializer for a subobject
+/// initializes all of it, so a member an earlier designator set and the
+/// list leaves out is zero, as is a pointer the earlier one relocated. A
+/// structure member, an element of an array of structures and, with values
+/// computed at run time, a row of an array kept the earlier value.
+#[test]
+fn a_braced_initializer_starts_its_subobject_over() {
+    let types = "struct in { int a, b; };
+                 struct out { struct in i; int c; };
+                 struct ptrs { void *p[3]; long v; };
+                 int e = 7;
+                 int fn(void) { return 4; }
+                 int id(int v) { return v; }";
+    let objects = [
+        // Static storage, automatic with constants, automatic at run time.
+        ("static", "1", "2", "3"),
+        ("", "1", "2", "3"),
+        ("", "id(1)", "id(2)", "id(3)"),
+    ];
+    for (storage, one, two, three) in objects {
+        let src = format!(
+            "{types}
+             int main(void) {{
+                 {storage} struct out x = {{ .i.a = {one}, .i = {{ .b = {two} }} }};
+                 {storage} struct out y = {{ .i = {{ 5, 6 }}, .c = {three}, .i = {{ .b = {two} }} }};
+                 {storage} struct out xs[2] = {{ [1].i.a = {one}, [1] = {{ .c = {three} }} }};
+                 {storage} int rows[2][2] = {{ [0][0] = {one}, [0] = {{ [1] = {two} }} }};
+                 {storage} struct in ends[3] = {{ [2] = {{ {one}, {two} }}, [0] = {{ .b = {two} }},
+                                                [2] = {{ .a = {three} }} }};
+                 if (x.i.a != 0 || x.i.b != 2 || x.c != 0) return 1;
+                 if (y.i.a != 0 || y.i.b != 2 || y.c != 3) return 2;
+                 if (xs[1].i.a != 0 || xs[1].i.b != 0 || xs[1].c != 3) return 3;
+                 if (rows[0][0] != 0 || rows[0][1] != 2 || rows[1][0] != 0) return 4;
+                 if (ends[2].a != 3 || ends[2].b != 0 || ends[0].a != 0 || ends[0].b != 2) return 5;
+                 return 0;
+             }}"
+        );
+        assert_eq!(run_str(&src), 0, "{storage} {one}");
+    }
+    let relocated = format!(
+        "{types}
+         static struct ptrs one = {{ .p = {{ &e, fn, \"s\" }}, .p = {{ [1] = 0 }}, .v = 5 }};
+         static struct ptrs two[2] = {{ [1].p[2] = &e, [1].p[0] = fn, [1] = {{ .v = 6 }} }};
+         static struct {{ struct ptrs in; long w; }} three = {{ .in.p[1] = \"s\", .in = {{ .v = 7 }}, .w = 8 }};
+         int main(void) {{
+             if (one.p[0] || one.p[1] || one.p[2] || one.v != 5) return 1;
+             if (two[1].p[0] || two[1].p[1] || two[1].p[2] || two[1].v != 6) return 2;
+             if (three.in.p[0] || three.in.p[1] || three.in.p[2] || three.in.v != 7) return 3;
+             return three.w == 8 ? 0 : 4;
+         }}"
+    );
+    assert_eq!(run_str(&relocated), 0);
 }
 
 /// An object alias keeps its declared type; only its symbol binds to the
@@ -5293,14 +5419,9 @@ fn switch_default_routing() {
 #[test]
 fn static_local_shadows_extern_fn() {
     // C99 6.2.1p4: an inner-block `static const T arr[];` shadows
-    // an outer function declaration of the same name. The parser's
-    // hash-keyed symbol table mutates class/val for the duration
-    // of the block and restores them on block exit; the
-    // link_unit glo_imm_refs filter must look at class==Glo (not
-    // just linkage) so the restored-to-Fun outer state doesn't
-    // surface a cross-TU data reference against the operand.
-    // driver(1) returns 42 only when the static-local `expect[]`
-    // read resolves to the local data segment.
+    // an outer function declaration of the same name. driver(1)
+    // returns 42 only when the static-local `expect[]` read resolves
+    // to the local data segment, not to the outer function.
     assert_eq!(run_fixture("static_local_shadows_extern_fn.c"), 42);
 }
 
@@ -5415,6 +5536,19 @@ fn tailrec_narrow_param() {
     // C99 6.3.1.3: a signed-char-parameter accumulator recursion whose
     // tail leg becomes a loop must re-narrow the back-edge argument.
     assert_eq!(run_fixture("tailrec_narrow_param.c"), 0);
+}
+
+/// A guest call holds the call's frame and the callee's, not the whole
+/// instruction dispatch's: two hundred nested calls run on a test thread's
+/// stack in an unoptimized build.
+#[test]
+fn nested_guest_calls_fit_a_test_thread() {
+    let src = "long sum_to(int n) { return n <= 0 ? 0 : n + sum_to(n - 1); }\n\
+               int main(void) {\n\
+                   volatile int depth = 200;\n\
+                   return sum_to(depth) == 20100 ? 0 : 1;\n\
+               }\n";
+    assert_eq!(run_str(src), 0);
 }
 
 #[test]
@@ -8403,6 +8537,31 @@ fn initializer_cost_is_linear_in_element_count() {
     );
 }
 
+/// A table of structures, each with a brace-enclosed array of pointers:
+/// a braced member asks of an earlier initializer's relocations in its
+/// own bytes, by slot. It swept every relocation staged so far, the
+/// square of the row count over the table.
+#[test]
+#[cfg(not(debug_assertions))]
+fn a_braced_member_of_each_row_asks_only_of_its_own_slots() {
+    let once = |rows: usize| {
+        let mut src =
+            String::from("struct s { const char *names[2]; int v; };\nstruct s tab[] = {\n");
+        for r in 0..rows {
+            src.push_str(&format!("  {{ {{\"a\", \"b\"}}, {r} }},\n"));
+        }
+        src.push_str("};\nint main(void) { return tab[1].v - 1; }\n");
+        crate::c5::compiler::INIT_BOOKKEEPING.with(|c| c.set((0, 0, 0)));
+        let _ = compile_str(&src);
+        crate::c5::compiler::INIT_BOOKKEEPING.with(|c| c.get().0)
+    };
+    let (small, large) = (once(500), once(8000));
+    assert!(
+        large < small.max(500) * 32,
+        "16 times the rows examined {small} -> {large} bookkeeping entries"
+    );
+}
+
 /// One block declaring `n` `__label__` names, each defined and reached
 /// by a `goto`. The shape that exercises the declaration bookkeeping
 /// and the reference resolution together.
@@ -8420,39 +8579,77 @@ fn local_label_unit(n: usize) -> String {
     s
 }
 
-#[test]
+/// The tests that time a pass against a larger input; the test runner
+/// runs them apart from the rest, one at a time.
 #[cfg(not(debug_assertions))]
-fn local_label_parse_cost_is_linear_in_declaration_count() {
-    // End-to-end cover for the lookup-count test's property, free of its
-    // instrumentation: `__label__` parse costs per name, not per name pair
-    // (keyed bindings 7.5x, the per-block scan they replaced 100x). Timed
-    // on the thread's CPU clock, which excludes waiting; rounds interleave
-    // the units and are summed, so core-speed changes fall on both sides.
-    use core::time::Duration;
-    const ROUNDS: u32 = 16;
-    const BATCH: u32 = 8;
-    let units = [local_label_unit(800), local_label_unit(12800)];
-    let cost = |src: &str, reps: u32| {
-        let start = super::thread_cpu_time();
-        for _ in 0..reps {
-            let _ = compile_str(src);
-        }
-        super::thread_cpu_time() - start
-    };
-    let (mut small, mut large) = (Duration::ZERO, Duration::ZERO);
-    for _ in 0..ROUNDS {
-        small += cost(&units[0], BATCH);
-        large += cost(&units[1], 1);
+mod scaling {
+    use super::*;
+
+    /// Under pointer tracking an access, a `free` and a `realloc` search the
+    /// ordered registry for their allocation: four times the blocks take
+    /// under ten times the thread CPU time, where a walk took fifteen.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn pointer_tracking_finds_an_allocation_without_a_walk() {
+        let unit = |n: usize| {
+            format!(
+                "static int *p[{n}];\n\
+                 int main(void) {{\n\
+                     long s = 0;\n\
+                     for (int i = 0; i < {n}; i++) {{ p[i] = malloc(sizeof(int)); *p[i] = i; }}\n\
+                     for (int i = 0; i < {n}; i += 2) p[i] = realloc(p[i], 2 * sizeof(int));\n\
+                     for (int i = 0; i < {n}; i++) s += *p[i];\n\
+                     for (int i = 0; i < {n}; i++) free(p[i]);\n\
+                     return s != (long){n} * ({n} - 1) / 2;\n\
+                 }}\n"
+            )
+        };
+        let programs = [compile_str(&unit(10_000)), compile_str(&unit(40_000))];
+        let cost = |program: &crate::Program, reps: u32| {
+            let start = super::super::thread_cpu_time();
+            for _ in 0..reps {
+                let run = crate::Vm::new(program.clone())
+                    .with_pointer_tracking()
+                    .run();
+                assert_eq!(run.expect("runs"), 0);
+            }
+            super::super::thread_cpu_time() - start
+        };
+        let growth =
+            super::super::cpu_growth((4, 4), || cost(&programs[0], 4), || cost(&programs[1], 1));
+        assert!(
+            growth < 10.0,
+            "4x the blocks took {growth:.1}x the CPU time"
+        );
     }
-    assert!(!small.is_zero(), "no measurable parse cost to compare");
-    let growth = large.as_secs_f64() * f64::from(BATCH) / small.as_secs_f64();
-    assert!(
-        growth < 32.0,
-        "`__label__` parse grew {growth:.1}x for 16x the names \
-         ({:.3e}s -> {:.3e}s of CPU per compile)",
-        small.as_secs_f64() / f64::from(ROUNDS * BATCH),
-        large.as_secs_f64() / f64::from(ROUNDS),
-    );
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn local_label_parse_cost_is_linear_in_declaration_count() {
+        // End-to-end cover for the lookup-count test's property, free of its
+        // instrumentation: `__label__` parse costs per name, not per name pair
+        // (keyed bindings 7.5x, the per-block scan they replaced 100x). Timed
+        // on the thread's CPU clock, which excludes waiting.
+        const ROUNDS: u32 = 16;
+        const BATCH: u32 = 8;
+        let units = [local_label_unit(800), local_label_unit(12800)];
+        let cost = |src: &str, reps: u32| {
+            let start = super::super::thread_cpu_time();
+            for _ in 0..reps {
+                let _ = compile_str(src);
+            }
+            super::super::thread_cpu_time() - start
+        };
+        let growth = super::super::cpu_growth(
+            (ROUNDS, BATCH),
+            || cost(&units[0], BATCH),
+            || cost(&units[1], 1),
+        );
+        assert!(
+            growth < 32.0,
+            "`__label__` parse grew {growth:.1}x for 16x the names"
+        );
+    }
 }
 
 /// Closing a function scope must cost its own bindings, not the whole
@@ -9306,4 +9503,225 @@ fn a_library_function_slot_holds_the_address_code_takes_under_the_vm() {
                static lenfn s = strlen;\n\
                int main(void) { lenfn d = strlen; return (t == s) * 4 + (s == d) * 2 + (t == d); }\n";
     assert_eq!(super::run_str(src), 7);
+}
+
+#[test]
+fn builtin_exp10_and_float_math_builtins_compile_and_fold() {
+    // `__builtin_exp10{,f,l}` fold in static initializers and call
+    // `pow{,f,l}(10.0, x)` otherwise; the `float` forms of the C99 math
+    // functions (7.12) have `__builtin_` spellings on every target.
+    let fold_src = "#if !__has_builtin(__builtin_exp10) || !__has_builtin(__builtin_exp10f) || !__has_builtin(__builtin_exp10l)\n\
+                    #error missing exp10 builtins\n\
+                    #endif\n\
+                    #if !__has_builtin(__builtin_coshf) || !__has_builtin(__builtin_sinhf) || !__has_builtin(__builtin_tanhf)\n\
+                    #error missing hyperbolic float builtins\n\
+                    #endif\n\
+                    #if !__has_builtin(__builtin_log2f) || !__has_builtin(__builtin_modff)\n\
+                    #error missing log2f/modff builtins\n\
+                    #endif\n\
+                    #if !__has_builtin(__builtin_lrintf) || !__has_builtin(__builtin_llrintf)\n\
+                    #error missing lrintf/llrintf builtins\n\
+                    #endif\n\
+                    #if !__has_builtin(__builtin_lroundf) || !__has_builtin(__builtin_llroundf)\n\
+                    #error missing lroundf/llroundf builtins\n\
+                    #endif\n\
+                    static double d100 = __builtin_exp10(2.0);\n\
+                    static float f1000 = __builtin_exp10f(3.0f);\n\
+                    static long double l10 = __builtin_exp10l(1.0L);\n\
+                    int main(void) {\n\
+                        if (d100 != 100.0) return 1;\n\
+                        if (f1000 != 1000.0f) return 2;\n\
+                        if (l10 != 10.0L) return 3;\n\
+                        return 0;\n\
+                    }\n";
+    assert_eq!(super::run_str(fold_src), 0);
+
+    #[cfg(all(
+        feature = "native-emit",
+        feature = "optimizer",
+        feature = "target-aarch64",
+        feature = "target-x86_64"
+    ))]
+    {
+        use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+        let runtime_src = "double r_exp10(double x) { return __builtin_exp10(x); }\n\
+                           float r_exp10f(float x) { return __builtin_exp10f(x); }\n\
+                           long double r_exp10l(long double x) { return __builtin_exp10l(x); }\n\
+                           float r_hyp(float x) { return __builtin_coshf(x) + __builtin_sinhf(x) + __builtin_tanhf(x) + __builtin_log2f(x); }\n\
+                           long long r_rnd(float x, float *ip) {\n\
+                               float frac = __builtin_modff(x, ip);\n\
+                               return __builtin_lrintf(frac) + __builtin_llrintf(x) + __builtin_lroundf(x) + __builtin_llroundf(x);\n\
+                           }\n";
+        for target in [
+            Target::MacOSAarch64,
+            Target::LinuxAarch64,
+            Target::LinuxX64,
+            Target::WindowsX64,
+            Target::WindowsAarch64,
+        ] {
+            let opts = CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true);
+            let program = Compiler::with_options(runtime_src.into(), target, opts)
+                .compile()
+                .unwrap_or_else(|e| panic!("{target:?} compile: {e}"));
+            let mut native = NativeOptions::new().with_optimize().with_verify_ssa();
+            native.output_kind = OutputKind::Relocatable;
+            let bytes = crate::emit_native_with_options(&program, target, native)
+                .unwrap_or_else(|e| panic!("{target:?} emit: {e}"));
+            assert!(!bytes.is_empty(), "{target:?}");
+        }
+    }
+}
+
+/// A host whose descriptors hold nothing to read: reading one fails.
+struct NoInput;
+
+impl crate::Host for NoInput {
+    fn open(&mut self, _: &str) -> i64 {
+        -1
+    }
+    fn close(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn read(&mut self, _: i64, _: &mut [u8]) -> i64 {
+        panic!("a read of zero bytes reached the host")
+    }
+    fn write(&mut self, _: i64, buf: &[u8]) -> i64 {
+        buf.len() as i64
+    }
+    fn getenv(&mut self, _: &str) -> Option<alloc::string::String> {
+        None
+    }
+    fn setenv(&mut self, _: &str, _: &str, _: crate::Overwrite) {}
+    fn dlopen(&mut self, _: Option<&str>, _: i64) -> i64 {
+        0
+    }
+    fn dlsym(&mut self, _: i64, _: &str) -> i64 {
+        0
+    }
+    fn dlclose(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn dlerror(&mut self) -> Option<alloc::string::String> {
+        None
+    }
+}
+
+/// POSIX `read`: with `nbyte` zero, and no error detected, it returns 0
+/// and has no other results, so the interpreter does not wait on the
+/// descriptor.
+#[test]
+fn a_read_of_zero_bytes_returns_at_once_under_the_interpreter() {
+    let src = "#include <unistd.h>\n\
+               int main(void) { char c; return (int)read(0, &c, 0); }\n";
+    let rc = super::Vm::with_host(super::compile_str(src), NoInput)
+        .run()
+        .expect("run");
+    assert_eq!(rc, 0);
+}
+
+/// The interpreter runs the Microsoft C runtime's `_write`, `_read` and
+/// `_fileno`, the names a Windows program calls `write`, `read` and `fileno`
+/// by.
+#[test]
+fn the_interpreter_runs_the_crt_write_read_and_fileno() {
+    use crate::{Compiler, Target};
+    let src = "#include <stdio.h>\n\
+               int _write(int fd, const void *buf, unsigned n);\n\
+               int _read(int fd, void *buf, unsigned n);\n\
+               int main(void) {\n\
+               \x20   char c;\n\
+               \x20   return _write(1, \"\", 0) + _read(0, &c, 0) + (_fileno(stdout) != 1);\n\
+               }\n";
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        let program = Compiler::with_options(src.to_string(), target, Default::default())
+            .compile()
+            .expect("compile");
+        let rc = super::Vm::new(program).run().expect("run");
+        assert_eq!(rc, 0, "{target:?}");
+    }
+}
+
+/// `clock_gettime` under the interpreter reads each target's clock ids: two
+/// monotonic readings are ordered, the realtime clock is past 2023, a
+/// CPU-time clock answers, and an unknown id fails with `EINVAL`.
+#[test]
+fn clock_gettime_runs_under_the_interpreter_for_every_target() {
+    let src = r#"
+        #include <errno.h>
+        #include <time.h>
+        int main(void) {
+            struct timespec a, b, r;
+            if (clock_gettime(CLOCK_MONOTONIC, &a) || clock_gettime(CLOCK_MONOTONIC, &b))
+                return 1;
+            if (b.tv_sec < a.tv_sec || (b.tv_sec == a.tv_sec && b.tv_nsec < a.tv_nsec))
+                return 2;
+            if (a.tv_nsec < 0 || a.tv_nsec >= 1000000000L)
+                return 3;
+            if (clock_gettime(CLOCK_REALTIME, &r) || r.tv_sec < 1700000000)
+                return 4;
+            if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &a))
+                return 5;
+            errno = 0;
+            if (clock_gettime(99, &a) != -1 || errno != EINVAL)
+                return 6;
+            return 0;
+        }
+    "#;
+    for target in crate::Target::ALL {
+        let options = crate::CompileOptions::default();
+        let program = crate::Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .expect("compile");
+        assert_eq!(crate::Vm::new(program).run().expect("run"), 0, "{target:?}");
+    }
+}
+
+/// `<math.h>` under the interpreter on every target: the `libm` crate's
+/// values; under `MATH_ERREXCEPT`, a pole raising divide-by-zero, a domain
+/// error invalid, and an overflow overflow (C17 7.12.1); and the functions
+/// that return through a pointer.
+#[test]
+fn math_functions_run_under_the_interpreter_for_every_target() {
+    let src = format!(
+        r#"
+        #include <fenv.h>
+        #include <math.h>
+        #include <stdint.h>
+        #include <string.h>
+        static uint64_t b64(double v) {{ uint64_t b; memcpy(&b, &v, 8); return b; }}
+        static uint32_t b32(float v) {{ uint32_t b; memcpy(&b, &v, 4); return b; }}
+        int main(void) {{
+            volatile double h = 0.5, z = 0.0, m = -1.0, big = 1000.0;
+            volatile float hf = 0.5f;
+            if (b64(sin(h)) != {sin}ULL || b64(pow(h, 3.5)) != {pow}ULL) return 1;
+            if (b64(atan2(h, m)) != {atan2}ULL || b32(expf(hf)) != {expf}U) return 2;
+            feclearexcept(FE_ALL_EXCEPT);
+            if (!isinf(log(z)) || !fetestexcept(FE_DIVBYZERO)) return 3;
+            feclearexcept(FE_ALL_EXCEPT);
+            if (!isnan(log(m)) || !fetestexcept(FE_INVALID)) return 4;
+            feclearexcept(FE_ALL_EXCEPT);
+            if (!isinf(exp(big)) || !fetestexcept(FE_OVERFLOW)) return 5;
+            int e, q;
+            double ip;
+            if (frexp(48.0 * h * 2.0, &e) != 0.75 || e != 6) return 6;
+            if (modf(-2.5 * -m, &ip) != -0.5 || ip != -2.0) return 7;
+            if (remquo(7.0 * -m, 2.0, &q) != -1.0 || (q & 7) != 4) return 8;
+            if (ilogb(1024.0 * -m) != 10 || lround(-2.5 * -m) != -3) return 9;
+            return ldexp(-m, 10) == 1024.0 ? 0 : 10;
+        }}
+    "#,
+        sin = libm::sin(0.5).to_bits(),
+        pow = libm::pow(0.5, 3.5).to_bits(),
+        atan2 = libm::atan2(0.5, -1.0).to_bits(),
+        expf = libm::expf(0.5).to_bits(),
+    );
+    for target in crate::Target::ALL {
+        let options = crate::CompileOptions::default();
+        let program = crate::Compiler::with_options(src.clone(), target, options)
+            .compile()
+            .expect("compile");
+        assert_eq!(crate::Vm::new(program).run().expect("run"), 0, "{target:?}");
+    }
 }

@@ -32,7 +32,7 @@ use super::const_expr::ConstVal;
 use super::diag::Category;
 use super::types::{
     format_type, integer_promote, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
-    narrow_const_int, strip_unsigned, struct_ptr_depth, unqualified_version_ty,
+    narrow_const_int, strip_unsigned, struct_ptr_depth, unqualified_version_ty, unsigned_ty,
 };
 
 /// A registered `__attribute__((cleanup(fn)))` variable. The fields the
@@ -80,6 +80,9 @@ pub(super) struct SwitchLabels {
     promoted: i64,
     /// The converted labels as closed ranges, disjoint per 6.8.4.2p3.
     ranges: Vec<(i128, i128)>,
+    /// Each range's end and place in `ranges`, by its start in the order
+    /// of the promoted type.
+    by_start: alloc::collections::BTreeMap<u128, (i128, usize)>,
 }
 
 /// A binding a block-scope declaration hides, restored at the block's exit.
@@ -276,8 +279,17 @@ impl Compiler {
     }
 
     pub(super) fn parse_full_expr_or_void(&mut self) -> Result<(), C5Error> {
+        // The temporaries a full expression reserves are free once it is
+        // evaluated; what has block lifetime is committed above the floor.
+        // Optimized, slot coalescing packs them by their exact live ranges,
+        // which one slot shared across statements would merge.
+        let floor = self.loc_offs;
         self.expr_or_void(Token::Assign as i64)?;
-        self.parse_comma_operators()
+        self.parse_comma_operators()?;
+        if !self.optimize {
+            self.loc_offs = floor.max(self.committed_loc_offs);
+        }
+        Ok(())
     }
 
     /// A controlling expression: scalar for `if` and the loops (C99 6.8.4.1p1,
@@ -336,14 +348,14 @@ impl Compiler {
         // does it explicitly.
         self.block_scopes.push(Vec::new());
         self.tag_scopes.push();
-        let mut init_ast: Option<super::super::ast::BlockItem> = None;
+        let mut init_ast: Option<super::super::ast::StmtId> = None;
         if self.lex.tk == ';' {
             self.next()?;
         } else if self.lex_is_type_start() {
             // C99 6.8.5.3p1 admits `declaration` as the for-init.
             // `parse_local_decl` pushes one or more
             // `Stmt::Decl(d)` wrappers onto the AST stmt arena;
-            // capture them into a single BlockItem so the walker
+            // capture them into a single statement so the walker
             // gets the same shape it would for an expression
             // init. Without this the walker sees `init: None`
             // and the declared counter never reaches the
@@ -373,7 +385,7 @@ impl Compiler {
                     .retain(|&(s, _)| s < init_before);
                 if !ids.is_empty() {
                     let id = self.ast_wrap_block_items(&ids);
-                    init_ast = Some(super::super::ast::BlockItem::Stmt(id));
+                    init_ast = Some(id);
                 }
             }
         } else {
@@ -385,16 +397,16 @@ impl Compiler {
             if let Some(e) = init_expr {
                 let pos = self.ast_src_pos();
                 let stmt_id = self.ast.push_stmt(super::super::ast::Stmt::Expr(e), pos);
-                init_ast = Some(super::super::ast::BlockItem::Stmt(stmt_id));
+                init_ast = Some(stmt_id);
             } else {
                 // Drain any stmts the init expression pushed
                 // (e.g. a sub-call inside the comma chain) into
                 // a Compound so the for-init slot has a single
-                // BlockItem.
+                // statement.
                 let added = self.ast.stmts.len().saturating_sub(init_before);
                 if added > 0 {
                     let id = self.ast_wrap_stmts_since(init_before);
-                    init_ast = Some(super::super::ast::BlockItem::Stmt(id));
+                    init_ast = Some(id);
                 }
             }
             self.consume(b';', "semicolon expected after for-init")?;
@@ -509,6 +521,7 @@ impl Compiler {
             operand_ty,
             promoted,
             ranges: Vec::new(),
+            by_start: Default::default(),
         });
         self.switch_defaults.push(false);
         self.enter_switch();
@@ -551,7 +564,7 @@ impl Compiler {
     /// or `||`, through a comma's right operand. A cast to another integer
     /// type marks a deliberate integer.
     fn has_boolean_value(&self, e: Option<super::super::ast::ExprId>, ty: i64) -> bool {
-        use super::super::ast::{Expr, UnOp};
+        use super::super::ast::Expr;
         if super::types::is_bool_ty(unqualified_version_ty(ty)) {
             return true;
         }
@@ -560,10 +573,7 @@ impl Compiler {
             match self.ast.expr(id) {
                 Expr::Comma { rhs, .. } => e = Some(*rhs),
                 Expr::Binary { op, .. } => return crate::c5::ir::is_comparison_op(*op),
-                Expr::ShortCircuit { .. }
-                | Expr::Unary {
-                    op: UnOp::LogNot, ..
-                } => return true,
+                Expr::ShortCircuit { .. } => return true,
                 _ => return false,
             }
         }
@@ -652,12 +662,18 @@ impl Compiler {
             );
             return Ok(None);
         }
+        // A start's place in the promoted type's order, as an unsigned key.
+        let key = |v: i128| (v as u128) ^ if unsigned { 0 } else { 1 << 127 };
+        // The ranges are disjoint, so back from the last that starts at or
+        // before `b` their ends fall too: those that reach `a` overlap. The
+        // one written first is the one named.
         let overlap = self.switch_cases.last().and_then(|labels| {
-            labels
-                .ranges
-                .iter()
-                .find(|&&(c, d)| !less(d, a) && !less(b, c))
-                .map(|&(c, _)| if less(a, c) { c } else { a })
+            (labels.by_start.range(..=key(b)).rev())
+                .take_while(|&(_, &(d, _))| !less(d, a))
+                .map(|(_, &(_, at))| at)
+                .min()
+                .map(|at| labels.ranges[at].0)
+                .map(|c| if less(a, c) { c } else { a })
         });
         if let Some(first) = overlap {
             return Err(self.compile_err(
@@ -666,6 +682,7 @@ impl Compiler {
             ));
         }
         if let Some(labels) = self.switch_cases.last_mut() {
+            labels.by_start.insert(key(a), (b, labels.ranges.len()));
             labels.ranges.push((a, b));
         }
         Ok(Some((a, b)))
@@ -724,12 +741,9 @@ impl Compiler {
             // evaluated when the declaration is reached; the type keeps the
             // byte count that evaluation stores.
             let saved_vla = core::mem::replace(&mut self.pending.vla_allowed, true);
-            let declared = self.parse_declarator(lbt);
+            let declared = self.parse_named_declarator(lbt);
             self.pending.vla_allowed = saved_vla;
             let (id_idx, mut ty, mut td_array, mut td_zero_len) = declared?;
-            if id_idx == usize::MAX {
-                return Err(self.compile_err(Code::INVALID_DECLARATION, "typedef requires a name"));
-            }
             let declarator_is_bare_void = base_was_void && is_void_ty(ty);
             self.emit_vm_bound_stores(id_idx, false)?;
             // An array of a variable-length array type is one too, its byte
@@ -797,7 +811,7 @@ impl Compiler {
                     conv_named: self.pending.attrs.call_conv.is_some(),
                     ret,
                 };
-                (ty + Ty::Ptr as i64, 1i64, Some(f), true)
+                (self.ptr_level(ty), 1i64, Some(f), true)
             } else {
                 // An alias of a function-type typedef stays a function type.
                 let f = self.take_decl_fn_type()?;
@@ -948,7 +962,7 @@ impl Compiler {
             pos,
         );
         self.ast_acc = Some(ident);
-        let ptr_ty = cv.ty + Ty::Ptr as i64;
+        let ptr_ty = self.ptr_level(cv.ty);
         let addr = self.ast.push_expr(
             Expr::Unary {
                 op: UnOp::AddrOf,
@@ -1025,11 +1039,8 @@ impl Compiler {
                 continue;
             };
             let items = calls.iter().chain([&jump]);
-            self.ast.stmts[site as usize] = super::super::ast::Stmt::Compound(
-                items
-                    .map(|&id| super::super::ast::BlockItem::Stmt(id))
-                    .collect(),
-            );
+            self.ast.stmts[site as usize] =
+                super::super::ast::Stmt::Compound(items.copied().collect());
         }
     }
 
@@ -1473,12 +1484,11 @@ impl Compiler {
     }
 
     /// The value type of a statement expression: the type of its value
-    /// expression, or `Ty::Int` when it has none.
+    /// expression, or `void` when its last item is not an expression
+    /// statement (GCC manual, "Statements and Declarations in Expressions").
     fn stmt_expr_result_ty(&self, block: super::super::ast::StmtId, value_item: u32) -> i64 {
         self.stmt_expr_value(block, value_item)
-            .map_or(super::super::token::Ty::Int as i64, |e| {
-                self.ast.expr_value_ty(e)
-            })
+            .map_or(super::types::void_ty(), |e| self.ast.expr_value_ty(e))
     }
 
     /// The value expression of a statement expression: the expression
@@ -1489,7 +1499,7 @@ impl Compiler {
         block: super::super::ast::StmtId,
         value_item: u32,
     ) -> Option<super::super::ast::ExprId> {
-        use super::super::ast::{BlockItem, Stmt};
+        use super::super::ast::Stmt;
         if value_item == super::super::ast::NO_VALUE_ITEM {
             return None;
         }
@@ -1499,7 +1509,7 @@ impl Compiler {
             // `Stmt::Compound` whose item at `value_item` carries the
             // value.
             Stmt::Compound(items) => match items.get(value_item as usize) {
-                Some(BlockItem::Stmt(s)) => *s,
+                Some(s) => *s,
                 _ => return None,
             },
             _ => block,
@@ -1528,29 +1538,21 @@ impl Compiler {
     /// Shared head of an `asm` statement or a file-scope `asm`
     /// declaration: qualifiers, `(`, and the (concatenated) template
     /// string. Returns the template bytes, their start offset in the
-    /// data section (the caller truncates once done), and the
-    /// `volatile` / `goto` qualifier flags.
-    pub(super) fn parse_asm_head(
-        &mut self,
-    ) -> Result<(alloc::vec::Vec<u8>, usize, bool, bool), C5Error> {
+    /// data section (the caller truncates once done), and whether the
+    /// statement is `asm goto`.
+    pub(super) fn parse_asm_head(&mut self) -> Result<(alloc::vec::Vec<u8>, usize, bool), C5Error> {
         self.next()?; // asm / __asm__ / __asm
         // Optional qualifiers (`volatile` / `__volatile__`, `inline`,
-        // `goto`). `volatile` must not be elided and rides the parsed
-        // asm block; `goto` selects the label-list grammar and is
-        // implicitly volatile.
-        let mut is_volatile = false;
+        // `goto`). No asm statement is elided, so `volatile` adds
+        // nothing; `goto` selects the label-list grammar.
         let mut is_goto = false;
         while self.lex.tk == Token::TypeQual
             || self.lex.tk == Token::Inline
             || self.lex.tk == Token::ForceInline
             || self.lex.tk == Token::Goto
         {
-            if self.lex.tk == Token::TypeQual {
-                is_volatile = true;
-            }
             if self.lex.tk == Token::Goto {
                 is_goto = true;
-                is_volatile = true;
             }
             self.next()?;
         }
@@ -1571,7 +1573,7 @@ impl Compiler {
             self.next()?;
         }
         let template: alloc::vec::Vec<u8> = self.data[tstart..].to_vec();
-        Ok((template, tstart, is_volatile, is_goto))
+        Ok((template, tstart, is_goto))
     }
 
     /// Parse a GNU C inline-asm statement. c5 supports the operand-free
@@ -1584,17 +1586,17 @@ impl Compiler {
             return Err(self.compile_err(Code::UNSUPPORTED, crate::c5::asm::NO_INLINE_ASM));
         }
         let at = self.site();
-        let (template, tstart, is_volatile, is_goto) = self.parse_asm_head()?;
+        let (template, tstart, is_goto) = self.parse_asm_head()?;
         // `asm goto` takes the general extended-asm path directly: the
         // operand-free template shortcuts below have no label grammar.
         if is_goto {
             self.truncate_data(tstart);
-            return self.parse_extended_asm(template, is_volatile, true, at);
+            return self.parse_extended_asm(template, true, at);
         }
         // A naked function's templates are assembled as written.
         if self.current_func_attrs.is_naked {
             self.truncate_data(tstart);
-            return self.parse_extended_asm(template, is_volatile, false, at);
+            return self.parse_extended_asm(template, false, at);
         }
         // The x87 FPU control-word forms carry exactly one memory operand.
         // Detect them from the template before the operand-rejection loop.
@@ -1779,7 +1781,7 @@ impl Compiler {
         // are dropped from the data section; the parsed block references
         // its operand expressions by AST id.
         self.truncate_data(tstart);
-        self.parse_extended_asm(template, is_volatile, false, at)
+        self.parse_extended_asm(template, false, at)
     }
 
     /// Consume the `: outputs : inputs : clobbers` region and the
@@ -1788,14 +1790,10 @@ impl Compiler {
     /// content is a clobber with no machine effect.
     fn skip_asm_operand_region(&mut self) -> Result<(), C5Error> {
         let mut depth = 0i32;
-        while !(self.lex.tk == ')' && depth == 0) {
-            if self.lex.tk == '(' {
-                depth += 1;
-            } else if self.lex.tk == ')' {
-                depth -= 1;
-            }
-            self.next()?;
-        }
+        self.skip_to("`asm` statement", |tk| {
+            depth += i32::from(tk == '(') - i32::from(tk == ')');
+            depth < 0
+        })?;
         self.next()?; // consume ')'
         self.consume(b';', "`;` expected after `asm(...)`")
     }
@@ -1810,8 +1808,8 @@ impl Compiler {
     }
 
     /// Parse the operand lists of a GNU C extended-asm statement into an
-    /// [`ast::AsmBlockAst`] and emit an [`ast::Expr::InlineAsm`] (or an
-    /// [`ast::Stmt::AsmGoto`] for `asm goto`). The grammar is
+    /// [`ast::AsmBlockAst`](crate::c5::ast::AsmBlockAst) and emit an [`ast::Expr::InlineAsm`](crate::c5::ast::Expr::InlineAsm) (or an
+    /// [`ast::Stmt::AsmGoto`](crate::c5::ast::Stmt::AsmGoto) for `asm goto`). The grammar is
     /// `: outputs : inputs : clobbers`, plus `: labels` for `asm goto`;
     /// each operand is a constraint string and a parenthesised
     /// expression (an lvalue for an output, an rvalue for an input); a
@@ -1822,7 +1820,6 @@ impl Compiler {
     fn parse_extended_asm(
         &mut self,
         template: alloc::vec::Vec<u8>,
-        volatile: bool,
         is_goto: bool,
         at: super::Site,
     ) -> Result<(), C5Error> {
@@ -1839,6 +1836,7 @@ impl Compiler {
         let mut clobbers_sp = false;
         let mut sp_outputs: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
         let sp = if self.target.is_aarch64() { 31 } else { 4 };
+        let basic = self.lex.tk == ')';
         let mut n_outputs = 0usize;
         let mut label_ids: alloc::vec::Vec<super::super::ast::LabelId> = alloc::vec::Vec::new();
         let mut label_names: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
@@ -2196,7 +2194,7 @@ impl Compiler {
             {
                 self.ast_node(Expr::Cast {
                     child: e,
-                    to_ty: Ty::LongLong as i64 | super::types::UNSIGNED_BIT,
+                    to_ty: unsigned_ty(Ty::LongLong as i64),
                 })
             } else {
                 e
@@ -2247,28 +2245,7 @@ impl Compiler {
         // `ImmData`; truncating here would leave that reference dangling. Only
         // the error paths roll the data back.
 
-        // Operands pinned to one fixed register may share it: an input
-        // and an output form a tied pair (the register carries the input
-        // value in and the output value out, like a matching constraint).
-        // Two outputs cannot both leave a value in one register.
-        let fixed_reg = |op: &AsmOperand| match op.constraint {
-            AsmConstraint::Fixed(r) | AsmConstraint::RegOrImm { reg: Some(r), .. } => Some(r),
-            _ => None,
-        };
-        for (i, a) in operands.iter().enumerate() {
-            let Some(r) = fixed_reg(a).filter(|_| a.is_output) else {
-                continue;
-            };
-            if operands[..i]
-                .iter()
-                .any(|b| b.is_output && fixed_reg(b) == Some(r))
-            {
-                return Err(self.compile_err(
-                    Code::ASM_SYNTAX,
-                    "inline asm: two outputs bound to one fixed register",
-                ));
-            }
-        }
+        self.check_fixed_outputs(&operands)?;
         // Every register operand is preserved across the statement.
         for (op, _) in operands.iter().zip(operand_exprs.iter()) {
             // A `Bound` operand is deliberately excluded: preserving the
@@ -2280,41 +2257,19 @@ impl Compiler {
                 clobber_regs |= 1 << r;
             }
         }
-        // Canonicalize `%[name]` / `%<modifier>[name]` operand references
-        // to their positional `%N` / `%<modifier>N` forms while the names
-        // are at hand, so the per-arch template parsers see one spelling.
-        let template = if operand_names.iter().any(Option::is_some) {
-            match Self::rewrite_named_operand_refs(&template, &operand_names) {
-                Ok(t) => t,
-                Err(m) => return Err(self.compile_err(Code::ASM_SYNTAX, m)),
-            }
-        } else {
-            template
-        };
-        // `asm goto` requires a label list; canonicalize the template's
-        // `%l[name]` / `%lN` references to label-list indices while the
-        // names and operand count are at hand.
-        let template = if is_goto {
-            if label_ids.is_empty() {
-                return Err(self.compile_err(
-                    Code::ASM_SYNTAX,
-                    "inline asm goto: at least one label is required",
-                ));
-            }
-            match Self::rewrite_goto_label_refs(&template, &label_names, operands.len()) {
-                Ok(t) => t,
-                Err(m) => return Err(self.compile_err(Code::ASM_SYNTAX, m)),
-            }
-        } else {
-            template
-        };
+        let template = self.canonical_asm_template(
+            template,
+            &operand_names,
+            is_goto.then_some((&label_names, label_ids.is_empty())),
+            operands.len(),
+        )?;
         let block = AsmBlock {
             template,
             operands,
             clobber_regs,
             clobber_fp_regs,
             clobber_memory,
-            volatile,
+            basic,
         };
         // A declared stack-pointer change is a warning, not an error.
         if clobbers_sp || sp_outputs.iter().any(|&i| block.names_operand(i)) {
@@ -2351,6 +2306,79 @@ impl Compiler {
         self.ast.push_stmt(super::super::ast::Stmt::Expr(id), pos);
         self.ast_acc = None;
         Ok(())
+    }
+
+    /// Two outputs bound to one fixed register leave two values in it, which
+    /// is refused; an input and an output may share one as a tied pair.
+    fn check_fixed_outputs(
+        &self,
+        operands: &[super::super::ir::AsmOperand],
+    ) -> Result<(), C5Error> {
+        use super::super::ir::AsmConstraint;
+        // Operands pinned to one fixed register may share it: an input
+        // and an output form a tied pair (the register carries the input
+        // value in and the output value out, like a matching constraint).
+        // Two outputs cannot both leave a value in one register.
+        let fixed_reg = |op: &super::super::ir::AsmOperand| match op.constraint {
+            AsmConstraint::Fixed(r) | AsmConstraint::RegOrImm { reg: Some(r), .. } => Some(r),
+            _ => None,
+        };
+        for (i, a) in operands.iter().enumerate() {
+            let Some(r) = fixed_reg(a).filter(|_| a.is_output) else {
+                continue;
+            };
+            if operands[..i]
+                .iter()
+                .any(|b| b.is_output && fixed_reg(b) == Some(r))
+            {
+                return Err(self.compile_err(
+                    Code::ASM_SYNTAX,
+                    "inline asm: two outputs bound to one fixed register",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The asm template with its operand and label references in positional
+    /// form. `goto` holds an `asm goto`'s label names and whether it has
+    /// none.
+    fn canonical_asm_template(
+        &self,
+        template: alloc::vec::Vec<u8>,
+        operand_names: &[Option<alloc::string::String>],
+        goto: Option<(&alloc::vec::Vec<alloc::string::String>, bool)>,
+        n_operands: usize,
+    ) -> Result<alloc::vec::Vec<u8>, C5Error> {
+        // Canonicalize `%[name]` / `%<modifier>[name]` operand references
+        // to their positional `%N` / `%<modifier>N` forms while the names
+        // are at hand, so the per-arch template parsers see one spelling.
+        let template = if operand_names.iter().any(Option::is_some) {
+            match Self::rewrite_named_operand_refs(&template, operand_names) {
+                Ok(t) => t,
+                Err(m) => return Err(self.compile_err(Code::ASM_SYNTAX, m)),
+            }
+        } else {
+            template
+        };
+        // `asm goto` requires a label list; canonicalize the template's
+        // `%l[name]` / `%lN` references to label-list indices while the
+        // names and operand count are at hand.
+        let template = if let Some((label_names, no_labels)) = goto {
+            if no_labels {
+                return Err(self.compile_err(
+                    Code::ASM_SYNTAX,
+                    "inline asm goto: at least one label is required",
+                ));
+            }
+            match Self::rewrite_goto_label_refs(&template, label_names, n_operands) {
+                Ok(t) => t,
+                Err(m) => return Err(self.compile_err(Code::ASM_SYNTAX, m)),
+            }
+        } else {
+            template
+        };
+        Ok(template)
     }
 
     /// Canonicalize `asm goto` label references: `%l[name]` and `%lN`
@@ -2470,7 +2498,7 @@ impl Compiler {
             return Err(self.compile_err(Code::ASM_SYNTAX, what));
         }
         if !decayed {
-            self.ty += Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.ty);
             self.ast_apply_addr_of(in_memory);
         }
         Ok(())
@@ -2535,7 +2563,7 @@ impl Compiler {
     }
 
     /// Classify an asm operand constraint string into an
-    /// [`ir::AsmConstraint`] and whether it is a read-write (`+`)
+    /// [`ir::AsmConstraint`](crate::c5::ir::AsmConstraint) and whether it is a read-write (`+`)
     /// output. `is_output` selects the output vs input grammar;
     /// `n_outputs` is the count of outputs already parsed, so a digit
     /// (matching) constraint resolves to an earlier output. `is_x86`
@@ -2605,7 +2633,7 @@ impl Compiler {
     /// Constraints", i386 family). Each admits only an integer constant in
     /// the stated range; `text` is the range as it appears in a diagnostic.
     /// `L` admits a three-value set rather than an interval, so it carries
-    /// no bounds and is tested against [`X86_IMM_L_VALUES`]. The band
+    /// no bounds and is tested against [`Self::X86_IMM_L_VALUES`]. The band
     /// `I`..`P` is reserved for machine-dependent immediates; x86 leaves
     /// `P` undefined, so it stays unrecognized here.
     const X86_IMM_CONSTRAINTS: &'static [(char, i64, i64, &'static str)] = &[
@@ -2932,15 +2960,13 @@ impl Compiler {
         self.expr_or_void(Token::Assign as i64)?;
         self.reject_void_value(self.ty)?;
         if by_address {
-            self.ty += Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.ty);
             self.ast_apply_unary(super::super::ast::UnOp::AddrOf);
         }
         let addr_id = self.ast_acc.take();
         self.consume(b')', "`)` expected after asm operand")?;
         // Consume any remaining `: inputs : clobbers` up to the close.
-        while self.lex.tk != ')' as i64 {
-            self.next()?;
-        }
+        self.skip_to("`asm` statement", |tk| tk == ')')?;
         self.next()?; // consume ')'
         self.consume(b';', "`;` expected after `asm(...)`")?;
         let Some(addr) = addr_id else {
@@ -3026,7 +3052,7 @@ impl Compiler {
             self.expr(Token::Assign as i64)?;
             if section == 1 {
                 // Output: take the destination's address.
-                self.ty += Ty::Ptr as i64;
+                self.ty = self.ptr_level(self.ty);
                 self.ast_apply_unary(UnOp::AddrOf);
                 match letter {
                     Some(b'a') => q_addr = self.ast_acc.take(),
@@ -3300,15 +3326,13 @@ impl Compiler {
         self.expr(Token::Assign as i64)?;
         if is_output {
             // The read is stored through the output operand's address.
-            self.ty += Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.ty);
             self.ast_apply_unary(UnOp::AddrOf);
         }
         let arg_id = self.ast_acc.take();
         self.consume(b')', "`)` expected after aarch64 asm operand")?;
         // Consume any remaining `: inputs : clobbers` up to the close.
-        while self.lex.tk != ')' {
-            self.next()?;
-        }
+        self.skip_to("`asm` statement", |tk| tk == ')')?;
         self.next()?; // consume ')'
         self.consume(b';', "`;` expected after `asm(...)`")?;
         let Some(arg) = arg_id else {
@@ -3339,13 +3363,9 @@ impl Compiler {
         kind: super::super::op::Intrinsic,
     ) -> Result<(), C5Error> {
         // A barrier carries no in/out operand; a `(` would introduce one.
-        while self.lex.tk != ')' {
-            if self.lex.tk == '(' {
-                return Err(
-                    self.compile_err(Code::ASM_SYNTAX, "aarch64 barrier asm takes no operands")
-                );
-            }
-            self.next()?;
+        self.skip_to("`asm` statement", |tk| tk == ')' || tk == '(')?;
+        if self.lex.tk == '(' {
+            return Err(self.compile_err(Code::ASM_SYNTAX, "aarch64 barrier asm takes no operands"));
         }
         self.next()?; // consume ')'
         self.consume(b';', "`;` expected after `asm(...)`")?;
@@ -3374,6 +3394,199 @@ impl Compiler {
         self.check_register_decays(decays)
     }
 
+    /// `return expr? ;` (C99 6.8.6.4): the value converts to the function's
+    /// return type as if by assignment.
+    fn parse_return_stmt(&mut self) -> Result<(), C5Error> {
+        let at = self.site();
+        self.check_seh_exit("`return`", None)?;
+        self.next()?;
+        let value_at = self.site();
+        let ret_ty = self.current_func_return_ty;
+        let returns_sve = self.sve_type_of(ret_ty).is_some();
+        let returns_struct = is_struct_value_ty(ret_ty) && !returns_sve;
+        let returns_void = self.current_func_returns_void;
+        let mut return_value: Option<super::super::ast::ExprId> = None;
+        if self.lex.tk != ';' {
+            if returns_sve {
+                return_value = Some(self.parse_sve_operand(ret_ty, "return")?);
+            } else if returns_void {
+                self.parse_full_expr_or_void()?;
+                // C99 6.8.6.4p1: a return statement with an expression
+                // shall not appear in a function whose return type is
+                // void. A void-typed operand (`return f();`,
+                // `return (void)x;`) is the established exception
+                // outside -pedantic-errors and is evaluated for its
+                // side effects with no value returned.
+                if !is_void_ty(self.ty) {
+                    // Lowered, the value is evaluated and discarded
+                    // like a void-typed operand.
+                    let got = super::types::format_type(self.ty, &self.structs);
+                    self.report_at(
+                        Code::RETURN_MISMATCH,
+                        at,
+                        format!(
+                            "`return` with a value of type `{got}` in a function \
+                             returning `void`"
+                        ),
+                    )?;
+                }
+                return_value = self.ast_acc;
+            } else if returns_struct {
+                // Push the hidden out-pointer (loaded from
+                // val=2 -- the slot the caller pushed before
+                // the declared args) and emit Mcpy to copy
+                // the source struct's bytes into the caller's
+                // result temp. Then Lev. The accumulator
+                // value Lev returns is overwritten by the
+                // call site's `Lea result_temp` after the
+                // call so the assignment has a stable
+                // address to copy from.
+                self.emit_lea(2);
+                self.mark_emit_other();
+                self.ast_psh();
+                self.expr(Token::Assign as i64)?;
+                // The 128-bit integer shares the aggregate carrier but
+                // is an integer type: C99 6.8.6.4p3 converts the operand as
+                // if by assignment, so a scalar widens into it the way the
+                // assignment and argument paths already widen one.
+                let int128_from_scalar = self.is_int128_ty(ret_ty) && !is_struct_value_ty(self.ty);
+                if !int128_from_scalar && (!is_struct_ty(self.ty) || struct_ptr_depth(self.ty) != 0)
+                {
+                    return Err(self.compile_err(
+                        Code::INVALID_OPERANDS,
+                        "returning a non-struct value from a \
+                         struct-returning function",
+                    ));
+                }
+                // C99 6.8.6.4p3: the returned value is converted as
+                // if by assignment. Diagnose a return of an
+                // incompatible struct type, matching the assignment
+                // path.
+                let lax = self.lax_vectors;
+                if let Some(m) = Self::type_warning(&self.structs, ret_ty, self.ty, false, lax)
+                    .filter(|_| !int128_from_scalar)
+                {
+                    let want = super::types::format_type(ret_ty, &self.structs);
+                    let got = super::types::format_type(self.ty, &self.structs);
+                    let text = format!("{} in return (declared={want}, returned={got})", m.reason);
+                    if m.no_conversion {
+                        return Err(self.compile_err_at(Code::INCOMPATIBLE_TYPES, at.line, text));
+                    }
+                    self.report_mismatch(&m, at, text)?;
+                }
+                self.mark_emit_other();
+                // Mirror the rhs expression into the walker's
+                // `Stmt::Return(Some(_))` so the AST-driven
+                // SSA sees the source struct and can emit the
+                // Mcpy into the slot-2 out-pointer: load slot
+                // 2, copy `size_of(ret_ty)` bytes from the
+                // source expression's address into it, then
+                // return.
+                return_value = self.ast_acc;
+            } else {
+                self.parse_full_expr()?;
+                // C99 6.8.6.4p3 + 6.5.16.1: the value is converted
+                // to the return type as if by assignment. Diagnose
+                // the same incompatible pointer / integer cases the
+                // assignment path flags, before the conversion
+                // rewrites `self.ty`.
+                let rhs_is_zero = self.value_is_null_pointer_constant();
+                let rhs_is_untyped = self.last_emit_was_indirect_call();
+                let ret_fn = self.current_func_ret_fn.clone().map(|(f, d)| (*f, d));
+                let value_fn = self.value_fn_type(self.ast_acc);
+                let what = ("return", "declared", "returned");
+                let (from, to) = ((self.ty, &value_fn), (ret_ty, &ret_fn));
+                if !self.check_function_conversion(to, from, true, at, what)?
+                    && let Some(m) = Self::type_warning_with_flags(
+                        &self.structs,
+                        ret_ty,
+                        self.ty,
+                        rhs_is_zero,
+                        rhs_is_untyped,
+                        self.lax_vectors,
+                    )
+                {
+                    let want = self.typed_text(ret_ty, &ret_fn);
+                    let got = self.typed_text(self.ty, &value_fn);
+                    let text = format!("{} in return (declared={want}, returned={got})", m.reason);
+                    if m.no_conversion {
+                        return Err(self.compile_err_at(Code::INCOMPATIBLE_TYPES, at.line, text));
+                    }
+                    self.report_mismatch(&m, at, text)?;
+                }
+                self.check_value_conversion_of(self.ast_acc, ret_ty, 0, value_at);
+                // Reuse `convert_assign_rhs` so an `int`-typed
+                // `return` from a `double`-returning function lifts
+                // through the int-to-float cast rather than landing
+                // the integer's bit pattern in the FP slot.
+                self.convert_assign_rhs(ret_ty);
+                return_value = self.ast_acc;
+                if let (Some(attr), Some(value)) = (self.current_func_returns_nonnull, return_value)
+                    && super::types::is_pointer_ty(ret_ty)
+                {
+                    let pos = at
+                        .offset
+                        .map_or((at.line as u32, 0), |o| self.lex.position_at(o as usize));
+                    self.sanitize_nonnull_return(value, attr, pos);
+                }
+            }
+        } else if !returns_void {
+            // Bare `return;` in a function returning non-void.
+            // C99 leaves the returned value indeterminate (6.9.1p12
+            // -- undefined behavior if the caller uses it); C23
+            // 6.8.6.4 and every current toolchain reject it. Lowered,
+            // the return carries no value, as reaching the closing
+            // brace does.
+            self.report_at(
+                Code::RETURN_MISMATCH,
+                at,
+                "`return` with no value in a function returning non-void".into(),
+            )?;
+        }
+        self.emit_dead_stores_and_flush();
+        // Run every enclosing scope's `__attribute__((cleanup))`
+        // functions before leaving the function. C's scope-exit order
+        // evaluates the returned value first, so spill a returned value
+        // to a temporary and run the cleanups between its evaluation
+        // and the return; a void return's expression is evaluated for
+        // side effects first, then discarded.
+        if self.has_cleanups_above(0) {
+            let mut items = alloc::vec::Vec::new();
+            if returns_void && let Some(v) = return_value.take() {
+                let pos = self.ast_src_pos();
+                items.push(self.ast.push_stmt(super::super::ast::Stmt::Expr(v), pos));
+            }
+            // The returns running one cleanup list share its calls and
+            // the value's temporary, so the walker builds one exit.
+            let key = (self.cleanups_from(0), return_value.is_some());
+            if let Some(v) = return_value {
+                let (assign, value) = self.spill_to_return_temp(&key, v, ret_ty);
+                items.push(assign);
+                return_value = Some(value);
+            }
+            let key_of_site = key.clone();
+            let calls = self.return_cleanup_calls(key);
+            let jump = self.ast_emit_return(return_value);
+            let pos = self.ast_src_pos();
+            let cleanup_jump = super::super::ast::Stmt::CleanupJump {
+                cleanups: calls,
+                jump,
+            };
+            let site = self.ast.push_stmt(cleanup_jump, pos);
+            if let Some(exit) = self.return_exits.get_mut(&key_of_site) {
+                exit.sites.push(site);
+            }
+            items.push(site);
+            self.ast_wrap_block_items(&items);
+        } else {
+            let start = self.ast.stmts.len();
+            self.ast_emit_return(return_value);
+            self.coalesce_exit_since(start);
+        }
+        self.consume(b';', "semicolon expected")?;
+        Ok(())
+    }
+
     fn stmt_inner(&mut self) -> Result<(), C5Error> {
         // The return lineage captured for a postfix indirect call never
         // spans a statement, so it cannot reach an unrelated call.
@@ -3392,9 +3605,7 @@ impl Compiler {
         // discarded by paren balance (`skip_attribute_specifiers` writes
         // `pending` state that belongs to a declaration).
         if self.at_fallthrough_statement() {
-            while self.lex.tk != ';' {
-                self.next()?;
-            }
+            self.skip_to("attribute", |tk| tk == ';')?;
             self.next()?;
             let pos = self.ast_src_pos();
             let mark = self
@@ -3709,206 +3920,7 @@ impl Compiler {
             self.ast_emit_continue();
             self.coalesce_exit_since(start);
         } else if self.lex.tk == Token::Return {
-            let at = self.site();
-            self.check_seh_exit("`return`", None)?;
-            self.next()?;
-            let value_at = self.site();
-            let ret_ty = self.current_func_return_ty;
-            let returns_sve = self.sve_type_of(ret_ty).is_some();
-            let returns_struct = is_struct_value_ty(ret_ty) && !returns_sve;
-            let returns_void = self.current_func_returns_void;
-            let mut return_value: Option<super::super::ast::ExprId> = None;
-            if self.lex.tk != ';' {
-                if returns_sve {
-                    return_value = Some(self.parse_sve_operand(ret_ty, "return")?);
-                } else if returns_void {
-                    self.parse_full_expr_or_void()?;
-                    // C99 6.8.6.4p1: a return statement with an expression
-                    // shall not appear in a function whose return type is
-                    // void. A void-typed operand (`return f();`,
-                    // `return (void)x;`) is the established exception
-                    // outside -pedantic-errors and is evaluated for its
-                    // side effects with no value returned.
-                    if !is_void_ty(self.ty) {
-                        // Lowered, the value is evaluated and discarded
-                        // like a void-typed operand.
-                        let got = super::types::format_type(self.ty, &self.structs);
-                        self.report_at(
-                            Code::RETURN_MISMATCH,
-                            at,
-                            format!(
-                                "`return` with a value of type `{got}` in a function \
-                                 returning `void`"
-                            ),
-                        )?;
-                    }
-                    return_value = self.ast_acc;
-                } else if returns_struct {
-                    // Push the hidden out-pointer (loaded from
-                    // val=2 -- the slot the caller pushed before
-                    // the declared args) and emit Mcpy to copy
-                    // the source struct's bytes into the caller's
-                    // result temp. Then Lev. The accumulator
-                    // value Lev returns is overwritten by the
-                    // call site's `Lea result_temp` after the
-                    // call so the assignment has a stable
-                    // address to copy from.
-                    self.emit_lea(2);
-                    self.mark_emit_other();
-                    self.ast_psh();
-                    self.expr(Token::Assign as i64)?;
-                    // The 128-bit integer shares the aggregate carrier but
-                    // is an integer type: C99 6.8.6.4p3 converts the operand as
-                    // if by assignment, so a scalar widens into it the way the
-                    // assignment and argument paths already widen one.
-                    let int128_from_scalar =
-                        self.is_int128_ty(ret_ty) && !is_struct_value_ty(self.ty);
-                    if !int128_from_scalar
-                        && (!is_struct_ty(self.ty) || struct_ptr_depth(self.ty) != 0)
-                    {
-                        return Err(self.compile_err(
-                            Code::INVALID_OPERANDS,
-                            "returning a non-struct value from a \
-                             struct-returning function",
-                        ));
-                    }
-                    // C99 6.8.6.4p3: the returned value is converted as
-                    // if by assignment. Diagnose a return of an
-                    // incompatible struct type, matching the assignment
-                    // path.
-                    let lax = self.lax_vectors;
-                    if let Some(m) = Self::type_warning(&self.structs, ret_ty, self.ty, false, lax)
-                        .filter(|_| !int128_from_scalar)
-                    {
-                        let want = super::types::format_type(ret_ty, &self.structs);
-                        let got = super::types::format_type(self.ty, &self.structs);
-                        let text =
-                            format!("{} in return (declared={want}, returned={got})", m.reason);
-                        if m.no_conversion {
-                            return Err(self.compile_err_at(
-                                Code::INCOMPATIBLE_TYPES,
-                                at.line,
-                                text,
-                            ));
-                        }
-                        self.report_mismatch(&m, at, text)?;
-                    }
-                    self.mark_emit_other();
-                    // Mirror the rhs expression into the walker's
-                    // `Stmt::Return(Some(_))` so the AST-driven
-                    // SSA sees the source struct and can emit the
-                    // Mcpy into the slot-2 out-pointer: load slot
-                    // 2, copy `size_of(ret_ty)` bytes from the
-                    // source expression's address into it, then
-                    // return.
-                    return_value = self.ast_acc;
-                } else {
-                    self.parse_full_expr()?;
-                    // C99 6.8.6.4p3 + 6.5.16.1: the value is converted
-                    // to the return type as if by assignment. Diagnose
-                    // the same incompatible pointer / integer cases the
-                    // assignment path flags, before the conversion
-                    // rewrites `self.ty`.
-                    let rhs_is_zero = self.value_is_null_pointer_constant();
-                    let rhs_is_untyped = self.last_emit_was_indirect_call();
-                    let ret_fn = self.current_func_ret_fn.clone().map(|(f, d)| (*f, d));
-                    let value_fn = self.value_fn_type(self.ast_acc);
-                    let what = ("return", "declared", "returned");
-                    let (from, to) = ((self.ty, &value_fn), (ret_ty, &ret_fn));
-                    if !self.check_function_conversion(to, from, true, at, what)?
-                        && let Some(m) = Self::type_warning_with_flags(
-                            &self.structs,
-                            ret_ty,
-                            self.ty,
-                            rhs_is_zero,
-                            rhs_is_untyped,
-                            self.lax_vectors,
-                        )
-                    {
-                        let want = self.typed_text(ret_ty, &ret_fn);
-                        let got = self.typed_text(self.ty, &value_fn);
-                        let text =
-                            format!("{} in return (declared={want}, returned={got})", m.reason);
-                        if m.no_conversion {
-                            return Err(self.compile_err_at(
-                                Code::INCOMPATIBLE_TYPES,
-                                at.line,
-                                text,
-                            ));
-                        }
-                        self.report_mismatch(&m, at, text)?;
-                    }
-                    self.check_value_conversion_of(self.ast_acc, ret_ty, 0, value_at);
-                    // Reuse `convert_assign_rhs` so an `int`-typed
-                    // `return` from a `double`-returning function lifts
-                    // through the int-to-float cast rather than landing
-                    // the integer's bit pattern in the FP slot.
-                    self.convert_assign_rhs(ret_ty);
-                    return_value = self.ast_acc;
-                    if let (Some(attr), Some(value)) =
-                        (self.current_func_returns_nonnull, return_value)
-                        && super::types::is_pointer_ty(ret_ty)
-                    {
-                        let pos = at
-                            .offset
-                            .map_or((at.line as u32, 0), |o| self.lex.position_at(o as usize));
-                        self.sanitize_nonnull_return(value, attr, pos);
-                    }
-                }
-            } else if !returns_void {
-                // Bare `return;` in a function returning non-void.
-                // C99 leaves the returned value indeterminate (6.9.1p12
-                // -- undefined behavior if the caller uses it); C23
-                // 6.8.6.4 and every current toolchain reject it. Lowered,
-                // the return carries no value, as reaching the closing
-                // brace does.
-                self.report_at(
-                    Code::RETURN_MISMATCH,
-                    at,
-                    "`return` with no value in a function returning non-void".into(),
-                )?;
-            }
-            self.emit_dead_stores_and_flush();
-            // Run every enclosing scope's `__attribute__((cleanup))`
-            // functions before leaving the function. C's scope-exit order
-            // evaluates the returned value first, so spill a returned value
-            // to a temporary and run the cleanups between its evaluation
-            // and the return; a void return's expression is evaluated for
-            // side effects first, then discarded.
-            if self.has_cleanups_above(0) {
-                let mut items = alloc::vec::Vec::new();
-                if returns_void && let Some(v) = return_value.take() {
-                    let pos = self.ast_src_pos();
-                    items.push(self.ast.push_stmt(super::super::ast::Stmt::Expr(v), pos));
-                }
-                // The returns running one cleanup list share its calls and
-                // the value's temporary, so the walker builds one exit.
-                let key = (self.cleanups_from(0), return_value.is_some());
-                if let Some(v) = return_value {
-                    let (assign, value) = self.spill_to_return_temp(&key, v, ret_ty);
-                    items.push(assign);
-                    return_value = Some(value);
-                }
-                let key_of_site = key.clone();
-                let calls = self.return_cleanup_calls(key);
-                let jump = self.ast_emit_return(return_value);
-                let pos = self.ast_src_pos();
-                let cleanup_jump = super::super::ast::Stmt::CleanupJump {
-                    cleanups: calls,
-                    jump,
-                };
-                let site = self.ast.push_stmt(cleanup_jump, pos);
-                if let Some(exit) = self.return_exits.get_mut(&key_of_site) {
-                    exit.sites.push(site);
-                }
-                items.push(site);
-                self.ast_wrap_block_items(&items);
-            } else {
-                let start = self.ast.stmts.len();
-                self.ast_emit_return(return_value);
-                self.coalesce_exit_since(start);
-            }
-            self.consume(b';', "semicolon expected")?;
+            self.parse_return_stmt()?;
         } else if self.lex.tk == '{' {
             self.parse_block_stmt(false)?;
         } else if self.lex.tk == ';' {

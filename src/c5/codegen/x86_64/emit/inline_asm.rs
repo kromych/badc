@@ -223,25 +223,33 @@ fn encode_x86_asm_section_code(
     goto_block: &dyn Fn(u8) -> Option<u32>,
     op_reg: &[Option<u8>],
     operands: &[super::super::ir::AsmOperand],
+    basic: bool,
 ) -> Result<alloc::vec::Vec<crate::c5::asm::AsmError>, crate::c5::asm::AsmErrors> {
     use super::super::ir::Inst;
     use crate::c5::asm::AsmSectionTarget;
     // A same-TU function operand is an `ImmCode` whose ent_pc reverses to its
-    // name here; a cross-TU one carries its name in `extern_code_names`.
-    let mut entpc2name: alloc::collections::BTreeMap<usize, &str> =
-        alloc::collections::BTreeMap::new();
-    for (n, &pc) in name2entpc {
-        entpc2name.entry(pc).or_insert(n.as_str());
-    }
+    // name here; a cross-TU one carries its name in `extern_code_names`. The
+    // reverse map is over the unit's functions: built for a statement that
+    // has such an operand.
+    let entpc2name = core::cell::OnceCell::new();
+    let function_named = |pc: usize| -> Option<&str> {
+        let by_pc = entpc2name.get_or_init(|| {
+            let mut by_pc = alloc::collections::BTreeMap::new();
+            for (n, &pc) in name2entpc {
+                by_pc.entry(pc).or_insert(n.as_str());
+            }
+            by_pc
+        });
+        by_pc.get(&pc).copied()
+    };
     let operand_target = |idx: u8| -> Option<AsmSectionTarget> {
         let arg = *args.get(idx as usize)?;
         if let Some(name) = extern_code_names.get(&arg) {
             return Some(AsmSectionTarget::Symbol(name.clone()));
         }
         match func.insts.get(arg as usize) {
-            Some(Inst::ImmCode(pc)) => entpc2name
-                .get(pc)
-                .map(|n| AsmSectionTarget::Symbol(alloc::string::String::from(*n))),
+            Some(Inst::ImmCode(pc)) => function_named(*pc)
+                .map(|n| AsmSectionTarget::Symbol(alloc::string::String::from(n))),
             _ => crate::c5::asm::asm_operand_data_target(func, arg, &|v| {
                 extern_data_names.get(&v).cloned()
             })
@@ -278,7 +286,7 @@ fn encode_x86_asm_section_code(
                 addr_of: &addr_of,
                 form: &form,
                 fold: &f,
-                file_scope: false,
+                file_scope: basic,
             };
             crate::c5::asm::encode_code_item(&mut li.item, li.line, &mut errors, |text| {
                 encode_one_x86_section_insn(text, &mut mode, &operand_target, goto_block, &refs)
@@ -433,10 +441,9 @@ fn e3_branch_prefix(
 /// section and `.set` maps; an expression over them (`jmp sym + 4`) is valued
 /// where the section materializes.
 fn branch_section_target(text: &str) -> crate::c5::asm::AsmSectionTarget {
-    use crate::c5::asm::AsmSectionTarget;
-    use crate::c5::asm::is_asm_symbol_name;
-    if is_asm_symbol_name(text) {
-        AsmSectionTarget::Symbol(alloc::string::String::from(text))
+    use crate::c5::asm::{AsmSectionTarget, parse_asm_symbol};
+    if let Some(sym) = parse_asm_symbol(text) {
+        AsmSectionTarget::Symbol(sym)
     } else {
         AsmSectionTarget::Expr(alloc::string::String::from(text))
     }
@@ -519,7 +526,7 @@ struct SectionOperandRefs<'a> {
     /// The form of an operand that is neither a register nor a constant.
     form: &'a dyn Fn(u8) -> alloc::string::String,
     /// The value an operand expression already has at this point of the
-    /// stream, when the walk's [`AsmParseFold`] can prove it is a constant.
+    /// stream, when the walk's [`AsmParseFold`](crate::c5::asm::AsmParseFold) can prove it is a constant.
     /// A folded immediate or displacement encodes as a literal, taking the
     /// narrow field.
     fold: &'a dyn Fn(&str) -> Option<i64>,
@@ -776,8 +783,10 @@ impl SectionInsn<'_> {
         let insn = self.insn;
         let is_call = self.mnem.starts_with("call");
         let is_jmp = matches!(self.mnem, "jmp" | "jmpq");
+        // XBEGIN's operand is the abort handler, a relative target too.
+        let is_xbegin = self.mnem == "xbegin";
         let cc = jcc_cond(self.mnem);
-        if !is_call && !is_jmp && cc.is_none() {
+        if !is_call && !is_jmp && !is_xbegin && cc.is_none() {
             return Ok(None);
         }
         // A bare-symbol target carries no operands; `@PLT` names the PLT
@@ -820,6 +829,9 @@ impl SectionInsn<'_> {
                 target,
             ),
             None if is_call => self.rel_branch(&[0xE8], AsmRelocKind::Data, None, target),
+            None if is_xbegin => {
+                self.rel_branch(&[0xC7, 0xF8], AsmRelocKind::JumpRel, None, target)
+            }
             None => self.rel_branch(&[0xE9], AsmRelocKind::JumpRel, Some(0xEB), target),
         };
         if let crate::c5::asm::AsmSectionItem::CodeBytes { relocs, short, .. } = &mut item
@@ -829,6 +841,14 @@ impl SectionInsn<'_> {
             if let Some(s) = short {
                 s.reloc.branch = true;
             }
+        }
+        // An abort handler is code the displacement reaches, not a function
+        // entry a PLT slot stands in for.
+        if let crate::c5::asm::AsmSectionItem::CodeBytes { relocs, .. } = &mut item
+            && is_xbegin
+            && !plt
+        {
+            relocs.iter_mut().for_each(|r| r.branch = false);
         }
         Ok(Some(item))
     }
@@ -1659,14 +1679,6 @@ const RIPREL_PROBE_DISP: i32 = 0x5B3D_71A7u32 as i32;
 /// that already carries the first probe: every byte differs again.
 const RIPREL_PROBE_DISP2: i32 = 0xA4C2_8E58u32 as i32;
 
-/// Byte offset of the four-byte run that differs between two encodings that
-/// vary only in a RIP-relative displacement. Returns `None` unless exactly
-/// four contiguous bytes differ -- an encoder-invariant check that the disp32
-/// is the sole variable field.
-fn riprel_disp32_field(a: &[u8], b: &[u8]) -> Option<usize> {
-    differing_run(a, b).filter(|&(_, n)| n == 4).map(|(s, _)| s)
-}
-
 /// The single contiguous run of bytes two equal-length encodings differ in,
 /// as (offset, length). `None` when they differ nowhere or in more than one
 /// run -- the encoder-invariant check that the probed field is the only
@@ -1832,16 +1844,18 @@ fn prepare_template(
             }
         }
     };
-    let gas = match crate::c5::asm::expand_asm_gas_macros(text, 4, &|tok| {
-        gas_operand_subst(stmt, &op_reg, tok)
-    }) {
+    let subst = |tok: &str| macro_operand_subst(stmt, &op_reg, tok);
+    let subst: Option<crate::c5::asm::OperandSubst<'_>> = (!asm.basic).then_some(&subst);
+    let quoted = subst.and_then(|s| crate::c5::asm::subst_quoted_operands(text, s));
+    let text = quoted.as_deref().unwrap_or(text);
+    let expansion = match crate::c5::asm::expand_asm_macros(text, 4, subst) {
         Ok(e) => e,
         Err(m) => return fail(m),
     };
-    let mut warnings: alloc::vec::Vec<_> = (gas.warnings.into_iter())
+    let mut warnings: alloc::vec::Vec<_> = (expansion.warnings.into_iter())
         .map(|w| (crate::c5::diag::Code::ASM_WARNING, w))
         .collect();
-    let text = gas.text.as_deref().unwrap_or(text);
+    let text = expansion.text.as_deref().unwrap_or(text);
     let multidef = crate::c5::asm::rewrite_multidef_local_labels(text);
     let text = multidef.as_deref().unwrap_or(text);
     let mut extracted = match crate::c5::asm::extract_asm_sections(text, false) {
@@ -1878,6 +1892,7 @@ fn prepare_template(
             &goto_block,
             &op_reg,
             &asm.operands,
+            asm.basic,
         ) {
             Ok(w) => warnings.extend(w.into_iter().map(|e| (e.code, e.text))),
             Err(m) => return fail(alloc::string::String::from(m)),
@@ -1887,7 +1902,12 @@ fn prepare_template(
         Some(ex) => (ex.code, ex.blocks),
         None => (alloc::string::String::from(text), alloc::vec::Vec::new()),
     };
-    let insns = match super::asm::parse_template(code.as_bytes()) {
+    let parsed = if asm.basic {
+        super::asm::parse_file_template(code.as_bytes())
+    } else {
+        super::asm::parse_template(code.as_bytes())
+    };
+    let insns = match parsed {
         Ok(i) => i,
         Err(m) => return fail(m),
     };
@@ -1906,7 +1926,7 @@ fn prepare_template(
 /// The text a template operand reference substitutes to in a macro
 /// directive: a register operand's assigned AT&T name, so the macro's
 /// register-name comparisons resolve, or an `i`-class constant.
-fn gas_operand_subst(
+fn macro_operand_subst(
     stmt: &AsmStmt,
     op_reg: &[Option<u8>],
     tok: &str,
@@ -2543,8 +2563,10 @@ impl AsmScratch {
                 _ => {}
             }
         }
-        let b = super::ssa::emit_common::X64Backend;
         let frame = stmt.frame;
+        let b = super::ssa::emit_common::X64Backend {
+            wide_regs: frame.wide_regs,
+        };
         super::ssa::emit_common::schedule_fp_place_moves(
             &b,
             out.cx.code,
@@ -2992,9 +3014,12 @@ impl AsmPass<'_> {
         // it; a target outside the stream keeps rel32 for the section pass.
         if let Some(&AsmOpnd::Label { num, forward }) = insn.operands.first() {
             // A `call` to a local label is the rel32 near call, which has no
-            // shorter form.
-            if matches!(insn.mnemonic, Mnemonic::Table("call" | "callq")) {
-                push_rel32(code, true);
+            // shorter form, and so is `xbegin` naming its abort handler.
+            if matches!(insn.mnemonic, Mnemonic::Table("call" | "callq" | "xbegin")) {
+                match insn.mnemonic {
+                    Mnemonic::Table("xbegin") => push_rel32_form(code, &[0xC7, 0xF8], "xbegin "),
+                    _ => push_rel32(code, true),
+                }
                 match self.weak_target_name(num) {
                     Some(n) => out.cx.asm_sym_fixups.push(super::AsmSymFixup {
                         instr_offset: code.len() - 4,
@@ -3101,11 +3126,11 @@ impl AsmPass<'_> {
             };
             // The code stream's branch channels name a symbol with no addend.
             // TODO carry an addend on the call site and the fixup.
-            if !crate::c5::asm::is_asm_symbol_name(&name) {
+            let Some(name) = crate::c5::asm::parse_asm_symbol(&name) else {
                 return Some(fail(
                     "inline asm: a branch to a symbol expression is only supported in a section",
                 ));
-            }
+            };
             // `native_offset` is the opcode byte; the fixup pass patches the
             // rel32 at +1 against the 5-byte end.
             let native_offset = code.len();
@@ -4158,12 +4183,20 @@ struct GotoExits {
 /// A template's `call` (E8) or `jmp` (E9) with a zero rel32 a fixup or a
 /// relocation fills; the template's own branches are not the lowering's.
 fn push_rel32(code: &mut CodeBuf, is_call: bool) {
+    match is_call {
+        true => push_rel32_form(code, &[0xE8], "callq "),
+        false => push_rel32_form(code, &[0xE9], "jmp "),
+    }
+}
+
+/// `opcode` and a zero rel32 a fixup or a relocation fills.
+fn push_rel32_form(code: &mut CodeBuf, opcode: &[u8], name: &'static str) {
     let at = code.len();
-    code.push(if is_call { 0xE8 } else { 0xE9 });
+    code.extend_from_slice(opcode);
     code.extend_from_slice(&[0u8; 4]);
+    let field = opcode.len() as u8;
     code.describe(at, || {
-        let name = if is_call { "callq " } else { "jmp " };
-        t::Text::with(name, t::Operand::PcRel { field: 1, width: 4 }, "")
+        t::Text::with(name, t::Operand::PcRel { field, width: 4 }, "")
     });
 }
 
@@ -4338,7 +4371,7 @@ fn emit_asm_load_width(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32, width
     match width {
         1 => super::encode::emit_movzx_r_mem8(code, dst, base, disp),
         2 => super::encode::emit_movzx_r_mem16(code, dst, base, disp),
-        4 => super::encode::emit_mov_r_mem32(code, dst, base, disp),
+        4 => super::encode::emit_mov_r32_mem(code, dst, base, disp),
         _ => super::encode::emit_mov_r_mem(code, dst, base, disp),
     }
 }

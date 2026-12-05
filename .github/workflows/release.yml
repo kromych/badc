@@ -71,8 +71,8 @@ jobs:
       # yields a fully capable compiler (std + native-emit + the
       # cross-TU linker); the test-only `codegen_test` pressure knobs
       # stay out of the released binary.
-      - name: cargo build --release
-        run: cargo build --locked --release --features full --target ${{ matrix.target }} --verbose
+      - name: cargo build --profile dist
+        run: cargo build --locked --profile dist --features full --target ${{ matrix.target }} --verbose
 
       # Stage the binary + README + LICENSE under a target-named dir so
       # the archive unpacks cleanly into one folder.
@@ -83,7 +83,7 @@ jobs:
           set -euo pipefail
           stage="badc-${{ github.ref_name }}-${{ matrix.target }}"
           mkdir -p "$stage"
-          cp "target/${{ matrix.target }}/release/badc" "$stage/"
+          cp "target/${{ matrix.target }}/dist/badc" "$stage/"
           cp README.md "$stage/" 2>/dev/null || true
           cp LICENSE* "$stage/" 2>/dev/null || true
           tar czf "$stage.tar.gz" "$stage"
@@ -95,7 +95,7 @@ jobs:
         run: |
           $stage = "badc-${{ github.ref_name }}-${{ matrix.target }}"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/badc.exe" $stage/
+          Copy-Item "target/${{ matrix.target }}/dist/badc.exe" $stage/
           if (Test-Path README.md) { Copy-Item README.md $stage/ }
           Get-ChildItem -Filter LICENSE* -ErrorAction SilentlyContinue |
             ForEach-Object { Copy-Item $_.FullName $stage/ }

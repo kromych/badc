@@ -282,13 +282,15 @@ pub(super) fn run(
     for insn in &insns {
         let m = insn.mnemonic.as_str();
         let data = match m {
-            ".inst" | ".word" => Some(4),
-            _ => crate::c5::asm::data_directive_width(m),
+            ".inst" => Some(4),
+            _ => crate::c5::asm::data_directive_width(m, true),
         };
+        // A directive of constants arrives as bytes, any other as operands.
         if let Some(w) = data {
             for o in &insn.operands {
                 words.extend_from_slice(&model.imm(Some(o))?.to_le_bytes()[..w]);
             }
+            words.extend_from_slice(&insn.bytes);
             continue;
         }
         words.extend_from_slice(&insn.bytes);

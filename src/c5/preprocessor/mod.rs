@@ -231,6 +231,9 @@ pub(crate) struct Preprocessor {
     /// On-disk copies of the compiler's own header set, probed by name
     /// ahead of the in-binary bodies. See `add_own_header_root`.
     own_header_roots: SearchPaths,
+    /// Files an embedder supplies, by normalized path, read ahead of the
+    /// filesystem. See `set_files`.
+    files: alloc::collections::BTreeMap<String, Vec<u8>>,
     /// Directories probed for `#include "..."` only (the `-iquote`
     /// scope), after the including file's directory and before
     /// `search_paths`. An angle include never reads them.
@@ -1234,11 +1237,13 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// date of translation is not available).
 fn default_translation_time() -> i64 {
     #[cfg(feature = "std")]
-    {
+    if crate::c5::host::STD_HAS_CLOCK {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0)
+    } else {
+        0
     }
     #[cfg(not(feature = "std"))]
     {
@@ -1337,6 +1342,7 @@ impl Preprocessor {
             msvc_include_search: false,
             search_paths: SearchPaths::default(),
             own_header_roots: SearchPaths::default(),
+            files: alloc::collections::BTreeMap::new(),
             quote_search_paths: SearchPaths::default(),
             embed_search_paths: SearchPaths::default(),
             isystem_paths: SearchPaths::default(),
@@ -1717,6 +1723,15 @@ impl Preprocessor {
 
     /// `-nostdinc`: take the standard library headers off the `#include`
     /// search. See [`Preprocessor::nostdinc`].
+    /// Files `#include` and `#embed` read ahead of the filesystem, keyed by
+    /// path: an include resolves through the same search, so a file a
+    /// directory step names is found whether it is on disk or here.
+    pub fn set_files(&mut self, files: &alloc::collections::BTreeMap<String, Vec<u8>>) {
+        self.files = (files.iter())
+            .filter_map(|(path, body)| Some((include::normal_path(path)?, body.clone())))
+            .collect();
+    }
+
     pub fn set_nostdinc(&mut self, on: bool) {
         self.nostdinc = on;
     }
@@ -2189,6 +2204,20 @@ impl Preprocessor {
         // preserves the one-for-one line count that `__LINE__` and every
         // diagnostic depend on.
         let stripped = unfold_and_strip_placed(&source);
+        // C17 5.1.1.2p1, phase 3: a source file does not end in a partial
+        // comment. The rest of the file would be read as part of it.
+        if let Some(at) = stripped.open_comment {
+            let line = 1 + source.as_bytes()[..at]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count();
+            return Err(C5Error::at(
+                Code::INVALID_TOKEN,
+                filename,
+                line,
+                "unterminated comment",
+            ));
+        }
         let placed = Placed {
             stripped: &stripped,
             source: &source,

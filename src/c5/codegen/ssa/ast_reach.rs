@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use super::shadow::{Node, ReachGraph};
 use crate::c5::ast::{Expr, ExprId, FinishedFunction};
 use crate::c5::irgen::{
-    GloAddr, binding_defined_here, glo_ident_addr, live_fun_addr_val, live_fun_val,
+    GloAddr, binding_defined_here, bound_later, glo_ident_addr, live_fun_addr_val, live_fun_val,
 };
 use crate::c5::symbol::Symbol;
 use crate::c5::token::Token;
@@ -51,7 +51,9 @@ fn body_edges(graph: &ReachGraph, symbols: &[Symbol], f: &FinishedFunction, work
             {
                 work.extend(graph.data(off));
             }
-        } else if class == Token::Fun as i64 || binding_defined_here(symbols, sym, class) {
+        } else if (class == Token::Fun as i64 || binding_defined_here(symbols, sym, class))
+            && bound_later(symbols, sym, class).is_none()
+        {
             // A call names the body, an inline definition's address the import.
             work.push(Node::Func(live_fun_val(symbols, sym, val) as usize));
             work.push(Node::Func(live_fun_addr_val(symbols, sym, val) as usize));

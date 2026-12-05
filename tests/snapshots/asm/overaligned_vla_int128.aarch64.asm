@@ -57,39 +57,6 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
 
-<int128_vla>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x10
-               	mov	x2, #0x2                // =2
-               	mov	x0, #0x20               // =32
-               	add	x17, x0, #0xf
-               	and	x17, x17, #0xfffffffffffffff0
-               	mov	x0, sp
-               	sub	x0, x0, x17
-               	lsr	x17, x17, #12
-               	cbz	x17, <addr>
-               	sub	sp, sp, #0x1, lsl #12   // =0x1000
-               	str	xzr, [sp]
-               	subs	x17, x17, #0x1
-               	b.ne	<addr>
-               	mov	sp, x0
-               	and	x1, x0, #0xf
-               	cbz	x1, <addr>
-               	adrp	x1, <page>
-               	ldrsw	x3, [x1, #0x20]
-               	orr	x3, x3, #0x2
-               	str	w3, [x1, #0x20]
-               	str	x2, [x0]
-               	str	xzr, [x0, #0x8]
-               	mov	x1, #0x6                // =6
-               	str	x1, [x0, #0x10]
-               	str	xzr, [x0, #0x18]
-               	mov	x0, #0x8                // =8
-               	mov	sp, x29
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
@@ -98,13 +65,6 @@ Disassembly of section .text:
                	cmp	x0, #0xc
                	b.eq	<addr>
                	mov	x0, #0x10               // =16
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x2                // =2
-               	bl	<addr>
-               	cmp	x0, #0x8
-               	b.eq	<addr>
-               	mov	x0, #0x20               // =32
                	ldp	x29, x30, [sp], #0x10
                	ret
                	adrp	x0, <page>

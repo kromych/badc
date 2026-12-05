@@ -27,7 +27,7 @@ use alloc::vec::Vec;
 
 use super::byteload::{base_avoids_frame, eval_const, resolve_base_offset};
 use super::value_range::def_ranges;
-use crate::c5::codegen::ssa::reg_alloc::compute_use_counts;
+use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::ir::{BinOp, FunctionSsa, Inst, StoreKind, ValueId};
 
 /// Instructions looked back over from a unit's last part.
@@ -58,14 +58,6 @@ struct Part {
     align: i64,
 }
 
-fn int_width(kind: StoreKind) -> Option<i64> {
-    matches!(
-        kind,
-        StoreKind::I8 | StoreKind::I16 | StoreKind::I32 | StoreKind::I64
-    )
-    .then(|| i64::from(kind.bytes()))
-}
-
 fn part(func: &FunctionSsa, id: usize) -> Option<Part> {
     match func.insts[id] {
         Inst::Store {
@@ -77,7 +69,7 @@ fn part(func: &FunctionSsa, id: usize) -> Option<Part> {
             align,
             pc_rel: false,
         } => {
-            let width = int_width(kind)?;
+            let width = i64::from(kind.int_bytes()?);
             let (base, off) = resolve_base_offset(func, addr, disp);
             let align = if align == 0 { width } else { i64::from(align) };
             Some(Part {
@@ -97,7 +89,7 @@ fn part(func: &FunctionSsa, id: usize) -> Option<Part> {
             volatile: false,
             ..
         } => {
-            let width = int_width(kind)?;
+            let width = i64::from(kind.int_bytes()?);
             let disp = i64::from(disp);
             // A frame object starts 8-aligned.
             Some(Part {

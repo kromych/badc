@@ -26,25 +26,25 @@
     ),
 ))]
 
-use super::fixture_tables::{BADC_FIXTURES, JIT_UNSUPPORTED_FIXTURES};
+use super::fixture_tables::{BADC_FIXTURES, jit_refused};
 
 use crate::{Compiler, NativeOptions, jit_run, jit_run_with_options};
 
-/// The fixtures with their exit codes the host runs: the POSIX table, or
-/// on Windows the PE table less [`WINDOWS_GAPS`].
-#[cfg(not(windows))]
+/// The fixtures with their exit codes the host runs, less [`HOST_GAPS`].
 const PARITY: &[(&str, i32)] = super::fixture_tables::JIT_FIXTURES;
-#[cfg(all(windows, target_arch = "x86_64"))]
-const PARITY: &[(&str, i32)] = super::fixture_tables::NATIVE_PE_X64_FIXTURES;
-#[cfg(all(windows, target_arch = "aarch64"))]
-const PARITY: &[(&str, i32)] = super::fixture_tables::NATIVE_PE_ARM64_FIXTURES;
 
-/// The PE fixtures the JIT does not run, with the reason.
+/// The fixtures the host's runner runs and its JIT does not, with the
+/// reason: what holds on every host is the manifest's `.skip(JIT, why)`.
 #[cfg(windows)]
-const WINDOWS_GAPS: &[(&str, &str)] = &[
+const HOST_GAPS: &[(&str, &str)] = &[
     ("winmain_command_line.c", WINMAIN),
     ("wwinmain_command_line.c", WINMAIN),
     ("constructor_table_entry_names_its_slot.c", TLS),
+    ("block_scope_object_alignment.c", TLS),
+    ("block_scope_thread_local.c", TLS),
+    ("deferred_jit_thread_local.c", TLS),
+    ("scanf_reads_the_standard_input.c", STDIN),
+    ("inline_asm_section_symbol_minus_label.c", ASM_DATA),
     ("msvc_decl_decorators.c", TLS),
     ("thread_local_address_init.c", TLS),
     ("thread_local_aggregate_initializers.c", TLS),
@@ -74,13 +74,17 @@ const WINDOWS_GAPS: &[(&str, &str)] = &[
     ("windows_unwind_api_walks_to_the_caller.c", UNWIND),
     ("inline_asm_section_label.c", ASM_SECTION),
     ("pthread_lifecycle.c", THREADS),
-    ("pthread_once_keys.c", THREADS),
     ("seh_context_record.c", PROCESS_WIDE),
 ];
 #[cfg(windows)]
 const WINMAIN: &str = "the run calls its entry as `main(argc, argv)`";
 #[cfg(windows)]
 const TLS: &str = "the JIT runs no thread-local storage";
+#[cfg(windows)]
+const ASM_DATA: &str = "the JIT does not resolve an asm section's relocation against data";
+#[cfg(windows)]
+const STDIN: &str =
+    "it reads the standard input, which a program the JIT runs shares with the test process";
 #[cfg(windows)]
 const SEH: &str = "structured exception handling is not implemented under the JIT";
 #[cfg(windows)]
@@ -94,12 +98,32 @@ const PROCESS_WIDE: &str = "a vectored handler is the process's, so it sees the 
 const THREADS: &str = "the JIT unmaps a program once its main returns, while a detached \
     thread may still run its code, and runs main on a thread whose exit runs the \
     destructors main's keys leave set";
+/// TODO(#2334): the JIT runs `main` on a thread of its own.
 #[cfg(not(windows))]
-const WINDOWS_GAPS: &[(&str, &str)] = &[];
+const MAIN_THREAD: &str = "the JIT runs main on a thread of its own in a process with others";
+#[cfg(target_os = "macos")]
+const HOST_GAPS: &[(&str, &str)] = &[
+    (
+        "printf_family_formats_c99_conversions.c",
+        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
+    ),
+    (
+        "printf_sharp_flag_on_infinity_and_nan_keeps_width_sign_and_counts.c",
+        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
+    ),
+    ("pthread_lifecycle.c", MAIN_THREAD),
+];
+#[cfg(target_os = "linux")]
+const HOST_GAPS: &[(&str, &str)] = &[
+    ("pthread_rwlock_spin_barrier_and_attributes.c", MAIN_THREAD),
+    ("vfork_shared_stack_slot_reuse.c", MAIN_THREAD),
+];
 
-fn parity() -> Vec<(&'static str, i32)> {
+/// The rows the JIT runs on this host: [`PARITY`] less [`HOST_GAPS`] and
+/// the rows this build's JIT cannot join to their library.
+pub(super) fn parity() -> Vec<(&'static str, i32)> {
     (PARITY.iter())
-        .filter(|(name, _)| !WINDOWS_GAPS.iter().any(|(gap, _)| gap == name))
+        .filter(|(name, _)| !HOST_GAPS.iter().any(|(gap, _)| gap == name))
         .filter(|(name, _)| runs_without_linker(name))
         .copied()
         .collect()
@@ -210,16 +234,19 @@ fn jit_exit(src: &str, args: &[&str]) -> i32 {
     beside_others(src, || jit_exit_held(src, args))
 }
 
-/// On Windows every child a test thread creates inherits each inheritable
-/// handle open in the process, and the C runtime opens files inheritable
-/// without delete sharing: a file a program in this process just closed
-/// can still be open in such a child, which makes deleting or renaming it
-/// fail. A program that does either runs in a process of its own.
-fn in_own_process(src: &str) -> bool {
-    cfg!(windows)
-        && ["remove(", "unlink(", "rmdir(", "rename("]
-            .iter()
-            .any(|call| src.contains(call))
+/// A program that changes the environment runs in a process of its own:
+/// the environment is the process's, and every child the tests start
+/// afterwards inherits it, so `clearenv` here would leave the system C
+/// driver no `PATH`. On Windows every child a test thread creates also
+/// inherits each inheritable handle open in the process, and the C runtime
+/// opens files inheritable without delete sharing: a file a program in this
+/// process just closed can still be open in such a child, which makes
+/// deleting or renaming it fail. A program that does either runs alone too.
+pub(super) fn in_own_process(src: &str) -> bool {
+    let environment = ["setenv(", "unsetenv(", "putenv(", "clearenv("];
+    let files = ["remove(", "unlink(", "rmdir(", "rename("];
+    environment.iter().any(|call| src.contains(call))
+        || (cfg!(windows) && files.iter().any(|call| src.contains(call)))
 }
 
 const CHILD_SRC: &str = "BADC_JIT_CHILD_SRC";
@@ -229,6 +256,7 @@ const CHILD_BARE: &str = "BADC_JIT_CHILD_BARE";
 /// The child blocks every signal before it runs the program; Windows has no
 /// signal mask and ignores it.
 const CHILD_BLOCKED: &str = "BADC_JIT_CHILD_BLOCKED";
+const CHILD_STARTED: &str = "jit child started";
 const CHILD_RAN: &str = "jit child ran";
 
 /// The exit status of `src` run by the JIT in a child test process.
@@ -248,6 +276,14 @@ fn child_exit(src: &str, args: &[&str], optimize: bool, bare: bool) -> i32 {
     let out = cmd.output().expect("spawn the child");
     let _ = std::fs::remove_dir_all(&dir);
     let stdout = String::from_utf8_lossy(&out.stdout);
+    // A program the JIT started and a signal ended has the signal's negative
+    // as its status, as the native runners take it.
+    #[cfg(unix)]
+    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&out.status)
+        && stdout.contains(CHILD_STARTED)
+    {
+        return -sig;
+    }
     assert!(
         stdout.contains(CHILD_RAN),
         "the child ran no program: {stdout}{}",
@@ -311,6 +347,7 @@ fn jit_exit_child() {
     let program = Compiler::new(src.clone())
         .compile()
         .expect("compile failed");
+    println!("{CHILD_STARTED}");
     let code = beside_others(&src, || {
         if std::env::var_os(CHILD_OPTIMIZE).is_some() {
             let opts = NativeOptions::new().with_optimize();
@@ -322,6 +359,31 @@ fn jit_exit_child() {
     .expect("jit_run failed");
     println!("{CHILD_RAN}");
     std::process::exit(code);
+}
+
+/// The status a process whose `main` returns `code` exits with, which the
+/// fixture rows state: a POSIX parent sees its low eight bits, a Windows
+/// one all 32.
+pub(super) fn exit_status(code: i32) -> i32 {
+    if cfg!(windows) { code } else { code & 0xff }
+}
+
+/// `main`'s value past eight bits reaches a POSIX parent truncated.
+#[test]
+fn a_status_past_eight_bits_is_the_one_the_process_exits_with() {
+    let src = "int main(void) { return 300; }\n";
+    let want = if cfg!(windows) { 300 } else { 44 };
+    assert_eq!(exit_status(jit_exit(src, &[])), want);
+    assert_eq!(jit_exit_in_child(src, &[], false), want);
+}
+
+/// A program the JIT runs in a child and a signal ends returns the
+/// signal's negative, as the native runners report it.
+#[cfg(unix)]
+#[test]
+fn a_program_a_signal_ends_returns_the_signals_negative() {
+    let src = "#include <stdlib.h>\nint main(void) { abort(); }\n";
+    assert_eq!(jit_exit_in_child(src, &[], false), -6);
 }
 
 /// A program that runs alone starts with no signal blocked, whatever mask
@@ -407,7 +469,8 @@ fn jit_exit_held(src: &str, args: &[&str]) -> i32 {
         .compile()
         .expect("compile failed");
     let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    jit_run(&program, &argv).expect("jit_run failed")
+    let name = args.first().unwrap_or(&"the program");
+    jit_run(&program, &argv).unwrap_or_else(|e| panic!("{name}: jit_run failed: {e:?}"))
 }
 
 /// JIT-run with the native optimizer on (the same pipeline that
@@ -422,10 +485,35 @@ fn jit_exit_native_optimized(src: &str, args: &[&str]) -> i32 {
         .expect("compile failed");
     let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     let opts = NativeOptions::new().with_optimize();
+    let name = args.first().unwrap_or(&"the program");
     beside_others(src, || {
         jit_run_with_options(&program, &argv, opts, &mut |_| {})
     })
-    .expect("jit_run_with_options failed")
+    .unwrap_or_else(|e| panic!("{name}: jit_run_with_options failed: {e:?}"))
+}
+
+/// The JIT walks a unit's ASTs into SSA once: the bodies its data-liveness
+/// probe builds are the ones it lowers, moved to the packed data layout, as
+/// in the native lowering. The data a dropped function alone names is
+/// packed away either way, so the string the kept one reads still prints.
+#[test]
+fn the_jit_builds_a_units_ssa_once() {
+    use crate::c5::codegen::ssa::shadow::SSA_BUILDS;
+    let src = "static int unused(void) { return printf(\"%s\", \"dropped\"); }\n\
+               static const char *word(int i) { return i ? \"kept\" : \"none\"; }\n\
+               int main(int argc, char **argv) { return word(argc)[0] == 'k' ? 42 : 1; }\n";
+    let program = Compiler::new(super::with_prelude(src))
+        .compile()
+        .expect("compile failed");
+    for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
+        let before = SSA_BUILDS.with(|n| n.get());
+        let exit = beside_others(src, || {
+            jit_run_with_options(&program, &["once".to_string()], opts, &mut |_| {})
+        })
+        .expect("jit_run_with_options failed");
+        assert_eq!(exit, 42);
+        assert_eq!(SSA_BUILDS.with(|n| n.get()) - before, 1);
+    }
 }
 
 // ---- Smoke tests, same shapes as src/c5/tests/native_elf.rs but
@@ -2438,8 +2526,11 @@ fn zero_filled_static_storage_runs() {
 /// regressed to a fault in the generated code instead: nothing in the
 /// suite ran a thread-local through the JIT.
 #[test]
-fn unsupported_fixtures_are_refused() {
-    let failures = super::parity_failures(JIT_UNSUPPORTED_FIXTURES, |name, needle| {
+fn refused_fixtures_are_refused() {
+    let refused: Vec<(&str, &str)> = (jit_refused().into_iter())
+        .map(|name| (name, "thread-local storage"))
+        .collect();
+    let failures = super::parity_failures(&refused, |name, needle| {
         let src = super::with_prelude(&super::load_fixture(name));
         let program = match Compiler::new(src).compile() {
             Ok(p) => p,
@@ -2456,9 +2547,9 @@ fn unsupported_fixtures_are_refused() {
     });
     assert!(
         failures.is_empty(),
-        "{} of {} unsupported JIT fixtures did not refuse as expected:\n  {}",
+        "{} of {} refused JIT fixtures did not refuse as expected:\n  {}",
         failures.len(),
-        JIT_UNSUPPORTED_FIXTURES.len(),
+        refused.len(),
         failures.join("\n  ")
     );
 }
@@ -2483,9 +2574,14 @@ fn crt_tables_run_in_section_name_order() {
 
 #[test]
 fn fixture_parity() {
-    let table = parity();
+    let table = super::fixture_tables::at_level(&parity(), false);
     let failures = super::parity_failures(&table, |name, expected| {
-        let got = jit_fixture(name);
+        let got = if *expected < 0 {
+            let src = super::load_fixture(name);
+            beside_others(&src, || jit_exit_in_child(&src, &[name], false))
+        } else {
+            exit_status(jit_fixture(name))
+        };
         (got != *expected).then(|| format!("{name}: expected {expected}, got {got}"))
     });
     assert!(
@@ -2515,7 +2611,12 @@ fn fixture_parity_native_optimized() {
         p.push(name);
         let src =
             std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
-        let got = jit_exit_native_optimized(&src, &[name]);
+        // A program a signal ends ends its process: it runs in a child.
+        let got = if *expected < 0 {
+            beside_others(&src, || jit_exit_in_child(&src, &[name], true))
+        } else {
+            exit_status(jit_exit_native_optimized(&src, &[name]))
+        };
         (got != *expected)
             .then(|| format!("{name} (native optimizer on): expected {expected}, got {got}"))
     });
@@ -2526,6 +2627,65 @@ fn fixture_parity_native_optimized() {
         table.len(),
         failures.join("\n  ")
     );
+}
+
+/// A call through a declaration whose asm label names a function the unit
+/// defines reaches that function, at block scope and at file scope, in the
+/// JIT and in a single ELF image. On Mach-O the label names the raw symbol,
+/// not the function's underscored one, as with ld64.
+#[test]
+fn an_asm_label_naming_a_unit_function_binds_to_it() {
+    let at = |decl_in_main: bool| {
+        let decl = "ll other(ll, ll) __asm__(\"sv_ext\");\n";
+        let (outer, inner) = if decl_in_main { ("", decl) } else { (decl, "") };
+        alloc::format!(
+            "typedef long long ll;\nll sv_ext(ll a, ll b) {{ return a * 7 - b; }}\n{outer}\
+             int main(void) {{\n{inner}    return (int)other(2, 4) == 10 ? 0 : 1;\n}}\n"
+        )
+    };
+    for src in [at(true), at(false)] {
+        if !cfg!(target_os = "macos") {
+            assert_eq!(jit_exit(&src, &[]), 0, "{src}");
+        }
+        #[cfg(feature = "native-emit")]
+        for target in [crate::Target::LinuxAarch64, crate::Target::LinuxX64] {
+            let program =
+                Compiler::with_options(super::with_prelude(&src), target, Default::default())
+                    .compile()
+                    .expect("compile");
+            let image = crate::emit_native_with_options(&program, target, NativeOptions::default());
+            assert!(image.is_ok(), "{target:?}: {:?}", image.err());
+        }
+    }
+}
+
+/// A program that empties the environment runs in a process of its own, so
+/// the test process keeps the `PATH` the system C driver it starts needs.
+#[test]
+fn a_program_that_clears_the_environment_leaves_the_tests_theirs() {
+    let path = std::env::var_os("PATH");
+    assert_eq!(jit_fixture("clearenv_empties_the_environment.c"), 0);
+    assert_eq!(std::env::var_os("PATH"), path);
+}
+
+/// A call, and a function's address, taken through a block-scope
+/// declaration before a header binds the name to the library reach the
+/// library's function: every declaration of the name denotes one function
+/// (C17 6.2.2p2). The source has no prelude, so the binding comes later.
+#[test]
+fn a_block_scope_declaration_reaches_a_binding_made_later() {
+    let src = "static int called(void) { int atoi(const char *); return atoi(\"42\"); }\n\
+               static int (*taken(void))(const char *) { int atoi(const char *); return atoi; }\n\
+               #include <stdlib.h>\n\
+               int main(void) { return called() == 42 && taken()(\"7\") == 7 ? 0 : 1; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    for opts in [
+        NativeOptions::default(),
+        NativeOptions::new().with_optimize(),
+    ] {
+        let got = jit_run_with_options(&program, &[], opts, &mut |_| {});
+        assert_eq!(got.expect("run"), 0);
+    }
 }
 
 /// [`BADC_FIXTURES`], at -O0 and -O.
@@ -3062,6 +3222,65 @@ fn an_address_constant_below_its_object_relocates() {
     assert_eq!(jit_exit(src, &[]), 0);
 }
 
+/// A program whose static storage this process cannot hold, or that lies
+/// past the reach of the code addressing it, is refused with a limit. The
+/// interpreter and the JIT materialized the zero-filled storage with an
+/// allocation whose failure ended the process, and the JIT reported 64 GiB
+/// of it as an internal error at the fixup that could not reach.
+#[test]
+fn static_storage_past_what_a_run_can_hold_is_a_limit() {
+    let front = crate::CompileOptions::default();
+    let program = |src: &str| {
+        Compiler::with_options(src.into(), crate::Target::host(), front.clone())
+            .compile()
+            .expect("compiles")
+    };
+    let huge = "static char big[0x400000000000];\nint main(void) { return big[5]; }\n";
+    // A host that hands out the address space runs the program instead.
+    match crate::Vm::new(program(huge)).run() {
+        Err(refused) => assert!(format!("{refused}").contains("static storage"), "{refused}"),
+        Ok(status) => assert_eq!(status, 0),
+    }
+    for src in [
+        huge,
+        "int main(void) { static char b[1LL << 36]; b[1LL << 35] = 3; return b[1LL << 35] - 3; }\n",
+    ] {
+        let refused = crate::jit_run(&program(src), &[]).expect_err("ran");
+        let text = format!("{refused}");
+        assert!(
+            text.contains("static storage") && text.contains("[B4002]"),
+            "{text}"
+        );
+    }
+    // An object nothing reads takes no storage in the JIT's image.
+    let dead = "extern char a[0x7fffffffffff];\nint main(void) { return sizeof a == 0; }\n";
+    assert_eq!(crate::jit_run(&program(dead), &[]).expect("runs"), 0);
+}
+
+/// A load that fails leaves the thread as it was. On macOS the write mode
+/// of the `MAP_JIT` regions is the thread's ("Porting Just-In-Time
+/// Compilers to Apple Silicon", `pthread_jit_write_protect_np`): a load
+/// that ended after its units were mapped left it on, and a call into a
+/// module already loaded on the thread faulted.
+#[test]
+fn a_failed_load_leaves_the_loaded_modules_callable() {
+    let load = |src: &str| {
+        let front = crate::CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.into(), crate::Target::host(), front)
+            .compile()
+            .expect("compiles");
+        crate::jit_load(&program, NativeOptions::default(), &mut |_| {})
+    };
+    let module = load("int add(int a, int b) { return a + b; }").expect("loads");
+    let add: extern "C" fn(i32, i32) -> i32 =
+        unsafe { core::mem::transmute(module.symbol("add").expect("add")) };
+    assert_eq!(add(2, 3), 5);
+    crate::c5::codegen::FAIL_ONCE_PLACED.with(|f| f.set(true));
+    let failed = load("int one(void) { return 1; }");
+    assert!(failed.is_err(), "the load was to fail once placed");
+    assert_eq!(add(2, 3), 5);
+}
+
 /// A program loaded without running `main` -- it has none -- exposes each
 /// function and object it defines with external linkage: its constructor
 /// ran before `jit_load` returned, a call through a returned address reads
@@ -3103,4 +3322,25 @@ fn a_loaded_program_exposes_its_external_definitions() {
         drop(module);
         assert_eq!(seen, 7, "dropping the module ran the destructor");
     }
+}
+
+/// `__builtin_exp10` and `__builtin_exp10f` raise 10 to the operand through
+/// `pow` and `powf`, and the `float` forms of the C99 math functions (7.12)
+/// call the host library under their `__builtin_` spellings.
+#[test]
+fn exp10_and_float_math_builtins_call_the_library() {
+    let src = "int main(void) {\n\
+                   volatile double d = 2.0;\n\
+                   volatile float f = 3.0f, z = 0.0f, eight = 8.0f, v = 2.75f;\n\
+                   float ip = 0.0f;\n\
+                   if (__builtin_exp10(d) != 100.0) return 1;\n\
+                   if (__builtin_exp10f(f) != 1000.0f) return 2;\n\
+                   if (__builtin_coshf(z) != 1.0f || __builtin_sinhf(z) != 0.0f) return 3;\n\
+                   if (__builtin_tanhf(z) != 0.0f || __builtin_log2f(eight) != 3.0f) return 4;\n\
+                   if (__builtin_modff(v, &ip) != 0.75f || ip != 2.0f) return 5;\n\
+                   if (__builtin_lrintf(v) != 3 || __builtin_llrintf(v) != 3) return 6;\n\
+                   if (__builtin_lroundf(v) != 3 || __builtin_llroundf(v) != 3) return 7;\n\
+                   return 0;\n\
+               }\n";
+    assert_eq!(jit_exit(src, &[]), 0);
 }

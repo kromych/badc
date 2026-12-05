@@ -76,16 +76,12 @@ Disassembly of section .text:
                	str	wzr, [x0, #0x20]
                	mov	x0, #0x1                // =1
                	bl	<addr>
-               	cmp	w0, #0xc
-               	mov	x0, #0x1                // =1
-               	b.ne	<addr>
                	adrp	x0, <page>
-               	ldrsw	x0, [x0, #0x20]
-               	cmp	w0, #0x7
-               	cset	x0, ne
-               	mov	x1, #0x0                // =0
-               	orr	x20, x1, x0
-               	adrp	x0, <page>
+               	ldrsw	x1, [x0, #0x20]
+               	cmp	w1, #0x7
+               	cset	x1, ne
+               	mov	x2, #0x0                // =0
+               	orr	x20, x2, x1
                	str	wzr, [x0, #0x20]
                	mov	x0, #0x5                // =5
                	bl	<addr>
@@ -100,9 +96,6 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	str	wzr, [x0, #0x20]
                	bl	<addr>
-               	cmp	w0, #0x2
-               	mov	x0, #0x1                // =1
-               	b.ne	<addr>
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0x20]
                	cmp	w0, #0x64

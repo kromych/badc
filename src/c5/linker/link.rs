@@ -13,9 +13,12 @@
 //! pours into the dynamic linker's PLT pool.
 
 #![cfg(feature = "std")]
-#![allow(dead_code)]
 
 use crate::c5::diag::Code;
+use crate::c5::object::elf_abi::{
+    EM_AARCH64, EM_X86_64, STB_GNU_UNIQUE, STT_FILE, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION,
+    STT_TLS, STV_DEFAULT, STV_HIDDEN, STV_INTERNAL, STV_PROTECTED,
+};
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -52,10 +55,10 @@ use crate::c5::object::elf_reloc_types::AbsCheck;
 use crate::c5::object::elf_reloc_types::{
     R_AARCH64_ABS32, R_AARCH64_ABS64, R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_GOT_PAGE,
     R_AARCH64_ADR_PREL_LO21, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26, R_AARCH64_JUMP26,
-    R_AARCH64_LD_PREL_LO19, R_AARCH64_LD64_GOT_LO12_NC, R_AARCH64_PREL32, R_AARCH64_PREL64,
-    R_AARCH64_TLS_DTPREL64, R_AARCH64_TLSDESC_ADD_LO12, R_AARCH64_TLSDESC_ADR_PAGE21,
-    R_AARCH64_TLSDESC_CALL, R_AARCH64_TLSDESC_LD64_LO12, R_AARCH64_TLSGD_ADD_LO12_NC,
-    R_AARCH64_TLSGD_ADR_PAGE21, R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21,
+    R_AARCH64_LD_PREL_LO19, R_AARCH64_LD64_GOT_LO12_NC, R_AARCH64_LDST64_ABS_LO12_NC,
+    R_AARCH64_PREL32, R_AARCH64_PREL64, R_AARCH64_TLS_DTPREL64, R_AARCH64_TLSDESC_ADD_LO12,
+    R_AARCH64_TLSDESC_ADR_PAGE21, R_AARCH64_TLSDESC_CALL, R_AARCH64_TLSDESC_LD64_LO12,
+    R_AARCH64_TLSGD_ADD_LO12_NC, R_AARCH64_TLSGD_ADR_PAGE21, R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21,
     R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC, R_PE_ADDR32NB, R_X86_64_32, R_X86_64_32S, R_X86_64_64,
     R_X86_64_DTPOFF32, R_X86_64_DTPOFF64, R_X86_64_GOT64, R_X86_64_GOTOFF64, R_X86_64_GOTPC32,
     R_X86_64_GOTPC32_TLSDESC, R_X86_64_GOTPC64, R_X86_64_GOTPCREL, R_X86_64_GOTTPOFF,
@@ -133,16 +136,14 @@ pub(crate) fn exports_definition(
     export_all: bool,
     export_data: bool,
 ) -> bool {
-    matches!(
-        sym.visibility,
-        super::object::STV_DEFAULT | super::object::STV_PROTECTED
-    ) && match sym.section {
-        NativeSymSection::Text => named || export_all,
-        NativeSymSection::Data | NativeSymSection::Bss | NativeSymSection::Tls => {
-            named || export_data
+    matches!(sym.visibility, STV_DEFAULT | STV_PROTECTED)
+        && match sym.section {
+            NativeSymSection::Text => named || export_all,
+            NativeSymSection::Data | NativeSymSection::Bss | NativeSymSection::Tls => {
+                named || export_data
+            }
+            _ => false,
         }
-        _ => false,
-    }
 }
 
 /// Result of merging N [`NativeObject`]s. Carries enough state
@@ -399,15 +400,16 @@ pub struct MergedNative {
     /// The image's static symbol table, locals first: every symbol a unit
     /// defines, with the attributes its `.symtab` gave it.
     pub(crate) symbols: Vec<crate::c5::codegen::ImageSymbol>,
-    /// Per-thread TLS image for the merged executable. The first
-    /// [`Self::tls_init_size`] bytes are the initialized `.tdata`
-    /// template; the remainder is `.tbss` zero-fill. The per-format
-    /// writers consume this as `Build::tls_data` / `tls_init_size`
-    /// to lay out PT_TLS (ELF), the TLV section (Mach-O), or the
-    /// `.tls` directory (PE). Empty when no input object carries
-    /// `_Thread_local` storage.
+    /// The initialized `.tdata` template of the merged per-thread block,
+    /// [`Self::tls_init_size`] bytes, which [`Self::tls_zero_fill_len`]
+    /// bytes of `.tbss` follow in the block and hold no bytes here. The
+    /// per-format writers consume these as `Build::tls_data`,
+    /// `tls_init_size` and `tls_zero_fill_len` to lay out PT_TLS (ELF), the
+    /// TLV section (Mach-O), or the `.tls` directory (PE). Empty when no
+    /// input object carries `_Thread_local` storage.
     pub tls_data: Vec<u8>,
     pub tls_init_size: usize,
+    pub tls_zero_fill_len: usize,
     /// Alignment of [`Self::tls_data`]: the largest input alignment, at
     /// least 8. Each unit's block starts on its own alignment inside it.
     pub tls_align: usize,
@@ -590,10 +592,11 @@ fn merged_target(
         | NativeSymSection::DebugLine
         | NativeSymSection::DebugStr
         | NativeSymSection::DebugInfo
-        | NativeSymSection::DebugOther(_) => Err(internal_err(
+        | NativeSymSection::DebugOther(_) => Err(link_err(
+            Code::MALFORMED_INPUT,
             MODULE,
             &format!(
-                "link_native_objects: reference resolves to {section:?}, which has no merged \
+                "reference resolves to {section:?}, which has no merged \
              text or data offset"
             ),
         )),
@@ -919,6 +922,7 @@ impl FamilyMaps<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn group_named_bytes(
     data: &mut Vec<u8>,
     objs: &[NativeObject],
@@ -927,6 +931,7 @@ fn group_named_bytes(
     mut maps: FamilyMaps<'_>,
     extents: &mut Vec<NamedExtent>,
     groups: &SectionGroups,
+    comdats: &super::comdat::CoffSelection,
 ) {
     let open_align = match groups.pe() && fam == SectionFamily::Text {
         true => pe_code_section_align(objs),
@@ -978,6 +983,12 @@ fn group_named_bytes(
         data.extend_from_slice(&src[s.offset as usize..(s.offset + s.size) as usize]);
         if s.name == EH_FRAME {
             last_eh = Some((at as usize, data.len()));
+            let gone: Vec<usize> = (displaced_fdes(&objs[i], i, s, comdats).iter())
+                .map(|&(start, _)| (start - s.offset) as usize)
+                .collect();
+            if !gone.is_empty() {
+                crate::c5::object::eh_frame::blank_entries(&mut data[at as usize..], &gone);
+            }
         }
         maps.of(s.family)[i]
             .moved
@@ -1017,6 +1028,43 @@ fn moved_section(obj: &NativeObject, s: &super::object::InputSection, merged: u6
 
 /// End the group `name`: the unwind table takes the zero-length entry that
 /// terminates it, which a crt object supplies to other links.
+/// The FDEs of `obj`'s unwind-table section `s` whose initial location
+/// names a function the unit defines in a displaced COMDAT group's text,
+/// as ascending `(start, end)` offsets in the section's family blob. A
+/// discarded group's code takes its unwind entry along (System V gABI,
+/// "Section Groups").
+fn displaced_fdes(
+    obj: &NativeObject,
+    unit: usize,
+    s: &super::object::InputSection,
+    comdats: &super::comdat::CoffSelection,
+) -> Vec<(u64, u64)> {
+    let (blob, relocs) = match s.family {
+        SectionFamily::RelRo => (&obj.relro, &obj.relro_relocs),
+        SectionFamily::Data => (&obj.data, &obj.data_relocs),
+        _ => return Vec::new(),
+    };
+    let gone = comdats.displaced(unit, SectionFamily::Text);
+    let bytes = blob.get(s.offset as usize..(s.offset + s.size) as usize);
+    let Some(Ok(entries)) = bytes
+        .filter(|_| !gone.is_empty())
+        .map(crate::c5::object::eh_frame::entries)
+    else {
+        return Vec::new();
+    };
+    let names_gone = |field: u64| {
+        let r = relocs.iter().find(|r| r.offset == field);
+        let sym = r.and_then(|r| obj.symbols.get(r.sym_idx));
+        sym.is_some_and(|sym| {
+            sym.section == NativeSymSection::Text && super::comdat::in_spans(&gone, sym.value)
+        })
+    };
+    (entries.iter())
+        .filter(|e| e.cie.is_some() && names_gone(s.offset + e.off as u64 + 8))
+        .map(|e| (s.offset + e.off as u64, s.offset + (e.off + e.len) as u64))
+        .collect()
+}
+
 fn close_named_group(data: &mut Vec<u8>, name: &str, extents: &mut [NamedExtent]) {
     if name != EH_FRAME {
         return;
@@ -1449,6 +1497,7 @@ struct Link<'a> {
     tls_places: Vec<TlsPlace>,
     tls_data: Vec<u8>,
     tls_init_size: usize,
+    tls_zero_fill_len: usize,
     tls_align: usize,
     /// Each defined `_Thread_local` at its unit base plus its offset
     /// within that unit's block.
@@ -1593,10 +1642,11 @@ impl<'a> Link<'a> {
         let machine = objs[0].machine;
         for (i, obj) in objs.iter().enumerate().skip(1) {
             if obj.machine != machine {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::LINK,
                     MODULE,
                     &format!(
-                        "link_native_objects: object {i}'s machine {:?} differs from object 0's {:?}",
+                        "object {i}'s machine {:?} differs from object 0's {:?}",
                         obj.machine, machine,
                     ),
                 ));
@@ -1629,6 +1679,7 @@ impl<'a> Link<'a> {
             tls_places: Vec::new(),
             tls_data: Vec::new(),
             tls_init_size: 0,
+            tls_zero_fill_len: 0,
             tls_align: crate::c5::layout::TLS_ALIGN_MIN,
             tls_symbol_offsets: HashMap::new(),
             tls_defined: BTreeMap::new(),
@@ -1762,7 +1813,6 @@ impl<'a> Link<'a> {
     /// definitions the link kept. A hidden or internal one turns local, as
     /// the ELF gABI has the link editor do.
     fn image_symbols(&self) -> Vec<crate::c5::codegen::ImageSymbol> {
-        use super::object::{STT_FILE, STT_SECTION};
         use crate::c5::codegen::{ImageSymbol, SymbolPlace};
         let row = |name: &str, place, size, binding: u8, kind: u8, visibility: u8| ImageSymbol {
             name: name.to_string(),
@@ -1840,7 +1890,7 @@ impl<'a> Link<'a> {
                 _ => continue,
             };
             let binding = match () {
-                _ if unique.contains(name.as_ref()) => super::object::STB_GNU_UNIQUE,
+                _ if unique.contains(name.as_ref()) => STB_GNU_UNIQUE,
                 _ if sym.weak => 2,
                 _ => 1,
             };
@@ -1854,12 +1904,9 @@ impl<'a> Link<'a> {
             ));
         }
         globals.sort_by(|a, b| a.name.cmp(&b.name));
-        let (hidden, globals): (Vec<_>, Vec<_>) = globals.into_iter().partition(|g| {
-            matches!(
-                g.other & 3,
-                super::object::STV_INTERNAL | super::object::STV_HIDDEN
-            )
-        });
+        let (hidden, globals): (Vec<_>, Vec<_>) = globals
+            .into_iter()
+            .partition(|g| matches!(g.other & 3, STV_INTERNAL | STV_HIDDEN));
         locals.extend(hidden.into_iter().map(|g| ImageSymbol {
             info: g.info & 0xf,
             ..g
@@ -1948,15 +1995,32 @@ impl<'a> Link<'a> {
             };
         }
         self.tls_init_size = self.tls_data.len();
+        // The zero fill is placed past the template and holds no bytes. A
+        // block is addressed by a signed 32-bit offset from the thread
+        // pointer (TPOFF32 on x86-64, the widest form any target has).
+        let mut end = self.tls_init_size;
         for (i, obj) in objs.iter().enumerate() {
             if obj.tls_bss_size == 0 {
                 continue;
             }
             let p = &mut self.tls_places[i];
             p.init_len = obj.tls_data.len();
-            p.tbss = place(self.tls_data.len(), p.init_len, obj.tls_align.max(1));
-            self.tls_data.resize(p.tbss + obj.tls_bss_size, 0);
+            p.tbss = place(end, p.init_len, obj.tls_align.max(1));
+            end = (p.tbss.checked_add(obj.tls_bss_size))
+                .filter(|&end| end <= i32::MAX as usize)
+                .ok_or_else(|| {
+                    link_err(
+                        Code::LIMIT,
+                        MODULE,
+                        &format!(
+                            "{}: {} bytes of zero-initialized thread-local storage take \
+                             the thread's block past 2 GiB",
+                            obj.source, obj.tls_bss_size
+                        ),
+                    )
+                })?;
         }
+        self.tls_zero_fill_len = end - self.tls_init_size;
         // A global definition resolves by name. Every object states its
         // own in its symbol table, where a strong definition outranks a
         // weak one; one listed only in the badc note counts as strong.
@@ -1972,7 +2036,7 @@ impl<'a> Link<'a> {
                     .filter(|(n, _, _)| {
                         strong && !obj.symbols.iter().any(|s| global(s) && s.name == *n)
                     })
-                    .map(|(n, off, size)| (n.as_str(), *off, *size, super::object::STV_DEFAULT));
+                    .map(|(n, off, size)| (n.as_str(), *off, *size, STV_DEFAULT));
                 for (name, value, size, visibility) in table.chain(note_only) {
                     let at = self.unit_tls_offset(i, value);
                     match self.tls_symbol_offsets.entry(name) {
@@ -1984,7 +2048,7 @@ impl<'a> Link<'a> {
                                     section: NativeSymSection::Tls,
                                     value: at,
                                     size,
-                                    kind: super::object::STT_TLS,
+                                    kind: STT_TLS,
                                     visibility,
                                     weak: !strong,
                                 },
@@ -2022,7 +2086,8 @@ impl<'a> Link<'a> {
     fn tp_offset(&self, offset: u64) -> i64 {
         match self.machine {
             NativeMachine::X86_64 => {
-                offset as i64 - align_usize(self.tls_data.len(), self.tls_align) as i64
+                let block = self.tls_data.len() + self.tls_zero_fill_len;
+                offset as i64 - align_usize(block, self.tls_align) as i64
             }
             NativeMachine::Aarch64 => (offset + align_usize(16, self.tls_align) as u64) as i64,
         }
@@ -2432,6 +2497,7 @@ impl<'a> Link<'a> {
                 FamilyMaps::One(&mut self.text_map),
                 &mut named_extents,
                 &self.groups,
+                &self.comdats,
             );
             let last = (named_extents.iter()).rfind(|e| e.sec == NativeSymSection::Text);
             if last.is_some_and(|e| !self.groups.folded(&e.name)) {
@@ -2468,6 +2534,7 @@ impl<'a> Link<'a> {
                 FamilyMaps::One(&mut self.text_map),
                 &mut named_extents,
                 &self.groups,
+                &self.comdats,
             );
         }
         self.keep_end_label_byte(SectionFamily::RoData);
@@ -2487,6 +2554,7 @@ impl<'a> Link<'a> {
             },
             &mut named_extents,
             &self.groups,
+            &self.comdats,
         );
         // One alignment covers the whole data image: the writers place
         // every region from it, and each region starts at a multiple of
@@ -2529,6 +2597,7 @@ impl<'a> Link<'a> {
             },
             &mut named_extents,
             &self.groups,
+            &self.comdats,
         );
         align_up(&mut self.data, self.data_align);
         self.data_relro_len = self.data.len();
@@ -2569,6 +2638,7 @@ impl<'a> Link<'a> {
             },
             &mut named_extents,
             &self.groups,
+            &self.comdats,
         );
         group_named_zerofill(
             &mut self.bss_size,
@@ -2721,6 +2791,10 @@ impl<'a> Link<'a> {
         let (mut init, mut fini, mut crt) = (Vec::new(), Vec::new(), Vec::new());
         for (i, obj) in objs.iter().enumerate() {
             for f in &obj.init_funcs {
+                // A displaced group's table section went with its group.
+                if f.comdat.is_some_and(|g| self.comdats.lost(i, g)) {
+                    continue;
+                }
                 let off = match &f.target {
                     InitTarget::Text(at) => Ok(self.text_map[i].at(*at)),
                     InitTarget::Named(name) => Err(name.as_str()),
@@ -3073,8 +3147,8 @@ impl<'a> Link<'a> {
                     section: NativeSymSection::Bss,
                     value: slot_offset,
                     size: *size,
-                    kind: super::object::STT_OBJECT,
-                    visibility: super::object::STV_DEFAULT,
+                    kind: STT_OBJECT,
+                    visibility: STV_DEFAULT,
                     weak: false,
                 },
             );
@@ -3141,8 +3215,8 @@ impl<'a> Link<'a> {
                     section: NativeSymSection::Bss,
                     value: offset,
                     size,
-                    kind: super::object::STT_OBJECT,
-                    visibility: super::object::STV_DEFAULT,
+                    kind: STT_OBJECT,
+                    visibility: STV_DEFAULT,
                     weak: false,
                 },
             );
@@ -3179,8 +3253,8 @@ impl<'a> Link<'a> {
                     size: 0,
                     // A boundary address, not an object: `STT_NOTYPE`, hidden
                     // as the module's own.
-                    kind: super::object::STT_NOTYPE,
-                    visibility: super::object::STV_HIDDEN,
+                    kind: STT_NOTYPE,
+                    visibility: STV_HIDDEN,
                     weak: false,
                 },
             );
@@ -3190,8 +3264,8 @@ impl<'a> Link<'a> {
                 section: NativeSymSection::Data,
                 value: off,
                 size: crate::c5::object::pe::IMAGE_TLS_DIRECTORY64_SIZE as u64,
-                kind: super::object::STT_OBJECT,
-                visibility: super::object::STV_HIDDEN,
+                kind: STT_OBJECT,
+                visibility: STV_HIDDEN,
                 weak: false,
             };
             self.defined.insert(Cow::Borrowed(TLS_DIRECTORY), symbol);
@@ -3207,8 +3281,8 @@ impl<'a> Link<'a> {
                         section: NativeSymSection::Text,
                         value: off,
                         size: 0,
-                        kind: super::object::STT_FUNC,
-                        visibility: super::object::STV_HIDDEN,
+                        kind: STT_FUNC,
+                        visibility: STV_HIDDEN,
                         weak: false,
                     },
                 );
@@ -3225,8 +3299,8 @@ impl<'a> Link<'a> {
                     section: NativeSymSection::Got,
                     value: 0,
                     size: 0,
-                    kind: super::object::STT_OBJECT,
-                    visibility: super::object::STV_DEFAULT,
+                    kind: STT_OBJECT,
+                    visibility: STV_DEFAULT,
                     weak: false,
                 },
             );
@@ -3244,8 +3318,8 @@ impl<'a> Link<'a> {
                     section: NativeSymSection::Bss,
                     value: offset,
                     size: 4,
-                    kind: super::object::STT_OBJECT,
-                    visibility: super::object::STV_HIDDEN,
+                    kind: STT_OBJECT,
+                    visibility: STV_HIDDEN,
                     weak: false,
                 },
             );
@@ -3263,8 +3337,8 @@ impl<'a> Link<'a> {
                     section: NativeSymSection::ImageBase,
                     value: 0,
                     size: 0,
-                    kind: super::object::STT_NOTYPE,
-                    visibility: super::object::STV_HIDDEN,
+                    kind: STT_NOTYPE,
+                    visibility: STV_HIDDEN,
                     weak: false,
                 },
             );
@@ -3280,8 +3354,8 @@ impl<'a> Link<'a> {
                     section: *section,
                     value: *value,
                     size: 0,
-                    kind: super::object::STT_NOTYPE,
-                    visibility: super::object::STV_PROTECTED,
+                    kind: STT_NOTYPE,
+                    visibility: STV_PROTECTED,
                     weak: false,
                 },
             );
@@ -3345,7 +3419,7 @@ impl<'a> Link<'a> {
                 continue;
             };
             // A protected definition binds its own component's references.
-            let left = def.visibility == super::object::STV_DEFAULT
+            let left = def.visibility == STV_DEFAULT
                 && (self.preemption == Preemption::All || def.section != NativeSymSection::Text);
             let exported =
                 exports_definition(def, named.contains(name), self.export_all, self.export_data);
@@ -3379,8 +3453,8 @@ impl<'a> Link<'a> {
     fn refuses_preempted(&self, sym: &NativeSymbol, reloc: &NativeReloc) -> bool {
         let name = sym.name.as_str();
         let machine = match self.machine {
-            NativeMachine::X86_64 => super::relocatable::EM_X86_64,
-            NativeMachine::Aarch64 => super::relocatable::EM_AARCH64,
+            NativeMachine::X86_64 => EM_X86_64,
+            NativeMachine::Aarch64 => EM_AARCH64,
         };
         let noted = self.extern_data_names.contains(name);
         sym.binding != 0
@@ -3438,12 +3512,12 @@ impl<'a> Link<'a> {
         let mut slot_of = BTreeMap::new();
         let first = align_usize(self.data.len(), 8) as u64;
         for (i, obj) in objs.iter().enumerate() {
-            if self.machine != NativeMachine::X86_64 {
-                break;
-            }
             let resolver = self.resolver_calls(obj);
-            for reloc in &obj.text_relocs {
-                if !is_x86_64_got_slot_ref(reloc.rtype) || resolver.calls.contains(&reloc.offset) {
+            let gone = self.comdats.displaced(i, SectionFamily::Text);
+            for reloc in super::comdat::live(&obj.text_relocs, &gone) {
+                if !is_got_reloc(self.machine, reloc.rtype)
+                    || resolver.calls.contains(&reloc.offset)
+                {
                     continue;
                 }
                 let Some(sym) = obj.symbols.get(reloc.sym_idx) else {
@@ -3563,12 +3637,15 @@ impl<'a> Link<'a> {
                 continue;
             };
             let mut fields = Vec::with_capacity(table.fields.len());
+            // The first field at each offset: an FDE's initial location is one.
+            let mut field_at = HashMap::with_capacity(table.fields.len());
             for f in &table.fields {
                 let target = if f.got {
                     EhFrameTarget::Slot(self.pointer_slot(i, f.target)?)
                 } else {
                     self.unwind_target(i, f.target)?
                 };
+                field_at.entry(f.offset).or_insert(target);
                 fields.push(EhFrameField {
                     offset: f.offset,
                     width: f.width,
@@ -3577,8 +3654,7 @@ impl<'a> Link<'a> {
             }
             let mut fdes = Vec::with_capacity(table.fdes.len());
             for &fde in &table.fdes {
-                let initial = fields.iter().find(|f| f.offset == fde + 8);
-                let Some(EhFrameTarget::Text(text)) = initial.map(|f| f.target) else {
+                let Some(&EhFrameTarget::Text(text)) = field_at.get(&(fde + 8)) else {
                     return Err(link_err(
                         Code::MALFORMED_INPUT,
                         MODULE,
@@ -3769,6 +3845,11 @@ impl<'a> Link<'a> {
             || (section == NativeSymSection::Undef
                 && !self.defined.contains_key(name)
                 && self.absolute_defined.contains_key(name));
+        // An aarch64 pair to a defined symbol relaxes to `adrp` + `add`,
+        // which no page reaches for an absolute value.
+        if self.machine == NativeMachine::Aarch64 {
+            return absolute;
+        }
         let how = got_relax::got_use(&self.text, field, rtype);
         if defined {
             return how == got_relax::GotUse::Operand;
@@ -3878,7 +3959,8 @@ impl<'a> Link<'a> {
                 .flat_map(|&(off, _)| core::iter::once(off).chain(pair.then_some(off + 4)))
                 .collect();
             let resolver = self.resolver_calls(obj);
-            for reloc in &obj.text_relocs {
+            let gone = self.comdats.displaced(i, SectionFamily::Text);
+            for reloc in super::comdat::live(&obj.text_relocs, &gone) {
                 if resolver.calls.contains(&reloc.offset) {
                     continue;
                 }
@@ -3926,10 +4008,13 @@ impl<'a> Link<'a> {
                     );
                     // `G + A` is the slot's distance from the GOT base.
                     let to_slot = NativeReloc {
-                        rtype: if reloc.rtype == R_X86_64_GOT64 {
-                            R_X86_64_GOTOFF64
-                        } else {
-                            R_X86_64_PC32
+                        rtype: match (self.machine, reloc.rtype) {
+                            (NativeMachine::X86_64, R_X86_64_GOT64) => R_X86_64_GOTOFF64,
+                            (NativeMachine::X86_64, _) => R_X86_64_PC32,
+                            (NativeMachine::Aarch64, R_AARCH64_ADR_GOT_PAGE) => {
+                                R_AARCH64_ADR_PREL_PG_HI21
+                            }
+                            (NativeMachine::Aarch64, _) => R_AARCH64_LDST64_ABS_LO12_NC,
                         },
                         ..*reloc
                     };
@@ -4086,12 +4171,10 @@ impl<'a> Link<'a> {
             | NativeSymSection::RoData
             | NativeSymSection::RelRo
             | NativeSymSection::Data
-            | NativeSymSection::Bss => Err(internal_err(
+            | NativeSymSection::Bss => Err(link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
-                &format!(
-                    "link_native_objects: `.rela.text` reloc targets {:?} symbol",
-                    sym.section,
-                ),
+                &format!("`.rela.text` reloc targets {:?} symbol", sym.section,),
             )),
         }
     }
@@ -4127,10 +4210,11 @@ impl<'a> Link<'a> {
             // `.text`-to-`.data` gap, so they park through the same
             // path that local data refs use.
             if merged_target(def.section, 0, 0, 0).is_err() {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!(
-                        "link_native_objects: defined entry for `{}` has non-progbits \
+                        "defined entry for `{}` has non-progbits \
                      section {:?}",
                         sym.name, def.section,
                     ),
@@ -4146,10 +4230,11 @@ impl<'a> Link<'a> {
         }
         if sym.name.is_empty() {
             // Every reloc the writer emits points at a named symbol.
-            return Err(internal_err(
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
                 &format!(
-                    "link_native_objects: reloc at object {unit} offset 0x{:x} points at \
+                    "reloc at object {unit} offset 0x{:x} points at \
                  unnamed UNDEF symbol",
                     reloc.offset,
                 ),
@@ -4379,11 +4464,10 @@ impl<'a> Link<'a> {
                 };
                 let patch = self.text_map[i].at(*text_off) as usize;
                 if patch + 4 > self.text.len() {
-                    return Err(internal_err(
+                    return Err(link_err(
+                        Code::MALFORMED_INPUT,
                         MODULE,
-                        &format!(
-                            "link_native_objects: TLS fixup offset 0x{text_off:x} out of range in object {i}",
-                        ),
+                        &format!("TLS fixup offset 0x{text_off:x} out of range in object {i}",),
                     ));
                 }
                 match self.machine {
@@ -4395,10 +4479,11 @@ impl<'a> Link<'a> {
                         // `merged_offset - merged_size`.
                         let value = if win_teb {
                             if merged_offset > i32::MAX as u64 {
-                                return Err(internal_err(
+                                return Err(link_err(
+                                    Code::RELOCATION,
                                     MODULE,
                                     &format!(
-                                        "link_native_objects: TLS offset 0x{merged_offset:x} exceeds the \
+                                        "TLS offset 0x{merged_offset:x} exceeds the \
                                      i32 immediate",
                                     ),
                                 ));
@@ -4416,10 +4501,11 @@ impl<'a> Link<'a> {
                             self.tp_offset(merged_offset) as u64
                         };
                         if tpoff >= (1 << 24) {
-                            return Err(internal_err(
+                            return Err(link_err(
+                                Code::RELOCATION,
                                 MODULE,
                                 &format!(
-                                    "link_native_objects: TLS TPOFF 0x{tpoff:x} exceeds the \
+                                    "TLS TPOFF 0x{tpoff:x} exceeds the \
                                  hi12/lo12 range",
                                 ),
                             ));
@@ -4439,10 +4525,11 @@ impl<'a> Link<'a> {
                             // `add #lo12` right after it: the variant-1
                             // local-exec pair, or the TEB sequence's last two.
                             if patch + 8 > self.text.len() {
-                                return Err(internal_err(
+                                return Err(link_err(
+                                    Code::MALFORMED_INPUT,
                                     MODULE,
                                     &format!(
-                                        "link_native_objects: TLS fixup offset 0x{text_off:x} out of \
+                                        "TLS fixup offset 0x{text_off:x} out of \
                                      range in object {i}",
                                     ),
                                 ));
@@ -4468,18 +4555,26 @@ impl<'a> Link<'a> {
         for (i, obj) in objs.iter().enumerate() {
             // A relocation site is a blob offset, so it moves with the
             // section that carries it.
-            let sited: Vec<(&NativeReloc, u64, bool)> = obj
-                .data_relocs
-                .iter()
+            let gone = |family| self.comdats.displaced(i, family);
+            let (data, mut relro, tls) = (
+                gone(SectionFamily::Data),
+                gone(SectionFamily::RelRo),
+                gone(SectionFamily::Tdata),
+            );
+            // The FDEs a displaced group's code took along stay unrelocated.
+            for s in obj.sections.iter().filter(|s| s.name == EH_FRAME) {
+                relro.extend(displaced_fdes(obj, i, s, &self.comdats));
+            }
+            relro.sort_unstable();
+            let live = super::comdat::live;
+            let sited: Vec<(&NativeReloc, u64, bool)> = live(&obj.data_relocs, &data)
                 .map(|r| (r, self.rw_map[i].at(r.offset), false))
                 .chain(
-                    obj.relro_relocs
-                        .iter()
+                    live(&obj.relro_relocs, &relro)
                         .map(|r| (r, self.relro_map[i].at(r.offset), false)),
                 )
                 .chain(
-                    obj.tls_relocs
-                        .iter()
+                    live(&obj.tls_relocs, &tls)
                         .map(|r| (r, self.unit_tls_offset(i, r.offset), true)),
                 )
                 .collect();
@@ -4707,20 +4802,22 @@ impl<'a> Link<'a> {
                 ));
             }
             NativeSymSection::Abs => {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!(
-                        "link_native_objects: .rela.data ABS symbol `{}` reached the \
+                        ".rela.data ABS symbol `{}` reached the \
                      section-relative path",
                         sym.name,
                     ),
                 ));
             }
             NativeSymSection::Got | NativeSymSection::ImageBase => {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!(
-                        "link_native_objects: input symbol `{}` carries the {section:?} section",
+                        "input symbol `{}` carries the {section:?} section",
                         sym.name,
                     ),
                 ));
@@ -4730,10 +4827,11 @@ impl<'a> Link<'a> {
             | NativeSymSection::DebugStr
             | NativeSymSection::DebugInfo
             | NativeSymSection::DebugOther(_) => {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!(
-                        "link_native_objects: .rela.data points at {:?} symbol `{}`",
+                        ".rela.data points at {:?} symbol `{}`",
                         sym.section, sym.name,
                     ),
                 ));
@@ -4746,10 +4844,11 @@ impl<'a> Link<'a> {
             self.data.len(),
         )
         .map_err(|_| {
-            internal_err(
+            link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
                 &format!(
-                    "link_native_objects: .rela.data target `{}` lives in {:?}",
+                    ".rela.data target `{}` lives in {:?}",
                     sym.name, resolved_section,
                 ),
             )
@@ -4766,9 +4865,10 @@ impl<'a> Link<'a> {
             MergedTarget::Text(o) | MergedTarget::Data(o) => o,
         };
         if off < 0 {
-            return Err(internal_err(
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
-                &format!("link_native_objects: .rela.data resolved to negative offset {off}",),
+                &format!(".rela.data resolved to negative offset {off}",),
             ));
         }
         let dest = if in_tls {
@@ -4837,7 +4937,8 @@ impl<'a> Link<'a> {
             other => match self.symbol_offset(unit, sym) {
                 Some(v) => (other, v as i64),
                 None => {
-                    return Err(internal_err(
+                    return Err(link_err(
+                        Code::MALFORMED_INPUT,
                         MODULE,
                         &format!(
                             "pc-relative data slot targets {other:?} symbol `{}`",
@@ -4913,7 +5014,8 @@ impl<'a> Link<'a> {
             &mut self.data
         };
         if slot + 8 > seg.len() {
-            return Err(internal_err(
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
                 &format!(
                     "{what} data reloc slot 0x{slot:x} past end of segment (len {})",
@@ -5426,10 +5528,11 @@ impl<'a> Link<'a> {
         if let Some(width) = dtp_width {
             let end = patch_off + width;
             if end > section_bytes.len() {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!(
-                        "link_native_objects: DWARF reloc patch at 0x{patch_off:x}+{width} past \
+                        "DWARF reloc patch at 0x{patch_off:x}+{width} past \
                          section end ({} bytes)",
                         section_bytes.len(),
                     ),
@@ -5532,15 +5635,18 @@ impl<'a> Link<'a> {
             }
         };
         let end = patch_off.checked_add(width as usize).ok_or_else(|| {
-            internal_err(MODULE, &format!(
-                "link_native_objects: DWARF reloc offset 0x{patch_off:x} + width {width} overflows",
-            ))
+            link_err(
+                Code::MALFORMED_INPUT,
+                MODULE,
+                &format!("DWARF reloc offset 0x{patch_off:x} + width {width} overflows",),
+            )
         })?;
         if end > section_bytes.len() {
-            return Err(internal_err(
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
                 &format!(
-                    "link_native_objects: DWARF reloc patch at 0x{patch_off:x}+{width} past section end \
+                    "DWARF reloc patch at 0x{patch_off:x}+{width} past section end \
                  ({} bytes)",
                     section_bytes.len(),
                 ),
@@ -5737,6 +5843,7 @@ impl<'a> Link<'a> {
             symbols,
             tls_data: self.tls_data,
             tls_init_size: self.tls_init_size,
+            tls_zero_fill_len: self.tls_zero_fill_len,
             tls_align: self.tls_align,
             tls_abs_relocs: self.tls_abs_relocs,
             init_fini_arrays: crate::c5::codegen::InitFiniArrays {
@@ -6082,7 +6189,8 @@ fn relax_slot_load(
         (NativeMachine::Aarch64, R_AARCH64_ADR_GOT_PAGE) => R_AARCH64_ADR_PREL_PG_HI21,
         (NativeMachine::Aarch64, _) => {
             if !got_relax::a64_ldr_to_add(&mut merged.text, at) {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!("a GOT low-12 site at .text+{at:#x} is no 64-bit ldr"),
                 ));
@@ -6452,7 +6560,8 @@ fn resolve_weak_undef_to_zero(
         .checked_add(4)
         .is_none_or(|end| end > text.len())
     {
-        return Err(internal_err(
+        return Err(link_err(
+            Code::MALFORMED_INPUT,
             MODULE,
             &format!(
                 "relocation patch offset 0x{patch_offset:x} past end of text (len {})",
@@ -6504,7 +6613,8 @@ fn resolve_weak_undef_to_zero(
 /// stream before indexing rather than panicking on the slice bound.
 fn check_patch_bounds(text: &[u8], offset: usize, width: usize) -> Result<(), C5Error> {
     if offset.checked_add(width).is_none_or(|end| end > text.len()) {
-        return Err(internal_err(
+        return Err(link_err(
+            Code::MALFORMED_INPUT,
             MODULE,
             &format!(
                 "relocation patch offset 0x{offset:x} past end of text (len {})",
@@ -6740,7 +6850,8 @@ fn patch_x86_64_pc32(
 fn patch_aarch64_adr_pg(text: &mut [u8], offset: usize, target: i64) -> Result<(), C5Error> {
     crate::c5::codegen::aarch64::patch::patch_adrp(text, offset, offset as i64, target).map_err(
         |e| {
-            internal_err(
+            link_err(
+                Code::RELOCATION,
                 MODULE,
                 &e.describe(&format!("ADR_PREL_PG_HI21 at 0x{offset:x}")),
             )
@@ -6750,7 +6861,8 @@ fn patch_aarch64_adr_pg(text: &mut [u8], offset: usize, target: i64) -> Result<(
 
 fn patch_aarch64_add_lo12(text: &mut [u8], offset: usize, target: i64) -> Result<(), C5Error> {
     crate::c5::codegen::aarch64::patch::patch_lo12(text, offset, target).map_err(|e| {
-        internal_err(
+        link_err(
+            Code::RELOCATION,
             MODULE,
             &e.describe(&format!("ADD_ABS_LO12_NC at 0x{offset:x}")),
         )
@@ -7277,7 +7389,7 @@ mod tests {
     /// input section it stands for.
     #[test]
     fn a_section_symbol_is_named_by_its_section_in_a_diagnostic() {
-        use crate::c5::linker::object::{InputSection, NativeSymbol, STT_FUNC, STT_SECTION};
+        use crate::c5::linker::object::{InputSection, NativeSymbol};
         let sec = |name: &str, family, offset, size| InputSection {
             name: name.to_string(),
             family,
@@ -8109,6 +8221,74 @@ mod tests {
         assert!(!merged.defined.keys().any(|k| k.contains(EH_FRAME)));
     }
 
+    /// Two units define `f` in one COMDAT group. The later group's text is
+    /// displaced and the FDE its `.eh_frame` holds for `f` goes with it: the
+    /// record is blanked into the CIE ahead of it and its relocation is not
+    /// applied, so the frame table holds one FDE.
+    #[test]
+    fn a_displaced_groups_fde_leaves_the_frame_table() {
+        use super::super::object::{Comdat, InputSection, NativeReloc, NativeSymbol};
+        let cie: alloc::vec::Vec<u8> = [8u32.to_le_bytes(), 0u32.to_le_bytes()]
+            .concat()
+            .into_iter()
+            .chain([1, 0, 1, 0x78])
+            .collect();
+        // Length 12, the distance back to the CIE, the initial location and
+        // the range.
+        let fde: alloc::vec::Vec<u8> = [12u32, 16, 0, 16]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let section = |name: &str, family, size| InputSection {
+            name: name.to_string(),
+            family,
+            offset: 0,
+            size,
+            align: 8,
+        };
+        let symbol = |name: &str| NativeSymbol {
+            name: name.to_string(),
+            section: NativeSymSection::Text,
+            value: 0,
+            size: if name.is_empty() { 0 } else { 16 },
+            binding: if name.is_empty() { 0 } else { 2 },
+            kind: if name.is_empty() { 0 } else { 2 },
+            visibility: 0,
+            input_section: None,
+        };
+        let unit = || NativeObject {
+            unique: Default::default(),
+            text: alloc::vec![0xc3; 16],
+            relro: [cie.clone(), fde.clone()].concat(),
+            relro_align: 8,
+            sections: alloc::vec![
+                section(".text.f", SectionFamily::Text, 16),
+                section(EH_FRAME, SectionFamily::RelRo, 28),
+            ],
+            relro_relocs: alloc::vec![NativeReloc {
+                offset: 20,
+                sym_idx: 1,
+                rtype: R_X86_64_PC32,
+                addend: 0,
+            }],
+            symbols: alloc::vec![symbol(""), symbol("f")],
+            comdats: alloc::vec![Comdat {
+                key: "f".into(),
+                selection: super::super::comdat::IMAGE_COMDAT_SELECT_ANY,
+                size: 0,
+                checksum: 0,
+                sections: alloc::vec![0],
+            }],
+            ..blank_object(NativeMachine::X86_64)
+        };
+        let merged = link_native_objects(&[unit(), unit()]).expect("link");
+        let eh = (merged.named_sections.iter())
+            .find(|n| n.name == EH_FRAME)
+            .expect("one .eh_frame");
+        let table = &merged.data[eh.offset as usize..(eh.offset + eh.size) as usize];
+        assert_eq!(crate::c5::object::eh_frame::count_fdes(table), 1);
+    }
+
     /// The merge keeps per-input-section identity: each contribution's
     /// stream offset is the owning unit's base plus the section's
     /// offset in that unit, and a coalesced COMMON slot is attributed
@@ -8330,6 +8510,7 @@ mod tests {
                 .map(|&(t, at)| NativeInitFunc {
                     table: InitTable::Crt(t.into()),
                     target: InitTarget::Text(at),
+                    comdat: None,
                 })
                 .collect();
             o
@@ -8356,6 +8537,51 @@ mod tests {
         assert_eq!(arrays.tls_callbacks, None);
         let err = link_native_objects(&[unit(&[("LB", 0)])]).expect_err("refused");
         assert!(format!("{err}").contains("PE image only"), "{err}");
+    }
+
+    /// A constructor-table section in a COMDAT group goes with its group
+    /// (PE/COFF specification 5.5.6, an associative section; System V gABI,
+    /// "Section Groups"): of two units carrying the group, the kept one's
+    /// entry runs and the displaced one's does not, while an entry outside
+    /// any group stays. A template's static member ran its initializer once
+    /// a unit before.
+    #[test]
+    fn a_displaced_groups_constructor_entry_goes_with_it() {
+        use super::super::object::{Comdat, InitTable, NativeInitFunc};
+        let unit = |own: u64| {
+            let mut o = NativeObject::empty(NativeMachine::X86_64);
+            o.text = alloc::vec![0xc3; 16];
+            o.comdats = alloc::vec![Comdat {
+                key: "shared".into(),
+                selection: super::super::comdat::IMAGE_COMDAT_SELECT_ANY,
+                size: 0,
+                checksum: 0,
+                sections: Vec::new(),
+            }];
+            let entry = |at, comdat| NativeInitFunc {
+                table: InitTable::Crt("CU".into()),
+                target: InitTarget::Text(at),
+                comdat,
+            };
+            o.init_funcs = alloc::vec![entry(0, Some(0)), entry(own, None)];
+            o
+        };
+        let merged = link_native_objects(&[unit(1), unit(2)]).expect("link");
+        let (start, len) = merged.init_fini_arrays.init.expect("a constructor table");
+        let targets: Vec<i64> = (0..len / 8)
+            .map(|k| {
+                let r = (merged.data_abs_relocs.iter())
+                    .find(|r| r.slot_offset == start + k * 8)
+                    .expect("slot relocation");
+                match r.target {
+                    MergedTarget::Text(off) => off,
+                    MergedTarget::Data(_) => panic!("a data target"),
+                }
+            })
+            .collect();
+        // The first unit's group entry and own entry, then the second
+        // unit's own entry at its text base 16.
+        assert_eq!(targets, [0, 1, 18]);
     }
 
     // STB_WEAK defined symbols from a foreign object must resolve a
@@ -8896,7 +9122,11 @@ mod tests {
         let b = unit(16, 0x20, &[("b_init", 0), ("b_zero", 16)]);
         let merged = link_native_objects(&[a, b]).expect("link");
         assert_eq!(merged.tls_init_size, 24);
-        assert_eq!(merged.tls_data.len(), 24 + 0x100 + 0x20);
+        // The template holds the initialized bytes; the zero fill is a length.
+        assert_eq!(
+            (merged.tls_data.len(), merged.tls_zero_fill_len),
+            (24, 0x100 + 0x20)
+        );
         assert!(merged.tls_data[..24].iter().all(|&byte| byte == 1));
         let at = |name: &str| {
             merged

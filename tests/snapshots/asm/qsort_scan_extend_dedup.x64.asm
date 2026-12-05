@@ -91,11 +91,29 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	imulq	$0x41c64e6d, %rcx, %rcx # imm = 0x41C64E6D
                	addq	$0x3039, %rcx           # imm = 0x3039
-               	movl	%ecx, %edx
-               	shrq	$0x10, %rdx
-               	subq	$0x4000, %rdx           # imm = 0x4000
-               	movl	%edx, 0x10(%rsp,%rax,4)
-               	incq	%rax
+               	movl	%ecx, %esi
+               	shrq	$0x10, %rsi
+               	subq	$0x4000, %rsi           # imm = 0x4000
+               	movl	%esi, 0x10(%rsp,%rax,4)
+               	imulq	$0x41c64e6d, %rcx, %rcx # imm = 0x41C64E6D
+               	addq	$0x3039, %rcx           # imm = 0x3039
+               	movl	%ecx, %esi
+               	shrq	$0x10, %rsi
+               	subq	$0x4000, %rsi           # imm = 0x4000
+               	movl	%esi, 0x14(%rsp,%rax,4)
+               	imulq	$0x41c64e6d, %rcx, %rcx # imm = 0x41C64E6D
+               	addq	$0x3039, %rcx           # imm = 0x3039
+               	movl	%ecx, %esi
+               	shrq	$0x10, %rsi
+               	subq	$0x4000, %rsi           # imm = 0x4000
+               	movl	%esi, 0x18(%rsp,%rax,4)
+               	imulq	$0x41c64e6d, %rcx, %rcx # imm = 0x41C64E6D
+               	addq	$0x3039, %rcx           # imm = 0x3039
+               	movl	%ecx, %esi
+               	shrq	$0x10, %rsi
+               	subq	$0x4000, %rsi           # imm = 0x4000
+               	movl	%esi, 0x1c(%rsp,%rax,4)
+               	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jl	<addr>
                	leaq	0x10(%rsp), %rbx
@@ -105,9 +123,8 @@ Disassembly of section .text:
                	callq	<addr>
                	movl	$0x1, %eax
                	movl	0x10(%rsp,%rax,4), %ecx
-               	leaq	-0x1(%rax), %rsi
-               	movl	0x10(%rsp,%rsi,4), %edx
-               	nopl	(%rax,%rax)
+               	movl	0xc(%rsp,%rax,4), %edx
+               	nopl	(%rax)
                	cmpl	%edx, %ecx
                	jl	<addr>
                	incq	%rax

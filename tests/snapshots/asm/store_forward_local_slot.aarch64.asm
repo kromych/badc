@@ -13,12 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<forwards>:
-               	adr	x0, <addr>
-               	br	x0
-               	mov	x0, #0x1e               // =30
-               	ret
-
 <volatile_kept>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
@@ -32,47 +26,14 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
 
-<aliased_kept>:
-               	adr	x1, <addr>
-               	mov	x0, #0xa                // =10
-               	br	x1
-               	ret
-
-<cross_block>:
-               	adr	x0, <addr>
-               	br	x0
-               	mov	x0, #0xc                // =12
-               	ret
-
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	mov	x0, #0x5                // =5
-               	bl	<addr>
-               	cmp	w0, #0x1e
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x0, #0x7                // =7
                	bl	<addr>
                	cmp	w0, #0x7
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x9                // =9
-               	bl	<addr>
-               	cmp	w0, #0xa
-               	b.eq	<addr>
-               	mov	x0, #0x3                // =3
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x6                // =6
-               	bl	<addr>
-               	cmp	w0, #0xc
-               	b.eq	<addr>
-               	mov	x0, #0x4                // =4
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0

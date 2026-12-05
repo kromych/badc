@@ -13,11 +13,10 @@ impl<'a> Walker<'a> {
             self.sve_kind(ty).is_none(),
             "an SVE value has no static size"
         );
-        let stripped = strip_unsigned(ty);
-        if stripped < STRUCT_BASE {
+        if !is_struct_ty(ty) {
             return 0;
         }
-        let id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
+        let id = struct_id_of(ty);
         if id < self.structs.len() {
             self.structs[id].size as i64
         } else {
@@ -43,12 +42,10 @@ impl<'a> Walker<'a> {
     /// names no struct or its layout is unfinished. Resolves a pointer
     /// to a struct to the same id, so `p->f` and `s.f` agree.
     pub(super) fn struct_align_opt(&self, ty: i64) -> Option<u32> {
-        let stripped = strip_unsigned(ty);
-        if stripped < STRUCT_BASE {
+        if !is_struct_ty(ty) {
             return None;
         }
-        let id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
-        match self.structs.get(id) {
+        match self.structs.get(struct_id_of(ty)) {
             Some(s) if s.align > 0 => Some(s.align as u32),
             _ => None,
         }
@@ -59,12 +56,8 @@ impl<'a> Walker<'a> {
     /// from a scalar converts the value rather than passing an
     /// address.
     pub(super) fn is_int128_value_ty(&self, ty: i64) -> bool {
-        let stripped = strip_unsigned(ty);
-        if stripped < STRUCT_BASE || struct_ptr_depth(ty) != 0 {
-            return false;
-        }
-        let id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
-        self.structs.get(id).is_some_and(|s| s.name == "__int128")
+        is_struct_value_ty(ty)
+            && (self.structs.get(struct_id_of(ty))).is_some_and(|s| s.name == "__int128")
     }
 }
 
@@ -115,7 +108,7 @@ pub(super) fn extend_scalar_call_result(
     // callee from another toolchain may leave garbage above it.
     // Zero-extending as an unsigned char makes a full-width test read
     // 0 or 1.
-    if (ty & UNSIGNED_BIT) != 0 || stripped == Ty::Bool as i64 {
+    if is_unsigned_ty(ty) || stripped == Ty::Bool as i64 {
         let mask: i64 = match rs {
             1 => 0xff,
             2 => 0xffff,
@@ -175,7 +168,7 @@ pub(super) fn sign_extend_kind(rs: usize) -> crate::c5::ir::LoadKind {
 pub(crate) fn arg_value_ty(e: &Expr) -> Option<i64> {
     match e {
         Expr::CompoundLiteral { ty, array_size, .. } if *array_size != 0 => {
-            Some(*ty + crate::c5::token::Ty::Ptr as i64)
+            Some(crate::c5::compiler::types::add_ptr_level(*ty))
         }
         _ => expr_ty(e),
     }
@@ -224,7 +217,7 @@ pub(super) fn const_operand_mask(
         let e = ast.expr(id);
         let ty = expr_ty(e);
         let sz = ty.map_or(8, |t| type_size_bytes(t, target));
-        let signed = ty.is_some_and(|t| t & UNSIGNED_BIT == 0);
+        let signed = ty.is_some_and(|t| !is_unsigned_ty(t));
         let nonneg_lit = matches!(e, Expr::IntLit { val, .. } if *val >= 0);
         (signed && !nonneg_lit, sz)
     };
@@ -285,7 +278,7 @@ pub(super) fn type_size_bytes(ty: i64, target: Target) -> usize {
 /// signedness of `ty` (C99 6.3.1.3). Widths above 4 bytes and
 /// types `type_size_bytes` can't size keep the full 64-bit value.
 pub(super) fn narrow_const_to_ty(v: i64, ty: i64, target: Target) -> i64 {
-    let unsigned = (ty & UNSIGNED_BIT) != 0;
+    let unsigned = is_unsigned_ty(ty);
     match type_size_bytes(ty, target) {
         1 => {
             if unsigned {
@@ -337,7 +330,6 @@ pub(super) fn lvalue_shape_label(expr: &Expr) -> &'static str {
         Expr::CompoundAssign { .. } => "CompoundAssign",
         Expr::PreInc { .. } => "PreInc",
         Expr::PostInc { .. } => "PostInc",
-        Expr::Sizeof(_) => "Sizeof",
         Expr::CompoundLiteral { .. } => "CompoundLiteral",
         Expr::Comma { .. } => "Comma",
         Expr::Intrinsic { .. } => "Intrinsic",
@@ -364,12 +356,10 @@ pub(super) fn sve_kind_of(
     ty: i64,
 ) -> Option<crate::c5::ir::LoadKind> {
     use crate::c5::compiler::SveType;
-    let stripped = strip_unsigned(ty);
-    if stripped < STRUCT_BASE || struct_ptr_depth(ty) != 0 {
+    if !is_struct_value_ty(ty) {
         return None;
     }
-    let id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
-    match structs.get(id)?.sve? {
+    match structs.get(struct_id_of(ty))?.sve? {
         SveType::Predicate => Some(crate::c5::ir::LoadKind::SvePredicate),
         SveType::Vector { .. } => Some(crate::c5::ir::LoadKind::SveVector),
     }

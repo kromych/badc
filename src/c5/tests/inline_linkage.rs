@@ -94,8 +94,7 @@ fn probe_for(target: Target, src: &str, model: Model, optimize: bool) -> Sym {
     };
     let bytes = emit_native_with_options(&program, target, opts).expect("emit");
     let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-    const STB_LOCAL: u8 = 0;
-    const STB_WEAK: u8 = 2;
+    use crate::c5::object::elf_abi::{STB_LOCAL, STB_WEAK};
     // A definition outranks an undefined entry for the same name.
     let defined = |name: &str| {
         obj.symbols
@@ -498,7 +497,7 @@ fn an_inline_only_definition_does_not_collide_with_an_out_of_line_copy() {
         };
         let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
         let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-        const STB_LOCAL: u8 = 0;
+        use crate::c5::object::elf_abi::STB_LOCAL;
         assert!(
             obj.symbols.iter().all(
                 |s| (s.name != "read_flags" && s.name != "read_flags.inline")
@@ -558,7 +557,7 @@ fn an_inline_only_definition_splits_its_body_from_its_identifier() {
     };
     let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
     let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-    const STB_LOCAL: u8 = 0;
+    use crate::c5::object::elf_abi::STB_LOCAL;
     let ident: Vec<_> = obj.symbols.iter().filter(|s| s.name == "f").collect();
     assert!(
         !ident.is_empty() && ident.iter().all(|s| s.section == NativeSymSection::Undef),

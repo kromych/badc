@@ -163,6 +163,36 @@ pub(crate) struct FrontEnd {
     /// report, resolved by the driver from `SOURCE_DATE_EPOCH` or the
     /// clock once per invocation.
     pub(crate) translation_time: Option<i64>,
+    #[cfg(feature = "modula2")]
+    pub(crate) m2_dialect: badc::m2::Dialect,
+    #[cfg(feature = "modula2")]
+    pub(crate) m2_no_stdlib: bool,
+    #[cfg(feature = "modula2")]
+    pub(crate) m2_no_checks: bool,
+    /// `--c3-no-stdlib`: disable bundled C3 stdlib auto-loading.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_no_stdlib: bool,
+    /// `--c3-stdlib=<dir>`: load an on-disk C3 standard library directory in place of the bundled stdlib.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_stdlib: Option<String>,
+    /// `--c3-lib=<path>`: attach a C3 library directory (`.c3l` with optional `manifest.json`).
+    #[cfg(feature = "c3")]
+    pub(crate) c3_libs: Vec<String>,
+    /// `--c3-project=<path>`: build/run a C3 project described by `project.json`.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_project: Option<String>,
+    /// `--c3-target=<name>`: target entry inside `project.json` to select.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_target: Option<String>,
+    /// `--c3-no-checks`: disable C3 runtime bounds/unwrap checks.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_no_checks: bool,
+    /// `--c3-test`: synthesize a test runner `main` executing all `@test` functions.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_test: bool,
+    /// `--compiler-rt-module=<name>`: override the module prefix subject to `compiler-rt` restrictions.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_compiler_rt_module: Option<String>,
 }
 
 /// Code-generation options for the native emitters.
@@ -193,6 +223,8 @@ pub(crate) struct Codegen {
     pub(crate) red_zone: bool,
     pub(crate) no_plt: bool,
     pub(crate) unroll_loops: bool,
+    pub(crate) vectorize_loops: bool,
+    pub(crate) vectorize_slp: bool,
     pub(crate) keep_local_labels: bool,
     pub(crate) min_function_alignment: u32,
     pub(crate) align_functions: u32,
@@ -241,6 +273,8 @@ impl Default for Codegen {
             red_zone: true,
             no_plt: false,
             unroll_loops: true,
+            vectorize_loops: true,
+            vectorize_slp: true,
             keep_local_labels: false,
             min_function_alignment: 1,
             align_functions: 1,
@@ -828,15 +862,175 @@ fn selector(sel: &str, arg: &str) -> Result<Option<badc::diag::Selector>, ParseE
 /// Read the argument vector, which is the whole input. Every
 /// diagnostic is returned rather than printed, so the caller decides
 /// what to write and what to exit with.
+/// Whether `arg` names an object, archive or shared library by its
+/// extension.
+fn names_link_input(arg: &str) -> bool {
+    let ext = std::path::Path::new(arg)
+        .extension()
+        .and_then(|s| s.to_str());
+    !arg.starts_with('-')
+        && matches!(
+            ext,
+            Some("o" | "obj" | "a" | "lib" | "so" | "dylib" | "tbd" | "dll")
+        )
+}
+
 pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
     let mut p = Parser::default();
+    #[cfg(feature = "modula2")]
+    let is_m2_arg = |a: &str| !a.starts_with('-') && super::m2::is_modula2_path(a);
+    #[cfg(feature = "modula2")]
+    let is_m2_lang = |s: &str| {
+        matches!(
+            s,
+            "modula2" | "m2" | "modula2-iso" | "modula2-pim" | "m2-pim"
+        )
+    };
+    #[cfg(feature = "modula2")]
+    let is_non_m2_input_ext = |a: &str| {
+        matches!(
+            std::path::Path::new(a).extension().and_then(|s| s.to_str()),
+            Some(
+                "c" | "i"
+                    | "s"
+                    | "S"
+                    | "sx"
+                    | "o"
+                    | "obj"
+                    | "a"
+                    | "lib"
+                    | "so"
+                    | "dylib"
+                    | "tbd"
+                    | "dll"
+            )
+        )
+    };
+    #[cfg(feature = "modula2")]
+    let has_m2_input = {
+        let before_dd: Vec<&str> = argv
+            .iter()
+            .skip(1)
+            .map(String::as_str)
+            .take_while(|&a| a != "--")
+            .collect();
+        let mut x_is_m2: Option<bool> = None;
+        let mut saw_positional = false;
+        let mut found = false;
+        let mut idx = 0usize;
+        while idx < before_dd.len() {
+            let a = before_dd[idx];
+            if a == "-x" {
+                if saw_positional {
+                    break;
+                }
+                if let Some(&lang) = before_dd.get(idx + 1) {
+                    x_is_m2 = if lang == "none" {
+                        None
+                    } else {
+                        Some(is_m2_lang(lang))
+                    };
+                    idx += 2;
+                    continue;
+                }
+                break;
+            }
+            if let Some(lang) = a.strip_prefix("-x") {
+                if saw_positional {
+                    break;
+                }
+                x_is_m2 = if lang == "none" {
+                    None
+                } else {
+                    Some(is_m2_lang(lang))
+                };
+                idx += 1;
+                continue;
+            }
+            if a.starts_with('-') && a != "-" {
+                let is_link = linker_group(a) || a.starts_with("-l") || a.starts_with("-L");
+                if saw_positional && !is_link {
+                    break;
+                }
+                if matches!(
+                    a,
+                    "-o" | "-I"
+                        | "-isystem"
+                        | "-idirafter"
+                        | "-iquote"
+                        | "-include"
+                        | "-imacros"
+                        | "-D"
+                        | "-U"
+                        | "-L"
+                        | "-l"
+                        | "-u"
+                        | "-T"
+                        | "-e"
+                        | "-MF"
+                        | "-MT"
+                        | "-MQ"
+                        | "--target"
+                        | "--sysroot"
+                        | "-Xlinker"
+                ) {
+                    idx += 2;
+                } else {
+                    idx += 1;
+                }
+                continue;
+            }
+            match x_is_m2 {
+                Some(true) => {
+                    found = true;
+                    break;
+                }
+                Some(false) => {
+                    saw_positional = true;
+                }
+                None => {
+                    let is_m2 = if saw_positional {
+                        is_m2_arg(a) && super::m2::is_modula2_source_file(a)
+                    } else {
+                        is_m2_arg(a)
+                    };
+                    if is_m2 {
+                        found = true;
+                        break;
+                    }
+                    if !is_non_m2_input_ext(a) && a != "-" {
+                        break;
+                    }
+                    saw_positional = true;
+                }
+            }
+            idx += 1;
+        }
+        found
+    };
     let mut iter = argv.into_iter().peekable();
     p.positional.push(iter.next().unwrap_or_default());
     while let Some(arg) = iter.next() {
         // A `--jit` / `--interp` program takes everything after its input,
         // as `tcc -run` does, and `--` ends badc's arguments in any mode.
+        // Under `--jit` the object, archive and library files right after
+        // the input link with it, and the program's arguments follow them.
         let runs = matches!(p.mode, Some((Mode::Jit | Mode::Interp, _)));
-        if arg == "--" || (runs && p.positional.len() > 1) {
+        let links = matches!(p.mode, Some((Mode::Jit, _))) && names_link_input(&arg);
+        #[cfg(feature = "modula2")]
+        let more_m2_input = has_m2_input && {
+            let is_link_flag = matches!(p.mode, Some((Mode::Jit, _)))
+                && (linker_group(&arg)
+                    || (arg.starts_with("-l") && (arg.len() > 2 || iter.peek().is_some()))
+                    || (arg.starts_with("-L") && (arg.len() > 2 || iter.peek().is_some())));
+            let is_input_file = !arg.starts_with('-')
+                && ((p.language.is_none_or(|k| k.is_modula2()) && is_m2_arg(&arg))
+                    || is_non_m2_input_ext(&arg));
+            is_link_flag || is_input_file
+        };
+        #[cfg(not(feature = "modula2"))]
+        let more_m2_input = false;
+        if arg == "--" || (runs && p.positional.len() > 1 && !links && !more_m2_input) {
             if arg != "--" {
                 p.program_args_from = Some(p.positional.len());
                 p.positional.push(arg);
@@ -1002,6 +1196,16 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "cpp-output" => SourceKind::C { preprocessed: true },
         "assembler" => SourceKind::Asm { preprocess: false },
         "assembler-with-cpp" => SourceKind::Asm { preprocess: true },
+        #[cfg(feature = "modula2")]
+        "modula2" | "m2" | "modula2-iso" => SourceKind::Modula2 {
+            dialect: Some(badc::m2::Dialect::Iso),
+        },
+        #[cfg(feature = "modula2")]
+        "modula2-pim" | "m2-pim" => SourceKind::Modula2 {
+            dialect: Some(badc::m2::Dialect::Pim),
+        },
+        #[cfg(feature = "c3")]
+        "c3" | "c3i" => SourceKind::C3,
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"
@@ -1334,16 +1538,22 @@ impl Parser {
             s if s.starts_with("--badc-home=") => {
                 self.badc_home = Some(PathBuf::from(&s["--badc-home=".len()..]));
             }
-            // `--sysroot=<dir>` names the target's root; an empty operand
-            // withdraws `$SDKROOT`.
-            "--sysroot" => {
+            // `--sysroot=<dir>` and clang's `-isysroot <dir>` name the
+            // target's root; an empty operand withdraws `$SDKROOT`.
+            "--sysroot" | "-isysroot" => {
                 self.sysroot = Some(PathBuf::from(operand(
                     iter,
-                    "badc: error: --sysroot requires a directory",
+                    &format!("badc: error: {arg} requires a directory"),
                 )?));
             }
             s if s.starts_with("--sysroot=") => {
                 self.sysroot = Some(PathBuf::from(&s["--sysroot=".len()..]));
+            }
+            "--target" | "-target" => {
+                self.target_spec = Some(operand(
+                    iter,
+                    &format!("badc: error: {arg} requires a target"),
+                )?);
             }
             "--dump-pp" | "-E" => self.claim(Mode::DumpPp)?,
             s if s.starts_with("-print-file-name=") => {
@@ -1404,7 +1614,7 @@ impl Parser {
                 })?;
             }
             // Build parallelism. `--jobs N` / `--jobs=N` / `-j N` / `-jN`
-            // set N; the driver runs up to 2*N compile workers. The
+            // set N; the driver runs up to N compile workers. The
             // attached `-jN` form only matches an all-digit suffix so an
             // unknown `-jXXX` flag still reports as unknown.
             "--jobs" | "-j" => {
@@ -1610,6 +1820,69 @@ impl Parser {
             // The MSVC identity: `_MSC_VER` and the rest, `__STDC__` left
             // undefined as cl leaves it.
             "--msvc" => front.msvc = true,
+            #[cfg(feature = "c3")]
+            "--c3-no-stdlib" => front.c3_no_stdlib = true,
+            #[cfg(feature = "c3")]
+            "--c3-stdlib" => {
+                front.c3_stdlib = Some(operand(
+                    iter,
+                    "badc: error: --c3-stdlib requires a directory path",
+                )?);
+            }
+            #[cfg(feature = "c3")]
+            s if s.starts_with("--c3-stdlib=") => {
+                front.c3_stdlib = Some(s["--c3-stdlib=".len()..].to_string());
+            }
+            #[cfg(feature = "c3")]
+            "--c3-lib" => {
+                front.c3_libs.push(operand(
+                    iter,
+                    "badc: error: --c3-lib requires a library path",
+                )?);
+            }
+            #[cfg(feature = "c3")]
+            s if s.starts_with("--c3-lib=") => {
+                front.c3_libs.push(s["--c3-lib=".len()..].to_string());
+            }
+            #[cfg(feature = "c3")]
+            "--c3-project" => {
+                front.c3_project = Some(operand(
+                    iter,
+                    "badc: error: --c3-project requires a directory or project.json path",
+                )?);
+            }
+            #[cfg(feature = "c3")]
+            s if s.starts_with("--c3-project=") => {
+                front.c3_project = Some(s["--c3-project=".len()..].to_string());
+            }
+            #[cfg(feature = "c3")]
+            "--c3-target" => {
+                front.c3_target = Some(operand(
+                    iter,
+                    "badc: error: --c3-target requires a target name",
+                )?);
+            }
+            #[cfg(feature = "c3")]
+            s if s.starts_with("--c3-target=") => {
+                front.c3_target = Some(s["--c3-target=".len()..].to_string());
+            }
+            #[cfg(feature = "c3")]
+            "--c3-checks" => front.c3_no_checks = false,
+            #[cfg(feature = "c3")]
+            "--c3-no-checks" => front.c3_no_checks = true,
+            #[cfg(feature = "c3")]
+            "--c3-test" => front.c3_test = true,
+            #[cfg(feature = "c3")]
+            "--compiler-rt-module" => {
+                front.c3_compiler_rt_module = Some(operand(
+                    iter,
+                    "badc: error: --compiler-rt-module requires a module name",
+                )?);
+            }
+            #[cfg(feature = "c3")]
+            s if s.starts_with("--compiler-rt-module=") => {
+                front.c3_compiler_rt_module = Some(s["--compiler-rt-module=".len()..].to_string());
+            }
             // `-fgnu89-inline`: make the GNU89 inline linkage model the
             // unit default in place of C99's.
             "-fgnu89-inline" => front.gnu89_inline = Some(true),
@@ -1729,6 +2002,15 @@ impl Parser {
                     }
                 };
             }
+            // badc makes no type-based aliasing assumption (C17 6.5p7) and
+            // has no `-ffast-math`; `-fno-fast-math` withdraws an earlier
+            // `-ffp-contract=fast`.
+            "-fno-strict-aliasing" => {}
+            "-fno-fast-math" => {
+                if front.fp_contract == badc::FpContract::Fast {
+                    front.fp_contract = badc::FpContract::On;
+                }
+            }
             // `-fno-builtin`: a call spelled with a library function's own
             // name is an ordinary call the compiler may not fold; the
             // `__builtin_` spellings are unaffected. `-ffreestanding`
@@ -1846,6 +2128,28 @@ impl Parser {
             s if s.starts_with("--target=") => {
                 self.target_spec = Some(s["--target=".len()..].to_string());
             }
+            #[cfg(feature = "modula2")]
+            "--m2-dialect=iso" => self.front.m2_dialect = badc::m2::Dialect::Iso,
+            #[cfg(feature = "modula2")]
+            "--m2-dialect=pim" => self.front.m2_dialect = badc::m2::Dialect::Pim,
+            #[cfg(feature = "modula2")]
+            "--m2-dialect=gm2-iso" => self.front.m2_dialect = badc::m2::Dialect::Gm2Iso,
+            #[cfg(feature = "modula2")]
+            "--m2-dialect=gm2-pim" => self.front.m2_dialect = badc::m2::Dialect::Gm2Pim,
+            #[cfg(feature = "modula2")]
+            s if s.starts_with("--m2-dialect=") => {
+                return Err(ParseError::diag(format!(
+                    "badc: error: unknown Modula-2 dialect `{}` (expected `iso`, `pim`, \
+                     `gm2-iso` or `gm2-pim`)",
+                    &s["--m2-dialect=".len()..]
+                )));
+            }
+            #[cfg(feature = "modula2")]
+            "--m2-no-stdlib" => self.front.m2_no_stdlib = true,
+            #[cfg(feature = "modula2")]
+            "--m2-checks" => self.front.m2_no_checks = false,
+            #[cfg(feature = "modula2")]
+            "--m2-no-checks" => self.front.m2_no_checks = true,
             // The x86 code-mode selectors. `-m16` and `-m32` both put
             // the object out as ELFCLASS32 / EM_386; the encoding mode
             // itself comes from `.code16` / `.code32` in the source.
@@ -1956,6 +2260,18 @@ impl Parser {
             "-fno-unwind-tables" => code.unwind_tables = false,
             "-funroll-loops" => code.unroll_loops = true,
             "-fno-unroll-loops" => code.unroll_loops = false,
+            "-ftree-vectorize" => {
+                code.vectorize_loops = true;
+                code.vectorize_slp = true;
+            }
+            "-fno-tree-vectorize" => {
+                code.vectorize_loops = false;
+                code.vectorize_slp = false;
+            }
+            "-ftree-loop-vectorize" => code.vectorize_loops = true,
+            "-fno-tree-loop-vectorize" => code.vectorize_loops = false,
+            "-ftree-slp-vectorize" => code.vectorize_slp = true,
+            "-fno-tree-slp-vectorize" => code.vectorize_slp = false,
             // badc emits every atomic operation inline and never calls the
             // `__aarch64_*` helpers `-moutline-atomics` selects.
             "-mno-outline-atomics" => self.aarch64_args.push(arg.to_string()),
@@ -3451,6 +3767,8 @@ impl Codegen {
         opts.red_zone = self.red_zone;
         opts.no_plt = self.no_plt;
         opts.unroll_loops = self.unroll_loops;
+        opts.vectorize_loops = self.vectorize_loops;
+        opts.vectorize_slp = self.vectorize_slp;
         opts.min_function_alignment = self.min_function_alignment.max(self.align_functions);
         opts.branches_within_32b = self.branches_within_32b;
         opts.patchable_function_entry = self.patchable_function_entry;
@@ -3680,6 +3998,14 @@ mod tests {
         assert_eq!(cli.positional[1..], ["p.c", "-o", "x"]);
         assert_eq!(cli.program_args_from, Some(2));
         assert_eq!(parse(&["--interp", "p.c"]).program_args_from, None);
+        let cli = parse(&["--jit", "p.c", "h.o", "libl.a", "x.o.txt", "h.o"]);
+        assert_eq!(
+            cli.positional[1..],
+            ["p.c", "h.o", "libl.a", "x.o.txt", "h.o"]
+        );
+        assert_eq!(cli.program_args_from, Some(4));
+        let cli = parse(&["--interp", "p.c", "h.o"]);
+        assert_eq!(cli.program_args_from, Some(2));
         let (message, _) = reject(&["a.c", "--", "-x"]);
         assert!(message.contains("`--` passes arguments"), "{message}");
     }
@@ -4715,6 +5041,22 @@ mod tests {
         );
     }
 
+    /// The runtime sources a link compiles itself see the target the
+    /// user's units see: under `-mgeneral-regs-only` no FP macro is
+    /// defined, so a runtime source leaves out what needs those registers.
+    #[test]
+    fn the_runtime_sources_are_compiled_for_the_target_of_the_units() {
+        for target in [X64, A64] {
+            let cli = parse(&[target, "-mgeneral-regs-only", "-c", "a.c"]);
+            let opts = super::super::native_link::embedded_compile_options(&cli, "rt.c")
+                .with_no_entry_point(true);
+            let src = "#if defined __SSE2__ || defined __ARM_FP\n#error FP\n#endif\nint x;\n";
+            badc::Compiler::with_options(src.to_string(), cli.target, opts)
+                .compile()
+                .unwrap_or_else(|e| panic!("{target}: {e:?}"));
+        }
+    }
+
     #[test]
     fn m_family_is_checked_against_the_target() {
         let cli = parse(&[X64, "-m32", "-mno-sse", "-mcmodel=kernel", "-c", "a.c"]);
@@ -5018,6 +5360,18 @@ mod tests {
             "a.c",
         ]);
         assert!(!cli.codegen.no_plt && cli.codegen.unroll_loops);
+        let cli = parse(&[X64, "-fno-tree-vectorize", "a.c"]);
+        assert!(!cli.codegen.vectorize_loops && !cli.codegen.vectorize_slp);
+        let cli = parse(&[X64, "-fno-tree-vectorize", "-ftree-slp-vectorize", "a.c"]);
+        assert!(!cli.codegen.vectorize_loops && cli.codegen.vectorize_slp);
+        let cli = parse(&[
+            X64,
+            "-fno-tree-slp-vectorize",
+            "-fno-tree-loop-vectorize",
+            "-ftree-vectorize",
+            "a.c",
+        ]);
+        assert!(cli.codegen.vectorize_loops && cli.codegen.vectorize_slp);
         parse(&[a64, "-mno-outline-atomics", "a.c"]);
         assert!(
             reject(&[X64, "-mno-outline-atomics", "a.c"])
@@ -5818,5 +6172,105 @@ mod tests {
         );
         let (message, _) = reject(&["-finline-stringops=strlen", "a.c"]);
         assert!(message.contains("strlen"), "{message}");
+    }
+
+    #[test]
+    fn aliasing_fast_math_isysroot_and_target_spellings() {
+        // `-fno-strict-aliasing` is a no-op because aliasing is not assumed;
+        // `-fno-fast-math` clears a `Fast` FP contract without disturbing an
+        // explicit `Off`.
+        let _ = parse(&["-fno-strict-aliasing", "a.c"]);
+        assert_eq!(
+            parse(&["-ffp-contract=fast", "-fno-fast-math", "a.c"])
+                .front
+                .fp_contract,
+            badc::FpContract::On
+        );
+        assert_eq!(
+            parse(&["-ffp-contract=off", "-fno-fast-math", "a.c"])
+                .front
+                .fp_contract,
+            badc::FpContract::Off
+        );
+
+        // `-isysroot <dir>` aliases `--sysroot <dir>`.
+        assert_eq!(
+            parse(&["-isysroot", "/sdk", "a.c"]).sysroot.as_deref(),
+            Some(std::path::Path::new("/sdk"))
+        );
+        assert!(reject(&["a.c", "-isysroot"]).0.contains("-isysroot"));
+
+        // `-target <spec>` and `--target <spec>` alias `--target=<spec>`, and
+        // Clang's versioned Darwin triples map to `macos-aarch64`.
+        for spec in [
+            "aarch64-apple-macosx12.0.0",
+            "aarch64-apple-macos15",
+            "aarch64-apple-darwin24.1",
+            "arm64-apple-macosx14.5",
+            "arm64-apple-darwin",
+        ] {
+            assert_eq!(
+                parse(&["-target", spec, "-c", "a.c"]).target.id_str(),
+                "macos-aarch64",
+                "{spec}"
+            );
+        }
+        assert_eq!(
+            parse(&["--target", "linux-x64", "-c", "a.c"])
+                .target
+                .id_str(),
+            "linux-x64"
+        );
+        assert!(
+            reject(&["-target", "aarch64-apple-macosxfoo", "-c", "a.c"])
+                .0
+                .contains("unknown target")
+        );
+        assert!(reject(&["a.c", "-target"]).0.contains("-target"));
+    }
+
+    #[cfg(feature = "modula2")]
+    #[test]
+    fn modula2_extensions_select_the_frontend() {
+        use SourceKind::{Asm, C, Modula2};
+        let cli = parse(&[
+            "-c",
+            "a.c",
+            "b.s",
+            "c.mod",
+            "D.MOD",
+            "e.m2",
+            "f.mi",
+            "g.def",
+            "H.DEF",
+            "i.md",
+            "-xc",
+            "j.mod",
+            "-x",
+            "modula2-pim",
+            "k.txt",
+            "-x",
+            "none",
+            "l.c",
+        ]);
+        let c = C {
+            preprocessed: false,
+        };
+        let asm = Asm { preprocess: false };
+        let m2 = Modula2 { dialect: None };
+        let m2_pim = Modula2 {
+            dialect: Some(badc::m2::Dialect::Pim),
+        };
+        assert!(cli.front.source_kind("a.c") == c);
+        assert!(cli.front.source_kind("b.s") == asm);
+        for p in ["c.mod", "D.MOD", "e.m2", "f.mi", "g.def", "H.DEF", "i.md"] {
+            assert!(cli.front.source_kind(p) == m2, "{p}");
+        }
+        assert!(cli.front.source_kind("j.mod") == c);
+        assert!(cli.front.source_kind("k.txt") == m2_pim);
+        assert!(cli.front.source_kind("l.c") == c);
+        let cli = parse(&["--m2-dialect=gm2-pim", "a.mod"]);
+        assert_eq!(cli.front.m2_dialect, badc::m2::Dialect::Gm2Pim);
+        assert!(reject(&["--m2-dialect=gnu", "a.mod"]).0.contains("gm2-iso"));
     }
 }

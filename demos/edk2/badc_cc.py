@@ -16,6 +16,10 @@ import subprocess
 import sys
 
 
+# The wrapper's own flags for badc, which the gcc-flag filter keeps.
+BADC_FLAGS = {"-fno-tree-vectorize"}
+
+
 def expand_response_files(argv: list[str]) -> list[str]:
     """Expand gcc `@file` response-file arguments in place. edk2 switches to
     a response file once a compile command line grows long (the OpenSSL
@@ -48,7 +52,7 @@ def main() -> int:
         elif a in ("-MF", "-MT", "-MQ"):
             # gcc dependency-file flags: drop the flag and its argument.
             i += 1
-        elif a.startswith(("-W", "-f", "-m", "-std")):
+        elif a.startswith(("-W", "-f", "-m", "-std")) and a not in BADC_FLAGS:
             pass
         elif a == "-Os" or (a.startswith("-O") and len(a) <= 3):
             if a != "-O0":

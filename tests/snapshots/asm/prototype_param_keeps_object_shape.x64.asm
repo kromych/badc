@@ -26,55 +26,9 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	leaq	<rip>, %rcx # <addr>
-               	leaq	0x10(%rcx), %rax
-               	subq	%rcx, %rax
-               	movq	%rax, %rcx
-               	sarq	$0x3f, %rcx
-               	shrq	$0x3e, %rcx
-               	addq	%rcx, %rax
-               	sarq	$0x2, %rax
-               	cmpq	$0x4, %rax
-               	jne	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	leaq	0x30(%rax), %rcx
-               	subq	%rax, %rcx
-               	movq	%rcx, %rdx
-               	sarq	$0x3f, %rdx
-               	shrq	$0x3e, %rdx
-               	addq	%rdx, %rcx
-               	sarq	$0x2, %rcx
-               	cmpq	$0xc, %rcx
-               	jne	<addr>
-               	leaq	0x10(%rax), %rcx
-               	subq	%rax, %rcx
-               	movq	%rcx, %rax
-               	sarq	$0x3f, %rax
-               	shrq	$0x3e, %rax
-               	addq	%rcx, %rax
-               	sarq	$0x2, %rax
-               	cmpq	$0x4, %rax
-               	jne	<addr>
-               	leaq	<rip>, %rcx # <addr>
-               	leaq	0x6(%rcx), %rax
-               	subq	%rcx, %rax
-               	movq	%rax, %rcx
-               	shrq	$0x3f, %rcx
-               	addq	%rcx, %rax
-               	sarq	%rax
-               	cmpq	$0x3, %rax
-               	jne	<addr>
                	cmpq	$0x0, <rip> # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
                	retq
                	movl	$0x5, %eax
-               	retq
-               	movl	$0x4, %eax
-               	retq
-               	movl	$0x3, %eax
-               	retq
-               	movl	$0x2, %eax
-               	retq
-               	movl	$0x1, %eax
                	retq

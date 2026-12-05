@@ -34,6 +34,154 @@ pub(super) struct FnCtx<'a> {
     pub(super) ends_path: &'a [bool],
 }
 
+/// The loads and stores of [`emit_inst`]: through a pointer, of a frame
+/// slot, and indexed.
+fn emit_memory_inst(
+    cx: &mut super::ssa::emit_common::EmitCtx,
+    inst: &Inst,
+    v: super::super::ir::ValueId,
+    dst: Place,
+    fcx: &FnCtx,
+    binary128_calls: &mut super::binary128::HelperCalls,
+) -> Emit {
+    let FnCtx {
+        func,
+        alloc,
+        frame,
+        scratch,
+        abi,
+        ..
+    } = *fcx;
+    let code = &mut *cx.code;
+    match inst {
+        Inst::Load {
+            addr,
+            disp,
+            kind,
+            align,
+            ..
+        } => {
+            let start = code.len();
+            emit_load(
+                code,
+                dst,
+                *addr,
+                *disp,
+                *kind,
+                func.is_f32(v),
+                alloc,
+                frame,
+                scratch,
+                narrow_bound(*align, abi),
+                binary128_calls,
+            )?;
+            note_in_page(cx, fcx, *addr, start)
+        }
+        Inst::Store {
+            addr,
+            disp,
+            value,
+            kind,
+            align,
+            ..
+        } => {
+            let start = code.len();
+            emit_store(
+                code,
+                v,
+                dst,
+                *addr,
+                *disp,
+                *value,
+                *kind,
+                func,
+                alloc,
+                frame,
+                scratch,
+                narrow_bound(*align, abi),
+                binary128_calls,
+            )?;
+            note_in_page(cx, fcx, *addr, start)
+        }
+        Inst::LoadLocal {
+            off, disp, kind, ..
+        } => emit_load_local(
+            code,
+            dst,
+            *off,
+            *disp,
+            *kind,
+            func.is_f32(v),
+            func,
+            frame,
+            scratch,
+            binary128_calls,
+        ),
+        Inst::StoreLocal {
+            off,
+            disp,
+            value,
+            kind,
+            ..
+        } => emit_store_local(
+            code,
+            v,
+            dst,
+            *off,
+            *disp,
+            *value,
+            *kind,
+            alloc,
+            func,
+            frame,
+            scratch,
+            binary128_calls,
+        ),
+        Inst::LoadIndexed {
+            base,
+            index,
+            index_ext,
+            scale,
+            kind,
+            ..
+        } => emit_load_indexed(
+            code,
+            dst,
+            *base,
+            (*index, *index_ext),
+            *scale,
+            *kind,
+            func.is_f32(v),
+            alloc,
+            frame,
+            scratch,
+        ),
+        Inst::StoreIndexed {
+            base,
+            index,
+            index_ext,
+            scale,
+            value,
+            kind,
+            ..
+        } => emit_store_indexed(
+            code,
+            v,
+            dst,
+            *base,
+            (*index, *index_ext),
+            *scale,
+            *value,
+            *kind,
+            func,
+            alloc,
+            frame,
+            scratch,
+        ),
+        _ => fail("a memory access was expected"),
+    }
+}
+
 /// Emit one SSA instruction. An op with no lowering is an `Err`, so the
 /// caller can roll the function back.
 #[allow(clippy::too_many_arguments)]
@@ -89,7 +237,7 @@ pub(super) fn emit_inst(
                 .or_else(|| super::ssa::reg_alloc::ret_part_reg(target, inst));
             emit_incoming(code, inst, v, dst, src, alloc, frame, scratch)
         }
-        Inst::Imm(_) if alloc.imm_held.get(v as usize).copied().unwrap_or(false) => Ok(()),
+        Inst::Imm(_) if alloc.imm_held(v) => Ok(()),
         Inst::Imm(value) => {
             let Some(rd) = int_or_spill_scratch(dst, scratch) else {
                 return fail("Imm: dst not int reg / spill");
@@ -184,130 +332,14 @@ pub(super) fn emit_inst(
             store_spilled_int(code, frame, dst, rd);
             Ok(())
         }
-        Inst::Load {
-            addr,
-            disp,
-            kind,
-            align,
-            ..
-        } => {
-            let start = code.len();
-            emit_load(
-                code,
-                dst,
-                *addr,
-                *disp,
-                *kind,
-                alloc.is_f32(v),
-                alloc,
-                frame,
-                scratch,
-                narrow_bound(*align, abi),
-                binary128_calls,
-            )?;
-            note_in_page(cx, fcx, *addr, start)
-        }
-        Inst::Store {
-            addr,
-            disp,
-            value,
-            kind,
-            align,
-            ..
-        } => {
-            let start = code.len();
-            emit_store(
-                code,
-                v,
-                dst,
-                *addr,
-                *disp,
-                *value,
-                *kind,
-                alloc,
-                frame,
-                scratch,
-                narrow_bound(*align, abi),
-                binary128_calls,
-            )?;
-            note_in_page(cx, fcx, *addr, start)
-        }
-        Inst::LoadLocal {
-            off, disp, kind, ..
-        } => emit_load_local(
-            code,
-            dst,
-            *off,
-            *disp,
-            *kind,
-            alloc.is_f32(v),
-            func,
-            frame,
-            scratch,
-            binary128_calls,
-        ),
-        Inst::StoreLocal {
-            off,
-            disp,
-            value,
-            kind,
-            ..
-        } => emit_store_local(
-            code,
-            v,
-            dst,
-            *off,
-            *disp,
-            *value,
-            *kind,
-            alloc,
-            func,
-            frame,
-            scratch,
-            binary128_calls,
-        ),
-        Inst::LoadIndexed {
-            base,
-            index,
-            index_ext,
-            scale,
-            kind,
-            ..
-        } => emit_load_indexed(
-            code,
-            dst,
-            *base,
-            (*index, *index_ext),
-            *scale,
-            *kind,
-            alloc.is_f32(v),
-            alloc,
-            frame,
-            scratch,
-        ),
-        Inst::StoreIndexed {
-            base,
-            index,
-            index_ext,
-            scale,
-            value,
-            kind,
-            ..
-        } => emit_store_indexed(
-            code,
-            v,
-            dst,
-            *base,
-            (*index, *index_ext),
-            *scale,
-            *value,
-            *kind,
-            alloc,
-            frame,
-            scratch,
-        ),
+        Inst::Load { .. }
+        | Inst::Store { .. }
+        | Inst::LoadLocal { .. }
+        | Inst::StoreLocal { .. }
+        | Inst::LoadIndexed { .. }
+        | Inst::StoreIndexed { .. } => emit_memory_inst(cx, inst, v, dst, fcx, binary128_calls),
         Inst::Binop { op, lhs, rhs } => {
-            emit_binop(code, *op, v, dst, *lhs, *rhs, alloc, frame, scratch)
+            emit_binop(code, *op, v, dst, *lhs, *rhs, func, alloc, frame, scratch)
         }
         Inst::MulAdd {
             a,
@@ -332,94 +364,47 @@ pub(super) fn emit_inst(
         } => emit_bit_field(
             code, dst, *value, *lsb, *width, *signed, alloc, frame, scratch,
         ),
-        Inst::BinopI { op, lhs, rhs_imm } => {
-            emit_binop_imm(code, *op, v, dst, *lhs, *rhs_imm, alloc, frame, scratch)
-        }
+        Inst::BinopI { op, lhs, rhs_imm } => emit_binop_imm(
+            code, func, *op, v, dst, *lhs, *rhs_imm, alloc, frame, scratch,
+        ),
         Inst::Call {
-            target_pc,
-            args,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            arg_widths,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
+            target_pc, call, ..
         } => emit_call(
             code,
             dst,
             fcx,
-            CallOperands {
-                args,
-                fp_arg_mask,
-                arg_widths: *arg_widths,
-                arg_aggs,
-                ret_agg: *ret_agg,
-                ret_slot_off: *ret_slot_local,
-                ends_path: fcx.ends_path[v as usize],
-            },
+            CallSite::of(call, fcx.ends_path[v as usize]),
             *target_pc,
-            *fixed_args,
+            call.fixed_args,
             fixups,
             variadic_targets.contains(target_pc),
-            *fp_return,
+            call.fp_return,
         ),
         Inst::CallExt {
-            binding_idx,
-            args,
-            fp_arg_mask,
-            arg_widths,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
+            binding_idx, call, ..
         } => emit_call_ext(
             code,
             dst,
             v,
             fcx,
-            CallOperands {
-                args,
-                fp_arg_mask,
-                arg_widths: *arg_widths,
-                arg_aggs,
-                ret_agg: *ret_agg,
-                ret_slot_off: *ret_slot_local,
-                ends_path: fcx.ends_path[v as usize],
-            },
+            CallSite::of(call, fcx.ends_path[v as usize]),
             *binding_idx,
             cx.plt_call_fixups,
         ),
         Inst::CallIndirect {
             target,
-            args,
             callee_variadic,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            arg_widths,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
+            call,
             ..
         } => emit_call_indirect(
             code,
             dst,
             fcx,
-            CallOperands {
-                args,
-                fp_arg_mask,
-                arg_widths: *arg_widths,
-                arg_aggs,
-                ret_agg: *ret_agg,
-                ret_slot_off: *ret_slot_local,
-                ends_path: fcx.ends_path[v as usize],
-            },
+            CallSite::of(call, fcx.ends_path[v as usize]),
             *target,
             *callee_variadic,
-            *fixed_args,
-            *fp_return,
+            call.fixed_args,
+            call.fp_return,
             &mut *cx.user_extern_data_refs,
         ),
         Inst::Mcpy {
@@ -502,7 +487,7 @@ pub(super) fn emit_inst(
             frame,
             scratch,
         ),
-        Inst::Fneg(src) => emit_fneg(code, *src, v, dst, alloc, frame),
+        Inst::Fneg(src) => emit_fneg(code, *src, v, dst, func, alloc, frame),
         Inst::Simd { op, imm, args } => {
             emit_a64_simd(code, (*op, *imm), args, alloc, frame, scratch)
         }
@@ -576,6 +561,7 @@ pub(super) fn emit_inst(
             *neg_addend,
             v,
             dst,
+            func,
             alloc,
             frame,
         ),
@@ -590,7 +576,7 @@ pub(super) fn emit_inst(
         }
         Inst::Copy { value, is_fp } => emit_copy(code, dst, *value, *is_fp, alloc, frame, scratch),
         Inst::FpCast { kind, value } => {
-            emit_fp_cast(code, *kind, *value, v, dst, alloc, frame, scratch)
+            emit_fp_cast(code, *kind, *value, v, dst, func, alloc, frame, scratch)
         }
         Inst::TlsAddr(offset) => emit_tls_addr(
             code,
@@ -845,7 +831,9 @@ fn emit_vec_extract(
     frame: Frame,
     scratch: &ScratchPool,
 ) -> Emit {
-    use super::encode::{enc_dup_elem_scalar, enc_smov_gen, enc_umov_gen};
+    use super::encode::{
+        enc_dup_elem_scalar, enc_fmov_d_d, enc_fmov_s_s, enc_smov_gen, enc_umov_gen,
+    };
     // An 8-byte vector's lanes are the low ones of its D register's.
     let place = place_of(alloc, vec);
     let qn = match bytes {
@@ -868,8 +856,18 @@ fn emit_vec_extract(
         let Some(dd) = fp_or_spill_dst(dst, frame) else {
             return fail("VecExtract: dst not fp reg / spill");
         };
-        // A scalar reads only its low bits: the low lane in place is it.
-        if index == 0 && dd == qn && matches!(dst, Place::FpReg(_)) {
+        // A scalar reads only its low bits: the low lane in place is it,
+        // and to another register is a zero-latency `fmov` rename.
+        if index == 0 {
+            if dd != qn {
+                let word = if kind == LoadKind::F64 {
+                    enc_fmov_d_d(dd, qn)
+                } else {
+                    enc_fmov_s_s(dd, qn)
+                };
+                emit(code, word);
+            }
+            store_spilled_fp(code, frame, dst, dd);
             return Ok(());
         }
         emit(code, enc_dup_elem_scalar(dd, qn, esize, index));
@@ -909,11 +907,7 @@ pub(super) fn lane_memory(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
     let single = |v: super::super::ir::ValueId| alloc.use_counts.get(v as usize) == Some(&1);
     let quiet = |from: super::super::ir::ValueId, to: usize| {
         (from as usize + 1..to).all(|u| {
-            super::ssa::emit_common::inst_emits_nothing(
-                &func.insts[u],
-                u as super::super::ir::ValueId,
-                alloc,
-            )
+            super::ssa::emit_common::inst_emits_nothing(func, u as super::super::ir::ValueId, alloc)
         })
     };
     let aligned = |align: u8, w: u8| align == 0 || align >= w;
@@ -947,7 +941,7 @@ pub(super) fn lane_memory(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
             {
                 continue;
             }
-            let f32_ok = |k: LoadKind| k != LoadKind::F32 || alloc.is_f32(value);
+            let f32_ok = |k: LoadKind| k != LoadKind::F32 || func.is_f32(value);
             fused[value as usize] = match (&func.insts[i], &func.insts[value as usize]) {
                 (
                     Inst::VecInsert { .. },
@@ -1005,7 +999,7 @@ fn post_indexed_op(func: &FunctionSsa, alloc: &Allocation, a: usize) -> Option<(
             let (rt, fp) = reg(a as super::super::ir::ValueId)?;
             let op = match kind {
                 LoadKind::F64 => LDR_D,
-                LoadKind::F32 if alloc.is_f32(a as super::super::ir::ValueId) => LDR_S,
+                LoadKind::F32 if func.is_f32(a as super::super::ir::ValueId) => LDR_S,
                 k => int_load_op(k)?,
             };
             (fp == matches!(kind, LoadKind::F32 | LoadKind::F64)).then_some((op, rt, disp))
@@ -1020,7 +1014,7 @@ fn post_indexed_op(func: &FunctionSsa, alloc: &Allocation, a: usize) -> Option<(
         } if place_of(alloc, a as super::super::ir::ValueId) == Place::None => {
             // A stored zero comes out of the zero register; the constant
             // has no register of its own (`Allocation::imm_store`).
-            let rt = if alloc.imm_store.get(a) == Some(&true) {
+            let rt = if alloc.folded.imm_store.get(a) == Some(&true) {
                 31
             } else {
                 let (r, false) = reg(value)? else {
@@ -1059,13 +1053,12 @@ pub(super) fn post_indexed(func: &FunctionSsa, alloc: &Allocation) -> Vec<Option
                 || !matches!(r, Place::IntReg(x) if x != 31)
                 || place_of(alloc, p) != r
                 || alloc.high_dead(v)
-                || super::ssa::emit_common::inst_emits_nothing(&func.insts[v as usize], v, alloc)
+                || super::ssa::emit_common::inst_emits_nothing(func, v, alloc)
             {
                 continue;
             }
-            let next = (v + 1..block.inst_range.end).find(|&u| {
-                !super::ssa::emit_common::inst_emits_nothing(&func.insts[u as usize], u, alloc)
-            });
+            let next = (v + 1..block.inst_range.end)
+                .find(|&u| !super::ssa::emit_common::inst_emits_nothing(func, u, alloc));
             let Some(a) = next else { continue };
             let addr = match func.insts[a as usize] {
                 Inst::Load { addr, .. } | Inst::Store { addr, .. } => addr,
@@ -1113,89 +1106,29 @@ pub(super) fn emit_post_indexed(
     Some(Ok(()))
 }
 
-/// An add or subtract of an immediate whose flags the branch ending its
-/// block reads ([`flag_steps`]), and the comparison those flags answer.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FlagStep {
-    /// `adds` / `subs`, of the low words when `w32`.
-    Sets { w32: bool },
-    /// A comparison the step's flags answer with the condition: no code.
-    Answered(Cond),
+/// The AArch64 side of [`super::ssa::emit_common::flag_steps`]: `adds`
+/// and `subs` set Z, and clear C on a borrow.
+pub(super) struct A64Steps;
+
+impl super::ssa::emit_common::FlagStepTarget for A64Steps {
+    type Cond = Cond;
+    const EQ: Cond = Cond::Eq;
+    const NE: Cond = Cond::Ne;
+    const BORROW: Cond = Cond::Lo;
+    const NO_BORROW: Cond = Cond::Hs;
+    const X86: bool = false;
+    fn takes_reg(place: Place) -> bool {
+        matches!(place, Place::IntReg(r) if r != 31)
+    }
+    fn encodes(k: i64) -> bool {
+        k.unsigned_abs() < 4096
+    }
 }
 
-/// Steps `y = x + k` whose flags answer the branch ending their block: a
-/// zero test of `y` -- the branch condition itself or a fused `==` / `!=`
-/// with 0 -- reads Z, and `y != -1` of `y = x - 1` reads C, set exactly
-/// when `x != 0`. Nothing is emitted between the step and its comparison,
-/// and nothing after the step sets the flags. A low-word test takes the
-/// 32-bit form, which only a step whose upper half nothing reads may.
+pub(super) type FlagStep = super::ssa::emit_common::FlagStep<Cond>;
+
 pub(super) fn flag_steps(func: &FunctionSsa, alloc: &Allocation) -> Vec<Option<FlagStep>> {
-    use super::super::ir::ValueId;
-    let mut out = alloc::vec![None; func.insts.len()];
-    let step = |y: ValueId| match func.insts[y as usize] {
-        Inst::BinopI {
-            op: BinOp::Add,
-            lhs,
-            rhs_imm,
-        } => Some((lhs, rhs_imm)),
-        Inst::BinopI {
-            op: BinOp::Sub,
-            lhs,
-            rhs_imm,
-        } => rhs_imm.checked_neg().map(|k| (lhs, k)),
-        _ => None,
-    };
-    let silent =
-        |u: ValueId| super::ssa::emit_common::inst_emits_nothing(&func.insts[u as usize], u, alloc);
-    let in_reg = |v: ValueId| matches!(place_of(alloc, v), Place::IntReg(r) if r != 31);
-    for (b, block) in func.blocks.iter().enumerate().skip(1) {
-        let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) = block.terminator else {
-            continue;
-        };
-        if !block.inst_range.contains(&cond) {
-            continue;
-        }
-        let (y, answer, w32) = if alloc.branch_fused.get(cond as usize) == Some(&true) {
-            let Inst::BinopI {
-                op: op @ (BinOp::Eq | BinOp::Ne),
-                lhs: y,
-                rhs_imm,
-            } = func.insts[cond as usize]
-            else {
-                continue;
-            };
-            if !block.inst_range.contains(&y) || y >= cond || !(y + 1..cond).all(silent) {
-                continue;
-            }
-            let decrement = step(y).is_some_and(|(_, k)| k == -1);
-            let cc = match (rhs_imm, op) {
-                (0, BinOp::Eq) => Cond::Eq,
-                (0, _) => Cond::Ne,
-                (-1, BinOp::Eq) if decrement => Cond::Lo,
-                (-1, _) if decrement => Cond::Hs,
-                _ => continue,
-            };
-            (y, Some(cc), narrow_cmp(alloc, cond))
-        } else {
-            let keeps = |u: ValueId| {
-                silent(u) || super::ssa::reg_alloc::flags_survive(&func.insts[u as usize], false)
-            };
-            if !(cond + 1..block.inst_range.end).all(keeps) {
-                continue;
-            }
-            let low_word = func.low_word_tests.get(b).copied().unwrap_or(false);
-            (cond, None, low_word)
-        };
-        let Some((x, k)) = step(y) else { continue };
-        if k.unsigned_abs() >= 4096 || !in_reg(y) || !in_reg(x) || (w32 && !alloc.high_dead(y)) {
-            continue;
-        }
-        out[y as usize] = Some(FlagStep::Sets { w32 });
-        if let Some(cc) = answer {
-            out[cond as usize] = Some(FlagStep::Answered(cc));
-        }
-    }
-    out
+    super::ssa::emit_common::flag_steps::<A64Steps>(func, alloc)
 }
 
 /// The step or comparison [`flag_steps`] marked; `None` for any other
@@ -1453,7 +1386,9 @@ fn emit_vec_insert(
     let base = place_of(alloc, vec);
     if blank != Some(true) && !matches!(base, Place::None) {
         let qn = match bytes {
-            16 => materialize_v128(code, base, qd, frame, scratch.secondary),
+            16 if !alloc.scalar_as_vector(vec) => {
+                materialize_v128(code, base, qd, frame, scratch.secondary)
+            }
             _ => materialize_fp(code, base, qd, frame),
         };
         let Some(qn) = qn else {
@@ -1567,7 +1502,15 @@ fn emit_vec_const(
     };
     let bytewise = pattern.to_le_bytes().iter().all(|&b| b == 0 || b == 0xFF);
     let word = if bytewise {
-        encodes("movi", alloc::vec![vreg(3), Opnd::Imm(pattern as i64)])
+        // A 64-bit vector's byte mask is the scalar D form, a 128-bit one's 2D.
+        let d = Opnd::VReg {
+            num: qd,
+            is_d: true,
+        };
+        encodes(
+            "movi",
+            alloc::vec![if q { vreg(3) } else { d }, Opnd::Imm(pattern as i64)],
+        )
     } else if esize == 1 {
         encodes("movi", alloc::vec![vreg(0), Opnd::Imm(lane as i64)])
     } else if esize <= 4 {
@@ -1619,17 +1562,18 @@ fn emit_fneg(
     src: u32,
     v: super::super::ir::ValueId,
     dst: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
-    let is_f32 = alloc.is_f32(v);
+    let is_f32 = func.is_f32(v);
     let Some(dn) = materialize_fp_for(
         code,
         src,
         place_of(alloc, src),
         frame.fp_scratch[0],
         frame,
-        alloc,
+        func,
     ) else {
         return fail("Fneg: value not fp reg / spill");
     };
@@ -1659,10 +1603,11 @@ fn emit_fma(
     neg_addend: bool,
     v: super::super::ir::ValueId,
     dst: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
-    let is_f32 = alloc.is_f32(v);
+    let is_f32 = func.is_f32(v);
     let mut regs = [0u8; 3];
     for (k, &src) in [a, b, c].iter().enumerate() {
         let Some(d) = materialize_fp_for(
@@ -1671,7 +1616,7 @@ fn emit_fma(
             place_of(alloc, src),
             frame.fp_scratch[k],
             frame,
-            alloc,
+            func,
         ) else {
             return fail("Fma: operand not fp reg / spill");
         };
@@ -1702,6 +1647,7 @@ fn emit_fp_cast(
     value: u32,
     v: super::super::ir::ValueId,
     dst: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     scratch: &ScratchPool,
@@ -1716,7 +1662,7 @@ fn emit_fp_cast(
             let Some(dd) = fp_or_spill_dst(dst, frame) else {
                 return fail("FpCast IntToFp / UIntToFp: dst not fp reg / spill");
             };
-            let res_f32 = alloc.is_f32(v);
+            let res_f32 = func.is_f32(v);
             let enc = match (matches!(kind, FpCastKind::UIntToFp), res_f32) {
                 (true, true) => enc_ucvtf_s_x(dd, rn),
                 (true, false) => enc_ucvtf_d_x(dd, rn),
@@ -1728,7 +1674,7 @@ fn emit_fp_cast(
             Ok(())
         }
         FpCastKind::FpToInt | FpCastKind::UFpToInt => {
-            let src_f32 = alloc.is_f32(value);
+            let src_f32 = func.is_f32(value);
             let dn = if src_f32 {
                 materialize_fp_f32(code, src_place, frame.fp_scratch[0], frame)
             } else {

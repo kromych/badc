@@ -1,7 +1,7 @@
 /* `.incbin "path"` in a named section embeds the file's raw bytes at
  * that point in the section image; the path resolves against the
- * compile working directory, as GNU as resolves it against the
- * assembler's. The embedded-config shape. */
+ * compile working directory, which is the assembler's working directory.
+ * The embedded-config shape. */
 asm(".pushsection .rodata, \"a\"\n"
     ".ascii \"CFG_ST\"\n"
     ".global config_data\n"

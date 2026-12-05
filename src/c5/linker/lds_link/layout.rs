@@ -5,6 +5,9 @@ use crate::c5::error::C5Error;
 use crate::c5::linker::dynamic::{self};
 use crate::c5::linker::lds::{Assignment, Command, Expr, OutputSectionType};
 use crate::c5::linker::object::is_c_identifier;
+use crate::c5::object::elf_abi::{
+    SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERSYM, SHT_HASH,
+};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -13,8 +16,8 @@ use hashbrown::HashSet;
 use super::{
     Att, ChunkSrc, EM_386, EM_AARCH64, EM_X86_64, LdsLinker, Piece, Placement, SHF_ALLOC,
     SHF_EXCLUDE, SHF_EXECINSTR, SHF_GROUP, SHF_INFO_LINK, SHF_LINK_ORDER, SHF_MERGE, SHF_STRINGS,
-    SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB, STT_NOTYPE,
-    STV_PROTECTED, ScriptSym, Stmt, Val, align_up,
+    SHF_TLS, SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB,
+    STT_NOTYPE, STV_PROTECTED, ScriptSym, Stmt, Val, align_up,
 };
 
 /// The fill pattern for a numeric fill value: the value's big-endian
@@ -26,39 +29,25 @@ fn fill_pattern(v: u64) -> Vec<u8> {
     be[first..].to_vec()
 }
 
-/// A gap's padding: the script's fill pattern where it gave one, the
-/// architecture's otherwise.
-fn pad_bytes(fill: &Option<Vec<u8>>, machine: u16, code: bool, len: u64) -> Vec<u8> {
-    match fill {
-        Some(f) => f.clone(),
-        None => arch_fill(machine, code, len as usize),
-    }
-}
-
-/// Padding bytes for a gap a script gave no fill for: the architecture's,
-/// a NOP sequence in a code section and zeros everywhere else, so padding
-/// a control-flow
-/// path reaches is not an instruction stream of its own.
-fn arch_fill(machine: u16, code: bool, len: usize) -> Vec<u8> {
-    if !code || len == 0 {
-        return alloc::vec![0u8; len];
-    }
+/// Write the padding of a gap a script gave no fill for over `gap`, which
+/// holds zeros: a NOP sequence in a code section, so padding a control-flow
+/// path reaches is not an instruction stream of its own, and zeros
+/// everywhere else.
+pub(super) fn arch_fill(gap: &mut [u8], machine: u16, code: bool) {
+    let len = gap.len();
     match machine {
-        EM_386 | EM_X86_64 => {
-            let mut v = alloc::vec![0x90u8; len];
+        EM_386 | EM_X86_64 if code => {
+            gap.fill(0x90);
             for k in (0..len.saturating_sub(1)).step_by(2) {
-                v[k] = 0x66;
+                gap[k] = 0x66;
             }
-            v
         }
-        EM_AARCH64 if len.is_multiple_of(4) => {
-            let mut v = Vec::with_capacity(len);
-            for _ in 0..len / 4 {
-                v.extend_from_slice(&[0x1f, 0x20, 0x03, 0xd5]);
+        EM_AARCH64 if code && len.is_multiple_of(4) => {
+            for word in gap.as_chunks_mut::<4>().0 {
+                *word = [0x1f, 0x20, 0x03, 0xd5];
             }
-            v
         }
-        _ => alloc::vec![0u8; len],
+        _ => {}
     }
 }
 
@@ -101,7 +90,6 @@ struct ChunkLayout {
     all_nobits: bool,
     /// Pad bytes are NOPs in a code section.
     code: bool,
-    machine: u16,
 }
 
 impl ChunkLayout {
@@ -109,9 +97,11 @@ impl ChunkLayout {
     /// section is zero fill.
     fn move_to(&mut self, to: u64, pad: bool) {
         if to > self.off && pad && !self.all_nobits {
-            let len = to - self.off;
-            let pad = pad_bytes(&self.fill, self.machine, self.code, len);
-            self.chunks.push((self.off, len, ChunkSrc::Pad(pad)));
+            let src = match &self.fill {
+                Some(pattern) => ChunkSrc::Pad(pattern.clone()),
+                None => ChunkSrc::ArchPad { code: self.code },
+            };
+            self.chunks.push((self.off, to - self.off, src));
         }
         self.off = to;
     }
@@ -168,6 +158,7 @@ impl<'a> LdsLinker<'a> {
             p.placed = false;
         }
         self.dot = 0;
+        self.tls_dot = None;
         self.cur_out = None;
         self.dot_section = None;
         self.prefer_next = false;
@@ -260,6 +251,9 @@ impl<'a> LdsLinker<'a> {
         let orphan_non_alloc = self.outs[oi].orphan && non_alloc_inputs && inputs.any;
         let alloc = !info_type && !(explicit_zero && non_alloc_inputs) && !orphan_non_alloc;
 
+        let saved_dot = self.dot;
+        let noload = stype == Some(OutputSectionType::NoLoad);
+        let tbss_candidate = alloc && (noload || inputs.all_nobits) && inputs.flags & SHF_TLS != 0;
         let addr = if let Some(ae) = &address {
             let v = self.eval(ae).v;
             if alloc {
@@ -267,13 +261,17 @@ impl<'a> LdsLinker<'a> {
             }
             v
         } else if alloc {
-            self.dot = align_up(self.dot, sec_align);
+            let base = if tbss_candidate {
+                self.tls_dot.unwrap_or(self.dot)
+            } else {
+                self.dot
+            };
+            self.dot = align_up(base, sec_align);
             self.dot
         } else {
             0
         };
 
-        let saved_dot = self.dot;
         let start = if alloc { self.dot } else { addr };
         self.cur_out = Some(oi);
         self.outs[oi].addr = start;
@@ -289,12 +287,10 @@ impl<'a> LdsLinker<'a> {
             file_bytes: false,
             all_nobits: inputs.all_nobits,
             code: self.section_input_flags(oi) & SHF_EXECINSTR != 0,
-            machine: self.machine,
         };
         self.lay_out_pieces(oi, start, alloc, &mut lay);
         let size = lay.end;
 
-        let noload = stype == Some(OutputSectionType::NoLoad);
         let (shtype, flags, entsize) =
             self.classify_output(oi, &inputs, size, lay.file_bytes, alloc);
         {
@@ -315,7 +311,21 @@ impl<'a> LdsLinker<'a> {
         }
 
         if alloc {
-            self.dot = start + size;
+            // An allocated NOBITS TLS section (`.tbss`) occupies space inside
+            // `PT_TLS` only and does not advance the non-TLS address space of
+            // the enclosing `PT_LOAD` segment.
+            let is_tls = self.outs[oi].flags & SHF_TLS != 0;
+            let is_tbss = is_tls && self.outs[oi].shtype == SHT_NOBITS;
+            if is_tbss {
+                self.tls_dot = Some(start + size);
+                self.dot = saved_dot;
+            } else if is_tls {
+                self.tls_dot = Some(start + size);
+                self.dot = start + size;
+            } else {
+                self.tls_dot = None;
+                self.dot = start + size;
+            }
             // LMA.
             let lma = if let Some(at) = &at {
                 let v = self.eval_with_dot(at, start).v;
@@ -379,7 +389,7 @@ impl<'a> LdsLinker<'a> {
         for pi in 0..pieces_len {
             match self.outs[oi].pieces[pi].clone() {
                 Piece::Inputs(v) => {
-                    self.place_inputs(oi, &v, start, alloc, lay);
+                    self.place_inputs(&v, start, alloc, lay);
                     if veneer_len > 0 && Some(pi) == last_inputs_pi {
                         lay.move_to(align_up(lay.off, 4), true);
                         lay.push(veneer_len, ChunkSrc::Veneers, true);
@@ -425,14 +435,7 @@ impl<'a> LdsLinker<'a> {
     }
 
     /// Place the input sections of one spec, each at its alignment.
-    fn place_inputs(
-        &mut self,
-        oi: usize,
-        inputs: &[usize],
-        start: u64,
-        alloc: bool,
-        lay: &mut ChunkLayout,
-    ) {
+    fn place_inputs(&mut self, inputs: &[usize], start: u64, alloc: bool, lay: &mut ChunkLayout) {
         for &i in inputs {
             // A merged-away member (not its pool's representative)
             // contributes no bytes and no alignment: its storage lives
@@ -441,7 +444,6 @@ impl<'a> LdsLinker<'a> {
                 && self.pools[pl].rep != i
             {
                 self.placements[i] = Placement {
-                    out: oi,
                     off: lay.off,
                     placed: true,
                 };
@@ -458,7 +460,6 @@ impl<'a> LdsLinker<'a> {
             };
             lay.move_to(align_up(lay.off, a), !nobits);
             self.placements[i] = Placement {
-                out: oi,
                 off: lay.off,
                 placed: true,
             };
@@ -594,12 +595,12 @@ impl<'a> LdsLinker<'a> {
                                 | SHT_RELA
                                 | SHT_RELR
                                 | SHT_STRTAB
-                                | dynamic::SHT_HASH
-                                | dynamic::SHT_DYNAMIC
-                                | dynamic::SHT_DYNSYM
+                                | SHT_HASH
+                                | SHT_DYNAMIC
+                                | SHT_DYNSYM
                                 | dynamic::SHT_GNU_HASH
-                                | dynamic::SHT_GNU_VERDEF
-                                | dynamic::SHT_GNU_VERSYM
+                                | SHT_GNU_VERDEF
+                                | SHT_GNU_VERSYM
                         ) {
                             return Some(t);
                         }

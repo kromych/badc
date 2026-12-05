@@ -19,8 +19,14 @@ Disassembly of section .text:
                	sub	sp, sp, #0x200
                	mov	x0, #0x0                // =0
                	mov	x5, x0
-               	add	x5, x5, x0
-               	add	x0, x0, #0x1
+               	add	x1, x5, x0
+               	add	x2, x0, #0x1
+               	add	x1, x1, x2
+               	add	x2, x0, #0x2
+               	add	x1, x1, x2
+               	add	x2, x0, #0x3
+               	add	x5, x1, x2
+               	add	x0, x0, #0x4
                	cmp	w0, #0x40
                	b.lt	<addr>
                	sub	x3, x29, #0x200

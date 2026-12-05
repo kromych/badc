@@ -25,7 +25,7 @@ mod asm_scratch_tests {
             clobber_regs: 0,
             clobber_fp_regs: 0,
             clobber_memory: true,
-            volatile: true,
+            basic: false,
         };
         FunctionSsa {
             insts: alloc::vec![
@@ -34,7 +34,8 @@ mod asm_scratch_tests {
                     asm: alloc::boxed::Box::new(asm),
                     args: alloc::vec![0],
                 },
-            ],
+            ]
+            .into(),
             ..Default::default()
         }
     }
@@ -51,7 +52,7 @@ mod asm_scratch_tests {
             clobber_regs: (1 << 0) | (1 << 1) | (1 << 20),
             clobber_fp_regs: (1 << 0) | (1 << 8),
             clobber_memory: true,
-            volatile: true,
+            basic: false,
         };
         let fixed = crate::c5::codegen::FixedRegs::NONE;
         let free = asm_save_masks(&asm, &[], fixed, (0, 0)).unwrap();
@@ -86,12 +87,11 @@ use super::*;
 use crate::Compiler;
 use crate::c5::asm::AsmSectionSink;
 
-/// File-scope section instructions referencing symbols encode to the
-/// words and relocations GNU as emits (byte-verified against `as`):
-/// same-section branches, `adr`, and the literal `ldr` fold with no
-/// relocation; `adrp` / `:lo12:` / `bl ext` keep theirs.
+/// File-scope section instructions referencing symbols: same-section
+/// branches, `adr`, and the literal `ldr` fold with no relocation; `adrp` /
+/// `:lo12:` / `bl ext` keep theirs.
 #[test]
-fn file_scope_a64_symbol_relocs_match_gnu_as() {
+fn file_scope_a64_symbol_relocs_assemble() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     use crate::c5::asm::{AsmRelocKind, AsmSectionTarget};
@@ -111,7 +111,7 @@ fn file_scope_a64_symbol_relocs_match_gnu_as() {
         &mut sink,
     )
     .unwrap();
-    // GNU as words for the same input (opcodes at each instruction).
+    // The word at each instruction.
     let want_words: [u32; 12] = [
         0xb4000040, // cbz x0, 2f (+8)
         0x17ffffff, // b 1b (-4)
@@ -155,13 +155,13 @@ fn file_scope_a64_symbol_relocs_match_gnu_as() {
     );
 }
 
-/// The SIMD forms the crypto and CRC units need encode to the words GNU as
-/// emits: the bit-select group, shift-and-insert by immediate across every
-/// arrangement, the SHA1 / SHA512 updates, register-pair load/store in the
-/// s / d / q views with all three addressing modes, and the `mov` aliases
-/// of the element insert / duplicate / extract forms.
+/// The SIMD forms the crypto and CRC units need: the bit-select group,
+/// shift-and-insert by immediate across every arrangement, the SHA1 / SHA512
+/// updates, register-pair load/store in the s / d / q views with all three
+/// addressing modes, and the `mov` aliases of the element insert / duplicate
+/// / extract forms.
 #[test]
-fn file_scope_a64_simd_match_gnu_as() {
+fn file_scope_a64_simd_assemble() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     let text = ".pushsection .t,\"ax\"\n\
@@ -290,7 +290,7 @@ fn file_scope_a64_simd_match_gnu_as() {
 /// arrangement; `rbit` is byte arrangements only; `uxtw` is the 32-bit
 /// `orr`, whose W-register write does the widening.
 #[test]
-fn file_scope_a64_dup_rbit_uxtw_match_gnu_as() {
+fn file_scope_a64_dup_rbit_uxtw_assemble() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     let text = ".pushsection .t,\"ax\"\n\
@@ -345,11 +345,10 @@ fn file_scope_a64_dup_rbit_uxtw_match_gnu_as() {
 }
 
 /// A relocation specifier may carry an optional `#` and a constant
-/// addend. Byte- and relocation-identical to `as`: `add x1, x2, #:lo12:sym`
-/// is 0x91000041 with ADD_ABS_LO12_NC, and the addend rides the relocation
-/// rather than the immediate field.
+/// addend: `add x1, x2, #:lo12:sym` is 0x91000041 with ADD_ABS_LO12_NC, and
+/// the addend rides the relocation rather than the immediate field.
 #[test]
-fn file_scope_a64_hash_lo12_matches_gnu_as() {
+fn file_scope_a64_hash_lo12_assembles() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     use crate::c5::asm::{AsmRelocKind, AsmSectionTarget};
@@ -420,10 +419,10 @@ fn materialize_one_section(text: &str) -> Result<AsmSectionSink, alloc::string::
 
 /// A bare section name is that section's start, so a `.set` over a
 /// section-local difference folds and the `:abs_g` halves resolve at
-/// assembly with no relocation. Words from `as`; the value is negative,
-/// so the signed group's `movz` becomes a `movn` over the complement.
+/// assembly with no relocation. The value is negative, so the signed
+/// group's `movz` becomes a `movn` over the complement.
 #[test]
-fn file_scope_a64_abs_g_over_section_symbol_matches_gnu_as() {
+fn file_scope_a64_abs_g_over_section_symbol_assembles() {
     let text = ".pushsection .entry.tramp.text,\"ax\"\n\
                 tramp_start:\n\
                 nop\n\
@@ -459,7 +458,7 @@ fn file_scope_a64_abs_g_over_section_symbol_matches_gnu_as() {
     assert_eq!(sec.bytes, bytes);
     assert!(
         sec.relocs.is_empty(),
-        "a folded `:abs_g` keeps no relocation, as GNU as emits none: {:?}",
+        "a folded `:abs_g` keeps no relocation: {:?}",
         sec.relocs
     );
 }
@@ -542,11 +541,10 @@ fn file_scope_a64_abs_g_over_undefined_symbol_relocates() {
 }
 
 /// The checked groups reject a folded value outside the width the
-/// specifier names, and the no-check groups truncate. Boundaries and
-/// messages measured with `as`: `:abs_g0_s:` admits [-0x8000, 0x8000),
-/// `:abs_g0:` admits [0, 0x10000).
+/// specifier names, and the no-check groups truncate: `:abs_g0_s:` admits
+/// [-0x8000, 0x8000), `:abs_g0:` admits [0, 0x10000).
 #[test]
-fn file_scope_a64_abs_g_range_matches_gnu_as() {
+fn file_scope_a64_abs_g_range_assembles() {
     let one = |insn: &str| {
         materialize_one_section(&alloc::format!(
             ".pushsection .t,\"ax\"\n{insn}\n.popsection\n"
@@ -605,9 +603,9 @@ fn file_scope_a64_abs_g_range_matches_gnu_as() {
 
 /// A 32-bit destination clears the operand size bit and admits only
 /// the two groups that fit its width, the rest rejected for a `w`
-/// register. Words from `as`.
+/// register.
 #[test]
-fn file_scope_a64_abs_g_32bit_register_matches_gnu_as() {
+fn file_scope_a64_abs_g_32bit_register_assembles() {
     let one = |insn: &str| {
         materialize_one_section(&alloc::format!(
             ".pushsection .t,\"ax\"\n{insn}\n.popsection\n"
@@ -644,7 +642,7 @@ fn file_scope_a64_abs_g_32bit_register_matches_gnu_as() {
 /// negative value), and there is no `:abs_g3_s:` / `:abs_g3_nc:` /
 /// `:abs_g0_s_nc:` spelling.
 #[test]
-fn file_scope_a64_abs_g_rejects_what_gnu_as_rejects() {
+fn file_scope_a64_abs_g_rejects_invalid_operands() {
     let one = |insn: &str| {
         materialize_one_section(&alloc::format!(
             ".pushsection .t,\"ax\"\n{insn}\n.popsection\n"
@@ -672,10 +670,10 @@ fn file_scope_a64_abs_g_rejects_what_gnu_as_rejects() {
 /// absolute value the section layout supplies, and on A64 the value
 /// selects the encoding: `prfm` takes the scaled form only for a
 /// multiple of the access size and `prfum` otherwise, `ldr` likewise
-/// becomes `ldur`, and `mov` of a negative value becomes `movn`. Words
-/// from `as`, which emits no relocation for any of them.
+/// becomes `ldur`, and `mov` of a negative value becomes `movn`. None
+/// takes a relocation.
 #[test]
-fn file_scope_a64_label_difference_operand_matches_gnu_as() {
+fn file_scope_a64_label_difference_operand_assembles() {
     let text = ".pushsection .t,\"ax\"\n\
                 vs:\n\
                 nop\n\
@@ -723,7 +721,7 @@ fn file_scope_a64_label_difference_operand_matches_gnu_as() {
 /// An operand expression must reduce to an absolute value: an undefined
 /// symbol or a difference across sections has no relocation to carry it.
 #[test]
-fn file_scope_a64_operand_expression_rejects_what_gnu_as_rejects() {
+fn file_scope_a64_operand_expression_rejects_invalid_operands() {
     let one = |body: &str| {
         materialize_one_section(&alloc::format!(
             ".pushsection .t,\"ax\"\nvs:\nnop\n{body}\n.popsection\n"
@@ -747,11 +745,10 @@ fn file_scope_a64_operand_expression_rejects_what_gnu_as_rejects() {
 /// instruction itself is placed at, and the fold precedes encoding, so
 /// the value still selects the form: `ldr` becomes `ldur` for an offset
 /// that is not a multiple of the access size, `prfm` stays scaled for one
-/// that is, and `mov` of a negative value becomes `movn`. Words from
-/// `as`, which emits no relocation for any of them. Each section carries
-/// its own counter.
+/// that is, and `mov` of a negative value becomes `movn`. None takes a
+/// relocation. Each section carries its own counter.
 #[test]
-fn file_scope_a64_location_counter_operand_matches_gnu_as() {
+fn file_scope_a64_location_counter_operand_assembles() {
     let text = ".pushsection .t,\"ax\"\n\
                 1:\n\
                 nop\n\
@@ -836,9 +833,9 @@ fn file_scope_a64_location_counter_in_a_deferred_rept_is_rejected() {
 /// The add/sub immediate field is unsigned, so a negative immediate
 /// encodes as the opposite operation on the negated value, `lsl #12`
 /// included. The scalar 64-bit `add` / `sub` and `sha1h` are covered here
-/// too; all match `as` byte for byte.
+/// too.
 #[test]
-fn file_scope_a64_negative_addsub_imm_matches_gnu_as() {
+fn file_scope_a64_negative_addsub_imm_assembles() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     let text = ".pushsection .t,\"ax\"\n\
@@ -890,12 +887,12 @@ fn file_scope_a64_negative_addsub_imm_matches_gnu_as() {
     assert_eq!(sec.bytes, bytes);
 }
 
-/// The memory copy / set family (FEAT_MOPS) encodes to the words GNU as
-/// emits. The cases cover both operand shapes, all three stages, and the
-/// read/write option suffixes, with the registers varied so the
-/// destination / size / source fields are each pinned.
+/// The memory copy / set family (FEAT_MOPS). The cases cover both operand
+/// shapes, all three stages, and the read/write option suffixes, with the
+/// registers varied so the destination / size / source fields are each
+/// pinned.
 #[test]
-fn file_scope_a64_mops_match_gnu_as() {
+fn file_scope_a64_mops_assemble() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     let text = ".pushsection .t,\"ax\"\n\
@@ -959,10 +956,10 @@ fn file_scope_a64_mops_match_gnu_as() {
 /// A replacement sequence at file scope: `.subsection 1` holds the
 /// replacement, `.previous` returns, the `.org` pair equalizes the
 /// lengths, and a `.rept` count over labels of the main subsection
-/// resolves at layout. Bytes match GNU as for the same input: the main
-/// stream first, the subsection-1 content appended after.
+/// resolves at layout. The main stream comes first, the subsection-1
+/// content after it.
 #[test]
-fn file_scope_a64_subsection_org_rept_match_gnu_as() {
+fn file_scope_a64_subsection_org_rept_assemble() {
     use crate::c5::asm::AsmComments;
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::{materialize_asm_sections, prepare_file_asm_text};
@@ -1038,12 +1035,11 @@ fn a64_file_asm_sink(text: &str) -> AsmSectionSink {
 
 /// A `.if` over a label difference guarding a `.error` is valued after
 /// layout: the branches emit no bytes, so the layout cannot depend on the
-/// outcome. Bytes are GNU as's for the same input, which reads the same
-/// difference at the `.if`. Covers both label spellings an exception
-/// vector table can use -- numeric labels through macro parameters, and
-/// `\@`-unique labels -- and an `.else` arm.
+/// outcome. Covers both label spellings an exception vector table can use
+/// -- numeric labels through macro parameters, and `\@`-unique labels --
+/// and an `.else` arm.
 #[test]
-fn file_scope_a64_deferred_if_matches_gnu_as() {
+fn file_scope_a64_deferred_if_assembles() {
     let text = ".macro check_preamble_length start, end\n\
                 .if ((\\end-\\start) != (2 * 4))\n\
                 .error \"vector preamble length mismatch\"\n\
@@ -1105,9 +1101,8 @@ fn file_scope_a64_deferred_if_reports_a_failed_guard() {
 /// symbols, not only a symbol with a constant addend: a label difference
 /// in the addend folds against the layout and the symbol keeps the
 /// relocation, as a branch to one slot of a vector table is written.
-/// Words and relocations measured with GNU as 2.46.1 for the same source.
 #[test]
-fn file_scope_a64_operand_symbol_expressions_match_gnu_as() {
+fn file_scope_a64_operand_symbol_expressions_assemble() {
     let text = ".text\n1:\nnop\nnop\n2:\nb vector_base + (2b - 1b + (2 * 4))\n\
                 adr x0, sym + (2b - 1b)\nadrp x1, sym + (2b - 1b)\n\
                 add x1, x1, :lo12:(sym + (2b - 1b))\ncbz x2, sym + (2b - 1b)\n";
@@ -1144,9 +1139,9 @@ fn file_scope_a64_operand_symbol_expressions_match_gnu_as() {
 }
 
 /// A `.rept` count and a `.fill` count are expressions over the layout,
-/// the location counter included. Bytes measured with GNU as 2.46.1.
+/// the location counter included.
 #[test]
-fn file_scope_a64_counts_over_the_layout_match_gnu_as() {
+fn file_scope_a64_counts_over_the_layout_assemble() {
     let text = ".text\na:\nnop\nnop\nb:\n.rept (b - a) / 4\nnop\n.endr\n\
                 .fill b + 20 - ., 1, 0xcc\n";
     let sec = a64_file_asm_section(text, ".text");
@@ -1168,14 +1163,13 @@ fn file_scope_a64_deferred_if_rejects_a_cross_section_difference() {
     assert!(err.contains("non-constant `.if` condition"), "{err}");
 }
 
-/// `ldr Rt, =value` deposits the value in the section's literal pool.
-/// The bytes are GNU as's for the same input: `.ltorg` flushes what has
-/// accumulated, identical requests share an entry, the entries land in
-/// width-ascending groups each aligned to its own width, a symbol entry
-/// takes an `R_AARCH64_ABS64`, and what no `.ltorg` flushed is deposited
-/// at the end of the section.
+/// `ldr Rt, =value` deposits the value in the section's literal pool:
+/// `.ltorg` flushes what has accumulated, identical requests share an
+/// entry, the entries land in width-ascending groups each aligned to its
+/// own width, a symbol entry takes an `R_AARCH64_ABS64`, and what no
+/// `.ltorg` flushed is deposited at the end of the section.
 #[test]
-fn file_scope_a64_literal_pool_matches_gnu_as() {
+fn file_scope_a64_literal_pool_assembles() {
     use crate::c5::asm::{AsmRelocKind, AsmSectionTarget};
     let text = ".text\n.globl f\nf:\n\
                 ldr x0, =some_sym\n\
@@ -1240,9 +1234,9 @@ fn file_scope_a64_literal_pool_matches_gnu_as() {
 
 /// A pool entry is shared by width and value, not by register class: the
 /// `d`/`x` and `s`/`w` requests of one value take one entry each, and a
-/// symbol addend distinguishes entries. Bytes are GNU as's.
+/// symbol addend distinguishes entries.
 #[test]
-fn file_scope_a64_literal_pool_widths_match_gnu_as() {
+fn file_scope_a64_literal_pool_widths_assemble() {
     let text = ".text\n.globl h\nh:\n\
                 ldr d2, =0x1111111122222222\n\
                 ldr x3, =0x1111111122222222\n\
@@ -1283,7 +1277,7 @@ fn file_scope_a64_literal_pool_widths_match_gnu_as() {
 /// pads to it: the 4-, 8- and 16-byte cases take alignment 4, 8 and 16,
 /// and a `q` entry zero-extends its 64-bit value.
 #[test]
-fn file_scope_a64_literal_pool_alignment_matches_gnu_as() {
+fn file_scope_a64_literal_pool_alignment_assembles() {
     for (reg, value, align, want) in [
         (
             "w0",
@@ -1318,7 +1312,7 @@ fn file_scope_a64_literal_pool_alignment_matches_gnu_as() {
 /// Every LDR (literal) destination view encodes with the same-section
 /// target folded into the 19-bit displacement.
 #[test]
-fn file_scope_a64_ldr_literal_views_match_gnu_as() {
+fn file_scope_a64_ldr_literal_views_assemble() {
     let text = ".section .lit,\"ax\",@progbits\nlit0:\n.word 1\n\
                 ldr w0, lit0\nldr x1, lit0\nldr s2, lit0\nldr d3, lit0\n\
                 ldr q4, lit0\nldrsw x5, lit0\n";
@@ -1566,6 +1560,7 @@ fn store_indexed_spilled_operands_precompute_address() {
         scale,
         value,
         kind,
+        &func,
         &alloc,
         frame,
         &scratch,
@@ -1814,6 +1809,7 @@ fn byte_indexed_access_is_unscaled() {
             scale,
             value,
             kind,
+            &func,
             &alloc,
             frame,
             &scratch,
@@ -1917,6 +1913,7 @@ fn word_index_widens_in_the_access() {
                 scale,
                 value,
                 kind,
+                &func,
                 &alloc,
                 frame,
                 &scratch,
@@ -1993,6 +1990,7 @@ fn fp_store_keeps_its_spilled_address_across_the_value_reload() {
             disp,
             value,
             kind,
+            &func,
             &alloc,
             frame,
             &ScratchPool::new(),
@@ -2381,6 +2379,7 @@ fn emit_forced_modulo(places: [Place; 3]) -> (bool, Vec<u32>) {
         places[0],
         lhs,
         rhs,
+        &func,
         &alloc,
         frame,
         &ScratchPool::new(),
@@ -2401,7 +2400,7 @@ fn sdiv_rd(words: &[u32]) -> u32 {
 /// The words `src`'s first division emits, its mark set by the test.
 fn div_words(src: &str, narrow: bool) -> Vec<u32> {
     let target = Target::LinuxAarch64;
-    let (func, mut alloc, v) = func_with(src, target, |i| {
+    let (mut func, alloc, v) = func_with(src, target, |i| {
         matches!(
             i,
             Inst::Binop {
@@ -2413,8 +2412,8 @@ fn div_words(src: &str, narrow: bool) -> Vec<u32> {
     let Inst::Binop { op, lhs, rhs, .. } = func.insts[v as usize] else {
         unreachable!()
     };
-    alloc.div32.resize(v as usize + 1, false);
-    alloc.div32[v as usize] = narrow;
+    func.div32.resize(v as usize + 1, false);
+    func.div32[v as usize] = narrow;
     let frame = compute_frame(&func, &alloc, target.abi(), target, 0);
     let mut code = CodeBuf::default();
     emit_binop(
@@ -2424,6 +2423,7 @@ fn div_words(src: &str, narrow: bool) -> Vec<u32> {
         place_of(&alloc, v),
         lhs,
         rhs,
+        &func,
         &alloc,
         frame,
         &ScratchPool::new(),
@@ -2515,6 +2515,7 @@ fn x19_taken_without_its_save_is_refused() {
         Place::Spill(2),
         lhs,
         rhs,
+        &func,
         &alloc,
         frame,
         &ScratchPool::new(),

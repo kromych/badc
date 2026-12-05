@@ -616,6 +616,17 @@ impl Program {
         self.tls_data.len() + self.tls_zero_fill_len
     }
 
+    /// Name a shared library `path` the JIT opens when it loads the program,
+    /// so the names it exports resolve in the process.
+    pub fn add_runtime_dylib(&mut self, name: String, path: String) {
+        self.dylibs.push(DylibSpec {
+            name,
+            path,
+            bindings: Vec::new(),
+            own_header: false,
+        });
+    }
+
     /// Move the objects the parser placed in the zero region past `data`, on
     /// the region's alignment, as the image's zero-filled storage.
     pub(crate) fn place_zero_region(&mut self, region: crate::c5::layout::ZeroRegion) {
@@ -1152,7 +1163,7 @@ mod data_offset_tests {
         sym.name = alloc::string::String::from("g");
         p.symbols = alloc::vec![sym];
         let with_imm = |off: i64| crate::c5::ir::FunctionSsa {
-            insts: alloc::vec![crate::c5::ir::Inst::ImmData(off)],
+            insts: alloc::vec![crate::c5::ir::Inst::ImmData(off)].into(),
             ..Default::default()
         };
         p.synthetic_ssa_funcs = alloc::vec![with_imm(88)];
@@ -1239,7 +1250,7 @@ mod data_offset_tests {
     fn a_body_drops_its_references_to_a_dropped_object() {
         use crate::c5::ir::{FunctionSsa, Inst, LabelDataReloc};
         let mut f = FunctionSsa {
-            insts: alloc::vec![Inst::ImmData(88), Inst::ImmData(96)],
+            insts: alloc::vec![Inst::ImmData(88), Inst::ImmData(96)].into(),
             label_data_relocs: alloc::vec![LabelDataReloc {
                 data_offset: 104,
                 block: 0,

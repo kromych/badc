@@ -12,6 +12,7 @@ fuzzing, the benchmarks, CI, and the checks to run before a push.
 * [Coverage](#coverage)
 * [Fuzzing](#fuzzing)
   * [csmith](#csmith)
+  * [Generated shapes](#generated-shapes)
   * [Reducing a case](#reducing-a-case)
   * [Assembler encodings](#assembler-encodings)
 * [Benchmarks](#benchmarks)
@@ -40,8 +41,10 @@ CI and the local gate run the tests this way.
 A release build, `cargo test --release --features full`, adds a few tests that
 are too slow in a debug build: calls with large stack-argument areas, and the
 checks that the front end's cost grows linearly with input size. A debug build
-checks the `debug_assert!` invariants, which a release build skips, so run
-both.
+checks the `debug_assert!` invariants and the register allocation of every
+function it compiles (`check_allocation`), which a release build skips, so run
+both. A release build with the `codegen_test` feature runs the allocation check
+under `BADC_VERIFY_ALLOC=1`.
 
 The fixture suites build and run their fixtures on one pool of worker threads
 shared by every suite running at the same time. The pool has half as many
@@ -64,7 +67,7 @@ blocks, and in `src/c5/tests/`, one module per subject. The main modules:
 | `programs` | fixtures from `tests/fixtures/c/` run in the interpreter with pointer tracking on, checked by exit code |
 | `intrinsics` | `argv`, environment variables and writes to the standard streams, in the interpreter |
 | `pointer_tracking` | the interpreter's allocation checks |
-| `native`, `native_elf`, `native_elf_x64`, `native_pe_x64`, `native_pe_arm64` | fixtures compiled for one target, run at `-O0` and at `-O`, checked by exit code |
+| `native`, `native_elf`, `native_elf_x64`, `native_pe_x64`, `native_pe_arm64` | fixtures compiled for one target, run at `-O0` and at `-O`, and at both again the way an outsized function compiles -- values and phis spilled ahead of the register coloring, stack slots colored by spans (`fixture_parity_with_values_crowded_out`) -- checked by exit code |
 | `jit` | the same fixtures through the in-process JIT |
 | `linker`, `relocatable` | linking objects, and merging them with `-r` |
 | `reloc_golden` | the bytes and relocations of each fixture's object, pinned by digest |
@@ -77,8 +80,12 @@ macOS, `native_elf` on Linux ARM64, `native_elf_x64` on Linux x86-64,
 on Linux, macOS ARM64, and Windows x64 and ARM64, where it runs the PE tables
 less the fixtures `src/c5/tests/jit.rs` lists. The two PE modules also run under Wine with
 `BADC_RUN_WINE=1`. The expected exit codes are in
-`src/c5/tests/fixture_tables.rs`; each was measured from gcc and clang builds
-of the fixture.
+`src/c5/tests/fixture_manifest.rs`, one row a fixture, which
+`tests/cli_fixture_smoke.rs` includes as well; each was measured from gcc and
+clang builds of the fixture, and a negative one is the signal that ends the
+program. A row names the runners it stays off with a reason, and the runners
+it has not been run on; `src/c5/tests/fixture_tables.rs` derives each
+runner's table and pins how many rows each has not run.
 
 The `tests/cli_*.rs` suites run the `badc` binary: fixtures built through the
 driver, the assembler, the linker, `-M` dependency output, `-g` options and
@@ -198,6 +205,45 @@ kept as an asset of the `fuzz-cases-v1` release with its reduction beside it,
 and names the csmith version, since a seed reproduces only with the same
 generator. A run with no new signature files nothing; the job summary has the
 counts either way.
+
+### Generated shapes
+
+```sh
+python3 scripts/shape_fuzz.py --count 50 --keep shapes
+```
+
+csmith emits no designated initializer, no floating point, no `__int128`, no
+variable-length array, no `switch`, and nothing that crosses a compiler
+boundary. `scripts/shape_fuzz.py` has a generator for each: a program is a
+function of the generator's name and a seed, the reference compiler and
+`badc -O0` and `badc -O` build it, and what the three print is compared. The
+`calls` generator builds a callee and a caller with each compiler in turn and
+links every pairing with badc. Where a generator cannot rule out undefined
+behavior by construction, the reference build traps on it and the program is
+skipped.
+
+The `mutated` generator takes another generator's program and cuts it short
+or drops, repeats, swaps and replaces tokens. Nothing is compared: `badc -c`
+at `-O0` and `-O` has to end each with a diagnostic or an object, and a
+panic, an internal compiler error, a signal or a timeout fails the seed.
+
+The `assembly` generator hands another generator's program to the reference
+compiler for its `-S` output (`-O1 -fPIE`; for clang also `-fno-addrsig
+-falign-functions=16`, which keep it to directives GNU as has). The
+reference assembles and links that file, `badc` assembles and links it, and
+what the two programs print is compared. A statement `badc` refuses as
+unsupported skips the seed; a link error or a different output fails it. It
+runs on ELF hosts.
+
+| option | effect |
+|---|---|
+| `--only <generator>` | run one generator; repeatable |
+| `--seed N`, `--count N` | the first seed and the seeds per generator |
+| `--cc <compiler>` | the reference; by default `clang`, else `gcc`, else `cc` |
+| `--keep <dir>` | save the programs that differ |
+
+The local gate runs 20 seeds of each on the Linux and macOS lanes, and the
+daily fuzz workflow 200 from a seed that follows the run number.
 
 ### Reducing a case
 

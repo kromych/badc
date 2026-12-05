@@ -121,7 +121,7 @@ Disassembly of section .text:
                	fneg	v2.2s, v2.2s
                	fneg	v2.2s, v2.2s
                	fadd	v2.2s, v2.2s, v2.2s
-               	mov	s3, v2.s[0]
+               	fmov	s3, s2
                	fmov	s4, #3.00000000
                	fcmp	s3, s4
                	b.ne	<addr>
@@ -141,7 +141,7 @@ Disassembly of section .text:
                	fadd	v2.2s, v0.2s, v1.2s
                	stur	d2, [x29, #-0x30]
                	ldr	d2, [x0]
-               	mov	s3, v2.s[0]
+               	fmov	s3, s2
                	mov	s2, v2.s[1]
                	fadd	s2, s3, s2
                	fmov	d3, d2
@@ -163,7 +163,7 @@ Disassembly of section .text:
                	fadd	v2.2s, v0.2s, v1.2s
                	stur	d2, [x29, #-0x30]
                	ldr	d2, [x1]
-               	mov	s3, v2.s[0]
+               	fmov	s3, s2
                	mov	s2, v2.s[1]
                	fadd	s2, s3, s2
                	fmov	d3, d2

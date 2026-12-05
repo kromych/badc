@@ -15,9 +15,15 @@ pub(crate) fn split_leading_labels(s: &str) -> (alloc::vec::Vec<&str>, &str) {
     loop {
         let rest = s[end..].trim_start();
         let off = s.len() - rest.len();
-        let name = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'))
-            .unwrap_or(rest.len());
+        let name = if rest.starts_with('"') {
+            match scan_quoted_symbol(rest) {
+                Some((_, len)) => len,
+                None => break,
+            }
+        } else {
+            rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'))
+                .unwrap_or(rest.len())
+        };
         if name == 0 || !rest[name..].starts_with(':') {
             break;
         }
@@ -34,7 +40,7 @@ pub(crate) fn split_leading_labels(s: &str) -> (alloc::vec::Vec<&str>, &str) {
 }
 
 /// Label numbers at and above this mark are interned named labels
-/// (`name:` definitions); below it, GNU-as numeric locals (`1:`).
+/// (`name:` definitions); below it, numeric local labels (`1:`).
 pub(crate) const NAMED_LABEL_BASE: u32 = 1 << 31;
 
 /// Peel one leading label definition off a statement, returning the label
@@ -106,6 +112,10 @@ pub(crate) fn number_local_labels_apart(text: &str) -> Option<alloc::string::Str
     // A reference may name a number no definition carries; stay above it too.
     let mut i = 0;
     while i < b.len() {
+        if b[i] == b'"' {
+            i = quoted_run(b, i).0;
+            continue;
+        }
         let start = i;
         while i < b.len() && ident(b[i]) {
             i += 1;
@@ -132,20 +142,20 @@ pub(crate) fn number_local_labels_apart(text: &str) -> Option<alloc::string::Str
     }
     let mut seen: BTreeMap<u32, usize> = BTreeMap::new();
     let mut out: alloc::vec::Vec<u8> = alloc::vec::Vec::with_capacity(text.len() + 16);
-    let (mut i, mut stmt_start, mut quoted) = (0usize, true, false);
+    let (mut i, mut stmt_start) = (0usize, true);
     while i < b.len() {
         let c = b[i];
-        if quoted || !ident(c) {
+        if c == b'"' {
+            let end = quoted_run(b, i).0;
+            out.extend_from_slice(&b[i..end]);
+            i = end;
+            stmt_start = false;
+            continue;
+        }
+        if !ident(c) {
             out.push(c);
             i += 1;
-            if quoted {
-                // A string ends at its quote, or at the line, as a statement does.
-                quoted = !matches!(c, b'"' | b'\n');
-                stmt_start = c == b'\n';
-            } else {
-                quoted = c == b'"';
-                stmt_start = matches!(c, b'\n' | b';') || (stmt_start && c.is_ascii_whitespace());
-            }
+            stmt_start = matches!(c, b'\n' | b';') || (stmt_start && c.is_ascii_whitespace());
             continue;
         }
         let start = i;
@@ -232,22 +242,25 @@ pub(crate) fn split_asm_statements(text: &str) -> alloc::vec::Vec<&str> {
 pub(crate) fn split_asm_statement_lines(text: &str) -> alloc::vec::Vec<(u32, &str)> {
     let b = text.as_bytes();
     let mut out = alloc::vec::Vec::new();
-    let (mut start, mut quoted, mut line) = (0usize, false, 1u32);
-    for (i, &c) in b.iter().enumerate() {
-        match c {
-            b'"' => quoted = !quoted,
+    let (mut start, mut line, mut i) = (0usize, 1u32, 0usize);
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i = quoted_run(b, i).0;
+                continue;
+            }
             b'\n' => {
                 out.push((line, &text[start..i]));
                 start = i + 1;
-                quoted = false;
                 line += 1;
             }
-            b';' if !quoted => {
+            b';' => {
                 out.push((line, &text[start..i]));
                 start = i + 1;
             }
             _ => {}
         }
+        i += 1;
     }
     out.push((line, &text[start..]));
     out
@@ -269,6 +282,12 @@ pub(crate) fn split_first_token(s: &str) -> (&str, &str) {
 /// operand's `seg:` or a far branch's `$sel:$off`) leaves whitespace or a
 /// sigil in the preceding text, which is not a valid label name.
 pub(crate) fn peel_leading_label(stmt: &str) -> Option<(&str, &str)> {
+    if stmt.starts_with('"') {
+        let (_, len) = scan_quoted_symbol(stmt)?;
+        let after = stmt[len..].trim_start();
+        let rest = after.strip_prefix(':')?;
+        return Some((&stmt[..len], rest.trim_start()));
+    }
     let colon = stmt.find(':')?;
     // Whitespace may separate the label from its colon (`0 :`).
     let name = stmt[..colon].trim_end();
@@ -286,6 +305,158 @@ pub(crate) fn is_asm_symbol_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$'))
+}
+
+/// A symbol name in double quotes at the start of `s`, a quote in it spelled
+/// `\"`: the name with a backslash taking the character after it, and the
+/// byte length with both quotes. An empty name, or one running past the
+/// line, is not a name.
+pub(crate) fn scan_quoted_symbol(s: &str) -> Option<(alloc::string::String, usize)> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'"') {
+        return None;
+    }
+    let mut out = alloc::vec::Vec::new();
+    let mut i = 1usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                if out.is_empty() {
+                    return None;
+                }
+                let name = alloc::string::String::from_utf8(out).ok()?;
+                return Some((name, i + 1));
+            }
+            b'\n' => return None,
+            b'\\' => {
+                i += 1;
+                let c = *b.get(i)?;
+                if c == b'\n' {
+                    return None;
+                }
+                out.push(c);
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+/// A bare or double-quoted symbol name, without its quotes.
+pub(crate) fn parse_asm_symbol(s: &str) -> Option<alloc::string::String> {
+    if s.starts_with('"') {
+        let (name, len) = scan_quoted_symbol(s)?;
+        (len == s.len()).then_some(name)
+    } else if is_asm_symbol_name(s) {
+        Some(alloc::string::String::from(s))
+    } else {
+        None
+    }
+}
+
+/// A symbol name as the assembler reads it back: bare when it is a bare
+/// name, else in double quotes with `"` and `\\` escaped.
+pub(crate) fn format_asm_symbol(name: &str) -> alloc::string::String {
+    if is_asm_symbol_name(name) {
+        return alloc::string::String::from(name);
+    }
+    let mut out = alloc::string::String::with_capacity(name.len() + 2);
+    out.push('"');
+    for ch in name.chars() {
+        if matches!(ch, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+/// The double-quoted run at `b[start]`: the index past it, and whether its
+/// closing quote ends it. A run is a `.ascii` / `.asciz` / `.string` operand,
+/// whose bytes are data, a quoted symbol name, which names one symbol, or a
+/// quoted macro argument; the scans of the text around it do not read its
+/// contents as labels, symbols, separators or comments. A backslash takes
+/// the byte after it, and no run spans a line.
+pub(crate) fn quoted_run(b: &[u8], start: usize) -> (usize, bool) {
+    let mut i = start + 1;
+    while i < b.len() {
+        match b[i] {
+            b'"' => return (i + 1, true),
+            b'\n' => break,
+            b'\\' if b.get(i + 1).is_some_and(|&c| c != b'\n') => i += 2,
+            _ => i += 1,
+        }
+    }
+    (i, false)
+}
+
+/// The runs of `text` in order, each with whether it is a double-quoted run
+/// ([`quoted_run`]) or the text between two.
+pub(crate) fn asm_text_runs(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let b = text.as_bytes();
+    let mut i = 0;
+    core::iter::from_fn(move || {
+        let start = i;
+        let quoted = *b.get(i)? == b'"';
+        i = if quoted {
+            quoted_run(b, i).0
+        } else {
+            text[i..].find('"').map_or(b.len(), |p| i + p)
+        };
+        Some((&text[start..i], quoted))
+    })
+}
+
+/// The first `needle` in `s` outside double-quoted runs.
+pub(crate) fn find_unquoted_byte(s: &str, needle: u8) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => i = quoted_run(b, i).0,
+            c if c == needle => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// `s` split on the commas outside double-quoted runs.
+pub(crate) fn split_unquoted_commas(s: &str) -> alloc::vec::Vec<&str> {
+    let b = s.as_bytes();
+    let mut out = alloc::vec::Vec::new();
+    let (mut start, mut i) = (0usize, 0usize);
+    while i < b.len() {
+        match b[i] {
+            b'"' => i = quoted_run(b, i).0,
+            b',' => {
+                out.push(&s[start..i]);
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// A `symbol, rest` directive argument split at the comma after the symbol,
+/// which in double quotes may hold commas of its own; both parts trimmed.
+pub(crate) fn split_sym_comma(s: &str) -> Option<(&str, &str)> {
+    let t = s.trim();
+    let sym_end = if t.starts_with('"') {
+        scan_quoted_symbol(t)?.1
+    } else {
+        t.find(',')?
+    };
+    let rest = t[sym_end..].trim_start().strip_prefix(',')?.trim();
+    Some((t[..sym_end].trim(), rest))
 }
 
 /// A `.set` value written as a symbol at a byte offset (`sym`, `sym + 8`,
@@ -367,6 +538,10 @@ fn scan_local_label_tokens(text: &str) -> alloc::vec::Vec<LocalLabelTok<'_>> {
     let mut out = alloc::vec::Vec::new();
     let mut i = 0;
     while i < n {
+        if b[i] == b'"' {
+            i = quoted_run(b, i).0;
+            continue;
+        }
         if !b[i].is_ascii_digit() {
             i += 1;
             continue;
@@ -486,9 +661,8 @@ pub(crate) fn rewrite_multidef_local_labels(text: &str) -> Option<alloc::string:
 /// as statement separators, and never strip inside a string literal. They
 /// differ in the line-comment characters:
 ///
-/// * x86-64: `#` and `//` start a comment anywhere in a line. GNU as rejects
-///   `//` as junk after an operand, so no valid template gives it another
-///   meaning.
+/// * x86-64: `#` and `//` start a comment anywhere in a line. `//` is not
+///   valid after an operand, so no valid template gives it another meaning.
 /// * aarch64: `//` starts a comment anywhere. `#` prefixes an immediate
 ///   (`mov x0, #1`) and starts a comment only as the first token of a
 ///   statement, which is where the `#`-prefixed line markers appear.
@@ -526,11 +700,7 @@ pub(crate) fn strip_asm_comments(text: &str, syntax: AsmComments) -> Option<allo
         let c = b[i];
         if c == b'"' {
             let start = i;
-            i += 1;
-            while i < b.len() && b[i] != b'"' {
-                i += if b[i] == b'\\' { 2 } else { 1 };
-            }
-            i = b.len().min(i + 1);
+            i = quoted_run(b, i).0;
             out.push_str(&text[start..i]);
             at_stmt_start = false;
             in_label_prefix = false;
@@ -683,7 +853,11 @@ pub(crate) fn subst_asm_idents_text(
     let mut out = alloc::string::String::with_capacity(text.len());
     let mut i = 0;
     while i < b.len() {
-        if ident_start(b[i]) {
+        if b[i] == b'"' {
+            let start = i;
+            i = quoted_run(b, i).0;
+            out.push_str(&text[start..i]);
+        } else if ident_start(b[i]) {
             let start = i;
             while i < b.len() && ident(b[i]) {
                 i += 1;
@@ -774,7 +948,8 @@ mod asm_comment_tests {
     }
 
     /// `//` is a line comment on both targets: it is aarch64's comment
-    /// character, and GNU as rejects it on x86-64 so no template relies on it.
+    /// character, and on x86-64 it is not valid after an operand, so no
+    /// template relies on it.
     #[test]
     fn slash_slash_is_a_line_comment() {
         assert_eq!(a64("mov x0, x1 // tail"), "mov x0, x1 ");
@@ -835,7 +1010,7 @@ mod asm_noop_tests {
             clobber_regs: 0x8,
             clobber_fp_regs: 0,
             clobber_memory: true,
-            volatile: true,
+            basic: false,
         }
     }
 

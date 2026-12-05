@@ -7,12 +7,12 @@
 use super::import_slots::PREFIX;
 use super::link::{Supplier, supplier};
 use super::object::{
-    NativeMachine, NativeObject, NativeReloc, NativeSymSection, NativeSymbol, STT_FUNC, STT_NOTYPE,
-    STT_OBJECT, STT_SECTION, STV_HIDDEN, SharedLibrary,
+    NativeMachine, NativeObject, NativeReloc, NativeSymSection, NativeSymbol, SharedLibrary,
 };
 use crate::c5::codegen::{A64Exit, A64Step, PrologueStep, UnwindSteps};
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
+use crate::c5::object::elf_abi::{STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION, STV_HIDDEN};
 use crate::c5::object::elf_reloc_types::{
     R_AARCH64_ABS64, R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26,
     R_AARCH64_JUMP26, R_AARCH64_LDST64_ABS_LO12_NC, R_PE_ADDR32NB, R_X86_64_64, R_X86_64_PC32,

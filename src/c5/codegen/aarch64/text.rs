@@ -422,6 +422,9 @@ mod print {
             Opnd::Lsl(n) => {
                 let _ = write!(out, "lsl #{n}");
             }
+            Opnd::Msl(n) => {
+                let _ = write!(out, "msl #{n}");
+            }
             Opnd::Shift { kind, amount } => {
                 let _ = write!(out, "{} #{amount}", SHIFTS[usize::from(kind & 3)]);
             }

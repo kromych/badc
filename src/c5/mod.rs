@@ -4,35 +4,35 @@ mod aarch64_sve;
 mod asm;
 mod ast;
 mod attr;
-mod codegen;
-mod compiler;
+pub(crate) mod codegen;
+pub(crate) mod compiler;
 mod depfile;
 pub mod diag;
 mod error;
 pub(crate) mod headers;
 mod host;
 mod ident;
-mod ir;
+pub(crate) mod ir;
 mod irgen;
-mod layout;
+pub(crate) mod layout;
 mod lexer;
 #[cfg(feature = "linker")]
 mod linker;
 mod mach_o_name;
 mod ms_intrinsic;
 mod object;
-mod op;
+pub(crate) mod op;
 #[cfg(feature = "std")]
 mod output_file;
-mod preprocessor;
-mod program;
+pub(crate) mod preprocessor;
+pub(crate) mod program;
 #[cfg(feature = "linker")]
 mod runtime;
 mod segment_pragma;
 mod simd;
 mod softfp;
-mod symbol;
-mod token;
+pub(crate) mod symbol;
+pub(crate) mod token;
 mod vm;
 mod x86_isa;
 mod x86_simd;
@@ -44,6 +44,8 @@ mod tests;
 // re-exports that aren't reached from `main.rs` (only from tests, which
 // resolve through the inner module path) -- they are still part of the
 // intended public API.
+pub(crate) use ast::expr_depth_limit;
+pub use ast::fit_expr_depth_to_stack;
 pub use object::elf_class::ElfClass;
 #[cfg(feature = "native-emit")]
 pub use object::pe_rsrc::is_res as is_resource_file;
@@ -87,32 +89,33 @@ pub use output_file::write_output_file;
 
 #[cfg(feature = "linker")]
 pub use codegen::jit_run_with_sources;
+pub use codegen::{AllocationStats, allocation_stats};
 #[cfg(all(feature = "linker", feature = "std"))]
 #[allow(unused_imports)]
 pub use linker::{
-    ArchiveInclusion, DataImportSlots, ExportForm, ImageOptions, LdsEmit, LdsObject, LdsOptions,
-    LdsResult, LinkOptions, LinkerScript, MergedNative, MergedSymbol, NativeMachine, NativeObject,
-    NativeReloc, NativeSymSection, NativeSymbol, OnDemandSources, OrphanHandling,
-    PendingImportReloc, PltTrampoline, Preemption, SectionContribution, SectionMap, SharedLibrary,
-    TargetCLibrary, ZKeyword, ZKeywords, ZSupport, copy_candidates, delay_load_root,
-    detect_binary_format, emit_aarch64_plt, emit_plt_for, emit_x86_64_plt, import_libraries,
-    is_arm64x_native_member, is_coff_import_member, is_coff_object, is_elf_object, is_mach_o_dylib,
-    is_mach_o_fat, is_mach_o_object, is_native_object, is_pe_dll, is_tbd, library_bindings,
-    link_native_objects, link_native_objects_with, link_native_objects_with_options,
-    link_native_objects_with_shared_libs, link_resolves_symbol, link_with_script,
-    mach_o_archive_symbols, mach_o_fat_slice, module_definition, parse_import_member,
-    parse_lds_object, parse_linker_script, parse_mach_o_dylib, parse_mach_o_loader,
-    parse_native_elf, parse_native_mach_o, parse_native_object, parse_native_object_for,
-    parse_pe_dll, parse_shared_library, parse_tbd, parse_z_keyword, pe_link_supplies_tls_support,
-    render_link_map, resolve_exec_stack, traditional_imports, write_executable_elf64,
-    write_import_library, write_native_image_and_pdb, write_native_image_from_merged,
-    write_native_image_from_merged_ex,
+    ArchiveInclusion, DataImportSlots, EtRel, ExportForm, ImageOptions, LdsEmit, LdsObject,
+    LdsOptions, LdsResult, LinkOptions, LinkerScript, MergedNative, MergedSymbol, NativeMachine,
+    NativeObject, NativeReloc, NativeSymSection, NativeSymbol, OnDemandSources, OrphanHandling,
+    PendingImportReloc, PltTrampoline, Preemption, RelinkOptions, SectionContribution, SectionMap,
+    SharedInput, SharedLibrary, TargetCLibrary, ZKeyword, ZKeywords, ZSupport, copy_candidates,
+    delay_load_root, detect_binary_format, emit_aarch64_plt, emit_plt_for, emit_x86_64_plt,
+    import_libraries, is_arm64x_native_member, is_coff_import_member, is_coff_object,
+    is_elf_object, is_mach_o_dylib, is_mach_o_fat, is_mach_o_object, is_native_object, is_pe_dll,
+    is_tbd, library_bindings, link_native_objects, link_native_objects_with,
+    link_native_objects_with_options, link_native_objects_with_shared_libs, link_relocatable,
+    link_resolves_symbol, link_with_script, mach_o_archive_symbols, mach_o_fat_slice,
+    module_definition, parse_et_rel, parse_import_member, parse_lds_object, parse_linker_script,
+    parse_mach_o_dylib, parse_mach_o_loader, parse_native_elf, parse_native_mach_o,
+    parse_native_object, parse_native_object_for, parse_pe_dll, parse_shared_library, parse_tbd,
+    parse_z_keyword, pe_link_supplies_tls_support, render_link_map, resolve_exec_stack,
+    traditional_imports, write_executable_elf64, write_import_library, write_native_image_and_pdb,
+    write_native_image_from_merged, write_native_image_from_merged_ex,
 };
 #[cfg(feature = "linker")]
 #[allow(unused_imports)]
 pub use linker::{
     ArchiveMember, IndexedArchive, elf_archive_symbols, is_arm64x_archive, read_archive,
-    write_archive,
+    rescan_members, write_archive,
 };
 #[cfg(all(feature = "linker", feature = "std"))]
 #[allow(unused_imports)]
@@ -127,6 +130,21 @@ pub use runtime::{embedded_compiler_rt, embedded_libc, embedded_runtime, embedde
 #[cfg(feature = "linker")]
 pub use symbol::Linkage;
 
+/// `len` zero bytes, their pages untouched, or `None` where the allocation
+/// fails: `vec![0; len]` ends the process there.
+pub(crate) fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
+    if len == 0 {
+        return Some(alloc::vec::Vec::new());
+    }
+    let layout = core::alloc::Layout::array::<u8>(len).ok()?;
+    // SAFETY: the layout's size is not zero, a null result is checked, and
+    // the vector takes zero bytes with the capacity they were allocated at.
+    unsafe {
+        let bytes = alloc::alloc::alloc_zeroed(layout);
+        (!bytes.is_null()).then(|| alloc::vec::Vec::from_raw_parts(bytes, len, len))
+    }
+}
+
 /// Base offset that separates the code address space from the data /
 /// stack address spaces. Function-pointer values seen by user code are
 /// `CODE_BASE + text_pc`; return addresses pushed by Jsr/Jsri/bootstrap
@@ -137,3 +155,7 @@ pub use symbol::Linkage;
 /// Picked well above `STACK_BASE` (0x1000_0000) so a runaway data segment
 /// can't accidentally collide with code addresses.
 pub(crate) const CODE_BASE: usize = 0x2000_0000;
+
+/// The bytes above [`CODE_BASE`] that code addresses take; no data object,
+/// heap block included, lies in them.
+pub(crate) const CODE_WINDOW: usize = 1 << 20;

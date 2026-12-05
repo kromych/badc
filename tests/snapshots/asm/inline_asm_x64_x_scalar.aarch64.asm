@@ -55,7 +55,7 @@ Disassembly of section .text:
                	fcmp	s0, s2
                	cset	x2, ne
                	add	x1, x1, x2
-               	mov	s0, v1.s[0]
+               	fmov	s0, s1
                	fmov	s2, #11.00000000
                	fcmp	s0, s2
                	b.ne	<addr>

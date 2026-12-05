@@ -23,6 +23,11 @@ pub struct DeclSpelling {
     /// C99 6.7.5.1p1 takes from the outermost derivation.
     pub outer_const: bool,
     pub outer_restrict: bool,
+    /// Non-zero `N` from `__attribute__((address_space(N)))` and the
+    /// pointer derivation level it qualifies (0 for the base type), for
+    /// DWARF `DW_AT_address_class`.
+    pub addr_space: u32,
+    pub addr_space_level: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -78,6 +83,10 @@ pub(crate) struct Symbol {
     /// caller whose last statement is the call does not fall off its
     /// end.
     pub is_noreturn: bool,
+
+    /// A function declared `__attribute__((returns_twice))`: a call to it
+    /// marks the caller as a call to `setjmp` does.
+    pub is_returns_twice: bool,
 
     /// Set on a `Token::Glo` symbol declared with the
     /// `_Thread_local` storage class (C11). Drives the TLS
@@ -289,6 +298,16 @@ pub(crate) struct Symbol {
     /// `None` for every other object shape (non-const, volatile,
     /// aggregate, pointer, missing or non-constant initializer).
     pub const_object_value: Option<ConstObjectValue>,
+
+    /// True for a C23 6.7.1 `constexpr` object (or a CTFE `constexpr`
+    /// function). Unlike ordinary `const`, a `constexpr` object folds
+    /// unconditionally in every constant-expression context.
+    pub is_constexpr: bool,
+
+    /// Offset in `Compiler::data` of the staged constant initializer bytes
+    /// for a block-scope automatic `constexpr` aggregate or array, so
+    /// compile-time member/element reads fold without static storage.
+    pub constexpr_image_offset: Option<usize>,
 
     /// True for a file-scope array whose element type is `const`-qualified
     /// (`static const T x[]`). Its elements -- and their members -- cannot
@@ -625,6 +644,8 @@ scoped_binding! {
     is_global_register: bool,
     asm_name: Option<String>,
     const_object_value: Option<ConstObjectValue>,
+    is_constexpr: bool,
+    constexpr_image_offset: Option<usize>,
     entity_record: Option<u32>,
     is_function_type: bool,
     is_void_typedef: bool,
@@ -917,6 +938,18 @@ impl Symbol {
         self.asm_name.as_deref().unwrap_or(&self.name)
     }
 
+    /// Whether a call may return more than once into the caller's frame:
+    /// the function is declared `returns_twice`, or its C name or `asm`
+    /// label is one `returns_twice_fn_name` lists.
+    pub(crate) fn is_returns_twice_callee(&self) -> bool {
+        self.is_returns_twice
+            || crate::c5::ir::returns_twice_fn_name(&self.name)
+            || self
+                .asm_name
+                .as_deref()
+                .is_some_and(crate::c5::ir::returns_twice_fn_name)
+    }
+
     /// Assembler name of the definition this unit emits. Equals
     /// [`Self::link_name`] except for an inline definition, whose body is
     /// private to the unit while the identifier stays an external
@@ -998,6 +1031,7 @@ impl crate::c5::layout::DataOffsets for Symbol {
             fn_type: _,
             binding_slot: _,
             is_noreturn: _,
+            is_returns_twice: _,
             is_thread_local,
             asm_register: _,
             is_global_register: _,
@@ -1034,6 +1068,8 @@ impl crate::c5::layout::DataOffsets for Symbol {
             is_zero_len_array: _,
             is_const_qualified: _,
             const_object_value: _,
+            is_constexpr: _,
+            constexpr_image_offset: _,
             storage_is_const: _,
             has_initializer: _,
             implicit_zero: _,

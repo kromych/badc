@@ -4,8 +4,8 @@
 //! materialization -- the three image writers, the linker, and the JIT --
 //! rewrites the same two fields: an `adrp` carrying the signed page delta
 //! and a second instruction carrying the in-page offset. The field
-//! layouts come from [`super::encode`], which is byte-verified against a
-//! reference assembler, so a fix there reaches every consumer.
+//! layouts come from [`super::encode`], so a fix there reaches every
+//! consumer.
 //!
 //! The two fields are relocated independently: the ABI lets one `adrp`
 //! serve any number of in-page references, and lets an in-page reference
@@ -617,7 +617,7 @@ mod tests {
     /// assembly: group `n` over `16 * (n + 1)` bits for both signs, which
     /// for a signed group is one bit tighter than the link's rule.
     #[test]
-    fn movw_assembly_ranges_match_gnu_as() {
+    fn movw_assembly_ranges_assemble() {
         assert!(movw_fits(0x7fff, 16, true));
         assert!(!movw_fits(0x8000, 16, true));
         assert!(movw_fits(-0x8000, 16, true));

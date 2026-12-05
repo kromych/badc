@@ -3,7 +3,8 @@
 //! through a general register as an integer of its width; any other
 //! floating-point value a function computes is refused.
 
-use crate::c5::codegen::ssa::reg_alloc::{compute_use_counts, produces_fp_result};
+use crate::c5::codegen::ssa::operands::compute_use_counts;
+use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
 use crate::c5::ir::{FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
 use alloc::vec::Vec;
 

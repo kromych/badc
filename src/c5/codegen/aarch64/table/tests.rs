@@ -47,8 +47,89 @@ fn extend(option: u8, amount: u8) -> Opnd {
     Opnd::Extend { option, amount }
 }
 
+/// `movi` and `mvni` of 32-bit elements with the `msl` shift of 8 or 16;
+/// no other form has an encoding. The words are clang's assembler's.
+#[test]
+fn movi_and_mvni_take_the_msl_shift() {
+    let v = |num: u8, q: bool| Opnd::VecReg { num, size: 2, q };
+    for (mnem, ops, word) in [
+        (
+            "mvni",
+            [v(31, false), Opnd::Imm(0x7f), Opnd::Msl(16)],
+            0x2F03_D7FFu32,
+        ),
+        (
+            "movi",
+            [v(1, false), Opnd::Imm(2), Opnd::Msl(16)],
+            0x0F00_D441,
+        ),
+        (
+            "movi",
+            [v(2, true), Opnd::Imm(0xff), Opnd::Msl(8)],
+            0x4F07_C7E2,
+        ),
+        (
+            "mvni",
+            [v(30, true), Opnd::Imm(0x7f), Opnd::Msl(8)],
+            0x6F03_C7FE,
+        ),
+    ] {
+        assert_eq!(enc(mnem, &ops), word, "{mnem} {ops:?}");
+    }
+    assert!(encode("movi", &[v(1, false), Opnd::Imm(2), Opnd::Msl(24)]).is_err());
+    let halves = Opnd::VecReg {
+        num: 1,
+        size: 1,
+        q: false,
+    };
+    assert!(encode("movi", &[halves, Opnd::Imm(2), Opnd::Msl(8)]).is_err());
+}
+
+/// The scalar floating-point forms a compiler writes for a contracted
+/// multiply-add, a select, a chained comparison, a conversion by a power
+/// of two and a zeroed register. The words are clang's assembler's.
+#[test]
+fn scalar_fp_forms_a_compiler_writes_are_encoded() {
+    let d = |num: u8| Opnd::VReg { num, is_d: true };
+    let s = |num: u8| Opnd::VReg { num, is_d: false };
+    let (eq, mi, vs, lt) = (Opnd::Cond(0), Opnd::Cond(4), Opnd::Cond(6), Opnd::Cond(11));
+    for (mnem, ops, word) in [
+        ("fmadd", &[d(0), d(1), d(16), d(0)][..], 0x1F50_0020u32),
+        ("fmadd", &[s(3), s(4), s(5), s(6)], 0x1F05_1883),
+        ("fmsub", &[d(7), d(8), d(9), d(10)], 0x1F49_A907),
+        ("fnmadd", &[s(1), s(2), s(3), s(4)], 0x1F23_1041),
+        ("fnmsub", &[d(0), d(0), d(0), d(1)], 0x1F60_8400),
+        ("fcsel", &[d(1), d(1), d(0), eq], 0x1E60_0C21),
+        ("fcsel", &[s(9), s(10), s(11), lt], 0x1E2B_BD49),
+        ("fccmp", &[s(1), s(1), Opnd::Imm(0), eq], 0x1E21_0420),
+        ("fccmp", &[d(2), d(3), Opnd::Imm(4), mi], 0x1E63_4444),
+        ("fccmpe", &[d(2), d(3), Opnd::Imm(15), vs], 0x1E63_645F),
+        ("scvtf", &[s(0), w(0), Opnd::Imm(1)], 0x1E02_FC00),
+        ("scvtf", &[d(1), x(2), Opnd::Imm(33)], 0x9E42_7C41),
+        ("ucvtf", &[d(3), w(4), Opnd::Imm(32)], 0x1E43_8083),
+        ("ucvtf", &[s(5), x(6), Opnd::Imm(64)], 0x9E03_00C5),
+        ("fcvtzs", &[x(8), d(8), Opnd::Imm(2)], 0x9E58_F908),
+        ("fcvtzs", &[w(0), s(1), Opnd::Imm(32)], 0x1E18_8020),
+        ("fcvtzu", &[x(3), s(4), Opnd::Imm(64)], 0x9E19_0083),
+        ("fcvtzu", &[w(5), d(6), Opnd::Imm(1)], 0x1E59_FCC5),
+        ("movi", &[d(0), Opnd::Imm(0)], 0x2F00_E400),
+        (
+            "movi",
+            &[d(7), Opnd::Imm(0xff00_ff00_00ff_ff00u64 as i64)],
+            0x2F05_E4C7,
+        ),
+        ("movi", &[d(31), Opnd::Imm(-1)], 0x2F07_E7FF),
+    ] {
+        assert_eq!(enc(mnem, ops), word, "{mnem} {ops:?}");
+    }
+    assert!(encode("fmadd", &[d(0), s(1), d(2), d(3)]).is_err());
+    assert!(encode("scvtf", &[s(0), w(0), Opnd::Imm(33)]).is_err());
+    assert!(encode("fcvtzs", &[w(0), s(0), Opnd::Imm(33)]).is_err());
+    assert!(encode("movi", &[d(0), Opnd::Imm(0x12)]).is_err());
+}
+
 /// Register 31 written as `sp` selects the encoding that reads it as the
-/// stack pointer. Words match GNU as / clang for `aarch64-linux-gnu`.
+/// stack pointer.
 #[test]
 fn stack_pointer_operand_selects_the_extended_form() {
     // add/sub/adds/subs with a register source: the extended-register form
@@ -266,6 +347,595 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The compare-and-swap pair writes both registers of each pair: an even
+/// register and its successor, the successor in no field. The words are the
+/// assembler's.
+#[test]
+fn compare_and_swap_pairs_encode_as_the_assembler_does() {
+    let mem = |base: u8| Opnd::Mem {
+        base,
+        off: 0,
+        pre: false,
+    };
+    assert_eq!(enc("casp", &[x(0), x(1), x(2), x(3), mem(4)]), 0x4820_7C82);
+    let sp = Opnd::Mem {
+        base: 31,
+        off: 0,
+        pre: false,
+    };
+    assert_eq!(enc("caspal", &[w(6), w(7), w(8), w(9), sp]), 0x0866_FFE8);
+    assert!(encode("casp", &[x(1), x(2), x(4), x(5), mem(6)]).is_err());
+    assert!(encode("casp", &[x(0), x(2), x(4), x(5), mem(6)]).is_err());
+}
+
+/// The memory copy and set family (FEAT_MOPS): `[Xd]!`, `[Xs]!` and `Xn!`
+/// written back, the three registers distinct and none of the pointers or
+/// the size register 31, while a set's value may be xzr. The words are the
+/// assembler's.
+#[test]
+fn memory_copy_and_set_encode_as_the_assembler_does() {
+    let wb = |base: u8| Opnd::Mem {
+        base,
+        off: 0,
+        pre: true,
+    };
+    assert_eq!(enc("cpyfp", &[wb(1), wb(2), Opnd::RegWb(3)]), 0x1902_0461);
+    assert_eq!(enc("setp", &[wb(1), Opnd::RegWb(2), x(31)]), 0x19DF_0441);
+    assert_eq!(enc("cpyfen", &[wb(4), wb(5), Opnd::RegWb(6)]), 0x1985_C4C4);
+    assert!(encode("cpyfp", &[wb(1), wb(1), Opnd::RegWb(3)]).is_err());
+    assert!(encode("cpyfp", &[wb(1), wb(2), Opnd::RegWb(31)]).is_err());
+    assert!(encode("setp", &[wb(31), Opnd::RegWb(2), x(3)]).is_err());
+}
+
+/// The bitfield aliases of the bfm family: an extract's immr = lsb and imms
+/// = lsb + width - 1, an insert's immr = -lsb modulo the register size and
+/// imms = width - 1, the field within the register. The words are the
+/// assembler's.
+#[test]
+fn bitfield_aliases_encode_as_the_assembler_does() {
+    let imm = Opnd::Imm;
+    assert_eq!(enc("ubfx", &[w(1), w(2), imm(4), imm(8)]), 0x5304_2C41);
+    assert_eq!(enc("sbfiz", &[x(1), x(2), imm(60), imm(4)]), 0x9344_0C41);
+    assert_eq!(enc("bfi", &[w(1), w(2), imm(0), imm(32)]), 0x3300_7C41);
+    assert_eq!(enc("bfxil", &[x(1), x(2), imm(63), imm(1)]), 0xB37F_FC41);
+    assert_eq!(enc("bfc", &[w(1), imm(8), imm(4)]), 0x3318_0FE1);
+    assert!(encode("ubfx", &[w(1), w(2), imm(30), imm(4)]).is_err());
+}
+
+/// `ins` and its `mov` spelling between elements (the source index in imm4,
+/// above as many zeros as the element size), `frecpx` (the database's rows
+/// carry a second source) and `sm3tt2b` (its element written `Vm.4[i]`).
+/// The words are the assembler's.
+#[test]
+fn element_inserts_frecpx_and_sm3_encode_as_the_assembler_does() {
+    let e = |num: u8, size: u8, index: u8| Opnd::VecElem { num, size, index };
+    assert_eq!(enc("ins", &[e(1, 1, 2), e(3, 1, 7)]), 0x6E0A_7461);
+    assert_eq!(enc("mov", &[e(2, 2, 1), e(5, 2, 3)]), 0x6E0C_64A2);
+    assert_eq!(enc("ins", &[e(1, 3, 1), e(3, 3, 0)]), 0x6E18_0461);
+    assert!(encode("ins", &[e(1, 1, 2), e(3, 2, 1)]).is_err());
+    assert_eq!(
+        enc(
+            "frecpx",
+            &[
+                Opnd::VReg {
+                    num: 1,
+                    is_d: false
+                },
+                Opnd::VReg {
+                    num: 2,
+                    is_d: false
+                }
+            ]
+        ),
+        0x5EA1_F841
+    );
+    let h = |num| Opnd::VScalar { num, size: 1 };
+    assert_eq!(enc("frecpx", &[h(1), h(2)]), 0x5EF9_F841);
+    let v = |num: u8| Opnd::VecReg {
+        num,
+        size: 2,
+        q: true,
+    };
+    assert_eq!(enc("sm3tt2b", &[v(1), v(2), e(3, 2, 3)]), 0xCE43_BC41);
+}
+
+/// The fixed-point conversions between a general and an FP register (scale =
+/// 64 - fbits, fbits 1 to the general register's width) and the scalar `dup`
+/// of an element, the `mov` spelling's form. The words are the assembler's.
+#[test]
+fn fixed_point_and_scalar_dup_rows_encode_as_the_assembler_does() {
+    let (s, d) = (
+        |num| Opnd::VReg { num, is_d: false },
+        |num| Opnd::VReg { num, is_d: true },
+    );
+    let imm = Opnd::Imm;
+    assert_eq!(enc("scvtf", &[s(0), w(0), imm(1)]), 0x1E02_FC00);
+    assert_eq!(enc("fcvtzs", &[x(8), d(8), imm(2)]), 0x9E58_F908);
+    assert_eq!(enc("ucvtf", &[d(3), w(4), imm(32)]), 0x1E43_8083);
+    assert_eq!(enc("fcvtzu", &[x(3), s(4), imm(64)]), 0x9E19_0083);
+    assert!(encode("ucvtf", &[d(3), w(4), imm(33)]).is_err());
+    let e = |num: u8, size: u8, index: u8| Opnd::VecElem { num, size, index };
+    assert_eq!(enc("mov", &[d(19), e(0, 3, 1)]), 0x5E18_0413);
+    assert_eq!(
+        enc("dup", &[Opnd::VScalar { num: 1, size: 0 }, e(2, 0, 15)]),
+        0x5E1F_0441
+    );
+}
+
+/// `umov` of a word or doubleword element and `ins` from a general register,
+/// rows the database lacks, and their `mov` spellings: the umov alias is
+/// defined for a word or doubleword alone. The words are the assembler's.
+#[test]
+fn element_moves_encode_as_the_assembler_does() {
+    let e = |num: u8, size: u8, index: u8| Opnd::VecElem { num, size, index };
+    assert_eq!(enc("umov", &[w(1), e(2, 2, 3)]), 0x0E1C_3C41);
+    assert_eq!(enc("umov", &[x(1), e(2, 3, 1)]), 0x4E18_3C41);
+    assert_eq!(enc("ins", &[e(1, 1, 2), w(3)]), 0x4E0A_1C61);
+    assert_eq!(enc("ins", &[e(1, 3, 1), x(3)]), 0x4E18_1C61);
+    assert_eq!(enc("mov", &[w(0), e(1, 2, 1)]), 0x0E0C_3C20);
+    assert_eq!(enc("mov", &[x(0), e(1, 3, 1)]), 0x4E18_3C20);
+    assert_eq!(enc("mov", &[e(0, 0, 1), w(1)]), 0x4E03_1C20);
+    assert_eq!(enc("mov", &[e(0, 3, 1), x(1)]), 0x4E18_1C20);
+    assert!(encode("mov", &[w(0), e(1, 0, 1)]).is_err());
+    assert!(encode("mov", &[w(0), e(1, 1, 1)]).is_err());
+}
+
+/// The Q = 1 trn1 / trn2 rows take 2D (the database's lack it), the scalar
+/// saturating rows place their fixed size in `sz`, and the vector usdot's
+/// second source is the first's arrangement. The words are the assembler's.
+#[test]
+fn trn_saturating_and_usdot_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let d3 = [v(1, 3, true), v(2, 3, true), v(3, 3, true)];
+    assert_eq!(enc("trn1", &d3), 0x4EC3_2841);
+    assert_eq!(enc("trn2", &d3), 0x4EC3_6841);
+    let b = |num| Opnd::VScalar { num, size: 0 };
+    let h = |num| Opnd::VScalar { num, size: 1 };
+    let d = |num| Opnd::VReg { num, is_d: true };
+    assert_eq!(enc("sqadd", &[b(1), b(2), b(3)]), 0x5E23_0C41);
+    assert_eq!(enc("uqsub", &[h(1), h(2), h(3)]), 0x7E63_2C41);
+    assert_eq!(enc("sqabs", &[d(1), d(2)]), 0x5EE0_7841);
+    let dot = [v(1, 2, false), v(2, 0, false), v(3, 0, false)];
+    assert_eq!(enc("usdot", &dot), 0x0E83_9C41);
+    let sp = Opnd::Mem {
+        base: 31,
+        off: -32,
+        pre: true,
+    };
+    assert_eq!(enc("stp", &[Opnd::QReg(1), Opnd::QReg(2), sp]), 0xADBF_0BE1);
+}
+
+/// The SIMD&FP register pairs and the dot products by a group element. The
+/// words are the assembler's.
+#[test]
+fn pairs_and_dot_products_encode_as_the_assembler_does() {
+    let mem = |off: i64, pre: bool| Opnd::Mem { base: 3, off, pre };
+    let (s, d) = (
+        |num| Opnd::VReg { num, is_d: false },
+        |num| Opnd::VReg { num, is_d: true },
+    );
+    assert_eq!(enc("ldp", &[s(1), s(2), mem(-8, false)]), 0x2D7F_0861);
+    let q = Opnd::QReg;
+    assert_eq!(
+        enc("ldp", &[q(1), q(2), mem(0, false), Opnd::Imm(32)]),
+        0xACC1_0861
+    );
+    assert_eq!(enc("stp", &[d(1), d(2), mem(16, true)]), 0x6D81_0861);
+    assert_eq!(enc("ldnp", &[q(1), q(2), mem(0, false)]), 0xAC40_0861);
+    let v = |num: u8, size: u8| Opnd::VecReg { num, size, q: true };
+    let e = Opnd::VecElem {
+        num: 3,
+        size: 2,
+        index: 3,
+    };
+    assert_eq!(enc("usdot", &[v(1, 2), v(2, 0), e]), 0x4FA3_F841);
+    assert_eq!(
+        enc(
+            "sdot",
+            &[
+                v(0, 2),
+                v(1, 0),
+                Opnd::VecElem {
+                    num: 2,
+                    size: 2,
+                    index: 1
+                }
+            ]
+        ),
+        0x4FA2_E020
+    );
+}
+
+/// The SIMD modified immediate: cmode and op chosen from the value, the
+/// element size and an `lsl` or `msl` shift, the 64-bit movi a byte mask,
+/// and mvni only on halfwords and words. The words are the assembler's.
+#[test]
+fn modified_immediates_encode_as_the_assembler_does() {
+    let v = |size: u8, q: bool| Opnd::VecReg { num: 1, size, q };
+    let imm = Opnd::Imm;
+    let (lsl, msl) = (Opnd::Lsl, Opnd::Msl);
+    assert_eq!(enc("movi", &[v(2, true), imm(0x5A), lsl(24)]), 0x4F02_6741);
+    assert_eq!(enc("movi", &[v(2, true), imm(0x5A), msl(16)]), 0x4F02_D741);
+    assert_eq!(enc("movi", &[v(1, true), imm(0xFF), lsl(8)]), 0x4F07_A7E1);
+    assert_eq!(enc("movi", &[v(0, true), imm(0x5A)]), 0x4F02_E741);
+    let mask = imm(0xFF00_FF00_FF00_FF00u64 as i64);
+    assert_eq!(enc("movi", &[v(3, true), mask]), 0x6F05_E541);
+    assert_eq!(
+        enc("movi", &[Opnd::VReg { num: 1, is_d: true }, imm(0xFF)]),
+        0x2F00_E421
+    );
+    assert_eq!(enc("mvni", &[v(2, false), imm(0x5A), msl(8)]), 0x2F02_C741);
+    assert_eq!(enc("orr", &[v(1, false), imm(0x5A), lsl(8)]), 0x0F02_B741);
+    assert_eq!(enc("bic", &[v(2, true), imm(0x5A), lsl(16)]), 0x6F02_5741);
+    assert!(encode("mvni", &[v(0, true), imm(0x5A)]).is_err());
+    assert!(encode("movi", &[v(3, false), imm(0)]).is_err());
+}
+
+/// `fmov` of an 8-bit FP constant, in one field for a scalar and split as a
+/// modified immediate for a vector, and the moves of a D register's upper
+/// half, whose index the form fixes at 1. The words are the assembler's.
+#[test]
+fn fmov_rows_encode_as_the_assembler_does() {
+    let fp = Opnd::FpImm;
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let d1 = |index| Opnd::VecElem {
+        num: 1,
+        size: 3,
+        index,
+    };
+    assert_eq!(
+        enc(
+            "fmov",
+            &[
+                Opnd::VReg {
+                    num: 1,
+                    is_d: false
+                },
+                fp(0x70)
+            ]
+        ),
+        0x1E2E_1001
+    );
+    assert_eq!(
+        enc("fmov", &[Opnd::VReg { num: 1, is_d: true }, fp(0x84)]),
+        0x1E70_9001
+    );
+    assert_eq!(
+        enc("fmov", &[Opnd::VScalar { num: 1, size: 1 }, fp(0x60)]),
+        0x1EEC_1001
+    );
+    assert_eq!(enc("fmov", &[v(1, 2, true), fp(0x70)]), 0x4F03_F601);
+    assert_eq!(enc("fmov", &[v(1, 3, true), fp(0xC0)]), 0x6F06_F401);
+    assert_eq!(enc("fmov", &[d1(1), x(2)]), 0x9EAF_0041);
+    let d2 = Opnd::VecElem {
+        num: 2,
+        size: 3,
+        index: 1,
+    };
+    assert_eq!(enc("fmov", &[x(1), d2]), 0x9EAE_0041);
+    assert!(encode("fmov", &[d1(0), x(2)]).is_err());
+}
+
+/// The register lists of the structure loads and stores and the table
+/// lookups: a lane, a whole list and a replicating load, with a post-index
+/// by a register or by the transfer's size; the database's post-index ld4 /
+/// st4 lane rows (R clear), ld3 / st3 amounts (ld2's) and `fcvtx` rows
+/// (fcvtxn's) corrected. The words are the assembler's.
+#[test]
+fn structure_and_table_rows_encode_as_the_assembler_does() {
+    let mem = Opnd::Mem {
+        base: 2,
+        off: 0,
+        pre: false,
+    };
+    let list = |count: u8, size: u8, q: bool| Opnd::VecList {
+        first: 1,
+        count,
+        size,
+        q,
+    };
+    let lane = |count: u8, size: u8, index: u8| Opnd::VecListLane {
+        first: 1,
+        count,
+        size,
+        index,
+    };
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    assert_eq!(enc("ld4", &[lane(4, 0, 5), mem, Opnd::Imm(4)]), 0x0DFF_3441);
+    assert_eq!(enc("st4", &[lane(4, 2, 3), mem, x(3)]), 0x4DA3_B041);
+    assert_eq!(
+        enc("ld3", &[list(3, 2, true), mem, Opnd::Imm(48)]),
+        0x4CDF_4841
+    );
+    assert!(encode("ld3", &[list(3, 2, true), mem, Opnd::Imm(32)]).is_err());
+    let d2 = Opnd::VReg { num: 2, is_d: true };
+    assert_eq!(
+        enc(
+            "fcvtxn",
+            &[
+                Opnd::VReg {
+                    num: 1,
+                    is_d: false
+                },
+                d2
+            ]
+        ),
+        0x7E61_6841
+    );
+    assert_eq!(enc("fcvtxn", &[v(1, 2, false), v(2, 3, true)]), 0x2E61_6841);
+    let table = Opnd::VecList {
+        first: 2,
+        count: 1,
+        size: 0,
+        q: true,
+    };
+    assert_eq!(
+        enc("tbl", &[v(1, 0, false), table, v(3, 0, false)]),
+        0x0E03_0041
+    );
+    assert_eq!(enc("ld1", &[lane(1, 1, 7), mem]), 0x4D40_5841);
+    assert_eq!(
+        enc("ld2r", &[list(2, 1, true), mem, Opnd::Imm(4)]),
+        0x4DFF_C441
+    );
+    assert_eq!(enc("st1", &[list(4, 3, true), mem, x(3)]), 0x4C83_2C41);
+}
+
+/// The vector `sqdmull` rows (the database's carry sqdmulh's opcode), a
+/// fixed arrangement over an `sz` field (`cnt`, `rev16`), `shll`'s written
+/// element width, the `sxtl` / `uxtl` aliases' size-only immh, and the
+/// 128-bit `pmull` element. The words are the assembler's.
+#[test]
+fn long_and_fixed_size_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let imm = Opnd::Imm;
+    assert_eq!(
+        enc("sqdmull", &[v(1, 3, true), v(2, 2, false), v(3, 2, false)]),
+        0x0EA3_D041
+    );
+    assert_eq!(
+        enc("sqdmull2", &[v(1, 2, true), v(2, 1, true), v(3, 1, true)]),
+        0x4E63_D041
+    );
+    assert_eq!(enc("cnt", &[v(1, 0, true), v(2, 0, true)]), 0x4E20_5841);
+    assert_eq!(enc("rev16", &[v(1, 0, false), v(2, 0, false)]), 0x0E20_1841);
+    assert_eq!(
+        enc("shll", &[v(1, 2, true), v(2, 1, false), imm(16)]),
+        0x2E61_3841
+    );
+    assert_eq!(
+        enc("shll2", &[v(1, 1, true), v(2, 0, true), imm(8)]),
+        0x6E21_3841
+    );
+    assert!(encode("shll", &[v(1, 2, true), v(2, 1, false), imm(8)]).is_err());
+    assert_eq!(enc("sxtl", &[v(1, 3, true), v(2, 2, false)]), 0x0F20_A441);
+    assert_eq!(enc("uxtl2", &[v(1, 1, true), v(2, 0, true)]), 0x6F08_A441);
+    assert_eq!(
+        enc("pmull", &[v(1, 4, true), v(2, 3, false), v(3, 3, false)]),
+        0x0EE3_E041
+    );
+    assert_eq!(
+        enc("pmull2", &[v(1, 1, true), v(2, 0, true), v(3, 0, true)]),
+        0x4E23_E041
+    );
+}
+
+/// The by-element forms: the index in its low and high parts (L, or L:M,
+/// and H), a halfword element's register in four bits, and the database's
+/// 4S fmla / fmls / fmul (D size), vector sqdmlal / sqdmlsl (bit 28) and
+/// bfmlalb / bfmlalt (bit 10) rows corrected. v16 has no halfword element
+/// form. The words are the assembler's.
+#[test]
+fn by_element_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let e = |num: u8, size: u8, index: u8| Opnd::VecElem { num, size, index };
+    let s = |num| Opnd::VReg { num, is_d: false };
+    assert_eq!(
+        enc("fmla", &[v(1, 2, true), v(2, 2, true), e(3, 2, 3)]),
+        0x4FA3_1841
+    );
+    assert_eq!(
+        enc("fmul", &[v(1, 1, true), v(2, 1, true), e(15, 1, 7)]),
+        0x4F3F_9841
+    );
+    assert!(encode("fmul", &[v(1, 1, true), v(2, 1, true), e(16, 1, 7)]).is_err());
+    assert_eq!(
+        enc("mla", &[v(1, 1, false), v(2, 1, false), e(3, 1, 7)]),
+        0x2F73_0841
+    );
+    assert_eq!(
+        enc("sqdmlal", &[v(1, 3, true), v(2, 2, false), e(3, 2, 1)]),
+        0x0FA3_3041
+    );
+    assert_eq!(
+        enc("sqdmlsl2", &[v(1, 2, true), v(2, 1, true), e(3, 1, 5)]),
+        0x4F53_7841
+    );
+    assert_eq!(enc("fmul", &[s(1), s(2), e(3, 2, 2)]), 0x5F83_9841);
+    assert_eq!(
+        enc("bfmlalt", &[v(1, 2, true), v(2, 1, true), e(3, 1, 6)]),
+        0x4FE3_F841
+    );
+}
+
+/// The element forms (`dup` by element, `smov`, `umov`), the widening and
+/// narrowing shifts the database names with an `Rx` destination or a fixed
+/// size over the form's arrangements, its `fcvtn{2}` rows with the
+/// arrangements swapped and `fcvtxn2` spelled `fcvtx2`, and an FP8 form.
+/// A conversion of the wrong direction is no fcvtn. The words are the
+/// assembler's.
+#[test]
+fn element_and_conversion_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let e = |num: u8, size: u8, index: u8| Opnd::VecElem { num, size, index };
+    let imm = Opnd::Imm;
+    assert_eq!(enc("fcvtn", &[v(1, 1, false), v(2, 2, true)]), 0x0E21_6841);
+    assert_eq!(enc("fcvtn", &[v(1, 2, false), v(2, 3, true)]), 0x0E61_6841);
+    assert_eq!(enc("fcvtn2", &[v(1, 1, true), v(2, 2, true)]), 0x4E21_6841);
+    assert_eq!(enc("fcvtxn2", &[v(1, 2, true), v(2, 3, true)]), 0x6E61_6841);
+    assert!(encode("fcvtn", &[v(1, 2, true), v(2, 1, false)]).is_err());
+    assert_eq!(enc("dup", &[v(1, 1, true), e(2, 1, 5)]), 0x4E16_0441);
+    assert_eq!(enc("smov", &[x(1), e(2, 2, 3)]), 0x4E1C_2C41);
+    assert_eq!(enc("umov", &[w(1), e(2, 0, 15)]), 0x0E1F_3C41);
+    assert_eq!(
+        enc("sshll", &[v(1, 1, true), v(2, 0, false), imm(3)]),
+        0x0F0B_A441
+    );
+    assert_eq!(
+        enc("ushll2", &[v(1, 3, true), v(2, 2, true), imm(31)]),
+        0x6F3F_A441
+    );
+    assert_eq!(
+        enc("sqshrn", &[v(1, 0, false), v(2, 1, true), imm(8)]),
+        0x0F08_9441
+    );
+    let fp8 = [v(1, 1, false), v(2, 0, false), v(3, 0, false)];
+    assert_eq!(enc("fdot", &fp8), 0x0E43_FC41);
+}
+
+/// The compares with zero (the database's vector `cmeq` rows carry cmle's
+/// U), the rows that list the other Q's arrangements (the base word's Q
+/// decides), a destructive scalar `Dx` and a byte store. The words are the
+/// assembler's.
+#[test]
+fn zero_compares_and_q_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let d = |num| Opnd::VReg { num, is_d: true };
+    let zero = Opnd::Imm(0);
+    assert_eq!(
+        enc("cmeq", &[v(1, 0, true), v(2, 0, true), zero]),
+        0x4E20_9841
+    );
+    assert_eq!(
+        enc("cmeq", &[v(1, 0, false), v(2, 0, false), zero]),
+        0x0E20_9841
+    );
+    assert_eq!(
+        enc("cmge", &[v(1, 2, true), v(2, 2, true), zero]),
+        0x6EA0_8841
+    );
+    assert_eq!(
+        enc("cmlt", &[v(1, 2, false), v(2, 2, false), zero]),
+        0x0EA0_A841
+    );
+    assert_eq!(enc("cmeq", &[d(1), d(2), zero]), 0x5EE0_9841);
+    let byte3 = [v(1, 0, false), v(2, 0, false), v(3, 0, false)];
+    assert_eq!(enc("sqadd", &byte3), 0x0E23_0C41);
+    assert_eq!(enc("sqabs", &[v(1, 1, false), v(2, 1, false)]), 0x0E60_7841);
+    assert_eq!(enc("sli", &[d(1), d(2), Opnd::Imm(63)]), 0x7F7F_5441);
+    let mr = Opnd::MemReg {
+        base: 2,
+        index: 3,
+        option: 0b011,
+        shift: None,
+    };
+    assert_eq!(
+        enc("str", &[Opnd::VScalar { num: 1, size: 0 }, mr]),
+        0x3C23_6841
+    );
+}
+
+/// The shift-by-immediate rows put the element size and the amount in
+/// immh:immb, and the widening and narrowing ones size their wide operands
+/// one step up; the database's `sqrshrun` (sqrshrn's opcode), vector `uqshrn`
+/// (no U) and vector `sqxtun` (sqxtn's word) rows are corrected. The words
+/// are the assembler's.
+#[test]
+fn shift_and_narrowing_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let (b1, h2) = (
+        Opnd::VScalar { num: 1, size: 0 },
+        Opnd::VScalar { num: 2, size: 1 },
+    );
+    let d = |num| Opnd::VReg { num, is_d: true };
+    let imm = Opnd::Imm;
+    assert_eq!(enc("sqrshrun", &[b1, h2, imm(1)]), 0x7F0F_8C41);
+    assert_eq!(
+        enc("sqrshrun", &[v(1, 0, false), v(2, 1, true), imm(3)]),
+        0x2F0D_8C41
+    );
+    assert_eq!(
+        enc("sqrshrun2", &[v(1, 2, true), v(2, 3, true), imm(32)]),
+        0x6F20_8C41
+    );
+    assert_eq!(
+        enc("uqshrn", &[v(1, 2, false), v(2, 3, true), imm(1)]),
+        0x2F3F_9441
+    );
+    assert_eq!(
+        enc("uqshrn2", &[v(1, 0, true), v(2, 1, true), imm(8)]),
+        0x6F08_9441
+    );
+    assert_eq!(enc("sqxtun", &[v(1, 2, false), v(2, 3, true)]), 0x2EA1_2841);
+    assert_eq!(enc("sqxtun2", &[v(1, 0, true), v(2, 1, true)]), 0x6E21_2841);
+    assert_eq!(
+        enc("shl", &[v(1, 3, true), v(2, 3, true), imm(63)]),
+        0x4F7F_5441
+    );
+    assert_eq!(enc("sshr", &[d(1), d(2), imm(64)]), 0x5F40_0441);
+    assert!(encode("sshr", &[d(1), d(2), imm(0)]).is_err());
+    let wide = [v(1, 0, true), v(2, 1, true), v(3, 1, true)];
+    assert_eq!(enc("addhn2", &wide), 0x4E23_4041);
+    assert_eq!(
+        enc("saddl", &[v(1, 2, true), v(2, 1, false), v(3, 1, false)]),
+        0x0E63_0041
+    );
+}
+
+/// The vector rows the database miscodes, corrected: the bitwise selects
+/// without bit 24, `dup` from a GP register with the one-hot imm5 of the
+/// S and D sizes, and `fabd` S and D with bit 21 (and Q for 4S). The words
+/// are the assembler's.
+#[test]
+fn vector_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let three = |size, q| [v(1, size, q), v(2, size, q), v(3, size, q)];
+    for (m, (b8, b16)) in [
+        ("bsl", (0x2E63_1C41, 0x6E63_1C41)),
+        ("bit", (0x2EA3_1C41, 0x6EA3_1C41)),
+        ("bif", (0x2EE3_1C41, 0x6EE3_1C41)),
+    ] {
+        assert_eq!(enc(m, &three(0, false)), b8, "{m} 8b");
+        assert_eq!(enc(m, &three(0, true)), b16, "{m} 16b");
+    }
+    assert_eq!(enc("dup", &[v(1, 2, false), w(2)]), 0x0E04_0C41);
+    assert_eq!(enc("dup", &[v(1, 2, true), w(2)]), 0x4E04_0C41);
+    assert_eq!(enc("dup", &[v(1, 3, true), x(2)]), 0x4E08_0C41);
+    assert_eq!(enc("fabd", &three(2, false)), 0x2EA3_D441);
+    assert_eq!(enc("fabd", &three(2, true)), 0x6EA3_D441);
+    assert_eq!(enc("fabd", &three(3, true)), 0x6EE3_D441);
+}
+
+/// The scalar ASIMD rows come from the database with its miscoded ones
+/// corrected (`sqxtun` carrying `sqxtn`'s word, `facge` / `facgt` D without
+/// bit 21, `fsqrt` S and D with the next wider `ftype`); a Q register's
+/// register offset scales by 16; and a half-precision form the hand-written
+/// arms reject reaches the catalog. The words are the assembler's.
+#[test]
+fn scalar_simd_rows_encode_as_the_assembler_does() {
+    let s = |num| Opnd::VReg { num, is_d: false };
+    let d = |num| Opnd::VReg { num, is_d: true };
+    let b = |num| Opnd::VScalar { num, size: 0 };
+    let h = |num| Opnd::VScalar { num, size: 1 };
+    assert_eq!(enc("sqxtun", &[b(1), h(2)]), 0x7E212841);
+    assert_eq!(enc("sqxtun", &[s(9), d(10)]), 0x7EA12949);
+    assert_eq!(enc("facge", &[d(0), d(0), d(1)]), 0x7E61EC00);
+    assert_eq!(enc("facgt", &[d(0), d(1), d(0)]), 0x7EE0EC20);
+    assert_eq!(enc("fsqrt", &[s(0), s(1)]), 0x1E21C020);
+    assert_eq!(enc("fsqrt", &[d(0), d(1)]), 0x1E61C020);
+    let mr = |option: u8, shift: Option<u8>| Opnd::MemReg {
+        base: 2,
+        index: 7,
+        option,
+        shift,
+    };
+    assert_eq!(enc("ldr", &[Opnd::QReg(1), mr(0b110, Some(0))]), 0x3CE7C841);
+    assert_eq!(enc("ldr", &[Opnd::QReg(1), mr(0b011, Some(4))]), 0x3CE77841);
+    assert_eq!(enc("fcvtzu", &[w(9), h(10)]), 0x1EF90149);
+    assert_eq!(enc("fmov", &[h(1), w(2)]), 0x1EE70041);
+    assert_eq!(enc("fcvt", &[h(3), d(4)]), 0x1E63C083);
+}
+
 #[test]
 fn load_store_register_offset() {
     // ldr/str Xt, [Xn, Rm{, <ext> #s}]: option 3 = LSL/UXTX, 6 = SXTW, 2 = UXTW.
@@ -420,8 +1090,7 @@ fn prefetch() {
     };
     assert_eq!(enc("prfm", &[Opnd::Imm(2), mr]), 0xF8A2_6822); // pldl2keep, [x1, x2]
     // An offset the scaled field cannot hold -- not a multiple of the access
-    // size, or negative -- takes the unscaled `prfum` sibling. Words from
-    // `as`.
+    // size, or negative -- takes the unscaled `prfum` sibling.
     assert_eq!(enc("prfm", &[Opnd::Imm(0), mem(1, 4)]), 0xF880_4020);
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, 4)]), 0xF880_4020);
     assert_eq!(enc("prfm", &[Opnd::Imm(9), mem(30, -8)]), 0xF89F_83C9); // plil1strm
@@ -585,7 +1254,7 @@ fn fp_load_store() {
 
 /// An FP/SIMD offset that is negative, misaligned, or beyond the scaled uimm12
 /// range takes the unscaled simm9 group, which `ldur`/`stur` also name
-/// directly. Words match GNU as.
+/// directly.
 #[test]
 fn fp_load_store_unscaled() {
     let q = Opnd::QReg;
@@ -734,8 +1403,7 @@ fn simd_vector() {
     assert_eq!(enc("mov", &[v(5, 0, false), v(9, 0, false)]), 0x0EA9_1D25);
     assert_eq!(enc("mov", &[v(31, 0, true), v(30, 0, true)]), 0x4EBE_1FDF);
     assert!(encode("mov", &[v(0, 1, true), v(1, 1, true)]).is_err());
-    // Polynomial multiply (byte arrangement only; reference words from the
-    // reference assembler).
+    // Polynomial multiply (byte arrangement only).
     assert_eq!(
         enc("pmul", &[v(0, 0, true), v(1, 0, true), v(2, 0, true)]),
         0x6E22_9C20
@@ -818,7 +1486,7 @@ fn simd_vector() {
 }
 
 /// `cmtst Vd.T, Vn.T, Vm.T` is the U = 0 sibling of the register `cmeq` and
-/// covers every arrangement. Words match GNU as.
+/// covers every arrangement.
 #[test]
 fn simd_cmtst() {
     let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
@@ -1313,7 +1981,8 @@ fn vector_one_source_counts_and_estimates() {
     assert_eq!(enc("frecpe", &[s(1), s(2)]), 0x5EA1_D841);
     assert!(encode("clz", &[v(1, 3, true), v(2, 3, true)]).is_err());
     assert!(encode("abs", &[s(1), s(2)]).is_err());
-    assert!(encode("frecpe", &[v(1, 1, true), v(2, 1, true)]).is_err());
+    // The half-precision vector form (FEAT_FP16).
+    assert_eq!(enc("frecpe", &[v(1, 1, true), v(2, 1, true)]), 0x4EF9_D841);
 }
 
 /// The Newton-Raphson steps frecps/frsqrts, vector and scalar.
@@ -1444,7 +2113,7 @@ fn fp_vector_conversions() {
     assert_eq!(enc("fcvtzs", &v(3, true)), 0x4EE1_B841);
     assert_eq!(enc("fcvtzu", &v(2, true)), 0x6EA1_B841);
     assert_eq!(enc("fcvtzu", &v(3, true)), 0x6EE1_B841);
-    assert!(encode("scvtf", &v(1, true)).is_err());
+    assert_eq!(enc("scvtf", &v(1, true)), 0x4E79_D841);
     let pair = |dst: (u8, bool), src: (u8, bool)| [reg(1, dst), reg(2, src)];
     assert_eq!(enc("fcvtl", &pair((3, true), (2, false))), 0x0E61_7841);
     assert_eq!(enc("fcvtl2", &pair((3, true), (2, true))), 0x4E61_7841);
@@ -1457,7 +2126,7 @@ fn fp_vector_conversions() {
 fn scalar_shift_and_shift_left_long() {
     // The AdvSIMD scalar shifts by immediate take the 64-bit element only;
     // sshll/ushll take esize + shift over the source element size, and
-    // sxtl/uxtl are their shift-0 aliases. Words match GNU as 2.46.1.
+    // sxtl/uxtl are their shift-0 aliases.
     let d = |n: u8| Opnd::VReg { num: n, is_d: true };
     assert_eq!(enc("shl", &[d(8), d(8), Opnd::Imm(56)]), 0x5F78_5508);
     assert_eq!(enc("ushr", &[d(29), d(22), Opnd::Imm(26)]), 0x7F66_06DD);
@@ -1505,7 +2174,7 @@ fn vector_shift() {
     assert!(encode("shl", &[v(0, 3, false), v(1, 3, false), Opnd::Imm(1)]).is_err());
     // shrn/rshrn narrow while shifting: immh:immb is 2*esize - shift over the
     // DESTINATION element size, the source being one size wider and always
-    // 128-bit; the `2` form writes the upper half. Words match GNU as 2.46.1.
+    // 128-bit; the `2` form writes the upper half.
     let nr = |m: &str, ds: u8, dq: bool, amt: i64, rd: u8, rn: u8| {
         enc(m, &[v(rd, ds, dq), v(rn, ds + 1, true), Opnd::Imm(amt)])
     };
@@ -1527,8 +2196,7 @@ fn vector_shift() {
     assert!(encode("shrn", &[v(0, 2, false), v(1, 3, true), Opnd::Imm(33)]).is_err());
 }
 
-/// Widening multiply by one element of the second source. Words match GNU as
-/// 2.46.1 for `aarch64-linux-gnu`.
+/// Widening multiply by one element of the second source.
 #[test]
 fn vector_widening_by_element() {
     let v = |n: u8, size: u8, q: bool| Opnd::VecReg { num: n, size, q };
@@ -1936,8 +2604,7 @@ fn simd_ld1r() {
 }
 
 /// Single-structure lane load/store `<ld1..ld4|st1..st4> {Vt.T, ..}[i], [Xn]`
-/// with its three addressing modes. Words match GNU as 2.46.1 for
-/// `aarch64-linux-gnu`.
+/// with its three addressing modes.
 #[test]
 fn simd_ld_st_single_lane() {
     let ll = |first: u8, count: u8, size: u8, index: u8| Opnd::VecListLane {
@@ -2396,7 +3063,7 @@ fn sve_forms_check_sizes_predicates_and_tied_registers() {
 
 #[test]
 fn sve_negations_and_reductions_take_their_operand_fields() {
-    // GNU as 2.46.1 words: the source at bit 5, the destination at bit 0.
+    // The source is at bit 5, the destination at bit 0.
     let z = |num, size| Opnd::ZReg {
         num,
         size: Some(size),
@@ -2741,7 +3408,7 @@ fn logical_immediate_encoder() {
 #[test]
 fn bic_immediate_is_and_of_complement() {
     // `bic Rd, Rn, #imm` assembles as `and Rd, Rn, #~imm`, the complement taken
-    // at the operand width. Golden words from GNU as / clang.
+    // at the operand width.
     // bic x0, x1, #(1<<55) == and x0, x1, #0xff7fffffffffffff
     assert_eq!(enc("bic", &[x(0), x(1), Opnd::Imm(1 << 55)]), 0x9248F820);
     // bic w0, w1, #0xf == and w0, w1, #0xfffffff0
@@ -2806,7 +3473,7 @@ fn memory_and_positional_registers() {
     assert_eq!(enc("ldadd", &[x(17), x(18), m(19)]), 0xF8310272);
     // Compare-and-swap-pair: Rs@16, Rt@0, base@5; the 2nd/4th operands are the
     // implied Rs+1 / Rt+1 (validated, not encoded). Bit 30 is the 64-bit form,
-    // bit 22 acquire, bit 15 release. Byte-identical to GNU as.
+    // bit 22 acquire, bit 15 release.
     assert_eq!(enc("casp", &[x(0), x(1), x(2), x(3), m(4)]), 0x48207C82);
     assert_eq!(enc("caspal", &[x(0), x(1), x(2), x(3), m(4)]), 0x4860FC82);
     assert_eq!(enc("casp", &[w(0), w(1), w(2), w(3), m(4)]), 0x08207C82);
@@ -2846,8 +3513,7 @@ fn memory_and_positional_registers() {
 }
 
 /// FEAT_LSUI unprivileged atomics: the read-modify-write family in both widths
-/// and all four orderings, and the 64-bit-only compare-and-swap forms. Every
-/// word byte-compared against GNU as under `.arch armv9.6-a+lsui`. The
+/// and all four orderings, and the 64-bit-only compare-and-swap forms. The
 /// architecture has no exclusive-or member, so the family stops at
 /// add/clear/set/swap.
 #[test]
@@ -2972,6 +3638,10 @@ mod differential {
         &[
             "--target=aarch64-linux-gnu",
             "-march=armv9.5a+the+rcpc3+d128+lse128+lsui+ite",
+        ],
+        &[
+            "--target=aarch64-linux-gnu",
+            "-march=armv9.5a+fp8+fp8dot2+fp8dot4+fp8fma",
         ],
     ];
 
@@ -3144,11 +3814,12 @@ mod differential {
     /// its size field's allocated values, the sizes its agreement field
     /// admits, or every size, the assembler deciding which exist.
     fn form_sizes(f: &Form) -> Vec<(u8, u8)> {
-        if !f
-            .ops
-            .iter()
-            .any(|p| matches!(p, A64Op::Zt | A64Op::Pt | A64Op::ZtElem))
-        {
+        if !f.ops.iter().any(|p| {
+            matches!(
+                p,
+                A64Op::Zt | A64Op::Pt | A64Op::ZtElem | A64Op::Vt(_) | A64Op::VtList(..)
+            )
+        }) {
             return alloc::vec![(0, 0)];
         }
         for fl in f.fields {
@@ -3158,6 +3829,12 @@ mod differential {
                         .iter()
                         .filter(|&&s| s != 0xFF)
                         .map(|&s| (s & 15, s >> 4))
+                        .collect();
+                }
+                Field::VecSize { b, sizes, .. } => {
+                    return (0..4)
+                        .filter(|s| sizes >> s & 1 != 0)
+                        .map(|s| (s, s + u8::from(b != 0)))
                         .collect();
                 }
                 Field::SveSizeAgree { sizes, .. } => {
@@ -3175,7 +3852,7 @@ mod differential {
     /// Each slot's element size log2 at the form sizes `(a, b)`.
     fn slot_sizes(f: &Form, (sa, sb): (u8, u8)) -> Vec<u8> {
         let b = f.fields.iter().find_map(|fl| match *fl {
-            Field::SveSize { b, .. } => Some(b),
+            Field::SveSize { b, .. } | Field::VecSize { b, .. } => Some(b),
             _ => None,
         });
         f.ops
@@ -3185,10 +3862,15 @@ mod differential {
                 A64Op::Zs(k)
                 | A64Op::Ps(k)
                 | A64Op::Fpr(k)
+                | A64Op::Vec(k, _)
+                | A64Op::VecElem(k)
+                | A64Op::VecList(_, k, _)
+                | A64Op::VecLane(_, k)
                 | A64Op::ZElem(k)
                 | A64Op::ZList(_, k)
                 | A64Op::ZMem(k)
                 | A64Op::ZMemReg(k, _) => k,
+                A64Op::VecGroup(_) => 2,
                 _ if b.is_some_and(|b| b >> i & 1 != 0) => sb,
                 _ => sa,
             })
@@ -3204,6 +3886,16 @@ mod differential {
         });
         if let Some(first) = tied {
             return slot_num(f, regs, first);
+        }
+        // A register pair: an even register, then its successor.
+        for fl in f.fields {
+            match *fl {
+                Field::RegPair { op } if op as usize == i => return regs[i % 4] & !1,
+                Field::RegPair { op } if op as usize + 1 == i => {
+                    return slot_num(f, regs, op as usize) + 1;
+                }
+                _ => {}
+            }
         }
         let mut n = regs[i % 4] + 4 * (i / 4) as u8;
         for fl in f.fields {
@@ -3259,9 +3951,17 @@ mod differential {
             | Field::PredMerge { op, .. }
             | Field::SveImm8 { op, .. }
             | Field::SveShiftImm { op, .. }
+            | Field::VecShiftImm { op, .. }
+            | Field::ImmIs { op, .. }
+            | Field::ModImm { op, .. }
+            | Field::ImmIsElems { op, .. }
+            | Field::ElemIndexIs { op, .. }
+            | Field::FBitsScale { op, .. }
+            | Field::Bitfield { op, .. }
             | Field::SveLogicalImm { op, .. }
             | Field::SveFpPair { op, .. }
             | Field::VfpImm8 { op, .. }
+            | Field::VfpImm8Split { op }
             | Field::SveIndex { op, .. }
             | Field::SveDupIndex { op, .. }
             | Field::SplitImm { op, .. }
@@ -3309,6 +4009,29 @@ mod differential {
                 Some((String::from("lsl #0"), Opnd::Lsl(0))),
                 Some((String::from("lsl #8"), Opnd::Lsl(8))),
             ];
+        }
+        // A modified immediate's shift: the amounts its element size takes,
+        // `msl` the word moves'.
+        if let Some(Field::ModImm { vop, kind, .. }) =
+            f.fields.iter().copied().find(
+                |fl| matches!(*fl, Field::ModImm { shift_op, .. } if shift_op as usize == idx),
+            )
+        {
+            let lsl = |s: u32| Some((alloc::format!("lsl #{s}"), Opnd::Lsl(s)));
+            let msl = |s: u32| Some((alloc::format!("msl #{s}"), Opnd::Msl(s)));
+            return match sz[vop as usize] {
+                1 => alloc::vec![None, lsl(8)],
+                2 if kind < 2 => alloc::vec![None, lsl(8), lsl(24), msl(8), msl(16)],
+                2 => alloc::vec![None, lsl(8), lsl(24)],
+                _ => alloc::vec![None],
+            };
+        }
+        // A bitfield alias's width slot follows its lsb slot.
+        if f.fields
+            .iter()
+            .any(|fl| matches!(*fl, Field::Bitfield { op, .. } if op as usize + 1 == idx))
+        {
+            return [1i64, 8, 16].iter().map(|&v| imm(v)).collect();
         }
         // The add/sub-immediate shift slot is named by its value field, not by
         // a field of its own.
@@ -3449,8 +4172,21 @@ mod differential {
                 [-128i64, -1, 127, -256].iter().map(|&v| imm(v)).collect()
             }
             Some(Field::SveImm8 { .. }) => [0i64, 1, 255, 512].iter().map(|&v| imm(v)).collect(),
-            Some(Field::SveShiftImm { zop, left, .. }) => {
-                let es = 8i64 << sz[zop as usize];
+            Some(Field::ImmIs { value, .. }) => alloc::vec![imm(i64::from(value))],
+            Some(Field::ModImm { vop, .. }) if sz[vop as usize] == 3 => {
+                alloc::vec![imm(0xFF00_FF00_FF00_FF00u64 as i64), imm(0), imm(-1)]
+            }
+            Some(Field::ModImm { .. }) => alloc::vec![imm(0x5A), imm(0), imm(0xFF)],
+            Some(Field::ElemIndexIs { index, .. }) => alloc::vec![imm(i64::from(index))],
+            Some(Field::FBitsScale { max, .. }) => alloc::vec![imm(1), imm(i64::from(max))],
+            Some(Field::Bitfield { .. }) => [0i64, 4, 8].iter().map(|&v| imm(v)).collect(),
+            Some(Field::ImmIsElems { vop, count, .. }) => {
+                alloc::vec![imm(i64::from(count) << sz[vop as usize])]
+            }
+            Some(
+                Field::SveShiftImm { zop: vop, left, .. } | Field::VecShiftImm { vop, left, .. },
+            ) => {
+                let es = 8i64 << sz[vop as usize];
                 let vs = if left { [0, 1, es - 1] } else { [1, 2, es] };
                 vs.iter().map(|&v| imm(v)).collect()
             }
@@ -3458,7 +4194,7 @@ mod differential {
                 [1i64, 0xF0, 0x7E].iter().map(|&v| imm(v)).collect()
             }
             Some(Field::SveFpPair { zero, one, .. }) => alloc::vec![fp(zero), fp(one)],
-            Some(Field::VfpImm8 { .. }) => {
+            Some(Field::VfpImm8 { .. } | Field::VfpImm8Split { .. }) => {
                 [0x70u8, 0x60, 0xF0, 0x7F].iter().map(|&c| fp(c)).collect()
             }
             Some(Field::SplitImm { lo_w, hi_w, .. } | Field::SveIndex { lo_w, hi_w, .. }) => {
@@ -3657,6 +4393,10 @@ mod differential {
                                 txt.push(match (pre, off) {
                                     (false, 0) => alloc::format!("[{bt}]"),
                                     (false, _) => alloc::format!("[{bt}, #{off}]"),
+                                    // A writeback with no offset (`cpyfp [x1]!`).
+                                    (true, _) if mem_off(f, i).is_none() => {
+                                        alloc::format!("[{bt}]!")
+                                    }
                                     (true, _) => alloc::format!("[{bt}, #{off}]!"),
                                 });
                                 ops.push(Opnd::Mem { base: b, off, pre });
@@ -3710,6 +4450,17 @@ mod differential {
                                 txt.push(alloc::format!("p{n}/{}", if merge { 'm' } else { 'z' }));
                                 ops.push(Opnd::PRegQ { num: n, merge });
                             }
+                            A64Op::Vec(_, q) | A64Op::Vt(q) => {
+                                let size = sz[i];
+                                let lanes = (64u32 << u8::from(q)) >> (3 + size);
+                                let t = ['b', 'h', 's', 'd', 'q'][usize::from(size)];
+                                txt.push(alloc::format!("v{n}.{lanes}{t}"));
+                                ops.push(Opnd::VecReg { num: n, size, q });
+                            }
+                            A64Op::XWb => {
+                                txt.push(alloc::format!("x{n}!"));
+                                ops.push(Opnd::RegWb(n));
+                            }
                             A64Op::Fpr(k) => {
                                 txt.push(alloc::format!("{}{n}", sve_t(k)));
                                 ops.push(match k {
@@ -3730,6 +4481,55 @@ mod differential {
                                     first: n,
                                     count,
                                     size: k,
+                                });
+                            }
+                            A64Op::VecList(count, _, q) | A64Op::VtList(count, q) => {
+                                let size = sz[i];
+                                let lanes = (64u32 << u8::from(q)) >> (3 + size);
+                                let t = ['b', 'h', 's', 'd', 'q'][usize::from(size)];
+                                let regs: Vec<String> = (0..count)
+                                    .map(|k| alloc::format!("v{}.{lanes}{t}", (n + k) % 32))
+                                    .collect();
+                                txt.push(alloc::format!("{{{}}}", regs.join(", ")));
+                                ops.push(Opnd::VecList {
+                                    first: n,
+                                    count,
+                                    size,
+                                    q,
+                                });
+                            }
+                            A64Op::VecLane(count, k) => {
+                                let index = carried(i).unwrap_or(0) as u8;
+                                let t = ['b', 'h', 's', 'd'][usize::from(k)];
+                                let regs: Vec<String> = (0..count)
+                                    .map(|j| alloc::format!("v{}.{t}", (n + j) % 32))
+                                    .collect();
+                                txt.push(alloc::format!("{{{}}}[{index}]", regs.join(", ")));
+                                ops.push(Opnd::VecListLane {
+                                    first: n,
+                                    count,
+                                    size: k,
+                                    index,
+                                });
+                            }
+                            A64Op::VecGroup(k) => {
+                                let index = carried(i).unwrap_or(0) as u8;
+                                let t = ["4b", "2h"][usize::from(k)];
+                                txt.push(alloc::format!("v{n}.{t}[{index}]"));
+                                ops.push(Opnd::VecElem {
+                                    num: n,
+                                    size: 2,
+                                    index,
+                                });
+                            }
+                            A64Op::VecElem(k) => {
+                                let index = carried(i).unwrap_or(0) as u8;
+                                let t = ['b', 'h', 's', 'd'][usize::from(k)];
+                                txt.push(alloc::format!("v{n}.{t}[{index}]"));
+                                ops.push(Opnd::VecElem {
+                                    num: n,
+                                    size: k,
+                                    index,
                                 });
                             }
                             A64Op::ZElem(_) | A64Op::ZtElem => {
@@ -3793,10 +4593,13 @@ mod differential {
                                 ops.push(Opnd::MemVl { base: b, off });
                             }
                             A64Op::Zero => {
-                                txt.push(String::from("#0.0"));
+                                // The FP compares write `#0.0`, the integer ones `#0`.
+                                let fp = f.mnemonic.starts_with('f');
+                                txt.push(String::from(if fp { "#0.0" } else { "#0" }));
                                 ops.push(Opnd::Imm(0));
                             }
                             A64Op::OptLsl
+                            | A64Op::OptModShift
                             | A64Op::OptShift
                             | A64Op::OptExt
                             | A64Op::OptPattern
@@ -3914,7 +4717,17 @@ mod differential {
             };
             accepted.insert(m);
             assembled.insert(txt.clone());
-            match encode(m, ops) {
+            // The row itself, which a hand-written form ahead of it would
+            // otherwise answer for, and the whole encoder.
+            if let Ok(got) = encode(m, ops)
+                && got != want
+            {
+                bad += 1;
+                fails.push(alloc::format!(
+                    "{txt}: encode gives {got:08x} want {want:08x}"
+                ));
+            }
+            match encode_catalog(m, ops) {
                 Ok(got) if got == want => ok += 1,
                 Ok(got) => {
                     bad += 1;
@@ -4100,4 +4913,31 @@ fn frint_forms() {
         0x6E61_F820
     );
     assert!(encode("frintn", &[v(0, 3, false), v(1, 3, false)]).is_err());
+}
+
+/// MOV (register) and MOV (vector) are ORR aliases (Arm ARM): `orr Rd, ZR,
+/// Rm` and `orr Vd.T, Vn.T, Vn.T`; `uxtw Xd, Wn` is `orr Wd, WZR, Wn`, whose
+/// W-register write zeroes the upper half.
+#[test]
+fn the_move_aliases_encode_as_their_orr_forms() {
+    for (rd, rm) in (0..31u8).flat_map(|a| (0..31u8).map(move |b| (a, b))) {
+        let fields = (u32::from(rm) << 16) | u32::from(rd);
+        assert_eq!(enc("mov", &[x(rd), x(rm)]), 0xAA00_03E0 | fields);
+        assert_eq!(enc("mov", &[w(rd), w(rm)]), 0x2A00_03E0 | fields);
+        assert_eq!(enc("uxtw", &[x(rd), w(rm)]), 0x2A00_03E0 | fields);
+        for q in [false, true] {
+            let v = |num| Opnd::VecReg { num, size: 0, q };
+            let word = (u32::from(q) << 30) | 0x0EA0_1C00 | (u32::from(rm) << 5) | fields;
+            assert_eq!(enc("mov", &[v(rd), v(rm)]), word);
+        }
+    }
+}
+
+/// MOV (register) names two registers of one width (Arm ARM); a W and an X
+/// register are refused rather than encoded at the destination's width.
+#[test]
+fn a_register_move_of_two_widths_is_refused() {
+    for (dst, src) in [(w(0), x(1)), (x(0), w(1))] {
+        assert!(encode("mov", &[dst, src]).is_err(), "{dst:?} {src:?}");
+    }
 }

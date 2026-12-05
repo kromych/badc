@@ -103,6 +103,9 @@ impl ElfClass {
     }
 }
 
+/// The relocation type that touches nothing, on every machine.
+pub(crate) const R_NONE: u32 = 0;
+
 // On-disk records as `#[repr(C)]` structs. The struct layout matches
 // the ELF spec verbatim because every field is naturally aligned at
 // the offset the spec calls out and the platforms badc targets are

@@ -1,0 +1,835 @@
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+type RuntimeCacheKey = (&'static str, String, bool, bool);
+type PoolCacheKey = (&'static str, bool, bool, bool, bool);
+type CachedEtRels = Vec<(String, Vec<u8>)>;
+
+thread_local! {
+    static RUNTIME_ET_REL_CACHE: RefCell<BTreeMap<RuntimeCacheKey, CachedEtRels>> =
+        const { RefCell::new(BTreeMap::new()) };
+    static POOL_ET_REL_CACHE: RefCell<BTreeMap<PoolCacheKey, CachedEtRels>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+use badc::diag::{Code, Diagnostic, Level, Loc};
+use badc::{
+    BinaryFormat, C5Error, CompileOptions, Compiler, ExecForm, ImageOptions, LinkOptions,
+    NativeObject, NativeOptions, NativeSymSection, OutputKind, Preemption, Program, RelinkOptions,
+    SharedLibrary, Subsystem, Target, TargetCLibrary, copy_candidates, embedded_compiler_rt,
+    embedded_libc, embedded_runtime, embedded_source_label, emit_native_reporting, emit_plt_for,
+    link_native_objects_with, link_relocatable, link_resolves_symbol, parse_et_rel,
+    parse_native_elf, write_native_image_from_merged_ex,
+};
+
+use crate::flags::{BinaryKind, FrontendOptions};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UnitKind {
+    C,
+    Asm,
+    AsmWithCpp,
+    HeaderOrData,
+    Modula2,
+    Hare,
+    C3,
+}
+
+impl UnitKind {
+    /// A language whose files compile together into one program.
+    pub fn is_frontend(self) -> bool {
+        matches!(self, Self::Modula2 | Self::Hare | Self::C3)
+    }
+
+    /// The language's name, for a message.
+    pub fn language(self) -> &'static str {
+        match self {
+            Self::C | Self::HeaderOrData => "C",
+            Self::Asm | Self::AsmWithCpp => "assembly",
+            Self::Modula2 => "Modula-2",
+            Self::Hare => "Hare",
+            Self::C3 => "C3",
+        }
+    }
+}
+
+pub struct ProjectFile {
+    pub name: String,
+    pub content: String,
+    pub kind: UnitKind,
+    /// For a frontend unit, every file of its language, as (name, text).
+    pub group: Vec<(String, String)>,
+    /// For a frontend unit, how its language compiles.
+    pub frontend: FrontendOptions,
+}
+
+/// One unit per frontend language among `files`, holding all its files and
+/// named after its program module or its first file.
+pub fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<ProjectFile> {
+    [UnitKind::Modula2, UnitKind::Hare, UnitKind::C3]
+        .into_iter()
+        .filter_map(|kind| {
+            let members: Vec<&ProjectFile> = files.iter().filter(|f| f.kind == kind).collect();
+            let lead = (members.iter())
+                .find(|f| kind == UnitKind::Modula2 && is_m2_program(&f.content))
+                .or(members.first())?;
+            Some(ProjectFile {
+                name: lead.name.clone(),
+                content: lead.content.clone(),
+                kind,
+                group: (members.iter())
+                    .map(|f| (f.name.clone(), f.content.clone()))
+                    .collect(),
+                frontend,
+            })
+        })
+        .collect()
+}
+
+/// Whether a Modula-2 source is a program module: its first keyword is
+/// `MODULE` rather than `DEFINITION` or `IMPLEMENTATION`.
+fn is_m2_program(text: &str) -> bool {
+    let mut rest = text.trim_start();
+    while let Some(after) = rest.strip_prefix("(*") {
+        rest = after.split_once("*)").map_or("", |(_, r)| r).trim_start();
+    }
+    rest.starts_with("MODULE")
+}
+
+fn frontend_error(code: Code, file: &str, line: u32, text: &str) -> Diagnostic {
+    Diagnostic::new(code, Level::Error, Some(Loc::new(file, line)), text)
+}
+
+fn compile_modula2(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+    use badc::m2::{self, LineMap, ParseError};
+    let mut opts = m2::CompileOptions::default().with_dialect(unit.frontend.m2_dialect);
+    opts.target = target;
+    opts.runtime_checks = unit.frontend.m2_checks;
+    let maps: Vec<LineMap> = (unit.group.iter()).map(|(_, s)| LineMap::new(s)).collect();
+    // Parse units are numbered from 1; an error's span names its file.
+    let report = |errors: Vec<ParseError>| {
+        let diags = (errors.iter())
+            .map(|e| {
+                let k = (e.span.unit as usize).wrapping_sub(1);
+                let k = if k < unit.group.len() { k } else { 0 };
+                e.to_diagnostic(&unit.group[k].0, &unit.group[k].1, &maps[k])
+            })
+            .collect();
+        C5Error::Compile(diags)
+    };
+    let (mut defs, mut impls, mut mains, mut errors) = (vec![], vec![], vec![], vec![]);
+    for (k, (_, text)) in unit.group.iter().enumerate() {
+        match m2::parse_with_options(text, opts.parse.clone().with_unit(k as u32 + 1)) {
+            Ok(u) => match u.kind {
+                m2::UnitKind::Definition(_) => defs.push(u),
+                m2::UnitKind::Implementation(_) => impls.push(u),
+                m2::UnitKind::Program(_) => mains.push(u),
+            },
+            Err(e) => errors.extend(e),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(report(errors));
+    }
+    let main = match mains.len() {
+        1 => mains.remove(0),
+        n => {
+            let what = if n == 0 {
+                "no program module"
+            } else {
+                "more than one program module"
+            };
+            let text = format!("{what} (`MODULE name;`) among the Modula-2 files");
+            return Err(C5Error::Compile(vec![frontend_error(
+                Code::SYNTAX,
+                &unit.name,
+                1,
+                &text,
+            )]));
+        }
+    };
+    m2::compile_parsed_modules(&defs, &impls, &main, opts).map_err(report)
+}
+
+fn compile_hare(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+    use badc::hare::{self, ErrorKind, HareError};
+    let sources: Vec<(&str, &str)> = (unit.group.iter())
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    // The program links without Hare's runtime: the library supplies its aborts.
+    let mut opts = hare::CheckOptions::new(target);
+    opts.emit_native_init_funcs = true;
+    opts.runtime_fallback = true;
+    let diag = |e: &HareError| {
+        let code = match e.kind {
+            ErrorKind::Lex => Code::INVALID_TOKEN,
+            ErrorKind::Parse => Code::SYNTAX,
+            _ => Code::INVALID_DECLARATION,
+        };
+        let file = sources.get(e.loc.file).map_or(unit.name.as_str(), |s| s.0);
+        frontend_error(code, file, e.loc.line, &e.message)
+    };
+    match hare::compile(&sources, opts) {
+        Ok(out) => Ok(out.program),
+        Err(e) => Err(C5Error::Compile(
+            std::iter::once(&e).chain(&e.extra).map(diag).collect(),
+        )),
+    }
+}
+
+fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+    use badc::c3::{self, LineMap, Phase, SourceUnit};
+    let maps: Vec<LineMap> = (unit.group.iter()).map(|(_, s)| LineMap::new(s)).collect();
+    let diag = |e: &c3::C3Error, fallback: usize| {
+        let k = (e.file.as_ref())
+            .and_then(|f| unit.group.iter().position(|(n, _)| n == f))
+            .unwrap_or(fallback);
+        let code = match e.phase {
+            Phase::Lex => Code::INVALID_TOKEN,
+            Phase::Parse => Code::SYNTAX,
+            _ => Code::INVALID_DECLARATION,
+        };
+        let line = maps[k].line_col(e.span.start).line;
+        frontend_error(code, &unit.group[k].0, line, &e.message)
+    };
+    let mut units = Vec::new();
+    let mut errors = Vec::new();
+    for (k, (name, text)) in unit.group.iter().enumerate() {
+        match c3::parse(text) {
+            Ok(file) => units.push(SourceUnit {
+                default_module: c3_module_name(name),
+                file_name: name.clone(),
+                external_only: false,
+                file,
+            }),
+            Err(errs) => errors.extend(errs.iter().map(|e| diag(e, k))),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(C5Error::Compile(errors));
+    }
+    let opts = c3::CompileOptions::default()
+        .with_target(target)
+        .with_stdlib(true)
+        .with_runtime_checks(unit.frontend.c3_checks)
+        .with_debug_sources(
+            unit.group
+                .iter()
+                .map(|(n, _)| n.clone())
+                .zip(maps.iter().cloned())
+                .collect(),
+        )
+        .with_debug_texts(unit.group.iter().map(|(_, s)| s.clone()).collect());
+    c3::compile_units(&units, &opts)
+        .map_err(|errs| C5Error::Compile(errs.iter().map(|e| diag(e, 0)).collect()))
+}
+
+/// A file's default C3 module: its stem, lowercased, other characters as `_`.
+fn c3_module_name(name: &str) -> String {
+    let stem = name.rsplit('/').next().unwrap_or(name);
+    let stem = stem.split('.').next().unwrap_or(stem);
+    let mut out = String::new();
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.is_empty() {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        String::from("main")
+    } else {
+        out
+    }
+}
+
+pub struct LinkedBuild {
+    pub image: Vec<u8>,
+    pub ssa_dump: String,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn compile_unit(
+    file: &ProjectFile,
+    target: Target,
+    base_copts: &CompileOptions,
+) -> Result<Program, C5Error> {
+    let mut copts = base_copts.clone().with_source_label(file.name.clone());
+    match file.kind {
+        UnitKind::C => Compiler::with_options(file.content.clone(), target, copts).compile(),
+        UnitKind::Asm => {
+            copts = copts.with_asm_source(true);
+            Compiler::assemble(&file.content, target, copts)
+        }
+        UnitKind::AsmWithCpp => {
+            let mut defines = vec![("__ASSEMBLER__".to_string(), "1".to_string())];
+            defines.extend(copts.defines.iter().cloned());
+            let pp_opts = copts.clone().with_asm_source(true).with_defines(defines);
+            let preprocessed = Compiler::preprocess(file.content.clone(), target, pp_opts)?;
+            copts = copts.with_asm_source(true);
+            Compiler::assemble(&preprocessed, target, copts)
+        }
+        UnitKind::Modula2 => compile_modula2(file, target),
+        UnitKind::Hare => compile_hare(file, target),
+        UnitKind::C3 => compile_c3(file, target),
+        UnitKind::HeaderOrData => Err(C5Error::Runtime(format!(
+            "`{}` is not a compilable translation unit",
+            file.name
+        ))),
+    }
+}
+
+fn compile_embedded_reloc(
+    label: &str,
+    src: String,
+    target: Target,
+    epoch_secs: i64,
+    extra_defines: &[(&str, &str)],
+    reloc_opts: &NativeOptions,
+) -> Result<(Vec<u8>, String), C5Error> {
+    let defines: Vec<(String, String)> = extra_defines
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    let copts = CompileOptions::default()
+        .with_source_label(label)
+        .with_defines(defines)
+        .with_no_entry_point(true)
+        .with_translation_time(Some(epoch_secs));
+    let program = Compiler::with_options(src, target, copts).compile()?;
+    let mut opts = reloc_opts.clone().for_embedded_sources();
+    opts.output_kind = OutputKind::Relocatable;
+    opts.listing = false;
+    opts.dump_ssa = false;
+    emit_native_reporting(program, target, opts, None).map(|e| (e.image, e.ssa_dump))
+}
+
+fn has_defined_text_sym(objs: &[NativeObject], name: &str) -> bool {
+    objs.iter().any(|o| {
+        o.symbols
+            .iter()
+            .any(|s| s.name == name && s.section == NativeSymSection::Text)
+    })
+}
+
+fn has_defined_sym(objs: &[NativeObject], name: &str) -> bool {
+    objs.iter().any(|o| {
+        o.symbols
+            .iter()
+            .any(|s| s.binding != 0 && s.section != NativeSymSection::Undef && s.name == name)
+    })
+}
+
+fn collect_defs_and_undefs(objs: &[NativeObject]) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut defined = BTreeSet::new();
+    for o in objs {
+        for s in &o.symbols {
+            if s.binding != 0 && s.section != NativeSymSection::Undef && !s.name.is_empty() {
+                defined.insert(s.name.clone());
+            }
+        }
+    }
+    let mut undef = BTreeSet::new();
+    for o in objs {
+        for s in &o.symbols {
+            if s.binding == 1
+                && s.section == NativeSymSection::Undef
+                && !s.name.is_empty()
+                && !defined.contains(&s.name)
+            {
+                undef.insert(s.name.clone());
+            }
+        }
+    }
+    (defined, undef)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_multi_unit(
+    units: &[&ProjectFile],
+    target: Target,
+    binary_kind: BinaryKind,
+    base_copts: &CompileOptions,
+    base_nopts: &NativeOptions,
+    entry_flag: Option<&str>,
+    export_all: bool,
+    no_pie: bool,
+    dump_ssa: bool,
+    epoch_secs: i64,
+    shared_name: Option<&str>,
+) -> Result<LinkedBuild, (String, Vec<Diagnostic>)> {
+    let placed = binary_kind == BinaryKind::Freestanding
+        || (binary_kind == BinaryKind::Exe
+            && no_pie
+            && target.binary_format() == BinaryFormat::Elf);
+
+    let mut reloc_opts = base_nopts.clone();
+    reloc_opts.output_kind = OutputKind::Relocatable;
+    reloc_opts.listing = false;
+    reloc_opts.pic = binary_kind.is_shared();
+    reloc_opts.pie = !placed && !binary_kind.is_shared();
+    reloc_opts.pic_link = !placed;
+    if dump_ssa {
+        reloc_opts = reloc_opts.with_dump_ssa();
+    }
+
+    let mut all_diags: Vec<Diagnostic> = Vec::new();
+    let mut ssa_parts: Vec<String> = Vec::new();
+    let mut raw_et_rels: Vec<(String, Vec<u8>)> = Vec::with_capacity(units.len());
+    let mut unit_entry: Option<String> = None;
+    let mut unit_subsystem: Option<Subsystem> = None;
+
+    for unit in units {
+        let mut copts = base_copts.clone().with_no_entry_point(true);
+        if binary_kind.is_shared() || export_all {
+            copts = copts.with_export_all_functions(true);
+        }
+        let program = compile_unit(unit, target, &copts).map_err(|e| {
+            let msg = e.to_string();
+            all_diags.extend(e.diagnostics().iter().cloned());
+            (msg, all_diags.clone())
+        })?;
+        all_diags.extend(program.warnings.iter().cloned());
+        if unit_entry.is_none() {
+            unit_entry = program.entry_name.clone();
+        }
+        if unit_subsystem.is_none() {
+            unit_subsystem = program.subsystem;
+        }
+        if all_diags.iter().any(|d| d.level == Level::Error) {
+            return Err((
+                "badc: error: warnings treated as errors".to_string(),
+                all_diags,
+            ));
+        }
+
+        let emitted =
+            emit_native_reporting(program, target, reloc_opts.clone(), None).map_err(|e| {
+                let msg = e.to_string();
+                all_diags.extend(e.diagnostics().iter().cloned());
+                (msg, all_diags.clone())
+            })?;
+        all_diags.extend(emitted.diagnostics);
+        if all_diags.iter().any(|d| d.level == Level::Error) {
+            return Err((
+                "badc: error: warnings treated as errors".to_string(),
+                all_diags,
+            ));
+        }
+        if !emitted.ssa_dump.is_empty() {
+            ssa_parts.push(format!("; ===== {} =====\n{}", unit.name, emitted.ssa_dump));
+        }
+        raw_et_rels.push((unit.name.clone(), emitted.image));
+    }
+
+    // Relocatable object output (`-c` / `.o`): merge multiple ET_REL inputs via `ld -r`.
+    if binary_kind == BinaryKind::Obj {
+        if raw_et_rels.len() == 1 {
+            return Ok(LinkedBuild {
+                image: raw_et_rels.pop().unwrap().1,
+                ssa_dump: ssa_parts.join("\n"),
+                diagnostics: all_diags,
+            });
+        }
+        let mut parsed_rels = Vec::with_capacity(raw_et_rels.len());
+        for (name, bytes) in &raw_et_rels {
+            let et = parse_et_rel(bytes, name).map_err(|e| (e.to_string(), all_diags.clone()))?;
+            parsed_rels.push(et);
+        }
+        let merged_obj = link_relocatable(&parsed_rels, &RelinkOptions::default())
+            .map_err(|e| (e.to_string(), all_diags.clone()))?;
+        return Ok(LinkedBuild {
+            image: merged_obj,
+            ssa_dump: ssa_parts.join("\n"),
+            diagnostics: all_diags,
+        });
+    }
+
+    let mut user_objs: Vec<NativeObject> = Vec::with_capacity(raw_et_rels.len());
+    for (name, bytes) in &raw_et_rels {
+        let mut obj = parse_native_elf(bytes).map_err(|e| (e.to_string(), all_diags.clone()))?;
+        obj.source = name.clone();
+        user_objs.push(obj);
+    }
+
+    let mut subsystem = binary_kind.pe_subsystem().or(unit_subsystem);
+
+    // Resolve entry symbol across explicit `--entry`, `#pragma entrypoint`, or known entry symbols.
+    let entry_name: String = if let Some(sym) = entry_flag {
+        sym.to_string()
+    } else if let Some(sym) = unit_entry {
+        sym
+    } else {
+        match binary_kind {
+            BinaryKind::WinDriver => {
+                if has_defined_text_sym(&user_objs, "DriverEntry") {
+                    "DriverEntry"
+                } else if has_defined_text_sym(&user_objs, "main") {
+                    "main"
+                } else {
+                    "DriverEntry"
+                }
+            }
+            BinaryKind::WinNative => {
+                if has_defined_text_sym(&user_objs, "NtProcessStartup") {
+                    "NtProcessStartup"
+                } else if has_defined_text_sym(&user_objs, "main") {
+                    "main"
+                } else {
+                    "NtProcessStartup"
+                }
+            }
+            BinaryKind::EfiApp
+            | BinaryKind::EfiBoot
+            | BinaryKind::EfiRuntime
+            | BinaryKind::EfiRom => {
+                if has_defined_text_sym(&user_objs, "efi_main") {
+                    "efi_main"
+                } else if has_defined_text_sym(&user_objs, "EfiMain") {
+                    "EfiMain"
+                } else {
+                    "efi_main"
+                }
+            }
+            BinaryKind::Freestanding => {
+                if has_defined_text_sym(&user_objs, "_start") {
+                    "_start"
+                } else if has_defined_text_sym(&user_objs, "__c5_entry") {
+                    "__c5_entry"
+                } else {
+                    "_start"
+                }
+            }
+            _ => {
+                if has_defined_text_sym(&user_objs, "main") {
+                    "main"
+                } else if has_defined_text_sym(&user_objs, "wmain") {
+                    "wmain"
+                } else if has_defined_text_sym(&user_objs, "WinMain") {
+                    "WinMain"
+                } else if has_defined_text_sym(&user_objs, "wWinMain") {
+                    "wWinMain"
+                } else {
+                    "main"
+                }
+            }
+        }
+        .to_string()
+    };
+
+    if subsystem.is_none()
+        && target.is_windows()
+        && matches!(entry_name.as_str(), "WinMain" | "wWinMain")
+    {
+        subsystem = Some(Subsystem::Windows);
+    }
+
+    let is_efi = matches!(
+        subsystem,
+        Some(
+            Subsystem::EfiApplication
+                | Subsystem::EfiBootServiceDriver
+                | Subsystem::EfiRuntimeDriver
+                | Subsystem::EfiRom
+        )
+    );
+    let loads_user_crt = !binary_kind.is_shared()
+        && binary_kind != BinaryKind::Freestanding
+        && !matches!(
+            subsystem,
+            Some(
+                Subsystem::Native
+                    | Subsystem::Driver
+                    | Subsystem::EfiApplication
+                    | Subsystem::EfiBootServiceDriver
+                    | Subsystem::EfiRuntimeDriver
+                    | Subsystem::EfiRom
+            )
+        );
+
+    if !binary_kind.is_shared() && !has_defined_text_sym(&user_objs, &entry_name) {
+        return Err((
+            format!("badc: error: entry symbol `{entry_name}` is not defined in any project file"),
+            all_diags,
+        ));
+    }
+
+    // Build link object list: embedded startup runtime (for hosted executables) + user objects.
+    // Cache compiled runtime ET_REL bytes in the worker across builds (10-15x faster warm links).
+    let mut objs: Vec<NativeObject> = Vec::with_capacity(user_objs.len() + 2);
+    if loads_user_crt && !has_defined_sym(&user_objs, "__c5_entry") {
+        let cache_key: RuntimeCacheKey = (
+            target.id_str(),
+            entry_name.clone(),
+            placed,
+            reloc_opts.optimize,
+        );
+        let cached = RUNTIME_ET_REL_CACHE.with(|c| c.borrow().get(&cache_key).cloned());
+        let rt_blobs = if let Some(blobs) = cached {
+            blobs
+        } else {
+            let mut rt_defines: Vec<(&str, &str)> = vec![
+                ("__BADC_C5_START__", "1"),
+                ("__BADC_ENTRY__", entry_name.as_str()),
+            ];
+            match entry_name.as_str() {
+                "WinMain" => rt_defines.push(("__BADC_WIN_WINMAIN__", "1")),
+                "wWinMain" => {
+                    rt_defines.push(("__BADC_WIN_WINMAIN__", "1"));
+                    rt_defines.push(("__BADC_WIN_WIDE__", "1"));
+                }
+                "wmain" => rt_defines.push(("__BADC_WIN_WIDE__", "1")),
+                _ => {}
+            }
+            let mut built = Vec::new();
+            for (name, body) in embedded_runtime().iter() {
+                let label = embedded_source_label("runtime", name, target);
+                let (bytes, _) = compile_embedded_reloc(
+                    &label,
+                    (*body).to_string(),
+                    target,
+                    epoch_secs,
+                    &rt_defines,
+                    &reloc_opts,
+                )
+                .map_err(|e| (e.to_string(), all_diags.clone()))?;
+                built.push((label, bytes));
+            }
+            RUNTIME_ET_REL_CACHE.with(|c| {
+                let mut map = c.borrow_mut();
+                if map.len() >= 16 {
+                    map.clear();
+                }
+                map.insert(cache_key, built.clone());
+            });
+            built
+        };
+        for (label, bytes) in rt_blobs {
+            let mut o = parse_native_elf(&bytes).map_err(|e| (e.to_string(), all_diags.clone()))?;
+            o.source = label;
+            objs.push(o);
+        }
+    }
+    objs.extend(user_objs);
+
+    // Resolve target C library imports & on-demand compiler-rt/libc pool.
+    // Matches badc's CLI driver (`inputs.rs`): freestanding images and ELF shared
+    // libraries do not link an implicit target C library.
+    let use_target_libc = !base_copts.freestanding
+        && binary_kind != BinaryKind::Freestanding
+        && (!binary_kind.is_shared() || target.binary_format() != BinaryFormat::Elf);
+    let mut target_libc = use_target_libc.then(|| {
+        let mut lib = TargetCLibrary::new(target);
+        if !loads_user_crt {
+            lib.drop_default_dll();
+        }
+        lib
+    });
+
+    let (mut defined, mut undef) = collect_defs_and_undefs(&objs);
+    let own_uefi_handler = |n: &str| is_efi && n == "__C_specific_handler";
+    let needs_pool = !undef.iter().all(|n| {
+        n.starts_with("__imp_")
+            || link_resolves_symbol(n)
+            || (!own_uefi_handler(n) && target_libc.as_mut().is_some_and(|l| l.admit(n)))
+    });
+
+    if needs_pool {
+        let pool_key: PoolCacheKey = (
+            target.id_str(),
+            is_efi,
+            placed,
+            binary_kind.is_shared(),
+            reloc_opts.optimize,
+        );
+        let cached_pool = POOL_ET_REL_CACHE.with(|c| c.borrow().get(&pool_key).cloned());
+        let pool_blobs = if let Some(blobs) = cached_pool {
+            blobs
+        } else {
+            let extra: &[(&str, &str)] = if is_efi {
+                &[("__BADC_EFI__", "1")]
+            } else {
+                &[]
+            };
+            let pool_sources = embedded_compiler_rt()
+                .iter()
+                .map(|(n, b)| (embedded_source_label("compiler-rt", n, target), *b))
+                .chain(
+                    embedded_libc()
+                        .iter()
+                        .map(|(n, b)| (embedded_source_label("libc", n, target), *b)),
+                );
+            let mut built = Vec::new();
+            for (label, body) in pool_sources {
+                if let Ok((bytes, _)) = compile_embedded_reloc(
+                    &label,
+                    body.to_string(),
+                    target,
+                    epoch_secs,
+                    extra,
+                    &reloc_opts,
+                ) {
+                    built.push((label, bytes));
+                }
+            }
+            POOL_ET_REL_CACHE.with(|c| {
+                let mut map = c.borrow_mut();
+                if map.len() >= 4 {
+                    map.clear();
+                }
+                map.insert(pool_key, built.clone());
+            });
+            built
+        };
+        let mut pool_objs: Vec<Option<NativeObject>> = Vec::with_capacity(pool_blobs.len());
+        for (label, bytes) in pool_blobs {
+            if let Ok(mut o) = parse_native_elf(&bytes) {
+                o.source = label;
+                pool_objs.push(Some(o));
+            }
+        }
+        // Pull members on demand until fixed point.
+        loop {
+            let mut pulled_any = false;
+            for slot in &mut pool_objs {
+                let Some(o) = slot.as_ref() else { continue };
+                let supplies = o.symbols.iter().any(|s| {
+                    s.binding != 0
+                        && s.section != NativeSymSection::Undef
+                        && undef.contains(&s.name)
+                });
+                if !supplies {
+                    continue;
+                }
+                let mut o = slot.take().unwrap();
+                // Yield definitions already defined by user objects to weak so user wins.
+                for s in &mut o.symbols {
+                    if s.binding == 1
+                        && s.section != NativeSymSection::Undef
+                        && defined.contains(&s.name)
+                    {
+                        s.binding = 2;
+                    }
+                }
+                for s in &o.symbols {
+                    if s.binding != 0 && s.section != NativeSymSection::Undef && !s.name.is_empty()
+                    {
+                        defined.insert(s.name.clone());
+                        undef.remove(&s.name);
+                    }
+                }
+                for s in &o.symbols {
+                    if s.binding == 1
+                        && s.section == NativeSymSection::Undef
+                        && !s.name.is_empty()
+                        && !defined.contains(&s.name)
+                    {
+                        undef.insert(s.name.clone());
+                    }
+                }
+                objs.push(o);
+                pulled_any = true;
+            }
+            if !pulled_any {
+                break;
+            }
+        }
+    }
+
+    // Admit any remaining undefined symbols against the target C library.
+    if let Some(lib) = target_libc.as_mut() {
+        for o in &objs {
+            for s in &o.symbols {
+                let name = s.name.strip_prefix("__imp_").unwrap_or(&s.name);
+                if s.binding != 0
+                    && s.section == NativeSymSection::Undef
+                    && !defined.contains(&s.name)
+                    && !defined.contains(name)
+                {
+                    lib.admit(name);
+                }
+            }
+        }
+
+        // ELF copy-reloc definitions for libc data exports (e.g. `stdout`, `stderr`, `environ`).
+        if target.binary_format() == BinaryFormat::Elf {
+            let wanted = copy_candidates(&objs, core::slice::from_ref(lib.library()));
+            if let Some(src) = lib.copy_definitions(&wanted)
+                && let Ok((bytes, _)) =
+                    compile_embedded_reloc("<copies>", src, target, epoch_secs, &[], &reloc_opts)
+                && let Ok(mut o) = parse_native_elf(&bytes)
+            {
+                o.source = "<copies>".to_string();
+                objs.push(o);
+            }
+        }
+    }
+
+    let shared_libs: Vec<SharedLibrary> = target_libc
+        .as_ref()
+        .into_iter()
+        .flat_map(|lib| lib.libraries())
+        .filter(|l| !l.exports.is_empty())
+        .cloned()
+        .collect();
+
+    let link_opts = LinkOptions {
+        allow_undefined: binary_kind.is_shared() && target.binary_format() == BinaryFormat::Elf,
+        shared: binary_kind.is_shared(),
+        preemption: if binary_kind.is_shared() && target.binary_format() == BinaryFormat::Elf {
+            Preemption::All
+        } else {
+            Preemption::None
+        },
+        export_all: export_all || binary_kind.is_shared(),
+        export_data: export_all || binary_kind.is_shared(),
+        format: target.binary_format(),
+        delay_load: Vec::new(),
+        guard_cf: false,
+    };
+
+    let mut merged = link_native_objects_with(&objs, &shared_libs, &link_opts)
+        .map_err(|e| (e.to_string(), all_diags.clone()))?;
+    let plt = emit_plt_for(&mut merged, target, placed)
+        .map_err(|e| (e.to_string(), all_diags.clone()))?;
+
+    let mut image_opts = ImageOptions {
+        export_all: export_all || binary_kind.is_shared(),
+        export_data: export_all || binary_kind.is_shared(),
+        exec_form: if binary_kind == BinaryKind::Freestanding {
+            ExecForm::Freestanding
+        } else if placed {
+            ExecForm::Placed
+        } else {
+            ExecForm::Pie
+        },
+        ..ImageOptions::default()
+    };
+    if binary_kind == BinaryKind::MacosBundle {
+        image_opts.mach_o.bundle = true;
+    }
+
+    let output_kind = if binary_kind.is_shared() {
+        OutputKind::SharedLibrary
+    } else {
+        OutputKind::Executable
+    };
+
+    let image = write_native_image_from_merged_ex(
+        &merged,
+        &plt,
+        &entry_name,
+        subsystem,
+        output_kind,
+        target,
+        shared_name,
+        &image_opts,
+    )
+    .map_err(|e| (e.to_string(), all_diags.clone()))?;
+
+    Ok(LinkedBuild {
+        image,
+        ssa_dump: ssa_parts.join("\n"),
+        diagnostics: all_diags,
+    })
+}

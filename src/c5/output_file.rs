@@ -18,7 +18,7 @@ pub fn write_output_file(path: &Path, bytes: &[u8], executable: bool) -> io::Res
     {
         return std::fs::write(path, bytes);
     }
-    let (tmp, mut file) = match create_sibling(path, executable) {
+    let (tmp, file) = match create_sibling(path, executable) {
         Ok(v) => v,
         // A directory that takes no new entry can still hold a writable file.
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
@@ -26,13 +26,17 @@ pub fn write_output_file(path: &Path, bytes: &[u8], executable: bool) -> io::Res
         }
         Err(e) => return Err(e),
     };
-    let res = file.write_all(bytes);
-    drop(file);
+    let res = write_and_close(file, bytes);
     if let Err(e) = res.and_then(|()| replace(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
     Ok(())
+}
+
+/// Write `bytes` to `file` and close it, before the caller renames it.
+fn write_and_close(mut file: std::fs::File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)
 }
 
 /// Rename `tmp` over `path`. Windows refuses the rename with

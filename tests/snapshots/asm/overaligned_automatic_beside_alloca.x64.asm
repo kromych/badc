@@ -108,8 +108,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%r14, %rax
                	imulq	%r12, %rax
-               	decq	%rax
-               	movsbq	(%r15,%rax), %rax
+               	movsbq	-0x1(%r15,%rax), %rax
                	cmpl	%r12d, %eax
                	setne	%al
                	movzbq	%al, %rax

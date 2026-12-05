@@ -38,7 +38,7 @@ Disassembly of section .text:
                	movq	0x60(%rsp), %r10
                	movq	%r10, 0x28(%rsp)
                	movq	0x10(%rsp), %rax
-               	imulq	%rdi, %rax
+               	imulq	$0x7, %rax, %rax
                	addq	$0x38, %rsp
                	retq
 

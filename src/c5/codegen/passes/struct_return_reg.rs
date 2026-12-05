@@ -43,34 +43,9 @@
 //! left with no unforwarded read has its writes dropped; the outer fixed
 //! point then drains the copy chain one link per round.
 
-use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator, ValueId};
+use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
-
-fn store_width(kind: StoreKind) -> u8 {
-    match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
-fn load_width(kind: LoadKind) -> u8 {
-    match kind {
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
 
 /// How a `disp == 0` load of width `lw` reads back a store of `sk`.
 enum LoadForward {
@@ -87,7 +62,7 @@ fn forward_kind(sk: StoreKind, lk: LoadKind) -> LoadForward {
         sk,
         StoreKind::I8 | StoreKind::I16 | StoreKind::I32 | StoreKind::I64
     );
-    if !int_store || store_width(sk) != 8 {
+    if !int_store || sk.object_bytes() != 8 {
         // The register-resident value is a full 64-bit store; a narrower
         // store leaves the upper bits of the read undefined relative to
         // the spilled image, so restrict forwarding to the 64-bit case.
@@ -198,16 +173,12 @@ fn slot_ctx(func: &FunctionSsa, derived: bool) -> SlotCtx {
             Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } => {
                 opaque.insert(*off);
             }
-            Inst::Call {
-                ret_slot_local: s, ..
-            }
-            | Inst::CallIndirect {
-                ret_slot_local: s, ..
-            }
-            | Inst::CallExt {
-                ret_slot_local: s, ..
-            } if *s != 0 => {
-                opaque.insert(*s);
+            Inst::Call { call: cop, .. }
+            | Inst::CallIndirect { call: cop, .. }
+            | Inst::CallExt { call: cop, .. }
+                if cop.ret_slot_local != 0 =>
+            {
+                opaque.insert(cop.ret_slot_local);
             }
             _ => {}
         }
@@ -232,17 +203,7 @@ fn multi_block_slots(func: &FunctionSsa, addrs: &BTreeMap<ValueId, (i64, i64)>) 
                 inst.for_each_operand(|v| refs.push(v));
             }
         }
-        match &block.terminator {
-            Terminator::Return(v)
-            | Terminator::Bz { cond: v, .. }
-            | Terminator::Bnz { cond: v, .. }
-            | Terminator::GotoIndirect { target: v }
-            | Terminator::JumpTable { idx: v, .. } => refs.push(*v),
-            _ => {}
-        }
-        if block.exit_acc != NO_VALUE {
-            refs.push(block.exit_acc);
-        }
+        refs.extend(block.terminator.operand());
         for v in refs {
             if let Some(&(s, _)) = addrs.get(&v) {
                 match slot_block.get(&s) {
@@ -305,7 +266,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
                         // single full-width non-volatile store at offset 0;
                         // any other store shape disqualifies the slot.
                         let full =
-                            *disp == 0 && store_width(*kind) == 8 && !*volatile && *align == 0;
+                            *disp == 0 && kind.object_bytes() == 8 && !*volatile && *align == 0;
                         let u = slots.entry(s).or_insert_with(SlotUse::empty);
                         if !u.disqualified && u.store_idx == 0 && full {
                             u.store_idx = idx;
@@ -395,21 +356,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
             }
         }
         // A slot address used by the block terminator escapes it.
-        match &block.terminator {
-            Terminator::Return(v)
-            | Terminator::Bz { cond: v, .. }
-            | Terminator::Bnz { cond: v, .. }
-            | Terminator::GotoIndirect { target: v }
-            | Terminator::JumpTable { idx: v, .. } => {
-                if let Some(&(s, _)) = la_slot.get(v) {
-                    mark_disq(&mut slots, s);
-                }
-            }
-            _ => {}
-        }
-        if block.exit_acc != NO_VALUE
-            && let Some(&(s, _)) = la_slot.get(&block.exit_acc)
-        {
+        if let Some(&(s, _)) = block.terminator.operand().and_then(|v| la_slot.get(&v)) {
             mark_disq(&mut slots, s);
         }
 
@@ -429,7 +376,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
             let mut load_actions: Vec<(u32, LoadForward)> = Vec::new();
             let mut ok = true;
             for &(lidx, lk) in &u.loads {
-                if lidx <= u.store_idx || load_width(lk) > 8 {
+                if lidx <= u.store_idx || lk.bytes() > 8 {
                     ok = false;
                     break;
                 }
@@ -535,25 +482,10 @@ fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
     v
 }
 
-/// Rewrite every operand, terminator and `exit_acc` through `redirect`.
+/// Rewrite every operand and terminator through `redirect`.
 /// Reports whether any reference actually moved.
 fn apply_redirect(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) -> bool {
-    let mut moved = false;
-    let mut fix = |op: &mut ValueId| {
-        let t = resolve(redirect, *op);
-        moved |= t != *op;
-        *op = t;
-    };
-    for inst in func.insts.iter_mut() {
-        inst.for_each_operand_mut(&mut fix);
-    }
-    for block in func.blocks.iter_mut() {
-        if block.exit_acc != NO_VALUE {
-            fix(&mut block.exit_acc);
-        }
-        block.terminator.for_each_operand_mut(&mut fix);
-    }
-    moved
+    func.map_operands(|v| resolve(redirect, v))
 }
 
 /// A byte range of a slot whose contents are known.
@@ -630,7 +562,7 @@ fn clear_range(m: &mut BTreeMap<i64, Piece>, lo: i64, hi: i64) {
 /// covers exactly, or zero from a fill containing it. An FP load reads
 /// another register class, so it never forwards.
 fn piece_fwd(p: &Piece, at: i64, kind: LoadKind) -> Option<PieceFwd> {
-    let w = i64::from(load_width(kind));
+    let w = i64::from(kind.bytes());
     if matches!(
         kind,
         LoadKind::F32
@@ -722,21 +654,7 @@ fn escaped_slots(func: &FunctionSsa, addrs: &BTreeMap<ValueId, (i64, i64)>) -> B
                 }),
             }
         }
-        match &block.terminator {
-            Terminator::Return(v)
-            | Terminator::Bz { cond: v, .. }
-            | Terminator::Bnz { cond: v, .. }
-            | Terminator::GotoIndirect { target: v }
-            | Terminator::JumpTable { idx: v, .. } => {
-                if let Some(&(s, _)) = addrs.get(v) {
-                    escaped.insert(s);
-                }
-            }
-            _ => {}
-        }
-        if block.exit_acc != NO_VALUE
-            && let Some(&(s, _)) = addrs.get(&block.exit_acc)
-        {
+        if let Some(&(s, _)) = block.terminator.operand().and_then(|v| addrs.get(&v)) {
             escaped.insert(s);
         }
     }
@@ -775,7 +693,7 @@ fn scan_block(
             } => {
                 if let Some((s, off)) = tracked(addr) {
                     let at = off + *disp as i64;
-                    let w = store_width(*kind);
+                    let w = kind.object_bytes();
                     let m = pieces.entry(s).or_default();
                     clear_range(m, at, at + w as i64);
                     // An FP store leaves the range unknown: its value
@@ -959,7 +877,7 @@ fn promote_pieces_once(func: &mut FunctionSsa) -> bool {
     }
 
     let mut acc: BTreeMap<i64, PieceAcc> = BTreeMap::new();
-    for (block, bp) in func.blocks.iter().zip(&preds) {
+    for (block, bp) in func.blocks.iter().zip(preds.iter()) {
         let mut pieces = meet(bp, &exit);
         scan_block(func, &ctx, &escaped, block, &mut pieces, Some(&mut acc));
     }

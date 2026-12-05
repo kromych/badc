@@ -147,20 +147,6 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	addq	$0x18, %rsp
                	retq
-               	movabsq	$0x12345678ffffff85, %rdi # imm = 0x12345678FFFFFF85
-               	callq	<addr>
-               	cmpq	$-0x7b, %rax
-               	je	<addr>
-               	movl	$0x7, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	movabsq	$-0x21524110edcb0002, %rdi # imm = 0xDEADBEEF1234FFFE
-               	callq	<addr>
-               	cmpq	$0xfffe, %rax           # imm = 0xFFFE
-               	je	<addr>
-               	movl	$0x8, %eax
-               	addq	$0x18, %rsp
-               	retq
                	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq

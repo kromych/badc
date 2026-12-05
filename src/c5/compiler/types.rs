@@ -67,6 +67,29 @@ pub(crate) fn is_unsigned_ty(ty: i64) -> bool {
     (ty & UNSIGNED_BIT) != 0
 }
 
+/// `ty` tagged unsigned.
+pub(crate) fn unsigned_ty(ty: i64) -> i64 {
+    ty | UNSIGNED_BIT
+}
+
+/// `ty` without the unsigned marker; [`strip_unsigned`] drops the other
+/// markers as well.
+pub(crate) fn signed_ty(ty: i64) -> i64 {
+    ty & !UNSIGNED_BIT
+}
+
+/// `ty` with its signedness forgotten: the unsigned and plain-`char`
+/// markers dropped, so the three character types and an integer's two
+/// signednesses compare equal.
+pub(crate) fn sign_blind(ty: i64) -> i64 {
+    ty & !(UNSIGNED_BIT | PLAIN_CHAR_BIT)
+}
+
+/// `ty` tagged with the signedness `of` carries.
+pub(crate) fn with_signedness_of(ty: i64, of: i64) -> i64 {
+    ty | (of & UNSIGNED_BIT)
+}
+
 /// High-bit flag marking a character type spelled plain `char`. C99
 /// 6.2.5p15 makes it a type distinct from `signed char` and `unsigned
 /// char` with the representation of one of them, so the tag keeps the
@@ -80,6 +103,17 @@ pub(crate) const PLAIN_CHAR_BIT: i64 = 1 << 61;
 pub(crate) fn plain_char_ty(signed: bool) -> i64 {
     let ty = Ty::Char as i64 | PLAIN_CHAR_BIT;
     if signed { ty } else { ty | UNSIGNED_BIT }
+}
+
+/// Whether `ty` is plain `char` ([`PLAIN_CHAR_BIT`]).
+pub(crate) fn is_plain_char_ty(ty: i64) -> bool {
+    ty & PLAIN_CHAR_BIT != 0
+}
+
+/// `ty` with the markers of `of` that tell types of one band apart: its
+/// signedness, plain `char` and `void`.
+pub(crate) fn with_identity_markers_of(ty: i64, of: i64) -> i64 {
+    ty | (of & (UNSIGNED_BIT | VOID_BIT | PLAIN_CHAR_BIT))
 }
 
 /// High-bit flag marking an enumerated type (C99 6.7.2.2). The tag keeps
@@ -146,6 +180,69 @@ pub(crate) fn is_volatile_ty(ty: i64) -> bool {
     (ty & VOLATILE_BIT) != 0
 }
 
+/// Whether `ty` carries a volatile marker: [`VOLATILE_BIT`] or a level's.
+pub(crate) fn has_volatile_marker(ty: i64) -> bool {
+    ty & VOLATILE_MASK != 0
+}
+
+/// `ty` without [`VOLATILE_BIT`], its levels' volatile markers kept.
+pub(crate) fn without_volatile_bit(ty: i64) -> i64 {
+    ty & !VOLATILE_BIT
+}
+
+/// `ty` without any volatile marker.
+pub(crate) fn without_volatile(ty: i64) -> i64 {
+    ty & !VOLATILE_MASK
+}
+
+/// The levels of `ty` a `volatile` qualifies, as [`VOL_LVL_MASK`] records
+/// them.
+pub(crate) fn volatile_levels(ty: i64) -> i64 {
+    ty & VOL_LVL_MASK
+}
+
+/// The `const` and `volatile` `ty` records level by level.
+pub(crate) fn level_qual_bits(ty: i64) -> i64 {
+    ty & (CONST_LVL_MASK | VOL_LVL_MASK)
+}
+
+/// `ty` without [`level_qual_bits`].
+pub(crate) fn without_level_qual_bits(ty: i64) -> i64 {
+    ty & !(CONST_LVL_MASK | VOL_LVL_MASK)
+}
+
+/// The qualifiers an access through `ty` reads: its volatility and its
+/// address space.
+pub(crate) fn access_quals(ty: i64) -> i64 {
+    ty & (VOLATILE_MASK | SEG_MASK)
+}
+
+/// The qualifiers of `ty`'s derivations ([`DERIVATION_QUAL_MASK`]).
+pub(crate) fn derivation_quals(ty: i64) -> i64 {
+    ty & DERIVATION_QUAL_MASK
+}
+
+/// `ty` without [`derivation_quals`].
+pub(crate) fn without_derivation_quals(ty: i64) -> i64 {
+    ty & !DERIVATION_QUAL_MASK
+}
+
+/// `ty` with the qualifier bits `quals` taken from another tag by one of
+/// the extractors above.
+pub(crate) fn with_quals(ty: i64, quals: i64) -> i64 {
+    ty | quals
+}
+
+/// `ty` with [`VOLATILE_BIT`] where `of` has it.
+pub(crate) fn with_volatile_bit_of(ty: i64, of: i64) -> i64 {
+    ty | (of & VOLATILE_BIT)
+}
+
+/// The marker bits of `ty`: those [`strip_unsigned`] drops.
+pub(crate) fn markers_of(ty: i64) -> i64 {
+    ty ^ strip_unsigned(ty)
+}
+
 /// `true` if the object a declaration gives this tag is itself
 /// volatile-qualified (`volatile T x`, `T *volatile p`), as opposed to
 /// one that merely points at volatile data (`volatile T *p`). Governs
@@ -174,6 +271,33 @@ pub(crate) const DERIVATION_QUAL_MASK: i64 =
 pub(crate) fn add_ptr_level(ty: i64) -> i64 {
     ty + Ty::Ptr as i64
 }
+
+/// `ty` with its outermost pointer level removed and every qualifier bit
+/// kept, as the tag spells the level below; [`pointee_ty`] also drops the
+/// removed level's qualifiers.
+pub(crate) fn remove_ptr_level(ty: i64) -> i64 {
+    ty - Ty::Ptr as i64
+}
+
+/// `ty` with every pointer level removed and every qualifier bit kept: the
+/// type its derivations start from, as the tag spells it.
+pub(crate) fn strip_ptr_levels(ty: i64) -> i64 {
+    ty - ptr_depth_of(ty) * Ty::Ptr as i64
+}
+
+/// `ty` with `depth` pointer levels added.
+pub(crate) fn add_ptr_levels(ty: i64, depth: i64) -> i64 {
+    ty + depth * Ty::Ptr as i64
+}
+
+/// The pointer levels a type may have: a level is 2 in a tag's band of
+/// 100, so a 50th would read as another type. C17 5.2.4.1 asks for 12.
+pub(crate) const MAX_PTR_LEVELS: i64 = 49;
+
+/// The largest object type, in bytes: what the lower half of a 48-bit
+/// address space holds, the most an image of any target here can. C17
+/// 5.2.4.1 asks for 65,535.
+pub(crate) const MAX_OBJECT_BYTES: i64 = (1 << 47) - 1;
 
 /// `ty` with derivation level `level` removed: the function level of a
 /// function-type typedef's tag, which stands for the function as a pointer
@@ -440,6 +564,16 @@ pub(crate) const LONG_DOUBLE_BIT: i64 = 1 << 43;
 
 /// True when `ty`'s base type was spelled `long double`, at any
 /// qualification or pointer depth.
+/// `ty`, a `double` tag, made `long double`.
+pub(crate) fn as_long_double(ty: i64) -> i64 {
+    ty | LONG_DOUBLE_BIT
+}
+
+/// The `long double` type tag.
+pub(crate) fn long_double_ty() -> i64 {
+    as_long_double(Ty::Double as i64)
+}
+
 pub(crate) fn is_long_double_ty(ty: i64) -> bool {
     (ty & LONG_DOUBLE_BIT) != 0
 }
@@ -535,6 +669,13 @@ fn volatile_level_bit(level: i64) -> i64 {
 /// points at const data (`const T *p`).
 pub(crate) fn is_const_object_ty(ty: i64) -> bool {
     ty & const_level_bit(ptr_depth_of(ty)) != 0
+}
+
+/// Add `const` qualification to the object itself (C23 6.7.1p6: a
+/// `constexpr` object is implicitly `const`-qualified; for a pointer
+/// type, the pointer itself is `const`-qualified, not the pointee).
+pub(crate) fn add_object_const(ty: i64) -> i64 {
+    ty | const_level_bit(ptr_depth_of(ty))
 }
 
 /// Drop the `const` and the `_Atomic` on the type itself, keeping a
@@ -682,6 +823,18 @@ pub(crate) fn segment_of_object_ty(ty: i64) -> Option<Segment> {
     }
 }
 
+/// DWARF `DW_AT_address_class` value and derivation level for an x86 named
+/// address space (`__seg_fs` = 1, `__seg_gs` = 2, matching GCC's
+/// `ADDR_SPACE_SEG_FS` / `ADDR_SPACE_SEG_GS`), or `None`.
+pub(crate) fn dwarf_segment_address_space(ty: i64) -> Option<(u32, u8)> {
+    let class = match segment_of_ty(ty)? {
+        Segment::Fs => 1,
+        Segment::Gs => 2,
+    };
+    let level = ((ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT) as u8;
+    Some((class, level))
+}
+
 /// Drop the qualifiers an assignment does not carry. C99 6.3.2.1p2
 /// gives the value of an lvalue the unqualified version of the
 /// lvalue's type, and 6.5.16.1p1 constrains only the pointed-to
@@ -709,6 +862,48 @@ pub(crate) fn object_segment_bits(ty: i64) -> i64 {
     } else {
         0
     }
+}
+
+/// What a tag's pointer derivations start from (C17 6.2.5p20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Derivation {
+    /// The struct of this id.
+    Struct(usize),
+    /// The scalar whose band the tag is in: its base tag, `Ty::Char` or
+    /// `Ty::Int` in the band the two share.
+    Scalar(i64),
+}
+
+/// A tag's [`Derivation`] and its pointer depth, ignoring the marker
+/// bits; `None` for a tag in no band, or between two pointer levels of a
+/// struct's band.
+pub(crate) fn derivation_of(ty: i64) -> Option<(Derivation, i64)> {
+    let ptr = Ty::Ptr as i64;
+    let bare = strip_unsigned(ty);
+    if bare < 0 {
+        return None;
+    }
+    if is_struct_ty(bare) {
+        let at = (bare - STRUCT_BASE) % STRUCT_STRIDE;
+        return (at % ptr == 0).then(|| (Derivation::Struct(struct_id_of(bare)), at / ptr));
+    }
+    if bare < FP_BAND_SIZE {
+        let leaf = if bare % ptr == 0 { Ty::Char } else { Ty::Int };
+        return Some((Derivation::Scalar(leaf as i64), bare / ptr));
+    }
+    let bands = [
+        Ty::Float,
+        Ty::Double,
+        Ty::Long,
+        Ty::Short,
+        Ty::LongLong,
+        Ty::Bool,
+    ];
+    let base = bands
+        .into_iter()
+        .map(|t| t as i64)
+        .find(|&b| in_band(bare, b))?;
+    Some((Derivation::Scalar(base), (bare - base) / ptr))
 }
 
 /// Pointer-derivation depth of a tag, across every band.
@@ -1242,7 +1437,7 @@ pub(super) fn array_shape(
     }
 }
 
-pub(super) fn struct_ty_for(id: usize) -> i64 {
+pub(crate) fn struct_ty_for(id: usize) -> i64 {
     STRUCT_BASE + (id as i64) * STRUCT_STRIDE
 }
 
@@ -1552,7 +1747,7 @@ pub(crate) fn is_pointer_ty(ty: i64) -> bool {
 ///     (because the pointee is itself a pointer)
 ///   * `float*` / `double*` -> 8 (c5 keeps FP at 8 bytes; the
 ///     IEEE 754 single-precision narrowing is future work)
-/// Pointer-to-struct goes through [`Compiler::pointee_size`]
+/// Pointer-to-struct goes through [`Compiler::pointee_size`](crate::c5::compiler::Compiler::pointee_size)
 /// instead so the scale picks up the struct's real size.
 pub(super) fn pointee_size_no_struct(ty: i64) -> i64 {
     if ptr_depth_of(ty) > 1 && is_ptr32_ty(pointee_ty(ty)) {
@@ -1639,6 +1834,7 @@ pub(super) fn is_type_start_token(tk: Tok) -> bool {
         || tk == Token::Enum
         || tk == Token::Extern
         || tk == Token::Static
+        || tk == Token::Constexpr
         || tk == Token::Typeof
         || tk == Token::AutoType
         || is_decl_modifier(tk)
@@ -1721,6 +1917,33 @@ pub(super) fn load_op_for(ty: i64, target: super::super::Target) -> LoadKind {
 
 #[cfg(test)]
 mod ty_tag {
+    #[test]
+    fn a_tag_derives_from_its_band_or_its_struct() {
+        let int = Ty::Int as i64;
+        assert_eq!(
+            derivation_of(add_ptr_level(add_ptr_level(int))),
+            Some((Derivation::Scalar(int), 2))
+        );
+        let uchar_p = add_ptr_level(Ty::Char as i64 | UNSIGNED_BIT);
+        assert_eq!(
+            derivation_of(uchar_p),
+            Some((Derivation::Scalar(Ty::Char as i64), 1))
+        );
+        let short_p = add_ptr_level(Ty::Short as i64);
+        assert_eq!(
+            derivation_of(short_p),
+            Some((Derivation::Scalar(Ty::Short as i64), 1))
+        );
+        let s3 = struct_ty_for(3);
+        assert_eq!(
+            derivation_of(add_ptr_level(s3)),
+            Some((Derivation::Struct(3), 1))
+        );
+        // Between two pointer levels of a struct's band, and in no band.
+        assert_eq!(derivation_of(s3 + 1), None);
+        assert_eq!(derivation_of(Ty::Bool as i64 + FP_BAND_SIZE), None);
+    }
+
     use super::*;
     // The +2-per-level even-stride pointer encoding -- the shape the
     // AST->SSA walker and DWARF emitter open-coded before they shared

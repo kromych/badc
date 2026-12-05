@@ -1135,7 +1135,7 @@ impl<'a> IfExprParser<'a> {
         // An identifier left after expansion -- undefined, or a macro
         // whose unquoted body is no number -- is 0 (C99 6.10.1p4); a
         // function-like name with no arguments is reported the same way.
-        if self.live {
+        if self.live && self.pp.sink.may_emit(super::UNDEF) {
             let text = format!("`{name}` is not defined, evaluates to 0");
             self.pp
                 .park_warning(super::UNDEF, self.filename, self.line_no, text);

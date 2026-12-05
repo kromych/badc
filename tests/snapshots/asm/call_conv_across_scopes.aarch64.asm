@@ -19,28 +19,6 @@ Disassembly of section .text:
                	add	x0, x0, #0xe
                	b	<addr>
 
-<block_plain>:
-               	mov	x0, #0x2                // =2
-               	b	<addr>
-
-<hidden_by_local>:
-               	str	x20, [sp, #-0x20]!
-               	stp	x29, x30, [sp, #0x10]
-               	add	x29, sp, #0x10
-               	mov	x0, #0x5                // =5
-               	bl	<addr>
-               	mov	x20, x0
-               	mov	x0, #0x0                // =0
-               	bl	<addr>
-               	mov	x0, x20
-               	ldp	x29, x30, [sp, #0x10]
-               	ldr	x20, [sp], #0x20
-               	ret
-
-<names_foreign>:
-               	mov	x0, #0x1                // =1
-               	b	<addr>
-
 <keeps_values>:
                	stp	x20, x21, [sp, #-0x50]!
                	stp	x22, x23, [sp, #0x10]
@@ -125,31 +103,11 @@ Disassembly of section .text:
                	cmp	w0, #0x79
                	cset	x20, ne
                	bl	<addr>
-               	cmp	w0, #0x66
-               	cset	x0, ne
-               	orr	x20, x20, x0, lsl #1
-               	bl	<addr>
-               	cmp	w0, #0xa
-               	cset	x0, ne
-               	orr	x20, x20, x0, lsl #2
-               	bl	<addr>
-               	cmp	w0, #0x3
-               	cset	x0, ne
-               	orr	x20, x20, x0, lsl #5
-               	bl	<addr>
                	cmp	x0, #0x247
                	cset	x0, ne
                	orr	x20, x20, x0, lsl #3
                	mov	x0, #0x1                // =1
                	bl	<addr>
-               	cmp	w0, #0x65
-               	cset	x0, ne
-               	orr	x20, x20, x0, lsl #4
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	cmp	w0, #0x9
-               	mov	x0, #0x1                // =1
-               	b.ne	<addr>
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0x70]
                	cmp	w0, #0x2

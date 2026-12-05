@@ -3,6 +3,8 @@
 //! `__patchable_function_entries` records, the `__fentry__` / `mcount`
 //! calls and the `__mcount_loc` table.
 
+use crate::c5::object::elf_abi::{SHF_ALLOC, SHF_LINK_ORDER, SHF_WRITE, STT_FUNC, STT_SECTION};
+
 use crate::c5::linker::relocatable::{
     EtRel, EtSection, EtSym, EtSymRef, RelinkOptions, link_relocatable, parse_et_rel,
 };
@@ -19,14 +21,9 @@ const SRC: &str = "int counter;\n\
                    __attribute__((patchable_function_entry(2,1))) int five(void) { return 5; }\n\
                    __attribute__((patchable_function_entry(0))) int eight(void) { return 8; }\n";
 
-const SHF_WRITE: u64 = 0x1;
-const SHF_ALLOC: u64 = 0x2;
-const SHF_LINK_ORDER: u64 = 0x80;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PLT32: u32 = 4;
 const R_AARCH64_ABS64: u32 = 257;
-const STT_SECTION: u8 = 3;
-const STT_FUNC: u8 = 2;
 const X86_NOP: u8 = 0x90;
 const A64_NOP: [u8; 4] = 0xd503_201fu32.to_le_bytes();
 
@@ -195,96 +192,100 @@ fn fentry_area_x86_64_options() -> NativeOptions {
 
 #[test]
 fn x86_64_call_padding_form_matches_gcc() {
-    // -O2 -fpatchable-function-entry=16,16 -pg -mfentry -mrecord-mcount
-    // -fmin-function-alignment=16: `one` at 0x10 behind 16 NOPs, 11 bytes
-    // (`call __fentry__; mov $1, %eax; ret`), its record at `.text + 0`
-    // and its `__mcount_loc` entry at the call; `four` keeps the area and
-    // the record, no call and no entry; `five` (2,1) sits at an aligned
-    // address plus one with the call at +1; `eight` (0) has no record;
-    // `three` records against `.noinstr.text`.
-    let rel = compile(SRC, Target::LinuxX64, fentry_area_x86_64_options());
-    let text = section(&rel, ".text");
-    assert_eq!(text.addralign, 16);
-    let records = patchable_records(&rel, R_X86_64_64);
-    let entries = mcount_entries(&rel);
-    assert_eq!(records.len(), 5, "one, two, three, four, five");
-    assert_eq!(entries.len(), 5, "one, two, three, five, eight");
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // -O2 -fpatchable-function-entry=16,16 -pg -mfentry -mrecord-mcount
+        // -fmin-function-alignment=16: `one` at 0x10 behind 16 NOPs, 11 bytes
+        // (`call __fentry__; mov $1, %eax; ret`), its record at `.text + 0`
+        // and its `__mcount_loc` entry at the call; `four` keeps the area and
+        // the record, no call and no entry; `five` (2,1) sits at an aligned
+        // address plus one with the call at +1; `eight` (0) has no record;
+        // `three` records against `.noinstr.text`.
+        let rel = compile(SRC, Target::LinuxX64, fentry_area_x86_64_options());
+        let text = section(&rel, ".text");
+        assert_eq!(text.addralign, 16);
+        let records = patchable_records(&rel, R_X86_64_64);
+        let entries = mcount_entries(&rel);
+        assert_eq!(records.len(), 5, "one, two, three, four, five");
+        assert_eq!(entries.len(), 5, "one, two, three, five, eight");
 
-    for name in ["one", "two", "four"] {
-        let f = func(&rel, name);
-        let area = area_of(&rel, &records, name).expect(name);
-        assert_eq!(area % 16, 0, "`{name}`: the area takes the alignment");
-        assert_eq!(f.value, area + 16, "`{name}`: 16 NOPs ahead of the symbol");
-        let sec = &rel.sections[section_of(f)];
-        assert!(
-            sec.bytes[area as usize..f.value as usize]
-                .iter()
-                .all(|&b| b == X86_NOP)
-        );
-    }
-    let one = func(&rel, "one");
-    plt32_call_at(&rel, one, one.value, "__fentry__");
-    assert_eq!(one.size, 11, "`call`, `mov $1, %eax`, `ret`");
-    assert_eq!(mcount_entry(&rel, &entries, "one"), Some(one.value));
+        for name in ["one", "two", "four"] {
+            let f = func(&rel, name);
+            let area = area_of(&rel, &records, name).expect(name);
+            assert_eq!(area % 16, 0, "`{name}`: the area takes the alignment");
+            assert_eq!(f.value, area + 16, "`{name}`: 16 NOPs ahead of the symbol");
+            let sec = &rel.sections[section_of(f)];
+            assert!(
+                sec.bytes[area as usize..f.value as usize]
+                    .iter()
+                    .all(|&b| b == X86_NOP)
+            );
+        }
+        let one = func(&rel, "one");
+        plt32_call_at(&rel, one, one.value, "__fentry__");
+        assert_eq!(one.size, 11, "`call`, `mov $1, %eax`, `ret`");
+        assert_eq!(mcount_entry(&rel, &entries, "one"), Some(one.value));
 
-    let four = func(&rel, "four");
-    assert_eq!(four.size, 6, "no_instrument_function: `mov $4, %eax; ret`");
-    assert_eq!(text.bytes[four.value as usize], 0xb8);
-    assert_eq!(mcount_entry(&rel, &entries, "four"), None);
+        let four = func(&rel, "four");
+        assert_eq!(four.size, 6, "no_instrument_function: `mov $4, %eax; ret`");
+        assert_eq!(text.bytes[four.value as usize], 0xb8);
+        assert_eq!(mcount_entry(&rel, &entries, "four"), None);
 
-    let five = func(&rel, "five");
-    let area = area_of(&rel, &records, "five").expect("five");
-    assert_eq!(area % 16, 0);
-    assert_eq!(five.value, area + 1);
-    assert_eq!(text.bytes[area as usize], X86_NOP);
-    assert_eq!(text.bytes[five.value as usize], X86_NOP);
-    plt32_call_at(&rel, five, five.value + 1, "__fentry__");
-    assert_eq!(five.size, 12, "the NOP after the symbol counts");
-    assert_eq!(mcount_entry(&rel, &entries, "five"), Some(five.value + 1));
+        let five = func(&rel, "five");
+        let area = area_of(&rel, &records, "five").expect("five");
+        assert_eq!(area % 16, 0);
+        assert_eq!(five.value, area + 1);
+        assert_eq!(text.bytes[area as usize], X86_NOP);
+        assert_eq!(text.bytes[five.value as usize], X86_NOP);
+        plt32_call_at(&rel, five, five.value + 1, "__fentry__");
+        assert_eq!(five.size, 12, "the NOP after the symbol counts");
+        assert_eq!(mcount_entry(&rel, &entries, "five"), Some(five.value + 1));
 
-    let eight = func(&rel, "eight");
-    assert_eq!(area_of(&rel, &records, "eight"), None);
-    assert_eq!(eight.value % 16, 0);
-    plt32_call_at(&rel, eight, eight.value, "__fentry__");
-    assert_eq!(mcount_entry(&rel, &entries, "eight"), Some(eight.value));
+        let eight = func(&rel, "eight");
+        assert_eq!(area_of(&rel, &records, "eight"), None);
+        assert_eq!(eight.value % 16, 0);
+        plt32_call_at(&rel, eight, eight.value, "__fentry__");
+        assert_eq!(mcount_entry(&rel, &entries, "eight"), Some(eight.value));
 
-    let three = func(&rel, "three");
-    let noinstr = rel
-        .sections
-        .iter()
-        .position(|s| s.name == ".noinstr.text")
-        .expect(".noinstr.text");
-    assert_eq!(section_of(three), noinstr);
-    assert_eq!(rel.sections[noinstr].addralign, 16);
-    assert_eq!(area_of(&rel, &records, "three"), Some(0));
-    assert_eq!(three.value, 16);
-    plt32_call_at(&rel, three, 16, "__fentry__");
-    assert_eq!(mcount_entry(&rel, &entries, "three"), Some(16));
+        let three = func(&rel, "three");
+        let noinstr = rel
+            .sections
+            .iter()
+            .position(|s| s.name == ".noinstr.text")
+            .expect(".noinstr.text");
+        assert_eq!(section_of(three), noinstr);
+        assert_eq!(rel.sections[noinstr].addralign, 16);
+        assert_eq!(area_of(&rel, &records, "three"), Some(0));
+        assert_eq!(three.value, 16);
+        plt32_call_at(&rel, three, 16, "__fentry__");
+        assert_eq!(mcount_entry(&rel, &entries, "three"), Some(16));
+    })
 }
 
 #[test]
 fn an_area_without_nops_ahead_of_the_symbol_starts_at_it() {
-    // -fpatchable-function-entry=16: `one` at the area's first byte,
-    // 22 bytes (16 NOPs, `mov`, `ret`), recorded at `.text + 0`.
-    let rel = compile(
-        SRC,
-        Target::LinuxX64,
-        NativeOptions {
-            patchable_function_entry: PatchableEntry {
-                nops: 16,
-                before: 0,
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // -fpatchable-function-entry=16: `one` at the area's first byte,
+        // 22 bytes (16 NOPs, `mov`, `ret`), recorded at `.text + 0`.
+        let rel = compile(
+            SRC,
+            Target::LinuxX64,
+            NativeOptions {
+                patchable_function_entry: PatchableEntry {
+                    nops: 16,
+                    before: 0,
+                },
+                ..NativeOptions::default()
             },
-            ..NativeOptions::default()
-        },
-    );
-    let records = patchable_records(&rel, R_X86_64_64);
-    let one = func(&rel, "one");
-    assert_eq!(area_of(&rel, &records, "one"), Some(one.value));
-    assert_eq!(one.size, 22);
-    let text = section(&rel, ".text");
-    let at = one.value as usize;
-    assert!(text.bytes[at..at + 16].iter().all(|&b| b == X86_NOP));
-    assert_eq!(text.bytes[at + 16], 0xb8);
+        );
+        let records = patchable_records(&rel, R_X86_64_64);
+        let one = func(&rel, "one");
+        assert_eq!(area_of(&rel, &records, "one"), Some(one.value));
+        assert_eq!(one.size, 22);
+        let text = section(&rel, ".text");
+        let at = one.value as usize;
+        assert!(text.bytes[at..at + 16].iter().all(|&b| b == X86_NOP));
+        assert_eq!(text.bytes[at + 16], 0xb8);
+    })
 }
 
 #[test]
@@ -463,38 +464,40 @@ fn the_area_takes_the_function_alignment_on_both_targets() {
 
 #[test]
 fn mcount_form_calls_after_the_prologue() {
-    // -pg -mno-fentry -mrecord-mcount: `one` is `push %rbp; mov
-    // %rsp, %rbp; call mcount; mov $1, %eax; pop %rbp; ret`, 16 bytes,
-    // with the `__mcount_loc` entry at the call. The frame is forced on
-    // a leaf: `mcount` reads the return address through rbp.
-    let rel = compile(
-        SRC,
-        Target::LinuxX64,
-        NativeOptions {
-            profiling: Profiling {
-                enabled: true,
-                fentry: false,
-                record_mcount: true,
-                nop_mcount: false,
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // -pg -mno-fentry -mrecord-mcount: `one` is `push %rbp; mov
+        // %rsp, %rbp; call mcount; mov $1, %eax; pop %rbp; ret`, 16 bytes,
+        // with the `__mcount_loc` entry at the call. The frame is forced on
+        // a leaf: `mcount` reads the return address through rbp.
+        let rel = compile(
+            SRC,
+            Target::LinuxX64,
+            NativeOptions {
+                profiling: Profiling {
+                    enabled: true,
+                    fentry: false,
+                    record_mcount: true,
+                    nop_mcount: false,
+                },
+                ..NativeOptions::default()
             },
-            ..NativeOptions::default()
-        },
-    );
-    let one = func(&rel, "one");
-    let text = section(&rel, ".text");
-    let at = one.value as usize;
-    assert_eq!(
-        &text.bytes[at..at + 16],
-        &[
-            0x55, 0x48, 0x89, 0xe5, 0xe8, 0, 0, 0, 0, 0xb8, 1, 0, 0, 0, 0x5d, 0xc3
-        ]
-    );
-    assert_eq!(one.size, 16);
-    plt32_call_at(&rel, one, one.value + 4, "mcount");
-    let entries = mcount_entries(&rel);
-    assert_eq!(mcount_entry(&rel, &entries, "one"), Some(one.value + 4));
-    assert_eq!(mcount_entry(&rel, &entries, "four"), None);
-    assert!(!rel.symbols.iter().any(|s| s.name == "__fentry__"));
+        );
+        let one = func(&rel, "one");
+        let text = section(&rel, ".text");
+        let at = one.value as usize;
+        assert_eq!(
+            &text.bytes[at..at + 16],
+            &[
+                0x55, 0x48, 0x89, 0xe5, 0xe8, 0, 0, 0, 0, 0xb8, 1, 0, 0, 0, 0x5d, 0xc3
+            ]
+        );
+        assert_eq!(one.size, 16);
+        plt32_call_at(&rel, one, one.value + 4, "mcount");
+        let entries = mcount_entries(&rel);
+        assert_eq!(mcount_entry(&rel, &entries, "one"), Some(one.value + 4));
+        assert_eq!(mcount_entry(&rel, &entries, "four"), None);
+        assert!(!rel.symbols.iter().any(|s| s.name == "__fentry__"));
+    })
 }
 
 #[test]

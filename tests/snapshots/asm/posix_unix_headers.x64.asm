@@ -27,12 +27,16 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x88, %rsp
-               	xorl	%ecx, %ecx
-               	movq	%rcx, %rax
-               	movb	%cl, (%rsp,%rax)
-               	incq	%rax
-               	cmpl	$0x80, %eax
-               	jl	<addr>
+               	leaq	(%rsp), %rcx
+               	movl	$0x80, %edx
+               	xorl	%eax, %eax
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	leaq	(%rcx,%rax), %rsi
+               	vmovups	%ymm0, (%rsi)
+               	addq	$0x20, %rax
+               	cmpq	%rdx, %rax
+               	jne	<addr>
+               	vzeroupper
                	movzbq	(%rsp), %rax
                	orq	$0x8, %rax
                	movb	%al, (%rsp)

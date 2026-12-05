@@ -427,71 +427,60 @@ Disassembly of section .text:
                	andq	%r11, %rcx
                	movabsq	$0x123456789, %r11      # imm = 0x123456789
                	orq	%r11, %rcx
-               	movq	%rcx, %rdi
-               	shrq	$0x20, %rdi
-               	movl	%ecx, %r8d
-               	movq	%rdi, %rcx
+               	movq	%rcx, %rsi
+               	shrq	$0x20, %rsi
+               	movl	%ecx, %edi
+               	movq	%rsi, %rcx
                	shlq	$0x20, %rcx
-               	orq	%r8, %rcx
+               	orq	%rdi, %rcx
                	shlq	$0x1c, %rcx
                	orq	$0xfedcba9, %rcx        # imm = 0xFEDCBA9
-               	movq	%rcx, %r9
-               	sarq	$0x1c, %r9
-               	shlq	$0x24, %rcx
-               	movabsq	$0x876543210, %r11      # imm = 0x876543210
-               	orq	%r11, %rcx
-               	leaq	0x1(%rcx), %rsi
-               	cmpq	%rcx, %rsi
-               	setb	%cl
-               	movzbq	%cl, %rcx
-               	addq	%r9, %rcx
+               	sarq	$0x1c, %rcx
+               	movabsq	$-0x123456789abcdef, %r8 # imm = 0xFEDCBA9876543211
                	movabsq	$0xfffffffff, %r9       # imm = 0xFFFFFFFFF
                	andq	%rcx, %r9
-               	shlq	$0x20, %rdi
-               	orq	%rdi, %r8
+               	shlq	$0x20, %rsi
+               	orq	%rsi, %rdi
                	movabsq	$-0x1000000000, %rcx    # imm = 0xFFFFFFF000000000
-               	andq	%r8, %rcx
+               	andq	%rdi, %rcx
                	orq	%r9, %rcx
-               	movq	%rsi, -0xd(%rax)
+               	movq	%r8, -0xd(%rax)
                	movl	%ecx, -0x5(%rax)
-               	movq	%rcx, %rdi
-               	shrq	$0x20, %rdi
-               	movb	%dil, -0x1(%rax)
+               	movq	%rcx, %rsi
+               	shrq	$0x20, %rsi
+               	movb	%sil, -0x1(%rax)
                	movl	%ecx, %ecx
+               	movq	%rsi, %rdi
                	shlq	$0x20, %rdi
                	orq	%rdi, %rcx
-               	movq	%rsi, %rdi
-               	shlq	$0x1c, %rdi
                	shlq	$0x1c, %rcx
-               	shrq	$0x24, %rsi
-               	orq	%rsi, %rcx
-               	movq	%rcx, %rsi
-               	sarq	$0x1c, %rsi
-               	shrq	$0x1c, %rdi
+               	orq	$0xfedcba9, %rcx        # imm = 0xFEDCBA9
+               	movq	%rcx, %rdi
+               	sarq	$0x1c, %rdi
                	shlq	$0x24, %rcx
-               	orq	%rcx, %rdi
-               	movabsq	$-0x123456789abcdef, %rcx # imm = 0xFEDCBA9876543211
-               	xorq	%rdi, %rcx
+               	movabsq	$0x876543211, %r11      # imm = 0x876543211
+               	orq	%r11, %rcx
+               	movabsq	$-0x123456789abcdef, %r11 # imm = 0xFEDCBA9876543211
+               	xorq	%r11, %rcx
                	movabsq	$0x123456789, %r11      # imm = 0x123456789
-               	xorq	%r11, %rsi
-               	orq	%rsi, %rcx
+               	xorq	%r11, %rdi
+               	orq	%rdi, %rcx
                	testq	%rcx, %rcx
                	jne	<addr>
-               	movzbq	-0x1(%rax), %rcx
-               	cmpl	$0xf1, %ecx
+               	cmpl	$0xf1, %esi
                	je	<addr>
                	movl	$0xe, %eax
                	addq	$0x18, %rsp
                	retq
-               	movq	$-0x2, %rdi
                	movl	-0x5(%rax), %esi
+               	movzbq	-0x1(%rax), %rcx
                	shlq	$0x20, %rcx
                	orq	%rcx, %rsi
                	movabsq	$-0x1000000000, %rcx    # imm = 0xFFFFFFF000000000
                	andq	%rsi, %rcx
                	movabsq	$0xfffffffff, %r11      # imm = 0xFFFFFFFFF
                	orq	%r11, %rcx
-               	movq	%rdi, -0xd(%rax)
+               	movq	$-0x2, -0xd(%rax)
                	movl	%ecx, -0x5(%rax)
                	shrq	$0x20, %rcx
                	movb	%cl, -0x1(%rax)
@@ -501,14 +490,8 @@ Disassembly of section .text:
                	orq	%r11, %rsi
                	shlq	$0x1c, %rsi
                	orq	$0xfffffff, %rsi        # imm = 0xFFFFFFF
-               	movq	%rsi, %r8
-               	sarq	$0x1c, %r8
-               	shlq	$0x24, %rsi
-               	movabsq	$0xffffffffe, %r11      # imm = 0xFFFFFFFFE
-               	orq	%r11, %rsi
-               	xorq	%rdi, %rsi
-               	xorq	$-0x1, %r8
-               	orq	%r8, %rsi
+               	sarq	$0x1c, %rsi
+               	xorq	$-0x1, %rsi
                	testq	%rsi, %rsi
                	jne	<addr>
                	cmpl	$0xff, %ecx

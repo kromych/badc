@@ -302,114 +302,82 @@ Disassembly of section .text:
                	stp	x22, x23, [sp, #0x10]
                	stp	x29, x30, [sp, #0x150]
                	add	x29, sp, #0x150
-               	mov	x0, #0x0                // =0
-               	mov	x1, #0x7                // =7
-               	bl	<addr>
-               	stur	x0, [x29, #-0x80]
-               	mov	x0, #0xcdef             // =52719
-               	movk	x0, #0x89ab, lsl #16
-               	movk	x0, #0x4567, lsl #32
-               	movk	x0, #0x123, lsl #48
-               	mov	x1, #0x8                // =8
-               	bl	<addr>
+               	mov	x20, #0x0               // =0
+               	stur	x20, [x29, #-0x80]
+               	mov	x0, #0x2c86             // =11398
+               	movk	x0, #0x1ba3, lsl #16
+               	movk	x0, #0x2dfe, lsl #32
+               	movk	x0, #0x6e5c, lsl #48
                	stur	x0, [x29, #-0x78]
-               	mov	x0, #0x9bde             // =39902
-               	movk	x0, #0x1357, lsl #16
-               	movk	x0, #0x8acf, lsl #32
-               	movk	x0, #0x246, lsl #48
-               	mov	x1, #0x9                // =9
-               	bl	<addr>
+               	mov	x0, #0xcd4b             // =52555
+               	movk	x0, #0xb525, lsl #16
+               	movk	x0, #0xc928, lsl #32
+               	movk	x0, #0xb75e, lsl #48
                	stur	x0, [x29, #-0x70]
-               	mov	x0, #0x69cd             // =27085
-               	movk	x0, #0x9d03, lsl #16
-               	movk	x0, #0xd036, lsl #32
-               	movk	x0, #0x369, lsl #48
-               	mov	x1, #0xa                // =10
-               	bl	<addr>
+               	mov	x0, #0x7dbc             // =32188
+               	movk	x0, #0x517e, lsl #16
+               	movk	x0, #0x7d6d, lsl #32
+               	movk	x0, #0x8783, lsl #48
                	stur	x0, [x29, #-0x68]
-               	mov	x0, #0x37bc             // =14268
-               	movk	x0, #0x26af, lsl #16
-               	movk	x0, #0x159e, lsl #32
-               	movk	x0, #0x48d, lsl #48
-               	mov	x1, #0xb                // =11
-               	bl	<addr>
+               	mov	x0, #0x1e81             // =7809
+               	movk	x0, #0xeb01, lsl #16
+               	movk	x0, #0x1897, lsl #32
+               	movk	x0, #0xd086, lsl #48
                	stur	x0, [x29, #-0x60]
-               	mov	x0, #0x5ab              // =1451
-               	movk	x0, #0xb05b, lsl #16
-               	movk	x0, #0x5b05, lsl #32
-               	movk	x0, #0x5b0, lsl #48
-               	mov	x1, #0xc                // =12
-               	bl	<addr>
+               	mov	x0, #0xcef2             // =52978
+               	movk	x0, #0x8759, lsl #16
+               	movk	x0, #0xccdc, lsl #32
+               	movk	x0, #0xa0aa, lsl #48
                	stur	x0, [x29, #-0x58]
-               	mov	x0, #0xd39a             // =54170
-               	movk	x0, #0x3a06, lsl #16
-               	movk	x0, #0xa06d, lsl #32
-               	movk	x0, #0x6d3, lsl #48
-               	mov	x1, #0xd                // =13
-               	bl	<addr>
+               	mov	x0, #0x6fb7             // =28599
+               	movk	x0, #0x20dc, lsl #16
+               	movk	x0, #0x6807, lsl #32
+               	movk	x0, #0xe9ad, lsl #48
                	stur	x0, [x29, #-0x50]
-               	mov	x0, #0xa189             // =41353
-               	movk	x0, #0xc3b2, lsl #16
-               	movk	x0, #0xe5d4, lsl #32
-               	movk	x0, #0x7f6, lsl #48
-               	mov	x1, #0xe                // =14
-               	bl	<addr>
+               	mov	x0, #0x2028             // =8232
+               	movk	x0, #0xbd35, lsl #16
+               	movk	x0, #0x1c4b, lsl #32
+               	movk	x0, #0xb9d2, lsl #48
                	stur	x0, [x29, #-0x48]
-               	mov	x0, #0x6f78             // =28536
-               	movk	x0, #0x4d5e, lsl #16
-               	movk	x0, #0x2b3c, lsl #32
-               	movk	x0, #0x91a, lsl #48
-               	mov	x1, #0xf                // =15
-               	bl	<addr>
+               	mov	x0, #0xc0ed             // =49389
+               	movk	x0, #0x56b7, lsl #16
+               	movk	x0, #0xb776, lsl #32
+               	movk	x0, #0x2d4, lsl #48
                	stur	x0, [x29, #-0x40]
-               	mov	x0, #0x3d67             // =15719
-               	movk	x0, #0xd70a, lsl #16
-               	movk	x0, #0x70a3, lsl #32
-               	movk	x0, #0xa3d, lsl #48
-               	mov	x1, #0x10               // =16
-               	bl	<addr>
+               	mov	x0, #0xf549             // =62793
+               	movk	x0, #0x73c5, lsl #16
+               	movk	x0, #0xf201, lsl #32
+               	movk	x0, #0x34c1, lsl #48
                	stur	x0, [x29, #-0x38]
-               	mov	x0, #0xb56              // =2902
-               	movk	x0, #0x60b6, lsl #16
-               	movk	x0, #0xb60b, lsl #32
-               	movk	x0, #0xb60, lsl #48
-               	mov	x1, #0x11               // =17
-               	bl	<addr>
+               	mov	x0, #0x9de4             // =40420
+               	movk	x0, #0xeb3, lsl #16
+               	movk	x0, #0x99b9, lsl #32
+               	movk	x0, #0x4155, lsl #48
                	stur	x0, [x29, #-0x30]
-               	mov	x0, #0xd945             // =55621
-               	movk	x0, #0xea61, lsl #16
-               	movk	x0, #0xfb72, lsl #32
-               	movk	x0, #0xc83, lsl #48
-               	mov	x1, #0x12               // =18
-               	bl	<addr>
+               	mov	x0, #0x36d3             // =14035
+               	movk	x0, #0xa6cb, lsl #16
+               	movk	x0, #0x2856, lsl #32
+               	movk	x0, #0xc6c7, lsl #48
                	stur	x0, [x29, #-0x28]
-               	mov	x0, #0xa734             // =42804
-               	movk	x0, #0x740d, lsl #16
-               	movk	x0, #0x40da, lsl #32
-               	movk	x0, #0xda7, lsl #48
-               	mov	x1, #0x13               // =19
-               	bl	<addr>
+               	mov	x0, #0xdf6e             // =57198
+               	movk	x0, #0x41b8, lsl #16
+               	movk	x0, #0xd00e, lsl #32
+               	movk	x0, #0xd35a, lsl #48
                	stur	x0, [x29, #-0x20]
-               	mov	x0, #0x7523             // =29987
-               	movk	x0, #0xfdb9, lsl #16
-               	movk	x0, #0x8641, lsl #32
-               	movk	x0, #0xeca, lsl #48
-               	mov	x1, #0x14               // =20
-               	bl	<addr>
+               	mov	x0, #0x97b5             // =38837
+               	movk	x0, #0xdf7c, lsl #16
+               	movk	x0, #0x90df, lsl #32
+               	movk	x0, #0x6710, lsl #48
                	stur	x0, [x29, #-0x18]
-               	mov	x0, #0x4312             // =17170
-               	movk	x0, #0x8765, lsl #16
-               	movk	x0, #0xcba9, lsl #32
-               	movk	x0, #0xfed, lsl #48
-               	mov	x1, #0x15               // =21
-               	bl	<addr>
+               	mov	x0, #0x4050             // =16464
+               	movk	x0, #0x7a6a, lsl #16
+               	movk	x0, #0x3897, lsl #32
+               	movk	x0, #0x73a4, lsl #48
                	stur	x0, [x29, #-0x10]
-               	mov	x0, #0x1101             // =4353
-               	movk	x0, #0x1111, lsl #16
-               	movk	x0, #0x1111, lsl #32
-               	movk	x0, #0x1111, lsl #48
-               	mov	x1, #0x16               // =22
-               	bl	<addr>
+               	mov	x0, #0xd93f             // =55615
+               	movk	x0, #0x1281, lsl #16
+               	movk	x0, #0xc735, lsl #32
+               	movk	x0, #0xf915, lsl #48
                	stur	x0, [x29, #-0x8]
                	sub	x22, x29, #0x100
                	stp	xzr, xzr, [x22]
@@ -430,7 +398,6 @@ Disassembly of section .text:
                	stp	x16, x17, [x0, #0x10]
                	ldp	x16, x17, [x1, #0x20]
                	stp	x16, x17, [x0, #0x20]
-               	mov	x20, #0x0               // =0
                	sub	x21, x29, #0x130
                	ldr	x2, [x21, x20, lsl #3]
                	mov	x0, x22

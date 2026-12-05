@@ -25,43 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<wide_base>:
-               	testq	%rdi, %rdi
-               	je	<addr>
-               	pushq	%rax
-               	decq	%rdi
-               	callq	<addr>
-               	incq	%rax
-               	movslq	%eax, %rax
-               	popq	%r11
-               	retq
-               	movabsq	$0x10000000000, %rax    # imm = 0x10000000000
-               	retq
-
 <main>:
-               	pushq	%rax
-               	xorl	%edi, %edi
-               	callq	<addr>
-               	movabsq	$0x10000000000, %r11    # imm = 0x10000000000
-               	cmpq	%r11, %rax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x1, %edi
-               	callq	<addr>
-               	cmpq	$0x1, %rax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	cmpq	$0x3, %rax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

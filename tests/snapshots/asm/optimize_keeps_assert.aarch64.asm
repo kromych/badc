@@ -16,13 +16,18 @@ Disassembly of section .text:
 <__c5_assert_fail>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	mov	x2, x1
-               	mov	x1, x0
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	mov	x3, #0x7                // =7
+               	mov	x4, x2
+               	adrp	x2, <page>
+               	ldr	x2, [x2, <lo12>]
+               	ldr	x2, [x2]
+               	mov	x3, x1
+               	mov	x16, x2
+               	mov	x2, x0
+               	mov	x0, x16
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	mov	x5, #0x7                // =7
                	bl	<addr>
-               	mov	x0, #0x0                // =0
                	bl	<addr>
                	brk	#0x1
 
@@ -33,6 +38,8 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	mov	x2, #0x7                // =7
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
+               	mov	x3, #0x7                // =7
                	bl	<addr>
                	brk	#0x1

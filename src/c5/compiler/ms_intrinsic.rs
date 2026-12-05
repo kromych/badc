@@ -13,8 +13,7 @@ use super::super::op::Intrinsic;
 use super::super::token::Ty;
 use super::Compiler;
 use super::types::{
-    CONST_BIT, UNSIGNED_BIT, VOLATILE_BIT, add_ptr_level, apply_qual_bits, plain_char_ty,
-    void_ptr_ty, void_ty,
+    CONST_BIT, VOLATILE_BIT, apply_qual_bits, plain_char_ty, unsigned_ty, void_ptr_ty, void_ty,
 };
 
 enum Operand {
@@ -31,7 +30,7 @@ impl Compiler {
     }
 
     fn ms_scalar_ty(&self, s: Scalar) -> i64 {
-        let unsigned = |t: Ty| t as i64 | UNSIGNED_BIT;
+        let unsigned = |t: Ty| unsigned_ty(t as i64);
         match s {
             Scalar::Char => plain_char_ty(self.lex.char_signed),
             Scalar::UChar => unsigned(Ty::Char),
@@ -57,7 +56,7 @@ impl Compiler {
             } => {
                 let quals =
                     if konst { CONST_BIT } else { 0 } | if volatile { VOLATILE_BIT } else { 0 };
-                add_ptr_level(apply_qual_bits(self.ms_scalar_ty(to), quals))
+                self.ptr_level(apply_qual_bits(self.ms_scalar_ty(to), quals))
             }
             Param::Value(s) => self.ms_scalar_ty(s),
             Param::Constant(_) => Ty::Int as i64,
@@ -141,7 +140,7 @@ impl Compiler {
             Op::CompilerBarrier => intrinsic(self, Intrinsic::AtomicSignalFence, ret),
             Op::ReturnAddress => intrinsic(self, Intrinsic::ReturnAddress, ret),
             Op::AddressOfReturnAddress => {
-                let u64_ty = Ty::LongLong as i64 | UNSIGNED_BIT;
+                let u64_ty = unsigned_ty(Ty::LongLong as i64);
                 let frame = intrinsic(self, Intrinsic::FrameAddress, ret);
                 let frame = self.ast_node(Expr::Cast {
                     child: frame,
@@ -258,7 +257,7 @@ impl Compiler {
     /// form takes none.
     fn parse_ms_va_start(&mut self, name: &str) -> Result<(), C5Error> {
         self.require_variadic_function()?;
-        let list_ty = add_ptr_level(add_ptr_level(plain_char_ty(self.lex.char_signed)));
+        let list_ty = self.ptr_level(self.ptr_level(plain_char_ty(self.lex.char_signed)));
         let list = self.parse_builtin_value(name, 0, list_ty)?;
         let mut rest = alloc::vec::Vec::new();
         let mut tys = alloc::vec::Vec::new();

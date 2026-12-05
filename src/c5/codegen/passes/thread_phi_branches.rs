@@ -55,6 +55,8 @@ struct Site {
 /// whether any edge moved; the caller prunes a merge left without
 /// predecessors.
 pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
+    #[cfg(test)]
+    PASSES.with(|c| c.set(c.get() + 1));
     let mut pending = repair::Pending::new(func);
     let changed = thread_all(func, &mut pending);
     repair::settle(func, pending);
@@ -64,9 +66,13 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
 /// [`run_one`] with the phis its repairs place held in `pending`, past the
 /// tape's end, so no rethread renumbers the values.
 fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
+    // Without a branch to decide nothing moves, and no site appears.
+    if !(0..func.blocks.len() as BlockId).any(|b| branch_test(func, pending, b).is_some()) {
+        return false;
+    }
     let mut block_of = block_index(func);
     let mut readers = repair::Readers::of_function(func);
-    let mut preds = predecessors(func);
+    let mut preds = predecessors(func).to_lists();
     let mut succs = successor_lists(&preds);
     let mut reach = Reach::new(func, &succs);
     let mut changed = false;
@@ -80,6 +86,11 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
     // The scan resumes at a rethread's block rather than restarting,
     // bounded by the block count.
     let mut rethreads = func.blocks.len();
+    // A threaded predecessor that is itself a site is one its own thread
+    // may now decide: the scan goes back to it, as many times as there
+    // are blocks. A chain of merges that each feed the next threads from
+    // its last link to its first this way, in one pass.
+    let mut returns = func.blocks.len();
     let mut b = 0;
     'blocks: while b < func.blocks.len() {
         if dead[b] {
@@ -104,12 +115,17 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
         }
         let escaping = escaping_phis(func, pending, &block_of, &readers, &site);
         let contained = escaping.as_ref().is_some_and(BTreeSet::is_empty);
+        let mut next = b + 1;
         for (p, succ) in decided {
             if contained {
                 if thread(func, pending, &block_of, &mut readers, &site, p, succ) {
                     cut.extend(reach.moved((&preds, &succs), (p, site.head, succ)));
                     move_edge(&mut preds, &mut succs, p, site.head, succ);
                     changed = true;
+                    if (p as usize) < next && returns > 0 {
+                        returns -= 1;
+                        next = p as usize;
+                    }
                 }
                 continue;
             }
@@ -168,7 +184,7 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
             }
             reach.restore(&died);
         }
-        b += 1;
+        b = next;
     }
     changed
 }
@@ -279,7 +295,7 @@ impl Reach {
                 stack.extend(&succs[b as usize]);
             }
         }
-        let (comp, count) = SuccGraph::new(func).scc();
+        let (comp, count) = SuccGraph::current(func).scc();
         let (offsets, members) = SuccGraph::blocks_by_comp(&comp, count);
         Self {
             live,
@@ -385,10 +401,12 @@ impl Reach {
 }
 
 // Blocks the reachability updates visit on this thread, so a test can
-// bound their work by count rather than by wall clock.
+// bound their work by count rather than by wall clock; and the passes
+// over a function.
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static REACH_VISITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    pub(crate) static PASSES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 fn count_visits(_n: usize) {
@@ -406,26 +424,15 @@ fn site_of(
     preds: &[Vec<BlockId>],
     b: BlockId,
 ) -> Option<Site> {
-    let (cond, zero, nonzero) = match func.blocks[b as usize].terminator {
-        Terminator::Bz {
-            cond,
-            target,
-            fall_through,
-        } => (cond, target, fall_through),
-        Terminator::Bnz {
-            cond,
-            target,
-            fall_through,
-        } => (cond, fall_through, target),
-        _ => return None,
-    };
-    if zero == nonzero {
-        return None;
-    }
-    let (phi, negate, head) = match phi_condition(func, cond) {
+    let Branch {
+        cond,
+        zero,
+        nonzero,
+        tested,
+    } = branch_test(func, pending, b)?;
+    let (phi, negate, head) = match tested {
         Some((phi, negate)) => (Some(phi), negate, *block_of.get(phi as usize)?),
-        None if takes_constant(func, pending, b, None) => (None, false, b),
-        None => return None,
+        None => (None, false, b),
     };
     if head == BlockId::MAX {
         return None;
@@ -434,7 +441,7 @@ fn site_of(
     let mut cur = head;
     while cur != b {
         let next = match func.blocks[cur as usize].terminator {
-            Terminator::Jmp(t) | Terminator::FallThrough(t) => t,
+            Terminator::Jmp(t) => t,
             _ => return None,
         };
         if preds[next as usize].len() != 1 || chain.contains(&next) {
@@ -455,6 +462,43 @@ fn site_of(
         negate,
         zero,
         nonzero,
+    })
+}
+
+/// A two-way branch a site may decide.
+struct Branch {
+    cond: ValueId,
+    zero: BlockId,
+    nonzero: BlockId,
+    /// The phi the condition tests, and whether through a zero test; none
+    /// when one of the block's phis takes a constant.
+    tested: Option<(ValueId, bool)>,
+}
+
+/// The two-way branch ending `b` a site may decide.
+fn branch_test(func: &FunctionSsa, pending: &repair::Pending, b: BlockId) -> Option<Branch> {
+    let (cond, zero, nonzero) = match func.blocks[b as usize].terminator {
+        Terminator::Bz {
+            cond,
+            target,
+            fall_through,
+        } => (cond, target, fall_through),
+        Terminator::Bnz {
+            cond,
+            target,
+            fall_through,
+        } => (cond, fall_through, target),
+        _ => return None,
+    };
+    if zero == nonzero {
+        return None;
+    }
+    let tested = phi_condition(func, cond);
+    (tested.is_some() || takes_constant(func, pending, b, None)).then_some(Branch {
+        cond,
+        zero,
+        nonzero,
+        tested,
     })
 }
 
@@ -550,7 +594,7 @@ fn escaping_phis(
                 repair::Reader::End(b) if in_chain(b) => false,
                 repair::Reader::End(b) => {
                     let block = &func.blocks[b as usize];
-                    let mut reads = block.exit_acc == v;
+                    let mut reads = false;
                     block.terminator.for_each_operand(|w| reads |= w == v);
                     reads
                 }
@@ -659,7 +703,7 @@ fn dying_line(
                 let reads = match reader {
                     repair::Reader::End(b) => {
                         let block = &func.blocks[b as usize];
-                        let mut reads = block.exit_acc == v;
+                        let mut reads = false;
                         block.terminator.for_each_operand(|w| reads |= w == v);
                         lives(b) && reads
                     }
@@ -709,7 +753,6 @@ fn forward(func: &mut FunctionSsa, readers: &mut repair::Readers, to: &[(ValueId
             repair::Reader::Inst(i) => func.insts[i as usize].for_each_operand_mut(map),
             repair::Reader::End(b) => {
                 let block = &mut func.blocks[b as usize];
-                map(&mut block.exit_acc);
                 block.terminator.for_each_operand_mut(map);
             }
         }
@@ -768,7 +811,7 @@ fn thread(
         }
     };
     match &mut func.blocks[p as usize].terminator {
-        Terminator::Jmp(t) | Terminator::FallThrough(t) => retarget(t),
+        Terminator::Jmp(t) => retarget(t),
         Terminator::Bz {
             target,
             fall_through,
@@ -801,15 +844,15 @@ fn thread(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::ir::{Block, NO_VALUE};
+    use crate::c5::ir::Block;
     use alloc::vec;
 
     fn fresh(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: vec![false; insts.len()],
-            insts,
-            blocks,
+            f32_values: vec![false; insts.len()].into(),
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..Default::default()
         }
     }
@@ -819,7 +862,6 @@ mod tests {
             start_pc: 0,
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         }
     }
 
@@ -868,8 +910,8 @@ mod tests {
                         fall_through: 5,
                     },
                 ),
-                block(5..6, Terminator::Return(5)),
-                block(6..7, Terminator::Return(6)),
+                block(5..6, Terminator::Return(Some(5))),
+                block(6..7, Terminator::Return(Some(6))),
             ],
         )
     }
@@ -1016,7 +1058,7 @@ mod tests {
                     },
                 ),
                 block(5..7, Terminator::Jmp(1)),
-                block(7..7, Terminator::Return(3)),
+                block(7..7, Terminator::Return(Some(3))),
             ],
         )
     }
@@ -1044,7 +1086,7 @@ mod tests {
         assert_eq!(f.blocks[0].terminator, Terminator::Jmp(2));
         // b3 merges the latch's next value and the dead header's `len`,
         // which reads the entry's; the prune drops the header's.
-        let Terminator::Return(r) = f.blocks[3].terminator else {
+        let Terminator::Return(Some(r)) = f.blocks[3].terminator else {
             panic!("b3 returns");
         };
         assert_eq!(f.blocks[3].inst_range, r..r + 1);
@@ -1113,7 +1155,7 @@ mod tests {
                     },
                 ),
                 block(9..11, Terminator::Jmp(4)),
-                block(11..11, Terminator::Return(8)),
+                block(11..11, Terminator::Return(Some(8))),
             ],
         );
         assert!(run_one(&mut f));
@@ -1178,8 +1220,8 @@ mod tests {
                         fall_through: 3,
                     },
                 ),
-                block(3..4, Terminator::Return(3)),
-                block(4..5, Terminator::Return(4)),
+                block(3..4, Terminator::Return(Some(3))),
+                block(4..5, Terminator::Return(Some(4))),
             ],
         );
         assert!(run_one(&mut f));
@@ -1236,8 +1278,8 @@ mod tests {
                         fall_through: 4,
                     },
                 ),
-                block(5..5, Terminator::Return(0)),
-                block(5..5, Terminator::Return(0)),
+                block(5..5, Terminator::Return(Some(0))),
+                block(5..5, Terminator::Return(Some(0))),
             ],
         )
     }
@@ -1297,7 +1339,7 @@ mod tests {
                     },
                 ),
                 block(4..5, Terminator::Jmp(1)),
-                block(5..5, Terminator::Return(ret)),
+                block(5..5, Terminator::Return(Some(ret))),
             ],
         )
     }
@@ -1308,7 +1350,7 @@ mod tests {
         assert!(run_one(&mut f));
         assert_eq!(f.blocks[0].terminator, Terminator::Jmp(3));
         // The phi read past the loop reads the entry's value.
-        assert_eq!(f.blocks[3].terminator, Terminator::Return(0));
+        assert_eq!(f.blocks[3].terminator, Terminator::Return(Some(0)));
         assert!(super::super::prune_unreachable::run_one(&mut f));
         assert_eq!(f.blocks.len(), 2);
         // Entering the loop leaves the header reached: nothing moves.
@@ -1341,7 +1383,7 @@ mod tests {
                 fall_through: 3,
             }
         );
-        let Terminator::Return(r) = f.blocks[3].terminator else {
+        let Terminator::Return(Some(r)) = f.blocks[3].terminator else {
             panic!("b3 returns");
         };
         assert!(
@@ -1388,7 +1430,7 @@ mod tests {
                         },
                     ),
                     block(5..6, Terminator::Jmp(1)),
-                    block(6..6, Terminator::Return(ret)),
+                    block(6..6, Terminator::Return(Some(ret))),
                 ],
             )
         };

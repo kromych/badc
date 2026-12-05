@@ -28,7 +28,7 @@
 //! chain of regions, and the colorer weighs the saves around each of them
 //! up to the innermost loop.
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::cell::OnceCell;
 
@@ -36,7 +36,7 @@ use super::liveness::{BlockLiveness, Liveness};
 use crate::c5::codegen::passes::layout::{
     LoopForest, NaturalLoop, is_irreducible, natural_loops, rpo_numbers,
 };
-use crate::c5::codegen::ssa::mem2reg::{dominators, predecessors, successors};
+use crate::c5::codegen::ssa::mem2reg::{Preds, SuccGraph, dominators};
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 
 const NO_REGION: u32 = u32::MAX;
@@ -86,9 +86,8 @@ struct Rows {
 }
 
 impl Rows {
-    fn build(n: usize, mut pairs: Vec<(u32, u32)>) -> Self {
-        pairs.sort_unstable();
-        pairs.dedup();
+    /// Placed by key, then each row sorted and deduplicated in place.
+    fn build(n: usize, pairs: Vec<(u32, u32)>) -> Self {
         let mut start = alloc::vec![0u32; n + 1];
         for &(k, _) in &pairs {
             start[k as usize + 1] += 1;
@@ -96,7 +95,26 @@ impl Rows {
         for i in 0..n {
             start[i + 1] += start[i];
         }
-        let items = pairs.into_iter().map(|(_, x)| x).collect();
+        let mut fill = start.clone();
+        let mut items = alloc::vec![0u32; pairs.len()];
+        for (k, x) in pairs {
+            items[fill[k as usize] as usize] = x;
+            fill[k as usize] += 1;
+        }
+        let mut kept = 0;
+        for k in 0..n {
+            let (a, b) = (start[k] as usize, start[k + 1] as usize);
+            items[a..b].sort_unstable();
+            start[k] = kept as u32;
+            for i in a..b {
+                if i == a || items[i] != items[i - 1] {
+                    items[kept] = items[i];
+                    kept += 1;
+                }
+            }
+        }
+        start[n] = kept as u32;
+        items.truncate(kept);
         Rows { start, items }
     }
 
@@ -160,6 +178,7 @@ impl Regions<'_> {
         let (Store::End(at) | Store::Start(at)) = r.store;
         let mut cost = self.weight(at);
         let mut reloads: Vec<Reload> = Vec::new();
+        let mut placed: BTreeSet<Reload> = BTreeSet::new();
         for &(b, s, at) in &r.exits {
             // A phi of the node's own class at the target takes the value
             // in place on this edge alone.
@@ -171,7 +190,7 @@ impl Regions<'_> {
             if kept && matches!(at, Reload::Start(_)) {
                 return None;
             }
-            if !reloads.contains(&at) {
+            if placed.insert(at) {
                 let (Reload::Start(x) | Reload::End(x)) = at;
                 cost = cost.saturating_add(self.weight(x));
                 reloads.push(at);
@@ -300,25 +319,17 @@ fn regions<'a>(
         return None;
     }
     let rpo = rpo_numbers(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators(func);
-    let preds = predecessors(func);
+    let preds = graph.preds();
     let loops = natural_loops(func, &idom, &preds, &rpo);
-    let succs: Vec<Vec<BlockId>> = (func.blocks.iter())
-        .map(|b| {
-            successors(
-                &b.terminator,
-                &func.computed_goto_targets,
-                &func.jump_tables,
-            )
-        })
-        .collect();
-    let shapes = loop_shapes(&loops, &preds, &succs);
+    let shapes = loop_shapes(&loops, &preds, &graph);
     let forest = LoopForest::build(nb, &loops);
     let nest = Nesting::build(&idom, &rpo, &forest);
     let arms = if func.has_seh() || is_irreducible(func, &idom, &rpo) {
         Vec::new()
     } else {
-        arm_heads(func, &nest.order, &preds, &succs)
+        arm_heads(func, &nest.order, &preds, &graph)
     };
     if shapes.is_empty() && arms.is_empty() {
         return None;
@@ -419,18 +430,14 @@ fn regions<'a>(
         defs: Rows::build(0, Vec::new()),
         kept: Rows::build(0, Vec::new()),
     };
-    arm_exits(&mut out, func, (&preds, &succs), (&loops, &shapes));
+    arm_exits(&mut out, func, (&preds, &graph), (&loops, &shapes));
     node_rows(&mut out, func, node_of);
     Some(out)
 }
 
 /// The loops whose saves have a place: one predecessor outside, a reload
 /// on every exit, and a preheader no exit loads at the end of.
-fn loop_shapes(
-    loops: &[NaturalLoop],
-    preds: &[Vec<BlockId>],
-    succs: &[Vec<BlockId>],
-) -> Vec<Shape> {
+fn loop_shapes(loops: &[NaturalLoop], preds: &Preds, succs: &SuccGraph) -> Vec<Shape> {
     let headers: BTreeSet<BlockId> = loops.iter().map(|l| l.header).collect();
     let mut shapes: Vec<Shape> = Vec::new();
     for (natural, l) in loops.iter().enumerate() {
@@ -447,14 +454,14 @@ fn loop_shapes(
         let mut exits = Vec::new();
         let mut ok = true;
         for &b in &l.body {
-            for &s in &succs[b as usize] {
+            for &s in succs.of(b) {
                 if l.contains(s) {
                     continue;
                 }
                 let dedicated = preds[s as usize].iter().all(|&p| l.contains(p));
                 exits.push(if dedicated && !headers.contains(&s) {
                     (b, s, Reload::Start(s))
-                } else if succs[b as usize].len() == 1 {
+                } else if succs.of(b).len() == 1 {
                     (b, s, Reload::End(b))
                 } else {
                     ok = false;
@@ -573,19 +580,19 @@ fn preorder(n: usize, roots: &[usize], kids: &[Vec<usize>]) -> (Vec<usize>, Vec<
 fn arm_heads(
     func: &FunctionSsa,
     order: &[BlockId],
-    preds: &[Vec<BlockId>],
-    succs: &[Vec<BlockId>],
+    preds: &Preds,
+    succs: &SuccGraph,
 ) -> Vec<BlockId> {
     let mut out = Vec::new();
     for &h in order.iter().filter(|&&h| h != 0) {
-        let mut from = preds[h as usize].clone();
+        let mut from = preds[h as usize].to_vec();
         from.sort_unstable();
         from.dedup();
         let [p] = from[..] else {
             continue;
         };
         let p = p as usize;
-        let branches = succs[p].iter().any(|&s| s != h);
+        let branches = succs.of(p as BlockId).iter().any(|&s| s != h);
         if branches && !matches!(func.blocks[p].terminator, Terminator::AsmGoto { .. }) {
             out.push(h);
         }
@@ -617,6 +624,12 @@ fn number(regions: &mut [Region]) {
     }
 }
 
+// Predecessors asked on this thread whether an arm holds them, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static PREDS_ASKED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 /// Each arm's exit edges, with the load of a value live into the target at
 /// the start of a target whose predecessors all lie in the arm and which
 /// heads no loop, or at the end of an exiting block that jumps and stores
@@ -624,24 +637,30 @@ fn number(regions: &mut [Region]) {
 fn arm_exits(
     out: &mut Regions<'_>,
     func: &FunctionSsa,
-    (preds, succs): (&[Vec<BlockId>], &[Vec<BlockId>]),
+    (preds, succs): (&Preds, &SuccGraph),
     (loops, shapes): (&[NaturalLoop], &[Shape]),
 ) {
     let headers: BTreeSet<BlockId> = loops.iter().map(|l| l.header).collect();
     let preheaders: BTreeSet<BlockId> = shapes.iter().map(|s| s.preheader).collect();
     let mut exits: Vec<(u32, BlockId, BlockId, Option<Reload>)> = Vec::new();
+    // Whether an arm holds every predecessor of a target, asked once.
+    let mut all_inside: BTreeMap<(u32, BlockId), bool> = BTreeMap::new();
     for (b, block) in func.blocks.iter().enumerate() {
-        let jumps = matches!(
-            block.terminator,
-            Terminator::Jmp(_) | Terminator::FallThrough(_)
-        );
-        let end = (jumps && succs[b].len() == 1 && !preheaders.contains(&(b as BlockId)))
-            .then_some(Reload::End(b as BlockId));
-        for &s in &succs[b] {
+        let jumps = matches!(block.terminator, Terminator::Jmp(_));
+        let end =
+            (jumps && succs.of(b as BlockId).len() == 1 && !preheaders.contains(&(b as BlockId)))
+                .then_some(Reload::End(b as BlockId));
+        for &s in succs.of(b as BlockId) {
             let mut r = out.home[b];
             while r != NO_REGION && !out.holds(r, s) {
                 if !out.loops[r as usize].is_loop {
-                    let dedicated = preds[s as usize].iter().all(|&p| out.holds(r, p));
+                    let dedicated = *(all_inside.entry((r, s))).or_insert_with(|| {
+                        preds[s as usize].iter().all(|&p| {
+                            #[cfg(test)]
+                            PREDS_ASKED.with(|c| c.set(c.get() + 1));
+                            out.holds(r, p)
+                        })
+                    });
                     let at = if dedicated && !headers.contains(&s) {
                         Some(Reload::Start(s))
                     } else {
@@ -694,7 +713,6 @@ fn node_rows(out: &mut Regions<'_>, func: &FunctionSsa, node_of: &[ValueId]) {
             }
         }
         block.terminator.for_each_operand(|v| read(v, b));
-        read(block.exit_acc, b);
     }
     for (v, &b) in out.block_of.iter().enumerate() {
         if b == BlockId::MAX {
@@ -753,8 +771,19 @@ mod tests {
             start_pc: 0,
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         }
+    }
+
+    #[test]
+    fn rows_hold_each_keys_items_ascending_once() {
+        let pairs = alloc::vec![(2, 7), (0, 3), (2, 1), (2, 7), (0, 3), (3, 0), (2, 4)];
+        let rows = Rows::build(4, pairs);
+        assert_eq!(rows.row(0), &[3]);
+        assert_eq!(rows.row(1), &[] as &[u32]);
+        assert_eq!(rows.row(2), &[1, 4, 7]);
+        assert_eq!(rows.row(3), &[0]);
+        assert_eq!(rows.row(4), &[] as &[u32]);
+        assert_eq!(rows.items.len(), 5);
     }
 
     /// `v0` is read past an if whose arms are b1 and b2; b1 reads it not,
@@ -772,8 +801,8 @@ mod tests {
         let n = insts.len();
         FunctionSsa {
             inst_src: alloc::vec![InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
-            insts,
+            f32_values: alloc::vec![false; n].into(),
+            insts: insts.into(),
             blocks: alloc::vec![
                 block(
                     0..2,
@@ -785,8 +814,9 @@ mod tests {
                 ),
                 block(2..5, Terminator::Jmp(3)),
                 block(5..6, Terminator::Jmp(3)),
-                block(6..7, Terminator::Return(NO_VALUE)),
-            ],
+                block(6..7, Terminator::Return(None)),
+            ]
+            .into(),
             ..Default::default()
         }
     }

@@ -35,20 +35,9 @@ Disassembly of section .text:
                	bl	<addr>
                	brk	#0x1
 
-<maybe_spin>:
-               	mov	x0, #0x2                // =2
-               	ret
-
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	cmp	w0, #0x2
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	bl	<addr>

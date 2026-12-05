@@ -10,10 +10,10 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::NT_GNU_PROPERTY_TYPE_0;
+
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-
-pub const NT_GNU_PROPERTY_TYPE_0: u32 = 5;
 
 const GNU_PROPERTY_STACK_SIZE: u32 = 1;
 const GNU_PROPERTY_NO_COPY_ON_PROTECTED: u32 = 2;

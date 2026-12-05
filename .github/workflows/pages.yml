@@ -10,7 +10,9 @@ name: pages
 # The artifact is the documentation and nothing else: README.md as the landing
 # page, LICENSE, `doc/` under its own name, every markdown file under `demos/`
 # at its own path, which is what the landing page and `doc/` link to, and the
-# performance page from `.github/pages/` at `/performance/`.
+# performance page from `.github/pages/` at `/performance/`, and the
+# playground -- `playground/site/` with the module `playground/build.py`
+# builds from this tree -- at `/playground/`.
 # The build is the Jekyll one Pages runs itself, so the relative links between
 # these files resolve as they do on GitHub, and the markdown is copied in
 # beside the rendered pages because the links spell the `.md` names. The custom
@@ -29,6 +31,13 @@ on:
       - demos/**/*.md
       - .github/workflows/pages.yml
       - .github/pages/**
+      # The playground's module is the compiler, built from these.
+      - playground/**
+      - src/**
+      - libc/**
+      - build.rs
+      - Cargo.toml
+      - Cargo.lock
   workflow_dispatch:
 
 permissions:
@@ -45,10 +54,18 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      # build.py shrinks the module with binaryen's `wasm-opt -Oz`.
+      - name: build the playground's module
+        run: |
+          sudo apt-get install -y --no-install-recommends binaryen
+          python3 playground/build.py
       - name: stage the documentation
         run: |
           mkdir -p _src
@@ -95,6 +112,9 @@ jobs:
             cp "_src/$f" "_site/$f"
           done
           echo badc.dev > _site/CNAME
+          # Copied after the Jekyll build, so the module is not scanned as
+          # a page.
+          cp -R playground/site _site/playground
       - uses: actions/upload-pages-artifact@v3
 
   deploy:

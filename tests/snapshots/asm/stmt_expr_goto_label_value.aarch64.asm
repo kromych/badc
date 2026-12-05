@@ -70,27 +70,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x2, x29, #0x10
-               	mov	x0, #0x1                // =1
-               	mov	x1, #0x0                // =0
-               	add	x0, x0, #0x1
-               	lsl	x1, x0, #6
-               	cmp	x1, #0x64
-               	b.hs	<addr>
-               	ldr	x1, [x2, x0, lsl #3]
-               	cbz	x1, <addr>
-               	rbit	x1, x1
-               	clz	x1, x1
-               	add	x0, x1, x0, lsl #6
-               	cmp	x0, #0x64
-               	b.ls	<addr>
                	mov	x0, #0x0                // =0
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	cmp	w0, #0x64
-               	b.eq	<addr>
-               	mov	x0, #0xb                // =11
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret

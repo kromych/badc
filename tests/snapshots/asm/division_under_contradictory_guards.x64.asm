@@ -25,63 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<sdiv_dead>:
-               	movl	$0x7, %eax
-               	retq
-
-<udiv_dead>:
-               	movl	$0x7, %eax
-               	retq
-
-<srem_dead>:
-               	movl	$0x7, %eax
-               	retq
-
-<urem_dead>:
-               	movl	$0x7, %eax
-               	retq
-
 <main>:
-               	pushq	%rax
-               	movl	$0x7, %edi
-               	movl	$0x9, %esi
-               	callq	<addr>
-               	cmpl	$0x7, %eax
-               	jne	<addr>
-               	movl	$0x7, %edi
-               	movl	$0x9, %esi
-               	callq	<addr>
-               	cmpl	$0x7, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x7, %edi
-               	movl	$0x9, %esi
-               	callq	<addr>
-               	cmpl	$0x7, %eax
-               	jne	<addr>
-               	movl	$0x7, %edi
-               	movl	$0x9, %esi
-               	callq	<addr>
-               	cmpl	$0x7, %eax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x7, %edi
-               	movl	$0x2, %esi
-               	callq	<addr>
-               	cmpl	$0x7, %eax
-               	jne	<addr>
-               	movl	$0x7, %edi
-               	xorl	%esi, %esi
-               	callq	<addr>
-               	cmpl	$0x7, %eax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

@@ -25,23 +25,10 @@ Disassembly of section .text:
                	int3
                	int3
 
-<slow>:
-               	movl	$0x6, %eax
-               	retq
-
 <exported>:
                	leaq	0x1(%rdi), %rax
                	retq
 
 <main>:
-               	pushq	%rax
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	cmpl	$0x6, %eax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

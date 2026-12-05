@@ -80,24 +80,12 @@ Disassembly of section .text:
                	movabsq	$0xd0000000c, %rcx      # imm = 0xD0000000C
                	movq	%rcx, <rip> # <addr>
                	movl	$0x14, <rip> # <addr>
-               	leaq	<rip>, %rcx # <addr>
                	movl	$0x15, <rip> # <addr>
-               	movabsq	$0x1700000016, %rdx     # imm = 0x1700000016
-               	movq	%rdx, <rip> # <addr>
-               	movl	<rip>, %edx # <addr>
-               	cmpl	$0x1, %edx
+               	movabsq	$0x1700000016, %rcx     # imm = 0x1700000016
+               	movq	%rcx, <rip> # <addr>
+               	movl	<rip>, %ecx # <addr>
+               	cmpl	$0x1, %ecx
                	je	<addr>
                	retq
-               	leaq	0x10(%rcx), %rax
-               	subq	%rcx, %rax
-               	movq	%rax, %rcx
-               	sarq	$0x3f, %rcx
-               	shrq	$0x3e, %rcx
-               	addq	%rcx, %rax
-               	sarq	$0x2, %rax
-               	cmpq	$0x4, %rax
-               	jne	<addr>
                	xorl	%eax, %eax
-               	retq
-               	movl	$0x6, %eax
                	retq

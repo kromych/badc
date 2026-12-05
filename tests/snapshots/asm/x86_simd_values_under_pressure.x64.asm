@@ -101,11 +101,11 @@ Disassembly of section .text:
                	movups	0x180(%rsp), %xmm15
                	vpsubd	%xmm15, %xmm14, %xmm14
                	movups	%xmm14, 0x190(%rsp)
-               	movups	0x1a0(%rsp), %xmm15
-               	pslld	$0x7, %xmm15
+               	movups	0x1a0(%rsp), %xmm14
+               	vpslld	$0x7, %xmm14, %xmm15
                	movups	%xmm15, 0x1a0(%rsp)
-               	movups	0x190(%rsp), %xmm15
-               	psrld	$0x19, %xmm15
+               	movups	0x190(%rsp), %xmm14
+               	vpsrld	$0x19, %xmm14, %xmm15
                	movups	%xmm15, 0x140(%rsp)
                	movups	0x1a0(%rsp), %xmm14
                	movups	0x140(%rsp), %xmm15
@@ -127,9 +127,9 @@ Disassembly of section .text:
                	movl	$0x40, %edx
                	cmpq	$0x40, %rcx
                	cmovaq	%rdx, %rcx
-               	movups	0x160(%rsp), %xmm15
-               	movq	%rcx, %xmm14
-               	pslld	%xmm14, %xmm15
+               	movups	0x160(%rsp), %xmm14
+               	vmovq	%rcx, %xmm15
+               	vpslld	%xmm15, %xmm14, %xmm15
                	movups	%xmm15, 0x160(%rsp)
                	pshufd	$0x1b, %xmm12, %xmm12   # xmm12 = xmm12[3,2,1,0]
                	vpmulld	%xmm12, %xmm11, %xmm11
@@ -481,7 +481,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rax
                	movups	(%rax), %xmm0
                	sqrtss	%xmm0, %xmm0
-               	vpermilps	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0,0,0]
+               	vmovaps	%xmm0, %xmm1
                	ucomiss	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>

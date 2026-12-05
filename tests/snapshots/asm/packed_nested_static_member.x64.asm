@@ -25,16 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<read_ro>:
-               	movslq	%edi, %rdi
-               	leaq	<rip>, %rax # <addr>
-               	addq	$0x9, %rax
-               	shlq	$0x3, %rdi
-               	addq	%rdi, %rax
-               	movswq	0x4(%rax), %rax
-               	addq	$0xb, %rax
-               	retq
-
 <write_rw>:
                	movl	$0x28, <rip> # <addr>
                	movw	$0x29, <rip> # <addr>
@@ -54,20 +44,6 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	xorl	%edi, %edi
-               	callq	<addr>
-               	cmpl	$0x10, %eax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x1, %edi
-               	callq	<addr>
-               	cmpl	$0x12, %eax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
                	movl	$0x28, %edi
                	callq	<addr>
                	movl	<rip>, %eax # <addr>

@@ -31,15 +31,11 @@ Disassembly of section .text:
                	ret
 
 <report>:
-               	cmp	w0, #0x40
-               	b.ne	<addr>
-               	cbz	x1, <addr>
                	ldr	x0, [x1]
-               	cbnz	x0, <addr>
-               	mov	x0, #0x0                // =0
+               	cmp	x0, #0x0
+               	mov	x16, #0x1               // =1
+               	csel	x0, x16, xzr, ne
                	ret
-               	mov	x0, #0x1                // =1
-               	b	<addr>
 
 <check>:
                	stp	x29, x30, [sp, #-0x10]!
@@ -49,15 +45,9 @@ Disassembly of section .text:
                	bl	<addr>
                	cbz	w0, <addr>
                	bl	<addr>
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	cmp	x0, #0x0
-               	mov	x16, #0x40              // =64
-               	csel	x0, x16, xzr, ne
+               	mov	x0, #0x40               // =64
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	cmp	x1, #0x0
-               	csel	x1, x1, xzr, ne
                	ldp	x29, x30, [sp], #0x10
                	b	<addr>
                	mov	x0, #0x2                // =2

@@ -193,6 +193,9 @@ mod tests {
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -220,10 +223,11 @@ mod tests {
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; insts.len()].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -235,9 +239,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -252,8 +256,8 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -268,8 +272,7 @@ mod tests {
         let blocks = vec![Block {
             start_pc: 0,
             inst_range: 0..2,
-            terminator: Terminator::Return(1),
-            exit_acc: 1,
+            terminator: Terminator::Return(Some(1)),
         }];
         let func = func_with(insts, blocks);
         let mut classes = PhiClasses::build(&func, &value_interference(&func));
@@ -303,25 +306,21 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
                 inst_range: 1..2,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
                 inst_range: 2..3,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 2,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..4,
-                terminator: Terminator::Return(3),
-                exit_acc: 3,
+                terminator: Terminator::Return(Some(3)),
             },
         ];
         let func = func_with(insts, blocks);
@@ -359,25 +358,21 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
                 inst_range: 1..2,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
                 inst_range: 2..3,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 2,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..4,
-                terminator: Terminator::Return(3),
-                exit_acc: 3,
+                terminator: Terminator::Return(Some(3)),
             },
         ];
         let func = func_with(insts, blocks);
@@ -427,7 +422,6 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..1,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
@@ -437,13 +431,11 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 3,
             },
             Block {
                 start_pc: 0,
                 inst_range: 4..4,
-                terminator: Terminator::Return(1),
-                exit_acc: 1,
+                terminator: Terminator::Return(Some(1)),
             },
         ];
         let func = func_with(insts, blocks);
@@ -498,7 +490,6 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..1,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
@@ -508,7 +499,6 @@ mod tests {
                     target: 2,
                     fall_through: 1,
                 },
-                exit_acc: 2,
             },
             Block {
                 start_pc: 0,
@@ -518,13 +508,11 @@ mod tests {
                     target: 3,
                     fall_through: 2,
                 },
-                exit_acc: 4,
             },
             Block {
                 start_pc: 0,
                 inst_range: 5..5,
-                terminator: Terminator::Return(3),
-                exit_acc: 3,
+                terminator: Terminator::Return(Some(3)),
             },
         ];
         let func = func_with(insts, blocks);

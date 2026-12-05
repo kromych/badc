@@ -46,6 +46,8 @@ pub fn default_script(shared: bool) -> String {
 
   . = ALIGN(CONSTANT(MAXPAGESIZE)) + (. & (CONSTANT(MAXPAGESIZE) - 1));
 
+  .tdata : {{ *(.tdata .tdata.* .gnu.linkonce.td.*) }}
+  .tbss : {{ *(.tbss .tbss.* .gnu.linkonce.tb.*) *(.tcommon) }}
   .preinit_array : {{
     PROVIDE_HIDDEN (__preinit_array_start = .);
     KEEP (*(.preinit_array))

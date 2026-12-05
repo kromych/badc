@@ -1,0 +1,3 @@
+/wasm/target/
+# Built by build.py; the pages workflow builds it for the site.
+/site/badc_playground.wasm

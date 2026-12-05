@@ -17,10 +17,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::liveness::BlockLiveness;
-use super::reg_alloc::{
-    BankCapacity, compute_use_counts, for_each_operand, operands_read, produces_fp_result,
-    produces_pred_result, produces_value,
-};
+use super::operands::{compute_use_counts, for_each_operand, operands_read};
+use super::reg_alloc::{BankCapacity, produces_fp_result, produces_pred_result, produces_value};
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 
 /// A bank index per value: 0 integer, 1 floating-point and vector.
@@ -361,7 +359,7 @@ impl Cx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::ir::{BinOp, Block, LoadKind, NO_VALUE, StoreKind};
+    use crate::c5::ir::{BinOp, Block, LoadKind, StoreKind};
 
     /// A run thousands of instructions wide costs priorities in proportion
     /// to its operand reads: one as an instruction turns ready and one as an
@@ -403,14 +401,14 @@ mod tests {
         let len = insts.len() as u32;
         let mut f = FunctionSsa {
             inst_src: vec![Default::default(); len as usize],
-            f32_values: vec![false; len as usize],
-            insts,
+            f32_values: vec![false; len as usize].into(),
+            insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
                 inst_range: 0..len,
-                terminator: Terminator::Return(NO_VALUE),
-                exit_acc: NO_VALUE,
-            }],
+                terminator: Terminator::Return(None),
+            }]
+            .into(),
             ..Default::default()
         };
         let capacity = BankCapacity {

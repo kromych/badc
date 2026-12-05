@@ -96,7 +96,6 @@ Disassembly of section .text:
                	ret
 
 <tally>:
-               	mov	x8, x0
                	mov	x2, #0x0                // =0
                	mov	x4, #0xa                // =10
                	mov	x5, #0x999a             // =39322
@@ -104,7 +103,7 @@ Disassembly of section .text:
                	mov	x7, x2
                	b	<addr>
                	add	x2, x2, #0x1
-               	cmp	w2, w8
+               	cmp	w2, #0x3e8
                	b.ge	<addr>
                	mov	x1, #0x0                // =0
                	mov	x0, x2
@@ -125,23 +124,6 @@ Disassembly of section .text:
                	add	x7, x7, #0x1
                	b	<addr>
                	mov	x0, x7
-               	ret
-
-<count_wanted>:
-               	mov	x2, #0x0                // =0
-               	b	<addr>
-               	add	x0, x0, #0x1
-               	cmp	w0, w1
-               	b.ge	<addr>
-               	cmp	w0, #0x1
-               	b.le	<addr>
-               	cmp	w0, #0x9
-               	b.lt	<addr>
-               	cmp	w0, #0x64
-               	b.ne	<addr>
-               	add	x2, x2, #0x1
-               	b	<addr>
-               	mov	x0, x2
                	ret
 
 <route>:
@@ -177,40 +159,6 @@ Disassembly of section .text:
                	mov	x3, #0xa                // =10
                	b	<addr>
 
-<spin>:
-               	mov	x1, #0x0                // =0
-               	add	x1, x1, x0
-               	sub	x0, x0, #0x1
-               	cmp	w0, #0x0
-               	b.gt	<addr>
-               	mov	x0, x1
-               	ret
-
-<scan>:
-               	mov	x5, x0
-               	mov	x0, #0x0                // =0
-               	mov	x4, x0
-               	b	<addr>
-               	add	x0, x0, #0x1
-               	cmp	w0, w1
-               	b.ge	<addr>
-               	ldrsw	x6, [x5, x0, lsl #2]
-               	cmp	w6, w2
-               	b.lt	<addr>
-               	cmp	w6, w3
-               	b.gt	<addr>
-               	add	x4, x4, #0x1
-               	b	<addr>
-               	ldrsw	x6, [x5, x0, lsl #2]
-               	cmn	w6, #0x1
-               	b.eq	<addr>
-               	cmp	w6, #0x63
-               	b.eq	<addr>
-               	add	x4, x4, #0x64
-               	b	<addr>
-               	mov	x0, x4
-               	ret
-
 <ladder>:
                	mov	x1, #0x0                // =0
                	adrp	x2, <page>
@@ -222,18 +170,6 @@ Disassembly of section .text:
                	add	x0, x1, #0x4
                	ret
                	b	<addr>
-               	b	<addr>
-
-<fork_at>:
-               	cbz	w0, <addr>
-               	adr	x0, <addr>
-               	mov	x1, #0x5                // =5
-               	br	x0
-               	mov	x1, #0xf                // =15
-               	add	x0, x1, #0x1
-               	ret
-               	b	<addr>
-               	adr	x0, <addr>
                	b	<addr>
 
 <lift>:
@@ -324,13 +260,6 @@ Disassembly of section .text:
                	add	x22, x22, #0x1
                	cmp	w22, #0x6
                	b.lt	<addr>
-               	cbnz	w20, <addr>
-               	mov	x0, #0x7                // =7
-               	mov	x1, #0xc                // =12
-               	bl	<addr>
-               	cmp	w0, #0xa
-               	b.eq	<addr>
-               	mov	x20, #0x4               // =4
                	mov	x24, #0x0               // =0
                	and	x22, x24, #0x4
                	and	x23, x24, #0x2
@@ -406,10 +335,11 @@ Disassembly of section .text:
                	cmp	w24, #0x8
                	b.lt	<addr>
                	cbnz	w20, <addr>
-               	mov	x0, #0x0                // =0
+               	mov	x0, #0x3e8              // =1000
                	bl	<addr>
-               	cbz	x0, <addr>
-               	mov	x20, #0x7               // =7
+               	cmp	x0, #0xa
+               	b.eq	<addr>
+               	mov	x20, #0x9               // =9
                	mov	x0, #0x0                // =0
                	mov	x4, #0x9                // =9
                	mov	x2, x0
@@ -453,20 +383,6 @@ Disassembly of section .text:
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x40
                	ret
-               	cbnz	w20, <addr>
-               	mov	x0, #0x5                // =5
-               	bl	<addr>
-               	cmp	x0, #0x5
-               	b.eq	<addr>
-               	mov	x20, #0x8               // =8
-               	b	<addr>
-               	cbnz	w20, <addr>
-               	mov	x0, #0x3e8              // =1000
-               	bl	<addr>
-               	cmp	x0, #0xa
-               	b.eq	<addr>
-               	mov	x20, #0x9               // =9
-               	b	<addr>
                	cbnz	w20, <addr>
                	mov	x1, #0x13               // =19
                	mov	x3, #0xa                // =10
@@ -524,76 +440,6 @@ Disassembly of section .text:
                	mov	x20, #0xa               // =10
                	b	<addr>
                	cbnz	w20, <addr>
-               	mov	x0, #-0x5               // =-5
-               	mov	x1, #0xc8               // =200
-               	bl	<addr>
-               	cmp	w0, #0x8
-               	b.eq	<addr>
-               	mov	x20, #0xb               // =11
-               	b	<addr>
-               	cbnz	w20, <addr>
-               	mov	x0, #0x9                // =9
-               	mov	x1, #0x64               // =100
-               	bl	<addr>
-               	cbz	w0, <addr>
-               	mov	x20, #0xc               // =12
-               	b	<addr>
-               	cbnz	w20, <addr>
-               	mov	x0, #0x64               // =100
-               	mov	x1, #0x65               // =101
-               	bl	<addr>
-               	cmp	w0, #0x1
-               	b.eq	<addr>
-               	mov	x20, #0xd               // =13
-               	b	<addr>
-               	cbnz	w20, <addr>
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	cmp	w0, #0x1
-               	b.ne	<addr>
-               	mov	x0, #0x4                // =4
-               	bl	<addr>
-               	cmp	w0, #0xa
-               	b.ne	<addr>
-               	mov	x0, #-0x3               // =-3
-               	bl	<addr>
-               	cmn	w0, #0x3
-               	b.eq	<addr>
-               	mov	x20, #0xe               // =14
-               	b	<addr>
-               	cbnz	w20, <addr>
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	mov	x1, #0x7                // =7
-               	mov	x2, #0x3                // =3
-               	mov	x3, #0x7                // =7
-               	bl	<addr>
-               	cmp	w0, #0xcb
-               	b.eq	<addr>
-               	mov	x20, #0xf               // =15
-               	b	<addr>
-               	cbnz	w20, <addr>
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	mov	x1, #0x7                // =7
-               	mov	x2, #0x0                // =0
-               	mov	x3, #0x64               // =100
-               	bl	<addr>
-               	cmp	w0, #0x7
-               	b.eq	<addr>
-               	mov	x20, #0x10              // =16
-               	b	<addr>
-               	cbnz	w20, <addr>
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	mov	x1, #0x0                // =0
-               	mov	x2, #0x0                // =0
-               	mov	x3, #0x64               // =100
-               	bl	<addr>
-               	cbz	w0, <addr>
-               	mov	x20, #0x11              // =17
-               	b	<addr>
-               	cbnz	w20, <addr>
                	mov	x0, #0x0                // =0
                	bl	<addr>
                	cmp	w0, #0x7
@@ -607,17 +453,6 @@ Disassembly of section .text:
                	cmp	w0, #0x4
                	b.eq	<addr>
                	mov	x20, #0x12              // =18
-               	b	<addr>
-               	cbnz	w20, <addr>
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	cmp	w0, #0x10
-               	b.ne	<addr>
-               	mov	x0, #0x0                // =0
-               	bl	<addr>
-               	cmp	w0, #0x6
-               	b.eq	<addr>
-               	mov	x20, #0x13              // =19
                	b	<addr>
                	cbnz	w20, <addr>
                	fmov	d0, #0.25000000

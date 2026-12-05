@@ -29,10 +29,6 @@ Disassembly of section .text:
                	addl	$0x7, (%rdi)
                	retq
 
-<noise>:
-               	movl	$0x1e, %eax
-               	retq
-
 <main>:
                	subq	$0x18, %rsp
                	movl	$0xa, 0x8(%rsp)
@@ -64,14 +60,6 @@ Disassembly of section .text:
                	cmpl	$0x7, %eax
                	je	<addr>
                	movl	$0x3, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	movl	$0xa, %edi
-               	callq	<addr>
-               	subq	$0xa, %rax
-               	cmpl	$0x14, %eax
-               	je	<addr>
-               	movl	$0x4, %eax
                	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax

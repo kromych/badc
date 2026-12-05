@@ -17,15 +17,24 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x100
+               	mov	x1, #0x100              // =256
+               	sub	x2, x29, #0x100
                	mov	x0, #0x0                // =0
-               	fmov	s0, #0.25000000
-               	sub	x1, x29, #0x100
-               	scvtf	s1, x0
-               	fmul	s1, s1, s0
-               	str	s1, [x1, x0, lsl #2]
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x40
-               	b.lt	<addr>
+               	mov	x16, #0x100000000       // =4294967296
+               	dup	v0.2d, x16
+               	mov	x3, #0x2                // =2
+               	movk	x3, #0x3, lsl #32
+               	mov	v0.d[1], x3
+               	movi	v1.4s, #0x4
+               	fmov	s2, #0.25000000
+               	scvtf	v3.4s, v0.4s
+               	fmul	v3.4s, v3.4s, v2.s[0]
+               	add	x3, x2, x0
+               	str	q3, [x3]
+               	add	v0.4s, v0.4s, v1.4s
+               	add	x0, x0, #0x10
+               	cmp	x0, x1
+               	b.ne	<addr>
                	ldur	s0, [x29, #-0xe0]
                	fmov	s1, #2.00000000
                	fcmp	s0, s1

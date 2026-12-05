@@ -62,19 +62,62 @@ Disassembly of section .text:
                	retq
 
 <ones>:
+               	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	movq	%rax, %rcx
+               	cmpq	$0x8, %rsi
+               	jl	<addr>
+               	movq	%rsi, %rdx
+               	andq	$-0x4, %rdx
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	movl	$0x1, %ecx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrq	$0x1, %rcx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x2, %ecx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrq	$0x0, %rcx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x3, %ecx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrq	$0x1, %rcx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x4, %r11d
+               	vmovq	%r11, %xmm2
+               	vpbroadcastq	%xmm2, %ymm2
+               	vmovq	%rdi, %xmm3
+               	vpbroadcastq	%xmm3, %ymm3
+               	movl	$0x1, %r11d
+               	vmovq	%r11, %xmm4
+               	vpbroadcastq	%xmm4, %ymm4
+               	vpxor	%xmm1, %xmm1, %xmm1
+               	vpsrlvq	%ymm0, %ymm3, %ymm5
+               	vpand	%ymm4, %ymm5, %ymm5
+               	vpaddq	%ymm5, %ymm1, %ymm1
+               	vpaddq	%ymm2, %ymm0, %ymm0
+               	addq	$0x4, %rax
+               	cmpq	%rdx, %rax
+               	jne	<addr>
+               	vmovdqa	%xmm1, %xmm0
+               	vextracti128	$0x1, %ymm1, %xmm1
+               	vpaddq	%xmm1, %xmm0, %xmm0
+               	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
+               	vpaddq	%xmm1, %xmm0, %xmm0
+               	vmovq	%xmm0, %rcx
+               	movq	%rdx, %rax
                	cmpl	%esi, %eax
                	jge	<addr>
                	shrxq	%rax, %rdi, %rdx
                	andq	$0x1, %rdx
                	addq	%rdx, %rcx
                	incq	%rax
-               	nopl	(%rax,%rax)
+               	vzeroupper
+               	nopl	(%rax)
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
                	retq
+               	movq	%rax, %rcx
+               	jmp	<addr>
 
 <past_fourth>:
                	shlxq	%rsi, %rdi, %rax

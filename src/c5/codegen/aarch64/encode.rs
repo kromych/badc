@@ -34,7 +34,6 @@
 // here for completeness and aren't called by the lowering pass.
 // Suppress the dead-code lint for the whole module so adding the
 // next encoder doesn't need a per-item attribute.
-#![allow(dead_code)]
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -193,8 +192,8 @@ impl PartialEq<u32> for Insn {
 /// `MOVZ <Xd>, #imm16, LSL #(hw*16)` -- load a zero-extended 16-bit
 /// immediate into the given lane of `Xd`, clearing the others.
 ///
-/// `hw` selects which 16-bit lane: 0 = bits[15:0], 1 = bits[31:16],
-/// 2 = bits[47:32], 3 = bits[63:48].
+/// `hw` selects which 16-bit lane: 0 = `bits[15:0]`, 1 = `bits[31:16]`,
+/// 2 = `bits[47:32]`, 3 = `bits[63:48]`.
 pub(crate) fn enc_movz(rd: Reg, imm16: u16, hw: u8) -> Insn {
     debug_assert!(hw < 4, "movz: hw must be 0..=3");
     insn!(
@@ -609,7 +608,7 @@ pub(crate) fn add_sub_imm24_in_range(bytes: u32) -> bool {
 /// `bytes < 4096` encodes directly and a multiple of 4096 encodes
 /// shifted; the two-instruction split the wider forms would need is not
 /// available here, because moving SP by more than
-/// [`MAX_UNPROBED_STACK_STEP`] without a probe can step over a guard
+/// [`MAX_UNPROBED_STACK_STEP`](crate::c5::codegen::ssa::emit_common::MAX_UNPROBED_STACK_STEP) without a probe can step over a guard
 /// region. Callers route larger amounts through the backend's
 /// `emit_stack_alloc`, which descends in probed steps.
 pub(crate) fn emit_sub_sp_imm(code: &mut CodeBuf, bytes: u32) {
@@ -705,7 +704,7 @@ fn enc_rrr(base: u32, rd: Reg, rn: Reg, rm: Reg) -> u32 {
     base | ((rm.0 as u32) << 16) | ((rn.0 as u32) << 5) | (rd.0 as u32)
 }
 
-/// The shift a shifted-register operand applies (bits [23:22]).
+/// The shift a shifted-register operand applies (bits `[23:22]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegShift {
     Lsl = 0,
@@ -798,7 +797,7 @@ pub(crate) fn enc_bic_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     )
 }
 
-/// The logical-immediate field `N<<12 | immr<<6 | imms` (bits [22:10]) of
+/// The logical-immediate field `N<<12 | immr<<6 | imms` (bits `[22:10]`) of
 /// `value`: a rotated run of ones, shorter than its element of 2, 4, 8, 16, 32
 /// or 64 bits, replicated across the register; `None` otherwise. The 32-bit
 /// form reads the low word under a high word of all zeros or all ones.
@@ -1940,7 +1939,7 @@ pub(crate) fn enc_str_q_imm(qt: u8, rn: Reg, imm: u32) -> Insn {
 /// `MOV <Vd>.16B, <Vn>.16B` (`ORR Vd.16B, Vn.16B, Vn.16B`).
 /// The AdvSIMD three-same instruction for the element-wise `op` over
 /// 128-bit vectors of `lane` elements: `vd = vn op vm`. `None` for an
-/// operation with no single instruction ([`VecLane::binop_in_one_instruction`]).
+/// operation with no single instruction ([`VecLane::binop_in_one_instruction`](crate::c5::ir::VecLane::binop_in_one_instruction)).
 pub(crate) fn enc_vec_binop(
     op: crate::c5::ir::BinOp,
     lane: crate::c5::ir::VecLane,
@@ -2040,7 +2039,7 @@ pub(crate) fn enc_cinc(rd: Reg, rn: Reg, cond: Cond) -> Insn {
 
 /// `FCVT <Dd>, <Sn>` -- widen single-precision to double-precision
 /// (bit-exact for any finite single value, matching the IEEE
-/// short-to-long conversion). Used by [`LoadKind::F32`] after the
+/// short-to-long conversion). Used by [`LoadKind::F32`](crate::c5::ir::LoadKind::F32) after the
 /// single-precision load.
 pub(crate) fn enc_fcvt_d_s(dd: u8, sn: u8) -> Insn {
     debug_assert!(dd < 32 && sn < 32);
@@ -2609,7 +2608,7 @@ pub(crate) fn enc_ldr32_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
 
 /// `LDRSW <Xt>, [<Xn|SP>, #imm]` -- 32-bit load sign-extended into
 /// the full 64-bit `Xt`, immediate offset scaled by 4. Used by
-/// [`LoadKind::I32`] for signed `int` lvalue reads -- the C signed-int
+/// [`LoadKind::I32`](crate::c5::ir::LoadKind::I32) for signed `int` lvalue reads -- the C signed-int
 /// model requires the high bit of the 4-byte slot to propagate.
 pub(crate) fn enc_ldrsw_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
     enc_mem(LDRSW, rt.0, rn, LDRSW.scaled(imm))
@@ -2765,24 +2764,16 @@ pub(crate) fn enc_strb_reg(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     )
 }
 
-/// `LDRSH <Xt>, [<Xn|SP>, #imm]` -- 16-bit load sign-extended into
-/// the full 64-bit `Xt`, immediate offset scaled by 2. Used by
-/// [`LoadKind::I16`] for `short` lvalue reads. Encoding: opc=10
-/// (sign-extend to 64-bit), size=01 (halfword).
-pub(crate) fn enc_ldrsh_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
-    enc_mem(LDRSH, rt.0, rn, LDRSH.scaled(imm))
-}
-
 /// `LDRH <Wt>, [<Xn|SP>, #imm]` -- 16-bit load zero-extended into
 /// `Wt` (which clears the high 32 bits of `Xt`), immediate offset
-/// scaled by 2. Used by [`LoadKind::U16`] for `unsigned short` lvalue
+/// scaled by 2. Used by [`LoadKind::U16`](crate::c5::ir::LoadKind::U16) for `unsigned short` lvalue
 /// reads. Encoding: opc=01 (load), size=01.
 pub(crate) fn enc_ldrh_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
     enc_mem(LDRH, rt.0, rn, LDRH.scaled(imm))
 }
 
 /// `STRH <Wt>, [<Xn|SP>, #imm]` -- 16-bit store (low half of `Wt`),
-/// immediate offset scaled by 2. Companion to [`enc_ldrsh_imm`] /
+/// immediate offset scaled by 2. Companion to
 /// [`enc_ldrh_imm`] for the `StoreKind::I16` lowering.
 pub(crate) fn enc_strh_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
     enc_mem(STRH, rt.0, rn, STRH.scaled(imm))
@@ -2793,14 +2784,6 @@ pub(crate) fn enc_strh_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
 /// 64-bit register are also cleared).
 pub(crate) fn enc_ldrb_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
     enc_mem(LDRB, rt.0, rn, LDRB.scaled(imm))
-}
-
-/// `LDRSB <Xt>, [<Xn|SP>, #imm]` -- byte load sign-extended into
-/// the full 64-bit `Xt`. Used by [`LoadKind::I8`] for `signed char`
-/// lvalue reads. Encoding: opc=10 (sign-extend to 64-bit),
-/// size=00 (byte). Imm is unscaled (byte stride).
-pub(crate) fn enc_ldrsb_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
-    enc_mem(LDRSB, rt.0, rn, LDRSB.scaled(imm))
 }
 
 /// `STRB <Wt>, [<Xn|SP>, #imm]` -- byte store. Stores the low 8 bits
@@ -2815,7 +2798,7 @@ pub(crate) fn enc_strb_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
 //      the ARMv8.4-A baseline. `width` selects the access size variant
 //      (B / H / W / X).
 
-/// Size field (bits[31:30]) for an ordered or atomic access of `width`
+/// Size field (`bits[31:30]`) for an ordered or atomic access of `width`
 /// bytes: 00 byte, 01 halfword, 10 word, 11 doubleword.
 fn excl_size(width: u8) -> u32 {
     match width {
@@ -3115,57 +3098,6 @@ pub(crate) fn enc_ldur(rt: Reg, rn: Reg, imm: i32) -> Insn {
 /// Mirror of [`enc_ldur`].
 pub(crate) fn enc_stur(rt: Reg, rn: Reg, imm: i32) -> Insn {
     enc_mem(STR_X, rt.0, rn, STR_X.unscaled(imm))
-}
-
-/// `LDURSW <Xt>, [<Xn|SP>, #imm]` -- load 4 bytes, sign-extend to
-/// 64. Unscaled 9-bit signed offset.
-pub(crate) fn enc_ldursw(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    enc_mem(LDRSW, rt.0, rn, LDRSW.unscaled(imm))
-}
-
-/// `LDUR <Wt>, [<Xn|SP>, #imm]` -- load 4 bytes into a 32-bit
-/// register, zero-extending to the full 64-bit Xt.
-pub(crate) fn enc_ldur32(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    enc_mem(LDR_W, rt.0, rn, LDR_W.unscaled(imm))
-}
-
-/// `LDURSH <Xt>, [<Xn|SP>, #imm]` -- load 2 bytes, sign-extend to
-/// 64. Unscaled 9-bit signed offset.
-pub(crate) fn enc_ldursh(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    enc_mem(LDRSH, rt.0, rn, LDRSH.unscaled(imm))
-}
-
-/// `LDURH <Wt>, [<Xn|SP>, #imm]` -- load 2 bytes, zero-extend
-/// (to 32 bits, implicitly to 64). Unscaled 9-bit signed offset.
-pub(crate) fn enc_ldurh(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    enc_mem(LDRH, rt.0, rn, LDRH.unscaled(imm))
-}
-
-/// `LDURSB <Xt>, [<Xn|SP>, #imm]` -- load 1 byte, sign-extend to
-/// 64. Unscaled 9-bit signed offset.
-pub(crate) fn enc_ldursb(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    enc_mem(LDRSB, rt.0, rn, LDRSB.unscaled(imm))
-}
-
-/// `LDURB <Wt>, [<Xn|SP>, #imm]` -- load 1 byte, zero-extend
-/// (to 32 bits, implicitly to 64). Unscaled 9-bit signed offset.
-pub(crate) fn enc_ldurb(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    enc_mem(LDRB, rt.0, rn, LDRB.unscaled(imm))
-}
-
-/// `STUR <Wt>, [<Xn|SP>, #imm]` -- store low 32 bits of Xt.
-pub(crate) fn enc_stur32(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    enc_mem(STR_W, rt.0, rn, STR_W.unscaled(imm))
-}
-
-/// `STURH <Wt>, [<Xn|SP>, #imm]` -- store low 16 bits of Xt.
-pub(crate) fn enc_sturh(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    enc_mem(STRH, rt.0, rn, STRH.unscaled(imm))
-}
-
-/// `STURB <Wt>, [<Xn|SP>, #imm]` -- store low 8 bits of Xt.
-pub(crate) fn enc_sturb(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    enc_mem(STRB, rt.0, rn, STRB.unscaled(imm))
 }
 
 /// `LSL <Xd>, <Xn>, #shift` -- logical shift left by immediate.
@@ -3550,13 +3482,6 @@ pub(crate) fn emit_mov_reg(code: &mut CodeBuf, rd: Reg, rn: Reg) {
 pub(crate) enum BranchKind {
     /// Unconditional `B` (PC-relative, 26-bit signed offset).
     B,
-    /// Conditional `CBZ <Xt>` (compare-and-branch on zero).
-    Cbz(Reg),
-    /// Conditional `CBNZ <Xt>`.
-    Cbnz(Reg),
-    /// `B.<cond>` -- conditional branch reading the NZCV flags.
-    /// Emitted by the cmp+branch fusion peephole.
-    Bcc(Cond),
     /// `BL` for direct subroutine calls. Same encoding family as `B`,
     /// distinguished only by the link bit.
     Bl,
@@ -3642,24 +3567,28 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
     /// matching reads the `base + index * scale` shape a fused node would
     /// hide, and after the divide pairing, which is what leaves `n - q*d`
     /// behind.
-    fn late_opt_passes(
-        &mut self,
-        funcs: &mut Vec<crate::c5::ir::FunctionSsa>,
-        pipeline: super::ssa::emit_common::Pipeline,
-    ) {
-        pipeline.run("passes::index_ext::run", funcs, |funcs| {
-            crate::c5::codegen::passes::index_ext::run(funcs);
-        });
-        pipeline.run("passes::mul_add::run", funcs, |funcs| {
-            crate::c5::codegen::passes::mul_add::run(funcs);
-        });
-        pipeline.run("passes::bit_field::run", funcs, |funcs| {
-            crate::c5::codegen::passes::bit_field::run(funcs);
-        });
-        pipeline.run("passes::shifted_operand::run", funcs, |funcs| {
-            crate::c5::codegen::passes::shifted_operand::run(funcs);
-        });
-    }
+    const PASSES: &'static [super::ssa::pipeline::Pass] = &[
+        super::ssa::pipeline::Pass {
+            name: "passes::index_ext::run",
+            when: |_, _| true,
+            run: |_, funcs| crate::c5::codegen::passes::index_ext::run(funcs),
+        },
+        super::ssa::pipeline::Pass {
+            name: "passes::mul_add::run",
+            when: |_, _| true,
+            run: |_, funcs| crate::c5::codegen::passes::mul_add::run(funcs),
+        },
+        super::ssa::pipeline::Pass {
+            name: "passes::bit_field::run",
+            when: |_, _| true,
+            run: |_, funcs| crate::c5::codegen::passes::bit_field::run(funcs),
+        },
+        super::ssa::pipeline::Pass {
+            name: "passes::shifted_operand::run",
+            when: |_, _| true,
+            run: |_, funcs| crate::c5::codegen::passes::shifted_operand::run(funcs),
+        },
+    ];
 
     fn note_callees(&mut self, funcs: &[crate::c5::ir::FunctionSsa]) {
         self.ret_tags = (funcs.iter())
@@ -3904,9 +3833,6 @@ fn apply_fixups(
         // The placeholder is the same branch: its text reads the field.
         let insn = match f.kind {
             BranchKind::B => enc_b(delta_insns),
-            BranchKind::Cbz(rt) => enc_cbz(rt, delta_insns),
-            BranchKind::Cbnz(rt) => enc_cbnz(rt, delta_insns),
-            BranchKind::Bcc(cond) => enc_b_cond(cond, delta_insns),
             BranchKind::Bl => enc_bl(delta_insns),
         };
         code[f.native_offset..f.native_offset + 4].copy_from_slice(&insn.word.to_le_bytes());
@@ -3933,7 +3859,7 @@ fn apply_fixups(
 /// the call instruction's `imm26` is rewritten in place.
 pub(crate) use super::PltCallFixup;
 
-/// Tail-jump variant of [`emit_got_call`]: emits a 4-byte
+/// A tail jump through the PLT: emits a 4-byte
 /// `B <plt_trampoline>` placeholder. libc's `RET` returns
 /// directly to the c5 caller of the trampoline, skipping
 /// both this `B` and the trampoline entirely on the way back.

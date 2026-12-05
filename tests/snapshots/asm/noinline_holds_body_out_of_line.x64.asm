@@ -32,10 +32,6 @@ Disassembly of section .text:
                	popq	%rbp
                	retq
 
-<add>:
-               	movl	$0x5, %eax
-               	retq
-
 <main>:
                	pushq	%rbp
                	movq	%rsp, %rbp
@@ -44,14 +40,6 @@ Disassembly of section .text:
                	cmpq	%rcx, %rax
                	jne	<addr>
                	movl	$0x1, %eax
-               	popq	%rbp
-               	retq
-               	movl	$0x2, %edi
-               	movl	$0x3, %esi
-               	callq	<addr>
-               	cmpl	$0x5, %eax
-               	je	<addr>
-               	movl	$0x2, %eax
                	popq	%rbp
                	retq
                	movq	0x8(%rbp), %rax

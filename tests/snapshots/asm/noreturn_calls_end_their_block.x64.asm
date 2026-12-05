@@ -42,20 +42,9 @@ Disassembly of section .text:
                	callq	<addr>
                	ud2
 
-<maybe_spin>:
-               	movl	$0x2, %eax
-               	retq
-
 <main>:
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	movl	$0x1, %edi
-               	callq	<addr>
-               	cmpl	$0x2, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	popq	%rbp
-               	retq
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	testl	%eax, %eax

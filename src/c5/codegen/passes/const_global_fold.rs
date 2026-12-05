@@ -19,11 +19,12 @@
 //! the value makes unreachable -- the shape a build-time assertion, or a
 //! call to an `__attribute__((error))` helper, is compiled into.
 
+use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
-use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, Terminator, ValueId};
+use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, ValueId};
 use crate::c5::program::Program;
 use crate::c5::symbol::Linkage;
 use crate::c5::token::Token;
@@ -50,7 +51,7 @@ impl AddrConst {
         }
     }
 
-    fn displaced(self, by: i64) -> Self {
+    pub(crate) fn displaced(self, by: i64) -> Self {
         match self {
             AddrConst::Data { base, disp } => AddrConst::Data {
                 base,
@@ -255,6 +256,10 @@ impl<'a> ConstData<'a> {
             .then_some(len)
     }
 
+    pub(crate) fn contains_offset(&self, off: i64) -> bool {
+        self.intervals.iter().any(|&(lo, hi)| off >= lo && off < hi)
+    }
+
     /// The value of `[off, off + width)` when the whole read sits inside
     /// one const interval: the image bytes, zero-extended to eight, when
     /// it overlaps no relocation slot; the patched address when it is
@@ -262,7 +267,7 @@ impl<'a> ConstData<'a> {
     /// wholly-zero, relocation-free object the data compaction moved to
     /// the `.bss` region, which every writer maps to a zero-filled vaddr
     /// range; its value is zero.
-    fn read(&self, off: i64, width: i64) -> Option<ConstValue> {
+    pub(crate) fn read(&self, off: i64, width: i64) -> Option<ConstValue> {
         if !self
             .intervals
             .iter()
@@ -310,25 +315,6 @@ impl Folded {
             LoadKind::I32 => u as u32 as i32 as i64,
             _ => u as i64,
         })
-    }
-}
-
-/// Width of an integer load; the FP kinds keep their register class.
-fn int_width(kind: LoadKind) -> Option<i64> {
-    match kind {
-        LoadKind::I8 | LoadKind::U8 => Some(1),
-        LoadKind::I16 | LoadKind::U16 => Some(2),
-        LoadKind::I32 | LoadKind::U32 => Some(4),
-        LoadKind::I64 => Some(8),
-        LoadKind::F32
-        | LoadKind::F64
-        | LoadKind::F80
-        | LoadKind::F128
-        | LoadKind::V128
-        | LoadKind::V256
-        | LoadKind::V512
-        | LoadKind::SveVector
-        | LoadKind::SvePredicate => None,
     }
 }
 
@@ -576,19 +562,25 @@ pub(crate) fn fold_data_queries(func: &mut FunctionSsa, cd: &ConstData<'_>) -> b
                 }
             }
             Inst::CallExt {
-                binding_idx, args, ..
+                binding_idx,
+                call: cop,
+                ..
             } if Some(*binding_idx) == cd.strlen.0
-                && args.len() == 1
-                && folds_as_builtin(func, args[0], cd.strlen_folds) =>
+                && cop.args.len() == 1
+                && folds_as_builtin(func, cop.args[0], cd.strlen_folds) =>
             {
+                let CallOperands { args, .. } = &**cop;
                 data_offset(func, &ext, args[0], 8).and_then(|o| cd.string_len(o))
             }
             Inst::Call {
-                target_pc, args, ..
+                target_pc,
+                call: cop,
+                ..
             } if Some(*target_pc) == cd.strlen.1
-                && args.len() == 1
-                && folds_as_builtin(func, args[0], cd.strlen_folds) =>
+                && cop.args.len() == 1
+                && folds_as_builtin(func, cop.args[0], cd.strlen_folds) =>
             {
+                let CallOperands { args, .. } = &**cop;
                 data_offset(func, &ext, args[0], 8).and_then(|o| cd.string_len(o))
             }
             _ => None,
@@ -691,7 +683,7 @@ pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
             },
             _ => continue,
         };
-        let Some(width) = int_width(kind) else {
+        let Some(width) = kind.int_bytes().map(i64::from) else {
             continue;
         };
         let Some(off) = data_addr_folded(func, &ext, &folded, addr, disp) else {
@@ -728,7 +720,6 @@ fn fold_copies(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
         .for_each(|i| i.for_each_operand(&mut mark));
     for b in &func.blocks {
         b.terminator.for_each_operand(&mut mark);
-        mark(b.exit_acc);
     }
     let mut copies: Vec<(ValueId, i64)> = Vec::new();
     for i in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
@@ -817,19 +808,6 @@ fn frame_addr(func: &FunctionSsa, mut v: ValueId, mut off: i64) -> Option<i64> {
     None
 }
 
-fn store_width(kind: crate::c5::ir::StoreKind) -> i64 {
-    use crate::c5::ir::StoreKind;
-    match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
 /// What fills a tracked frame range.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filled {
@@ -903,7 +881,7 @@ fn loaded_from(func: &FunctionSsa, ext: &BTreeSet<u32>, value: ValueId, w: i64) 
         LoadKind::V256 => 32,
         LoadKind::F64 => 8,
         LoadKind::F32 => 4,
-        k => int_width(*k)?,
+        k => i64::from(k.int_bytes()?),
     };
     (width == w)
         .then(|| data_addr(func, ext, *addr, i64::from(*disp)))
@@ -977,7 +955,7 @@ fn walk_block(
             } => {
                 let (zero, w) = (
                     !*volatile && matches!(func.insts.get(*value as usize), Some(Inst::Imm(0))),
-                    store_width(*kind),
+                    i64::from(kind.object_bytes()),
                 );
                 let loaded = (!*volatile)
                     .then(|| loaded_from(func, ext, *value, w))
@@ -1005,7 +983,7 @@ fn walk_block(
                 ..
             } => {
                 let a = off.wrapping_mul(8) + i64::from(*disp);
-                let w = store_width(*kind);
+                let w = i64::from(kind.object_bytes());
                 kill(state, a, a + w);
                 if !*volatile && matches!(func.insts.get(*value as usize), Some(Inst::Imm(0))) {
                     state.insert(a, (a + w, Filled::Zero));
@@ -1023,7 +1001,7 @@ fn walk_block(
                 volatile: false,
                 ..
             } if fold => {
-                let (kind, Some(w)) = (*kind, int_width(*kind)) else {
+                let (kind, Some(w)) = (*kind, kind.int_bytes().map(i64::from)) else {
                     continue;
                 };
                 let Some(a) = frame_addr(func, *addr, *disp as i64) else {
@@ -1052,7 +1030,7 @@ fn walk_block(
                 kind,
                 volatile: false,
             } if fold => {
-                let (kind, Some(w)) = (*kind, int_width(*kind)) else {
+                let (kind, Some(w)) = (*kind, kind.int_bytes().map(i64::from)) else {
                     continue;
                 };
                 let a = off.wrapping_mul(8);
@@ -1138,71 +1116,12 @@ pub(crate) fn fold_template_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) ->
     if nblocks == 0 {
         return false;
     }
-    let mut succs: Vec<Vec<u32>> = vec![Vec::new(); nblocks];
-    for (b, blk) in func.blocks.iter().enumerate() {
-        let mut edge = |t: u32| {
-            if (t as usize) < nblocks {
-                succs[b].push(t);
-            }
-        };
-        match &blk.terminator {
-            Terminator::Jmp(t) | Terminator::FallThrough(t) => edge(*t),
-            Terminator::Bz {
-                target,
-                fall_through,
-                ..
-            }
-            | Terminator::Bnz {
-                target,
-                fall_through,
-                ..
-            } => {
-                edge(*target);
-                edge(*fall_through);
-            }
-            Terminator::JumpTable { table, .. } => {
-                for &t in &func.jump_tables[*table as usize] {
-                    edge(t);
-                }
-            }
-            Terminator::GotoIndirect { .. } => {
-                for &t in &func.computed_goto_targets {
-                    edge(t);
-                }
-            }
-            Terminator::AsmGoto { table } => {
-                for &t in &func.jump_tables[*table as usize] {
-                    edge(t);
-                }
-            }
-            Terminator::Return(_) | Terminator::TailExt(_) | Terminator::Unreachable => {}
-        }
-    }
-    let mut preds: Vec<Vec<u32>> = vec![Vec::new(); nblocks];
-    for (b, ss) in succs.iter().enumerate() {
-        for &s in ss {
-            preds[s as usize].push(b as u32);
-        }
-    }
     // Reverse post-order from the entry; an unreachable block stays out
     // of the walk and keeps its loads.
-    let mut order: Vec<u32> = Vec::with_capacity(nblocks);
-    let mut seen = vec![false; nblocks];
-    let mut stack: Vec<(u32, usize)> = vec![(0, 0)];
-    seen[0] = true;
-    while let Some(&(b, i)) = stack.last() {
-        if let Some(&s) = succs[b as usize].get(i) {
-            stack.last_mut().expect("nonempty").1 += 1;
-            if !seen[s as usize] {
-                seen[s as usize] = true;
-                stack.push((s, 0));
-            }
-        } else {
-            order.push(b);
-            stack.pop();
-        }
-    }
+    let graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::current(func);
+    let mut order = graph.postorder();
     order.reverse();
+    let preds = graph.preds();
     let ext = extern_imm_data(func);
     let mut in_states: Vec<Option<State>> = vec![None; nblocks];
     let mut exit_states: Vec<Option<State>> = vec![None; nblocks];
@@ -1360,7 +1279,8 @@ mod tests {
                         kind: I::ObjectSize as i64,
                         args: alloc::vec![1, 2],
                     },
-                ],
+                ]
+                .into(),
                 extern_imm_data_refs: if extern_ref {
                     alloc::vec![(0, 0)]
                 } else {

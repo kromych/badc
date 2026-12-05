@@ -15,6 +15,7 @@ use super::token::Token;
 mod aggregate;
 mod call_fixups;
 mod const_expr;
+mod constexpr_eval;
 mod control_flow;
 mod convert;
 mod decl_base;
@@ -40,6 +41,8 @@ mod run_compile;
 pub(crate) mod sanitize;
 mod seh;
 mod sizeof_expr;
+#[macro_use]
+mod staged;
 pub(crate) use sizeof_expr::object_size_fallback;
 mod stmt;
 mod type_layout;
@@ -97,7 +100,7 @@ impl EnumDef {
     /// 1/2/4/8; a plain enum is 4. Target-independent: the underlying
     /// type is never `long`.
     pub fn byte_size(&self) -> u8 {
-        let t = self.underlying_ty & !types::UNSIGNED_BIT;
+        let t = types::signed_ty(self.underlying_ty);
         if t == super::token::Ty::Char as i64 {
             1
         } else if t == super::token::Ty::Short as i64 {
@@ -667,6 +670,9 @@ pub struct CompileOptions {
     /// `-I path` -- filesystem search paths probed before the
     /// bundled in-binary headers on `#include`.
     pub include_paths: Vec<String>,
+    /// Files `#include` and `#embed` read ahead of the filesystem, by path
+    /// (see [`CompileOptions::with_files`]).
+    pub files: alloc::collections::BTreeMap<String, Vec<u8>>,
     /// `-iquote path` -- search paths for `#include "..."` only,
     /// probed after the including file's directory and before the
     /// `-I` paths.
@@ -807,11 +813,10 @@ pub struct CompileOptions {
     /// passes a `#` line naming no directive through as text.
     pub asm_source: bool,
     /// Mirror of [`crate::NativeOptions::elf_class`]. The assembler's
-    /// starting code mode follows it, the way `as --32` starts in
-    /// 32-bit mode and `as --64` in 64-bit; a `.code16` / `.code32` /
-    /// `.code64` directive overrides it from that point on. The
-    /// preprocessor's data-model predefines follow it as well (`-m16` /
-    /// `-m32`).
+    /// starting code mode follows it, 32-bit for ELFCLASS32 and 64-bit for
+    /// ELFCLASS64; a `.code16` / `.code32` / `.code64` directive overrides
+    /// it from that point on. The preprocessor's data-model predefines
+    /// follow it as well (`-m16` / `-m32`).
     pub elf_class: crate::c5::ElfClass,
     /// Mirror of [`crate::NativeOptions::code_model`] (`-mcmodel`).
     /// The preprocessor's `__code_model_*__` predefine follows it.
@@ -1035,6 +1040,14 @@ impl CompileOptions {
     /// (`-nostdinc`).
     pub fn with_nostdinc(mut self, on: bool) -> Self {
         self.nostdinc = on;
+        self
+    }
+    /// Files `#include` and `#embed` read ahead of the filesystem, keyed by
+    /// their path from the working directory: an embedder with no
+    /// filesystem supplies a program's headers this way, and the include
+    /// search finds them through the directories it would probe on disk.
+    pub fn with_files(mut self, files: alloc::collections::BTreeMap<String, Vec<u8>>) -> Self {
+        self.files = files;
         self
     }
     /// The same, keeping the compiler's own headers (`-nostdlibinc`).
@@ -1342,6 +1355,7 @@ pub(in crate::c5::compiler) struct Pending {
     pub spell_base_const: bool,
     pub spell_base_restrict: bool,
     pub spell_base_typedef: Option<u32>,
+    pub spell_base_addr_space: (u32, u8),
 
     /// Side channel from `parse_decl_base_type`: the base type named an
     /// enum tag that has no definition yet, so it took `int`.
@@ -1488,6 +1502,9 @@ pub(in crate::c5::compiler) struct Pending {
     /// `declarator_outer_const` for `restrict` (`T *restrict p`).
     /// Debug info only.
     pub declarator_outer_restrict: bool,
+    /// `(N, level)` from a pointer-level `__attribute__((address_space(N)))`
+    /// in the declarator. Debug info only.
+    pub declarator_addr_space: (u32, u8),
     /// Set true while parsing a block-scope object declarator, where
     /// a non-constant array dimension is a C99 6.7.6.2 variable-length
     /// array. Elsewhere (file scope, struct member, typedef, cast,
@@ -1841,6 +1858,11 @@ pub(super) struct DeclAttrs {
     pub is_naked: bool,
     /// `_Noreturn` / `noreturn` (C11 6.7.4), the keyword or the attribute.
     pub noreturn: bool,
+    /// GNU `__attribute__((returns_twice))`: the callee may return more than
+    /// once into the caller's frame (like `setjmp`).
+    pub returns_twice: bool,
+    /// `address_space(N)`: non-generic address space number for DWARF.
+    pub addr_space: Option<u32>,
 }
 
 /// The declaration-specifier carriers of an enclosing, still-open
@@ -1903,6 +1925,7 @@ impl Pending {
             spell_base_const: core::mem::take(&mut self.spell_base_const),
             spell_base_restrict: core::mem::take(&mut self.spell_base_restrict),
             spell_base_typedef: self.spell_base_typedef.take(),
+            spell_base_addr_space: core::mem::take(&mut self.spell_base_addr_space),
             base_enum_tag: self.base_enum_tag.take(),
             base_is_function_type: core::mem::take(&mut self.base_is_function_type),
             fn_ptr_indirection: self.fn_ptr_indirection.take(),
@@ -1922,6 +1945,7 @@ impl Pending {
         self.spell_base_const = s.spell_base_const;
         self.spell_base_restrict = s.spell_base_restrict;
         self.spell_base_typedef = s.spell_base_typedef;
+        self.spell_base_addr_space = s.spell_base_addr_space;
         self.base_enum_tag = s.base_enum_tag;
         self.base_is_function_type = s.base_is_function_type;
         self.fn_ptr_indirection = s.fn_ptr_indirection;
@@ -1946,6 +1970,7 @@ pub(super) struct DeclTypeCarriers {
     spell_base_const: bool,
     spell_base_restrict: bool,
     spell_base_typedef: Option<u32>,
+    spell_base_addr_space: (u32, u8),
     base_enum_tag: Option<u32>,
     base_is_function_type: bool,
     fn_ptr_indirection: Option<i64>,
@@ -1967,6 +1992,7 @@ impl Default for Pending {
             spell_base_const: false,
             spell_base_restrict: false,
             spell_base_typedef: None,
+            spell_base_addr_space: (0, 0),
             base_enum_tag: None,
             fn_params: None,
             fn_ptr_indirection: None,
@@ -1990,6 +2016,7 @@ impl Default for Pending {
             base_array_taken: false,
             declarator_outer_const: false,
             declarator_outer_restrict: false,
+            declarator_addr_space: (0, 0),
             vla_allowed: false,
             vla_dim_expr: None,
             vm_bound_stores: alloc::vec::Vec::new(),
@@ -2038,6 +2065,7 @@ impl Default for Pending {
 }
 
 /// Per-function state of one label name, held in `Compiler::labels`.
+#[derive(Clone, Copy)]
 pub(super) struct LabelState {
     /// AST slot shared by the label's references and its labeled
     /// statement, allocated on the first mention either way.
@@ -2151,15 +2179,19 @@ fn note_local_label_lookup(examined: usize, in_scope: usize) {
 #[cfg(not(test))]
 fn note_local_label_lookup(_examined: usize, _in_scope: usize) {}
 
+compiler_state! {
 /// Single-pass C compiler. Holds the lexer, the symbol table, and the
 /// codegen scaffolding. `compile(self)` consumes the compiler and produces
 /// a [`Program`] ready for the VM.
 pub struct Compiler {
+    @[hand]
     lex: Lexer,
+    @[keep Keyed]
     symbols: Vec<Symbol>,
     /// Side hash index over `symbols`, kept in lockstep with it so
     /// `find_symbol` / `resolve_symbol` are O(1) amortised instead of
     /// scanning the whole vector on every identifier.
+    @[keep Keyed]
     symbol_index: lexer::SymbolIndex,
     /// Indices into `symbols` whose binding an inner scope rebound and
     /// which the scope-exit unwind has yet to restore. `symbols` is
@@ -2169,6 +2201,7 @@ pub struct Compiler {
     /// `capture_block_shadow` and drained by `unwind_scope_bound`,
     /// which keeps the entries whose binding outlives the scope (a
     /// file-scope register variable is permanently `Loc`).
+    @[keep Paired]
     scope_bound: Vec<u32>,
     /// Open nested-block scopes' saved bindings, innermost last. A
     /// level is pushed at block / `for`-init entry and drained at its
@@ -2177,10 +2210,12 @@ pub struct Compiler {
     /// implicit function declaration) saves the outer binding into the
     /// innermost level. Empty at the function-body top level, whose
     /// bindings use the symbol's `outer` record instead.
+    @[keep Paired]
     block_scopes: Vec<Vec<stmt::BlockShadow>>,
     /// Parameter lists being parsed: each holds a level of
     /// `block_scopes` for the enumeration constants it declares
     /// (C99 6.2.1p4), at file scope too.
+    @[keep Paired]
     param_list_scopes: u32,
 
     // --- Codegen state ---
@@ -2189,36 +2224,46 @@ pub struct Compiler {
     /// so `ent_pc` / `end_pc` form a strictly increasing,
     /// non-overlapping per-TU sequence the linker can rebase
     /// across translation units.
+    @[copy]
     next_ent_pc: usize,
+    @[hand]
     data: Vec<u8>,
     /// Start offsets of anonymous data objects (string literals,
     /// `__func__`) recorded as they are placed in `data`, for static
     /// DCE object boundaries. See `Program::data_object_starts`.
+    @[len]
     data_object_starts: Vec<i64>,
     /// `[lo, hi)` ranges of anonymous immutable data (string literals,
     /// `__func__` arrays, staged local-initializer templates). See
     /// `Program::const_data_ranges`.
+    @[len]
     const_data_ranges: Vec<(i64, i64)>,
     /// The offset of an empty string literal lexed last, whose range waits
     /// for the bytes of a concatenated part or for its NUL.
+    @[copy]
     pending_empty_literal: Option<i64>,
     /// Alignment-padding ranges within `data`. See
     /// `Program::data_pad_ranges`.
+    @[len]
     data_pad_ranges: Vec<(i64, i64)>,
     /// Above-8 alignment boundaries within `data`. See
     /// `Program::data_align_marks`.
+    @[len]
     data_align_marks: Vec<(i64, i64)>,
     /// Element count the most recent flexible array member fill wrote.
     /// Read by the speculative pass that sizes a FAM-bearing object's
     /// storage before the real fill runs; `None` between measurements.
+    @[keep Transient]
     flex_array_measured_count: Option<usize>,
     /// Type of the current expression -- set by `expr` callees, read by callers
     /// to decide between byte and word loads/stores and for pointer scaling.
+    @[keep Transient]
     ty: i64,
     /// Number of local-variable slots currently reserved in the active stack
     /// frame. User-declared locals push it up monotonically; call-arg staging
     /// (parse_function_args) bumps it temporarily for each in-flight call's
     /// reverse-push temp slots and then restores it.
+    @[copy frame]
     loc_offs: i64,
     /// Per-function floor the call-argument staging recycle may not drop
     /// below. A block-scope compound literal reserves storage that lasts to
@@ -2227,26 +2272,32 @@ pub struct Compiler {
     /// `loc_offs`. Raising this to the literal's top keeps the recycle from
     /// reclaiming it for a later full-expression's temporaries. Reset per
     /// function.
+    @[copy frame]
     committed_loc_offs: i64,
     /// Per-function high-water mark of `loc_offs` -- the SSA
     /// builder uses it to size the function's local slot count
     /// so the prologue reserves enough stack for every nested-call
     /// temp the function ever needs.
+    @[copy frame]
     max_loc_offs: i64,
     /// `(base_offset, cells)` for each multi-cell temporary the parser
     /// allocates that carries no symbol (a struct call result, a
     /// struct-by-value parameter copy, a struct compound literal). Slot
     /// coalescing reserves these interior cells; without a symbol they are
     /// absent from the per-function variable list. Reset per function.
+    @[len frame]
     multi_cell_temps: alloc::vec::Vec<(i64, i64)>,
     /// The `multi_cell_temps` holding an array, for `FunctionSsa::array_slots`.
+    @[len frame]
     array_temps: alloc::vec::Vec<i64>,
     /// The `multi_cell_temps` of a GNU vector type, for `FunctionSsa::vector_objects`.
+    @[len frame]
     vector_temps: alloc::vec::Vec<i64>,
     /// `(slot_off, align, size_bytes)` for each automatic object in the current
     /// function whose required alignment exceeds 16 (C11 6.7.5). Drained at
     /// function close into `FinishedFunction::over_aligned_slots`. Reset per
     /// function.
+    @[len frame]
     func_over_aligned: alloc::vec::Vec<(i64, i64, i64)>,
 
     /// True once the current function has applied the address-of operator
@@ -2254,6 +2305,7 @@ pub struct Compiler {
     /// element or cast of one. Feeds
     /// [`crate::c5::ir::SspFacts::addr_taken`], which
     /// `-fstack-protector-strong` reads. Reset per function.
+    @[copy frame]
     func_local_addr_taken: bool,
 
     /// True once the current function has emitted at least one
@@ -2262,6 +2314,7 @@ pub struct Compiler {
     /// arena and sets the matching `Inst::AllocaInit`'s operand to
     /// the alloca-top slot index. Reset on each new function
     /// definition.
+    @[copy frame]
     uses_alloca_in_current_fn: bool,
 
     /// Count of C99 6.7.6.2 variable-length arrays declared so far in
@@ -2269,11 +2322,13 @@ pub struct Compiler {
     /// so `parse_block_stmt` knows whether to bracket the block with
     /// the alloca-arena save / restore that reclaims VLA storage on
     /// exit. Reset on each new function definition.
+    @[copy frame]
     func_vla_decls: usize,
 
     /// The byte count expression of each variable-length array type, by
     /// the slot the count is stored in: the `-Wvla-larger-than=` bound of
     /// an object declared through the type.
+    @[keep Tree]
     vla_type_sizes: hashbrown::HashMap<i64, super::ast::ExprId>,
 
     /// Half-open `self.ast.stmts` ranges owned by statement
@@ -2285,6 +2340,7 @@ pub struct Compiler {
     /// inside one of these ranges so the statements are walked only
     /// once (through the `Expr::StmtExpr` node). Pruned as each
     /// enclosing declaration is captured; cleared per function.
+    @[keep Tree]
     stmt_expr_arena_ranges: Vec<(usize, usize)>,
 
     /// Nesting depth of operands that are not evaluated: the operands of
@@ -2293,17 +2349,22 @@ pub struct Compiler {
     /// `?:` arm a constant condition skips and the `&&` / `||` operand a
     /// constant short-circuits, and a speculative parse. A diagnostic about
     /// the value the operand would compute stays quiet there.
+    @[keep Paired]
     unevaluated: u32,
     /// The integer literals that stand for a folded `__builtin_object_size`,
     /// which C does not count as integer constant expressions.
+    @[keep Tree]
     folded_builtin_lits: Vec<super::ast::ExprId>,
     /// The `fallthrough` attribute statements of the function being parsed.
+    @[keep Tree]
     fallthrough_marks: hashbrown::HashSet<super::ast::StmtId>,
     /// The parameter lists declaring no prototype that `-Wstrict-prototypes`
     /// reports: `(id, file, line)`.
+    @[keep Completion]
     unprototyped_lists: Vec<(u32, String, diag::Site)>,
     /// The functions a file-scope declaration that is no definition named,
     /// and whether one of those declarations had a prototype.
+    @[keep Keyed]
     file_scope_fn_decls: hashbrown::HashMap<String, bool>,
 
     /// Nesting depth of unevaluated constant-expression operands
@@ -2311,6 +2372,7 @@ pub struct Compiler {
     /// arms). C99 6.6p4 forbids a zero divisor in a constant
     /// expression, but an unevaluated operand must not trigger the
     /// diagnostic (`1 ? 2 : 1/0` is accepted).
+    @[keep Paired]
     const_unevaluated: u32,
 
     /// Nesting depth of constant-expression contexts where a reference
@@ -2320,22 +2382,30 @@ pub struct Compiler {
     /// to array bounds, enum values,
     /// bitfield widths, or alignment specifiers; the entry points for
     /// the folding contexts raise this depth.
+    @[keep Paired]
     const_object_fold: u32,
 
     /// The source span, from its first token to its leaf, of the last
     /// address-constant probe that failed at the leaf: a probe started
     /// inside it reaches the same leaf and fails the same way.
+    @[keep Transient]
     address_probe_miss: Option<(usize, usize)>,
 
     /// Nesting depth of initializers for an object with static storage
     /// duration declared inside a function body. C99 6.7.8p4 requires
     /// those to be constant expressions; an automatic object's
     /// initializer at the same nesting has no such requirement.
+    @[keep Paired]
     static_duration_init: u32,
+    /// Non-zero while parsing the initializer of a C23 `constexpr` object,
+    /// enabling C23 6.7.10 representability checks on scalar elements.
+    @[keep Paired]
+    pub(super) constexpr_init: u32,
 
     /// Per-function AST. The arena is reset at every function
     /// entry; the SSA walker reads from these snapshots at codegen
     /// entry.
+    @[keep Tree]
     pub(super) ast: super::ast::Ast,
 
     /// ExprId of the value currently in the c5 accumulator,
@@ -2343,15 +2413,18 @@ pub struct Compiler {
     /// in `a`" invariant. `None` between statements or when the
     /// expression site doesn't produce an AST node (address-only
     /// producers that the call-site path consumes directly).
+    @[keep Transient]
     pub(super) ast_acc: Option<super::ast::ExprId>,
 
     /// The function type of each expression of the current AST that has
     /// one, and its pointer depth: the prototype a call through it takes.
+    @[keep Tree]
     pub(super) expr_fns:
         alloc::collections::BTreeMap<super::ast::ExprId, (super::symbol::FnType, i64)>,
 
     /// The enumerated type of an expression whose node type does not give
     /// it: a constant, a conditional, a unary `+` (none) sharing its node.
+    @[keep Tree]
     pub(super) expr_enums: alloc::collections::BTreeMap<super::ast::ExprId, Option<i64>>,
 
     /// ExprIds matching values on the c5 stack-machine stack --
@@ -2365,17 +2438,25 @@ pub struct Compiler {
     /// from a previous statement. `Vec` is per-function, never
     /// grows past the deepest expression nesting in any one
     /// function.
+    @[keep Paired]
     pub(super) ast_vstack: Vec<Option<super::ast::ExprId>>,
 
     /// Per-function AST snapshots, captured at every function's
     /// closing return. The codegen entry walks these in order to
     /// produce one `FunctionSsa` per source function. Order
     /// matches function-definition order.
+    @[keep Completion]
     pub(super) finished_functions: Vec<super::ast::FinishedFunction>,
+    /// Memoized lowered SSA bodies for frontend `constexpr` CTFE calls, keyed
+    /// by `FinishedFunction::ent_pc` so repeated CTFE calls do not re-walk
+    /// every function in the unit.
+    @[keep Keyed]
+    pub(super) ctfe_ssa_cache: alloc::collections::BTreeMap<usize, Vec<super::ir::FunctionSsa>>,
 
     /// Synthesized `FunctionSsa` entries for parser-emitted
     /// helpers that aren't built from source (sys-trampolines).
     /// The codegen reads these directly via `produce_ssa_funcs`.
+    @[keep Keyed]
     pub(super) synthetic_ssa_funcs: Vec<super::ir::FunctionSsa>,
 
     /// Cross-helper carry: `emit_local_init_store` stashes the
@@ -2383,6 +2464,7 @@ pub struct Compiler {
     /// can wrap it in `Decl::Local { init: Scalar(_) }`. Always
     /// cleared to None by the consumer; None on entry means an
     /// uninitialized local declaration.
+    @[keep Transient]
     pub(super) pending_local_init_ast: Option<super::ast::ExprId>,
 
     /// Cross-helper carry for aggregate (constant brace-list)
@@ -2391,6 +2473,7 @@ pub struct Compiler {
     /// can build `Decl::Local { init: Aggregate(_) }`. Holds the
     /// Mcpy source descriptor; `None` means the decl is scalar /
     /// uninitialized.
+    @[keep Transient]
     pub(super) pending_local_aggregate_ast: Option<super::ast::LocalInitPrelude>,
 
     /// Cross-helper carry for runtime brace-list local
@@ -2401,7 +2484,8 @@ pub struct Compiler {
     /// The optional `zero_init` is filled by the preceding
     /// `emit_local_array_init` Mcpy-zero prelude (struct path);
     /// the array path has no zero prelude today.
-    pub(super) pending_local_runtime_elements: Vec<super::ast::RuntimeInitElement>,
+    @[keep Transient]
+    pending_local_runtime_elements: initializer::RuntimeInitStores,
 
     // --- Lex-time scope depth ---
     /// Number of currently-open `break`-eligible scopes
@@ -2410,127 +2494,178 @@ pub struct Compiler {
     /// The walker handles branch-target resolution from the
     /// AST; only the depth counter survives here for the
     /// "break outside loop / switch" check.
+    @[keep Paired]
     loop_break_depth: usize,
     /// Number of currently-open `continue`-eligible scopes
     /// (loops only; `switch` doesn't open one).
+    @[keep Paired]
     loop_continue_depth: usize,
     /// The open parts of `__try` statements, outermost first.
+    @[keep Paired]
     seh_contexts: Vec<seh::SehContext>,
     /// The filter and `__finally` funclets of the function being parsed.
+    @[keep Completion]
     seh_funclets: u32,
     /// The `__try` statements of the function being parsed.
+    @[keep Completion]
     seh_trys: u32,
     /// Recursion depth shared by the recursive-descent entry points
     /// (statements, expressions, constant expressions, declarators,
     /// initializer lists). Bounded by `MAX_NEST_DEPTH` via
     /// `with_nesting` so pathological nesting is diagnosed instead
     /// of exhausting the native stack.
+    @[keep Paired]
     nest_depth: usize,
+    /// Set once a type is given more pointer levels than a tag holds.
+    @[keep Transient]
+    ptr_levels_past: core::cell::Cell<bool>,
+    /// A type was built whose size is past `PTRDIFF_MAX`
+    /// ([`Self::bounded_size`]); the next token reports it.
+    @[keep Transient]
+    size_past: core::cell::Cell<bool>,
     /// Every label named in the current function, keyed by its
     /// resolved name (see `resolve_label_name`). Ties the parser's
     /// name-keyed view to the AST's flat per-function label-id space,
     /// so a `goto` resolves regardless of source order;
     /// `Compiler::run_compile` validates every `goto` target against
     /// it at function end. Cleared at every function start.
-    labels: hashbrown::HashMap<String, LabelState>,
+    @[mark]
+    labels: staged::LoggedMap<String, LabelState>,
     /// Names of `goto label` statements whose target wasn't yet
     /// defined when the goto was parsed. Each name is rechecked
     /// against `labels` at function end; an unresolved entry is
     /// a compile error.
+    @[len]
     unresolved_gotos: Vec<String>,
     /// The `__label__` bindings of the open blocks: an inner
     /// declaration shadows an outer one and two sibling blocks
     /// declaring the same name get distinct keys. Cleared at every
     /// function start.
+    @[keep Paired]
     local_label_scopes: LocalLabelScopes,
     /// Per nested `switch` body, the labels seen so far. The AST emitter
     /// records each case's value on its `Stmt::Case` node; this stack also
     /// gates `case` legality.
+    @[keep Paired]
     switch_cases: Vec<stmt::SwitchLabels>,
     /// The array size expressions of the parameter list being parsed.
+    @[keep Paired]
     param_sizes: Vec<function::ParamSize>,
     /// The parameters of the list being parsed that are declared `nonnull`
     /// themselves, as [`DeclAttrs::nonnull`] holds them.
+    @[keep Paired]
     param_nonnull: Vec<(u32, (u32, u32, u32))>,
     /// Per nested `switch` body: `true` once a `default:` label
     /// was seen.
+    @[keep Paired]
     switch_defaults: Vec<bool>,
 
     /// Tag types and synthesized aggregates, indexed by struct id.
+    @[keep Keyed]
     pub(super) structs: Vec<StructDef>,
+    /// The tag definitions read so far, by the offset of their `{`: the
+    /// entry and the lexer past the `}`. A parse that reaches such a `{`
+    /// again after a rewind -- a type probe, a pre-scan -- reads the entry
+    /// the first reading made, so the type both readings name is one.
+    @[keep Keyed]
+    tag_bodies: hashbrown::HashMap<usize, (usize, crate::c5::lexer::LexerSnapshot)>,
     /// Struct, union and enum tags share one name space (C99 6.2.3) and
     /// have block scope (6.2.1): the file scope first, a scope per open
     /// block. `self.structs` keeps a popped scope's tags reachable by id.
+    @[keep Keyed]
     pub(super) tag_scopes: type_layout::TagScopes,
     /// Captured enum definitions. Populated by `parse_enum_body`
     /// when the parser sees `enum Tag { ... }`; the (tag, constants)
     /// pairs feed the DWARF emitter's enum DIEs.
+    @[keep Keyed]
     pub(super) enums: Vec<EnumDef>,
     /// Incomplete enum tags a declaration used; the definition rewrites
     /// the types built on the tag's entry.
+    @[keep Keyed]
     pub(super) enum_placeholder_tags: Vec<u32>,
 
     /// Where every controllable diagnostic the front end reports goes.
     /// The sink resolves each one's level and drops the ignored ones.
+    @[hand]
     sink: crate::c5::diag::Sink,
 
     /// Diagnostics still formatted as text at their site: the
     /// preprocessor's warnings and the auto-include notes.
     /// TODO: fold into `sink` when those sites take catalog rows.
+    @[keep Unit]
     notes: Vec<String>,
 
     /// File-scope `asm("...")` templates, validated at parse time
     /// (section data directives only). The codegen materializes them
     /// into the object's named sections under the emit target's
     /// directive conventions.
+    @[keep Completion]
     pub(super) file_asm: Vec<String>,
 
     /// `.weak` symbol names from file-scope asm, bound STB_WEAK by the
     /// object writer wherever the name surfaces.
+    @[keep Completion]
     pub(super) asm_weak_names: Vec<String>,
     /// `.globl` symbol names from file-scope asm, given an undefined global
     /// entry when the unit neither defines nor references the name.
+    @[keep Completion]
     pub(super) asm_global_names: Vec<String>,
+    /// The names the two lists above hold.
+    @[keep Completion]
+    pub(super) asm_bound_names: [hashbrown::HashSet<String>; 2],
     /// Symbol visibility named by `.hidden` / `.internal` / `.protected` in
     /// file-scope asm.
+    @[keep Completion]
     pub(super) asm_visibility: Vec<(String, crate::c5::program::SymVisibility)>,
     /// Names `.variant_pcs` marks in file-scope asm.
+    @[keep Completion]
     pub(super) asm_variant_pcs: Vec<String>,
     /// `.set name, target` symbol aliases from file-scope asm, merged
     /// onto `Program::function_aliases`.
+    @[keep Completion]
     pub(super) asm_sym_sets: Vec<(String, String, i64)>,
     /// `#pragma weak` names and their alias targets, in source order.
+    @[keep Completion]
     pragma_weak: Vec<(String, Option<String>)>,
     /// `.file "name"` operands from file-scope asm, in directive order.
+    @[keep Completion]
     pub(super) asm_file_names: Vec<String>,
     /// `.ident` strings from file-scope asm, in directive order.
+    @[keep Completion]
     pub(super) asm_idents: Vec<String>,
     /// Sink the parse-time validation materializes every file-scope asm
     /// template into, in source order. Per unit, as the codegen sink is:
     /// a location expression may reach a label an earlier template
     /// defined (`.size name, .-name` split across two `asm()`).
+    @[keep Completion]
     pub(super) asm_validate_sink: crate::c5::asm::AsmSectionSink,
 
     /// Include resolutions recorded by the preprocessor when
     /// [`CompileOptions::track_includes`] was set. Empty otherwise.
     /// Renders the `-H` trace and the `-M` family's prerequisites.
+    @[keep Unit]
     include_records: Vec<IncludeRecord>,
     /// The preprocessor's `system_headers`: files whose declarations the
     /// unused-binding diagnostics skip.
+    @[keep Unit]
     system_headers: alloc::collections::BTreeSet<String>,
 
     /// `#pragma entrypoint(<name>)` value drained from the
     /// preprocessor. Default `None` means "use `main`".
     /// Read in `compile()` to compute `entry_pc` and threaded onto
     /// `Program::entry_name`.
+    @[keep Unit]
     pp_entrypoint: Option<String>,
     /// `#pragma subsystem(<kind>)` value drained from the
     /// preprocessor. Default `None` means "PE writer
     /// picks `Console`". Read only by the PE writers.
+    @[keep Unit]
     pp_subsystem: Option<crate::c5::preprocessor::Subsystem>,
     /// `#pragma comment(lib, ...)` names drained from the preprocessor.
+    @[keep Unit]
     pp_default_libs: Vec<String>,
     /// `#pragma comment(linker, ...)` strings drained from the preprocessor.
+    @[keep Unit]
     pp_linker_directives: Vec<String>,
 
     /// `#pragma intrinsic("name")` map drained from the
@@ -2538,10 +2673,13 @@ pub struct Compiler {
     /// `Symbol::intrinsic` on matching callables so the
     /// call-site lowering can substitute an `Inst::Intrinsic`
     /// emit for the regular call + stack-cleanup sequence.
+    @[keep Unit]
     pp_intrinsics: alloc::collections::BTreeMap<String, i64>,
     /// [`Preprocessor::functions`].
+    @[keep Unit]
     pp_functions: alloc::collections::BTreeSet<String>,
     /// [`Preprocessor::unresolved_intrinsics`].
+    @[keep Unit]
     pp_unresolved_intrinsics: Vec<(String, crate::c5::diag::Loc)>,
 
     /// Thread-local data segment. Same shape as `data` but the
@@ -2553,6 +2691,7 @@ pub struct Compiler {
     /// A `_Thread_local int x = 5;` initializer fills its slice and
     /// raises `tls_init_size` so its bytes go into .tdata; an
     /// uninitialised variable stays zero-filled in .tbss.
+    @[len]
     tls_data: Vec<u8>,
     /// Number of bytes at the start of [`Self::tls_data`] that
     /// are statically initialized by an explicit
@@ -2561,6 +2700,7 @@ pub struct Compiler {
     /// only TLS initializer variants supported by the parser
     /// land here; uninitialised TLS keeps the field at 0 and
     /// the bytes are zeros.
+    @[copy]
     tls_init_size: usize,
     /// Address-of-global initializers seen at file scope:
     /// `int *p = &x;`. Each entry says "the 8 bytes at
@@ -2570,9 +2710,11 @@ pub struct Compiler {
     /// the per-format writer materializes the relocation as
     /// either an absolute write (ELF / ET_EXEC), a Mach-O
     /// rebase opcode, or a PE `.reloc` entry.
+    @[hand]
     data_relocs: Vec<crate::c5::program::DataReloc>,
     /// Pointer-to-extern-data static initializers; the target symbol is
-    /// resolved by name at link time. See [`program::ExternDataReloc`].
+    /// resolved by name at link time. See [`program::ExternDataReloc`](crate::c5::program::ExternDataReloc).
+    @[hand]
     pub(super) extern_data_relocs: Vec<crate::c5::program::ExternDataReloc>,
     /// Function-pointer relocations for static initializers like
     /// `static const VTable v = { .xClose = my_close };`. Each
@@ -2582,24 +2724,31 @@ pub struct Compiler {
     /// load time. The VM reads the slot directly because c5
     /// function pointers carry the small `CODE_BASE + ent_pc` bias
     /// and the indirect-call lowering recognizes that range.
+    @[hand]
     code_relocs: Vec<crate::c5::program::CodeReloc>,
     /// Address-constant initializers of `_Thread_local` objects. Slots are
-    /// `tls_data` offsets; see [`program::Program::tls_data_relocs`].
+    /// `tls_data` offsets; see [`program::Program::tls_data_relocs`](crate::c5::program::Program::tls_data_relocs).
+    @[len]
     pub(super) tls_data_relocs: Vec<crate::c5::program::DataReloc>,
     /// [`Self::extern_data_relocs`] whose slot is in `tls_data`.
+    @[len]
     pub(super) tls_extern_data_relocs: Vec<crate::c5::program::ExternDataReloc>,
     /// [`Self::code_relocs`] whose slot is in `tls_data`.
+    @[len]
     pub(super) tls_code_relocs: Vec<crate::c5::program::CodeReloc>,
     /// Per-`tls_code_relocs` originating symbol index, as
     /// [`Self::code_reloc_sym_idx`] is for `code_relocs`.
+    @[len]
     pub(super) tls_code_reloc_sym_idx: Vec<usize>,
     /// `&&label` initializer elements staged while parsing the current
     /// function body; moved onto `FinishedFunction::label_data_slots` at
     /// function close.
+    @[hand]
     pending_label_relocs: Vec<PendingLabelReloc>,
     /// Set while a function body is being parsed, so `&&label` resolves
     /// against a label scope rather than lexing as the logical-AND
     /// operator.
+    @[keep Completion]
     in_function_body: bool,
     /// Names from `#pragma export(<name>)` directives, in
     /// declaration order. Validated at the end of
@@ -2608,43 +2757,52 @@ pub struct Compiler {
     /// `Program::exports` together with the function's
     /// ent_pc. Empty for executables that don't reach
     /// for the directive.
+    @[keep Completion]
     pending_exports: Vec<String>,
     /// The names in `pending_exports` only `__declspec(dllexport)` asked
     /// for. As with MSVC, the attribute exports the entity from the unit
     /// that defines it; a unit that only declares it exports nothing.
+    @[keep Completion]
     declspec_exports: alloc::collections::BTreeSet<String>,
     /// Functions defined with `__attribute__((constructor))` /
     /// `((destructor))`, accumulated in source order and copied onto
     /// `Program::init_funcs`. Populated at each function-body open
     /// when the symbol carries `is_constructor` / `is_destructor`.
+    @[keep Completion]
     init_funcs: Vec<crate::c5::program::InitFunc>,
     /// `__attribute__((alias("target")))` function declarations, moved
     /// onto `Program::function_aliases`.
+    @[keep Completion]
     function_aliases: Vec<crate::c5::program::FunctionAlias>,
     /// Aliases whose target was not yet defined when the declarator was
     /// parsed. The target may be defined later in the unit, so resolution
     /// is retried once the unit is complete.
     /// Each entry is the alias symbol, its target name, and whether the
     /// declarator was an object rather than a function.
+    @[keep Completion]
     pending_aliases: Vec<(usize, String, bool)>,
     /// Each object alias bound in the unit and the object it names. The
     /// alias shares the object's storage, which a later declaration or
     /// the end of the unit may move (C99 6.9.2), so it is placed once the
     /// unit is complete.
+    @[keep Completion]
     object_aliases: Vec<(usize, usize)>,
     /// Names given external linkage by a file-scope `asm(".globl name");`.
     /// The directive may precede the definition, so the names are applied
     /// once the unit is complete.
+    @[keep Completion]
     pending_asm_globl: Vec<String>,
     /// File-scope object definitions whose type was incomplete at the
     /// declarator: an aggregate or enum tag not yet defined. C99 6.9.2p2
     /// completes a tentative definition with the type the unit ends with,
     /// so each entry -- the symbol, the tag, and the declarator's line --
     /// is sized once the unit is complete.
+    @[keep Completion]
     pending_incomplete_objects: Vec<(usize, usize, usize)>,
     /// File-scope arrays declared `T x[];` that no later declaration has
     /// sized yet. Their one-element bound (C99 6.9.2p2) is provisional, so
     /// `__builtin_object_size` does not answer from it.
+    @[keep Completion]
     provisional_bounds: alloc::collections::BTreeSet<usize>,
     /// Return type of the function whose body is currently being
     /// parsed (0 outside any function). Used by the `return s`
@@ -2653,44 +2811,55 @@ pub struct Compiler {
     /// value -- the caller pre-allocates a result temp and passes
     /// its address at param val=2; struct-returning callees treat
     /// declared params as starting at val=3.
+    @[keep Completion]
     current_func_return_ty: i64,
     /// The function being defined and its parameters.
+    @[keep Completion]
     object_size_scope: Option<(usize, Vec<usize>)>,
 
     /// True while parsing the body of a function whose declared
     /// return type was bare `void` (`Symbol::returns_void`): a bare
     /// `return;` is accepted and an operand of non-void type diagnosed
     /// (C99 6.8.6.4p1). Set at function-body entry, cleared at exit.
+    @[keep Completion]
     current_func_returns_void: bool,
     /// True while parsing the body of a function whose parameter list
     /// ends in `...`, the only place `va_start` may appear (C99
     /// 7.15.1.4p1). Set at function-body entry, cleared at exit.
+    @[keep Completion]
     current_func_variadic: bool,
     /// The last named parameter of the function being defined, which
     /// `va_start` names (C99 7.15.1.4p4): its symbol, its slot, and whether
     /// it was declared `register`.
+    @[keep Completion]
     current_func_last_param: Option<(usize, i64, bool)>,
     /// `register` arrays the expressions under parse converted to a
     /// pointer (C99 6.3.2.1p3), by the node that names each, its symbol and
     /// line, until a subscript, `sizeof` or `typeof` takes the node whole
     /// ([`Self::check_register_decays`]).
+    @[keep Tree]
     register_decays: Vec<(super::ast::ExprId, usize, usize)>,
     /// Calling convention of the function body being parsed, taken off
     /// its symbol at the opening brace. Propagated onto
     /// `FinishedFunction::conv`.
+    @[keep Completion]
     current_func_conv: crate::c5::codegen::CallConv,
     /// The attributes and function specifiers of the definition whose
     /// body is being parsed, taken from the declaration before the body
     /// so its own declarations start from none.
+    @[keep Completion]
     current_func_attrs: DeclAttrs,
     /// `FnType::ret` of the function body being parsed: the function
     /// type a returned pointer to a function points to.
+    @[keep Completion]
     current_func_ret_fn: Option<(alloc::boxed::Box<crate::c5::symbol::FnType>, i64)>,
     /// `_Noreturn` (C11 6.7.4) on any declaration of the function whose
     /// body is being parsed, taken off its symbol at the opening brace.
     /// Propagated onto `FinishedFunction::is_noreturn`.
+    @[keep Completion]
     current_func_is_noreturn: bool,
     /// `returns_nonnull` on the function whose body is being parsed.
+    @[keep Completion]
     current_func_returns_nonnull: Option<(u32, u32, u32)>,
 
     /// Preprocessor failure (e.g. unterminated `#if`) deferred from
@@ -2698,6 +2867,7 @@ pub struct Compiler {
     /// stays infallible (matches all the `Compiler::new(src).compile()`
     /// callers in tests / examples). `None` if preprocessing
     /// succeeded.
+    @[keep Unit]
     deferred_error: Option<C5Error>,
 
     /// Dylibs + bindings the preprocessor extracted from the
@@ -2705,29 +2875,37 @@ pub struct Compiler {
     /// can drive its import table from this list rather than the
     /// codegen's hardcoded knowledge of which libc symbols live
     /// where.
+    @[keep Unit]
     dylibs: Vec<DylibSpec>,
 
     /// Source offsets of the string initializers reported as longer than
     /// their arrays: a literal read for its type and then for its value,
     /// as `__auto_type` reads it, is reported once.
+    @[copy]
     warned_string_overruns: alloc::collections::BTreeSet<usize>,
     /// Where the operand the precedence loop is extending begins, so a
     /// diagnostic about a call can spell the callee expression.
+    @[keep Transient]
     operand_start: usize,
     /// Where the last expression parsed began.
+    @[keep Transient]
     value_start: diag::Site,
     /// Where the innermost statement being parsed began, the position its
     /// AST nodes give the diagnostic pragmas.
+    @[keep Transient]
     stmt_start: Option<u32>,
     /// The function type the elements of the array being initialized lead
     /// to and their depth, for the conversion check of each element.
+    @[keep Transient]
     array_elem_fn: Option<(crate::c5::symbol::FnType, i64)>,
     /// An initializer fill runs only to measure what it reaches: a value
     /// is skipped rather than evaluated, so a run-time one takes its place.
+    @[keep Paired]
     measuring_init: bool,
     /// The composite type and the function body of each identifier with
     /// linkage, by its spelling: every declaration of it denotes the one
     /// entity whatever slot binds it (C99 6.2.2p2).
+    @[keep Keyed]
     linked_entities: hashbrown::HashMap<alloc::string::String, redeclaration::LinkedEntity>,
 
     /// The native target this compilation is producing for.
@@ -2736,9 +2914,11 @@ pub struct Compiler {
     /// here so per-`ty` helpers (`size_of_type`, `align_of_type`,
     /// `load_op_for`) can pick the right width without threading the
     /// target through every call site.
+    @[keep Unit]
     target: Target,
     /// What a bare `__attribute__((aligned))` resolves to:
     /// `__BIGGEST_ALIGNMENT__`, 32 under AVX.
+    @[keep Unit]
     biggest_align: i64,
 
     /// Side-channel state shared between parser layers -- the
@@ -2746,6 +2926,7 @@ pub struct Compiler {
     /// the recursive descent reaches for. Grouped into one
     /// carrier so `Compiler` doesn't grow per parser-feature.
     /// Reset to `Pending::default()` at compiler construction.
+    @[keep Transient]
     pending: Pending,
 
     /// Symbols with at least one entry in `Symbol::pending_stores`.
@@ -2753,116 +2934,156 @@ pub struct Compiler {
     /// can flush every pending store without walking the full
     /// symbol table on each control-flow point. Cleared in
     /// lockstep with the per-symbol vectors.
+    @[keep Transient]
     pending_store_symbols: Vec<usize>,
 
     /// Whether the `dead-store` row reports anywhere in this unit,
     /// resolved once from the command line and the pragmas. The
     /// parser's per-store bookkeeping is only worth its cost when it
     /// does.
+    @[keep Unit]
     warn_dead_store: bool,
     /// `--msvc` on a Windows target: the unit takes cl's rules where they
     /// depart from C17's.
+    @[keep Unit]
     msvc: bool,
     /// Mirror of [`CompileOptions::no_entry_point`]. Drops the
     /// "must define main / wmain / WinMain / wWinMain" check
     /// in `resolve_entry_and_dllmain_pcs`; `compile()` then
     /// returns a `Program` with `entry_pc = 0` /
     /// `entry_name = None` if no entry symbol exists.
+    @[keep Unit]
     no_entry_point: bool,
     /// Mirror of [`CompileOptions::prototypes`].
+    @[keep Unit]
     prototypes: bool,
 
     /// Base alignment the `.data` image requires, at least 8. Raised
     /// to 16 when a file-scope object requests `_Alignas(16)`.
+    @[keep Unit]
     data_align: usize,
     /// The static storage no initializer names, at provisional offsets.
+    @[mark]
     zero_region: crate::c5::layout::ZeroRegion,
     /// The same for thread-local storage, at provisional template offsets.
+    @[mark]
     tls_zero_region: crate::c5::layout::ZeroRegion,
+    @[keep Transient]
     image_align_error: Option<crate::c5::diag::Diagnostic>,
     /// Alignment of the thread-local image, at least 8: the largest
     /// alignment among the objects reserved in it.
+    @[copy]
     tls_align: usize,
 
     /// Mirror of [`CompileOptions::export_all_functions`]. When set,
     /// `resolve_exports` adds every non-static defined function to the
     /// export list so a `--shared` consumer can `dlsym` it.
+    @[keep Unit]
     export_all_functions: bool,
+    @[keep Unit]
     default_visibility: Option<crate::c5::program::SymVisibility>,
     /// Mirror of [`CompileOptions::no_builtin`] and
     /// [`CompileOptions::no_builtin_fns`]. Read by the library-name
     /// folds, which decline under them, and by a builtin's fallback
     /// call, which binds without a declaration where the auto-include
     /// retry would decline the name.
+    @[keep Unit]
     no_builtin: bool,
+    @[keep Unit]
     no_builtin_fns: Vec<String>,
     /// Mirror of [`CompileOptions::inline_stringops`].
+    @[keep Unit]
     inline_stringops: InlineStringOps,
     /// [`CompileOptions::lax_vectors`], or the identity's default.
+    @[keep Unit]
     lax_vectors: LaxVectors,
     /// Mirror of [`CompileOptions::optimize`]. Gates the parse-side
     /// transforms that are optimizations rather than lowerings.
+    @[keep Unit]
     optimize: bool,
     /// Mirror of [`CompileOptions::std`].
+    @[keep Unit]
     std: CStd,
+    @[keep Unit]
     vla_larger_than: Option<u64>,
     /// The C library's headers are off the search (`-nostdinc`,
     /// `-nostdlibinc`), read where `no_builtin` is.
+    @[keep Unit]
     nostdinc: bool,
     /// Mirror of [`CompileOptions::freestanding`], read where `nostdinc` is.
+    @[keep Unit]
     freestanding: bool,
     /// Mirror of [`CompileOptions::x86_features`], which the program carries.
+    @[keep Unit]
     x86_features: crate::c5::X86Features,
     /// Mirror of [`CompileOptions::no_fp_regs`], which the program carries.
+    @[keep Unit]
     no_fp_regs: bool,
     /// The `_Atomic` object types the unit forms, for
     /// [`Self::declare_atomic_libcalls`].
+    @[keep Keyed]
     atomic_types_formed: Vec<i64>,
     /// A generic `__atomic_load` / `__atomic_store` named an object of a
     /// size no instruction covers.
+    @[keep Unit]
     atomic_generic_libcalls: bool,
     /// Mirror of [`CompileOptions::preprocessed`], read where `nostdinc` is.
+    @[keep Unit]
     preprocessed: bool,
     /// Mirror of [`CompileOptions::wrapv`].
+    @[keep Unit]
     wrapv: bool,
     /// The runtime checks `-fsanitize=` inserts.
+    @[keep Unit]
     sanitize: sanitize::Sanitize,
     /// The handlers' `TypeDescriptor`s, by the name, kind and `info` they
     /// carry.
+    @[hand]
     ubsan_types: alloc::collections::BTreeMap<(String, u16, u16), i64>,
     /// Each source file's name for the handlers, by name.
+    @[hand]
     ubsan_files: alloc::collections::BTreeMap<String, i64>,
     /// A data offset past every descriptor and name the two maps hold.
+    @[hand]
     ubsan_interned_end: i64,
     /// The subscript node and index node of the last subscript a bounds
     /// check was attached to, which a `&` applied to that subscript lets
     /// reach one past the last element.
+    @[keep Transient]
     bounds_subscript: Option<(super::ast::ExprId, super::ast::ExprId)>,
     /// The handlers the unit's checks call, by symbol slot: the name and
     /// the prototype.
+    @[keep Keyed]
     ubsan_handlers: alloc::collections::BTreeMap<usize, (String, &'static str)>,
     /// The line and column of the last binary operator, which a check's
     /// site names.
+    @[keep Transient]
     operator_at: (u32, u32),
     /// The line and column of the designator of the lvalue node built next
     /// (its identifier, member name, `*`, or a subscript's array operand),
     /// which a load check's site names.
+    @[keep Transient]
     lvalue_at: (u32, u32),
     /// Mirror of [`CompileOptions::fp_contract`].
+    @[keep Unit]
     fp_contract: FpContract,
     /// Mirror of [`CompileOptions::auto_var_init`]. Read where an
     /// automatic object without an initializer is bound.
+    @[keep Unit]
     auto_var_init: AutoVarInit,
     /// Mirror of [`CompileOptions::elf_class`]: the assembler's
     /// starting code mode.
+    @[keep Unit]
     elf_class: crate::c5::ElfClass,
 
     /// The unit's default inline linkage model, from
     /// [`CompileOptions::gnu89_inline`]. A function carrying
-    /// `__attribute__((gnu_inline))` uses [`InlineModel::Gnu89`]
+    /// `__attribute__((gnu_inline))` uses [`InlineModel::Gnu89`](crate::c5::symbol::InlineModel::Gnu89)
     /// regardless.
+    @[keep Unit]
     inline_model: crate::c5::symbol::InlineModel,
     /// Mirror of [`CompileOptions::strict_flex_arrays`].
+    @[keep Unit]
     strict_flex_arrays: u8,
 
     /// File-name table. Index 0 is the user's translation unit;
@@ -2872,10 +3093,12 @@ pub struct Compiler {
     /// a fresh entry. The DWARF emitter writes one
     /// `DW_LNE_define_file` per entry and switches with the
     /// walker's per-Inst `inst_src` file index.
+    @[keep Keyed]
     source_files: Vec<String>,
     /// Name -> index into `source_files`. The table is append-only, so
     /// this is a pure index over it; without it every declaration site
     /// re-scans the whole table comparing full paths.
+    @[keep Keyed]
     source_file_index: hashbrown::HashMap<String, usize>,
     /// Label of the primary translation-unit source as supplied
     /// through [`CompileOptions::source_label`]. Compared against
@@ -2884,9 +3107,11 @@ pub struct Compiler {
     /// `#include`d headers (which the user can't act on from
     /// this TU). Empty when the caller didn't set a label; the
     /// preprocessor's `"<source>"` placeholder then stands in.
+    @[keep Unit]
     source_label: String,
     /// The unit is assembler source (`.s` / `.S`), carried to
     /// `Program::asm_unit` for the object writer's assembled-unit shape.
+    @[keep Unit]
     asm_unit: bool,
     /// Per-function locals + parameters captured at body close,
     /// before the c5 shadow-symbol restore unwinds the binding.
@@ -2894,6 +3119,7 @@ pub struct Compiler {
     /// `DW_TAG_variable` / `DW_TAG_formal_parameter` DIEs to the
     /// matching subprogram, which lets lldb's `frame variable` and
     /// `watchpoint set variable foo` work for c5-emitted code.
+    @[keep Completion]
     variables: Vec<crate::c5::program::VariableInfo>,
     /// Block-scoped locals captured at each block exit, before the
     /// shadow-symbol restore unwinds their binding and removes them
@@ -2901,6 +3127,7 @@ pub struct Compiler {
     /// Drained into `variables` at function close with the function's
     /// entry PC. The entries flatten into function scope; precise
     /// `DW_TAG_lexical_block` ranges are not emitted yet (TODO).
+    @[len frame]
     pending_block_locals: Vec<crate::c5::program::VariableInfo>,
     /// Stack of block scopes carrying `__attribute__((cleanup(fn)))`
     /// variables, innermost last, in declaration order. A block exit emits
@@ -2909,20 +3136,26 @@ pub struct Compiler {
     /// are snapshots of the declared binding: the symbol slot is rebound when
     /// an inner scope shadows the name, and an exit emitted inside such a
     /// scope must address the registered binding, not the current one.
+    @[keep Paired]
     cleanup_scopes: Vec<jumps::CleanupScope>,
     /// Per cleanup list a `return` runs, what the function's returns
     /// running it share.
+    @[keep Completion]
     return_exits: alloc::collections::BTreeMap<stmt::ReturnExitKey, stmt::ReturnExit>,
     /// The function's scopes, labels and jumps; see [`jumps`].
+    @[hand]
     jumps: jumps::Jumps,
     /// `cleanup_scopes` depth at each enclosing `break` target (loop or
     /// `switch`) and `continue` target (loop only), innermost last. A
     /// `break` / `continue` cleans the scopes above the recorded depth.
+    @[keep Paired]
     break_cleanup_depths: Vec<usize>,
+    @[keep Paired]
     continue_cleanup_depths: Vec<usize>,
     /// Name of the C function whose body is currently being
     /// emitted. Set on function-entry emit and cleared on the
     /// closing return.
+    @[keep Completion]
     current_function_name: String,
     /// Parallel symbol index for each entry in `code_relocs`.
     /// `parse_constant_init_value` records a CodeReloc with the
@@ -2933,18 +3166,9 @@ pub struct Compiler {
     /// reads this index post-parse and rewrites each CodeReloc's
     /// `target_ent_pc` to the originating symbol's now-resolved
     /// `Symbol::val`.
+    @[hand]
     code_reloc_sym_idx: Vec<usize>,
 
-    /// Parser-symbol indices for every immediate emit whose
-    /// operand carries a global's tentative address. The data
-    /// reference shape becomes a cross-TU reference when the
-    /// target global is defined in another translation unit;
-    /// `link_unit` walks the list at construction time to flag
-    /// cross-TU references to `_Thread_local` globals (which c5
-    /// doesn't support yet) before the walker's
-    /// `extern_imm_data_refs` / `extern_tls_refs` channels take
-    /// over resolution. Empty in single-TU compiles.
-    pub(super) glo_imm_refs: alloc::vec::Vec<usize>,
     /// `Program::data` offsets that currently carry an initializer
     /// relocation, so a byte write can ask whether the range it
     /// overwrites holds one and run the C99 6.7.8p19 retirement only
@@ -2953,6 +3177,7 @@ pub struct Compiler {
     /// address of a compound literal appends the literal, then writes the
     /// pointer back into the element's slot below it, so the write offset
     /// retreats below the highest recorded slot on every such element.
+    @[hand]
     pub(super) init_reloc_slots: alloc::collections::BTreeSet<u64>,
     /// Per-libc-symbol trampoline registry. When source code
     /// reaches for the *address* of a `Token::Sys` binding --
@@ -2972,10 +3197,13 @@ pub struct Compiler {
     /// emitted in [`Self::emit_sys_trampolines`] after every
     /// real function body lands so they never split a caller
     /// mid-emission.
+    @[keep Keyed]
     sys_trampoline_sym: alloc::collections::BTreeMap<usize, usize>,
     /// [`Program::sys_trampolines`].
+    @[keep Keyed]
     sys_trampolines: Vec<(u64, i64)>,
     /// Declarations recorded so far; see `BindingInfo::decl_seq`.
+    @[keep Sequence]
     decl_count: u32,
 
     /// Per-TU counter for anonymous compound-literal backing
@@ -2986,27 +3214,33 @@ pub struct Compiler {
     /// The same counter feeds block-scope compound literals that
     /// spill to internal-linkage storage. Reset implicitly via
     /// `Compiler::default()` on every fresh compile.
+    @[copy]
     next_compound_literal_id: usize,
 
     /// `(data offset, symbol index)` of every staged-literal symbol,
     /// ascending by offset. `truncate_data` retires the suffix whose
     /// storage it reclaims: those offsets go back to unrelated objects,
     /// and the data-object model identifies an object by its start.
+    @[hand]
     staged_literal_syms: Vec<(i64, usize)>,
 
     /// `(function, spelling, data offset)` of every `__func__` object
     /// already materialized. C99 6.4.2.2 declares one object per
     /// function, so a second reference resolves to the same storage.
+    @[len]
     func_name_objects: Vec<(String, String, i64)>,
     /// Per-TU counter for the `__func__.<n>` backing symbols, shared
     /// across the three spellings.
+    @[copy]
     next_func_name_id: usize,
 
     /// Symbol indices of block-scope statics' emission records pushed
     /// while the current function body parses. Function close stamps
     /// each record's `owner_ent_pc` (mirrors `pending_block_locals`).
+    @[hand]
     pending_block_static_syms: Vec<usize>,
     /// Suffix counter for `name.<n>` emission records.
+    @[copy]
     next_block_static_id: usize,
 
     /// Original `(source, opts)` snapshot captured in `with_options`
@@ -3019,16 +3253,21 @@ pub struct Compiler {
     /// implicit declaration C90 6.3.2.2 allowed is gone); the retry
     /// supplies the one a library function's header carries. `None`
     /// after the first retry attempt, so the recursion stops at one level.
+    @[keep Unit]
     retry_state: Option<(alloc::sync::Arc<String>, CompileOptions)>,
     /// The unit's text as written, which diagnostics quote.
+    @[keep Unit]
     unit_text: Option<alloc::sync::Arc<String>>,
     /// The files diagnostics quoted, by the name their lines carry.
+    @[keep Unit]
     written: core::cell::RefCell<alloc::collections::BTreeMap<String, Option<diag::Written>>>,
 
     /// The first pass's recorded preprocessor state, letting a retry
     /// reuse that pass instead of re-preprocessing when the appended
     /// force-include provably cannot change it.
+    @[keep Unit]
     pp_reuse: Option<PpReuse>,
+}
 }
 
 impl Compiler {
@@ -3159,7 +3398,7 @@ impl Compiler {
         })
     }
 
-    /// Assemble one GNU-as source unit for `target`, yielding the program the
+    /// Assemble one assembly source unit for `target`, yielding the program the
     /// object writers consume. The unit routes through the same
     /// section-directive engine as a file-scope `asm("...")`, so the two
     /// accept the same constructs and diagnose the rest identically, each
@@ -3281,6 +3520,7 @@ impl Compiler {
         for path in &opts.own_header_roots {
             pp.add_own_header_root(path);
         }
+        pp.set_files(&opts.files);
         pp.set_nostdinc(opts.nostdinc);
         pp.set_nostdlibinc(opts.nostdlibinc);
         if let Some(dir) = &opts.compiler_include_dir {
@@ -3551,23 +3791,27 @@ impl Compiler {
             const_object_fold: 0,
             address_probe_miss: None,
             static_duration_init: 0,
+            constexpr_init: 0,
             ast: super::ast::Ast::new(),
             ast_acc: None,
             expr_fns: alloc::collections::BTreeMap::new(),
             expr_enums: alloc::collections::BTreeMap::new(),
             ast_vstack: Vec::new(),
             finished_functions: Vec::new(),
+            ctfe_ssa_cache: alloc::collections::BTreeMap::new(),
             synthetic_ssa_funcs: Vec::new(),
             pending_local_init_ast: None,
             pending_local_aggregate_ast: None,
-            pending_local_runtime_elements: Vec::new(),
+            pending_local_runtime_elements: Default::default(),
             loop_break_depth: 0,
             loop_continue_depth: 0,
             seh_contexts: Vec::new(),
             seh_funclets: 0,
             seh_trys: 0,
             nest_depth: 0,
-            labels: hashbrown::HashMap::new(),
+            ptr_levels_past: core::cell::Cell::new(false),
+            size_past: core::cell::Cell::new(false),
+            labels: staged::LoggedMap::default(),
             unresolved_gotos: Vec::new(),
             local_label_scopes: LocalLabelScopes::default(),
             switch_cases: Vec::new(),
@@ -3575,6 +3819,7 @@ impl Compiler {
             param_nonnull: Vec::new(),
             switch_defaults: Vec::new(),
             structs: Vec::new(),
+            tag_bodies: hashbrown::HashMap::new(),
             tag_scopes: type_layout::TagScopes::file_scope(),
             enums: Vec::new(),
             enum_placeholder_tags: Vec::new(),
@@ -3583,6 +3828,7 @@ impl Compiler {
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
             asm_global_names: Vec::new(),
+            asm_bound_names: Default::default(),
             asm_visibility: Vec::new(),
             asm_variant_pcs: Vec::new(),
             asm_sym_sets: Vec::new(),
@@ -3697,7 +3943,6 @@ impl Compiler {
             sys_trampoline_sym: alloc::collections::BTreeMap::new(),
             sys_trampolines: Vec::new(),
             decl_count: 0,
-            glo_imm_refs: alloc::vec::Vec::new(),
             init_reloc_slots: alloc::collections::BTreeSet::new(),
             next_compound_literal_id: 0,
             staged_literal_syms: Vec::new(),
@@ -3885,7 +4130,7 @@ impl Compiler {
         let mut out = Vec::new();
         for s in functions {
             let mut text =
-                types::fn_type_spelling(types::add_ptr_level(s.type_), &s.fn_type, 1, &structs);
+                types::fn_type_spelling(self.ptr_level(s.type_), &s.fn_type, 1, &structs);
             for (spelled, name) in &names {
                 text = replace_word(&text, spelled, name);
             }
@@ -3931,7 +4176,7 @@ impl Compiler {
                     types::fn_type_spelling(ty, &f, 1, &structs)
                 }
                 (Some((f, depth)), 0) => {
-                    types::fn_type_spelling(types::add_ptr_level(ty), &f, depth + 1, &structs)
+                    types::fn_type_spelling(self.ptr_level(ty), &f, depth + 1, &structs)
                 }
                 (Some(_), _) => continue,
                 (None, 0) if tagged => continue,
@@ -3967,12 +4212,9 @@ impl Compiler {
                     (0, 0) => alloc::format!("{elem}*"),
                     (0, n) if n < 0 => alloc::format!("{elem} (*)[]"),
                     (0, n) => alloc::format!("{elem} (*)[{n}]"),
-                    (k, 0) => types::fn_type_spelling(
-                        types::add_ptr_level(f.ty),
-                        &f.fn_type,
-                        k + 1,
-                        &structs,
-                    ),
+                    (k, 0) => {
+                        types::fn_type_spelling(self.ptr_level(f.ty), &f.fn_type, k + 1, &structs)
+                    }
                     _ => continue,
                 };
                 for (spelled, name) in &names {

@@ -27,6 +27,13 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::{
+    DT_BIND_NOW, DT_FLAGS, DT_JMPREL, DT_NEEDED, DT_NULL, DT_PLTGOT, DT_PLTREL, DT_PLTRELSZ,
+    DT_STRSZ, DT_STRTAB, DT_SYMENT, DT_SYMTAB, ELF64_DYN_SIZE, EM_AARCH64, EM_X86_64, ET_EXEC,
+    EV_CURRENT, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_INTERP, PT_LOAD, PT_PHDR, SHN_UNDEF, STB_GLOBAL,
+    STT_FUNC,
+};
+
 use crate::c5::diag::Code;
 use alloc::format;
 use alloc::vec::Vec;
@@ -55,44 +62,14 @@ const EI_DATA_LSB: u8 = 1;
 const EI_VERSION_CURRENT: u8 = 1;
 const EI_OSABI_SYSV: u8 = 0;
 
-const ET_EXEC: u16 = 2;
-const EM_X86_64: u16 = 62;
-const EM_AARCH64: u16 = 183;
-const EV_CURRENT: u32 = 1;
-
-const PT_LOAD: u32 = 1;
-const PT_DYNAMIC: u32 = 2;
-const PT_INTERP: u32 = 3;
-const PT_PHDR: u32 = 6;
-
-const PF_X: u32 = 1;
-const PF_W: u32 = 2;
-const PF_R: u32 = 4;
-
 // Dynamic-section tags (Elf64_Dyn::d_tag).
-const DT_NULL: u64 = 0;
-const DT_NEEDED: u64 = 1;
-const DT_PLTRELSZ: u64 = 2;
-const DT_PLTGOT: u64 = 3;
-const DT_STRTAB: u64 = 5;
-const DT_SYMTAB: u64 = 6;
-const DT_STRSZ: u64 = 10;
-const DT_SYMENT: u64 = 11;
-const DT_BIND_NOW: u64 = 24;
-const DT_PLTREL: u64 = 20;
-const DT_JMPREL: u64 = 23;
-const DT_FLAGS: u64 = 30;
 
 const DF_BIND_NOW: u64 = 0x8;
 
 // Symbol-table bookkeeping for `.dynsym`.
-const STB_GLOBAL: u8 = 1;
-const STT_FUNC: u8 = 2;
-const SHN_UNDEF: u16 = 0;
 
 const ELF64_SYM_SIZE: u64 = 24;
 const ELF64_RELA_SIZE: u64 = 24;
-const ELF64_DYN_SIZE: u64 = 16;
 
 const ELF_HEADER_SIZE: u16 = 64;
 const PROGRAM_HEADER_SIZE: u16 = 56;
@@ -239,7 +216,7 @@ fn write_static_elf64(merged: &MergedNative, entry_name: &str) -> Result<Vec<u8>
     // ELF header (e_type onwards).
     write_u16(&mut out, ET_EXEC);
     write_u16(&mut out, machine);
-    write_u32(&mut out, EV_CURRENT);
+    write_u32(&mut out, u32::from(EV_CURRENT));
     write_u64(&mut out, entry_vaddr);
     write_u64(&mut out, phoff);
     write_u64(&mut out, 0); // e_shoff -- no section headers
@@ -393,10 +370,12 @@ fn patch_data_pcrel_relocs(
             continue;
         }
         let Ok(v) = i32::try_from(value) else {
-            return Err(internal_err(
+            return Err(link_err(
+                Code::RELOCATION,
                 MODULE,
                 &format!(
-                    "data pcrel reloc at slot 0x{slot:x}: displacement 0x{value:x} exceeds 32 bits",
+                    "relocation truncated to fit: data pcrel slot {slot:#x}: the displacement \
+                     {value:#x} does not fit 32 bits",
                 ),
             ));
         };
@@ -863,7 +842,7 @@ fn write_dynamic_headers(
     out.extend_from_slice(&[0u8; 7]);
     write_u16(out, ET_EXEC);
     write_u16(out, machine_em);
-    write_u32(out, EV_CURRENT);
+    write_u32(out, u32::from(EV_CURRENT));
     write_u64(out, entry_vaddr);
     write_u64(out, lay.phoff);
     write_u64(out, 0);
@@ -1352,7 +1331,7 @@ mod tests {
                 section: NativeSymSection::Text,
                 value: 0,
                 size: 8,
-                kind: crate::c5::linker::object::STT_FUNC,
+                kind: STT_FUNC,
                 visibility: 0,
                 weak: false,
             },
@@ -1432,6 +1411,7 @@ mod tests {
             tls_data: alloc::vec![],
             tls_abs_relocs: alloc::vec![],
             tls_init_size: 0,
+            tls_zero_fill_len: 0,
             tls_align: 8,
             init_fini_arrays: Default::default(),
             section_map: Default::default(),

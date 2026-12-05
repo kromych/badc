@@ -109,60 +109,29 @@ Disassembly of section .text:
                	movl	$0xd, %eax
                	addq	$0x48, %rsp
                	retq
-               	leaq	<rip>, %rcx # <addr>
-               	leaq	0x8(%rcx), %rax
-               	subq	%rcx, %rax
-               	movq	%rax, %rcx
-               	sarq	$0x3f, %rcx
-               	shrq	$0x3d, %rcx
-               	addq	%rax, %rcx
-               	sarq	$0x3, %rcx
-               	cmpq	$0x1, %rcx
+               	movl	<rip>, %eax # <addr>
+               	cmpl	$0x4, %eax
                	jne	<addr>
-               	cmpq	$0x8, %rax
-               	je	<addr>
-               	movl	$0xe, %eax
-               	addq	$0x48, %rsp
-               	retq
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x4, %ecx
-               	jne	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x2a, %ecx
+               	movl	<rip>, %eax # <addr>
+               	cmpl	$0x2a, %eax
                	je	<addr>
                	movl	$0xf, %eax
                	addq	$0x48, %rsp
                	retq
-               	leaq	(%rsp), %rcx
-               	leaq	<rip>, %rdx
-               	movq	(%rdx), %r10
-               	movq	%r10, (%rcx)
-               	movl	0x8(%rdx), %r10d
-               	movl	%r10d, 0x8(%rcx)
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x6, %ecx
+               	leaq	(%rsp), %rax
+               	leaq	<rip>, %rcx
+               	movq	(%rcx), %r10
+               	movq	%r10, (%rax)
+               	movl	0x8(%rcx), %r10d
+               	movl	%r10d, 0x8(%rax)
+               	movl	<rip>, %eax # <addr>
+               	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x12, %eax
                	addq	$0x48, %rsp
                	retq
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x4, %ecx
-               	jne	<addr>
-               	addq	$0xf, %rax
-               	andq	$-0x10, %rax
-               	cmpq	$0x10, %rax
-               	jne	<addr>
-               	leaq	<rip>, %rcx # <addr>
-               	leaq	0x8(%rcx), %rax
-               	subq	%rcx, %rax
-               	movq	%rax, %rcx
-               	sarq	$0x3f, %rcx
-               	shrq	$0x3e, %rcx
-               	addq	%rcx, %rax
-               	sarq	$0x2, %rax
-               	addq	$0x3, %rax
-               	andq	$-0x4, %rax
-               	cmpq	$0x4, %rax
+               	movl	<rip>, %eax # <addr>
+               	cmpl	$0x4, %eax
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
                	movq	<rip>, %rcx # <addr>
@@ -183,9 +152,6 @@ Disassembly of section .text:
                	addq	$0x48, %rsp
                	retq
                	xorl	%eax, %eax
-               	addq	$0x48, %rsp
-               	retq
-               	movl	$0x1b, %eax
                	addq	$0x48, %rsp
                	retq
                	movl	$0x13, %eax

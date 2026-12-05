@@ -508,7 +508,7 @@ Disassembly of section .text:
                	bl	<addr>
                	stur	q0, [x29, #-0x60]
                	stur	q1, [x29, #-0x50]
-               	mov	s2, v0.s[0]
+               	fmov	s2, s0
                	fmov	s3, #1.00000000
                	fcmp	s2, s3
                	b.ne	<addr>

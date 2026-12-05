@@ -12,7 +12,14 @@ use crate::c5::host::Host;
 use super::{Libc, Memory};
 
 pub(super) const NAMES: &[&str] = &[
-    "time", "clock", "difftime", "rand", "srand", "strerror", "perror",
+    "time",
+    "clock",
+    "clock_gettime",
+    "difftime",
+    "rand",
+    "srand",
+    "strerror",
+    "perror",
 ];
 
 /// The generator `rand` draws from, in the target's C library's form.
@@ -331,6 +338,31 @@ pub(super) fn call<H: Host>(
             Libc::Ucrt => (host.elapsed_micros() / 1000) as i32 as i64,
             _ => host.elapsed_micros(),
         }),
+        // POSIX: the calendar time for a realtime clock, and the time since
+        // the run began for a monotonic or CPU-time one, numbered as the
+        // target's <time.h> numbers them; EINVAL for another id.
+        "clock_gettime" => {
+            let id = arg(name, args, 0)?;
+            let (realtime, elapsed): (&[i64], &[i64]) = match Libc::of(mem.target) {
+                Libc::Glibc => (&[0], &[1, 2, 3, 4]),
+                Libc::Apple => (&[0], &[4, 6, 12, 16]),
+                Libc::Ucrt => (&[0, 4], &[1, 2, 3]),
+            };
+            let (sec, nsec) = if realtime.contains(&id) {
+                (host.time(), 0)
+            } else if elapsed.contains(&id) {
+                let us = host.elapsed_micros();
+                (us / 1_000_000, us % 1_000_000 * 1000)
+            } else {
+                mem.set_errno(super::strtox::EINVAL);
+                return Ok(-1);
+            };
+            let out = arg(name, args, 1)? as usize;
+            mem.write_checked(out, &sec.to_le_bytes())?;
+            let long = mem.target.long_width_bytes();
+            mem.write_checked(out + 8, &nsec.to_le_bytes()[..long])?;
+            Ok(0)
+        }
         "difftime" => {
             let d = arg(name, args, 0)?.wrapping_sub(arg(name, args, 1)?);
             Ok((d as f64).to_bits() as i64)

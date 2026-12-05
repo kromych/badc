@@ -94,6 +94,13 @@ jobs:
       # full` so `main.rs` and the full-only targets are linted too.
       - name: cargo clippy (full)
         run: cargo clippy --all-targets --features full -- -D warnings
+      # Every documentation link names an item that exists, so a rename or
+      # a removal that leaves a comment naming the old item fails here.
+      # Private items are documented, so a link to one resolves.
+      - name: cargo doc (links)
+        run: cargo doc --no-deps --features full --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
       # The kernel gate's KASLR harness writes a device tree and reads the
       # displacement back out of a boot log, and its banner reading decides
       # whether the booted image names badc as compiler and linker; all are
@@ -194,15 +201,17 @@ jobs:
           - windows-latest
           - windows-11-arm
     runs-on: ${{ matrix.os }}
-    # The Windows lanes are the slowest: over the runs for 513ec4e643 to
-    # d931f0c99d, windows-latest took 31 to 45 minutes and windows-11-arm 28
-    # to 40, ubuntu-latest 15 to 22 and macos-latest 18 to 36. Process
-    # spawning dominates the per-fixture runs on Windows. The cap is a hang
-    # backstop, so it sits above the slowest lane, not at it. Runners vary:
-    # from the run for 96d60b1306 to the one for d931f0c99d the lib suite
-    # took 1.3x as long on windows-latest and 1.6x on ubuntu-latest, while
-    # on a fixed Windows x64 host its debug run went from 634 s to 477 s.
-    timeout-minutes: 60
+    # The Windows lanes are the slowest: over the runs for ca8b5457aa to
+    # e425a5ed29, windows-11-arm took 46 to 50 minutes; the run for
+    # df19c502c2, whose PE runners took about 55 more fixtures, each built
+    # four ways, took 50 on windows-latest, and on windows-11-arm ran its
+    # debug lib suite in 33 minutes against 24 and reached the 60-minute cap
+    # with every suite it finished passing. Process spawning dominates the
+    # per-fixture runs on Windows. The cap is a hang backstop, so it sits
+    # above the slowest lane, not at it. Runners vary: from the run for
+    # 96d60b1306 to the one for d931f0c99d the lib suite took 1.3x as long
+    # on windows-latest and 1.6x on ubuntu-latest.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -995,6 +1004,13 @@ jobs:
           - ubuntu-latest
           - ubuntu-24.04-arm
         pressure: [2, 3, 5, 7, 8, 9, 16]
+        # The x86-64 scratch pair first in the bank, two registers beside
+        # it: each site that takes scratch meets a register a value holds,
+        # which the caps alone do not reach. Each allocation is checked.
+        include:
+          - os: ubuntu-latest
+            pressure: 4
+            scratch_first: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -1011,6 +1027,11 @@ jobs:
           key: pressure-${{ matrix.os }}
       - name: build codegen_test binary
         run: cargo build --release --locked --features "codegen_test full"
+      - name: order the x86-64 scratch pair first
+        if: matrix.scratch_first
+        run: |
+          echo "BADC_X86_SCRATCH_FIRST=1" >> "$GITHUB_ENV"
+          echo "BADC_VERIFY_ALLOC=1" >> "$GITHUB_ENV"
       - name: cargo test under pressure
         run: python scripts/cargo_test.py --release --locked --features "codegen_test full" --lib
       - name: demos under pressure
@@ -1028,36 +1049,92 @@ jobs:
     if: needs.verified.outputs.run == ''
     name: feature combos
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           key: features
-      # Explicit matrix of feature flags. Each row mirrors a way a real
-      # consumer might depend on the crate. If you add a new feature to
-      # Cargo.toml, add a row here so an empty / single-feature config
-      # can't silently regress.
-      - name: default (std)
-        run: cargo build --locked --verbose
-      - name: --no-default-features --lib
-        run: cargo build --locked --no-default-features --lib --verbose
-      # Each gate alone on top of the default, and the examples the
-      # default builds.
-      - name: each feature alone
-        run: |
-          for f in headers optimizer target-aarch64 target-x86_64 inline-asm assembler native-emit debuginfo linker; do
-            cargo build --locked --lib --features "$f"
-          done
-      - name: examples
-        run: cargo build --locked --examples
-      - name: --all-features
-        run: cargo build --locked --all-features --verbose
+      # Each row is a way a consumer can depend on the crate: the default,
+      # no features, each feature of Cargo.toml alone, the examples, all
+      # features. The script reads the features from Cargo.toml, and the
+      # local gate's Linux lanes run it too.
+      - name: every feature configuration
+        run: python3 scripts/feature_combos.py
       # `cargo publish` verifies the tarball with default features only;
       # this builds it with the feature-gated modules `cargo install` uses.
       - name: cargo package --all-features
         run: cargo package --locked --all-features
+      # The playground links the library for wasm32-unknown-unknown, whose
+      # std starts no thread and has no clock or dynamic loader; a change
+      # that needs one there fails here rather than in the pages build.
+      - name: the playground for wasm32
+        working-directory: playground/wasm
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+
+  # badc's Modula-2, Hare and C3 frontends, each an opt-in feature outside
+  # `full`: their lints and documentation links, their unit and CLI tests,
+  # and each frontend over its language's vendored suites. One runner per
+  # object format. Hare targets Linux; a C3 program importing C3's standard
+  # library does not link on Windows yet (the C3 driver adds no Windows
+  # system library), so C3's suites run on Linux and macOS.
+  frontends:
+    needs: verified
+    if: needs.verified.outputs.run == ''
+    name: frontends (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      FRONTENDS: full modula2 hare c3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: frontends-${{ matrix.os }}
+      - name: cargo clippy (frontends)
+        if: runner.os == 'Linux'
+        run: cargo clippy --all-targets --features "${{ env.FRONTENDS }}" -- -D warnings
+      - name: cargo doc (frontends' links)
+        if: runner.os == 'Linux'
+        run: cargo doc --no-deps --features "${{ env.FRONTENDS }}" --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
+      - name: badc with the frontends
+        run: cargo build --release --locked --features "${{ env.FRONTENDS }}"
+      - name: frontend unit tests
+        run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3::'
+      - name: frontend CLI tests
+        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3
+      - name: Modula-2 suites (gm2, ACK)
+        run: python demos/modula2/smoke.py
+      - name: Hare toolchain built with badc, and badc --hare over its tests
+        if: runner.os == 'Linux'
+        run: python demos/hare/smoke.py
+      - name: C3 compiler built with badc
+        if: runner.os != 'Windows'
+        run: python demos/c3/smoke.py
+      - name: C3 frontend over C3's suites
+        if: runner.os != 'Windows'
+        run: python demos/c3/frontend_smoke.py
 
   snapshots-clean:
     name: snapshots clean

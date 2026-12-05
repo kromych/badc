@@ -74,12 +74,14 @@ pub(crate) fn walk_function(
         label_blocks: alloc::vec![None; ast.goto_targets.len()],
         cleanup_exits: alloc::collections::BTreeMap::new(),
         switch_dispatch: alloc::vec::Vec::new(),
+        truths: Default::default(),
+        aligns: Default::default(),
+        volatiles: Default::default(),
         call_temps: alloc::vec::Vec::new(),
         returns_struct: fun.returns_struct,
         return_struct_size: fun.return_struct_size,
         ret_in_regs: ret.in_regs,
         ret_indirect: ret.indirect,
-        indirect_result_slot: ret.indirect_result_slot,
         scalar_return_ty: fun.return_ty,
         returns_no_value: fun.is_naked || (is_void_ty(fun.return_ty) && fun.name != "main"),
         naked: fun.is_naked,
@@ -133,9 +135,6 @@ struct ReturnAbi {
     /// A larger aggregate returned through the caller-supplied
     /// indirect-result register, also with no hidden argument.
     indirect: bool,
-    /// Body-local slot holding the saved indirect-result pointer for the
-    /// codegen prologue; zero when the return is not indirect.
-    indirect_result_slot: i64,
 }
 
 impl ReturnAbi {
@@ -155,18 +154,14 @@ impl ReturnAbi {
         b.set_ret_is_fp(is_floating_scalar(return_ty) && !agg);
         b.set_ret_type_tag(return_ty, target);
         let indirect = matches!(abi, StructReturnAbi::Indirect(_));
-        let indirect_result_slot = if indirect {
+        if indirect {
             let slot = b.alloc_synthetic_local();
             b.set_indirect_result_slot(slot);
-            slot
-        } else {
-            0
-        };
+        }
         Self {
             outptr: matches!(abi, StructReturnAbi::OutPtr),
             in_regs: matches!(abi, StructReturnAbi::Regs(_)),
             indirect,
-            indirect_result_slot,
         }
     }
 }
@@ -227,6 +222,7 @@ impl<'a> ParamEntry<'a> {
         let hidden = ret_outptr && matches!(abi_target, Target::LinuxX64 | Target::WindowsX64);
         let shift = usize::from(hidden);
         b.set_n_params(shift + fun.n_params);
+        b.set_restrict_params(fun.restrict_params.checked_shl(shift as u32).unwrap_or(0));
         let host_abi = !fun.is_variadic && (!ret_outptr || hidden);
         // A small aggregate parameter arrives in argument registers
         // rather than by the caller's address (AAPCS64 6.8.2), and takes
@@ -459,7 +455,7 @@ impl<'a> ParamEntry<'a> {
                 if self.aggs.get(self.shift + i).copied().flatten().is_some() {
                     continue;
                 }
-                let id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
+                let id = struct_id_of(pty);
                 if id >= self.structs.len() {
                     continue;
                 }

@@ -51,7 +51,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::inline::{map_v, remap_inst_operands, remap_terminator};
-use crate::c5::codegen::ssa::reg_alloc::for_each_operand;
+use crate::c5::codegen::ssa::operands::for_each_operand;
 use crate::c5::ir::{
     BinOp, Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
 };
@@ -186,10 +186,10 @@ enum ConstExit {
 }
 
 /// The constant exit a `Return` of `r` names, if it names one.
-fn const_exit(func: &FunctionSsa, r: ValueId) -> Option<ConstExit> {
-    if r == NO_VALUE {
+fn const_exit(func: &FunctionSsa, r: Option<ValueId>) -> Option<ConstExit> {
+    let Some(r) = r else {
         return Some(ConstExit::NoValue);
-    }
+    };
     match func.insts.get(r as usize) {
         Some(Inst::Imm(k)) => Some(ConstExit::Imm(*k)),
         _ => None,
@@ -250,15 +250,13 @@ fn is_effectful(inst: &Inst) -> bool {
             | Inst::AtomicStore { .. }
             | Inst::Intrinsic { .. }
             | Inst::InlineAsm { .. }
-            | Inst::TailExt(_)
             | Inst::Load { volatile: true, .. }
             | Inst::LoadLocal { volatile: true, .. }
             | Inst::SegLoad { volatile: true, .. }
     )
 }
 
-/// Mark every value referenced as an instruction operand, a terminator
-/// operand, or a block's exit accumulator.
+/// Mark every value an instruction or a terminator reads.
 fn use_mask(func: &FunctionSsa) -> Vec<bool> {
     let n = func.insts.len();
     let mut used = vec![false; n];
@@ -271,15 +269,7 @@ fn use_mask(func: &FunctionSsa) -> Vec<bool> {
         for_each_operand(inst, &mut mark);
     }
     for blk in &func.blocks {
-        match blk.terminator {
-            Terminator::Return(v) => mark(v),
-            Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => mark(cond),
-            Terminator::GotoIndirect { target } | Terminator::JumpTable { idx: target, .. } => {
-                mark(target)
-            }
-            _ => {}
-        }
-        mark(blk.exit_acc);
+        blk.terminator.for_each_operand(&mut mark);
     }
     used
 }
@@ -294,7 +284,7 @@ fn targets_entry(func: &FunctionSsa) -> bool {
     }
     for blk in &func.blocks {
         let hit = match blk.terminator {
-            Terminator::Jmp(t) | Terminator::FallThrough(t) => t == 0,
+            Terminator::Jmp(t) => t == 0,
             Terminator::Bz {
                 target,
                 fall_through,
@@ -384,16 +374,14 @@ fn classify(func: &FunctionSsa, b: BlockId) -> Class {
     let args = match &func.insts[call_pc as usize] {
         Inst::Call {
             target_pc,
-            args,
-            arg_aggs,
-            ret_agg,
+            call: cop,
             ..
         } if *target_pc == func.ent_pc
-            && ret_agg.is_none()
-            && arg_aggs.iter().all(Option::is_none)
-            && args.len() == func.n_params =>
+            && cop.ret_agg.is_none()
+            && cop.arg_aggs.iter().all(Option::is_none)
+            && cop.args.len() == func.n_params =>
         {
-            args.clone()
+            cop.args.clone()
         }
         // The last effectful op is not a plain self-call (a foreign call
         // or an aggregate-passing self-call): a base return.
@@ -402,14 +390,14 @@ fn classify(func: &FunctionSsa, b: BlockId) -> Class {
     // A pure tail call whose value is returned is left to the emit-time
     // `jmp` conversion; mixing it with the loop forms would need the
     // accumulator to carry the recursion result.
-    if r == call_pc {
+    if r == Some(call_pc) {
         return Class::Bail;
     }
     let cone = call_cone(func, blk.inst_range.clone(), call_pc);
     // Constant tail: the return names no value or a literal, and the call
     // result is dead (its cone reaches nothing that the return reads).
     if let Some(exit) = const_exit(func, r)
-        && !cone.contains(&r)
+        && !r.is_some_and(|r| cone.contains(&r))
     {
         return Class::TailConst(
             TailBlock {
@@ -426,6 +414,10 @@ fn classify(func: &FunctionSsa, b: BlockId) -> Class {
     // least as wide stacked under the return's (the sum's own `nsw`
     // re-narrowing, an `int` promotion's) keep the bits it keeps, so the
     // stack narrows as the outermost does.
+    // A return of no value took the constant form above.
+    let Some(r) = r else {
+        return Class::Bail;
+    };
     let (combine, narrow) = match narrowing(func, r) {
         Some((mut v, outer)) => {
             while let Some((inner, n)) = narrowing(func, v)
@@ -602,9 +594,7 @@ fn analyze(func: &FunctionSsa) -> Option<Plan> {
                 let Terminator::Return(r) = func.blocks[b as usize].terminator else {
                     continue;
                 };
-                if r == NO_VALUE {
-                    return None;
-                }
+                let r = r?;
                 if let Some(n) = narrow
                     && !n.keeps(super::value_range::arg_range(&func.insts, r))
                 {
@@ -691,16 +681,13 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
     let mut back_extend = vec![vec![NO_VALUE; plan.params.len()]; plan.tail.len()];
     let mut acc_back = vec![NO_VALUE; plan.tail.len()];
 
-    let mut new_insts: Vec<Inst> = Vec::with_capacity(n_old + 8);
-    let mut new_src: Vec<crate::c5::ir::InstSrc> = Vec::new();
-    let mut new_f32: Vec<bool> = Vec::new();
+    use crate::c5::codegen::ssa::tape::Rebuild;
+    let mut tape;
     let mut new_blocks: Vec<Block> = Vec::with_capacity(n_blocks + 1);
 
     let mut guard = n_old + 4;
     loop {
-        new_insts.clear();
-        new_src.clear();
-        new_f32.clear();
+        tape = Rebuild::with_capacity(n_old + 8);
         new_blocks.clear();
         let before = remap.clone();
 
@@ -719,26 +706,19 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
                         }
                     }
                 }
-                let id = new_insts.len() as u32;
-                new_insts.push(inst);
-                new_src.push(func.inst_src.get(pc as usize).copied().unwrap_or_default());
-                new_f32.push(func.f32_values.get(pc as usize).copied().unwrap_or(false));
+                let id = tape.keep(func, pc, inst);
                 remap[pc as usize] = id;
                 id
             }};
         }
         macro_rules! emit_new {
-            ($inst:expr) => {{
-                let id = new_insts.len() as u32;
-                new_insts.push($inst);
-                new_src.push(crate::c5::ir::InstSrc::default());
-                new_f32.push(false);
-                id
-            }};
+            ($inst:expr) => {
+                tape.add($inst, crate::c5::ir::InstSrc::default(), false)
+            };
         }
 
         // Entry block: keep the prologue, seed the accumulator, jump to H.
-        let start = new_insts.len() as u32;
+        let start = tape.next();
         for &pc in &plan.entry_keep {
             let id = emit_old!(pc);
             if let Inst::ParamRef { idx, .. } = func.insts[pc as usize]
@@ -756,16 +736,15 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
         }
         new_blocks.push(Block {
             start_pc: func.blocks[0].start_pc,
-            inst_range: start..new_insts.len() as u32,
+            inst_range: start..tape.next(),
             terminator: Terminator::Jmp(header),
-            exit_acc: NO_VALUE,
         });
 
         // Blocks 1..n_old: interior, base, and tail blocks keep their ids.
         for b in 1..n_blocks {
-            let start = new_insts.len() as u32;
+            let start = tape.next();
             let blk = func.blocks[b].clone();
-            let (terminator, exit_acc);
+            let terminator;
             if let Some(t) = tail_of[b] {
                 for pc in blk.inst_range.clone() {
                     if plan.tail[t].drop.contains(&pc) {
@@ -811,12 +790,11 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
                     };
                 }
                 terminator = Terminator::Jmp(header);
-                exit_acc = NO_VALUE;
             } else if let (Some(op), Some(_bi)) = (acc_op, base_of[b]) {
                 for pc in blk.inst_range.clone() {
                     emit_old!(pc);
                 }
-                let Terminator::Return(r) = blk.terminator else {
+                let Terminator::Return(Some(r)) = blk.terminator else {
                     unreachable!("base block classified with a Return terminator");
                 };
                 let x = map_v(r, &remap);
@@ -829,8 +807,7 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
                     Some(n) => emit_new!(n.inst(sum)),
                     None => sum,
                 };
-                terminator = Terminator::Return(ret);
-                exit_acc = ret;
+                terminator = Terminator::Return(Some(ret));
             } else {
                 for pc in blk.inst_range.clone() {
                     emit_old!(pc);
@@ -838,19 +815,17 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
                 let mut t = blk.terminator;
                 remap_terminator(&mut t, &remap);
                 terminator = t;
-                exit_acc = map_v(blk.exit_acc, &remap);
             }
             new_blocks.push(Block {
                 start_pc: blk.start_pc,
-                inst_range: start..new_insts.len() as u32,
+                inst_range: start..tape.next(),
                 terminator,
-                exit_acc,
             });
         }
 
         // Header: parameter phis, accumulator phi, the entry's former
         // body, and the entry's former terminator.
-        let start = new_insts.len() as u32;
+        let start = tape.next();
         for (pi, &(_, _, kind)) in plan.params.iter().enumerate() {
             let mut incoming = vec![(0 as BlockId, paramref_new[pi])];
             for tb in &plan.tail {
@@ -875,12 +850,10 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
         }
         let mut term = func.blocks[0].terminator;
         remap_terminator(&mut term, &remap);
-        let exit_acc = map_v(func.blocks[0].exit_acc, &remap);
         new_blocks.push(Block {
             start_pc: func.blocks[0].start_pc,
-            inst_range: start..new_insts.len() as u32,
+            inst_range: start..tape.next(),
             terminator: term,
-            exit_acc,
         });
 
         // Every body use of a parameter resolves to its header phi.
@@ -897,25 +870,8 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
         }
     }
 
-    // Retarget cross-TU reference tables through the value remap; the
-    // dropped self-calls are same-TU and never appear in these lists.
-    let retarget = |refs: &[(u32, u32)], remap: &[ValueId]| -> Vec<(u32, u32)> {
-        refs.iter()
-            .filter_map(|&(idx, sym)| {
-                let nv = map_v(idx, remap);
-                (nv != NO_VALUE).then_some((nv, sym))
-            })
-            .collect()
-    };
-    func.extern_call_refs = retarget(&func.extern_call_refs, &remap);
-    func.extern_imm_code_refs = retarget(&func.extern_imm_code_refs, &remap);
-    func.extern_imm_data_refs = retarget(&func.extern_imm_data_refs, &remap);
-    func.extern_tls_refs = retarget(&func.extern_tls_refs, &remap);
-
-    func.insts = new_insts;
-    func.inst_src = new_src;
-    func.f32_values = new_f32;
-    func.blocks = new_blocks;
+    tape.install(func);
+    func.blocks = new_blocks.into();
     // The entry's test now ends the header, and its prediction with it.
     if let Some(arm) = func.predicted.get_mut(0).and_then(Option::take) {
         func.predicted.resize(n_blocks + 1, None);

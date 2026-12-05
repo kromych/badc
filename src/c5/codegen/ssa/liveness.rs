@@ -19,7 +19,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::ir::{BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId};
+use super::super::ir::{BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId};
 
 /// Sentinel for a value outside the live-set universe.
 const NO_RANK: u32 = u32::MAX;
@@ -79,7 +79,7 @@ pub(crate) const AT_END: u32 = u32::MAX;
 pub(crate) type ValueUses = alloc::collections::BTreeMap<ValueId, Vec<(BlockId, u32)>>;
 
 /// The uses of each value in `of` ([`ValueUses`]), and the block holding
-/// each instruction. `Block::exit_acc` reads none.
+/// each instruction.
 pub(crate) fn uses_of(
     func: &FunctionSsa,
     of: &alloc::collections::BTreeSet<ValueId>,
@@ -112,7 +112,7 @@ pub(crate) fn uses_of(
 /// Per block, whether a value defined in `def` with `uses` ([`uses_of`]) is
 /// live into it.
 pub(crate) fn value_live_in(
-    preds: &[Vec<BlockId>],
+    preds: &crate::c5::codegen::ssa::mem2reg::Preds,
     def: BlockId,
     uses: &[(BlockId, u32)],
 ) -> Vec<bool> {
@@ -129,8 +129,8 @@ pub(crate) fn value_live_in(
 
 /// Least fixed point of the backward liveness equations
 ///
-///   live_out[b] = exit_seed[b] + U live_in[s] for s in succ(b)
-///   live_in[b]  = use_seed[b] + (live_out[b] minus kill[b])
+///   `live_out[b]` = `exit_seed[b]` + U `live_in[s]` for s in succ(b)
+///   `live_in[b]`  = `use_seed[b]` + (`live_out[b]` minus `kill[b]`)
 ///
 /// over an arbitrary element domain. The result is one ascending row of
 /// element ids per block, so a membership query is a binary search and
@@ -241,7 +241,7 @@ impl SparseLive {
 /// live-in or live-out set.
 ///
 /// The sets are held one of two ways, chosen per function by
-/// [`BlockLiveness::compute`]: a bit row per block, whose area is
+/// [`BlockLiveness::compute_reading`]: a bit row per block, whose area is
 /// `blocks * ceil(universe / 64)` words, or one ascending row of live
 /// ranks per block. The bit rows are the compact and faster form while
 /// that area stays within the function's own size; past it the area is
@@ -265,7 +265,7 @@ enum LiveSets {
 }
 
 /// Whether instruction `idx`'s operands count as read: `reads` from
-/// [`super::reg_alloc::operands_read`], every instruction past its end.
+/// [`super::operands::operands_read`], every instruction past its end.
 fn reads_at(reads: &[bool], idx: ValueId) -> bool {
     reads.get(idx as usize).copied().unwrap_or(true)
 }
@@ -273,7 +273,7 @@ fn reads_at(reads: &[bool], idx: ValueId) -> bool {
 /// `inst`'s operands that are emitted values: one whose instruction emits
 /// nothing (`reads` clear for it) holds no place, so it keeps nothing live.
 fn for_each_read_operand(inst: &Inst, reads: &[bool], mut f: impl FnMut(ValueId)) {
-    super::reg_alloc::for_each_operand(inst, |op| {
+    super::operands::for_each_operand(inst, |op| {
         if reads_at(reads, op) {
             f(op);
         }
@@ -289,12 +289,12 @@ impl BlockLiveness {
     /// [`Self::compute_reading`] over the reads the emitted instructions make.
     #[cfg(test)]
     pub(crate) fn compute(func: &FunctionSsa) -> Self {
-        let counts = super::reg_alloc::compute_use_counts(func);
-        Self::compute_reading(func, &super::reg_alloc::operands_read(func, &counts))
+        let counts = super::operands::compute_use_counts(func);
+        Self::compute_reading(func, &super::operands::operands_read(func, &counts))
     }
 
     /// The live sets when instruction `i`'s operands are read iff
-    /// `reads[i]` ([`super::reg_alloc::operands_read`]).
+    /// `reads[i]` ([`super::operands::operands_read`]).
     pub(crate) fn compute_reading(func: &FunctionSsa, reads: &[bool]) -> Self {
         let nblocks = func.blocks.len();
         let n = func.insts.len();
@@ -341,7 +341,7 @@ impl BlockLiveness {
             }
         }
         let words = universe.len().div_ceil(64).max(1);
-        let graph = super::mem2reg::SuccGraph::new(func);
+        let graph = super::mem2reg::SuccGraph::current(func);
         // The bit rows cost their whole area whatever is live, so they
         // stay only while that area is within the budget.
         let live = if nblocks.saturating_mul(words) <= DENSE_WORD_BUDGET {
@@ -366,8 +366,8 @@ impl BlockLiveness {
     /// worklist: a block is revisited only when a successor's live-in
     /// grew, so the iteration count tracks loop depth rather than the
     /// block count.
-    ///   live_out[b] = phi_live_out[b] | U live_in[succ];
-    ///   live_in[b]  = used_set[b] | (live_out[b] & ~kill[b]).
+    ///   `live_out[b] = phi_live_out[b] | U live_in[succ]`;
+    ///   `live_in[b]`  = `used_set[b]` | (`live_out[b]` & ~`kill[b]`).
     fn solve_dense(
         func: &FunctionSsa,
         reads: &[bool],
@@ -553,7 +553,6 @@ impl BlockLiveness {
     }
 
     /// The value a block reads at its exit: the terminator's operand.
-    /// `Block::exit_acc` names a value and reads none.
     fn for_each_exit_use(blk: &super::super::ir::Block, mark: impl FnMut(ValueId)) {
         blk.terminator.for_each_operand(mark);
     }
@@ -623,7 +622,7 @@ pub(crate) struct Liveness {
     /// Drives the O(1) `block_has_use_after` query.
     last_use_pos: Vec<u32>,
     /// Per instruction: whether its operands are read
-    /// ([`super::reg_alloc::operands_read`]).
+    /// ([`super::operands::operands_read`]).
     reads: Vec<bool>,
 }
 
@@ -631,8 +630,8 @@ impl Liveness {
     /// [`Self::compute_reading`] over the reads the emitted instructions make.
     #[cfg(test)]
     pub(crate) fn compute(func: &FunctionSsa) -> Self {
-        let counts = super::reg_alloc::compute_use_counts(func);
-        Self::compute_reading(func, super::reg_alloc::operands_read(func, &counts))
+        let counts = super::operands::compute_use_counts(func);
+        Self::compute_reading(func, super::operands::operands_read(func, &counts))
     }
 
     /// The liveness when instruction `i`'s operands are read iff `reads[i]`.
@@ -665,18 +664,7 @@ impl Liveness {
                     last_use_pos[v as usize] = term_pos;
                 }
             };
-            match &blk.terminator {
-                Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => term_use(*cond),
-                Terminator::GotoIndirect { target } | Terminator::JumpTable { idx: target, .. } => {
-                    term_use(*target)
-                }
-                Terminator::Return(v) => term_use(*v),
-                Terminator::Jmp(_)
-                | Terminator::TailExt(_)
-                | Terminator::FallThrough(_)
-                | Terminator::AsmGoto { .. }
-                | Terminator::Unreachable => {}
-            }
+            blk.terminator.for_each_operand(&mut term_use);
         }
 
         let blocks = BlockLiveness::compute_reading(func, &reads);
@@ -796,14 +784,7 @@ impl Liveness {
                 return true;
             }
         }
-        match &blk.terminator {
-            Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => *cond == x,
-            Terminator::GotoIndirect { target } | Terminator::JumpTable { idx: target, .. } => {
-                *target == x
-            }
-            Terminator::Return(v) => *v == x,
-            _ => false,
-        }
+        blk.terminator.operand() == Some(x)
     }
 
     /// Whether `v` is live at the program point immediately after the
@@ -820,10 +801,10 @@ impl Liveness {
     /// single-definition values interfere iff one definition lies in
     /// the other's live range.
     /// The per-pair form of the relation [`Liveness::interference`] builds
-    /// a graph of. The passes read the graph; this is the reference the
-    /// congruence-class test and the `codegen_test` allocation audit hold
-    /// it to.
-    #[cfg(any(test, feature = "codegen_test"))]
+    /// a graph of. The passes read the graph and the allocation check the
+    /// sweep of [`Liveness::for_each_point`]; this is the reference the
+    /// tests hold both to.
+    #[cfg(test)]
     pub(crate) fn interfere(&self, func: &FunctionSsa, a: ValueId, b: ValueId) -> bool {
         if a == b {
             return false;
@@ -915,6 +896,8 @@ impl Liveness {
                 }
             }
         }
+        #[cfg(test)]
+        INTERFERENCE_PAIRS.with(|c| c.set(c.get() + pairs.len() as u64));
         Interference::from_pairs(n, pairs)
     }
 
@@ -922,11 +905,14 @@ impl Liveness {
     /// wherever more than `bound` values are live, those `eligible` admits
     /// that were defined first, until no point has more. One backward sweep
     /// per block, the live values eligible in an ordered set.
+    /// Where more than `wide` are live and none is left, those `last` gives
+    /// a key go too, by key, so values of one key leave together.
     pub(crate) fn crowded(
         &self,
         func: &FunctionSsa,
         bound: usize,
         eligible: &dyn Fn(ValueId) -> bool,
+        (wide, last): (usize, &dyn Fn(ValueId) -> Option<ValueId>),
     ) -> Vec<bool> {
         let n = func.insts.len();
         let mut sweep = Crowding {
@@ -934,8 +920,10 @@ impl Liveness {
             live: alloc::vec![false; n],
             members: Vec::new(),
             candidates: Default::default(),
+            reserve: Default::default(),
             count: 0,
             eligible,
+            last,
         };
         for (b, blk) in func.blocks.iter().enumerate() {
             sweep.clear();
@@ -948,7 +936,7 @@ impl Liveness {
                 if !matches!(inst, Inst::Phi { .. }) && self.reads(idx) {
                     for_each_read_operand(inst, &self.reads, |op| sweep.enter(op));
                 }
-                sweep.relieve(bound);
+                sweep.relieve(bound, wide);
             }
         }
         sweep.out
@@ -1155,6 +1143,58 @@ impl Liveness {
         out.sort_unstable_by_key(|(site, _)| *site);
         out
     }
+
+    /// Walk each block backward and give `at` every instruction with the
+    /// values live at the point just after it, its own result among them
+    /// when a later instruction reads it. The leading phis of a block are
+    /// one point and each is given with all of them live: one parallel
+    /// copy per incoming edge writes every phi, a dead one included. This
+    /// is the relation [`Liveness::interference`] builds its graph from and
+    /// `Liveness::interfere` answers a pair at a time.
+    #[cfg(any(test, feature = "codegen_test", all(debug_assertions, feature = "std")))]
+    pub(crate) fn for_each_point(
+        &self,
+        func: &FunctionSsa,
+        mut at: impl FnMut(ValueId, &mut SparseValueSet),
+    ) {
+        let n = func.insts.len();
+        let mut live = SparseValueSet::new(n, track_occupancy(func, n));
+        for (b, blk) in func.blocks.iter().enumerate() {
+            live.clear();
+            self.blocks.for_each_live_out(b as BlockId, |v| {
+                live.insert(v);
+            });
+            blk.terminator.for_each_operand(|v| {
+                if v != NO_VALUE && (v as usize) < n {
+                    live.insert(v);
+                }
+            });
+            let phis = (blk.inst_range.clone())
+                .take_while(|&i| matches!(func.insts[i as usize], Inst::Phi { .. }))
+                .count() as u32;
+            let phi_end = blk.inst_range.start + phis;
+            for idx in (phi_end..blk.inst_range.end).rev() {
+                let inst = &func.insts[idx as usize];
+                at(idx, &mut live);
+                if super::reg_alloc::produces_value(inst) {
+                    live.remove(idx);
+                }
+                if self.reads(idx) {
+                    for_each_read_operand(inst, &self.reads, |op| {
+                        if op != NO_VALUE && (op as usize) < n {
+                            live.insert(op);
+                        }
+                    });
+                }
+            }
+            for idx in blk.inst_range.start..phi_end {
+                live.insert(idx);
+            }
+            for idx in blk.inst_range.start..phi_end {
+                at(idx, &mut live);
+            }
+        }
+    }
 }
 
 /// Registers of the values at each point of a function, one bit per
@@ -1186,7 +1226,7 @@ fn track_occupancy(func: &FunctionSsa, scans: usize) -> bool {
 /// of the whole set grow with the function. Insertion stays a load, a
 /// test and a store; only a word's first member appends to the
 /// occupancy list, and its last one leaving takes the word out.
-struct SparseValueSet {
+pub(crate) struct SparseValueSet {
     bits: Vec<u64>,
     /// The words holding a member, each once. Empty when `track` is
     /// false.
@@ -1274,7 +1314,7 @@ impl SparseValueSet {
     }
 
     /// Call `f` with every member, in no particular order.
-    fn for_each(&mut self, mut f: impl FnMut(ValueId)) {
+    pub(crate) fn for_each(&mut self, mut f: impl FnMut(ValueId)) {
         let mut emit = |w: u32, mut word: u64| {
             while word != 0 {
                 f(w * 64 + word.trailing_zeros());
@@ -1305,6 +1345,12 @@ impl SparseValueSet {
     }
 }
 
+// The pairs [`Liveness::interference`] listed on this thread, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static INTERFERENCE_PAIRS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 /// The state of [`Liveness::crowded`]'s sweep through a block: the values
 /// live, those taken out so far, and the live ones that may be.
 struct Crowding<'a> {
@@ -1312,8 +1358,11 @@ struct Crowding<'a> {
     live: Vec<bool>,
     members: Vec<ValueId>,
     candidates: alloc::collections::BTreeSet<ValueId>,
+    /// The live values taken only past the wide bound, by key.
+    reserve: alloc::collections::BTreeSet<(ValueId, ValueId)>,
     count: usize,
     eligible: &'a dyn Fn(ValueId) -> bool,
+    last: &'a dyn Fn(ValueId) -> Option<ValueId>,
 }
 
 impl Crowding<'_> {
@@ -1323,6 +1372,7 @@ impl Crowding<'_> {
         }
         self.members.clear();
         self.candidates.clear();
+        self.reserve.clear();
         self.count = 0;
     }
 
@@ -1334,6 +1384,8 @@ impl Crowding<'_> {
             self.count += 1;
             if (self.eligible)(v) {
                 self.candidates.insert(v);
+            } else if let Some(key) = (self.last)(v) {
+                self.reserve.insert((key, v));
             }
         }
     }
@@ -1342,14 +1394,23 @@ impl Crowding<'_> {
         if self.live[v as usize] {
             self.live[v as usize] = false;
             self.count -= 1;
-            self.candidates.remove(&v);
+            if !self.candidates.remove(&v)
+                && let Some(key) = (self.last)(v)
+            {
+                self.reserve.remove(&(key, v));
+            }
         }
     }
 
-    /// Take out the first-defined candidates while more than `bound` live.
-    fn relieve(&mut self, bound: usize) {
+    /// Take out candidates while more than `bound` live, then the reserve
+    /// while more than `wide` do.
+    fn relieve(&mut self, bound: usize, wide: usize) {
         while self.count > bound {
-            let Some(v) = self.candidates.pop_first() else {
+            let reserve = || {
+                let first = (self.count > wide).then(|| self.reserve.pop_first());
+                first.flatten().map(|(_, v)| v)
+            };
+            let Some(v) = self.candidates.pop_first().or_else(reserve) else {
                 break;
             };
             self.out[v as usize] = true;
@@ -1523,10 +1584,14 @@ mod tests {
     use super::super::super::ir::Inst;
     use super::super::super::ir::{BinOp, Block, FunctionSsa, LoadKind, Terminator};
     use super::*;
+    use crate::c5::ir::CallOperands;
     use alloc::string::String;
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -1554,10 +1619,11 @@ mod tests {
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; insts.len()].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -1569,9 +1635,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -1586,8 +1652,8 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -1604,7 +1670,6 @@ mod tests {
             start_pc: 0,
             inst_range,
             terminator,
-            exit_acc: NO_VALUE,
         }
     }
 
@@ -1687,7 +1752,7 @@ mod tests {
             let blocks: Vec<Block> = (0..nblocks)
                 .map(|b| {
                     let term = match next(3) {
-                        0 => Terminator::Return(NO_VALUE),
+                        0 => Terminator::Return(None),
                         1 => Terminator::Jmp(next(nblocks as u32)),
                         _ => Terminator::Bz {
                             cond: 0,
@@ -1744,7 +1809,7 @@ mod tests {
             blocks.push(blk(at..at + 1, Terminator::Jmp(b + 1)));
         }
         let end = insts.len() as u32;
-        blocks.push(blk(end..end, Terminator::Return(end - 1)));
+        blocks.push(blk(end..end, Terminator::Return(Some(end - 1))));
         let func = func_with(insts, blocks);
         let dense = BlockLiveness::compute(&func);
         assert!(
@@ -1757,9 +1822,9 @@ mod tests {
             universe: dense.universe.clone(),
             live: LiveSets::Sparse(BlockLiveness::solve_sparse(
                 &func,
-                &super::super::reg_alloc::operands_read(
+                &super::super::operands::operands_read(
                     &func,
-                    &super::super::reg_alloc::compute_use_counts(&func),
+                    &super::super::operands::compute_use_counts(&func),
                 ),
                 &graph,
                 &dense.rank,
@@ -1798,7 +1863,7 @@ mod tests {
             blk(0..1, Terminator::Jmp(1)),
             blk(1..1, Terminator::Jmp(2)),
             blk(1..1, Terminator::Jmp(3)),
-            blk(1..1, Terminator::Return(0)),
+            blk(1..1, Terminator::Return(Some(0))),
         ];
         let func = func_with(insts, blocks);
         let live = Liveness::compute(&func);
@@ -1811,41 +1876,6 @@ mod tests {
         }
         assert!(!b.live_out(3, 0), "v0 dies at the return");
         assert!(!b.live_in(0, 0), "v0's own block does not carry it in");
-    }
-
-    /// `Block::exit_acc` names a value and reads none: a value it alone
-    /// names is not carried into the block and does not span the block's
-    /// call. The same value as the terminator's operand is and does.
-    #[test]
-    fn block_exit_value_is_no_use() {
-        // b0: v0 = Imm -> b1; b1: v1 = CallExt; then Jmp b2 or Return v0.
-        let call = Inst::CallExt {
-            binding_idx: 0,
-            args: Vec::new(),
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-        };
-        for (term, read) in [(Terminator::Jmp(2), false), (Terminator::Return(0), true)] {
-            let mut blocks = alloc::vec![
-                blk(0..1, Terminator::Jmp(1)),
-                blk(1..2, term),
-                blk(2..2, Terminator::Return(NO_VALUE)),
-            ];
-            blocks[1].exit_acc = 0;
-            let func = func_with(alloc::vec![Inst::Imm(0), call.clone()], blocks);
-            let live = Liveness::compute(&func);
-            assert_eq!(live.block_liveness().live_in(1, 0), read, "{term:?}");
-            assert_eq!(
-                live.values_live_across_calls(&func, false)[0],
-                read,
-                "{term:?}"
-            );
-        }
     }
 
     /// Every value of a wide definition block read again at the far end
@@ -1872,7 +1902,7 @@ mod tests {
         }
         blocks.push(blk(
             W..insts.len() as u32,
-            Terminator::Return(insts.len() as u32 - 1),
+            Terminator::Return(Some(insts.len() as u32 - 1)),
         ));
         let func = func_with(insts, blocks);
         let live = Liveness::compute(&func);
@@ -1915,7 +1945,7 @@ mod tests {
             ),
             blk(1..2, Terminator::Jmp(3)),
             blk(2..3, Terminator::Jmp(3)),
-            blk(3..4, Terminator::Return(3)),
+            blk(3..4, Terminator::Return(Some(3))),
         ];
         let func = func_with(insts, blocks);
         let bl = Liveness::compute(&func);
@@ -1950,17 +1980,20 @@ mod tests {
     fn call() -> Inst {
         Inst::Call {
             target_pc: 0,
-            args: Vec::new(),
-            fixed_args: 0,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: Vec::new(),
+                fixed_args: 0,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         }
     }
 
@@ -1972,10 +2005,10 @@ mod tests {
         let blocks = if split {
             alloc::vec![
                 blk(0..3, Terminator::Jmp(1)),
-                blk(3..4, Terminator::Return(2)),
+                blk(3..4, Terminator::Return(Some(2))),
             ]
         } else {
-            alloc::vec![blk(0..4, Terminator::Return(2))]
+            alloc::vec![blk(0..4, Terminator::Return(Some(2)))]
         };
         let sum = Inst::Binop {
             op: BinOp::Add,
@@ -2033,12 +2066,12 @@ mod tests {
             alloc::vec![local(2), local(3), sum(0, 0), sum(0, 1)],
             alloc::vec![
                 blk(0..2, branch),
-                blk(2..3, Terminator::Return(NO_VALUE)),
-                blk(3..4, Terminator::Return(3)),
+                blk(2..3, Terminator::Return(None)),
+                blk(3..4, Terminator::Return(Some(3))),
             ],
         );
-        let counts = super::super::reg_alloc::compute_use_counts(&func);
-        let reads = super::super::reg_alloc::operands_read(&func, &counts);
+        let counts = super::super::operands::compute_use_counts(&func);
+        let reads = super::super::operands::operands_read(&func, &counts);
         let graph = super::super::mem2reg::SuccGraph::new(&func);
         let dense = BlockLiveness::compute_reading(&func, &reads);
         assert!(!dense.live_in(1, 0) && dense.live_in(2, 0));
@@ -2056,8 +2089,8 @@ mod tests {
     #[test]
     fn both_solutions_skip_the_reads_of_a_skipped_instruction() {
         let func = read_only_by_a_skipped_instruction(true);
-        let counts = super::super::reg_alloc::compute_use_counts(&func);
-        let reads = super::super::reg_alloc::operands_read(&func, &counts);
+        let counts = super::super::operands::compute_use_counts(&func);
+        let reads = super::super::operands::operands_read(&func, &counts);
         let graph = super::super::mem2reg::SuccGraph::new(&func);
         let dense = BlockLiveness::compute_reading(&func, &reads);
         assert_eq!(dense.universe, [2]);
@@ -2091,8 +2124,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..4,
-            terminator: Terminator::Return(3),
-            exit_acc: 3,
+            terminator: Terminator::Return(Some(3)),
         }];
         let func = func_with(insts, blocks);
         let live = Liveness::compute(&func);
@@ -2128,8 +2160,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..3,
-            terminator: Terminator::Return(2),
-            exit_acc: 2,
+            terminator: Terminator::Return(Some(2)),
         }];
         let func = func_with(insts, blocks);
         let live = Liveness::compute(&func);
@@ -2165,8 +2196,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..3,
-            terminator: Terminator::Return(2),
-            exit_acc: 2,
+            terminator: Terminator::Return(Some(2)),
         }];
         let func = func_with(insts, blocks);
         let live = Liveness::compute(&func);
@@ -2220,7 +2250,6 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..1,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
@@ -2230,25 +2259,21 @@ mod tests {
                     target: 4,
                     fall_through: 3,
                 },
-                exit_acc: 3,
             },
             Block {
                 start_pc: 0,
                 inst_range: 4..5,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 4,
             },
             Block {
                 start_pc: 0,
                 inst_range: 5..6,
                 terminator: Terminator::Jmp(2),
-                exit_acc: 5,
             },
             Block {
                 start_pc: 0,
                 inst_range: 6..6,
-                terminator: Terminator::Return(1),
-                exit_acc: 1,
+                terminator: Terminator::Return(Some(1)),
             },
         ];
         let func = func_with(insts, blocks);
@@ -2320,7 +2345,6 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
@@ -2330,13 +2354,11 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 4,
             },
             Block {
                 start_pc: 0,
                 inst_range: 5..5,
-                terminator: Terminator::Return(2),
-                exit_acc: 2,
+                terminator: Terminator::Return(Some(2)),
             },
         ];
         let func = func_with(insts, blocks);
@@ -2369,8 +2391,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..3,
-            terminator: Terminator::Return(2),
-            exit_acc: 2,
+            terminator: Terminator::Return(Some(2)),
         }];
         let func = func_with(insts, blocks);
         let live = Liveness::compute(&func);

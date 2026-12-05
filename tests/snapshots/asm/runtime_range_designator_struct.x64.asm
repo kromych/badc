@@ -196,8 +196,10 @@ Disassembly of section .text:
                	leaq	0x10(%rax), %rcx
                	movups	(%rax), %xmm14
                	movups	%xmm14, (%rcx)
-               	leaq	0x20(%rax), %rcx
+               	leaq	0x20(%rax), %rdx
                	movups	(%rax), %xmm14
+               	movups	%xmm14, (%rdx)
+               	xorps	%xmm14, %xmm14
                	movups	%xmm14, (%rcx)
                	movl	<rip>, %eax # <addr>
                	incq	%rax

@@ -4,6 +4,10 @@
 //! image-relative address to [`R_PE_ADDR32NB`], a thread-local `SECREL` to
 //! its local-exec offset in the TEB block `_tls_index` selects.
 
+use crate::c5::object::elf_abi::{
+    STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT,
+};
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -13,7 +17,7 @@ use super::link_err;
 use super::object::{
     Comdat, ExportAlias, InitTable, InitTarget, InputSection, NativeInitFunc, NativeMachine,
     NativeObject, NativeReloc, NativeSymSection, NativeSymbol, PeUnwindData, PeUnwindEntry,
-    STT_FUNC, STT_NOTYPE, STT_OBJECT, SectionFamily, SymRef, grouped_by_name,
+    SectionFamily, SymRef, grouped_by_name,
 };
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
@@ -91,10 +95,6 @@ const IMAGE_REL_ARM64_ADDR64: u16 = 0xE;
 const IMAGE_REL_ARM64_BRANCH19: u16 = 0xF;
 const IMAGE_REL_ARM64_BRANCH14: u16 = 0x10;
 const IMAGE_REL_ARM64_REL32: u16 = 0x11;
-
-const STB_LOCAL: u8 = 0;
-const STB_GLOBAL: u8 = 1;
-const STB_WEAK: u8 = 2;
 
 fn bad(msg: &str) -> C5Error {
     link_err(Code::MALFORMED_INPUT, MODULE, msg)
@@ -1069,8 +1069,9 @@ fn read_comdats(raw: &[Option<RawSym>], sects: &[Sect], wide: bool) -> Vec<Optio
     out
 }
 
-/// The groups external leaders key, associative sections included.
-fn comdat_groups(comdat: &[Option<SectComdat>], sects: &[Sect]) -> Vec<Comdat> {
+/// The groups external leaders key, associative sections included, and
+/// each section's group.
+fn comdat_groups(comdat: &[Option<SectComdat>], sects: &[Sect]) -> (Vec<Comdat>, Vec<Option<u32>>) {
     let root = |mut k: usize| {
         for _ in 0..comdat.len() {
             match comdat.get(k).and_then(|c| c.as_ref()?.parent) {
@@ -1081,6 +1082,7 @@ fn comdat_groups(comdat: &[Option<SectComdat>], sects: &[Sect]) -> Vec<Comdat> {
         k
     };
     let mut groups = Vec::new();
+    let mut group_of = alloc::vec![None; sects.len()];
     for (k, c) in comdat.iter().enumerate() {
         let Some(c) = c.as_ref().filter(|c| c.parent.is_none()) else {
             continue;
@@ -1088,8 +1090,9 @@ fn comdat_groups(comdat: &[Option<SectComdat>], sects: &[Sect]) -> Vec<Comdat> {
         let Some(key) = c.leader.clone() else {
             continue;
         };
-        let sections = (0..sects.len())
-            .filter(|&m| m == k || (comdat[m].is_some() && root(m) == k))
+        let members = (0..sects.len()).filter(|&m| m == k || (comdat[m].is_some() && root(m) == k));
+        let sections = members
+            .inspect(|&m| group_of[m] = Some(groups.len() as u32))
             .filter_map(|m| sects[m].record)
             .collect();
         groups.push(Comdat {
@@ -1100,7 +1103,7 @@ fn comdat_groups(comdat: &[Option<SectComdat>], sects: &[Sect]) -> Vec<Comdat> {
             sections,
         });
     }
-    groups
+    (groups, group_of)
 }
 
 /// The native section of a symbol defined in section `n` (1-based), its
@@ -1481,10 +1484,11 @@ fn translate_relocs(
     sects: &[Sect],
     raw: &[Option<RawSym>],
     symbols: &[NativeSymbol],
+    group_of: &[Option<u32>],
 ) -> Result<Relocs, C5Error> {
     let mut out = Relocs::default();
-    let mut inits: Vec<(&str, u32, Vec<InitTarget>)> = Vec::new();
-    for s in sects {
+    let mut inits: Vec<(&str, u32, Vec<InitTarget>, Option<u32>)> = Vec::new();
+    for (k, s) in sects.iter().enumerate() {
         if (s.family == SectionFamily::Discard && s.init.is_none()) || s.nrelocs == 0 {
             continue;
         }
@@ -1574,13 +1578,13 @@ fn translate_relocs(
             }
         }
         if s.init.is_some() {
-            inits.push((s.name.as_str(), s.base as u32, entries));
+            inits.push((s.name.as_str(), s.base as u32, entries, group_of[k]));
         }
     }
     // A name's `$` suffix orders its contributions; GNU runs `.ctors`
     // from its end.
     inits.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
-    for (name, _, mut entries) in inits {
+    for (name, _, mut entries, comdat) in inits {
         let table = init_table(name).unwrap();
         if name.starts_with(".ctors") {
             entries.reverse();
@@ -1589,6 +1593,7 @@ fn translate_relocs(
             .extend(entries.into_iter().map(|target| NativeInitFunc {
                 table: table.clone(),
                 target,
+                comdat,
             }));
     }
     out.text.sort_by_key(|r| r.offset);
@@ -2060,7 +2065,7 @@ pub fn parse_native_coff(
     }
     let directives = read_directives(bytes, &sects)?;
     let blobs = concat_families(bytes, &mut sects)?;
-    let comdats = comdat_groups(&comdat, &sects);
+    let (comdats, group_of) = comdat_groups(&comdat, &sects);
     let mut alternate_names = directives.alternate_names.clone();
     let mut weak_aliases = Vec::new();
     let mut symbols = decode_symbols(
@@ -2070,7 +2075,7 @@ pub fn parse_native_coff(
         &mut alternate_names,
         &mut weak_aliases,
     )?;
-    let relocs = translate_relocs(bytes, h.machine, &sects, &raw, &symbols)?;
+    let relocs = translate_relocs(bytes, h.machine, &sects, &raw, &symbols, &group_of)?;
     let pe_unwind = read_unwind(bytes, h.machine, &sects, &raw)?;
     let guard_fids = read_guard_fids(bytes, &sects, &raw)?;
     let resources = read_resources(bytes, h.machine, &sects, &raw)?;

@@ -60,9 +60,9 @@ Disassembly of section .text:
                	cmpl	$0x2, %eax
                	jl	<addr>
                	movl	$0x8, %eax
-               	leaq	-0x1(%rax), %rdx
-               	nopl	(%rax,%rax)
-               	cmpq	$0x0, 0x10(%rsp,%rdx,8)
+               	nopw	%cs:(%rax,%rax)
+               	nop
+               	cmpq	$0x0, 0x8(%rsp,%rax,8)
                	jne	<addr>
                	decq	%rax
                	testl	%eax, %eax
@@ -80,8 +80,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	addq	$0x58, %rsp
                	retq
-               	decq	%rax
-               	movq	0x10(%rsp,%rax,8), %rax
+               	movq	0x8(%rsp,%rax,8), %rax
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0
                	jmp	<addr>

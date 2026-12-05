@@ -1,13 +1,14 @@
 use super::*;
-use crate::c5::codegen::ssa::reg_alloc::for_each_operand;
+use crate::c5::codegen::ssa::operands::for_each_operand;
+use crate::c5::ir::CallOperands;
 use crate::c5::ir::{BinOp, StoreKind};
 
 fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
     FunctionSsa {
         inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-        f32_values: vec![false; insts.len()],
-        insts,
-        blocks,
+        f32_values: vec![false; insts.len()].into(),
+        insts: insts.into(),
+        blocks: blocks.into(),
         n_params: 1,
         ..FunctionSsa::default()
     }
@@ -18,7 +19,6 @@ fn block(range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         start_pc: 0,
         inst_range: range,
         terminator,
-        exit_acc: NO_VALUE,
     }
 }
 
@@ -31,7 +31,7 @@ fn assert_well_formed(f: &FunctionSsa) {
         assert!(b.inst_range.end >= b.inst_range.start);
         expect = b.inst_range.end;
         match b.terminator {
-            Terminator::Jmp(t) | Terminator::FallThrough(t) => {
+            Terminator::Jmp(t) => {
                 assert!((t as usize) < f.blocks.len())
             }
             Terminator::Bz {
@@ -80,7 +80,7 @@ fn predecessors(f: &FunctionSsa) -> Vec<Vec<BlockId>> {
     let mut preds = vec![Vec::new(); f.blocks.len()];
     for (i, b) in f.blocks.iter().enumerate() {
         let succ: Vec<BlockId> = match b.terminator {
-            Terminator::Jmp(t) | Terminator::FallThrough(t) => vec![t],
+            Terminator::Jmp(t) => vec![t],
             Terminator::Bz {
                 target,
                 fall_through,
@@ -151,17 +151,20 @@ fn accum_add_long() -> FunctionSsa {
             },
             Inst::Call {
                 target_pc: 0,
-                args: vec![2],
-                fixed_args: 1,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: vec![2],
+                    fixed_args: 1,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new(),
+                }
+                .into(),
             },
             Inst::Binop {
                 op: BinOp::Add,
@@ -178,12 +181,12 @@ fn accum_add_long() -> FunctionSsa {
                     fall_through: 2,
                 },
             ),
-            block(2..2, Terminator::Return(0)),
-            block(2..5, Terminator::Return(4)),
+            block(2..2, Terminator::Return(Some(0))),
+            block(2..5, Terminator::Return(Some(4))),
         ],
     );
     f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-    f.f32_values = vec![false; f.insts.len()];
+    f.f32_values = vec![false; f.insts.len()].into();
     f
 }
 
@@ -268,7 +271,7 @@ fn narrow_return_reextends_the_accumulator() {
     f.inst_src.push(crate::c5::ir::InstSrc::default());
     f.f32_values.push(false);
     f.blocks[2].inst_range = 2..6;
-    f.blocks[2].terminator = Terminator::Return(5);
+    f.blocks[2].terminator = Terminator::Return(Some(5));
     run(core::slice::from_mut(&mut f));
     assert_well_formed(&f);
     // Two I32 extends beyond the param back edge: the accumulator step and
@@ -311,9 +314,9 @@ fn accum_narrowed_call(param: LoadKind, call: Narrow, sum: Narrow) -> FunctionSs
     });
     f.insts.push(sum.inst(5));
     f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-    f.f32_values = vec![false; f.insts.len()];
+    f.f32_values = vec![false; f.insts.len()].into();
     f.blocks[2].inst_range = 2..7;
-    f.blocks[2].terminator = Terminator::Return(6);
+    f.blocks[2].terminator = Terminator::Return(Some(6));
     f
 }
 
@@ -384,11 +387,11 @@ fn a_base_return_the_narrowing_would_change_keeps_the_recursion() {
     });
     f.insts.push(Inst::Imm(1 << 40));
     f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-    f.f32_values = vec![false; f.insts.len()];
+    f.f32_values = vec![false; f.insts.len()].into();
     f.blocks[1].inst_range = 6..7;
-    f.blocks[1].terminator = Terminator::Return(6);
+    f.blocks[1].terminator = Terminator::Return(Some(6));
     f.blocks[2].inst_range = 2..6;
-    f.blocks[2].terminator = Terminator::Return(5);
+    f.blocks[2].terminator = Terminator::Return(Some(5));
     assert!(unchanged(&f));
 }
 
@@ -410,17 +413,20 @@ fn const_void_tail() -> FunctionSsa {
             },
             Inst::Call {
                 target_pc: 0,
-                args: vec![2],
-                fixed_args: 1,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: vec![2],
+                    fixed_args: 1,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new(),
+                }
+                .into(),
             },
             Inst::Imm(0), // tail return value
         ],
@@ -433,12 +439,12 @@ fn const_void_tail() -> FunctionSsa {
                     fall_through: 1,
                 },
             ),
-            block(1..2, Terminator::Return(1)),
-            block(2..5, Terminator::Return(4)),
+            block(1..2, Terminator::Return(Some(1))),
+            block(2..5, Terminator::Return(Some(4))),
         ],
     );
     f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-    f.f32_values = vec![false; f.insts.len()];
+    f.f32_values = vec![false; f.insts.len()].into();
     f
 }
 
@@ -468,8 +474,8 @@ fn const_void_tail_forms_a_loop_without_acc_phi() {
 /// function lowers them.
 fn valueless_void_tail() -> FunctionSsa {
     let mut f = const_void_tail();
-    f.blocks[1].terminator = Terminator::Return(NO_VALUE);
-    f.blocks[2].terminator = Terminator::Return(NO_VALUE);
+    f.blocks[1].terminator = Terminator::Return(None);
+    f.blocks[2].terminator = Terminator::Return(None);
     f
 }
 
@@ -488,7 +494,7 @@ fn valueless_void_tail_forms_a_loop() {
     assert!(
         f.blocks
             .iter()
-            .all(|b| !matches!(b.terminator, Terminator::Return(v) if v != NO_VALUE)),
+            .all(|b| !matches!(b.terminator, Terminator::Return(Some(_)))),
         "the exit names no value"
     );
     assert_single_backedge(&f, header);
@@ -497,7 +503,7 @@ fn valueless_void_tail_forms_a_loop() {
 #[test]
 fn differing_constant_exits_are_rejected() {
     let mut f = const_void_tail();
-    f.blocks[1].terminator = Terminator::Return(NO_VALUE);
+    f.blocks[1].terminator = Terminator::Return(None);
     assert!(unchanged(&f));
 }
 
@@ -520,7 +526,7 @@ fn variadic_is_rejected() {
 #[test]
 fn a_label_at_the_entry_keeps_the_recursion() {
     let mut f = accum_add_long();
-    f.computed_goto_targets = vec![0];
+    f.computed_goto_targets = vec![0].into();
     assert!(unchanged(&f));
     let mut f = accum_add_long();
     f.label_data_relocs = vec![crate::c5::ir::LabelDataReloc {
@@ -534,10 +540,10 @@ fn a_label_at_the_entry_keeps_the_recursion() {
 #[test]
 fn a_label_past_the_entry_keeps_its_block() {
     let mut f = accum_add_long();
-    f.computed_goto_targets = vec![1];
+    f.computed_goto_targets = vec![1].into();
     assert!(!unchanged(&f));
     run(core::slice::from_mut(&mut f));
-    assert_eq!(f.computed_goto_targets, vec![1]);
+    assert_eq!(*f.computed_goto_targets, vec![1]);
     assert!(matches!(f.blocks[1].terminator, Terminator::Return(_)));
 }
 
@@ -607,17 +613,20 @@ fn pure_value_tail_is_left_to_emit_conversion() {
             },
             Inst::Call {
                 target_pc: 0,
-                args: vec![2],
-                fixed_args: 1,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: vec![2],
+                    fixed_args: 1,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new(),
+                }
+                .into(),
             },
         ],
         vec![
@@ -629,12 +638,12 @@ fn pure_value_tail_is_left_to_emit_conversion() {
                     fall_through: 2,
                 },
             ),
-            block(2..2, Terminator::Return(0)),
-            block(2..4, Terminator::Return(3)),
+            block(2..2, Terminator::Return(Some(0))),
+            block(2..4, Terminator::Return(Some(3))),
         ],
     );
     f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-    f.f32_values = vec![false; f.insts.len()];
+    f.f32_values = vec![false; f.insts.len()].into();
     assert!(unchanged(&f));
 }
 

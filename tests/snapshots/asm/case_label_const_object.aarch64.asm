@@ -13,35 +13,7 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<stays_vla>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x10
-               	mov	x0, #0x10               // =16
-               	add	x17, x0, #0xf
-               	and	x17, x17, #0xfffffffffffffff0
-               	mov	x1, sp
-               	sub	x1, x1, x17
-               	lsr	x17, x17, #12
-               	cbz	x17, <addr>
-               	sub	sp, sp, #0x1, lsl #12   // =0x1000
-               	str	xzr, [sp]
-               	subs	x17, x17, #0x1
-               	b.ne	<addr>
-               	mov	sp, x1
-               	mov	x2, #0x100000000        // =4294967296
-               	mov	x0, #0x1                // =1
-               	str	x2, [x1]
-               	mov	x2, #0x2                // =2
-               	movk	x2, #0x3, lsl #32
-               	str	x2, [x1, #0x8]
-               	mov	sp, x29
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
                	adrp	x0, <page>
                	mov	x1, #0x9                // =9
                	str	w1, [x0, #0x20]
@@ -49,14 +21,7 @@ Disassembly of section .text:
                	ldrsw	x0, [x0, #0xc]
                	cmp	w0, #0x3e8
                	b.ne	<addr>
-               	bl	<addr>
-               	cbnz	w0, <addr>
-               	mov	x0, #0xb                // =11
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0xa                // =10
-               	ldp	x29, x30, [sp], #0x10
                	ret

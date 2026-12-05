@@ -8,7 +8,7 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::expr::TypeName;
-use super::types::{is_struct_value_ty, struct_id_of, struct_ptr_depth};
+use super::types::{is_struct_value_ty, remove_ptr_level, struct_id_of, struct_ptr_depth};
 use super::{Compiler, Extent, ObjectRef, StructField};
 
 impl Compiler {
@@ -78,7 +78,7 @@ impl Compiler {
         // `sizeof ( type-name )`: a `(` consumed for a type name is put back
         // when the content is an expression, so a trailing `->` / `.` / `[`
         // stays with the operand.
-        let pre_paren_snap = self.lex.snapshot();
+        let pre_paren_snap = self.mark_parse();
         let leading_paren = self.lex.tk == '(';
         if leading_paren {
             self.next()?;
@@ -139,37 +139,35 @@ impl Compiler {
         } else {
             // The operand is parsed and everything it emitted dropped (C99
             // 6.5.3.4: unevaluated); the array-decay hints carry a decayed
-            // array's shape. The PC counter and the relocation symbol shadow,
-            // parallel to the relocations, are rewound with the code.
-            let saved_text_len = self.next_ent_pc;
-            let saved_code_reloc_sym_idx = self.code_reloc_sym_idx.len();
+            // array's shape. The PC counter is rewound with the code.
             // The `(` belongs to the operand: restore it for the expression
             // parser's own postfix loop.
             if had_paren {
-                self.restore_lex(pre_paren_snap);
+                self.rewind_parse(pre_paren_snap);
                 had_paren = false;
             }
             let lev = Token::Inc as i64;
             self.drop_operand_array_decay();
-            self.unevaluated(|c| c.expr_or_void(lev))?;
-            self.take_register_decay(self.ast_acc);
-            // C99 6.5.3.4p2: an operand of variable-length array type is
-            // evaluated -- a cast in it stores the size -- and the size read
-            // at run time.
-            if let Some(id) = self.pending.last_array_decay_vla {
-                self.pending.sizeof_vla_size_slot = self.structs[id].vla_size_slot;
-                self.pending.sizeof_vla_store = self.ast_acc;
-            }
-            let array_count = self.pending.last_array_decay_size;
-            let array_bytes = self.pending.last_array_decay_bytes;
-            // C99 6.7.5.2p4: an array whose outer bound is unspecified -- a
-            // flexible member, the pointee of `T (*)[]` -- is incomplete.
-            let incomplete = self.pending.last_array_decay_dims.first() == Some(&-1);
-            let expr_ty = self.ty;
-            let function = self.value_is_fn_designator();
-            self.next_ent_pc = saved_text_len;
-            self.clear_recent_emits();
-            self.code_reloc_sym_idx.truncate(saved_code_reloc_sym_idx);
+            let (expr_ty, function, array_count, array_bytes, incomplete) = self.discard_operand(
+                |c| c.expr_or_void(lev),
+                |c| {
+                    c.take_register_decay(c.ast_acc);
+                    // C99 6.5.3.4p2: an operand of variable-length array type
+                    // is evaluated -- a cast in it stores the size -- and the
+                    // size read at run time.
+                    if let Some(id) = c.pending.last_array_decay_vla {
+                        c.pending.sizeof_vla_size_slot = c.structs[id].vla_size_slot;
+                        c.pending.sizeof_vla_store = c.ast_acc;
+                    }
+                    let p = &c.pending;
+                    // C99 6.7.5.2p4: an array whose outer bound is unspecified
+                    // -- a flexible member, the pointee of `T (*)[]` -- is
+                    // incomplete.
+                    let incomplete = p.last_array_decay_dims.first() == Some(&-1);
+                    let (count, bytes) = (p.last_array_decay_size, p.last_array_decay_bytes);
+                    (c.ty, c.value_is_fn_designator(), count, bytes, incomplete)
+                },
+            )?;
             self.drop_operand_array_decay();
             if function {
                 self.function_type_layout(true)
@@ -184,7 +182,7 @@ impl Compiler {
                 array_bytes
             } else if array_count > 0 {
                 // A decayed 1D array: `N * sizeof(T)` from the `T *` type.
-                let elem_ty = expr_ty - Ty::Ptr as i64;
+                let elem_ty = remove_ptr_level(expr_ty);
                 array_count * self.size_of_type(elem_ty) as i64
             } else if array_count < 0 {
                 // A decayed zero-length array: 0 bytes.
@@ -249,25 +247,16 @@ impl Compiler {
 
     pub(super) fn parse_object_size_builtin(&mut self) -> Result<(), C5Error> {
         // The call dispatch consumed `__builtin_object_size (`.
-        let saved_ty = self.ty;
-        let saved_text_len = self.next_ent_pc;
-        let saved_reloc = self.code_reloc_sym_idx.len();
-        let saved_acc = self.ast_acc.take();
-        let vstack_depth = self.ast_vstack.len();
         self.drop_operand_array_decay();
         self.pending.object_size_operands += 1;
-        let parsed = self.unevaluated(|c| c.expr(Token::Assign as i64));
+        let parsed = self.discard_operand(
+            |c| c.expr(Token::Assign as i64),
+            |c| (c.pending.object_ref.take(), c.ast_acc),
+        );
         self.pending.object_size_operands -= 1;
-        let designated = self.pending.object_ref.take();
-        parsed?;
-        let operand = self.ast_acc.take();
-        self.next_ent_pc = saved_text_len;
-        self.clear_recent_emits();
-        self.code_reloc_sym_idx.truncate(saved_reloc);
-        self.ast_vstack.truncate(vstack_depth);
-        self.ast_acc = saved_acc;
+        self.pending.object_ref = None;
+        let (designated, operand) = parsed?;
         self.drop_operand_array_decay();
-        self.ty = saved_ty;
         if self.lex.tk != ',' {
             return Err(self.compile_err(Code::SYNTAX, "`,` expected in `__builtin_object_size`"));
         }
@@ -590,11 +579,6 @@ impl Compiler {
             }
             // Discarded operand: parse for syntax, drop every emission
             // (same rollback set as the unevaluated `sizeof` operand).
-            let saved_ty = me.ty;
-            let saved_text_len = me.next_ent_pc;
-            let saved_reloc = me.code_reloc_sym_idx.len();
-            let saved_acc = me.ast_acc.take();
-            let vstack_depth = me.ast_vstack.len();
             let p = &mut me.pending;
             let saved_decay = (
                 p.last_array_decay_size,
@@ -602,13 +586,7 @@ impl Compiler {
                 core::mem::take(&mut p.last_array_decay_dims),
                 p.last_array_decay_vla,
             );
-            me.expr_or_void(Token::Assign as i64)?;
-            me.next_ent_pc = saved_text_len;
-            me.clear_recent_emits();
-            me.code_reloc_sym_idx.truncate(saved_reloc);
-            me.ast_vstack.truncate(vstack_depth);
-            me.ast_acc = saved_acc;
-            me.ty = saved_ty;
+            me.discard_operand(|c| c.expr_or_void(Token::Assign as i64), |_| ())?;
             let p = &mut me.pending;
             (
                 p.last_array_decay_size,
@@ -660,14 +638,14 @@ impl Compiler {
     /// SSA folds; otherwise the conservative 0 stands.
     pub(super) fn parse_constant_p_builtin(&mut self) -> Result<(), C5Error> {
         // The call dispatch consumed `__builtin_constant_p (`.
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         if self.unevaluated(Self::eval_constant_p_operand)? == 1 {
             self.emit_imm(1);
             self.ty = Ty::Int as i64;
             self.ast_emit_int_lit(1, self.ty);
             return Ok(());
         }
-        self.restore_lex(snap);
+        self.rewind_parse(snap);
         self.unevaluated(|c| c.expr_or_void(Token::Assign as i64))?;
         if self.lex.tk != ')' {
             return Err(
@@ -715,7 +693,7 @@ impl Compiler {
         let plain_load =
             |ty| !is_volatile_ty(ty) && segment_of_ty(ty).is_none() && !is_struct_value_ty(ty);
         match self.ast.expr(id) {
-            Expr::IntLit { .. } | Expr::FloatLit { .. } | Expr::Sizeof(_) => true,
+            Expr::IntLit { .. } | Expr::FloatLit { .. } => true,
             Expr::Ident {
                 sym,
                 ty,
@@ -736,7 +714,7 @@ impl Compiler {
                         .is_some_and(|s| s.is_global_register)
             }
             Expr::Unary {
-                op: UnOp::Neg | UnOp::BitNot | UnOp::LogNot | UnOp::Renormalize { .. },
+                op: UnOp::Neg | UnOp::BitNot | UnOp::Renormalize { .. },
                 child,
                 ..
             } => self.constant_p_operand_defers(*child),
@@ -785,16 +763,10 @@ impl Compiler {
             if let Some(align) = self.alignof_object_walk(false)? {
                 return Ok(align);
             }
-            let saved_ty = self.ty;
-            let saved_text_len = self.next_ent_pc;
-            let saved_reloc = self.code_reloc_sym_idx.len();
-            self.unevaluated(|c| c.expr_or_void(Token::Inc as i64))?;
-            let expr_ty = self.ty;
-            let function = self.value_is_fn_designator();
-            self.next_ent_pc = saved_text_len;
-            self.clear_recent_emits();
-            self.code_reloc_sym_idx.truncate(saved_reloc);
-            self.ty = saved_ty;
+            let (expr_ty, function) = self.discard_operand(
+                |c| c.expr_or_void(Token::Inc as i64),
+                |c| (c.ty, c.value_is_fn_designator()),
+            )?;
             if function {
                 return Ok(self.function_type_layout(false));
             }
@@ -808,16 +780,10 @@ impl Compiler {
                 self.next()?; // consume `)`
                 return Ok(align);
             }
-            let saved_ty = self.ty;
-            let saved_text_len = self.next_ent_pc;
-            let saved_reloc = self.code_reloc_sym_idx.len();
-            self.unevaluated(|c| c.expr_or_void(Token::Assign as i64))?;
-            let expr_ty = self.ty;
-            let function = self.value_is_fn_designator();
-            self.next_ent_pc = saved_text_len;
-            self.clear_recent_emits();
-            self.code_reloc_sym_idx.truncate(saved_reloc);
-            self.ty = saved_ty;
+            let (expr_ty, function) = self.discard_operand(
+                |c| c.expr_or_void(Token::Assign as i64),
+                |c| (c.ty, c.value_is_fn_designator()),
+            )?;
             if self.lex.tk != ')' {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected to close `_Alignof`"));
             }
@@ -883,7 +849,7 @@ impl Compiler {
             ));
         }
         let elem_size = self.size_of_type(type_name.ty) as i64;
-        Ok(type_name.dims.iter().fold(elem_size, |n, &d| n * d))
+        (type_name.dims.iter()).try_fold(elem_size, |n, &d| self.element_count(n, d))
     }
 
     /// `__alignof__` on an object or a member chain (`name`, `name.f`,

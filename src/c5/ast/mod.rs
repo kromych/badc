@@ -18,12 +18,6 @@
 //! stored as a symbol-table index, so the walker never re-runs name
 //! lookup.
 
-// Several node variants are produced by the parser but consumed
-// only by the walker. The dead-code lint flags any unused-arm
-// reachability that depends on parser sites we haven't wired
-// yet; allow it module-wide rather than per-variant.
-#![allow(dead_code)]
-
 use alloc::vec::Vec;
 
 use super::ir::{BinOp, MemOrder};
@@ -90,8 +84,6 @@ pub(crate) enum UnOp {
     Neg,
     /// Bitwise complement (`~`), C99 6.5.3.3.
     BitNot,
-    /// Logical complement (`!`), C99 6.5.3.3p5: result is `int` 0/1.
-    LogNot,
     /// `&expr` -- take the address of an lvalue. C99 6.5.3.2.
     AddrOf,
     /// `*expr` -- dereference a pointer. C99 6.5.3.2.
@@ -307,16 +299,6 @@ pub(crate) fn bitfield_slice_mask(width: u32, offset: u32) -> u128 {
     m << offset
 }
 
-/// Operand of `sizeof`. C99 6.5.3.4p2 allows either a type-name or
-/// a unary-expression. The parser folds the result to a constant at
-/// parse time -- the AST stores the resolved byte count and the
-/// node's own integer-literal type tag; the walker emits an `imm`.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SizeofResolved {
-    pub size_bytes: i64,
-    pub result_ty: i64,
-}
-
 /// Expression node. Every variant carries a `ty: i64` matching the
 /// `i64` encoding the single-pass parser computes into `self.ty`,
 /// so the walker never re-runs type resolution.
@@ -469,8 +451,6 @@ pub(crate) enum Expr {
         ty: i64,
         nsw: bool,
     },
-    /// `sizeof <operand>`. Resolved to a constant at parse time.
-    Sizeof(SizeofResolved),
     /// `lhs, rhs`. C99 6.5.17 -- evaluate `lhs` for side effects,
     /// the value of the comma expression is `rhs`.
     Comma { lhs: ExprId, rhs: ExprId, ty: i64 },
@@ -632,21 +612,12 @@ pub(crate) enum Expr {
     },
 }
 
-/// One item inside a compound statement. C99 6.8.2's
-/// `block-item-list` permits declarations and statements to
-/// interleave; the variant keeps them as two distinct shapes.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum BlockItem {
-    Stmt(StmtId),
-    Decl(DeclId),
-}
-
 /// Statement node. Same arena/index pattern as [`Expr`].
 #[derive(Debug, Clone)]
 pub(crate) enum Stmt {
     /// `{ ... }` (C99 6.8.2). `items` is the block-item-list in
     /// source order.
-    Compound(Vec<BlockItem>),
+    Compound(Vec<StmtId>),
     /// Expression statement. The wrapped expression is evaluated
     /// for side effects; its value is discarded.
     Expr(ExprId),
@@ -661,10 +632,10 @@ pub(crate) enum Stmt {
     /// `do body while (cond)` (C99 6.8.5.2).
     DoWhile { body: StmtId, cond: ExprId },
     /// `for (init; cond; post) body` (C99 6.8.5.3). `init` is a
-    /// block-item to admit the C99 declaration-init shape; `cond`
-    /// and `post` are independently optional.
+    /// statement, which a declaration is wrapped in; `cond` and `post`
+    /// are independently optional.
     For {
-        init: Option<BlockItem>,
+        init: Option<StmtId>,
         cond: Option<ExprId>,
         post: Option<ExprId>,
         body: StmtId,
@@ -693,12 +664,6 @@ pub(crate) enum Stmt {
     GotoIndirect(ExprId),
     /// `label: body` (C99 6.8.1) -- the goto target.
     Labeled { label: LabelId, body: StmtId },
-    /// Inline assembly. `text` is the assembler source; `clobbers`
-    /// is the comma-separated clobber list.
-    Asm {
-        text: alloc::string::String,
-        clobbers: alloc::string::String,
-    },
     /// GNU C `asm goto`: extended asm whose template may branch to the
     /// C labels listed in `asm_blocks[idx].labels`. A statement (not
     /// an expression) because it ends the current basic block;
@@ -775,11 +740,14 @@ pub(crate) struct SehFunclet {
 /// range designator (`[lo ... hi] = expr`) in an automatic
 /// initializer: the expression is evaluated once into the range's
 /// first span and every further span copies its bytes, matching the
-/// reference compilers' once-evaluation semantics.
+/// reference compilers' once-evaluation semantics. The zero form starts
+/// over a subobject that a brace-enclosed initializer takes after an
+/// earlier initializer wrote into it (C17 6.7.9p19, p21).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RuntimeInitValue {
     Expr(ExprId),
     Copy { src_off: i64, bytes: i64 },
+    Zero { bytes: i64 },
 }
 
 /// One stored element in a runtime aggregate initializer.
@@ -873,12 +841,10 @@ pub(crate) enum Decl {
     /// byte size. The walker evaluates `dim * elem_size`, allocates
     /// that many bytes from the stack via the alloca intrinsic, stores
     /// the base pointer into `ptr_slot`, and the byte count into
-    /// `size_slot` (read back by `sizeof`). `elem_ty` carries the
-    /// element type for struct-size remapping. `fill` is the byte
+    /// `size_slot` (read back by `sizeof`). `fill` is the byte
     /// `-ftrivial-auto-var-init` stores over the allocation.
     Vla {
         sym: u32,
-        elem_ty: i64,
         elem_size: i64,
         ptr_slot: i64,
         size_slot: i64,
@@ -895,7 +861,11 @@ pub(crate) enum Decl {
     /// The AST records the binding for completeness; the walker
     /// emits nothing because the storage + init live outside the
     /// function body.
-    StaticLocal { sym: u32 },
+    StaticLocal {
+        /// The object declared, which the `Debug` form shows.
+        #[allow(dead_code)]
+        sym: u32,
+    },
 }
 
 /// Per-function AST snapshot captured at function-end. Carries
@@ -957,6 +927,9 @@ pub(crate) struct FinishedFunction {
     /// scalar / pointer / unhandled shape -- the walker
     /// skips the entry-Mcpy for those.
     pub param_local_slots: alloc::vec::Vec<i64>,
+    /// Bit `i` set when declared parameter `i` (0..64) has `restrict` on its
+    /// outermost pointer derivation (`T *restrict p` or `T p[restrict]`).
+    pub restrict_params: u64,
     /// True when the declared return type is a struct value
     /// (`struct T` rather than `struct T *`). Walker uses
     /// this to lower `return s;` as the C99 ABI's
@@ -1032,9 +1005,53 @@ pub(crate) struct AsmBlockAst {
     pub cleanups: Vec<Vec<StmtId>>,
 }
 
+/// The tallest an expression tree may be. An operator or postfix chain is
+/// built in a loop, so the parser's nesting limit does not bound it, and a
+/// walk of the tree recurses once a level; the driver's stack is sized for
+/// this many.
+pub(crate) const MAX_EXPR_DEPTH: u32 = 65_536;
+
+/// The stack the walk of one level is allowed: four times what a debug
+/// build took on aarch64, for the other targets' frames.
+const STACK_A_LEVEL: usize = 16 * 1024;
+
+/// The limit in force: [`MAX_EXPR_DEPTH`], or fewer where the compile runs
+/// on a smaller stack than that takes.
+static EXPR_DEPTH: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(MAX_EXPR_DEPTH);
+
+/// The tallest tree a compile thread of `stack` bytes holds the walk of.
+pub(crate) fn expr_depth_for_stack(stack: usize) -> u32 {
+    (stack / STACK_A_LEVEL).min(MAX_EXPR_DEPTH as usize) as u32
+}
+
+/// Bound expression trees to what a compile thread of `stack` bytes holds.
+pub fn fit_expr_depth_to_stack(stack: usize) {
+    let levels = expr_depth_for_stack(stack);
+    EXPR_DEPTH.store(levels, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The tallest tree accepted on this run.
+pub(crate) fn expr_depth_limit() -> u32 {
+    EXPR_DEPTH.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Ast {
     pub exprs: Vec<Expr>,
+    /// The height of each expression's tree: one more than its tallest
+    /// operand's. Same length as `exprs`.
+    pub(crate) expr_depth: Vec<u32>,
+    /// `exprs.len()` at the entry of each open level of parser nesting. An
+    /// expression that holds others out of its own fields is built inside
+    /// the level its contents were parsed in.
+    pub(crate) nest_marks: Vec<u32>,
+    /// Set once a tree is taller than [`MAX_EXPR_DEPTH`].
+    pub(crate) too_deep: bool,
+    /// The parser's integer folds of this tree's expressions, by expression
+    /// and fold mode. A fold reads only the expression's own tree, and an
+    /// operand of a chain is asked for again at each operator after it.
+    pub(crate) folds: core::cell::RefCell<hashbrown::HashMap<(ExprId, u8), Option<i64>>>,
     pub stmts: Vec<Stmt>,
     pub decls: Vec<Decl>,
     /// Extended inline-asm descriptors, indexed by [`Expr::InlineAsm`].
@@ -1195,7 +1212,6 @@ macro_rules! visit_data_offsets {
                 | Expr::CompoundAssign { .. }
                 | Expr::PreInc { .. }
                 | Expr::PostInc { .. }
-                | Expr::Sizeof { .. }
                 | Expr::Comma { .. }
                 | Expr::ShortCircuit { .. }
                 | Expr::Intrinsic { .. }
@@ -1221,6 +1237,82 @@ macro_rules! visit_data_offsets {
     };
 }
 
+impl Expr {
+    /// Call `f` with each operand. `false` for an expression that holds
+    /// others out of its own fields -- the block of a statement expression,
+    /// the initializer of a compound literal, the operands of an `asm`.
+    fn operands(&self, mut f: impl FnMut(ExprId)) -> bool {
+        match self {
+            Expr::IntLit { .. }
+            | Expr::FloatLit { .. }
+            | Expr::StrLit { .. }
+            | Expr::Ident { .. }
+            | Expr::LabelAddr(_)
+            | Expr::VlaBase { .. }
+            | Expr::VlaSizeof { .. } => {}
+            Expr::Unary { child, .. } | Expr::Cast { child, .. } => f(*child),
+            Expr::Member { obj, .. } => f(*obj),
+            Expr::PreInc { lvalue, .. } | Expr::PostInc { lvalue, .. } => f(*lvalue),
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::Assign { lhs, rhs, .. }
+            | Expr::CompoundAssign { lhs, rhs, .. }
+            | Expr::Comma { lhs, rhs, .. }
+            | Expr::ShortCircuit { lhs, rhs, .. } => {
+                f(*lhs);
+                f(*rhs);
+            }
+            Expr::Index { array, idx, .. } => {
+                f(*array);
+                f(*idx);
+            }
+            Expr::BitfieldAssign { obj, rhs, .. } => {
+                f(*obj);
+                f(*rhs);
+            }
+            Expr::ShuffleVector { a, b, .. } => {
+                f(*a);
+                f(*b);
+            }
+            Expr::MemTransfer { dst, src, .. } => {
+                f(*dst);
+                f(*src);
+            }
+            Expr::Ternary {
+                cond,
+                then_e,
+                else_e,
+                ..
+            } => {
+                f(*cond);
+                f(*then_e);
+                f(*else_e);
+            }
+            Expr::CheckedArith { a, b, dst, .. } => {
+                f(*a);
+                f(*b);
+                f(*dst);
+            }
+            Expr::MemLoop { a, b, len, .. } => {
+                f(*a);
+                f(*b);
+                f(*len);
+            }
+            Expr::Call { callee, args, .. } => {
+                f(*callee);
+                args.iter().for_each(|&a| f(a));
+            }
+            Expr::Intrinsic { args, .. }
+            | Expr::Atomic { args, .. }
+            | Expr::Simd { args, .. }
+            | Expr::MsIntrinsic { args, .. } => args.iter().for_each(|&a| f(a)),
+            Expr::CompoundLiteral { .. } | Expr::StmtExpr { .. } | Expr::InlineAsm(_) => {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 impl Ast {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -1228,6 +1320,19 @@ impl Ast {
 
     pub(crate) fn push_expr(&mut self, e: Expr, src: SrcPos) -> ExprId {
         let id = self.exprs.len() as ExprId;
+        let depths = &self.expr_depth;
+        let mut below = 0u32;
+        let own = e.operands(|op| {
+            below = below.max(depths.get(op as usize).copied().unwrap_or(0));
+        });
+        if !own {
+            // What it holds was built since the level it is parsed in opened.
+            let mark = self.nest_marks.last().map_or(0, |&m| m as usize);
+            let inside = &depths[mark.min(depths.len())..];
+            below = inside.iter().copied().max().unwrap_or(0);
+        }
+        self.too_deep |= below >= expr_depth_limit();
+        self.expr_depth.push(below + 1);
         self.exprs.push(e);
         self.expr_src.push(src);
         id
@@ -1262,6 +1367,8 @@ impl Ast {
     }
 
     pub(crate) fn expr_mut(&mut self, id: ExprId) -> &mut Expr {
+        // What the folds held for it was of the expression as it stood.
+        self.folds.get_mut().retain(|&(e, _), _| e != id);
         &mut self.exprs[id as usize]
     }
 
@@ -1346,158 +1453,206 @@ impl Ast {
         }
     }
 
-    /// Add `data_base` to every data-segment offset stored on AST nodes.
-    /// Used by the linker after each unit's data segment is placed in the
-    /// merged image: parser-time `data_off` / `val` snapshots are
-    /// unit-local; the merged image places the unit at `data_base` bytes
-    /// from the segment's start (and beyond the leading NULL guard).
-    pub(crate) fn rebase_data_offsets(&mut self, data_base: i64) {
-        if data_base == 0 {
-            return;
-        }
-        self.for_each_data_offset(&mut |off| *off += data_base);
+    pub(crate) fn decl(&self, id: DeclId) -> &Decl {
+        &self.decls[id as usize]
     }
 
-    /// Linker-side fixup for multi-TU builds: shift every
-    /// `Token::Fun` ident's `val` (the callee's pre-link
-    /// `ent_pc`) by `text_base`, mirroring the rebase the linker
-    /// applies elsewhere through `apply_reloc`. The walker reads
-    /// `val` directly when the merged `Symbol` table is empty
-    /// (the multi-TU path), so without this fixup an in-unit
-    /// `Expr::Call` to a defined-in-the-same-unit function
-    /// lowers to `Inst::Call { target_pc = pre-link PC }` and
-    /// the SSA emit's `pc_to_native[target_pc]` lookup hits an
-    /// unmapped slot. Cross-unit references (forward `extern`
-    /// calls into another unit) carry `val == 0` and are
-    /// handled by the symbol-table fixup pass on the linker side.
-    pub(crate) fn rebase_function_pcs(&mut self, text_base: i64) {
-        use crate::c5::token::Token;
-        if text_base == 0 {
-            return;
-        }
-        for expr in &mut self.exprs {
-            if let Expr::Ident { class, val, .. } = expr
-                && *class == Token::Fun as i64
-                && *val > 0
-            {
-                *val += text_base;
+    /// The statements and expressions of the function's tree, by id: those
+    /// reachable from its body. A rewound or unevaluated parse leaves its
+    /// nodes in the arenas, unreachable.
+    pub(crate) fn reachable(&self) -> Reachable {
+        let mut seen = Reachable {
+            stmts: alloc::vec![false; self.stmts.len()],
+            exprs: alloc::vec![false; self.exprs.len()],
+        };
+        let mut work: Vec<Node> = self.body.map(Node::Stmt).into_iter().collect();
+        while let Some(n) = work.pop() {
+            let (marks, id) = match n {
+                Node::Stmt(id) => (&mut seen.stmts, id),
+                Node::Expr(id) => (&mut seen.exprs, id),
+            };
+            if !core::mem::replace(&mut marks[id as usize], true) {
+                self.for_each_child(n, |c| work.push(c));
             }
         }
+        seen
     }
 
-    /// Linker-side fixup for multi-TU builds: shift every `sym`
-    /// index stored on AST nodes by `sym_base`. The linker
-    /// concatenates per-unit `parser_symbols` so unit `i`'s
-    /// indices start at `sym_base[i]`; without this shift the
-    /// walker's `live_fun_val` reads the wrong symbol entry.
-    pub(crate) fn rebase_sym_indices(&mut self, sym_base: u32) {
-        if sym_base == 0 {
-            return;
-        }
-        for expr in &mut self.exprs {
-            if let Expr::Ident { sym, .. } = expr {
-                *sym += sym_base;
-            }
-        }
-        for decl in &mut self.decls {
-            match decl {
-                Decl::Local { sym, .. } => *sym += sym_base,
-                Decl::Vla { sym, .. } => *sym += sym_base,
-                Decl::StaticLocal { sym, .. } => *sym += sym_base,
-            }
-        }
-    }
-
-    /// Linker-side fixup: remap every `Token::Sys` ident's `val`
-    /// from the unit-local `#pragma binding` flat index to the
-    /// merged binding flat index produced by `linker::link::merge`.
-    /// The walker reads `val` straight off the AST snapshot, so
-    /// the snapshot needs the rewrite or the emitted
-    /// `Inst::CallExt::binding_idx` reaches the wrong libc
-    /// import.
-    pub(crate) fn rebase_sys_binding_indices(&mut self, remap: &[i64]) {
-        use crate::c5::token::Token;
-        if remap.is_empty() {
-            return;
-        }
-        for expr in &mut self.exprs {
-            if let Expr::Ident { class, val, .. } = expr
-                && *class == Token::Sys as i64
-            {
-                let idx = *val as usize;
-                if idx < remap.len() {
-                    *val = remap[idx];
+    /// Each node `n` holds directly: the operands, the statements of a body,
+    /// an initializer's expressions and an asm statement's operands.
+    fn for_each_child(&self, n: Node, mut f: impl FnMut(Node)) {
+        let mut e = |id: ExprId| f(Node::Expr(id));
+        match n {
+            Node::Expr(id) => match self.expr(id) {
+                Expr::IntLit { .. }
+                | Expr::FloatLit { .. }
+                | Expr::StrLit { .. }
+                | Expr::Ident { .. }
+                | Expr::LabelAddr(_)
+                | Expr::VlaBase { .. }
+                | Expr::VlaSizeof { .. } => {}
+                Expr::Unary { child, .. } | Expr::Cast { child, .. } => e(*child),
+                Expr::Binary { lhs, rhs, .. }
+                | Expr::Assign { lhs, rhs, .. }
+                | Expr::CompoundAssign { lhs, rhs, .. }
+                | Expr::Comma { lhs, rhs, .. }
+                | Expr::ShortCircuit { lhs, rhs, .. } => {
+                    e(*lhs);
+                    e(*rhs);
+                }
+                Expr::Ternary {
+                    cond,
+                    then_e,
+                    else_e,
+                    ..
+                } => [*cond, *then_e, *else_e].into_iter().for_each(e),
+                Expr::Call { callee, args, .. } => {
+                    e(*callee);
+                    args.iter().copied().for_each(e);
+                }
+                Expr::Member { obj, .. } => e(*obj),
+                Expr::Index { array, idx, .. } => {
+                    e(*array);
+                    e(*idx);
+                }
+                Expr::BitfieldAssign { obj, rhs, .. } => {
+                    e(*obj);
+                    e(*rhs);
+                }
+                Expr::PreInc { lvalue, .. } | Expr::PostInc { lvalue, .. } => e(*lvalue),
+                Expr::Intrinsic { args, .. }
+                | Expr::Atomic { args, .. }
+                | Expr::Simd { args, .. }
+                | Expr::MsIntrinsic { args, .. } => args.iter().copied().for_each(e),
+                Expr::InlineAsm(idx) => self.asm_children(*idx, &mut f),
+                Expr::CompoundLiteral { init, .. } => init_children(init, e),
+                Expr::StmtExpr { block, .. } => f(Node::Stmt(*block)),
+                Expr::CheckedArith { a, b, dst, .. } => [*a, *b, *dst].into_iter().for_each(e),
+                Expr::ShuffleVector { a, b, .. } => {
+                    e(*a);
+                    e(*b);
+                }
+                Expr::MemTransfer { dst, src, .. } => {
+                    e(*dst);
+                    e(*src);
+                }
+                Expr::MemLoop { a, b, len, .. } => [*a, *b, *len].into_iter().for_each(e),
+            },
+            Node::Stmt(id) => {
+                let mut s = |id: StmtId| f(Node::Stmt(id));
+                match self.stmt(id) {
+                    Stmt::Break
+                    | Stmt::Continue
+                    | Stmt::Goto(_)
+                    | Stmt::VlaScopeEnter { .. }
+                    | Stmt::VlaScopeExit { .. }
+                    | Stmt::ScopeEnd(_)
+                    | Stmt::SehLeave
+                    | Stmt::SehFinallyCall(_) => {}
+                    Stmt::Compound(body) => body.iter().copied().for_each(s),
+                    Stmt::Expr(x) | Stmt::GotoIndirect(x) => f(Node::Expr(*x)),
+                    Stmt::Return(x) => x.iter().for_each(|x| f(Node::Expr(*x))),
+                    Stmt::If {
+                        cond,
+                        then_s,
+                        else_s,
+                    } => {
+                        f(Node::Expr(*cond));
+                        f(Node::Stmt(*then_s));
+                        else_s.iter().for_each(|x| f(Node::Stmt(*x)));
+                    }
+                    Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
+                        f(Node::Expr(*cond));
+                        f(Node::Stmt(*body));
+                    }
+                    Stmt::For {
+                        init,
+                        cond,
+                        post,
+                        body,
+                    } => {
+                        init.iter().for_each(|x| f(Node::Stmt(*x)));
+                        cond.iter().chain(post).for_each(|x| f(Node::Expr(*x)));
+                        f(Node::Stmt(*body));
+                    }
+                    Stmt::Switch { disc, body } => {
+                        f(Node::Expr(*disc));
+                        f(Node::Stmt(*body));
+                    }
+                    Stmt::Case { body, .. }
+                    | Stmt::Default { body }
+                    | Stmt::Labeled { body, .. } => s(*body),
+                    Stmt::AsmGoto(idx) => self.asm_children(*idx, &mut f),
+                    Stmt::Decl(d) => match self.decl(*d) {
+                        Decl::Local { init, .. } => init_children(init, |x| f(Node::Expr(x))),
+                        Decl::Vla { dim, .. } => f(Node::Expr(*dim)),
+                        Decl::StaticLocal { .. } => {}
+                    },
+                    Stmt::CleanupJump { cleanups, jump } => {
+                        cleanups.iter().copied().for_each(&mut s);
+                        s(*jump);
+                    }
+                    Stmt::SehTry { body, handler, .. } => {
+                        s(*body);
+                        match handler {
+                            SehHandler::Except { filter, body, .. } => {
+                                f(Node::Expr(*filter));
+                                f(Node::Stmt(*body));
+                            }
+                            SehHandler::Finally { body, .. } => f(Node::Stmt(*body)),
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// Linker-side fixup: remap every struct type tag from the
-    /// unit-local struct id to the merged struct id. The linker
-    /// dedupes structs by name when concatenating per-unit
-    /// `structs` tables, so a unit's local id can drift relative
-    /// to its position in the merged list; without this remap the
-    /// walker's `struct_size(ty)` indexes the wrong entry and
-    /// emits the wrong `Inst::Mcpy` byte count for struct
-    /// assignments / returns / struct-by-value params.
-    /// Linker-side fixup for multi-TU builds: shift every
-    /// `SrcPos::file` carried on the parallel `expr_src` /
-    /// `stmt_src` / `decl_src` arrays by `file_offset`. The
-    /// linker concatenates per-unit `source_files` into one
-    /// merged table; each unit's parser-time file indices start
-    /// at the unit's offset in the merged table. Without this
-    /// shift the walker stamps SSA insts with unit-local file
-    /// indices, the DWARF line program emits `DW_LNS_set_file`
-    /// rows pointing at the wrong entry, and a debugger
-    /// attributes the PC to the file from another TU.
-    pub(crate) fn rebase_source_file_indices(&mut self, file_offset: u16) {
-        if file_offset == 0 {
-            return;
-        }
-        let bump = |pos: &mut SrcPos| {
-            pos.file = pos.file.saturating_add(file_offset);
-        };
-        for pos in &mut self.expr_src {
-            bump(pos);
-        }
-        for pos in &mut self.stmt_src {
-            bump(pos);
-        }
-        for pos in &mut self.decl_src {
-            bump(pos);
-        }
-    }
-
-    pub(crate) fn rebase_struct_ids(&mut self, remap: &[usize]) {
-        if remap.is_empty() {
-            return;
-        }
-        for expr in &mut self.exprs {
-            visit_expr_ty(expr, &mut |ty| *ty = remap_struct_ty(*ty, remap));
-        }
-        for decl in &mut self.decls {
-            visit_decl_ty(decl, &mut |ty| *ty = remap_struct_ty(*ty, remap));
-        }
-    }
-
-    pub(crate) fn decl(&self, id: DeclId) -> &Decl {
-        &self.decls[id as usize]
+    /// An asm statement's operand expressions and the cleanups its jumps run.
+    fn asm_children(&self, idx: u32, f: &mut impl FnMut(Node)) {
+        let blk = &self.asm_blocks[idx as usize];
+        blk.operand_exprs.iter().for_each(|x| f(Node::Expr(*x)));
+        blk.cleanups
+            .iter()
+            .flatten()
+            .for_each(|x| f(Node::Stmt(*x)));
     }
 }
 
-/// Linker-side struct-id rebase helpers. Defined out of the
-/// `impl Ast` block so callers can also use them on raw type
-/// tags carried outside the AST (e.g. `FinishedFunction::param_tys`,
-/// `Symbol::type_`).
+/// A node of a function's tree.
+#[derive(Clone, Copy)]
+enum Node {
+    Stmt(StmtId),
+    Expr(ExprId),
+}
+
+/// [`Ast::reachable`]: whether each statement and expression is in the
+/// function's tree.
+pub(crate) struct Reachable {
+    pub stmts: Vec<bool>,
+    pub exprs: Vec<bool>,
+}
+
+/// The expressions a local initializer evaluates.
+fn init_children(init: &LocalInit, mut f: impl FnMut(ExprId)) {
+    match init {
+        LocalInit::Scalar(x) => f(*x),
+        LocalInit::Runtime { elements, .. } => {
+            for el in elements {
+                if let RuntimeInitValue::Expr(x) = el.value {
+                    f(x);
+                }
+            }
+        }
+        LocalInit::None | LocalInit::Aggregate { .. } | LocalInit::Fill { .. } => {}
+    }
+}
+
 /// Read the type tag off an expression node. Returns `None` for
-/// shapes that don't carry one (`Sizeof` is constant-evaluated
-/// and the walker doesn't peek into the result; intrinsics carry
-/// their own `ty`).
+/// shapes that don't carry one (intrinsics carry their own `ty`).
 pub(crate) fn expr_ty(e: &Expr) -> Option<i64> {
     match e {
         plain_ty_expr!(ty) => Some(*ty),
         Expr::Cast { to_ty, .. } => Some(*to_ty),
-        Expr::Sizeof(s) => Some(s.result_ty),
         // `sizeof <vla>` is a runtime `size_t`; c5 types it as `int`.
         Expr::VlaSizeof { .. } => Some(crate::c5::token::Ty::Int as i64),
         Expr::CompoundLiteral { ty, .. } => Some(*ty),
@@ -1506,23 +1661,6 @@ pub(crate) fn expr_ty(e: &Expr) -> Option<i64> {
         // An asm statement carries no value type.
         Expr::InlineAsm(_) => None,
     }
-}
-
-pub(crate) fn remap_struct_ty(ty: i64, remap: &[usize]) -> i64 {
-    use crate::c5::compiler::types::{STRUCT_BASE, STRUCT_STRIDE, UNSIGNED_BIT, strip_unsigned};
-    let unsigned = ty & UNSIGNED_BIT;
-    let stripped = strip_unsigned(ty);
-    if stripped < STRUCT_BASE {
-        return ty;
-    }
-    let old_id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
-    if old_id >= remap.len() {
-        return ty;
-    }
-    let new_id = remap[old_id] as i64;
-    let ptr_part = (stripped - STRUCT_BASE) % STRUCT_STRIDE;
-    let rebased = STRUCT_BASE + new_id * STRUCT_STRIDE + ptr_part;
-    rebased | unsigned
 }
 
 /// The expression variants whose type tag is a plain `ty` field, bound as
@@ -1562,42 +1700,6 @@ macro_rules! plain_ty_expr {
 }
 pub(crate) use plain_ty_expr;
 
-fn visit_expr_ty(expr: &mut Expr, f: &mut impl FnMut(&mut i64)) {
-    match expr {
-        plain_ty_expr!(ty) => f(ty),
-        Expr::VlaSizeof { .. } => {}
-        Expr::Cast { to_ty, .. } => f(to_ty),
-        Expr::CompoundLiteral { ty, init, .. } => {
-            f(ty);
-            if let LocalInit::Runtime { elements, .. } = init {
-                for e in elements {
-                    f(&mut e.ty);
-                }
-            }
-        }
-        Expr::Sizeof(_) => {}
-        // No `ty` field; `&&label` is always a `void *`.
-        Expr::LabelAddr(_) => {}
-        // No `ty` field; the operand expressions carry their own.
-        Expr::InlineAsm(_) => {}
-    }
-}
-
-fn visit_decl_ty(decl: &mut Decl, f: &mut impl FnMut(&mut i64)) {
-    match decl {
-        Decl::Local { ty, init, .. } => {
-            f(ty);
-            if let LocalInit::Runtime { elements, .. } = init {
-                for e in elements {
-                    f(&mut e.ty);
-                }
-            }
-        }
-        Decl::Vla { elem_ty, .. } => f(elem_ty),
-        Decl::StaticLocal { .. } => {}
-    }
-}
-
 impl crate::c5::layout::DataOffsets for FinishedFunction {
     fn remap_data_offsets(&mut self, r: &dyn crate::c5::layout::DataRemap) {
         let Self {
@@ -1617,6 +1719,7 @@ impl crate::c5::layout::DataOffsets for FinishedFunction {
             param_tys: _,
             param_arrival_tys: _,
             param_local_slots: _,
+            restrict_params: _,
             returns_struct: _,
             return_struct_size: _,
             return_ty: _,

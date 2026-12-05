@@ -1,8 +1,26 @@
 /* <arm_neon.h> the FEAT_I8MM vusdot, vsudot and their lane forms and the
  * matrix products vmmlaq and vusmmlaq, over seeded lanes with the extreme
  * bytes: the result bits hash to what AArch64 hardware with FEAT_I8MM
- * gives, which this unit needs. Elsewhere the unit is empty. */
+ * gives. A CPU without the feature, which the system reports, runs none of
+ * it; `ASSUME_FEAT_I8MM` skips the query for an emulator that implements
+ * the feature. Elsewhere the unit is empty. */
 #if defined(__aarch64__)
+#if defined(ASSUME_FEAT_I8MM)
+static int has_i8mm(void) { return 1; }
+#elif defined(__linux__)
+#include <sys/auxv.h>
+static int has_i8mm(void) { return (getauxval(AT_HWCAP2) & HWCAP2_I8MM) != 0; }
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+static int has_i8mm(void) {
+    int on = 0;
+    size_t len = sizeof on;
+    return sysctlbyname("hw.optional.arm.FEAT_I8MM", &on, &len, 0, 0) == 0 && on;
+}
+#elif defined(_WIN32)
+#include <windows.h>
+static int has_i8mm(void) { return IsProcessorFeaturePresent(PF_ARM_V82_I8MM_INSTRUCTIONS_AVAILABLE); }
+#endif
 #define EXPECTED 0xd4b0126f72db5861ull
 #include <arm_neon.h>
 #include <stdint.h>
@@ -51,6 +69,8 @@ static uint32x2_t u2(void) { uint32x2_t v; for (int i = 0; i < 2; i++) v[i] = (u
 static uint8x16_t u8v(void) { uint8x16_t v; for (int i = 0; i < 16; i++) { uint64_t r = rnd(); v[i] = (r & 7) == 0 ? 0x80 : (r & 7) == 1 ? 0xff : (uint8_t)(r >> 8); } return v; }
 static uint32x4_t u32v(void) { uint32x4_t v; for (int i = 0; i < 4; i++) v[i] = (uint32_t)rnd(); return v; }
 int main(void) {
+    if (!has_i8mm())
+        return 0;
     int n = 1000;
     for (int i = 0; i < n; i++) {
         uint8x16_t a = u8v(), b = u8v(); uint32x4_t r = u32v();

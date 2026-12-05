@@ -14,8 +14,8 @@ use super::super::token::Ty;
 use super::Compiler;
 use super::function::{ParamForm, ParsedParams};
 use super::types::{
-    VOL_LVL_MASK, VOLATILE_MASK, fn_type_spelling, format_signature, format_type, is_void_ty,
-    rebase_enum_placeholder, strip_object_const, strip_unsigned, unqualified_version_ty,
+    fn_type_spelling, format_signature, format_type, is_void_ty, rebase_enum_placeholder,
+    strip_object_const, strip_unsigned, unqualified_version_ty, volatile_levels, without_volatile,
 };
 
 /// A type as a declaration spelled it: the tag, and the enum tag it named
@@ -568,10 +568,10 @@ impl Compiler {
         } else {
             (unqualified_version_ty(a), unqualified_version_ty(b))
         };
-        if a & VOL_LVL_MASK != b & VOL_LVL_MASK {
+        if volatile_levels(a) != volatile_levels(b) {
             return false;
         }
-        let (a, b) = (a & !VOLATILE_MASK, b & !VOLATILE_MASK);
+        let (a, b) = (without_volatile(a), without_volatile(b));
         a == b || self.tags_compatible(a, b)
     }
 

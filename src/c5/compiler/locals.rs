@@ -18,7 +18,7 @@ use super::Compiler;
 use super::initializer::{DataStore, DesignatorRule, InitTarget};
 use super::types::{
     apply_qual_bits, is_float_ty, is_floating_scalar, is_long_double_ty, is_pointer_ty,
-    is_struct_value_ty, is_vector_ty, struct_id_of,
+    is_struct_value_ty, is_vector_ty, remove_ptr_level, struct_id_of,
 };
 
 /// Alignment facts a block-scope declarator carries into its storage
@@ -81,6 +81,7 @@ struct LocalDeclarator {
     is_static: bool,
     is_extern: bool,
     is_thread_local: bool,
+    is_constexpr: bool,
     /// A block-scope `extern` that rebinds the name for its scope: no
     /// file-scope object or function of the name is visible.
     convert_extern: bool,
@@ -101,7 +102,7 @@ impl Compiler {
     fn drain_pending_local_init(&mut self) -> super::super::ast::LocalInit {
         let scalar = self.pending_local_init_ast.take();
         let aggregate = self.pending_local_aggregate_ast.take();
-        let runtime_elements = core::mem::take(&mut self.pending_local_runtime_elements);
+        let runtime_elements = self.pending_local_runtime_elements.take();
         if let Some(e) = scalar {
             super::super::ast::LocalInit::Scalar(e)
         } else if !runtime_elements.is_empty() {
@@ -139,7 +140,7 @@ impl Compiler {
     ) -> (
         Option<super::super::ast::ExprId>,
         Option<super::super::ast::LocalInitPrelude>,
-        alloc::vec::Vec<super::super::ast::RuntimeInitElement>,
+        super::initializer::RuntimeInitStores,
     ) {
         (
             self.pending_local_init_ast.take(),
@@ -153,7 +154,7 @@ impl Compiler {
         saved: (
             Option<super::super::ast::ExprId>,
             Option<super::super::ast::LocalInitPrelude>,
-            alloc::vec::Vec<super::super::ast::RuntimeInitElement>,
+            super::initializer::RuntimeInitStores,
         ),
     ) {
         self.pending_local_init_ast = saved.0;
@@ -437,6 +438,7 @@ impl Compiler {
         let mut is_static = false;
         let mut is_extern = false;
         let mut is_thread_local = false;
+        let mut is_constexpr = false;
         let mut saw_specifier = false;
         let mut qual_bits: i64 = 0;
         self.pending.base_is_const = false;
@@ -446,6 +448,7 @@ impl Compiler {
             &mut is_static,
             &mut is_extern,
             &mut is_thread_local,
+            &mut is_constexpr,
             &mut qual_bits,
         )?;
         // C11 6.7.1: a block-scope thread-local has static storage duration.
@@ -465,8 +468,12 @@ impl Compiler {
             &mut is_static,
             &mut is_extern,
             &mut is_thread_local,
+            &mut is_constexpr,
             &mut qual_bits,
         )?;
+        if is_constexpr {
+            self.validate_constexpr_storage_classes(is_extern, is_thread_local, false)?;
+        }
         if is_thread_local && !is_extern {
             is_static = true;
         }
@@ -480,6 +487,7 @@ impl Compiler {
         self.check_atomic_base(qual_bits, base)?;
         let lbt = apply_qual_bits(base, qual_bits);
         self.check_atomic_type(lbt)?;
+        self.adopt_base_addr_space(lbt);
         let base_spelling = self.take_base_spelling();
         let base_enum_tag = self.pending.base_enum_tag.take();
         // A typedef-carried type alignment applies to every declarator of
@@ -510,6 +518,12 @@ impl Compiler {
             };
             let declarator_at = self.site();
             if let Some(fn_idx) = self.try_parse_block_fn_prototype(base, is_static)? {
+                if is_constexpr {
+                    return Err(self.compile_err(
+                        Code::INVALID_DECLARATION,
+                        "`constexpr` is not permitted on a block-scope function declaration",
+                    ));
+                }
                 if implicit_int {
                     let what = super::decl_base::ImplicitInt::Declarator(fn_idx);
                     self.report_implicit_int(what, declarator_at)?;
@@ -525,11 +539,14 @@ impl Compiler {
             let saved_vla = core::mem::replace(&mut self.pending.vla_allowed, true);
             // Filled by a declarator group holding its entity's own list.
             self.pending.fn_params = None;
-            let (loc_idx, ty, mut array_size, mut zero_len) = self.parse_declarator(lbt)?;
+            let (loc_idx, ty, mut array_size, mut zero_len) = self.parse_named_declarator(lbt)?;
             self.pending.vla_allowed = saved_vla;
             self.emit_vm_bound_stores(loc_idx, is_extern)?;
-            let (ty, array_size_vla) = self.vla_typed_object(ty, array_size)?;
+            let (mut ty, array_size_vla) = self.vla_typed_object(ty, array_size)?;
             array_size = array_size_vla;
+            if is_constexpr {
+                ty = super::types::add_object_const(ty);
+            }
             if implicit_int {
                 let what = super::decl_base::ImplicitInt::Declarator(loc_idx);
                 self.report_implicit_int(what, declarator_at)?;
@@ -685,6 +702,7 @@ impl Compiler {
                 is_static,
                 is_extern,
                 is_thread_local,
+                is_constexpr,
                 convert_extern,
                 uninitialized,
                 asm_reg,
@@ -786,10 +804,25 @@ impl Compiler {
             // fixed array rather than a VLA. Static storage plus a const
             // object type also makes the initializer the value for the
             // whole execution, as at file scope.
-            let object_const = self.declared_object_is_const(d.ty);
-            self.symbols[d.loc_idx].is_const_qualified =
-                object_const && d.array_size == 0 && super::types::is_integer_scalar_ty(d.ty);
+            let object_const = d.is_constexpr || self.declared_object_is_const(d.ty);
+            self.symbols[d.loc_idx].is_constexpr = d.is_constexpr;
+            self.symbols[d.loc_idx].is_const_qualified = object_const
+                && d.array_size == 0
+                && (super::types::is_integer_scalar_ty(d.ty)
+                    || (d.is_constexpr
+                        && (super::types::is_floating_scalar(d.ty)
+                            || super::types::is_pointer_ty(d.ty))));
             self.symbols[d.loc_idx].storage_is_const = object_const;
+            if d.is_constexpr {
+                let restrict_qual = d.base_spelling.base_restrict || d.base_spelling.outer_restrict;
+                self.validate_constexpr_object_type(d.ty, d.array_size, restrict_qual)?;
+                if self.lex.tk != Token::Assign {
+                    return Err(self.compile_err(
+                        Code::INVALID_DECLARATION,
+                        "`constexpr` object declaration requires an initializer",
+                    ));
+                }
+            }
             if let Some(a) = &d.decl_align {
                 self.apply_static_local_align(d.loc_idx, d.ty, a);
                 // Declared object alignment for `__alignof__` on the
@@ -805,7 +838,13 @@ impl Compiler {
                 false => SegKind::Bss,
             };
             self.static_duration_init += 1;
+            if d.is_constexpr {
+                self.constexpr_init += 1;
+            }
             let r = self.allocate_static_local(d.loc_idx, d.ty, d.array_size);
+            if d.is_constexpr {
+                self.constexpr_init -= 1;
+            }
             self.static_duration_init -= 1;
             r?;
             self.push_block_static_record(d.loc_idx, d.ty, initialized)?;
@@ -849,7 +888,27 @@ impl Compiler {
             // Unconditional write so a reused slot leaks no stale
             // value from an outer binding.
             self.symbols[d.loc_idx].const_object_value = None;
-            if self.declared_object_is_const(d.ty)
+            self.symbols[d.loc_idx].is_constexpr = d.is_constexpr;
+            self.symbols[d.loc_idx].constexpr_image_offset = None;
+            if d.is_constexpr {
+                let restrict_qual = d.base_spelling.base_restrict || d.base_spelling.outer_restrict;
+                self.validate_constexpr_object_type(d.ty, d.array_size, restrict_qual)?;
+                if self.lex.tk != Token::Assign {
+                    return Err(self.compile_err(
+                        Code::INVALID_DECLARATION,
+                        "`constexpr` object declaration requires an initializer",
+                    ));
+                }
+                if d.array_size == 0
+                    && !super::types::is_struct_value_ty(d.ty)
+                    && (super::types::is_integer_scalar_ty(d.ty)
+                        || super::types::is_floating_scalar(d.ty)
+                        || super::types::is_pointer_ty(d.ty))
+                {
+                    self.symbols[d.loc_idx].const_object_value =
+                        Some(self.fold_constexpr_local_scalar(d.ty)?);
+                }
+            } else if self.declared_object_is_const(d.ty)
                 && d.array_size == 0
                 && d.asm_reg.is_none()
                 && !super::types::is_volatile_ty(d.ty)
@@ -871,7 +930,46 @@ impl Compiler {
             // element initializer (an element that is a statement
             // expression), so keep the carriers reentrant.
             let saved = self.take_pending_local_carriers();
+            if d.is_constexpr {
+                self.constexpr_init += 1;
+            }
             let r = self.allocate_local_with_init(d.loc_idx, d.ty, d.array_size, d.zero_len, fill);
+            if d.is_constexpr {
+                self.constexpr_init -= 1;
+            }
+            let r = if r.is_ok()
+                && d.is_constexpr
+                && (d.array_size != 0 || super::types::is_struct_value_ty(d.ty))
+            {
+                if !self.pending_local_runtime_elements.is_empty() {
+                    Err(self.compile_err(
+                        Code::CONSTANT_EXPRESSION,
+                        "`constexpr` initializer must be a constant expression",
+                    ))
+                } else {
+                    match self.pending_local_aggregate_ast {
+                        Some(super::super::ast::LocalInitPrelude::Template {
+                            src_data_off,
+                            ..
+                        }) => {
+                            self.symbols[d.loc_idx].constexpr_image_offset =
+                                Some(src_data_off as usize);
+                        }
+                        Some(super::super::ast::LocalInitPrelude::Fill { byte, size_bytes }) => {
+                            let n = size_bytes as usize;
+                            let off = self.stage_template_bytes(n);
+                            if byte != 0 {
+                                self.data[off..off + n].fill(byte);
+                            }
+                            self.symbols[d.loc_idx].constexpr_image_offset = Some(off);
+                        }
+                        None => {}
+                    }
+                    Ok(())
+                }
+            } else {
+                r
+            };
             if r.is_ok() {
                 self.finalize_local_init(d.loc_idx);
             }
@@ -912,7 +1010,7 @@ impl Compiler {
         let conv = self.add_conv(base.named_conv(), self.pending.attrs.call_conv)?;
         let f = BlockFunction {
             ret: super::redeclaration::Spelled {
-                ty: ty.ty - Ty::Ptr as i64,
+                ty: remove_ptr_level(ty.ty),
                 ..ty
             },
             params: super::function::ParsedParams::of_type(base.params),
@@ -1070,6 +1168,7 @@ impl Compiler {
                 (sym.fn_type.conv, sym.fn_type.conv_named) = (conv, conv_named);
             }
             sym.is_noreturn |= self.pending.attrs.noreturn;
+            sym.is_returns_twice |= self.pending.attrs.returns_twice;
         }
         self.apply_symbol_attributes(ent)?;
         self.apply_dllimport(ent, Default::default())?;
@@ -1297,12 +1396,14 @@ impl Compiler {
         is_static: &mut bool,
         is_extern: &mut bool,
         is_thread_local: &mut bool,
+        is_constexpr: &mut bool,
         qual_bits: &mut i64,
     ) -> Result<bool, C5Error> {
         let mut saw = false;
         while self.lex.tk == Token::Extern
             || self.lex.tk == Token::Static
             || self.lex.tk == Token::ThreadLocal
+            || self.lex.tk == Token::Constexpr
             || self.lex.tk == Token::FuncSpec
             || self.lex.tk == Token::Noreturn
             || self.lex.tk == Token::TypeQual
@@ -1318,6 +1419,9 @@ impl Compiler {
             }
             if self.lex.tk == Token::ThreadLocal {
                 *is_thread_local = true;
+            }
+            if self.lex.tk == Token::Constexpr {
+                *is_constexpr = true;
             }
             if self.lex_is_register_storage() {
                 self.pending.saw_register_storage = true;
@@ -1408,6 +1512,7 @@ impl Compiler {
             type_align: src.type_align,
             is_const_qualified: src.is_const_qualified,
             const_object_value: src.const_object_value,
+            is_constexpr: src.is_constexpr,
             binding: crate::c5::symbol::BindingInfo {
                 decl_spelling: src.binding.decl_spelling,
                 decl_line: src.binding.decl_line,
@@ -1653,8 +1758,7 @@ impl Compiler {
     /// lexer so the caller re-parses the list from the `{`.
     pub(super) fn array_init_has_label_addr(&mut self) -> Result<bool, C5Error> {
         debug_assert!(self.lex.tk == '{');
-        let snap = self.lex.snapshot();
-        let data_snap = self.data.len();
+        let snap = self.mark_parse();
         self.next()?; // consume `{`
         let mut depth: i64 = 1;
         let mut found = false;
@@ -1671,7 +1775,7 @@ impl Compiler {
             self.operand_scan_advance(&mut scan);
             self.next()?;
         }
-        self.rewind_speculation(snap, data_snap);
+        self.rewind_parse(snap.clone());
         Ok(found)
     }
 
@@ -1719,7 +1823,7 @@ impl Compiler {
         // The array Ident decays to its base address; the index is the
         // element's byte offset, matching the walker's pre-scaled
         // `Expr::Index` convention.
-        let arr_ty = ty + Ty::Ptr as i64;
+        let arr_ty = self.ptr_level(ty);
         let mut assigns: alloc::vec::Vec<super::super::ast::ExprId> = alloc::vec::Vec::new();
         let mut i: i64 = 0;
         while self.lex.tk != '}' {
@@ -1955,7 +2059,6 @@ impl Compiler {
         self.uses_alloca_in_current_fn = true;
         self.ast_emit_vla_decl(super::super::ast::Decl::Vla {
             sym: loc_idx as u32,
-            elem_ty,
             elem_size,
             ptr_slot,
             size_slot,
@@ -2009,7 +2112,6 @@ impl Compiler {
         self.uses_alloca_in_current_fn = true;
         self.ast_emit_vla_decl(super::super::ast::Decl::Vla {
             sym: loc_idx as u32,
-            elem_ty: Ty::Char as i64,
             elem_size: 1,
             ptr_slot,
             size_slot,
@@ -2043,11 +2145,7 @@ impl Compiler {
         let items = self.lex.count_top_level_items_in_array() as i64;
         let bound = self.designated_array_count(items, 1, None)?.max(items);
         let span = inner_dims.iter().product::<i64>().max(1);
-        let cp = self.init_checkpoint();
-        let (literals, overruns) = (
-            self.next_compound_literal_id,
-            self.warned_string_overruns.clone(),
-        );
+        let cp = self.mark_parse();
         let measuring = core::mem::replace(&mut self.measuring_init, true);
         let scratch = self.data.len();
         let bytes = (bound * span) as usize * self.size_of_type(elem_ty);
@@ -2058,8 +2156,7 @@ impl Compiler {
             .next()
             .and_then(|()| self.collect_struct_array_entries(elem_ty, scratch as i64, &dims));
         self.measuring_init = measuring;
-        self.restore_init_checkpoint(cp);
-        (self.next_compound_literal_id, self.warned_string_overruns) = (literals, overruns);
+        self.rewind_parse(cp);
         Ok(reached.map_or(bound, |high| (high + span - 1) / span))
     }
 
@@ -2099,7 +2196,7 @@ impl Compiler {
     ) -> Result<Option<crate::c5::symbol::ConstObjectValue>, C5Error> {
         use super::const_expr::ConstVal;
         use crate::c5::symbol::ConstObjectValue;
-        let cp = self.init_checkpoint();
+        let cp = self.mark_parse();
         self.next()?; // `=`
         // C99 6.7.8p11: a scalar initializer may be brace-wrapped.
         let braced = self.lex.tk == '{';
@@ -2150,7 +2247,81 @@ impl Compiler {
             _ => None,
         };
         self.pending.const_expr_nonconst = false;
-        self.restore_init_checkpoint(cp);
+        self.rewind_parse(cp);
+        Ok(rec)
+    }
+
+    /// Fold a block-scope `constexpr` scalar initializer, enforcing C23
+    /// 6.7.10 constant-expression and representability constraints. Restores
+    /// the lexer checkpoint so the normal initializer path still emits the
+    /// automatic frame store.
+    fn fold_constexpr_local_scalar(
+        &mut self,
+        ty: i64,
+    ) -> Result<crate::c5::symbol::ConstObjectValue, C5Error> {
+        use crate::c5::symbol::ConstObjectValue;
+        let cp = self.mark_parse();
+        self.next()?; // `=`
+        let braced = self.lex.tk == '{';
+        if braced {
+            self.next()?;
+        }
+        let v = self.parse_const_expr_cond_val();
+        let val = match v {
+            Ok(val) => {
+                if braced {
+                    if self.lex.tk == ',' {
+                        self.next()?;
+                    }
+                    if self.lex.tk != '}' {
+                        self.rewind_parse(cp);
+                        return Err(self.compile_err(
+                            Code::CONSTANT_EXPRESSION,
+                            "`constexpr` scalar initializer must be a single constant expression",
+                        ));
+                    }
+                    self.next()?;
+                }
+                if self.lex.tk != ',' && self.lex.tk != ';' {
+                    self.rewind_parse(cp);
+                    return Err(self.compile_err(
+                        Code::CONSTANT_EXPRESSION,
+                        "`constexpr` initializer must be a constant expression",
+                    ));
+                }
+                val
+            }
+            Err(e) => {
+                self.rewind_parse(cp);
+                return Err(e);
+            }
+        };
+        if let Err(e) = self.check_constexpr_representable(&val, ty) {
+            self.rewind_parse(cp);
+            return Err(e);
+        }
+        let rec = if is_pointer_ty(ty) {
+            ConstObjectValue::Int(0)
+        } else if super::types::is_floating_scalar(ty) {
+            let f = val.as_float();
+            let f = if self.size_of_type(ty) == 4 {
+                f as f32 as f64
+            } else {
+                f
+            };
+            ConstObjectValue::FloatBits(f.to_bits())
+        } else {
+            let bytes = self.size_of_type(ty);
+            let is_bool = super::types::strip_unsigned(ty) == Ty::Bool as i64;
+            ConstObjectValue::Int(super::types::narrow_const_int(
+                bytes,
+                super::types::is_unsigned_ty(ty),
+                is_bool,
+                val.as_i128(),
+            ) as i64)
+        };
+        self.pending.const_expr_nonconst = false;
+        self.rewind_parse(cp);
         Ok(rec)
     }
 
@@ -2731,9 +2902,10 @@ impl Compiler {
             // decays to a pointer to its first element -- a row for a
             // multi-dimensional literal.
             value_ty = if inner_dims.is_empty() {
-                elem_ty + Ty::Ptr as i64
+                self.ptr_level(elem_ty)
             } else {
-                self.array_agg_type(elem_ty, inner_dims) + Ty::Ptr as i64
+                let rows = self.array_agg_type(elem_ty, inner_dims);
+                self.ptr_level(rows)
             };
         } else if self.is_traversable_aggregate_ty(t) {
             let sid = struct_id_of(t);
@@ -2886,8 +3058,9 @@ impl Compiler {
     /// stack frame entries stay aligned.
     pub(super) fn local_storage_slots(&self, ty: i64, array_size: i64) -> i64 {
         if array_size > 0 {
+            // The declarator bounded the product at `PTRDIFF_MAX`.
             let bytes = (self.size_of_type(ty) as i64) * array_size;
-            (bytes + 7) / 8
+            bytes / 8 + i64::from(bytes % 8 != 0)
         } else {
             self.slots_of_type(ty)
         }
@@ -2957,8 +3130,7 @@ impl Compiler {
     /// rather than from a staged template; a literal read by value stays
     /// on the constant path. The lexer position is unchanged on return.
     fn paren_opens_escaping_literal(&mut self, prev_was_amp: bool) -> Result<bool, C5Error> {
-        let snap = self.lex.snapshot();
-        let staged = self.data.len();
+        let snap = self.mark_parse();
         self.next()?;
         let mut escapes = false;
         if self.lex_is_type_start() {
@@ -2983,7 +3155,7 @@ impl Compiler {
             self.next()?;
             escapes = self.lex.tk == '{' && (prev_was_amp || array);
         }
-        self.rewind_speculation(snap, staged);
+        self.rewind_parse(snap.clone());
         Ok(escapes)
     }
 
@@ -2997,7 +3169,7 @@ impl Compiler {
     /// function call.
     pub(super) fn scan_array_init(&mut self) -> Result<(i64, bool), C5Error> {
         debug_assert!(self.lex.tk == '{');
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         self.next()?; // consume `{`
         let mut depth: i64 = 1;
         let mut needs_runtime = false;
@@ -3076,7 +3248,7 @@ impl Compiler {
             self.operand_scan_advance(&mut scan);
             self.next()?;
         }
-        self.restore_lex(snap);
+        self.rewind_parse(snap);
         Ok((count, needs_runtime))
     }
 
@@ -3156,6 +3328,7 @@ impl Compiler {
         self.next()?; // consume `{`
         let child = &dims[1..];
         let total: i64 = dims.iter().product();
+        self.restart_runtime_subobject(base, total * elem_size);
         // Flat element cursor; designators and entries move it the same
         // way as in `collect_array_initializer`.
         let mut cursor: i64 = 0;
@@ -3298,16 +3471,15 @@ impl Compiler {
         ty: i64,
     ) {
         for k in 1..=extra {
-            self.pending_local_runtime_elements
-                .push(super::super::ast::RuntimeInitElement {
-                    offset: src_off + k * span,
-                    value: super::super::ast::RuntimeInitValue::Copy {
-                        src_off,
-                        bytes: span,
-                    },
-                    ty,
-                    bitfield: None,
-                });
+            self.stage_runtime_store(super::super::ast::RuntimeInitElement {
+                offset: src_off + k * span,
+                value: super::super::ast::RuntimeInitValue::Copy {
+                    src_off,
+                    bytes: span,
+                },
+                ty,
+                bitfield: None,
+            });
         }
     }
 
@@ -3362,7 +3534,7 @@ impl Compiler {
     /// access through a dot or arrow that is not a designator.
     pub(super) fn struct_init_needs_runtime(&mut self) -> Result<bool, C5Error> {
         debug_assert!(self.lex.tk == '{');
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         self.next()?; // consume `{`
         let mut depth: i64 = 1;
         let mut needs_runtime = false;
@@ -3462,7 +3634,7 @@ impl Compiler {
             prev_was_amp = self.lex.tk == Token::AndOp;
             self.next()?;
         }
-        self.restore_lex(snap);
+        self.rewind_parse(snap);
         Ok(needs_runtime)
     }
 }

@@ -68,9 +68,26 @@ pub(super) enum LabelBranch {
     B,
     Bl,
     BCond(u8),
-    Cb { nz: bool, rt: u8, is64: bool },
-    Tb { nz: bool, rt: u8, bit: u8 },
-    Adr { rd: u8 },
+    Cb {
+        nz: bool,
+        rt: u8,
+        is64: bool,
+    },
+    Tb {
+        nz: bool,
+        rt: u8,
+        bit: u8,
+    },
+    Adr {
+        rd: u8,
+    },
+    /// LDR (literal): the word with its register, the 19-bit word offset
+    /// clear.
+    Literal {
+        word: u32,
+        rt: super::table::Opnd,
+        mnem: &'static str,
+    },
 }
 
 /// Encode a resolved label branch; `delta` is the byte displacement
@@ -140,6 +157,15 @@ pub(super) fn label_branch_word(
                 true => super::encode::enc_tbnz(Reg(rt), bit, words),
             }
         }
+        LabelBranch::Literal { word, rt, mnem } => {
+            if !fits(19) {
+                return Err(String::from(
+                    "aarch64 inline asm: literal load target out of range",
+                ));
+            }
+            let field = (words as u32 & 0x7_FFFF) << 5;
+            insn!(word | field, mnem, [text::Op::T(rt), text::target(5, 19)])
+        }
         LabelBranch::Adr { .. } => {
             return Err(String::from(
                 "aarch64 inline asm: adr is not a branch encoding",
@@ -149,7 +175,8 @@ pub(super) fn label_branch_word(
 }
 
 /// Classify a label-branch instruction (`b` / `b.cond` / `cbz` / `cbnz`
-/// / `tbz` / `tbnz` / `adr` with a local label, `.` or `%l[...]` target).
+/// / `tbz` / `tbnz` / `adr` / a literal load with a local label, `.` or
+/// `%l[...]` target).
 /// Register and bit operands go through `conv`, the table encoder's
 /// converter, so the main stream and the replacement region admit the
 /// same forms.
@@ -163,6 +190,17 @@ fn build_label_branch(
     Ok(match insn.mnemonic.as_str() {
         "b" if insn.operands.len() == 1 => LabelBranch::B,
         "bl" if insn.operands.len() == 1 => LabelBranch::Bl,
+        "ldr" | "ldrsw" | "prfm" if insn.operands.len() == 2 => {
+            let shape = concrete_reg_shape(&insn.operands[0], conv);
+            let (word, _) = a64_ldr_literal_word(&insn.mnemonic, &shape).ok_or_else(|| {
+                String::from("aarch64 inline asm: `ldr` literal needs a register destination")
+            })?;
+            LabelBranch::Literal {
+                word,
+                rt: conv(&insn.operands[0])?,
+                mnem: ldst_mnemonic(&insn.mnemonic),
+            }
+        }
         "cbz" | "cbnz" if insn.operands.len() == 2 => match conv(&insn.operands[0])? {
             Opnd::Reg { num: rt, is64, .. } => LabelBranch::Cb {
                 nz: insn.mnemonic == "cbnz",
@@ -221,7 +259,8 @@ fn build_label_branch(
                 Some(c) => LabelBranch::BCond(c),
                 None => {
                     return Err(String::from(
-                        "aarch64 inline asm: label branch must be b/b.cond/cbz/cbnz",
+                        "aarch64 inline asm: a label target belongs to b, bl, b.cond, cbz, \
+                         cbnz, tbz, tbnz, adr or a literal load",
                     ));
                 }
             }
@@ -338,8 +377,8 @@ fn encode_deferred_asm_region(
                 map_state = crate::c5::asm::step_map_state(item, map_state, true);
                 continue;
             }
-            let class =
-                crate::c5::asm::data_directive_class(&insn.mnemonic).unwrap_or(MapClass::Code);
+            let class = crate::c5::asm::data_directive_class(&insn.mnemonic, true)
+                .unwrap_or(MapClass::Code);
             if class == MapClass::Code {
                 a64_align_asm_stream(&mut bytes, &mut data_ranges, &mut map_state);
             }
@@ -599,9 +638,9 @@ impl AsmOperands<'_> {
         self.asm.operands.get(idx as usize).map(|o| o.constraint)
     }
 
-    /// The GNU-as macro pass substitutes each operand reference with its
+    /// The assembler macro pass substitutes each operand reference with its
     /// register name -- the register the capture and write-back use.
-    fn gas_subst(&self, tok: &str) -> Option<alloc::string::String> {
+    fn macro_subst(&self, tok: &str) -> Option<alloc::string::String> {
         use super::super::ir::AsmConstraint;
         let body = tok.strip_prefix('%')?;
         let (force, digits) = match body.as_bytes().first()? {
@@ -622,15 +661,11 @@ impl AsmOperands<'_> {
         ) {
             return Some(alloc::format!("[x{r}]"));
         }
-        let wide = self
-            .asm
-            .operands
-            .get(idx as usize)
-            .map(|o| o.width >= 8)
-            .unwrap_or(true);
+        // With no modifier a general register prints as its `x` view, whatever
+        // the operand's width, as GCC's AArch64 operand modifiers specify.
         Some(alloc::format!(
             "{}{}",
-            if force.unwrap_or(wide) { 'x' } else { 'w' },
+            if force.unwrap_or(true) { 'x' } else { 'w' },
             r
         ))
     }
@@ -684,7 +719,7 @@ impl AsmOperands<'_> {
             },
             _ => Opnd::Reg {
                 num: r,
-                is64: is64.unwrap_or(self.asm.operands[idx as usize].width >= 8),
+                is64: is64.unwrap_or(true),
                 sp: false,
             },
         })
@@ -867,9 +902,12 @@ impl AsmOperands<'_> {
     /// A symbol name with its operand references substituted, which is what
     /// makes `helper_%c0` name `helper_4`.
     fn symbol_name(&self, name: &str) -> Result<alloc::string::String, alloc::string::String> {
-        crate::c5::asm::resolve_asm_symbol_target(name, &crate::c5::asm::A64_SYMBOL_SUBST, &|i| {
-            self.const_of(i)
-        })
+        let resolved = crate::c5::asm::resolve_asm_symbol_target(
+            name,
+            &crate::c5::asm::A64_SYMBOL_SUBST,
+            &|i| self.const_of(i),
+        )?;
+        Ok(crate::c5::asm::parse_asm_symbol(&resolved).unwrap_or(resolved))
     }
 }
 
@@ -1563,7 +1601,7 @@ fn emit_bound_loads(
 /// The template text after the passes that run before the operands are
 /// substituted: comments stripped, and `%=` expanded once so the code text
 /// and any `.pushsection` content share one instance number. The `.if`
-/// conditionals are the GNU-as pass's, which values them once the operands
+/// conditionals are the macro pass's, which values them once the operands
 /// are registers and the template's `.equ` symbols are defined.
 fn template_text(
     asm: &super::super::ir::AsmBlock,
@@ -1684,8 +1722,8 @@ impl<'a> TemplateStream<'a> {
             }
             // Every item but a data directive lays down instructions (raw bytes
             // the parser encoded, `.inst`, an assembled mnemonic).
-            let class =
-                crate::c5::asm::data_directive_class(&insn.mnemonic).unwrap_or(MapClass::Code);
+            let class = crate::c5::asm::data_directive_class(&insn.mnemonic, true)
+                .unwrap_or(MapClass::Code);
             if class == MapClass::Code {
                 a64_align_asm_stream(out.code, out.text_data_ranges, &mut self.map_state);
             }
@@ -1700,7 +1738,7 @@ impl<'a> TemplateStream<'a> {
                 );
                 continue;
             }
-            if let Some(w) = crate::c5::asm::data_directive_width(&insn.mnemonic) {
+            if let Some(w) = crate::c5::asm::data_directive_width(&insn.mnemonic, true) {
                 self.encode_data_directive(insn, w, class, ops, out)?;
                 continue;
             }
@@ -1773,8 +1811,6 @@ impl<'a> TemplateStream<'a> {
     ) -> Result<(), alloc::string::String> {
         use super::super::map_syms::MapClass;
         use super::asm::AsmOpndA64;
-        // `.word` is target-dependent: 4 bytes on AArch64.
-        let w = if insn.mnemonic == ".word" { 4 } else { w };
         if class == MapClass::Data {
             out.text_data_ranges
                 .push((out.code.len(), w * insn.operands.len()));
@@ -2154,6 +2190,16 @@ fn encode_sym_operand(
             "aarch64 inline asm: operand expression `{expr}` needs a section layout"
         ));
     };
+    // COFF has no GOT and no relocation that addresses one; clang refuses
+    // the operand for a COFF target too.
+    use crate::c5::asm::AsmRelocKind as K;
+    if syms.format == crate::c5::codegen::BinaryFormat::Pe
+        && matches!(kind, K::A64GotPage21 | K::A64GotLo12)
+    {
+        return Err(alloc::format!(
+            "aarch64 inline asm: `{name}` is addressed through a GOT, which a COFF object has no relocation for"
+        ));
+    }
     let name = crate::c5::asm::asm_symbol_name(syms.format, &name).into_owned();
     let target = match syms.data_sym_offsets.get(name.as_str()) {
         Some(&off) if !kind.names_own_symbol() => {
@@ -2479,7 +2525,7 @@ fn lower_inline_asm(
     let bound = super::frame::asm_binds_directly(func, asm, args, frame.fixed_regs)
         .then(|| bind_operands(asm, args, func, alloc, frame, &outs))
         .transpose()?;
-    // The GNU-as macro pass substitutes each reference with its register.
+    // The assembler macro pass substitutes each reference with its register.
     let ops = AsmOperands {
         asm,
         args,
@@ -2490,13 +2536,18 @@ fn lower_inline_asm(
         },
         outs,
     };
-    let gas = crate::c5::asm::expand_asm_gas_macros(&text, 4, &|tok| ops.gas_subst(tok))?;
+    let subst = |tok: &str| ops.macro_subst(tok);
+    let subst: Option<crate::c5::asm::OperandSubst<'_>> = (!asm.basic).then_some(&subst);
+    let quoted = subst.and_then(|s| crate::c5::asm::subst_quoted_operands(&text, s));
+    let text = quoted.unwrap_or(text);
+    let expansion = crate::c5::asm::expand_asm_macros(&text, 4, subst)?;
     (out.asm_warnings).extend(
-        gas.warnings
+        expansion
+            .warnings
             .into_iter()
             .map(|w| (site, crate::c5::diag::Code::ASM_WARNING, w)),
     );
-    let text = gas.text.as_deref().unwrap_or(&text);
+    let text = expansion.text.as_deref().unwrap_or(&text);
     // The section blocks and the deferred region look a numeric label up by
     // number, so a label defined twice (two chained replacement sequences)
     // is numbered apart by position first.
@@ -2636,6 +2687,7 @@ fn concrete_opnd(o: &super::asm::AsmOpndA64) -> Option<super::table::Opnd> {
         AsmOpndA64::Imm(v) => Opnd::Imm(v),
         AsmOpndA64::FpImm(v) => Opnd::FpImm(v),
         AsmOpndA64::Lsl(s) => Opnd::Lsl(s),
+        AsmOpndA64::Msl(s) => Opnd::Msl(s),
         AsmOpndA64::Shift { kind, amount } => Opnd::Shift { kind, amount },
         AsmOpndA64::Extend { option, amount } => Opnd::Extend { option, amount },
         AsmOpndA64::SysReg(f) => Opnd::SysReg(f),
@@ -3242,7 +3294,7 @@ fn encode_a64_sym_insn(
             )))
         }
         // `ldr Rt, sym` / `ldrsw Xt, sym`: a PC-relative literal load.
-        "ldr" | "ldrsw" if insn.operands.len() == 2 => {
+        "ldr" | "ldrsw" | "prfm" if insn.operands.len() == 2 => {
             let rt = concrete_reg_shape(&insn.operands[0], conv);
             let (word, _) = a64_ldr_literal_word(&insn.mnemonic, &rt).ok_or_else(|| {
                 alloc::string::String::from(
@@ -3278,6 +3330,7 @@ fn a64_label_branch_reloc(
         }
         LabelBranch::Tb { .. } => (label_branch_word(kind, 0)?, K::A64Tstbr14),
         LabelBranch::Adr { rd } => (super::encode::enc_adr(super::Reg(rd), 0), K::A64Adr21),
+        LabelBranch::Literal { .. } => (label_branch_word(kind, 0)?, K::A64LdrLit19),
     })
 }
 
@@ -3434,6 +3487,9 @@ fn a64_ldr_literal_word(mnem: &str, rt: &super::asm::AsmOpndA64) -> Option<(u32,
         ("ldr", &O::VReg { num, is_d: false }) => (0x1C00_0000 | num as u32, 4),
         ("ldr", &O::VReg { num, is_d: true }) => (0x5C00_0000 | num as u32, 8),
         ("ldr", &O::QReg(num)) => (0x9C00_0000 | num as u32, 16),
+        // PRFM (literal): the prefetch operation in the Rt field; it reads no
+        // bytes into a register.
+        ("prfm", &O::Imm(op @ 0..=31)) => (0xD800_0000 | op as u32, 0),
         _ => return None,
     })
 }
@@ -3450,6 +3506,7 @@ fn ldst_mnemonic(mnem: &str) -> &'static str {
         "strh" => "strh",
         "ldrsh" => "ldrsh",
         "ldrsw" => "ldrsw",
+        "prfm" => "prfm",
         "str" => "str",
         _ => "ldr",
     }

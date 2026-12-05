@@ -28,15 +28,42 @@ Disassembly of section .text:
 <main>:
                	subq	$0x88, %rsp
                	xorl	%eax, %eax
-               	imulq	$0x7, %rax, %rcx
-               	incq	%rcx
-               	andq	$0xff, %rcx
-               	movb	%cl, (%rsp,%rax)
-               	imulq	$0xd, %rax, %rcx
+               	imulq	$0x7, %rax, %rdx
+               	incq	%rdx
+               	andq	$0xff, %rdx
+               	movb	%dl, (%rsp,%rax)
+               	imulq	$0xd, %rax, %rsi
+               	addq	$0x5, %rsi
+               	andq	$0xff, %rsi
+               	movb	%sil, 0x40(%rsp,%rax)
+               	leaq	0x1(%rax), %rsi
+               	imulq	$0x7, %rsi, %rdi
+               	incq	%rdi
+               	andq	$0xff, %rdi
+               	movb	%dil, 0x1(%rsp,%rax)
+               	imulq	$0xd, %rsi, %rsi
+               	addq	$0x5, %rsi
+               	andq	$0xff, %rsi
+               	movb	%sil, 0x41(%rsp,%rax)
+               	leaq	0x2(%rax), %rsi
+               	imulq	$0x7, %rsi, %rdi
+               	incq	%rdi
+               	andq	$0xff, %rdi
+               	movb	%dil, 0x2(%rsp,%rax)
+               	imulq	$0xd, %rsi, %rsi
+               	addq	$0x5, %rsi
+               	andq	$0xff, %rsi
+               	movb	%sil, 0x42(%rsp,%rax)
+               	leaq	0x3(%rax), %rsi
+               	imulq	$0x7, %rsi, %rdi
+               	incq	%rdi
+               	andq	$0xff, %rdi
+               	movb	%dil, 0x3(%rsp,%rax)
+               	imulq	$0xd, %rsi, %rcx
                	addq	$0x5, %rcx
                	andq	$0xff, %rcx
-               	movb	%cl, 0x40(%rsp,%rax)
-               	incq	%rax
+               	movb	%cl, 0x43(%rsp,%rax)
+               	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jb	<addr>
                	movq	0x40(%rsp), %rax

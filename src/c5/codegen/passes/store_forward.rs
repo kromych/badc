@@ -67,40 +67,14 @@
 //! nor seeds on either discipline.
 
 use super::value_range;
-use crate::c5::codegen::ssa::alias::{Access, Alias};
-use crate::c5::codegen::ssa::mem2reg::address_free_slots;
+use crate::c5::codegen::ssa::alias::{Access, Alias, Term};
+use crate::c5::codegen::ssa::mem2reg::{Preds, address_free_slots};
+use crate::c5::ir::CallOperands;
 use crate::c5::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind, ValueId,
 };
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
-
-/// Access width in bytes for a load kind.
-fn load_width(kind: LoadKind) -> u8 {
-    match kind {
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
-
-/// Access width in bytes for a store kind.
-fn store_width(kind: StoreKind) -> u8 {
-    match kind {
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I16 => 2,
-        StoreKind::I8 => 1,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
 
 /// True for the integer store kinds the pass forwards from. Floating
 /// stores still clear aliasing entries but never seed a forward, so an
@@ -122,11 +96,7 @@ fn store_origin(func: &FunctionSsa, kind: StoreKind, value: ValueId) -> Option<O
     };
     let fp = crate::c5::codegen::ssa::reg_alloc::produces_fp_result(inst);
     // A single-precision value is not the double a load reads back.
-    let single = func
-        .f32_values
-        .get(value as usize)
-        .copied()
-        .unwrap_or(false);
+    let single = func.is_f32(value);
     let double = fp && !single && !matches!(inst, Inst::Imm(_));
     let vector = match kind {
         // An integer store of an FP register's value writes its bits: an
@@ -172,7 +142,7 @@ const MAX_FORWARD_DISTANCE: u32 = 16;
 /// block's count, whatever lies between the two in the instruction arena
 /// (a spliced body is appended to it). Returns a closure over a position
 /// per instruction so each query is O(1).
-fn emitted_span(func: &FunctionSsa, preds: &[Vec<BlockId>]) -> impl Fn(u32, usize) -> u32 + use<> {
+fn emitted_span(func: &FunctionSsa, preds: &Preds) -> impl Fn(u32, usize) -> u32 + use<> {
     let mut used = alloc::vec![false; func.insts.len()];
     let mut mark = |v: ValueId| {
         if let Some(u) = used.get_mut(v as usize) {
@@ -188,7 +158,7 @@ fn emitted_span(func: &FunctionSsa, preds: &[Vec<BlockId>]) -> impl Fn(u32, usiz
     let mut at: Vec<u32> = alloc::vec![0; func.insts.len()];
     let mut ends: Vec<u32> = Vec::with_capacity(func.blocks.len());
     for (b, block) in func.blocks.iter().enumerate() {
-        let mut n = match preds.get(b).map(Vec::as_slice) {
+        let mut n = match preds.get(b) {
             Some(&[p]) if (p as usize) < b => ends[p as usize],
             _ => 0,
         };
@@ -227,6 +197,160 @@ struct Entry {
     /// load kind's extension; `None` for a store-origin entry, whose
     /// value is the raw stored register.
     load_kind: Option<LoadKind>,
+}
+
+/// A pointer entry's place: its address, displacement and width.
+type Place = (ValueId, i32, u8);
+/// The terms of an address form (`Access::terms`).
+type Terms = alloc::rc::Rc<[(Term, i64)]>;
+/// An entry with its address form's terms and constant, when it has one.
+type Held = (Entry, Option<(Terms, i64)>);
+
+/// The pointer entries of a block. A location has one entry, found by its
+/// place. A store drops what it may write: the entries of its address are
+/// ordered by the bytes they name, and the entries whose address form has
+/// the store's terms by the form's constant, so the store examines those
+/// its bytes can overlap and the entries of other forms, not every entry.
+#[derive(Clone, Default)]
+struct PtrTable {
+    by_addr: hashbrown::HashMap<ValueId, BTreeMap<(i32, u8), Held>>,
+    /// The places of the entries with an address form, by its terms and
+    /// then its constant.
+    by_form: BTreeMap<Terms, BTreeSet<(i64, Place)>>,
+    /// The places of the entries without one.
+    formless: BTreeSet<Place>,
+}
+
+impl PtrTable {
+    fn find(&self, addr: ValueId, disp: i32, width: u8) -> Option<Entry> {
+        Some(self.by_addr.get(&addr)?.get(&(disp, width))?.0)
+    }
+
+    /// The entries at `addr` with displacement `disp`, of any width.
+    fn at(&self, addr: ValueId, disp: i32) -> impl Iterator<Item = &Entry> {
+        (self.by_addr.get(&addr).into_iter())
+            .flat_map(move |m| m.range((disp, 0)..=(disp, u8::MAX)))
+            .map(|(_, held)| &held.0)
+    }
+
+    /// Hold `e`, which `access` reads or writes, for its location, in place
+    /// of what was held for it.
+    fn record(&mut self, e: Entry, access: Option<&Access>) {
+        let place = (e.addr, e.disp, e.width);
+        self.remove(place);
+        let form = access.map(|a| {
+            let terms = match self.by_form.get_key_value(a.terms()) {
+                Some((terms, _)) => terms.clone(),
+                None => Terms::from(a.terms()),
+            };
+            (self.by_form.entry(terms.clone()).or_default()).insert((a.constant(), place));
+            (terms, a.constant())
+        });
+        if form.is_none() {
+            self.formless.insert(place);
+        }
+        (self.by_addr.entry(e.addr).or_default()).insert((e.disp, e.width), (e, form));
+    }
+
+    fn remove(&mut self, place: Place) {
+        let Some(held) = self.by_addr.get_mut(&place.0) else {
+            return;
+        };
+        let Some((_, form)) = held.remove(&(place.1, place.2)) else {
+            return;
+        };
+        if held.is_empty() {
+            self.by_addr.remove(&place.0);
+        }
+        match form {
+            Some((terms, c)) => {
+                if let Some(group) = self.by_form.get_mut(&terms) {
+                    group.remove(&(c, place));
+                    if group.is_empty() {
+                        self.by_form.remove(&terms);
+                    }
+                }
+            }
+            None => {
+                self.formless.remove(&place);
+            }
+        }
+    }
+
+    /// Drop what a store of `width` bytes at `addr + disp` may write. An
+    /// entry stays when it names other bytes of `addr`, or when `apart`,
+    /// which is asked only of an entry with an address form, says the
+    /// store, whose access is `written`, cannot reach it. An entry whose
+    /// form has the store's terms is apart unless its constant is within a
+    /// width of the store's, modulo 2^64 (`Alias::disjoint`).
+    fn kill(
+        &mut self,
+        (addr, disp, width): Place,
+        written: Option<&Access>,
+        mut apart: impl FnMut(&Entry) -> bool,
+    ) {
+        let other_bytes = |p: Place| p.0 == addr && !overlaps(p.1, p.2, disp, width);
+        let mut gone: Vec<Place> = Vec::new();
+        let Some(s) = written else {
+            for (&a, held) in &self.by_addr {
+                gone.extend(
+                    (held.keys())
+                        .map(|&(d, w)| (a, d, w))
+                        .filter(|&p| !other_bytes(p)),
+                );
+            }
+            for p in gone {
+                self.remove(p);
+            }
+            return;
+        };
+        gone.extend(self.formless.iter().copied().filter(|&p| !other_bytes(p)));
+        // The entries `apart` is asked of.
+        let mut asked: Vec<Place> = Vec::new();
+        for (terms, group) in &self.by_form {
+            if **terms != *s.terms() {
+                asked.extend(group.iter().map(|&(_, p)| p));
+                continue;
+            }
+            // An entry is at most 255 bytes wide.
+            let lo = s.constant().wrapping_sub(i64::from(u8::MAX));
+            let hi = s.constant().wrapping_add(s.width() as i64);
+            let (first, last) = ((0, i32::MIN, 0), (ValueId::MAX, i32::MAX, u8::MAX));
+            if lo <= hi {
+                asked.extend(group.range((lo, first)..=(hi, last)).map(|&(_, p)| p));
+            } else {
+                asked.extend(group.range((lo, first)..).map(|&(_, p)| p));
+                asked.extend(group.range(..=(hi, last)).map(|&(_, p)| p));
+            }
+        }
+        for p in asked {
+            if !other_bytes(p) && !apart(&self.by_addr[&p.0][&(p.1, p.2)].0) {
+                gone.push(p);
+            }
+        }
+        // The rule, asked of every entry.
+        #[cfg(debug_assertions)]
+        {
+            let mut all: BTreeSet<Place> = BTreeSet::new();
+            for (&a, held) in &self.by_addr {
+                for (&(d, w), (e, form)) in held {
+                    if !other_bytes((a, d, w)) && !(form.is_some() && apart(e)) {
+                        all.insert((a, d, w));
+                    }
+                }
+            }
+            debug_assert_eq!(all, gone.iter().copied().collect::<BTreeSet<Place>>());
+        }
+        for p in gone {
+            self.remove(p);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.by_addr.clear();
+        self.by_form.clear();
+        self.formless.clear();
+    }
 }
 
 /// A known-available frame-slot value within the current extended block: the
@@ -300,10 +424,11 @@ fn reuse(origin: Option<LoadKind>, kind: LoadKind) -> Option<Reuse> {
 fn forwardable_slots(func: &FunctionSsa) -> BTreeSet<i64> {
     let mut slots = address_free_slots(func);
     for inst in &func.insts {
-        if let Inst::Call { ret_slot_local, .. }
-        | Inst::CallIndirect { ret_slot_local, .. }
-        | Inst::CallExt { ret_slot_local, .. } = inst
+        if let Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. } = inst
         {
+            let CallOperands { ret_slot_local, .. } = &**call;
             slots.remove(ret_slot_local);
         }
     }
@@ -370,7 +495,7 @@ fn take(
             false
         }
         Some(Reuse::Masked) => {
-            let rhs_imm = (1i64 << (8 * load_width(kind))) - 1;
+            let rhs_imm = (1i64 << (8 * kind.bytes())) - 1;
             rewrites.push((
                 i,
                 Inst::BinopI {
@@ -425,6 +550,59 @@ fn store_bits_directly(func: &mut FunctionSsa) {
     }
 }
 
+// Exit states copied on this thread, for a test of what a line of blocks
+// costs.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static STATE_COPIES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// Per block, the blocks yet to start from what it ends with: those it
+/// alone reaches, so it dominates them and no other path enters.
+struct Heirs(Vec<u32>);
+
+impl Heirs {
+    fn new(preds: &Preds) -> Self {
+        let mut left = alloc::vec![0u32; preds.len()];
+        for (b, p) in preds.iter().enumerate() {
+            if let [p] = p
+                && *p as usize != b
+            {
+                left[*p as usize] += 1;
+            }
+        }
+        Heirs(left)
+    }
+
+    /// What block `b` starts with: its one predecessor's exit state, taken
+    /// by the last block to start from it and copied by the others, so a
+    /// line of blocks hands one state along.
+    fn start<T: Clone + Default>(&mut self, exits: &mut [Option<T>], preds: &Preds, b: usize) -> T {
+        let [p] = &preds[b] else {
+            return T::default();
+        };
+        let p = *p as usize;
+        if p == b {
+            return T::default();
+        }
+        self.0[p] -= 1;
+        let state = match self.0[p] {
+            0 => exits[p].take(),
+            _ => {
+                #[cfg(test)]
+                STATE_COPIES.with(|c| c.set(c.get() + 1));
+                exits[p].clone()
+            }
+        };
+        state.unwrap_or_default()
+    }
+
+    /// Whether a block is yet to start from `b`'s exit state.
+    fn awaited(&self, b: usize) -> bool {
+        self.0[b] != 0
+    }
+}
+
 pub(crate) fn run(funcs: &mut [FunctionSsa], objects: &[(i64, i64)]) {
     // A `__try` region's stores are the handler's to read.
     for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
@@ -472,14 +650,13 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 .fits(kind);
         (kind, fit)
     };
-    type Tables = (Vec<Entry>, Vec<IndexedEntry>, Vec<SlotEntry>, Vec<Copied>);
+    type Tables = (PtrTable, Vec<IndexedEntry>, Vec<SlotEntry>, Vec<Copied>);
     let mut exits: Vec<Option<Tables>> = alloc::vec![None; func.blocks.len()];
+    let mut heirs = Heirs::new(&preds);
     for b in 0..func.blocks.len() {
         let range = func.blocks[b].inst_range.clone();
-        let (mut table, mut indexed, mut slot_table, mut copies) = match preds[b].as_slice() {
-            [p] if *p as usize != b => exits[*p as usize].clone().unwrap_or_default(),
-            _ => Default::default(),
-        };
+        let (mut table, mut indexed, mut slot_table, mut copies) =
+            heirs.start(&mut exits, &preds, b);
         for idx in range {
             let i = idx as usize;
             if i >= func.insts.len() {
@@ -494,89 +671,14 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 func.insts[i] = load;
                 any = true;
             }
-            // A copy whose source bytes one store wrote whole -- through
-            // the source address, or into the frame slot it names -- stores
-            // that value at the destination. The copy's value, the
-            // destination address, is the destination's.
-            let whole = |kind: StoreKind, src_idx: u32| {
-                kind != StoreKind::F80 && span(src_idx, i) <= MAX_FORWARD_DISTANCE
-            };
-            if let Inst::Mcpy {
-                dst,
-                src,
-                size,
-                align,
-            } = func.insts[i]
-                && let Some((value, kind)) = table
-                    .iter()
-                    .find_map(|e| {
-                        let Inst::Store {
-                            addr, value, kind, ..
-                        } = func.insts[e.src_idx as usize]
-                        else {
-                            return None;
-                        };
-                        (e.addr == src
-                            && addr == src
-                            && e.disp == 0
-                            && value == e.value
-                            && i64::from(store_width(kind)) == size
-                            && whole(kind, e.src_idx))
-                        .then_some((value, kind))
-                    })
-                    .or_else(|| {
-                        let at = slot_bytes(func, src, 0)?;
-                        slot_table.iter().find_map(|e| {
-                            let Inst::StoreLocal { value, kind, .. } =
-                                func.insts[e.src_idx as usize]
-                            else {
-                                return None;
-                            };
-                            (e.off * 8 + i64::from(e.disp) == at
-                                && value == e.value
-                                && i64::from(store_width(kind)) == size
-                                && whole(kind, e.src_idx))
-                            .then_some((value, kind))
-                        })
-                    })
-            {
-                func.insts[i] = Inst::Store {
-                    addr: dst,
-                    disp: 0,
-                    value,
-                    kind,
-                    volatile: false,
-                    align: if i64::from(align) >= size {
-                        0
-                    } else {
-                        align as u8
-                    },
-                    pc_rel: false,
-                };
+            if let Some(dst) = copy_as_store(func, i, (&table, &slot_table), &span) {
                 redirect[i] = Some(dst);
                 any = true;
             }
             if writes_memory(&func.insts[i]) {
                 copies.clear();
             }
-            if let Inst::Mcpy {
-                dst,
-                src,
-                size,
-                align,
-            } = func.insts[i]
-                && let (base, at) = base_disp(func, dst, 0)
-                && let Some(&Inst::LocalAddr(off)) = func.insts.get(base as usize)
-            {
-                copies.push(Copied {
-                    off,
-                    at,
-                    size,
-                    src,
-                    align,
-                    idx: i as u32,
-                });
-            }
+            copies.extend(copied_into_frame(func, i));
             match &func.insts[i] {
                 // A volatile load must perform its own memory access
                 // (C99 5.1.2.3p2 / 6.7.3p6): it neither reuses an
@@ -593,11 +695,8 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     let addr = *addr;
                     let disp = *disp;
                     let kind = *kind;
-                    let w = load_width(kind);
-                    let hit = table
-                        .iter()
-                        .find(|e| e.addr == addr && e.disp == disp && e.width == w)
-                        .copied();
+                    let w = kind.bytes();
+                    let hit = table.find(addr, disp, w);
                     // Only forward when the source is within the
                     // live-range-extension bound; a farther reuse reloads.
                     let hit = hit.filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
@@ -609,15 +708,20 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     // one that did not forward stands in for an entry too
                     // far to serve; one that did leaves the entry it reused.
                     if redirect[i].is_none() {
-                        table.retain(|e| !(e.addr == addr && e.disp == disp && e.width == w));
-                        table.push(Entry {
-                            addr,
-                            disp,
-                            width: w,
-                            value: i as ValueId,
-                            src_idx: idx,
-                            load_kind: Some(kind),
-                        });
+                        let read = accesses[i]
+                            .get_or_insert_with(|| alias.access(func, idx, b as BlockId))
+                            .clone();
+                        table.record(
+                            Entry {
+                                addr,
+                                disp,
+                                width: w,
+                                value: i as ValueId,
+                                src_idx: idx,
+                                load_kind: Some(kind),
+                            },
+                            read.as_ref(),
+                        );
                     }
                 }
                 Inst::Store {
@@ -633,16 +737,15 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     let value = *value;
                     let kind = *kind;
                     let volatile = *volatile;
-                    let w = store_width(kind);
+                    let w = kind.object_bytes();
                     // A store of the bytes an entry says the location holds
                     // writes nothing: it goes, and nothing it would clear
                     // changes.
                     let held = resolve(&redirect, value);
                     if !volatile
                         && is_int_store(kind)
-                        && table.iter().any(|e| {
-                            (e.addr, e.disp, e.width) == (addr, disp, w)
-                                && resolve(&redirect, e.value) == held
+                        && table.find(addr, disp, w).is_some_and(|e| {
+                            resolve(&redirect, e.value) == held
                                 && e.load_kind
                                     .is_none_or(|k| k == LoadKind::I64 || narrow_reuse(k).is_some())
                         })
@@ -658,15 +761,14 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     // value, so the write can reach it, off its own address
                     // the bytes named.
                     let written = alias.access(func, idx, b as BlockId);
-                    table.retain(|e| {
-                        (e.addr == addr && !overlaps(e.disp, e.width, disp, w))
-                            || written.as_ref().is_some_and(|s| {
-                                let v = e.src_idx as usize;
-                                let at = block_of[v];
-                                let a = accesses[v]
-                                    .get_or_insert_with(|| alias.access(func, v as ValueId, at));
-                                a.as_ref().is_some_and(|a| alias.disjoint(func, a, s))
-                            })
+                    table.kill((addr, disp, w), written.as_ref(), |e| {
+                        written.as_ref().is_some_and(|s| {
+                            let v = e.src_idx as usize;
+                            let at = block_of[v];
+                            let a = accesses[v]
+                                .get_or_insert_with(|| alias.access(func, v as ValueId, at));
+                            a.as_ref().is_some_and(|a| alias.disjoint(func, a, s))
+                        })
                     });
                     indexed.clear();
                     match slot_bytes(func, addr, disp) {
@@ -678,14 +780,16 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     // seeds no forward: a later load of the location
                     // must read memory (C99 6.7.3p6).
                     if let Some(origin) = store_origin(func, kind, value).filter(|_| !volatile) {
-                        table.push(Entry {
+                        let e = Entry {
                             addr,
                             disp,
                             width: w,
                             value,
                             src_idx: idx,
                             load_kind: origin,
-                        });
+                        };
+                        accesses[i].get_or_insert_with(|| written.clone());
+                        table.record(e, written.as_ref());
                     }
                 }
                 // A volatile slot access neither forwards nor seeds
@@ -702,7 +806,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     if !slots.contains(&off) && !exposed.contains(&off) {
                         continue;
                     }
-                    let w = load_width(kind);
+                    let w = kind.bytes();
                     let same = |e: &SlotEntry| e.off == off && e.disp == disp && e.width == w;
                     // A load no entry serves seeds one for the next load of its kind.
                     let hit = slot_table
@@ -815,7 +919,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                         indexed.clear();
                     }
                     let at = off * 8 + i64::from(disp);
-                    let w = store_width(kind);
+                    let w = kind.object_bytes();
                     slot_table
                         .retain(|e| !overlaps64(e.off * 8 + i64::from(e.disp), e.width, at, w));
                     if let Some(origin) = store_origin(func, kind, value)
@@ -824,7 +928,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                         slot_table.push(SlotEntry {
                             off,
                             disp,
-                            width: store_width(kind),
+                            width: kind.object_bytes(),
                             value,
                             src_idx: idx,
                             load_kind: origin,
@@ -886,7 +990,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 } => {
                     let (base, index, ext, scale, kind) =
                         (*base, *index, *index_ext, *scale, *kind);
-                    let w = load_width(kind);
+                    let w = kind.bytes();
                     let same = |e: &IndexedEntry| {
                         (e.base, e.index, e.index_ext, e.scale, e.width)
                             == (base, index, ext, scale, w)
@@ -934,7 +1038,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                             index: *index,
                             index_ext: *index_ext,
                             scale: *scale,
-                            width: store_width(*kind),
+                            width: kind.object_bytes(),
                             value: *value,
                             src_idx: idx,
                             load_kind: origin,
@@ -970,15 +1074,16 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 | Inst::CallExt { .. }
                 | Inst::Intrinsic { .. }
                 | Inst::Simd { .. }
-                | Inst::InlineAsm { .. }
-                | Inst::TailExt(_) => {
+                | Inst::InlineAsm { .. } => {
                     table.clear();
                     indexed.clear();
                     slot_table.clear();
                 }
             }
         }
-        exits[b] = Some((table, indexed, slot_table, copies));
+        if heirs.awaited(b) {
+            exits[b] = Some((table, indexed, slot_table, copies));
+        }
     }
     for (idx, inst) in rewrites {
         func.insts[idx] = inst;
@@ -988,35 +1093,124 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
         return;
     }
 
-    fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
-        let mut guard = 0u32;
-        while v != NO_VALUE && (v as usize) < redirect.len() {
-            match redirect[v as usize] {
-                Some(t) if t != v => {
-                    v = t;
-                    guard += 1;
-                    if guard > redirect.len() as u32 {
-                        break;
-                    }
+    apply_redirects(func, &redirect);
+}
+
+/// A copy at `i` whose source bytes one store wrote whole -- through the
+/// source address, or into the frame slot it names -- becomes a store of
+/// that value at the destination. Gives the destination address, which is
+/// the copy's value.
+fn copy_as_store(
+    func: &mut FunctionSsa,
+    i: usize,
+    (table, slot_table): (&PtrTable, &[SlotEntry]),
+    span: &impl Fn(u32, usize) -> u32,
+) -> Option<ValueId> {
+    let whole = |kind: StoreKind, src_idx: u32| {
+        kind != StoreKind::F80 && span(src_idx, i) <= MAX_FORWARD_DISTANCE
+    };
+    if let Inst::Mcpy {
+        dst,
+        src,
+        size,
+        align,
+    } = func.insts[i]
+        && let Some((value, kind)) = table
+            .at(src, 0)
+            .find_map(|e| {
+                let Inst::Store {
+                    addr, value, kind, ..
+                } = func.insts[e.src_idx as usize]
+                else {
+                    return None;
+                };
+                (e.addr == src
+                    && addr == src
+                    && e.disp == 0
+                    && value == e.value
+                    && i64::from(kind.object_bytes()) == size
+                    && whole(kind, e.src_idx))
+                .then_some((value, kind))
+            })
+            .or_else(|| {
+                let at = slot_bytes(func, src, 0)?;
+                slot_table.iter().find_map(|e| {
+                    let Inst::StoreLocal { value, kind, .. } = func.insts[e.src_idx as usize]
+                    else {
+                        return None;
+                    };
+                    (e.off * 8 + i64::from(e.disp) == at
+                        && value == e.value
+                        && i64::from(kind.object_bytes()) == size
+                        && whole(kind, e.src_idx))
+                    .then_some((value, kind))
+                })
+            })
+    {
+        func.insts[i] = Inst::Store {
+            addr: dst,
+            disp: 0,
+            value,
+            kind,
+            volatile: false,
+            align: if i64::from(align) >= size {
+                0
+            } else {
+                align as u8
+            },
+            pc_rel: false,
+        };
+        return Some(dst);
+    }
+    None
+}
+
+/// A copy at `i` into a frame slot, for a later copy out of that slot.
+fn copied_into_frame(func: &FunctionSsa, i: usize) -> Option<Copied> {
+    let Inst::Mcpy {
+        dst,
+        src,
+        size,
+        align,
+    } = func.insts[i]
+    else {
+        return None;
+    };
+    let (base, at) = super::byteload::resolve_base_offset(func, dst, 0);
+    let &Inst::LocalAddr(off) = func.insts.get(base as usize)? else {
+        return None;
+    };
+    Some(Copied {
+        off,
+        at,
+        size,
+        src,
+        align,
+        idx: i as u32,
+    })
+}
+
+/// The value `v`'s chain of redirects ends at; a cycle stops where it is.
+fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
+    let mut guard = 0u32;
+    while v != NO_VALUE && (v as usize) < redirect.len() {
+        match redirect[v as usize] {
+            Some(t) if t != v => {
+                v = t;
+                guard += 1;
+                if guard > redirect.len() as u32 {
+                    break;
                 }
-                _ => break,
             }
+            _ => break,
         }
-        v
     }
-    for inst in func.insts.iter_mut() {
-        // A forwarded load keeps its slot but is now unreferenced; its
-        // own operand need not be resolved.
-        inst.for_each_operand_mut(|op| *op = resolve(&redirect, *op));
-    }
-    for block in func.blocks.iter_mut() {
-        if block.exit_acc != NO_VALUE {
-            block.exit_acc = resolve(&redirect, block.exit_acc);
-        }
-        block
-            .terminator
-            .for_each_operand_mut(|v| *v = resolve(&redirect, *v));
-    }
+    v
+}
+
+/// Rewrite every operand to the value its chain of redirects ends at.
+fn apply_redirects(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) {
+    func.map_operands(|v| resolve(redirect, v));
 }
 
 /// The value a load of `kind` yields from a location whose low bytes
@@ -1043,53 +1237,15 @@ fn const_for_load(bits: i64, kind: LoadKind) -> Option<i64> {
     }
 }
 
-/// The `(base, displacement)` an access address denotes, following the
-/// constant pointer additions the builder emits for a member or an
-/// element at a fixed offset. `super::index_fold` folds these into the
-/// access's own `disp` field, but it runs after the fixed point this
-/// serves, so the store and the load of one member still reach here as
-/// two separate additions off the same base.
-fn base_disp(func: &FunctionSsa, addr: ValueId, disp: i32) -> (ValueId, i64) {
-    let mut base = addr;
-    let mut off = disp as i64;
-    // Each step consumes one addition; a chain longer than this is not
-    // a member path the builder produced.
-    for _ in 0..8 {
-        let (lhs, k) = match func.insts.get(base as usize) {
-            Some(Inst::BinopI {
-                op: crate::c5::ir::BinOp::Add,
-                lhs,
-                rhs_imm,
-            }) => (*lhs, *rhs_imm),
-            Some(Inst::Binop {
-                op: crate::c5::ir::BinOp::Add,
-                lhs,
-                rhs,
-            }) => match (func.insts.get(*lhs as usize), func.insts.get(*rhs as usize)) {
-                (_, Some(Inst::Imm(k))) => (*lhs, *k),
-                (Some(Inst::Imm(k)), _) => (*rhs, *k),
-                _ => break,
-            },
-            _ => break,
-        };
-        let Some(next) = off.checked_add(k) else {
-            break;
-        };
-        base = lhs;
-        off = next;
-    }
-    (base, off)
-}
-
 /// Byte ranges `[a, a+aw)` and `[b, b+bw)` overlap, at the widened
-/// displacements [`base_disp`] produces.
+/// displacements [`resolve_base_offset`](super::byteload::resolve_base_offset) produces.
 fn overlaps64(a: i64, aw: u8, b: i64, bw: u8) -> bool {
     a < b + bw as i64 && b < a + aw as i64
 }
 
 /// The slot byte an access through a slot's `LocalAddr` plus constants names.
 fn slot_bytes(func: &FunctionSsa, addr: ValueId, disp: i32) -> Option<i64> {
-    let (base, at) = base_disp(func, addr, disp);
+    let (base, at) = super::byteload::resolve_base_offset(func, addr, disp);
     match func.insts.get(base as usize)? {
         Inst::LocalAddr(off) => off.checked_mul(8)?.checked_add(at),
         _ => None,
@@ -1129,7 +1285,7 @@ fn copy_source(
     else {
         return None;
     };
-    let (at, w) = (i64::from(disp), i64::from(load_width(kind)));
+    let (at, w) = (i64::from(disp), i64::from(kind.bytes()));
     let c = copies
         .iter()
         .rev()
@@ -1139,7 +1295,7 @@ fn copy_source(
         0 => c.align,
         d => c.align.min(1 << d.trailing_zeros()),
     };
-    let (s, sat) = base_disp(func, c.src, i32::try_from(delta).ok()?);
+    let (s, sat) = super::byteload::resolve_base_offset(func, c.src, i32::try_from(delta).ok()?);
     match func.insts.get(s as usize)? {
         &Inst::LocalAddr(off) if i64::from(proven) >= w => Some(Inst::LoadLocal {
             off,
@@ -1211,7 +1367,7 @@ fn writes_memory(inst: &Inst) -> bool {
 
 /// Drop each store or zero fill a later one in its block overwrites, with
 /// no access between that may read the bytes: nothing reads what it
-/// writes. Two writes through one base ([`base_disp`]), or with `slots`
+/// writes. Two writes through one base ([`resolve_base_offset`](super::byteload::resolve_base_offset)), or with `slots`
 /// to one frame slot, compare by their byte ranges. A load through that base or of that
 /// slot keeps the stores whose bytes it reads; any other read of memory --
 /// a load through another base or of another slot, a call, an asm
@@ -1223,12 +1379,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
     if func.has_seh() {
         return;
     }
-    let mut uses = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(func);
-    for b in &func.blocks {
-        if let Some(u) = uses.get_mut(b.exit_acc as usize) {
-            *u += 1;
-        }
-    }
+    let uses = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     let reads = |inst: &Inst| {
         matches!(
             inst,
@@ -1239,19 +1390,74 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
         )
     };
     // A location: a pointer base, or a frame slot by its offset.
-    #[derive(Clone, Copy, PartialEq)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     enum At {
         Base(ValueId),
         Slot(i64),
     }
+    // The byte ranges the later stores of a block write, by location and
+    // start. A store's range is at most 255 bytes, so the ranges that can
+    // cover or overlap given bytes start within 255 of them; a zero fill's
+    // may be longer, and those few are searched.
+    #[derive(Default)]
+    struct Written {
+        near: hashbrown::HashMap<At, BTreeSet<(i64, i64)>>,
+        wide: Vec<(At, i64, i64)>,
+    }
+    const NEAR: i64 = u8::MAX as i64;
+    impl Written {
+        /// Whether one range covers `w` bytes at `at` of `base`.
+        fn covers(&self, base: At, at: i64, w: i64) -> bool {
+            let covers = |a: i64, aw: i64| a <= at && at + w <= a + aw;
+            self.wide
+                .iter()
+                .any(|&(b, a, aw)| b == base && covers(a, aw))
+                || (0..=NEAR).contains(&w)
+                    && self.near.get(&base).is_some_and(|held| {
+                        let from = (at.saturating_add(w).saturating_sub(NEAR), 0);
+                        held.range(from..=(at, NEAR)).any(|&(a, aw)| covers(a, aw))
+                    })
+        }
+
+        fn push(&mut self, base: At, at: i64, w: i64) {
+            if w > NEAR {
+                self.wide.push((base, at, w));
+            } else {
+                self.near.entry(base).or_default().insert((at, w));
+            }
+        }
+
+        /// Keep the ranges of `base` that `w` bytes at `at` do not overlap.
+        fn keep_apart(&mut self, base: At, at: i64, w: i64) {
+            let apart = |a: i64, aw: i64| !(a < at + w && at < a + aw);
+            self.wide.retain(|&(b, a, aw)| b == base && apart(a, aw));
+            self.near.retain(|b, _| *b == base);
+            if w > 0
+                && let Some(held) = self.near.get_mut(&base)
+            {
+                let window = (at.saturating_sub(NEAR), 0)..(at.saturating_add(w), 0);
+                let hit: Vec<(i64, i64)> = (held.range(window))
+                    .filter(|&&(a, aw)| !apart(a, aw))
+                    .copied()
+                    .collect();
+                for r in hit {
+                    held.remove(&r);
+                }
+            }
+        }
+
+        fn clear(&mut self) {
+            self.near.clear();
+            self.wide.clear();
+        }
+    }
     let through = |addr: ValueId, disp: i32| {
-        let (base, at) = base_disp(func, addr, disp);
+        let (base, at) = super::byteload::resolve_base_offset(func, addr, disp);
         (At::Base(base), at)
     };
     let mut dead = Vec::new();
     for block in &func.blocks {
-        // The byte ranges the block's later stores write, by location.
-        let mut written: Vec<(At, i64, i64)> = Vec::new();
+        let mut written = Written::default();
         for i in block.inst_range.clone().rev() {
             let store = match func.insts[i as usize] {
                 Inst::Store {
@@ -1263,7 +1469,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                     ..
                 } => Some((
                     through(addr, disp),
-                    i64::from(store_width(kind)),
+                    i64::from(kind.object_bytes()),
                     uses[i as usize] > 0,
                 )),
                 Inst::StoreLocal {
@@ -1274,22 +1480,19 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                     ..
                 } if slots => Some((
                     (At::Slot(off), i64::from(disp)),
-                    i64::from(store_width(kind)),
+                    i64::from(kind.object_bytes()),
                     uses[i as usize] > 0,
                 )),
                 Inst::Mzero { dst, size, .. } => Some((through(dst, 0), size, false)),
                 _ => None,
             };
             if let Some(((base, at), w, used)) = store {
-                if written
-                    .iter()
-                    .any(|&(b, a, aw)| b == base && a <= at && at + w <= a + aw)
-                {
+                if written.covers(base, at, w) {
                     if !used {
                         dead.push(i);
                     }
                 } else {
-                    written.push((base, at, w));
+                    written.push(base, at, w);
                 }
                 continue;
             }
@@ -1311,8 +1514,8 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                 _ => None,
             };
             if let Some(((base, at), kind)) = read {
-                let w = i64::from(load_width(kind));
-                written.retain(|&(b, a, aw)| b == base && !(a < at + w && at < a + aw));
+                let w = i64::from(kind.bytes());
+                written.keep_apart(base, at, w);
                 continue;
             }
             match func.insts[i as usize] {
@@ -1415,11 +1618,9 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
         alloc::vec![None; func.blocks.len()];
     let mut folds: Vec<(usize, i64)> = Vec::new();
 
+    let mut heirs = Heirs::new(&preds);
     for b in order {
-        let (mut table, mut slot_table) = match preds[b].as_slice() {
-            [p] if *p as usize != b => exit_tables[*p as usize].clone().unwrap_or_default(),
-            _ => (Vec::new(), Vec::new()),
-        };
+        let (mut table, mut slot_table) = heirs.start(&mut exit_tables, &preds, b);
         let range = func.blocks[b].inst_range.clone();
         for idx in range {
             let i = idx as usize;
@@ -1431,8 +1632,8 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 Inst::Load {
                     addr, disp, kind, ..
                 } => {
-                    let (addr, disp) = base_disp(func, addr, disp);
-                    let w = load_width(kind);
+                    let (addr, disp) = super::byteload::resolve_base_offset(func, addr, disp);
+                    let w = kind.bytes();
                     if let Some(e) = table
                         .iter()
                         .find(|e| e.addr == addr && e.disp == disp && e.width == w)
@@ -1449,7 +1650,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     volatile: false,
                     ..
                 } => {
-                    let w = load_width(kind);
+                    let w = kind.bytes();
                     if let Some(e) = slot_table.iter().find(|e| e.off == off && e.width == w)
                         && let Some(c) = const_for_load(e.bits, kind)
                     {
@@ -1464,8 +1665,8 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     volatile,
                     ..
                 } => {
-                    let (addr, disp) = base_disp(func, addr, disp);
-                    let w = store_width(kind);
+                    let (addr, disp) = super::byteload::resolve_base_offset(func, addr, disp);
+                    let w = kind.object_bytes();
                     table.retain(|e| e.addr == addr && !overlaps64(e.disp, e.width, disp, w));
                     slot_table.retain(|e| !exposed.contains(&e.off));
                     if let Some(bits) = stored_const(func, value, kind, volatile) {
@@ -1487,7 +1688,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 } => {
                     table.clear();
                     let at = off * 8 + i64::from(disp);
-                    let w = store_width(kind);
+                    let w = kind.object_bytes();
                     slot_table.retain(|e| !overlaps64(e.off * 8, e.width, at, w));
                     if disp == 0
                         && (slots.contains(&off) || exposed.contains(&off))
@@ -1495,7 +1696,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     {
                         slot_table.push(ConstSlotEntry {
                             off,
-                            width: store_width(kind),
+                            width: kind.object_bytes(),
                             bits,
                         });
                     }
@@ -1564,14 +1765,15 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 | Inst::CallExt { .. }
                 | Inst::Intrinsic { .. }
                 | Inst::Simd { .. }
-                | Inst::InlineAsm { .. }
-                | Inst::TailExt(_) => {
+                | Inst::InlineAsm { .. } => {
                     table.clear();
                     slot_table.retain(|e| !exposed.contains(&e.off));
                 }
             }
         }
-        exit_tables[b] = Some((table, slot_table));
+        if heirs.awaited(b) {
+            exit_tables[b] = Some((table, slot_table));
+        }
     }
 
     if folds.is_empty() {
@@ -1586,14 +1788,18 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
 #[cfg(test)]
 mod tests {
     use super::run_one;
+    use crate::c5::ir::CallOperands;
     use crate::c5::ir::{
         Block, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, StoreKind, Terminator,
     };
     use alloc::vec::Vec;
 
-    fn fresh(insts: Vec<Inst>, term: Terminator, exit_acc: u32) -> FunctionSsa {
+    fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -1621,10 +1827,11 @@ mod tests {
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; n].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -1636,9 +1843,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -1653,13 +1860,13 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
+            insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n as u32,
                 terminator: term,
-                exit_acc,
-            }],
+            }]
+            .into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -1694,13 +1901,12 @@ mod tests {
                         volatile: false,
                     },
                 ],
-                Terminator::Return(3),
-                3,
+                Terminator::Return(Some(3)),
             );
             run_one(&mut f, &[]);
             let ret = if forwarded { 1 } else { 3 };
             assert!(
-                matches!(f.blocks[0].terminator, Terminator::Return(r) if r == ret),
+                matches!(f.blocks[0].terminator, Terminator::Return(Some(r)) if r == ret),
                 "slot {off}: {:?}",
                 f.blocks[0].terminator
             );
@@ -1740,13 +1946,12 @@ mod tests {
                     },
                     wide(-2),
                 ],
-                Terminator::Return(3),
-                3,
+                Terminator::Return(Some(3)),
             );
             run_one(&mut f, &[]);
             let ret = if forwarded { 1 } else { 3 };
             assert!(
-                matches!(f.blocks[0].terminator, Terminator::Return(r) if r == ret),
+                matches!(f.blocks[0].terminator, Terminator::Return(Some(r)) if r == ret),
                 "store at slot {off} + {disp}: {:?}",
                 f.blocks[0].terminator
             );
@@ -1801,13 +2006,12 @@ mod tests {
                     between.clone(),
                     local(-4, 8, LoadKind::I64),
                 ],
-                Terminator::Return(4),
-                4,
+                Terminator::Return(Some(4)),
             );
             run_one(&mut f, &[]);
             let ret = if forwarded { 0 } else { 4 };
             assert!(
-                matches!(f.blocks[0].terminator, Terminator::Return(r) if r == ret),
+                matches!(f.blocks[0].terminator, Terminator::Return(Some(r)) if r == ret),
                 "{between:?}: {:?}",
                 f.blocks[0].terminator
             );
@@ -1842,12 +2046,11 @@ mod tests {
                 store(4),
                 load,
             ],
-            Terminator::Return(4),
-            4,
+            Terminator::Return(Some(4)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(2)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(2))),
             "{:?}",
             f.blocks[0].terminator
         );
@@ -1885,12 +2088,11 @@ mod tests {
                     pc_rel: false
                 },
             ],
-            Terminator::Return(3),
-            3,
+            Terminator::Return(Some(3)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(1)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(1))),
             "the I64 load should redirect to the stored value v1",
         );
     }
@@ -1927,8 +2129,7 @@ mod tests {
                     pc_rel: false
                 },
             ],
-            Terminator::Return(3),
-            3,
+            Terminator::Return(Some(3)),
         );
         run_one(&mut f, &[]);
         assert!(
@@ -1984,8 +2185,7 @@ mod tests {
         ] {
             let mut f = fresh(
                 alloc::vec![param(0), param(1), store_at(1, store), load_at(load)],
-                Terminator::Return(3),
-                3,
+                Terminator::Return(Some(3)),
             );
             run_one(&mut f, &[]);
             assert!(
@@ -2009,8 +2209,7 @@ mod tests {
                 load_at(LoadKind::I32),
                 load_at(LoadKind::U32)
             ],
-            Terminator::Return(3),
-            3,
+            Terminator::Return(Some(3)),
         );
         run_one(&mut f, &[]);
         assert!(
@@ -2032,8 +2231,7 @@ mod tests {
                 load_at(LoadKind::U16),
                 load_at(LoadKind::I16)
             ],
-            Terminator::Return(3),
-            3,
+            Terminator::Return(Some(3)),
         );
         run_one(&mut f, &[]);
         assert!(
@@ -2070,8 +2268,7 @@ mod tests {
                     rhs: 5
                 },
             ],
-            Terminator::Return(6),
-            6,
+            Terminator::Return(Some(6)),
         );
         run_one(&mut f, &[]);
         assert!(
@@ -2126,7 +2323,7 @@ mod tests {
             ];
             insts.extend(between);
             insts.push(store(at, 3, last));
-            let mut f = fresh(insts, Terminator::Return(ret), NO_VALUE);
+            let mut f = fresh(insts, Terminator::Return(Some(ret)));
             super::drop_overwritten_stores(&mut f, false);
             matches!(f.insts[4], Inst::Store { .. })
         };
@@ -2154,7 +2351,6 @@ mod tests {
     /// fill covers; a fill the store covers only in part stays.
     #[test]
     fn a_zero_fill_is_a_store_to_overwrite() {
-        use crate::c5::ir::NO_VALUE;
         let store = |kind| Inst::Store {
             addr: 0,
             disp: 0,
@@ -2184,7 +2380,7 @@ mod tests {
         let first_goes = |first: Inst, last: Inst| {
             let mut insts = params();
             insts.extend([first, last]);
-            let mut f = fresh(insts, Terminator::Return(NO_VALUE), NO_VALUE);
+            let mut f = fresh(insts, Terminator::Return(None));
             super::drop_overwritten_stores(&mut f, false);
             matches!(f.insts[2], Inst::Imm(0))
         };
@@ -2225,8 +2421,7 @@ mod tests {
                         align: 1,
                     },
                 ],
-                Terminator::Return(3),
-                3,
+                Terminator::Return(Some(3)),
             );
             run_one(&mut f, &[]);
             f
@@ -2243,7 +2438,10 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(1)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(1))
+        ));
         assert!(matches!(copy_of(8).insts[3], Inst::Mcpy { .. }));
     }
 
@@ -2281,8 +2479,7 @@ mod tests {
                     volatile: false,
                 },
             ],
-            Terminator::Return(5),
-            5,
+            Terminator::Return(Some(5)),
         );
         run_one(&mut f, &[]);
         assert!(
@@ -2298,7 +2495,10 @@ mod tests {
             "{:?}",
             f.insts[4]
         );
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(1)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(1))
+        ));
     }
 
     /// A store to another field of a 56-byte row leaves a load of row `j`'s
@@ -2377,8 +2577,7 @@ mod tests {
                         rhs: 11
                     },
                 ],
-                Terminator::Return(12),
-                12,
+                Terminator::Return(Some(12)),
             );
             run_one(&mut f, &[]);
             f.insts[12].clone()
@@ -2423,12 +2622,11 @@ mod tests {
                     pc_rel: false
                 },
             ],
-            Terminator::Return(4),
-            4,
+            Terminator::Return(Some(4)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(4)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(4))),
             "the load past a block copy must not forward",
         );
         assert!(matches!(f.insts[4], Inst::Load { .. }));
@@ -2445,7 +2643,7 @@ mod tests {
             clobber_regs: 0,
             clobber_fp_regs: 0,
             clobber_memory: true,
-            volatile: true,
+            basic: false,
         });
         let mut f = fresh(
             alloc::vec![
@@ -2479,12 +2677,11 @@ mod tests {
                     pc_rel: false
                 },
             ],
-            Terminator::Return(4),
-            4,
+            Terminator::Return(Some(4)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(4)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(4))),
             "a load must not forward across an asm barrier",
         );
     }
@@ -2521,12 +2718,11 @@ mod tests {
                     pc_rel: false
                 },
             ],
-            Terminator::Return(3),
-            3,
+            Terminator::Return(Some(3)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(3)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(3))),
             "a load after a volatile store must not forward",
         );
         assert!(matches!(f.insts[3], Inst::Load { .. }));
@@ -2577,8 +2773,7 @@ mod tests {
                     rhs: 4
                 },
             ],
-            Terminator::Return(5),
-            5,
+            Terminator::Return(Some(5)),
         );
         run_one(&mut f, &[]);
         assert!(
@@ -2612,12 +2807,11 @@ mod tests {
                     volatile: false,
                 },
             ],
-            Terminator::Return(2),
-            2,
+            Terminator::Return(Some(2)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(0)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(0))),
             "the slot reload should redirect to the stored value v0",
         );
     }
@@ -2656,11 +2850,10 @@ mod tests {
                         volatile: false,
                     },
                 ],
-                Terminator::Return(2),
-                2,
+                Terminator::Return(Some(2)),
             );
             run_one(&mut f, &[]);
-            let redirected = matches!(f.blocks[0].terminator, Terminator::Return(0));
+            let redirected = matches!(f.blocks[0].terminator, Terminator::Return(Some(0)));
             assert_eq!(redirected, forwards, "{:?}", f.insts[0]);
         }
     }
@@ -2714,7 +2907,7 @@ mod tests {
                 rhs: load,
             });
             let n = insts.len() as ValueId - 1;
-            let mut f = fresh(insts, Terminator::Return(n), n);
+            let mut f = fresh(insts, Terminator::Return(Some(n)));
             run_one(&mut f, &[]);
             let forwarded = matches!(f.insts[n as usize], Inst::Binop { rhs: 0, .. });
             assert_eq!(forwarded, forwards, "live arithmetic in between: {live}");
@@ -2795,8 +2988,7 @@ mod tests {
                         volatile: false,
                     },
                 ],
-                Terminator::Return(4),
-                4,
+                Terminator::Return(Some(4)),
             );
             run_one(&mut f, &[]);
             assert_eq!(format!("{:?}", f.insts[4]), format!("{want:?}"));
@@ -2828,8 +3020,7 @@ mod tests {
                 },
                 load.clone(),
             ],
-            Terminator::Return(3),
-            3,
+            Terminator::Return(Some(3)),
         );
         run_one(&mut f, &[]);
         assert_eq!(format!("{:?}", f.insts[3]), format!("{load:?}"));
@@ -2856,17 +3047,20 @@ mod tests {
                 },
                 Inst::Call {
                     target_pc: 0,
-                    args: Vec::new(),
-                    fixed_args: 0,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: Vec::new(),
+                        fixed_args: 0,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new()
+                    }
+                    .into()
                 },
                 Inst::LoadLocal {
                     disp: 0,
@@ -2875,12 +3069,11 @@ mod tests {
                     volatile: false,
                 },
             ],
-            Terminator::Return(3),
-            3,
+            Terminator::Return(Some(3)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(3)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(3))),
             "a reload after a call must stay a reload",
         );
     }
@@ -2921,12 +3114,11 @@ mod tests {
                     volatile: false,
                 },
             ],
-            Terminator::Return(4),
-            4,
+            Terminator::Return(Some(4)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(4)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(4))),
             "an address-taken slot must not forward",
         );
     }
@@ -2956,12 +3148,11 @@ mod tests {
                     volatile: false,
                 },
             ],
-            Terminator::Return(2),
-            2,
+            Terminator::Return(Some(2)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(2)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(2))),
             "a volatile-stored slot must not forward",
         );
     }
@@ -3003,12 +3194,11 @@ mod tests {
                     volatile: false,
                 },
             ],
-            Terminator::Return(4),
-            4,
+            Terminator::Return(Some(4)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(1)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(1))),
             "the reload should forward to the second store's value",
         );
     }
@@ -3038,8 +3228,7 @@ mod tests {
                     volatile: false,
                 },
             ],
-            Terminator::Return(2),
-            2,
+            Terminator::Return(Some(2)),
         );
         run_one(&mut f, &[]);
         assert!(
@@ -3075,17 +3264,20 @@ mod tests {
                 },
                 Inst::Call {
                     target_pc: 0,
-                    args: Vec::new(),
-                    fixed_args: 0,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: Some(0),
-                    ret_slot_local: -2,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: Vec::new(),
+                        fixed_args: 0,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: Some(0),
+                        ret_slot_local: -2,
+                        parts: Vec::new()
+                    }
+                    .into()
                 },
                 Inst::LoadLocal {
                     disp: 0,
@@ -3094,12 +3286,11 @@ mod tests {
                     volatile: false,
                 },
             ],
-            Terminator::Return(3),
-            3,
+            Terminator::Return(Some(3)),
         );
         run_one(&mut f, &[]);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(3)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(3))),
             "a call result slot must not forward across the call",
         );
     }
@@ -3140,8 +3331,7 @@ mod tests {
                     rhs: 3
                 },
             ],
-            Terminator::Return(4),
-            4,
+            Terminator::Return(Some(4)),
         );
         run_one(&mut f, &[]);
         // v3 redirects to v2, so the add reads v2 twice.
@@ -3164,6 +3354,7 @@ mod tests {
             index,
             index_ext: IndexExt::None,
             scale,
+            disp: 0,
             kind,
             abs_base: false,
         }
@@ -3175,6 +3366,7 @@ mod tests {
             index,
             index_ext: IndexExt::None,
             scale,
+            disp: 0,
             value,
             kind,
             abs_base: false,
@@ -3190,9 +3382,9 @@ mod tests {
         insts.extend(between);
         let last = insts.len() as u32;
         insts.push(load_indexed(0, 1, 1, kind));
-        let mut f = fresh(insts, Terminator::Return(last), last);
+        let mut f = fresh(insts, Terminator::Return(Some(last)));
         run_one(&mut f, &[]);
-        let Terminator::Return(v) = f.blocks[0].terminator else {
+        let Terminator::Return(Some(v)) = f.blocks[0].terminator else {
             unreachable!()
         };
         (v, f.insts[last as usize].clone())
@@ -3275,7 +3467,7 @@ mod tests {
             clobber_regs: 0,
             clobber_fp_regs: 0,
             clobber_memory: true,
-            volatile: true,
+            basic: false,
         });
         let plain_store = |volatile| Inst::Store {
             addr: 2,
@@ -3304,14 +3496,18 @@ mod tests {
             },
             Inst::CallExt {
                 binding_idx: 0,
-                args: Vec::new(),
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                fp_return: false,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
+                call: CallOperands {
+                    args: Vec::new(),
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    fp_return: false,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    ..Default::default()
+                }
+                .into()
             },
             Inst::InlineAsm {
                 asm,
@@ -3411,14 +3607,16 @@ mod tests {
                     pc_rel: false
                 },
             ],
-            Terminator::Return(4),
-            4,
+            Terminator::Return(Some(4)),
         );
         run_one(&mut f, &[]);
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(4)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(4))
+        ));
     }
 
-    use crate::c5::ir::{BinOp, NO_VALUE, ValueId};
+    use crate::c5::ir::{BinOp, ValueId};
 
     fn load_of(addr: ValueId) -> Inst {
         Inst::Load {
@@ -3435,17 +3633,17 @@ mod tests {
     /// second, which returns `ret`.
     fn two_blocks(insts: Vec<Inst>, split: u32, ret: ValueId) -> FunctionSsa {
         let n = insts.len() as u32;
-        let mut f = fresh(insts, Terminator::Return(ret), ret);
+        let mut f = fresh(insts, Terminator::Return(Some(ret)));
         let block = |r: core::ops::Range<u32>, terminator| crate::c5::ir::Block {
             start_pc: 0,
             inst_range: r,
             terminator,
-            exit_acc: NO_VALUE,
         };
         f.blocks = alloc::vec![
             block(0..split, Terminator::Jmp(1)),
-            block(split..n, Terminator::Return(ret)),
-        ];
+            block(split..n, Terminator::Return(Some(ret))),
+        ]
+        .into();
         f
     }
 
@@ -3479,7 +3677,7 @@ mod tests {
     fn a_store_of_the_value_the_location_holds_goes() {
         let gone = |insts: Vec<Inst>, store: usize| {
             let n = insts.len() as ValueId;
-            let mut f = fresh(insts, Terminator::Return(n - 1), n - 1);
+            let mut f = fresh(insts, Terminator::Return(Some(n - 1)));
             run_one(&mut f, &[]);
             matches!(f.insts[store], Inst::Imm(_))
         };
@@ -3533,12 +3731,11 @@ mod tests {
             },
         ]);
         let n = insts.len() as u32;
-        let mut f = fresh(insts, Terminator::Return(n - 1), n - 1);
+        let mut f = fresh(insts, Terminator::Return(Some(n - 1)));
         let block = |r: core::ops::Range<u32>, terminator| crate::c5::ir::Block {
             start_pc: 0,
             inst_range: r,
             terminator,
-            exit_acc: NO_VALUE,
         };
         f.blocks = alloc::vec![
             block(
@@ -3549,9 +3746,10 @@ mod tests {
                     fall_through: 1,
                 }
             ),
-            block(2..reload, Terminator::Return(chain)),
-            block(reload..n, Terminator::Return(n - 1)),
-        ];
+            block(2..reload, Terminator::Return(Some(chain))),
+            block(reload..n, Terminator::Return(Some(n - 1))),
+        ]
+        .into();
         run_one(&mut f, &[]);
         assert!(
             matches!(f.insts[n as usize - 1], Inst::Binop { lhs: 1, rhs: 1, .. }),
@@ -3654,8 +3852,7 @@ mod tests {
                     },
                     store(-3, 2, restored),
                 ],
-                Terminator::Return(2),
-                4,
+                Terminator::Return(Some(2)),
             );
             run_one(&mut f, &[]);
             assert!(
@@ -3702,12 +3899,11 @@ mod tests {
                         volatile: false,
                     },
                 ],
-                Terminator::Return(2),
-                2,
+                Terminator::Return(Some(2)),
             );
             run_one(&mut f, &[]);
             let ret = match f.blocks[0].terminator {
-                Terminator::Return(r) => r,
+                Terminator::Return(Some(r)) => r,
                 _ => unreachable!(),
             };
             match want {
@@ -3758,8 +3954,7 @@ mod tests {
                     load.clone(),
                     load,
                 ],
-                Terminator::Return(3),
-                3,
+                Terminator::Return(Some(3)),
             );
             run_one(&mut f, &[]);
             assert!(
@@ -3771,7 +3966,7 @@ mod tests {
                 f.insts[2]
             );
             assert!(
-                matches!(f.blocks[0].terminator, Terminator::Return(2)),
+                matches!(f.blocks[0].terminator, Terminator::Return(Some(2))),
                 "{loaded:?}: {:?}",
                 f.blocks[0].terminator
             );

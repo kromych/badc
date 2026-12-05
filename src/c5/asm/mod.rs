@@ -1,4 +1,4 @@
-//! The target-neutral assembler. GNU as source -- a `.s` unit, a
+//! The target-neutral assembler. Assembler source -- a `.s` unit, a
 //! file-scope `asm` block, or an extended inline-asm template -- is
 //! preprocessed here, parsed into section items, laid out, and
 //! materialized into section bytes plus relocations. The per-target
@@ -11,8 +11,8 @@
 mod align;
 mod directive;
 mod expr;
-mod gas;
 mod layout;
+mod macros;
 mod operand;
 mod section;
 mod sink;
@@ -26,7 +26,7 @@ mod tests;
 pub(crate) use align::*;
 pub(crate) use directive::*;
 pub(crate) use expr::*;
-pub(crate) use gas::*;
+pub(crate) use macros::*;
 
 /// The error a build without the `inline-asm` feature gives an `asm`
 /// statement.

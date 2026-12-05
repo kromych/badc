@@ -70,10 +70,6 @@ Disassembly of section .text:
                	divl	%esi
                	retq
 
-<urem32>:
-               	movl	$0x5, %eax
-               	retq
-
 <reread>:
                	movq	%rdi, %rax
                	cqto
@@ -381,16 +377,6 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpl	$0x55555555, %eax       # imm = 0x55555555
                	jne	<addr>
-               	movl	$0xffffffff, %edi       # imm = 0xFFFFFFFF
-               	movl	$0xa, %esi
-               	callq	<addr>
-               	cmpl	$0x5, %eax
-               	je	<addr>
-               	movl	$0x9, %eax
-               	popq	%rbx
-               	popq	%r12
-               	addq	$0x18, %rsp
-               	retq
                	movq	%r12, %rdi
                	movq	%rbx, %rsi
                	callq	<addr>
@@ -501,6 +487,11 @@ Disassembly of section .text:
                	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax
+               	popq	%rbx
+               	popq	%r12
+               	addq	$0x18, %rsp
+               	retq
+               	movl	$0x9, %eax
                	popq	%rbx
                	popq	%r12
                	addq	$0x18, %rsp

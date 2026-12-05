@@ -113,6 +113,40 @@ __asm__(".text\n"
 
 #ifdef _WIN32
 
+// The cookie is set before any frame that checks it is entered, as the C
+// runtime's `__security_init_cookie` does from its entry point: the time,
+// the performance counter, the process, the thread, and a stack address.
+// The top 16 bits stay zero, so no string copy writes the whole value.
+#pragma dylib(kernel32, "kernel32.dll")
+#pragma binding(kernel32::GetSystemTimeAsFileTime, "GetSystemTimeAsFileTime")
+#pragma binding(kernel32::QueryPerformanceCounter, "QueryPerformanceCounter")
+#pragma binding(kernel32::GetCurrentProcessId, "GetCurrentProcessId")
+#pragma binding(kernel32::GetCurrentThreadId, "GetCurrentThreadId")
+extern void GetSystemTimeAsFileTime(unsigned long long *time);
+extern int QueryPerformanceCounter(long long *count);
+extern unsigned GetCurrentProcessId(void);
+extern unsigned GetCurrentThreadId(void);
+
+static int __c5_security_init_cookie(void) {
+    unsigned long long time = 0;
+    long long count = 0;
+    GetSystemTimeAsFileTime(&time);
+    QueryPerformanceCounter(&count);
+    unsigned long long cookie = time ^ (unsigned long long)count ^ ((unsigned long long)count << 32)
+                                ^ GetCurrentThreadId() ^ ((unsigned long long)GetCurrentProcessId() << 24)
+                                ^ (unsigned long long)&time;
+    cookie &= 0x0000FFFFFFFFFFFFULL;
+    if (cookie == 0 || cookie == 0x00002B992DDFA232ULL)
+        cookie = 0x00002B992DDFA233ULL;
+    __security_cookie = cookie;
+    return 0;
+}
+
+// A C initializer, ahead of every unit's own.
+#pragma section(".CRT$XIAA", read)
+__declspec(allocate(".CRT$XIAA")) int (*__c5_security_init_cookie_entry)(void) =
+    __c5_security_init_cookie;
+
 // The handler a `/GS` frame's unwind data names. The epilogue checks the
 // cookie, so a dispatch reaching it goes on (`ExceptionContinueSearch`, 1).
 int __GSHandlerCheck(void *record, void *frame, void *context, void *dispatcher) {

@@ -13,64 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<sdiv_dead>:
-               	mov	x0, #0x7                // =7
-               	ret
-
-<udiv_dead>:
-               	mov	x0, #0x7                // =7
-               	ret
-
-<srem_dead>:
-               	mov	x0, #0x7                // =7
-               	ret
-
-<urem_dead>:
-               	mov	x0, #0x7                // =7
-               	ret
-
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	mov	x0, #0x7                // =7
-               	mov	x1, #0x9                // =9
-               	bl	<addr>
-               	cmp	w0, #0x7
-               	b.ne	<addr>
-               	mov	x0, #0x7                // =7
-               	mov	x1, #0x9                // =9
-               	bl	<addr>
-               	cmp	w0, #0x7
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x7                // =7
-               	mov	x1, #0x9                // =9
-               	bl	<addr>
-               	cmp	w0, #0x7
-               	b.ne	<addr>
-               	mov	x0, #0x7                // =7
-               	mov	x1, #0x9                // =9
-               	bl	<addr>
-               	cmp	w0, #0x7
-               	b.eq	<addr>
-               	mov	x0, #0x2                // =2
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x7                // =7
-               	mov	x1, #0x2                // =2
-               	bl	<addr>
-               	cmp	w0, #0x7
-               	b.ne	<addr>
-               	mov	x0, #0x7                // =7
-               	mov	x1, #0x0                // =0
-               	bl	<addr>
-               	cmp	w0, #0x7
-               	b.eq	<addr>
-               	mov	x0, #0x3                // =3
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp], #0x10
                	ret

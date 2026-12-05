@@ -9,7 +9,7 @@
 //! at their site.
 
 use super::super::ast::expr_ty;
-use super::super::ast::{BlockItem, Expr, ExprId, ShortCircuitOp, Stmt, StmtId, UnOp};
+use super::super::ast::{Expr, ExprId, ShortCircuitOp, Stmt, StmtId, UnOp};
 use super::super::diag::{Code, Loc};
 use super::super::error::C5Error;
 use super::super::ir::BinOp;
@@ -18,9 +18,9 @@ use super::super::irgen::fold_const_int_binop;
 use super::super::token::Ty;
 use super::Compiler;
 use super::types::{
-    UNSIGNED_BIT, bool_ptr_depth, is_bool_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_unsigned_ty, is_void_ty, narrow_const_int, strip_unsigned,
-    struct_ptr_depth, unqualified_object_ty, void_ptr_ty,
+    bool_ptr_depth, is_bool_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
+    is_struct_value_ty, is_unsigned_ty, is_void_ty, narrow_const_int, remove_ptr_level, sign_blind,
+    signed_ty, strip_unsigned, struct_ptr_depth, unqualified_object_ty, void_ptr_ty,
 };
 
 /// A target-vs-source type mismatch reported by
@@ -118,9 +118,10 @@ fn binary_operands_fit(op: &str, compound: bool, l: Operand, r: Operand) -> bool
 /// its elements' (6.7.3p8), so one directly pointed to compares without them.
 fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
     use super::types::{
-        VOLATILE_BIT, array_shape, enum_compatible, struct_id_of, unqualified_version_ty,
+        array_shape, enum_compatible, markers_of, struct_id_of, unqualified_version_ty,
+        without_volatile_bit,
     };
-    if enum_compatible(a & !VOLATILE_BIT, b & !VOLATILE_BIT) {
+    if enum_compatible(without_volatile_bit(a), without_volatile_bit(b)) {
         return true;
     }
     let array = |t: i64| {
@@ -132,7 +133,7 @@ fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
         return false;
     };
     let depth = struct_ptr_depth(a);
-    if depth != struct_ptr_depth(b) || a ^ strip_unsigned(a) != b ^ strip_unsigned(b) {
+    if depth != struct_ptr_depth(b) || markers_of(a) != markers_of(b) {
         return false;
     }
     let ((ex, dx), (ey, dy)) = (array_shape(structs, x), array_shape(structs, y));
@@ -142,7 +143,7 @@ fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
         } else {
             t
         };
-        t & !VOLATILE_BIT
+        without_volatile_bit(t)
     };
     enum_compatible(elem(ex), elem(ey))
         && dx.len() == dy.len()
@@ -153,12 +154,14 @@ fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
 /// neither enumerated nor `_Bool`, that differ only in signedness, plain
 /// `char` being a type of its own (C99 6.2.5p15).
 fn sign_only_difference(structs: &[super::StructDef], a: i64, b: i64) -> bool {
-    use super::types::{ENUM_BIT, PLAIN_CHAR_BIT, ptr_depth_of, struct_id_of};
-    if (a ^ b) & !(UNSIGNED_BIT | PLAIN_CHAR_BIT) != 0 || a & ENUM_BIT != 0 || ptr_depth_of(a) != 1
+    use super::types::{ptr_depth_of, struct_id_of};
+    if sign_blind(a) != sign_blind(b)
+        || super::types::enum_id_of(a).is_some()
+        || ptr_depth_of(a) != 1
     {
         return false;
     }
-    let pointee = strip_unsigned(a) - Ty::Ptr as i64;
+    let pointee = remove_ptr_level(strip_unsigned(a));
     let int128 = is_struct_ty(pointee)
         && structs
             .get(struct_id_of(pointee))
@@ -259,7 +262,7 @@ impl Compiler {
             // A call to a `_Noreturn` function does not reach its
             // continuation; any other expression statement does.
             Stmt::Expr(e) => !self.expr_is_noreturn_call(*e),
-            Stmt::Decl(_) | Stmt::Asm { .. } => true,
+            Stmt::Decl(_) => true,
             Stmt::Compound(items) => {
                 // Control reaches the block's end iff it flows through
                 // every item. The first item that cannot fall through
@@ -269,10 +272,7 @@ impl Compiler {
                     if !reachable {
                         break;
                     }
-                    reachable = match item {
-                        BlockItem::Stmt(s) => self.stmt_may_fall_through(*s),
-                        BlockItem::Decl(_) => true,
-                    };
+                    reachable = self.stmt_may_fall_through(*item);
                 }
                 reachable
             }
@@ -404,10 +404,23 @@ impl Compiler {
 
     /// [`Self::expr_const_int`] under `mode`.
     fn const_int(&self, e: ExprId, mode: Fold) -> Option<i64> {
+        if let Expr::IntLit { val, .. } = self.ast.expr(e) {
+            return Some(*val);
+        }
+        let key = (e, mode as u8);
+        if let Some(&held) = self.ast.folds.borrow().get(&key) {
+            return held;
+        }
+        let v = self.fold_int(e, mode);
+        self.ast.folds.borrow_mut().insert(key, v);
+        v
+    }
+
+    /// The fold of `e` from its operands' folds.
+    fn fold_int(&self, e: ExprId, mode: Fold) -> Option<i64> {
         let ice = mode == Fold::Ice;
         match self.ast.expr(e) {
             Expr::IntLit { val, .. } => Some(*val),
-            Expr::Sizeof(s) => Some(s.size_bytes),
             Expr::Cast { child, to_ty }
                 if !is_pointer_ty(*to_ty) && !is_floating_scalar(*to_ty) =>
             {
@@ -426,7 +439,6 @@ impl Compiler {
                 match op {
                     UnOp::Neg => Some(v.wrapping_neg()),
                     UnOp::BitNot => Some(!v),
-                    UnOp::LogNot => Some((v == 0) as i64),
                     UnOp::Renormalize { .. } => {
                         let bytes = self.size_of_type(*ty);
                         Some(super::types::narrow_const_int(bytes, false, false, v as i128) as i64)
@@ -529,10 +541,7 @@ impl Compiler {
             Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } | Stmt::Switch { .. } => {
                 false
             }
-            Stmt::Compound(items) => items.iter().any(|it| match it {
-                BlockItem::Stmt(s) => self.stmt_has_loop_break(*s),
-                BlockItem::Decl(_) => false,
-            }),
+            Stmt::Compound(items) => items.iter().any(|s| self.stmt_has_loop_break(*s)),
             // A constant condition's dead branch is entered only by a `goto`,
             // which this walk does not follow, so its `break` does not count:
             // `for (;; ({ goto l; })) if (0) { l: break; } else return v;`
@@ -681,7 +690,7 @@ impl Compiler {
     }
 
     /// Read the source line of each of `e`'s diagnostics that left it to
-    /// be read ([`Diagnostic::with_pending_echo`]).
+    /// be read ([`Diagnostic::with_pending_echo`](crate::c5::diag::Diagnostic::with_pending_echo)).
     pub(super) fn with_echoes(&self, e: C5Error) -> C5Error {
         e.map_diagnostics(|d| {
             if core::mem::take(&mut d.echo_pending) {
@@ -818,6 +827,40 @@ impl Compiler {
         }
     }
 
+    /// `count` elements of `each` elements or bytes apiece, at most
+    /// [`MAX_OBJECT_BYTES`](super::types::MAX_OBJECT_BYTES): a larger
+    /// product names no object the target can hold.
+    pub(super) fn element_count(&self, count: i64, each: i64) -> Result<i64, C5Error> {
+        (count.checked_mul(each))
+            .filter(|&n| n <= super::types::MAX_OBJECT_BYTES)
+            .ok_or_else(|| self.compile_err(Code::LIMIT, "size of the array is too large"))
+    }
+
+    /// [`Self::element_count`] where a type is built with no error to
+    /// return: past the bound the product is 0 and the next token reports it.
+    pub(super) fn bounded_size(&self, count: i64, each: i64) -> i64 {
+        (count.checked_mul(each))
+            .filter(|&n| n <= super::types::MAX_OBJECT_BYTES)
+            .unwrap_or_else(|| {
+                self.size_past.set(true);
+                0
+            })
+    }
+
+    /// `ty` with one more pointer level. A type past [`MAX_PTR_LEVELS`](crate::c5::compiler::types::MAX_PTR_LEVELS)
+    /// is refused at the next token.
+    pub(super) fn ptr_level(&self, ty: i64) -> i64 {
+        if super::types::ptr_depth_of(ty) >= super::types::MAX_PTR_LEVELS {
+            self.ptr_levels_past.set(true);
+        }
+        super::types::add_ptr_level(ty)
+    }
+
+    /// `ty` with `n` more pointer levels.
+    pub(super) fn ptr_levels(&self, ty: i64, n: i64) -> i64 {
+        (0..n).fold(ty, |ty, _| self.ptr_level(ty))
+    }
+
     /// Bound one level of parser recursion. Every recursive cycle in
     /// the grammar (expressions, constant expressions, declarators,
     /// initializer lists, statements) passes through an entry wrapped
@@ -839,7 +882,9 @@ impl Compiler {
             );
         }
         self.nest_depth += 1;
+        self.ast.nest_marks.push(self.ast.exprs.len() as u32);
         let r = f(self);
+        self.ast.nest_marks.pop();
         self.nest_depth -= 1;
         r
     }
@@ -1173,7 +1218,7 @@ impl Compiler {
             // marker is dropped -- a named address space on the pointee is
             // a real difference. The 128-bit integer is the aggregate this
             // reaches.
-            if declared & !UNSIGNED_BIT == actual & !UNSIGNED_BIT {
+            if signed_ty(declared) == signed_ty(actual) {
                 return None;
             }
             // C99 6.5.16.1p1 offers no conversion involving a structure or
@@ -1256,8 +1301,8 @@ impl Compiler {
         // The key drops the qualifiers of the pointer and of what it points
         // to; ones further down are part of the pointed-to type's identity
         // (C99 6.7.3p9), and a difference there alone warns.
-        let nested = super::types::CONST_LVL_MASK | super::types::VOL_LVL_MASK;
-        if pointees_compatible(structs, d & !nested, a & !nested) {
+        let nested = super::types::without_level_qual_bits;
+        if pointees_compatible(structs, nested(d), nested(a)) {
             return TypeMismatch::warn(
                 Code::NESTED_QUALIFIERS,
                 "pointer targets differ in nested qualifiers",
@@ -1392,7 +1437,6 @@ impl Compiler {
         match self.ast.expr(e) {
             Expr::IntLit { .. } if self.folded_builtin_lits.contains(&e) => None,
             Expr::IntLit { val, ty } => Some((norm(*val as i128, *ty)?, *ty)),
-            Expr::Sizeof(s) => Some((s.size_bytes as i128, s.result_ty)),
             Expr::Cast { child, to_ty } => {
                 let (v, _) = self.ast_const_value(*child)?;
                 Some((norm(v, *to_ty)?, *to_ty))
@@ -1436,9 +1480,49 @@ impl Compiler {
         }
     }
 
-    /// Run `f` over an operand that is not evaluated (C99 6.5.3.4p2,
-    /// 6.5.13p4, 6.5.14p4, 6.5.15p4).
+    /// Run `f` over an operand that is not evaluated and whose code the
+    /// caller drops (C99 6.5.3.4p2): the frame slots it reserved go with
+    /// it, unless it has variable-length array type and is evaluated.
     pub(super) fn unevaluated<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, C5Error>,
+    ) -> Result<T, C5Error> {
+        let frame = self.frame_mark();
+        let r = self.unevaluated_in_tree(f);
+        if self.pending.last_array_decay_vla.is_none() {
+            self.frame_rewind(frame);
+        }
+        r
+    }
+
+    /// Parse an operand no code evaluates with `parse`, and drop the code
+    /// it emitted and the nodes it left on the value stack. `read` sees its
+    /// node and type first; then the accumulator and the type are as before.
+    pub(super) fn discard_operand<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<(), C5Error>,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T, C5Error> {
+        let (pc, acc, depth, ty) = (
+            self.next_ent_pc,
+            self.ast_acc,
+            self.ast_vstack.len(),
+            self.ty,
+        );
+        let parsed = self.unevaluated(parse);
+        let out = parsed.map(|()| read(self));
+        self.next_ent_pc = pc;
+        self.clear_recent_emits();
+        self.ast_acc = acc;
+        self.ast_vstack.truncate(depth);
+        self.ty = ty;
+        out
+    }
+
+    /// Run `f` over an arm a constant does not select (C99 6.5.13p4,
+    /// 6.5.14p4, 6.5.15p4). Its node stays in the tree and the lowering
+    /// decides whether to emit it, so its frame slots stay.
+    fn unevaluated_in_tree<T>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, C5Error>,
     ) -> Result<T, C5Error> {
@@ -1462,7 +1546,11 @@ impl Compiler {
         taken: bool,
         f: impl FnOnce(&mut Self) -> Result<T, C5Error>,
     ) -> Result<T, C5Error> {
-        if taken { f(self) } else { self.unevaluated(f) }
+        if taken {
+            f(self)
+        } else {
+            self.unevaluated_in_tree(f)
+        }
     }
 
     /// The constant- and enum-conversion checks of `e` converted to `to`, a

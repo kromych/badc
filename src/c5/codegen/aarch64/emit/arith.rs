@@ -177,8 +177,8 @@ pub(super) fn emit_select(
     let fused = |t: &[bool]| t.get(cond as usize).copied().unwrap_or(false);
     let cc = match super::function::fused_branch_cond(func, alloc, cond, false) {
         Some(cc) => cc,
-        None if fused(&alloc.mask_tests) => Cond::Ne,
-        None if fused(&alloc.branch_fused) => {
+        None if fused(&alloc.selection.mask_tests) => Cond::Ne,
+        None if fused(&alloc.selection.branch_fused) => {
             return fail("Select: fused condition has no condition code");
         }
         None => {
@@ -203,7 +203,7 @@ pub(super) fn emit_select(
                 place_of(alloc, src),
                 frame.fp_scratch[k],
                 frame,
-                alloc,
+                func,
             ) else {
                 return fail("Select: arm not fp reg / spill");
             };
@@ -224,14 +224,20 @@ pub(super) fn emit_select(
     // A constant the select sets (`Allocation::select_set`): zero is
     // `xzr`, another takes the scratch a spilled arm loads into.
     let arm = |code: &mut CodeBuf, x: u32, into: Reg| match func.insts[x as usize] {
-        Inst::Imm(0) if alloc.select_set.contains(&x) => Some(Reg(31)),
-        Inst::Imm(k) if alloc.select_set.contains(&x) => {
+        Inst::Imm(0) if alloc.folded.select_set.contains(&x) => Some(Reg(31)),
+        Inst::Imm(k) if alloc.folded.select_set.contains(&x) => {
             load_imm64(code, into, k as u64);
             Some(into)
         }
         _ => materialize_int(code, place_of(alloc, x), into, frame),
     };
-    if alloc.select_inc.get(v as usize).copied().unwrap_or(false) {
+    if alloc
+        .selection
+        .select_inc
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false)
+    {
         use super::encode::enc_csinc;
         // `cinc`: the arm that is not the increment, plus one when the
         // increment is chosen.
@@ -544,6 +550,7 @@ pub(super) fn emit_binop(
     dst: Place,
     lhs: u32,
     rhs: u32,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     scratch: &ScratchPool,
@@ -554,12 +561,12 @@ pub(super) fn emit_binop(
     // reloaded into the FP scratches; no integer materialization runs here.
     if fp_arith_enc(op).is_some() {
         // C99 6.3.1.8: the encoder follows the result's precision.
-        let is_f32 = alloc.is_f32(v);
-        let dn = match materialize_fp_for(code, lhs, lhs_place, frame.fp_scratch[0], frame, alloc) {
+        let is_f32 = func.is_f32(v);
+        let dn = match materialize_fp_for(code, lhs, lhs_place, frame.fp_scratch[0], frame, func) {
             Some(r) => r,
             None => return fail("Fbinop: lhs not fp reg / spill"),
         };
-        let dm = match materialize_fp_for(code, rhs, rhs_place, frame.fp_scratch[1], frame, alloc) {
+        let dm = match materialize_fp_for(code, rhs, rhs_place, frame.fp_scratch[1], frame, func) {
             Some(r) => r,
             None => return fail("Fbinop: rhs not fp reg / spill"),
         };
@@ -593,12 +600,12 @@ pub(super) fn emit_binop(
     }
     if crate::c5::ir::is_fp_comparison_op(op) {
         // The compare width follows the operands' precision.
-        let is_f32 = alloc.is_f32(lhs) || alloc.is_f32(rhs);
-        let dn = match materialize_fp_for(code, lhs, lhs_place, frame.fp_scratch[0], frame, alloc) {
+        let is_f32 = func.is_f32(lhs) || func.is_f32(rhs);
+        let dn = match materialize_fp_for(code, lhs, lhs_place, frame.fp_scratch[0], frame, func) {
             Some(r) => r,
             None => return fail("Fcmp: lhs not fp reg / spill"),
         };
-        let dm = match materialize_fp_for(code, rhs, rhs_place, frame.fp_scratch[1], frame, alloc) {
+        let dm = match materialize_fp_for(code, rhs, rhs_place, frame.fp_scratch[1], frame, func) {
             Some(r) => r,
             None => return fail("Fcmp: rhs not fp reg / spill"),
         };
@@ -615,7 +622,13 @@ pub(super) fn emit_binop(
         };
         emit(code, word);
         // A fused branch consumes the flags; the value is dead.
-        if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         match fp_compare_cond(op) {
@@ -637,6 +650,7 @@ pub(super) fn emit_binop(
     // The allocator marked this Shr as the sign-narrow pair `Shl K; Shr K`
     // with K in 32 / 48 / 56: one sign-extend.
     let sxtw_source = alloc
+        .selection
         .sxtw_source
         .get(v as usize)
         .copied()
@@ -647,7 +661,7 @@ pub(super) fn emit_binop(
             Some(r) => r,
             None => return fail("Binop sxtw: src not int reg / spill"),
         };
-        let k = alloc.sxtw_k.get(v as usize).copied().unwrap_or(0);
+        let k = alloc.selection.sxtw_k.get(v as usize).copied().unwrap_or(0);
         let word = match k {
             32 => super::encode::enc_sxtw(rd, rn),
             48 => super::encode::enc_sxth(rd, rn),
@@ -672,7 +686,7 @@ pub(super) fn emit_binop(
     if frame.raises_divide_by_zero
         && matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu)
     {
-        let skip = if narrow_div(alloc, v) {
+        let skip = if narrow_div(func, v) {
             super::encode::enc_cbnz_w(rm, 2)
         } else {
             super::encode::enc_cbnz(rm, 2)
@@ -681,8 +695,14 @@ pub(super) fn emit_binop(
         emit(code, BRK_DIVIDE_BY_ZERO);
     }
     if let Some(cond) = compare_cond(op) {
-        emit(code, cmp_reg_word(alloc, v, rn, rm));
-        if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+        emit(code, cmp_reg_word(func, v, rn, rm));
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         emit(code, enc_cset(rd, cond));
@@ -700,7 +720,7 @@ pub(super) fn emit_binop(
             }
             None => (scratch.third(frame), false),
         };
-        let narrow = narrow_div(alloc, v);
+        let narrow = narrow_div(func, v);
         let divider = if matches!(op, BinOp::Mod) {
             if narrow {
                 super::encode::enc_sdiv_w(quot, rn, rm)
@@ -727,7 +747,7 @@ pub(super) fn emit_binop(
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
-    if matches!(op, BinOp::Div | BinOp::Divu) && narrow_div(alloc, v) {
+    if matches!(op, BinOp::Div | BinOp::Divu) && narrow_div(func, v) {
         let word = if op == BinOp::Div {
             super::encode::enc_sdiv_w(rd, rn, rm)
         } else {
@@ -980,18 +1000,23 @@ pub(crate) fn binop_imm_materializes(op: BinOp, imm: i64, high_dead: bool) -> bo
 
 /// Whether comparison `v` reads its operands at 32 bits
 /// (`passes::narrow`).
-pub(super) fn narrow_cmp(alloc: &Allocation, v: super::super::ir::ValueId) -> bool {
-    crate::c5::codegen::passes::narrow::is_cmp32(&alloc.cmp32, v)
+fn narrow_cmp(func: &super::super::ir::FunctionSsa, v: super::super::ir::ValueId) -> bool {
+    crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, v)
 }
 
-fn narrow_div(alloc: &Allocation, v: super::super::ir::ValueId) -> bool {
-    crate::c5::codegen::passes::narrow::is_div32(&alloc.div32, v)
+fn narrow_div(func: &super::super::ir::FunctionSsa, v: super::super::ir::ValueId) -> bool {
+    crate::c5::codegen::passes::narrow::is_div32(&func.div32, v)
 }
 
 /// Encoding for the `cmp` of comparison `v`, in the operand width the
 /// narrowing analysis settled.
-fn cmp_reg_word(alloc: &Allocation, v: super::super::ir::ValueId, rn: Reg, rm: Reg) -> Insn {
-    if narrow_cmp(alloc, v) {
+fn cmp_reg_word(
+    func: &super::super::ir::FunctionSsa,
+    v: super::super::ir::ValueId,
+    rn: Reg,
+    rm: Reg,
+) -> Insn {
+    if narrow_cmp(func, v) {
         super::encode::enc_cmp_reg_w(rn, rm)
     } else {
         enc_cmp_reg(rn, rm)
@@ -1001,6 +1026,7 @@ fn cmp_reg_word(alloc: &Allocation, v: super::super::ir::ValueId, rn: Reg, rm: R
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_binop_imm(
     code: &mut CodeBuf,
+    func: &FunctionSsa,
     op: BinOp,
     v: super::super::ir::ValueId,
     dst: Place,
@@ -1012,8 +1038,21 @@ pub(super) fn emit_binop_imm(
 ) -> Emit {
     // A one-bit mask the branch alone reads is the branch's `tbz` / `tbnz`;
     // one selects read sets the flags with `tst`.
-    if op == BinOp::And && alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
-        if alloc.mask_tests.get(v as usize).copied().unwrap_or(false) {
+    if op == BinOp::And
+        && alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    {
+        if alloc
+            .selection
+            .mask_tests
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             use super::encode::{LogicalOp, enc_logical_imm};
             let Some(rn) = materialize_int(code, place_of(alloc, lhs), scratch.primary, frame)
             else {
@@ -1035,6 +1074,7 @@ pub(super) fn emit_binop_imm(
     // a sign-narrow pair whose Shl was DCE'd: one sign-extend of the Shl's
     // lhs.
     let sxtw_source = alloc
+        .selection
         .sxtw_source
         .get(v as usize)
         .copied()
@@ -1059,14 +1099,14 @@ pub(super) fn emit_binop_imm(
         Some(r) => r,
         None => return fail("BinopI: lhs not int reg / spill"),
     };
-    let narrow = alloc.high_dead(v) || (alloc.high_clear(lhs) && (rhs_imm as u64) >> 32 == 0);
+    let narrow = alloc.high_dead(v) || (alloc.high_clear(func, lhs) && (rhs_imm as u64) >> 32 == 0);
     if let Some(word) = binop_imm_peephole(op, rhs_imm, narrow, rd, rn) {
         emit(code, word);
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
     // `cmp Xn, #imm12` covers 0..4095, `cmn Xn, #imm12` -4095..-1.
-    let narrow_compare = narrow_cmp(alloc, v);
+    let narrow_compare = narrow_cmp(func, v);
     let imm_compare = cmp_imm12(rhs_imm)
         .map(|k| match narrow_compare {
             true => super::encode::enc_subs_imm_w(Reg::SP, rn, k),
@@ -1082,7 +1122,13 @@ pub(super) fn emit_binop_imm(
         && let Some(word) = imm_compare
     {
         emit(code, word);
-        if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         let cond = compare_cond(op).unwrap();
@@ -1093,9 +1139,15 @@ pub(super) fn emit_binop_imm(
     load_imm64(code, scratch.secondary, rhs_imm as u64);
     let rm = scratch.secondary;
     if compare_cond(op).is_some() {
-        emit(code, cmp_reg_word(alloc, v, rn, rm));
+        emit(code, cmp_reg_word(func, v, rn, rm));
         // A fused branch consumes the flags; the value is dead.
-        if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         let cond = compare_cond(op).unwrap();

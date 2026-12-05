@@ -102,11 +102,9 @@ Disassembly of section .text:
                	movups	%xmm0, (%rsp)
                	aeskeygenassist	$0x1, %xmm0, %xmm1
                	pshufd	$0xff, %xmm1, %xmm2     # xmm2 = xmm1[3,3,3,3]
-               	movapd	%xmm0, %xmm1
-               	pslldq	$0x4, %xmm1             # xmm1 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm0, %xmm1      # xmm1 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm1, %xmm0, %xmm3
-               	movapd	%xmm1, %xmm0
-               	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm1, %xmm0      # xmm0 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm3, %xmm1
                	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm1, %xmm0
@@ -114,11 +112,9 @@ Disassembly of section .text:
                	movups	%xmm0, 0x10(%rsp)
                	aeskeygenassist	$0x2, %xmm0, %xmm1
                	pshufd	$0xff, %xmm1, %xmm2     # xmm2 = xmm1[3,3,3,3]
-               	movapd	%xmm0, %xmm1
-               	pslldq	$0x4, %xmm1             # xmm1 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm0, %xmm1      # xmm1 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm1, %xmm0, %xmm3
-               	movapd	%xmm1, %xmm0
-               	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm1, %xmm0      # xmm0 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm3, %xmm1
                	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm1, %xmm0
@@ -126,11 +122,9 @@ Disassembly of section .text:
                	movups	%xmm0, 0x20(%rsp)
                	aeskeygenassist	$0x4, %xmm0, %xmm1
                	pshufd	$0xff, %xmm1, %xmm2     # xmm2 = xmm1[3,3,3,3]
-               	movapd	%xmm0, %xmm1
-               	pslldq	$0x4, %xmm1             # xmm1 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm0, %xmm1      # xmm1 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm1, %xmm0, %xmm3
-               	movapd	%xmm1, %xmm0
-               	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm1, %xmm0      # xmm0 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm3, %xmm1
                	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm1, %xmm0
@@ -138,11 +132,9 @@ Disassembly of section .text:
                	movups	%xmm0, 0x30(%rsp)
                	aeskeygenassist	$0x8, %xmm0, %xmm1
                	pshufd	$0xff, %xmm1, %xmm2     # xmm2 = xmm1[3,3,3,3]
-               	movapd	%xmm0, %xmm1
-               	pslldq	$0x4, %xmm1             # xmm1 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm0, %xmm1      # xmm1 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm1, %xmm0, %xmm3
-               	movapd	%xmm1, %xmm0
-               	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm1, %xmm0      # xmm0 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm3, %xmm1
                	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm1, %xmm0
@@ -150,11 +142,9 @@ Disassembly of section .text:
                	movups	%xmm0, 0x40(%rsp)
                	aeskeygenassist	$0x10, %xmm0, %xmm1
                	pshufd	$0xff, %xmm1, %xmm2     # xmm2 = xmm1[3,3,3,3]
-               	movapd	%xmm0, %xmm1
-               	pslldq	$0x4, %xmm1             # xmm1 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm0, %xmm1      # xmm1 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm1, %xmm0, %xmm3
-               	movapd	%xmm1, %xmm0
-               	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm1, %xmm0      # xmm0 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm3, %xmm1
                	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm1, %xmm0
@@ -162,11 +152,9 @@ Disassembly of section .text:
                	movups	%xmm0, 0x50(%rsp)
                	aeskeygenassist	$0x20, %xmm0, %xmm1
                	pshufd	$0xff, %xmm1, %xmm2     # xmm2 = xmm1[3,3,3,3]
-               	movapd	%xmm0, %xmm1
-               	pslldq	$0x4, %xmm1             # xmm1 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm0, %xmm1      # xmm1 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm1, %xmm0, %xmm3
-               	movapd	%xmm1, %xmm0
-               	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm1, %xmm0      # xmm0 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm3, %xmm1
                	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm1, %xmm0
@@ -174,11 +162,9 @@ Disassembly of section .text:
                	movups	%xmm0, 0x60(%rsp)
                	aeskeygenassist	$0x40, %xmm0, %xmm1
                	pshufd	$0xff, %xmm1, %xmm2     # xmm2 = xmm1[3,3,3,3]
-               	movapd	%xmm0, %xmm1
-               	pslldq	$0x4, %xmm1             # xmm1 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm0, %xmm1      # xmm1 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm1, %xmm0, %xmm3
-               	movapd	%xmm1, %xmm0
-               	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm1, %xmm0      # xmm0 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm3, %xmm1
                	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm1, %xmm0
@@ -186,11 +172,9 @@ Disassembly of section .text:
                	movups	%xmm0, 0x70(%rsp)
                	aeskeygenassist	$0x80, %xmm0, %xmm1
                	pshufd	$0xff, %xmm1, %xmm2     # xmm2 = xmm1[3,3,3,3]
-               	movapd	%xmm0, %xmm1
-               	pslldq	$0x4, %xmm1             # xmm1 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm0, %xmm1      # xmm1 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm1, %xmm0, %xmm3
-               	movapd	%xmm1, %xmm0
-               	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm1, %xmm0      # xmm0 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm3, %xmm1
                	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm1, %xmm0
@@ -199,11 +183,9 @@ Disassembly of section .text:
                	leaq	(%rsp), %rcx
                	aeskeygenassist	$0x1b, %xmm0, %xmm1
                	pshufd	$0xff, %xmm1, %xmm2     # xmm2 = xmm1[3,3,3,3]
-               	movapd	%xmm0, %xmm1
-               	pslldq	$0x4, %xmm1             # xmm1 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm0, %xmm1      # xmm1 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm1, %xmm0, %xmm3
-               	movapd	%xmm1, %xmm0
-               	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm1, %xmm0      # xmm0 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm3, %xmm1
                	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm1, %xmm0
@@ -211,11 +193,9 @@ Disassembly of section .text:
                	movups	%xmm0, 0x90(%rsp)
                	aeskeygenassist	$0x36, %xmm0, %xmm1
                	pshufd	$0xff, %xmm1, %xmm2     # xmm2 = xmm1[3,3,3,3]
-               	movapd	%xmm0, %xmm1
-               	pslldq	$0x4, %xmm1             # xmm1 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm0, %xmm1      # xmm1 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm1, %xmm0, %xmm3
-               	movapd	%xmm1, %xmm0
-               	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
+               	vpslldq	$0x4, %xmm1, %xmm0      # xmm0 = zero,zero,zero,zero,xmm1[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm3, %xmm1
                	pslldq	$0x4, %xmm0             # xmm0 = zero,zero,zero,zero,xmm0[0,1,2,3,4,5,6,7,8,9,10,11]
                	vpxor	%xmm0, %xmm1, %xmm0
@@ -235,6 +215,7 @@ Disassembly of section .text:
                	vaesenc	%xmm1, %xmm0, %xmm0
                	movups	%xmm0, 0xb0(%rsp)
                	incq	%rax
+               	nopl	(%rax)
                	cmpl	$0xa, %eax
                	jl	<addr>
                	leaq	0xb0(%rsp), %r9
@@ -267,6 +248,7 @@ Disassembly of section .text:
                	vaesdec	%xmm0, %xmm1, %xmm0
                	movups	%xmm0, 0xb0(%rsp)
                	decq	%rax
+               	nopl	(%rax)
                	testl	%eax, %eax
                	jg	<addr>
                	leaq	0xb0(%rsp), %r9

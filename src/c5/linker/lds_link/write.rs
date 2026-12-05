@@ -1,5 +1,7 @@
 //! The ELF image and the link map.
 
+use crate::c5::object::elf_abi::ELFOSABI_GNU;
+
 use crate::c5::error::C5Error;
 use crate::c5::linker::object::{Elf64Shdr, ElfClass};
 use alloc::format;
@@ -222,15 +224,11 @@ impl ImageWriter {
     }
 }
 
-/// `EI_OSABI` for an image that relies on the GNU extensions.
-const ELFOSABI_GNU: u8 = 3;
-
 impl<'a> LdsLinker<'a> {
     /// Whether the image defines an `STB_GNU_UNIQUE` or `STT_GNU_IFUNC`
     /// symbol, GNU extensions that mark the output `ELFOSABI_GNU`.
     fn uses_gnu_osabi(&self) -> bool {
-        const STB_GNU_UNIQUE: u8 = 10;
-        const STT_GNU_IFUNC: u8 = 10;
+        use crate::c5::object::elf_abi::{STB_GNU_UNIQUE, STT_GNU_IFUNC};
         self.globals.values().any(|&(obj_i, sym_i)| {
             let sym = &self.objects[obj_i].symbols[sym_i];
             sym.binding() == STB_GNU_UNIQUE || sym.kind() == STT_GNU_IFUNC
@@ -451,9 +449,16 @@ impl<'a> LdsLinker<'a> {
         }
         let mut load_positions: HashMap<usize, (u64, u64)> = HashMap::new(); // seg -> (off, vaddr)
         for &oi in emit_order {
-            let (alloc, addr, size, nobits, salign) = {
+            let (alloc, addr, size, nobits, is_tls, salign) = {
                 let o = &self.outs[oi];
-                (o.alloc, o.addr, o.size, o.shtype == SHT_NOBITS, o.align)
+                (
+                    o.alloc,
+                    o.addr,
+                    o.size,
+                    o.shtype == SHT_NOBITS,
+                    o.flags & super::SHF_TLS != 0,
+                    o.align,
+                )
             };
             if !alloc {
                 continue;
@@ -484,7 +489,18 @@ impl<'a> LdsLinker<'a> {
                     }
                 }
                 None => {
-                    let off = align_up(pos, salign.min(self.opts.max_page_size).max(1));
+                    let off = if is_tls {
+                        let a = salign.max(1);
+                        let want = addr % a;
+                        let have = pos % a;
+                        if want >= have {
+                            pos - have + want
+                        } else {
+                            pos - have + a + want
+                        }
+                    } else {
+                        align_up(pos, salign.min(self.opts.max_page_size).max(1))
+                    };
                     file_off.insert(oi, off);
                     if !nobits {
                         pos = off + size;

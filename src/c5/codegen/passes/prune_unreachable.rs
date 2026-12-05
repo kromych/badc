@@ -25,7 +25,7 @@ use crate::c5::ir::{BlockId, FunctionSsa, Inst, Terminator};
 
 fn push_successors(t: &Terminator, out: &mut Vec<BlockId>) {
     match *t {
-        Terminator::Jmp(b) | Terminator::FallThrough(b) => out.push(b),
+        Terminator::Jmp(b) => out.push(b),
         Terminator::Bz {
             target,
             fall_through,
@@ -188,15 +188,16 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::ir::{Block, NO_VALUE};
+    use crate::c5::ir::Block;
+    use crate::c5::ir::CallOperands;
     use alloc::vec;
 
     fn fresh(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: vec![false; insts.len()],
-            insts,
-            blocks,
+            f32_values: vec![false; insts.len()].into(),
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..FunctionSsa::default()
         }
     }
@@ -206,7 +207,6 @@ mod tests {
             start_pc: 0,
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         }
     }
 
@@ -220,22 +220,25 @@ mod tests {
                 Inst::Imm(0), // v1 (b1)
                 Inst::Call {
                     target_pc: 2,
-                    args: Vec::new(),
-                    fixed_args: 0,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: Vec::new(),
+                        fixed_args: 0,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new(),
+                    }
+                    .into(),
                 }, // v2 (b2, dead)
             ],
             vec![
                 block(0..1, Terminator::Jmp(1)),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
                 block(2..3, Terminator::Jmp(1)),
             ],
         );
@@ -261,7 +264,7 @@ mod tests {
             vec![Inst::Imm(0), Inst::Imm(0)],
             vec![
                 block(0..1, Terminator::Jmp(1)),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
             ],
         );
         run_one(&mut f);
@@ -283,7 +286,7 @@ mod tests {
             ],
             vec![
                 block(0..1, Terminator::Jmp(1)),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
                 block(2..3, Terminator::Jmp(1)),
             ],
         );
@@ -313,13 +316,13 @@ mod tests {
             ],
             vec![
                 block(0..1, Terminator::Jmp(1)),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
                 block(2..3, Terminator::AsmGoto { table: 0 }),
-                block(3..4, Terminator::Return(3)),
-                block(4..5, Terminator::Return(4)),
+                block(3..4, Terminator::Return(Some(3))),
+                block(4..5, Terminator::Return(Some(4))),
             ],
         );
-        f.jump_tables = vec![vec![3, 4]];
+        f.jump_tables = vec![vec![3, 4]].into();
         run_one(&mut f);
         assert_eq!(f.blocks.len(), 2, "the dead dispatch and its targets go");
         assert!(
@@ -341,28 +344,31 @@ mod tests {
                 Inst::Imm(0), // v1 (b1)
                 Inst::Call {
                     target_pc: 9,
-                    args: Vec::new(),
-                    fixed_args: 0,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: Vec::new(),
+                        fixed_args: 0,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new(),
+                    }
+                    .into(),
                 }, // v2 (b2, dead)
                 Inst::Imm(0), // v3 (b3)
             ],
             vec![
                 block(0..1, Terminator::JumpTable { idx: 0, table: 0 }),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
                 block(2..3, Terminator::Unreachable),
-                block(3..4, Terminator::Return(3)),
+                block(3..4, Terminator::Return(Some(3))),
             ],
         );
-        f.jump_tables = vec![vec![1, 3]];
+        f.jump_tables = vec![vec![1, 3]].into();
         f.extern_call_refs = vec![(2, 7)];
         run_one(&mut f);
         assert_eq!(f.blocks.len(), 3, "the orphaned block is removed");
@@ -389,15 +395,15 @@ mod tests {
                 Inst::Imm(0),       // v3 (b2)
             ],
             vec![
-                block(0..1, Terminator::Return(0)),
+                block(0..1, Terminator::Return(Some(0))),
                 block(1..3, Terminator::Jmp(2)),
-                block(3..4, Terminator::Return(3)),
+                block(3..4, Terminator::Return(Some(3))),
             ],
         );
-        f.computed_goto_targets = vec![1, 2];
+        f.computed_goto_targets = vec![1, 2].into();
         assert!(run_one(&mut f));
         assert_eq!(f.blocks.len(), 2, "b1 is removed, b2 kept");
-        assert_eq!(f.computed_goto_targets, vec![1], "b2, renumbered");
+        assert_eq!(*f.computed_goto_targets, vec![1], "b2, renumbered");
         assert!(matches!(f.insts[0], Inst::BlockAddr(1)));
         assert!(matches!(f.insts[2], Inst::Imm(0)), "b1's value is inert");
     }

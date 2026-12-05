@@ -309,7 +309,8 @@ fn classify_sysv(desc: &AggDesc, is_return: bool) -> AggClass {
     if size == 0 {
         return AggClass::Regs(alloc::vec::Vec::new());
     }
-    if desc.vector && size == 32 {
+    // A 32-byte vector, bare or the only member of a structure or union.
+    if (desc.vector && size == 32) || sole_vector_width(size, fields) == Some(32) {
         return AggClass::Regs(alloc::vec![RegClass::Vector256]);
     }
     if size > 16
@@ -1093,6 +1094,15 @@ mod tests {
             );
         }
         assert_eq!(classify_aggregate(&vector, aapcs(), false), AggClass::ByRef);
+        // A structure or union whose only member is the vector is the
+        // vector: the flattening keeps it one field.
+        let wrapper = desc(32, &[ff(0, 32, ScalarKind::Vector)]);
+        for is_return in [false, true] {
+            assert_eq!(
+                classify_aggregate(&wrapper, sysv(), is_return),
+                AggClass::Regs(alloc::vec![RegClass::Vector256])
+            );
+        }
         assert_eq!(
             classify_aggregate(&desc(32, &lanes), sysv(), false),
             AggClass::ByStack

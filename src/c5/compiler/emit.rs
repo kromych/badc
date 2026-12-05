@@ -24,6 +24,7 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::{
     is_bool_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, load_op_for,
+    unsigned_ty,
 };
 
 #[cfg(test)]
@@ -61,6 +62,22 @@ fn pop_tail_past<T>(v: &mut alloc::vec::Vec<T>, past: impl Fn(&T) -> bool) -> us
     len - v.len() + usize::from(!v.is_empty())
 }
 
+/// [`pop_tail_past`] for pointer-slot records: those whose slot is at or
+/// past `end` go, and each slot is released from `slots`.
+fn pop_slots_past<T>(
+    v: &mut alloc::vec::Vec<T>,
+    slots: &mut alloc::collections::BTreeSet<u64>,
+    end: u64,
+    slot: impl Fn(&T) -> u64,
+) -> usize {
+    let len = v.len();
+    while let Some(at) = v.last().map(&slot).filter(|&at| at >= end) {
+        v.pop();
+        slots.remove(&at);
+    }
+    len - v.len() + usize::from(!v.is_empty())
+}
+
 /// The binding fields a callee `Ident` records, and the function type the
 /// name led to with them.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,6 +93,24 @@ impl Compiler {
     // ---- Lexer plumbing ----
 
     pub(super) fn next(&mut self) -> Result<(), C5Error> {
+        // An operator or postfix chain is built in a loop, a token at a time.
+        if self.ast.too_deep {
+            let most = crate::c5::expr_depth_limit();
+            return Err(self.compile_err(
+                Code::LIMIT,
+                alloc::format!("expression nesting too deep: more than {most} levels of operands"),
+            ));
+        }
+        if self.ptr_levels_past.get() {
+            let most = super::types::MAX_PTR_LEVELS;
+            return Err(self.compile_err(
+                Code::LIMIT,
+                alloc::format!("a type has more than {most} levels of pointer"),
+            ));
+        }
+        if self.size_past.get() {
+            return Err(self.compile_err(Code::LIMIT, "size of the type is too large"));
+        }
         let prev_tk = self.lex.tk;
         let pre_len = self.data.len() as i64;
         #[cfg(test)]
@@ -160,29 +195,16 @@ impl Compiler {
         }
     }
 
-    /// Undo a speculative parse: drop the data it staged, then return the
-    /// lexer to `snap`. The order is the contract: `restore_lex` re-records
-    /// the boundary of a restored string literal, and a boundary pushed
-    /// ahead of the truncation lands above the stale ones the truncation
-    /// must pop from the tail, which then survive past the new end.
-    pub(super) fn rewind_speculation(
-        &mut self,
-        snap: crate::c5::lexer::LexerSnapshot,
-        data_len: usize,
-    ) {
-        self.truncate_data(data_len);
-        self.restore_lex(snap);
-    }
-
     /// Truncate the data segment (a speculative parse is being undone)
     /// and drop everything recorded past the new end: later growth
     /// reuses those offsets for unrelated bytes, so a stale literal
     /// boundary could split a live object, a stale padding range or
     /// alignment mark would describe live bytes as padding, a
     /// staged-literal symbol left anchored there would claim storage
-    /// an unrelated object owns, a stale pointer slot would relocate
-    /// those bytes, and a check's descriptor or file name interned there
-    /// would be read out of them.
+    /// an unrelated object owns, a stale pointer slot -- to data, a
+    /// function, an external, or a label -- would relocate those bytes, and
+    /// a check's descriptor or file name interned there would be read out
+    /// of them.
     ///
     /// Every entry records an offset at or near the data length at its
     /// push, so entries at or past `len` form a suffix; dropping them
@@ -198,7 +220,7 @@ impl Compiler {
             + self.data_align_marks.len()
             + self.staged_literal_syms.len()
             + self.func_name_objects.len()
-            + self.data_relocs.len();
+            + self.init_reloc_records();
         let mut examined = pop_tail_past(&mut self.data_object_starts, |&s| s >= end);
         examined += pop_tail_past(&mut self.data_pad_ranges, |r| r.0 >= end);
         if let Some(last) = self.data_pad_ranges.last_mut() {
@@ -231,15 +253,14 @@ impl Compiler {
         // The retired `__func__` storage is gone, so a later reference
         // must materialize it again rather than resolve to the offset.
         examined += pop_tail_past(&mut self.func_name_objects, |&(.., o)| o >= end);
-        let slot_past = |r: &crate::c5::program::DataReloc| r.data_offset >= end as u64;
-        while let Some(slot) =
-            (self.data_relocs.last().filter(|r| slot_past(r))).map(|r| r.data_offset)
-        {
-            self.data_relocs.pop();
-            self.init_reloc_slots.remove(&slot);
-            examined += 1;
-        }
-        examined += usize::from(!self.data_relocs.is_empty());
+        let (slots, past) = (&mut self.init_reloc_slots, end as u64);
+        examined += pop_slots_past(&mut self.data_relocs, slots, past, |r| r.data_offset);
+        examined += pop_slots_past(&mut self.extern_data_relocs, slots, past, |r| r.data_offset);
+        examined += pop_slots_past(&mut self.code_relocs, slots, past, |r| r.data_offset);
+        self.code_reloc_sym_idx.truncate(self.code_relocs.len());
+        examined += pop_slots_past(&mut self.pending_label_relocs, slots, past, |r| {
+            r.data_offset
+        });
         if self.ubsan_interned_end > end {
             self.ubsan_types.retain(|_, at| *at < end);
             self.ubsan_files.retain(|_, at| *at < end);
@@ -256,7 +277,32 @@ impl Compiler {
         debug_assert!(self.data_align_marks.iter().all(|&(off, _)| off < end));
         debug_assert!(self.staged_literal_syms.iter().all(|&(off, _)| off < end));
         debug_assert!(self.func_name_objects.iter().all(|&(.., o)| o < end));
-        debug_assert!(!self.data_relocs.iter().any(slot_past));
+        debug_assert!(self.data_relocs.iter().all(|r| r.data_offset < past));
+        debug_assert!(self.extern_data_relocs.iter().all(|r| r.data_offset < past));
+        debug_assert!(self.code_relocs.iter().all(|r| r.data_offset < past));
+        debug_assert_eq!(self.code_relocs.len(), self.code_reloc_sym_idx.len());
+        debug_assert!(
+            self.pending_label_relocs
+                .iter()
+                .all(|r| r.data_offset < past)
+        );
+    }
+
+    /// Advance to the first token `at` accepts. The input ending before
+    /// one is an error: nothing closes `what`.
+    pub(super) fn skip_to(
+        &mut self,
+        what: &str,
+        mut at: impl FnMut(super::super::token::Tok) -> bool,
+    ) -> Result<(), C5Error> {
+        while !at(self.lex.tk) {
+            if self.lex.tk == 0 {
+                let text = alloc::format!("unterminated {what}");
+                return Err(self.compile_err(Code::SYNTAX, text));
+            }
+            self.next()?;
+        }
+        Ok(())
     }
 
     /// Skip tokens until the matching close paren. Caller has
@@ -454,11 +500,8 @@ impl Compiler {
         self.ast_binop(binop);
     }
 
-    /// Immediate carrying a string-literal / global address. The
-    /// surrounding caller records the originating symbol idx into
-    /// `glo_imm_refs` so the linker can rebase the address
-    /// against the merged data segment. Goes through emit_imm so
-    /// the `last_imm_was_zero` peek flag tracks correctly when
+    /// Immediate carrying a string-literal / global address. Goes through
+    /// `emit_imm` so the `last_imm_was_zero` peek flag tracks correctly when
     /// the data offset happens to be 0.
     pub(super) fn emit_data_imm(&mut self, data_offset: i64) {
         self.emit_imm(data_offset);
@@ -703,7 +746,7 @@ impl Compiler {
     /// rightmost fixed parameter and is passed by address (C99 7.15.1.4).
     pub(super) fn va_operand_take_address(&mut self) {
         let ty = self.ty;
-        self.ty += Ty::Ptr as i64;
+        self.ty = self.ptr_level(self.ty);
         if !self.pop_trailing_scalar_load() {
             self.ty = ty;
         }
@@ -841,6 +884,8 @@ impl Compiler {
         s.is_global_register = false;
         s.asm_name = None;
         s.const_object_value = None;
+        s.is_constexpr = false;
+        s.constexpr_image_offset = None;
         s.entity_record = None;
         outer
     }
@@ -1094,6 +1139,7 @@ impl Compiler {
             param_tys,
             param_arrival_tys,
             param_local_slots,
+            restrict_params: 0,
             returns_struct,
             return_struct_size,
             return_ty,
@@ -1774,10 +1820,7 @@ impl Compiler {
         if item_ids.len() == 1 {
             return item_ids[0];
         }
-        let items: alloc::vec::Vec<super::super::ast::BlockItem> = item_ids
-            .iter()
-            .map(|&id| super::super::ast::BlockItem::Stmt(id))
-            .collect();
+        let items = item_ids.to_vec();
         let pos = self.ast_src_pos();
         self.ast
             .push_stmt(super::super::ast::Stmt::Compound(items), pos)
@@ -1830,7 +1873,7 @@ impl Compiler {
     /// Push `Stmt::For { init, cond, post, body }` at the `for` keyword's position.
     pub(super) fn ast_emit_for(
         &mut self,
-        init: Option<super::super::ast::BlockItem>,
+        init: Option<super::super::ast::StmtId>,
         cond: Option<super::super::ast::ExprId>,
         post: Option<super::super::ast::ExprId>,
         body: super::super::ast::StmtId,
@@ -1977,9 +2020,9 @@ impl Compiler {
     /// The caller rejects a redefinition through `label_is_defined`.
     pub(super) fn define_label(&mut self, name: &str) -> super::super::ast::LabelId {
         let id = self.ast_label_by_name(name);
-        if let Some(st) = self.labels.get_mut(name) {
-            st.defined = true;
-        }
+        let defined = super::LabelState { id, defined: true };
+        self.labels
+            .insert(alloc::string::String::from(name), defined);
         id
     }
 
@@ -2118,7 +2161,12 @@ impl Compiler {
         let Some(child) = self.ast_acc.take() else {
             return;
         };
-        if marks && op == super::super::ast::UnOp::AddrOf && self.expr_roots_at_local(child) {
+        // An operand that is not evaluated takes no address (C99 6.5.3.4p2).
+        if marks
+            && op == super::super::ast::UnOp::AddrOf
+            && self.unevaluated == 0
+            && self.expr_roots_at_local(child)
+        {
             self.func_local_addr_taken = true;
         }
         let pos = self.ast_src_pos();
@@ -2205,12 +2253,12 @@ pub(super) fn bitfield_value_ty(bit_width: u32, field_ty: i64) -> i64 {
     }
     // The promotion changes the type but not the member's qualifiers,
     // which drive the access's volatility and address space.
-    let quals = field_ty & (super::types::VOLATILE_MASK | super::types::SEG_MASK);
+    let quals = super::types::access_quals(field_ty);
     let unsigned = is_unsigned_ty(field_ty) && !is_bool_ty(field_ty);
     if bit_width == 32 && unsigned {
-        return Ty::Int as i64 | super::types::UNSIGNED_BIT | quals;
+        return super::types::with_quals(unsigned_ty(Ty::Int as i64), quals);
     }
-    Ty::Int as i64 | quals
+    super::types::with_quals(Ty::Int as i64, quals)
 }
 
 /// Recover the name as written from a label key. Keys minted for

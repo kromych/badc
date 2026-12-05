@@ -404,7 +404,10 @@ Disassembly of section .text:
                	mov	x2, #0x9c40             // =40000
                	mov	x1, #0x1                // =1
                	add	x1, x1, x1, lsl #1
-               	add	x0, x0, #0x1
+               	add	x1, x1, x1, lsl #1
+               	add	x1, x1, x1, lsl #1
+               	add	x1, x1, x1, lsl #1
+               	add	x0, x0, #0x4
                	cmp	w0, w2
                	b.lt	<addr>
                	adrp	x0, <page>

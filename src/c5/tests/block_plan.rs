@@ -472,36 +472,26 @@ fn loop_whose_first_test_fails_is_not_emitted() {
     }
 }
 
-/// A loop whose test value is read past it keeps its entry in the IR; the
-/// test repeated at that entry is decided there, and the jump goes past
-/// the bottom test with the value computed on the way.
+/// A loop whose test fails on entry: the first test is decided before the
+/// loop, the back edge never runs, and the function folds to its value with
+/// no branch. The block plan's own decision at a repeated test is covered by
+/// its unit tests over SSA.
 #[test]
-fn repeated_test_decided_against_the_loop_jumps_past_it() {
+fn a_loop_decided_against_at_its_entry_folds_away() {
     let src = "long value_after(long x) {\n\
                long k, n = 0;\n\
                int t;\n\
                for (k = 1L << 32; (t = (int)k) != 0; k += x) { if (k & 1) n += 3; else n += 5; }\n\
                return n * 10 + t;\n}\n";
     let ws = a64_at(src, "value_after", true);
-    let branches: Vec<(usize, i64, bool)> = ws
+    let branches = ws
         .iter()
         .enumerate()
-        .filter_map(|(i, &w)| a64_branch(w, i).map(|(t, u)| (i, t, u)))
-        .collect();
-    let bottom = branches.iter().rfind(|b| b.1 <= b.0 as i64);
-    let (Some(&(_, over, true)), Some(&(bottom, _, false))) = (branches.first(), bottom) else {
-        panic!("aarch64: no jump over a loop: {ws:08x?}");
-    };
-    assert!(over > bottom as i64, "aarch64: {ws:08x?}");
-    assert!(!ws[..branches[0].0].iter().any(|&w| a64_sets_flags(w)));
+        .any(|(i, &w)| a64_branch(w, i).is_some());
+    assert!(!branches, "aarch64: {ws:08x?}");
     let insns = x64_at(src, "value_after", true);
-    let first = insns.iter().find(|i| i.is_jmp() || i.is_jcc());
-    let bottom = insns
-        .iter()
-        .rfind(|i| i.is_jcc() && i.target() <= i.at)
-        .unwrap_or_else(|| panic!("x86-64: no loop: {insns:x?}"));
     assert!(
-        first.is_some_and(|j| j.is_jmp() && j.target() > bottom.at),
+        !insns.iter().any(|i| i.is_jmp() || i.is_jcc()),
         "x86-64: {insns:x?}"
     );
 }

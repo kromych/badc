@@ -10,7 +10,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::fixture_tables::{BADC_FIXTURES, NATIVE_FIXTURES};
+use super::fixture_tables::{BADC_FIXTURES, NATIVE_FIXTURES, at_level};
 use crate::{Compiler, NativeOptions, Target, emit_native, emit_native_with_options};
 
 /// Outcome of compiling-and-running a native binary. The fine-grained
@@ -29,8 +29,13 @@ enum RunOutcome {
 }
 
 impl RunOutcome {
+    /// A negative status is the signal that ends the program.
     fn matches(&self, expected: i32) -> bool {
-        matches!(self, RunOutcome::Exit(c) if *c == expected)
+        match *self {
+            RunOutcome::Exit(c) => c == expected,
+            RunOutcome::Signal(s) => expected < 0 && s == -expected,
+            _ => false,
+        }
     }
 }
 
@@ -1233,7 +1238,7 @@ fn bit_counts_without_fp_registers_run() {
 
 #[test]
 fn fixture_parity() {
-    let failures = super::parity_failures(NATIVE_FIXTURES, |name, expected| {
+    let failures = super::parity_failures(&at_level(NATIVE_FIXTURES, false), |name, expected| {
         let outcome = build_and_run_fixture(name);
         (!outcome.matches(*expected))
             .then(|| format!("{name}: expected exit {expected}, got {outcome:?}"))
@@ -1271,19 +1276,51 @@ fn atoi_negative_sign_extends() {
 /// shows up here rather than only on the JIT lane.
 #[test]
 fn fixture_parity_native_optimized() {
-    let opts = NativeOptions::new().with_optimize();
-    let failures = super::parity_failures(NATIVE_FIXTURES, |name, expected| {
-        let outcome = build_and_run_fixture_with_options(name, opts.clone(), "-O");
-        (!outcome.matches(*expected))
-            .then(|| format!("{name} (-O): expected exit {expected}, got {outcome:?}"))
-    });
+    parity_under("-O", true, None);
+}
+
+/// The fixtures at both levels the way [`super::crowded`] compiles.
+#[test]
+fn fixture_parity_with_values_crowded_out() {
+    parity_under("-O0c", false, Some((4, 6)));
+    parity_under("-Oc", true, Some((4, 6)));
+}
+
+/// Every fixture at -O0 or -O, built under `label`, with the crowd bounds
+/// of `crowd` when it gives them.
+fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize)>) {
+    let failures = failures_under(NATIVE_FIXTURES, label, optimize, crowd);
     assert!(
         failures.is_empty(),
-        "{} of {} native fixtures regressed under -O:\n  {}",
+        "{} of {} native fixtures regressed under {label}:\n  {}",
         failures.len(),
         NATIVE_FIXTURES.len(),
         failures.join("\n  ")
     );
+}
+
+/// The failures of `corpus` at -O0 or -O, built under `label`, with the
+/// crowd bounds of `crowd` when it gives them.
+fn failures_under(
+    corpus: &[(&str, i32)],
+    label: &'static str,
+    optimize: bool,
+    crowd: Option<(usize, usize)>,
+) -> Vec<String> {
+    let corpus = &at_level(corpus, optimize);
+    let opts = match optimize {
+        true => NativeOptions::new().with_optimize(),
+        false => NativeOptions::default(),
+    };
+    super::parity_failures(corpus, |name, expected| {
+        let build = || build_and_run_fixture_with_options(name, opts.clone(), label);
+        let outcome = match crowd {
+            Some(bounds) => super::crowded(bounds, build),
+            None => build(),
+        };
+        (!outcome.matches(*expected))
+            .then(|| format!("{name} ({label}): expected exit {expected}, got {outcome:?}"))
+    })
 }
 
 /// [`BADC_FIXTURES`], at -O0 and -O.
@@ -1611,4 +1648,85 @@ fn dylib_reads_host_data_symbol_through_its_import_slot() {
         "the data import read {read_var:#x} instead of the host's object",
     );
     assert_eq!(call_fn, 0xbeef, "the call import returned {call_fn:#x}");
+}
+
+/// A direct emission takes the executable form and the Mach-O container
+/// options `NativeOptions` names, as a link takes them from `ImageOptions`:
+/// a freestanding ELF executable asks for no program interpreter, and a
+/// Mach-O shared library under `bundle` is file type `MH_BUNDLE`.
+#[test]
+fn direct_emission_takes_the_image_form() {
+    let program = Compiler::new(String::from("int main(void) { return 0; }"))
+        .compile()
+        .expect("compile");
+    let emit = |target, opts| emit_native_with_options(&program, target, opts).expect("emit");
+    let interpreted = |elf: &[u8]| {
+        let at =
+            |o: usize, n: usize| (0..n).fold(0usize, |v, k| v | (elf[o + k] as usize) << (8 * k));
+        let (phoff, size, count) = (at(0x20, 8), at(0x36, 2), at(0x38, 2));
+        (0..count).any(|i| at(phoff + i * size, 4) == 3)
+    };
+    assert!(interpreted(&emit(
+        Target::LinuxX64,
+        NativeOptions::default()
+    )));
+    let free = NativeOptions {
+        exec_form: crate::ExecForm::Freestanding,
+        ..NativeOptions::default()
+    };
+    assert!(!interpreted(&emit(Target::LinuxX64, free)));
+    let file_type = |macho: &[u8]| u32::from_le_bytes(macho[12..16].try_into().expect("header"));
+    assert_eq!(
+        file_type(&emit(Target::MacOSAarch64, NativeOptions::default())),
+        2
+    );
+    let dylib = NativeOptions {
+        output_kind: crate::OutputKind::SharedLibrary,
+        ..NativeOptions::default()
+    };
+    let mut bundle = dylib.clone();
+    bundle.mach_o.bundle = true;
+    assert_eq!(file_type(&emit(Target::MacOSAarch64, dylib)), 6);
+    assert_eq!(file_type(&emit(Target::MacOSAarch64, bundle)), 8);
+}
+
+/// A relocatable object's listing names each instruction's source line, as
+/// the line program places it, and no line for a label or section header;
+/// the map has one entry per line of the text.
+#[cfg(feature = "listing")]
+#[test]
+fn the_listing_names_each_instructions_source_line() {
+    let src = "int f(int x)\n{\n    int y = x * 3;\n    return y + 1;\n}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let options = crate::CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            listing: true,
+            ..NativeOptions::default()
+        };
+        let e = crate::emit_native_reporting(program, target, opts, None).expect("emit");
+        assert_eq!(
+            e.listing.lines().count(),
+            e.listing_lines.len(),
+            "{target:?}"
+        );
+        assert!(!e.listing_files.is_empty(), "{target:?}");
+        let lines: Vec<u32> = e.listing_lines.iter().flatten().map(|&(_, l)| l).collect();
+        assert!(
+            lines.iter().all(|l| (1..=5).contains(l)),
+            "{target:?}: {lines:?}"
+        );
+        assert!(
+            lines.contains(&3) && lines.contains(&4),
+            "{target:?}: {lines:?}"
+        );
+        for (text, src) in e.listing.lines().zip(&e.listing_lines) {
+            if text.is_empty() || text.ends_with(':') || text.contains(".section") {
+                assert_eq!(*src, None, "{target:?}: {text}");
+            }
+        }
+    }
 }

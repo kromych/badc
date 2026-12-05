@@ -50,6 +50,14 @@ use super::super::error::C5Error;
 use super::super::program::Program;
 use super::{NativeOptions, Target};
 
+#[cfg(test)]
+thread_local! {
+    /// Set by a test: the next load on this thread fails once its units are
+    /// placed.
+    pub(crate) static FAIL_ONCE_PLACED: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
+}
+
 /// Compile, lower, and run `program` in-process. Returns the exit
 /// code as it would appear from a child process. `args` becomes the
 /// hosted program's argv. Discards what the lowering reports; a
@@ -823,19 +831,72 @@ mod jit_impl {
         options: &NativeOptions,
         report: &mut dyn FnMut(&Diagnostic),
     ) -> Result<JitUnit, C5Error> {
-        // Lower the compacted image, as every other lowering consumer
-        // does: the static DCE drops functions only a dead data object
-        // reaches, so an uncompacted `.data` keeps relocations against
-        // functions this build never emits. `segregate` is false --
-        // the data region is one flat mapping with no zero-fill tail.
-        let compacted = shadow::compact_program_data(program, target, false, options.optimizes())?;
-        let mut program = compacted.program;
+        use super::super::LowerMode;
+        let options = NativeOptions {
+            in_process: true,
+            ..options.clone()
+        };
+        let mut program = program.clone();
         // The JIT fills each import's slot with the library's address, so
         // `&puts` and a data slot naming it take that slot's value, as in an
         // image whose loader binds the slots (C99 6.5.9p6).
         program.bind_trampoline_slots = true;
-        let mut build = lower_for_jit(&program, target, options.clone())?;
-        for d in &build.diagnostics {
+        // Lower the compacted image, as every other lowering consumer
+        // does: the static DCE drops functions only a dead data object
+        // reaches, so an uncompacted `.data` keeps relocations against
+        // functions this build never emits. The data region is one flat
+        // mapping with no zero-fill tail. The probe's bodies are the ones
+        // lowered, moved to the packed layout.
+        // The data is one flat mapping within the code's reach, zero-filled
+        // storage included: past it there is nothing to lay out.
+        let within_reach = |bytes: u64| match bytes >= CODE_REACH {
+            false => Ok(()),
+            true => Err(C5Error::hard(
+                Code::LIMIT,
+                format!(
+                    "JIT: the program's {bytes} bytes of static storage are past the \
+                     {CODE_REACH}-byte reach of the code that addresses them"
+                ),
+            )),
+        };
+        let whole = program.image_len() == 0
+            || program.finished_functions.is_empty()
+            || shadow::data_dce_disabled();
+        let (program, prebuilt, probed) = if whole {
+            let image_len = program.image_len();
+            within_reach(image_len as u64)?;
+            reserve_image(&mut program.data, image_len)?;
+            program.data.resize(image_len, 0);
+            program.zero_fill_len = 0;
+            (program, None, Vec::new())
+        } else {
+            let imports = ResolvedImports::resolve(&program)?;
+            let mode = LowerMode::DataLivenessProbe;
+            let probe =
+                super::super::lower_arch(&program, target, options.clone(), &imports, None, mode)?;
+            let mut found = probe
+                .data_liveness
+                .expect("the liveness probe always reports");
+            // An object runs to the next one's start.
+            let (starts, end) = (&found.sets.starts, program.image_len() as i64);
+            let ends = starts.iter().skip(1).chain(core::iter::once(&end));
+            let live = (starts.iter().zip(ends).zip(&found.sets.data_live))
+                .filter(|&(_, &live)| live)
+                .map(|((start, end), _)| (end - start).max(0) as u64);
+            within_reach(live.fold(0u64, u64::saturating_add))?;
+            let identity = shadow::DataMap::identity(&program);
+            let (packed, _, _) = shadow::apply_data_liveness(
+                program,
+                &found.sets,
+                &found.sets.func_pcs,
+                shadow::ZeroFill::Off,
+                true,
+                Some((&mut found.ssa.funcs, &identity)),
+            );
+            (packed, Some(found.ssa), probe.diagnostics)
+        };
+        let mut build = lower_for_jit(&program, target, options, prebuilt)?;
+        for d in probed.iter().chain(&build.diagnostics) {
             report(d);
         }
         // TODO: register unwind data with the language handler for JIT code.
@@ -861,7 +922,7 @@ mod jit_impl {
             defs.entry(name).or_insert(def);
         }
         let labels = fold_asm_sections(&program, &mut build, target, &defs, "the JIT")?;
-        bind_label_calls(&mut build, &labels, target.is_aarch64());
+        bind_label_calls(&mut build, &labels, &defs, target.is_aarch64());
         defs.extend(labels.iter().map(|(name, at)| (name.clone(), at.as_def())));
         bind_jit_unit_refs(&defs, &mut build);
         resolve_jit_asm_sym_targets(&defs, &mut build);
@@ -948,7 +1009,7 @@ mod jit_impl {
         // A name `-u` lists is one the run references; only a member can
         // define it.
         let (strong, weak) = user.program.external_definitions();
-        let mut stalled = false;
+        let mut stalled = sources.is_some_and(|s| s.has_extra_programs());
         for n in sources.map_or(&[][..], |s| s.required()) {
             if !strong.contains(n) && !weak.contains(n) {
                 stalled |= undefined.insert(n.clone());
@@ -960,7 +1021,7 @@ mod jit_impl {
                 || crate::c5::linker::link_resolves_symbol(n)
                 || libc.admit(n));
         }
-        let spellings = (undefined.iter())
+        let mut spellings: Spellings = (undefined.iter())
             .filter_map(|n| Some((n.clone(), String::from(libc.export_symbol(n)?))))
             .collect();
         let mut units = alloc::vec![user];
@@ -970,14 +1031,24 @@ mod jit_impl {
         let (strong, weak) = units[0].program.external_definitions();
         let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
         let members = sources.members()?;
-        let mut options = options.clone().for_embedded_sources();
-        options.dump_ssa = false;
+        let mut embedded_opts = options.clone().for_embedded_sources();
+        embedded_opts.dump_ssa = false;
         crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |i| {
-            let unit = prepare_unit(&members[i].program, target, &options, &mut |_| {})?;
+            let unit_opts = if members[i].eager {
+                options
+            } else {
+                &embedded_opts
+            };
+            let unit = prepare_unit(&members[i].program, target, unit_opts, &mut |_| {})?;
             let refs = unit.undefined().into_iter().collect();
             units.push(unit);
             Ok(refs)
         })?;
+        for n in &undefined {
+            if let Some(sym) = libc.export_symbol(n) {
+                spellings.insert(n.clone(), String::from(sym));
+            }
+        }
         Ok((units, spellings))
     }
 
@@ -1133,16 +1204,25 @@ mod jit_impl {
         code_vmaddr: u64,
     }
 
+    /// Room in `data` for an image of `len` bytes, or the limit: a failed
+    /// `resize` ends the process.
+    fn reserve_image(data: &mut Vec<u8>, len: usize) -> Result<(), C5Error> {
+        data.try_reserve_exact(len.saturating_sub(data.len()))
+            .map_err(|_| {
+                C5Error::hard(
+                    Code::LIMIT,
+                    format!(
+                        "the program's static storage is {len} bytes, more than this run can hold"
+                    ),
+                )
+            })
+    }
+
     /// How far apart `build`'s code and data may lie: the code addresses the
     /// data pc-relatively -- a signed 32-bit displacement on x86-64, `adrp`'s
     /// 4 GiB on AArch64 -- and a pc-relative word of the data image into the
     /// code bounds the distance further.
     fn code_data_reach(build: &Build) -> u64 {
-        let code_reach: u64 = if cfg!(target_arch = "x86_64") {
-            1 << 31
-        } else {
-            1 << 32
-        };
         (build.data_pcrel_relocs.iter())
             .filter(|r| !r.target_in_data)
             .map(|r| match (r.branch26, r.width) {
@@ -1150,8 +1230,16 @@ mod jit_impl {
                 (false, 4) => 1 << 31,
                 _ => u64::MAX,
             })
-            .fold(code_reach, u64::min)
+            .fold(CODE_REACH, u64::min)
     }
+
+    /// How far code addresses data pc-relatively: a signed 32-bit
+    /// displacement on x86-64, `adrp`'s 4 GiB on AArch64.
+    const CODE_REACH: u64 = if cfg!(target_arch = "x86_64") {
+        1 << 31
+    } else {
+        1 << 32
+    };
 
     /// Map `unit`'s data, and its code with the read-only blob at its tail.
     fn place_unit(unit: &BoundUnit) -> Result<PlacedUnit, C5Error> {
@@ -1165,6 +1253,16 @@ mod jit_impl {
         };
         let data_vmaddr = data.as_ref().map(|r| r.as_ptr() as u64).unwrap_or(0);
         let reach = code_data_reach(build);
+        if build.data.len() as u64 >= reach {
+            return Err(C5Error::hard(
+                Code::LIMIT,
+                format!(
+                    "JIT: the program's {} bytes of data are past the {reach}-byte reach of \
+                     the code that addresses them",
+                    build.data.len()
+                ),
+            ));
+        }
         let near = data.is_some().then_some(reach).map(|reach| Near {
             data: data_vmaddr,
             span: build.data.len() as u64,
@@ -1312,6 +1410,12 @@ mod jit_impl {
             UnitDef::Text(off) => bases[r.unit].0 + off as u64,
             UnitDef::Data(off) => bases[r.unit].1 + off,
         };
+        #[cfg(test)]
+        if super::FAIL_ONCE_PLACED.with(|f| f.take()) {
+            return Err(C5Error::internal(String::from(
+                "a load made to fail once placed",
+            )));
+        }
         for (unit, at) in bound.iter().zip(&mut placed) {
             patch_unit(target, unit, at)?;
             let code =
@@ -1940,23 +2044,23 @@ mod jit_impl {
         program: &Program,
         target: Target,
         options: NativeOptions,
+        prebuilt: Option<shadow::PrebuiltSsa>,
     ) -> Result<Build, C5Error> {
         // Same plumbing as `super::lower_for`: resolve once, lower
         // with that view, then stitch the imports back onto the
         // returned `Build` so the JIT loader can populate its
         // fake-GOT region from the same enumeration the lowering
-        // saw.
-        let imports = ResolvedImports::resolve(program)?;
-        let options = NativeOptions {
-            in_process: true,
-            ..options
+        // saw. Prebuilt bodies, not the ASTs, say which imports are used.
+        let imports = match &prebuilt {
+            Some(p) => ResolvedImports::resolve_with(program, &p.funcs)?,
+            None => ResolvedImports::resolve(program)?,
         };
         let mut build = crate::c5::codegen::lower_arch(
             program,
             target,
             options,
             &imports,
-            None,
+            prebuilt,
             crate::c5::codegen::LowerMode::Full,
         )?;
         build.imports = imports;
@@ -2040,6 +2144,13 @@ mod jit_impl {
     struct JitRegion {
         ptr: *mut u8,
         len: usize,
+        /// macOS: the thread is in write mode for this region, from its
+        /// mapping until `make_executable`. A region dropped in between,
+        /// on a load that failed, puts the thread back in execute mode:
+        /// the bit covers every `MAP_JIT` region of the thread, the ones
+        /// of modules already loaded included.
+        #[cfg(target_os = "macos")]
+        writing: core::cell::Cell<bool>,
     }
 
     impl JitRegion {
@@ -2105,6 +2216,8 @@ mod jit_impl {
             Ok(JitRegion {
                 ptr: ptr as *mut u8,
                 len,
+                #[cfg(target_os = "macos")]
+                writing: core::cell::Cell::new(true),
             })
         }
 
@@ -2201,6 +2314,7 @@ mod jit_impl {
                 // both bits set); the toggle is what the hardware
                 // enforces per-access.
                 jit_write_protect(true);
+                self.writing.set(false);
             }
             #[cfg(target_os = "windows")]
             {
@@ -3114,6 +3228,10 @@ mod jit_impl {
 
     impl Drop for JitRegion {
         fn drop(&mut self) {
+            #[cfg(target_os = "macos")]
+            if self.writing.get() {
+                unsafe { jit_write_protect(true) };
+            }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             unsafe {
                 unsafe extern "C" {

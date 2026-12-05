@@ -18,7 +18,7 @@
 //! also runs on paths that never reach the subtract, so folding it in
 //! would move where a divide by zero traps.
 
-use crate::c5::codegen::ssa::reg_alloc::compute_use_counts;
+use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::ir::{BinOp, FunctionSsa, Inst, ValueId, remainder_op};
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {

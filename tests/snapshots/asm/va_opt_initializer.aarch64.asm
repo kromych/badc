@@ -23,16 +23,6 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	ldr	x2, [x1, x0, lsl #3]
                	cbnz	x2, <addr>
-               	cbnz	w0, <addr>
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	add	x1, x0, #0x8
-               	mov	x0, #0x0                // =0
-               	ldr	x2, [x1, x0, lsl #3]
-               	cbz	x2, <addr>
-               	add	x0, x0, #0x1
-               	ldr	x2, [x1, x0, lsl #3]
-               	cbnz	x2, <addr>
                	cmp	w0, #0x1
                	b.ne	<addr>
                	adrp	x0, <page>

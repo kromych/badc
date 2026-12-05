@@ -14,7 +14,6 @@
 //! operators.
 
 #![cfg(feature = "std")]
-#![allow(dead_code)]
 
 use crate::c5::diag::Code;
 use alloc::boxed::Box;
@@ -221,6 +220,19 @@ pub struct VersionNode {
     pub locals: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertOrder {
+    Before,
+    After,
+}
+
+/// `INSERT BEFORE|AFTER <section>` (the GNU ld manual, "INSERT").
+#[derive(Debug, Clone, PartialEq)]
+pub struct InsertSpec {
+    pub order: InsertOrder,
+    pub section: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     OutputFormat(Vec<String>),
@@ -230,6 +242,7 @@ pub enum Command {
     Assert(Expr, String),
     Phdrs(Vec<PhdrDef>),
     Sections(Vec<SectionsItem>),
+    Insert(InsertSpec),
     Version(Vec<VersionNode>),
 }
 
@@ -239,6 +252,90 @@ pub struct LinkerScript {
 }
 
 impl LinkerScript {
+    pub fn has_insert(&self) -> bool {
+        self.commands
+            .iter()
+            .any(|c| matches!(c, Command::Insert(_)))
+    }
+
+    /// The default script `base` with this script's `SECTIONS` placed where
+    /// its `INSERT`s name (the rest before `/DISCARD/`) and its `ENTRY` in
+    /// force, and per merged `SECTIONS` item whether this script added it.
+    pub fn merge_inserts(&self, base: &LinkerScript) -> Result<(LinkerScript, Vec<bool>), C5Error> {
+        let mut items: Vec<(SectionsItem, bool)> =
+            base.all_sections().cloned().map(|it| (it, false)).collect();
+        let mut extra_before: Vec<Command> = Vec::new();
+        let mut extra_after: Vec<Command> = Vec::new();
+        let mut pending: Vec<SectionsItem> = Vec::new();
+        let mut seen_sections = false;
+        for cmd in &self.commands {
+            match cmd {
+                Command::Sections(list) => {
+                    seen_sections = true;
+                    pending.extend(list.iter().cloned());
+                }
+                Command::Insert(spec) => {
+                    let Some(pos) = items.iter().position(
+                        |(it, _)| matches!(it, SectionsItem::Output(o) if o.name == spec.section),
+                    ) else {
+                        return Err(link_err(
+                            Code::LINKER_SCRIPT,
+                            MODULE,
+                            &format!("INSERT target section `{}` not found", spec.section),
+                        ));
+                    };
+                    let at = match spec.order {
+                        InsertOrder::Before => pos,
+                        InsertOrder::After => pos + 1,
+                    };
+                    items.splice(at..at, pending.drain(..).map(|it| (it, true)));
+                }
+                other => {
+                    if seen_sections {
+                        extra_after.push(other.clone());
+                    } else {
+                        extra_before.push(other.clone());
+                    }
+                }
+            }
+        }
+        if !pending.is_empty() {
+            let at = items
+                .iter()
+                .position(|(it, _)| matches!(it, SectionsItem::Output(o) if o.name == "/DISCARD/"))
+                .unwrap_or(items.len());
+            items.splice(at..at, pending.into_iter().map(|it| (it, true)));
+        }
+        let mut base_before = Vec::new();
+        let mut base_after = Vec::new();
+        let mut base_seen_sections = false;
+        for cmd in &base.commands {
+            match cmd {
+                Command::Sections(_) => base_seen_sections = true,
+                other => {
+                    if base_seen_sections {
+                        base_after.push(other.clone());
+                    } else {
+                        base_before.push(other.clone());
+                    }
+                }
+            }
+        }
+        let (merged_sections, overlay): (Vec<SectionsItem>, Vec<bool>) = items.into_iter().unzip();
+        let has_overlay_entry = extra_before
+            .iter()
+            .chain(extra_after.iter())
+            .any(|c| matches!(c, Command::Entry(_)));
+        let keep = |c: &Command| !has_overlay_entry || !matches!(c, Command::Entry(_));
+        let mut commands = Vec::new();
+        commands.extend(extra_before);
+        commands.extend(base_before.into_iter().filter(keep));
+        commands.push(Command::Sections(merged_sections));
+        commands.extend(extra_after);
+        commands.extend(base_after.into_iter().filter(keep));
+        Ok((LinkerScript { commands }, overlay))
+    }
+
     pub fn sections(&self) -> Option<&[SectionsItem]> {
         self.commands.iter().find_map(|c| match c {
             Command::Sections(v) => Some(v.as_slice()),
@@ -606,7 +703,40 @@ impl<'a> Parser<'a> {
                         self.lex.pos = end;
                         commands.push(Command::Version(self.parse_version()?));
                     }
-                    "MEMORY" | "INSERT" | "REGION_ALIAS" | "INCLUDE" => {
+                    "INSERT" => {
+                        self.lex.pos = end;
+                        let order = match self.lex.next(LexState::Pattern)? {
+                            Tok::Word(w) if w == "BEFORE" => InsertOrder::Before,
+                            Tok::Word(w) if w == "AFTER" => InsertOrder::After,
+                            other => {
+                                return Err(link_err(
+                                    Code::LINKER_SCRIPT,
+                                    MODULE,
+                                    &format!(
+                                        "line {}: expected BEFORE or AFTER after INSERT, found {other:?}",
+                                        self.lex.line
+                                    ),
+                                ));
+                            }
+                        };
+                        let section = match self.lex.next(LexState::Pattern)? {
+                            Tok::Word(w) => w,
+                            Tok::Str(s) => s,
+                            other => {
+                                return Err(link_err(
+                                    Code::LINKER_SCRIPT,
+                                    MODULE,
+                                    &format!(
+                                        "line {}: expected output section name after INSERT, found {other:?}",
+                                        self.lex.line
+                                    ),
+                                ));
+                            }
+                        };
+                        self.eat_semis()?;
+                        commands.push(Command::Insert(InsertSpec { order, section }));
+                    }
+                    "MEMORY" | "REGION_ALIAS" | "INCLUDE" => {
                         return Err(link_err(
                             Code::LINKER_SCRIPT,
                             MODULE,
@@ -2020,5 +2150,59 @@ mod tests {
             .unwrap();
         assert_eq!(ks.address, Some(Expr::Number(0)));
         assert_eq!(ks.align, Some(Expr::Number(8)));
+    }
+
+    #[test]
+    fn parses_and_merges_insert_before_and_after() {
+        let overlay = parse(
+            r#"
+            SECTIONS {
+                .data.hooks : {
+                    PROVIDE_HIDDEN (__hooks_start = .);
+                    KEEP (*(.data.hooks))
+                    PROVIDE_HIDDEN (__hooks_end = .);
+                }
+            } INSERT BEFORE .data
+            SECTIONS {
+                .data.tail : { *(.data.tail) }
+            } INSERT AFTER .data;
+            "#,
+        );
+        assert!(overlay.has_insert());
+        let base = parse(&super::super::default_script::default_script(false));
+        let (merged, mask) = overlay.merge_inserts(&base).expect("merge");
+        let outs: Vec<(&str, bool)> = merged
+            .sections()
+            .unwrap()
+            .iter()
+            .zip(mask.iter().copied())
+            .filter_map(|(it, ov)| match it {
+                SectionsItem::Output(o) => Some((o.name.as_str(), ov)),
+                _ => None,
+            })
+            .collect();
+        let pos_hooks = outs.iter().position(|&(n, _)| n == ".data.hooks").unwrap();
+        let pos_data = outs.iter().position(|&(n, _)| n == ".data").unwrap();
+        let pos_tail = outs.iter().position(|&(n, _)| n == ".data.tail").unwrap();
+        assert_eq!(pos_hooks + 1, pos_data);
+        assert_eq!(pos_data + 1, pos_tail);
+        assert!(outs[pos_hooks].1);
+        assert!(!outs[pos_data].1);
+        assert!(outs[pos_tail].1);
+
+        // Missing target section errors.
+        let bad = parse("SECTIONS { .x : { *(.x) } } INSERT BEFORE .nonexistent");
+        let err = bad.merge_inserts(&base).unwrap_err();
+        assert!(err.to_string().contains(".nonexistent"), "{err}");
+
+        // Malformed INSERT keyword errors at parse time.
+        assert!(parse_linker_script("SECTIONS { } INSERT AROUND .data").is_err());
+
+        // An `ENTRY` of the INSERT script replaces the default script's.
+        let base = parse("ENTRY(_base) SECTIONS { .text : { *(.text) } .data : { *(.data) } }");
+        let overlay =
+            parse("SECTIONS { .extra : { *(.extra) } } INSERT AFTER .data; ENTRY(_custom);");
+        let (merged, _) = overlay.merge_inserts(&base).expect("merge");
+        assert_eq!(merged.entry(), Some("_custom"));
     }
 }

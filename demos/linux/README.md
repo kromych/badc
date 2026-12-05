@@ -811,6 +811,16 @@ modules, an untainted kernel, a clean dmesg, and disk/network I/O. Before
 the install the same probes run against the image's stock kernel, so every
 measurement has a baseline from the same userspace.
 
+A unit that failed under the kernel under test is judged against the same
+unit in the stock boot -- its state in that boot's probe, or the previous
+boot's journal for a oneshot that ran and was unloaded -- and the record
+keeps its `systemctl status` and its journal. One that failed under the stock kernel too is the image's own. One
+that ran clean there fails the boot. One that did not run there has no
+baseline: a timer with a randomized delay starts its service in one boot and
+not in the other, which is how `fwupd-refresh.service` failed an aarch64
+Ubuntu lane with nothing to compare it to. Such a unit is started once more
+and fails the boot only if it fails again.
+
 "Clean dmesg" at boot is the `DMESG_SEVERE` vocabulary: the oops shapes, plus
 the driver-reported faults -- the SCSI sense keys a working device does not
 produce, block I/O errors, filesystem corruption reports and PCI AER. The oops
@@ -998,9 +1008,13 @@ cover on the subsystems the probes do not reach.
 `storage` writes a known payload to the root filesystem with direct I/O, reads
 it back after dropping the caches and compares it against the source digest,
 then reads the same blocks off the raw device twice. Each read is direct I/O
-first; where `dd` fails or delivers fewer bytes than the payload, the read is
-repeated buffered and the verdict notes it with `dd`'s message, since the
-buffered read still proves the data reached the device. A digest is compared
+first, through `guest/direct_read.py`, which reads into a page-aligned buffer:
+the `dd` of uutils coreutils (0.8.0 in Ubuntu 26.04) passes an unaligned one,
+and a device whose queue asks for 512-byte alignment (virtio-blk, SCSI, loop)
+refuses it with EINVAL, under the stock kernel as under any other. Where the
+direct read fails or delivers fewer bytes than the payload, the read is
+repeated buffered with `dd` and the verdict notes it with the reader's
+message, since the buffered read still proves the data reached the device. A digest is compared
 only once the byte count matched, so an empty or short read is reported as a
 read failure rather than a mismatch. The digests are half of it: the step runs
 the I/O inside one task so the kernel log window that I/O produced is read as

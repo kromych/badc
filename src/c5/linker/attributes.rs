@@ -10,13 +10,12 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::EM_AARCH64;
 use alloc::borrow::ToOwned;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-
-use super::relocatable::EM_AARCH64;
 
 pub const SHT_GNU_ATTRIBUTES: u32 = 0x6fff_fff5;
 /// `SHT_ARM_ATTRIBUTES` / `SHT_AARCH64_ATTRIBUTES`, the same value.

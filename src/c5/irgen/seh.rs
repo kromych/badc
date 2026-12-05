@@ -210,7 +210,7 @@ impl<'a> Walker<'a> {
                 fb.add_region_member(slot, align, size);
             }
         }
-        let void = Ty::Char as i64 | crate::c5::compiler::types::VOID_BIT;
+        let void = crate::c5::compiler::types::void_ty();
         let (ctx, ret_ty, name) = match body {
             FuncletBody::Filter(_) => {
                 (SehCtx::Filter { pointers: first }, Ty::Int as i64, "$filt$")
@@ -235,6 +235,9 @@ impl<'a> Walker<'a> {
             label_blocks: alloc::vec![None; self.ast.goto_targets.len()],
             cleanup_exits: alloc::collections::BTreeMap::new(),
             switch_dispatch: alloc::vec::Vec::new(),
+            truths: Default::default(),
+            aligns: Default::default(),
+            volatiles: Default::default(),
             call_temps: alloc::vec::Vec::new(),
             returns_struct: false,
             return_struct_size: 0,
@@ -243,7 +246,6 @@ impl<'a> Walker<'a> {
             scalar_return_ty: ret_ty,
             returns_no_value: matches!(body, FuncletBody::Finally(_)),
             naked: false,
-            indirect_result_slot: 0,
             optimize: self.optimize,
             jump_tables: self.jump_tables,
             named_refs: self.named_refs,

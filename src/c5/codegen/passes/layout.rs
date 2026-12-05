@@ -31,7 +31,9 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use super::super::ssa::mem2reg::{DomOrder, dominators, postorder, predecessors, successors};
+use super::super::ssa::mem2reg::{
+    DomOrder, Preds, SuccGraph, dominators, postorder, predecessors, successors,
+};
 use crate::c5::ir::{Arm, BlockId, FunctionSsa, Inst, Terminator};
 
 /// Sentinel matching `mem2reg`'s undefined immediate dominator.
@@ -56,13 +58,14 @@ fn run_one(func: &mut FunctionSsa, chains: &mut JumpChains) {
     // layout below and to the liveness bitsets, sized blocks x values.
     super::prune_unreachable::run_one(func);
     let rpo = rpo_numbers(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators(func);
     // A multiple-entry loop has no header to lay its body out from: the
     // function is placed without loop units.
     let loops = if is_irreducible(func, &idom, &rpo) {
         Vec::new()
     } else {
-        natural_loops(func, &idom, &predecessors(func), &rpo)
+        natural_loops(func, &idom, &graph.preds(), &rpo)
     };
     let forest = LoopForest::build(func.blocks.len(), &loops);
     let order = layout_order(func, &loops, &forest);
@@ -76,7 +79,7 @@ fn run_one(func: &mut FunctionSsa, chains: &mut JumpChains) {
 /// The unconditional target of a terminator, if any.
 fn uncond_target(term: &Terminator) -> Option<BlockId> {
     match term {
-        Terminator::Jmp(t) | Terminator::FallThrough(t) => Some(*t),
+        Terminator::Jmp(t) => Some(*t),
         _ => None,
     }
 }
@@ -263,7 +266,6 @@ fn thread_jumps(func: &mut FunctionSsa, chains: &mut JumpChains) {
         let term = func.blocks[i].terminator;
         let new_term = match term {
             Terminator::Jmp(t) => Terminator::Jmp(chains.target(func, t)),
-            Terminator::FallThrough(t) => Terminator::FallThrough(chains.target(func, t)),
             Terminator::Bz {
                 cond,
                 target,
@@ -365,7 +367,7 @@ impl NaturalLoop {
 pub(crate) fn natural_loops(
     func: &FunctionSsa,
     idom: &[BlockId],
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     rpo: &[usize],
 ) -> Vec<NaturalLoop> {
     // Back-edge sources grouped by header, so one header's bodies merge
@@ -414,7 +416,7 @@ pub(crate) fn natural_loops(
 fn collect_loop_body(
     header: BlockId,
     back_src: BlockId,
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     seen: &mut [u64],
     body: &mut Vec<BlockId>,
 ) {
@@ -451,11 +453,12 @@ pub(crate) fn loop_depths(func: &FunctionSsa) -> Vec<u32> {
         return depth;
     }
     let rpo = rpo_numbers(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators(func);
     if is_irreducible(func, &idom, &rpo) {
         return cycle_depths(func, &rpo);
     }
-    let preds = predecessors(func);
+    let preds = graph.preds();
     for l in natural_loops(func, &idom, &preds, &rpo) {
         for &b in &l.body {
             depth[b as usize] = depth[b as usize].saturating_add(1);
@@ -735,7 +738,7 @@ fn lay_out(
                 // Push the conditional's taken target first so the
                 // fall-through arm pops first and chains.
                 match func.blocks[b as usize].terminator {
-                    Terminator::Jmp(t) | Terminator::FallThrough(t) => stack.push(t),
+                    Terminator::Jmp(t) => stack.push(t),
                     Terminator::Bz {
                         target,
                         fall_through,
@@ -858,7 +861,7 @@ fn continued_latch(func: &FunctionSsa, l: &NaturalLoop, chunks: &[Vec<BlockId>])
         c.len() == 1
             && matches!(
                 func.blocks[c[0] as usize].terminator,
-                Terminator::Jmp(t) | Terminator::FallThrough(t) if t == l.header
+                Terminator::Jmp(t) if t == l.header
             )
     })?;
     let latch = chunks[lp][0];
@@ -882,7 +885,7 @@ fn move_latch_before_header(func: &FunctionSsa, header: BlockId, chunks: &mut Ve
         return;
     }
     let reaches_header = |b: BlockId| match func.blocks[b as usize].terminator {
-        Terminator::Jmp(t) | Terminator::FallThrough(t) => t == header,
+        Terminator::Jmp(t) => t == header,
         Terminator::Bz { fall_through, .. } | Terminator::Bnz { fall_through, .. } => {
             fall_through == header
         }
@@ -895,7 +898,7 @@ fn move_latch_before_header(func: &FunctionSsa, header: BlockId, chunks: &mut Ve
         c.len() == 1
             && matches!(
                 func.blocks[c[0] as usize].terminator,
-                Terminator::Jmp(t) | Terminator::FallThrough(t) if t == header
+                Terminator::Jmp(t) if t == header
             )
     });
     if let Some(lp) = latch {
@@ -973,15 +976,16 @@ fn layout_order(func: &FunctionSsa, loops: &[NaturalLoop], forest: &LoopForest) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::ir::{Block, LoadKind, NO_VALUE};
+    use crate::c5::codegen::ssa::mem2reg::dominators;
+    use crate::c5::ir::{Block, LoadKind};
     use alloc::vec;
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: vec![false; insts.len()],
-            insts,
-            blocks,
+            f32_values: vec![false; insts.len()].into(),
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..FunctionSsa::default()
         }
     }
@@ -1019,7 +1023,6 @@ mod tests {
             start_pc: 0,
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         }
     }
 
@@ -1028,8 +1031,9 @@ mod tests {
     /// loop's header.
     fn max_backedge_uncond_branches(func: &FunctionSsa) -> usize {
         let rpo = rpo_numbers(func);
+        let graph = SuccGraph::current(func);
         let idom = dominators(func);
-        let preds = predecessors(func);
+        let preds = graph.preds();
         let loops = natural_loops(func, &idom, &preds, &rpo);
         let mut worst = 0;
         for l in &loops {
@@ -1084,7 +1088,7 @@ mod tests {
                 ),
                 block(2..3, Terminator::Jmp(1)),
                 block(3..4, Terminator::Jmp(2)),
-                block(4..5, Terminator::Return(4)),
+                block(4..5, Terminator::Return(Some(4))),
             ],
         )
     }
@@ -1151,7 +1155,7 @@ mod tests {
                 block(0..1, Terminator::Jmp(1)),
                 block(1..1, Terminator::Jmp(2)),
                 block(1..1, Terminator::Jmp(3)),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
             ],
         );
         thread_jumps(&mut f, &mut JumpChains::default());
@@ -1166,7 +1170,7 @@ mod tests {
             vec![
                 block(0..1, Terminator::Jmp(1)),
                 block(1..2, Terminator::Jmp(2)),
-                block(2..3, Terminator::Return(2)),
+                block(2..3, Terminator::Return(Some(2))),
             ],
         );
         thread_jumps(&mut f, &mut JumpChains::default());
@@ -1184,13 +1188,16 @@ mod tests {
                 block(0..1, Terminator::Jmp(1)),
                 block(1..1, Terminator::Jmp(2)),
                 block(1..1, Terminator::Jmp(3)),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
             ],
         );
         run_one(&mut f, &mut JumpChains::default());
         assert_eq!(f.blocks.len(), 2, "the two bypassed blocks are dropped");
         assert!(matches!(f.blocks[0].terminator, Terminator::Jmp(1)));
-        assert!(matches!(f.blocks[1].terminator, Terminator::Return(1)));
+        assert!(matches!(
+            f.blocks[1].terminator,
+            Terminator::Return(Some(1))
+        ));
     }
 
     #[test]
@@ -1217,7 +1224,7 @@ mod tests {
                     },
                 ),
                 block(1..1, Terminator::Jmp(2)),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
                 block(2..3, Terminator::Jmp(2)),
             ],
         );
@@ -1240,7 +1247,7 @@ mod tests {
             vec![
                 block(0..1, Terminator::Jmp(1)),
                 block(1..1, Terminator::Jmp(2)),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
             ],
         );
         thread_jumps(&mut f, &mut JumpChains::default());
@@ -1252,7 +1259,7 @@ mod tests {
     fn labeled_for_loop() -> FunctionSsa {
         let mut f = for_loop_shape();
         f.insts[0] = Inst::BlockAddr(1);
-        f.computed_goto_targets = vec![1];
+        f.computed_goto_targets = vec![1].into();
         f.label_data_relocs = vec![crate::c5::ir::LabelDataReloc {
             data_offset: 0,
             block: 1,
@@ -1266,7 +1273,7 @@ mod tests {
         run_one(&mut f, &mut JumpChains::default());
         // Rotated as the unlabelled shape is: old ids 0 3 2 1 4.
         assert!(matches!(f.blocks[3].terminator, Terminator::Bz { .. }));
-        assert_eq!(f.computed_goto_targets, vec![3]);
+        assert_eq!(*f.computed_goto_targets, vec![3]);
         assert!(matches!(f.insts[0], Inst::BlockAddr(3)));
         assert_eq!(f.label_data_relocs[0].block, 3);
     }
@@ -1280,12 +1287,12 @@ mod tests {
             vec![
                 block(0..1, Terminator::Jmp(4)),
                 block(1..2, Terminator::Jmp(4)),
-                block(2..2, Terminator::Return(NO_VALUE)),
+                block(2..2, Terminator::Return(None)),
                 block(2..3, Terminator::Jmp(4)),
                 block(3..4, Terminator::GotoIndirect { target: 3 }),
             ],
         );
-        f.computed_goto_targets = vec![3, 1, 2];
+        f.computed_goto_targets = vec![3, 1, 2].into();
         f.label_data_relocs = (f.computed_goto_targets.iter().enumerate())
             .map(|(i, &block)| crate::c5::ir::LabelDataReloc {
                 data_offset: 8 * i as u64,
@@ -1309,12 +1316,12 @@ mod tests {
                 Terminator::GotoIndirect { target: 3 },
                 Terminator::Jmp(1),
                 Terminator::Jmp(1),
-                Terminator::Return(NO_VALUE),
+                Terminator::Return(None),
             ]
         );
         assert_eq!(f.blocks[2].inst_range, 1..2);
         assert_eq!(f.blocks[3].inst_range, 2..3);
-        assert_eq!(f.computed_goto_targets, vec![3, 2, 4]);
+        assert_eq!(*f.computed_goto_targets, vec![3, 2, 4]);
     }
 
     #[test]
@@ -1331,10 +1338,10 @@ mod tests {
             vec![
                 block(0..1, Terminator::Jmp(1)),
                 block(1..2, Terminator::GotoIndirect { target: 1 }),
-                block(2..2, Terminator::Return(NO_VALUE)),
+                block(2..2, Terminator::Return(None)),
             ],
         );
-        f.computed_goto_targets = vec![1, 2];
+        f.computed_goto_targets = vec![1, 2].into();
         assert_eq!(loop_depths(&f), vec![0, 1, 0]);
     }
 
@@ -1358,7 +1365,7 @@ mod tests {
                 block(1..2, Terminator::GotoIndirect { target: 1 }),
             ],
         );
-        f.computed_goto_targets = vec![1];
+        f.computed_goto_targets = vec![1].into();
         let (rpo, idom) = (rpo_numbers(&f), dominators(&f));
         assert!(is_irreducible(&f, &idom, &rpo));
         assert_eq!(loop_depths(&f), vec![0, 1, 1]);
@@ -1381,7 +1388,7 @@ mod tests {
                 ),
                 block(1..1, Terminator::Jmp(2)),
                 block(1..1, Terminator::Jmp(3)),
-                block(1..1, Terminator::Return(0)),
+                block(1..1, Terminator::Return(Some(0))),
             ],
         );
         assert_eq!(cold_blocks(&f), vec![false; 4]);
@@ -1420,7 +1427,7 @@ mod tests {
                         fall_through: 1,
                     },
                 ),
-                block(3..4, Terminator::Return(3)),
+                block(3..4, Terminator::Return(Some(3))),
             ],
         );
         let before: Vec<_> = f
@@ -1454,7 +1461,7 @@ mod tests {
                         fall_through: 3,
                     },
                 ),
-                block(3..4, Terminator::Return(3)),
+                block(3..4, Terminator::Return(Some(3))),
             ],
         );
         run_one(&mut f, &mut JumpChains::default());
@@ -1500,8 +1507,8 @@ mod tests {
                 block(3..4, Terminator::Jmp(5)),
                 block(4..5, Terminator::Jmp(5)),
                 block(5..6, Terminator::Jmp(1)),
-                block(6..7, Terminator::Return(6)),
-                block(7..8, Terminator::Return(7)),
+                block(6..7, Terminator::Return(Some(6))),
+                block(7..8, Terminator::Return(Some(7))),
             ],
         );
         run_one(&mut f, &mut JumpChains::default());
@@ -1537,7 +1544,7 @@ mod tests {
                 block(3..4, Terminator::Jmp(4)),
                 block(4..5, Terminator::Jmp(2)),
                 block(5..6, Terminator::Jmp(1)),
-                block(6..7, Terminator::Return(6)),
+                block(6..7, Terminator::Return(Some(6))),
             ],
         );
         run_one(&mut f, &mut JumpChains::default());
@@ -1564,7 +1571,7 @@ mod tests {
             vec![Inst::BlockAddr(1), Inst::Imm(1)],
             vec![
                 block(0..1, Terminator::Jmp(1)),
-                block(1..2, Terminator::Return(1)),
+                block(1..2, Terminator::Return(Some(1))),
             ],
         );
         super::super::remap_blocks::permute_blocks(&mut f, &[1, 0]);
@@ -1590,7 +1597,7 @@ mod tests {
         let mut blocks: Vec<Block> = (0..n)
             .map(|i| block(1..1, Terminator::Jmp(i as BlockId + 1)))
             .collect();
-        blocks.push(block(1..last, Terminator::Return(0)));
+        blocks.push(block(1..last, Terminator::Return(Some(0))));
         blocks[0] = block(0..1, Terminator::Jmp(1));
         func_with(insts, blocks)
     }

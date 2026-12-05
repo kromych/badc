@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch libmill (Go-style CSP coroutines in C) from upstream github.
+"""Fetch libmill (Go-style CSP coroutines in C) from the vendor-deps mirror.
 
 Pins the head of `sustrik/libmill@master` by full commit SHA and
 verifies a sha256 before extraction; the tree lands under
@@ -41,7 +41,6 @@ import argparse
 import shutil
 import sys
 import tarfile
-import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +50,9 @@ import _fetch  # noqa: E402
 UPSTREAM_SHA = "e8937e624757663f5379018cae3f2b3e916afb6c"  # sustrik/libmill @ master
 URL = f"https://github.com/sustrik/libmill/archive/{UPSTREAM_SHA}.tar.gz"
 SHA256 = "904e58eeefcb0e126d78817f1ca9747670b02dbeb65c3b2a8e41ea4803a660fb"
+VERSION = "20210209"  # the pinned commit's date
+RELEASE_TAG = "vendor-deps-v1"
+ASSET = f"libmill-{VERSION}-{UPSTREAM_SHA[:8]}.tar.gz"
 SRC_DIRNAME = f"libmill-{UPSTREAM_SHA}"
 
 GO_STOCK = """#define mill_go_(fn) \\
@@ -141,16 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     cache.mkdir(parents=True, exist_ok=True)
     tar_path = cache / f"libmill-{UPSTREAM_SHA[:8]}.tar.gz"
 
-    if not (tar_path.is_file() and _fetch.sha256_of(tar_path) == SHA256):
-        log(f"fetching {URL}")
-        with _fetch._urlopen_retry(
-            lambda: urllib.request.urlopen(URL)
-        ) as resp, tar_path.open("wb") as out:
-            shutil.copyfileobj(resp, out)
-        actual = _fetch.sha256_of(tar_path)
-        if actual != SHA256:
-            tar_path.unlink(missing_ok=True)
-            sys.exit(f"sha256 mismatch on {URL}: expected {SHA256}, got {actual}")
+    _fetch.fetch_and_verify(RELEASE_TAG, ASSET, tar_path, SHA256, log, fallback_url=URL)
 
     src = cache / SRC_DIRNAME
     if src.exists():

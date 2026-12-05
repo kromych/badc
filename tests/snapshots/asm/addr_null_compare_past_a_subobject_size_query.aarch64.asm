@@ -20,7 +20,13 @@ Disassembly of section .text:
                	sub	x1, x29, #0x18
                	mov	x0, #0x0                // =0
                	strb	w0, [x1, x0]
-               	add	x0, x0, #0x1
+               	add	x2, x0, #0x1
+               	strb	w2, [x1, x2]
+               	add	x2, x0, #0x2
+               	strb	w2, [x1, x2]
+               	add	x2, x0, #0x3
+               	strb	w2, [x1, x2]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x18
                	b.lo	<addr>
                	ldur	x0, [x29, #-0x10]

@@ -225,11 +225,11 @@ Disassembly of section .text:
                	movl	$0x69, %eax
                	addq	$0x68, %rsp
                	retq
-               	movups	0x20(%rsp), %xmm0
-               	pslld	$0x7, %xmm0
+               	movups	0x20(%rsp), %xmm14
+               	vpslld	$0x7, %xmm14, %xmm0
                	movups	%xmm0, (%rsp)
-               	movups	0x40(%rsp), %xmm0
-               	pslld	$0x7, %xmm0
+               	movups	0x40(%rsp), %xmm14
+               	vpslld	$0x7, %xmm14, %xmm0
                	movups	%xmm0, 0x10(%rsp)
                	leaq	(%rsp), %rdi
                	leaq	0x10(%rsp), %rsi
@@ -257,11 +257,11 @@ Disassembly of section .text:
                	movl	$0x6a, %eax
                	addq	$0x68, %rsp
                	retq
-               	movups	0x30(%rsp), %xmm0
-               	psraw	$0x3, %xmm0
+               	movups	0x30(%rsp), %xmm14
+               	vpsraw	$0x3, %xmm14, %xmm0
                	movups	%xmm0, (%rsp)
-               	movups	0x50(%rsp), %xmm0
-               	psraw	$0x3, %xmm0
+               	movups	0x50(%rsp), %xmm14
+               	vpsraw	$0x3, %xmm14, %xmm0
                	movups	%xmm0, 0x10(%rsp)
                	leaq	(%rsp), %rdi
                	leaq	0x10(%rsp), %rsi

@@ -26,17 +26,11 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	leaq	<rip>, %rcx # <addr>
                	leaq	<rip>, %rax # <addr>
-               	cmpq	%rax, %rcx
+               	leaq	<rip>, %rcx # <addr>
+               	cmpq	%rcx, %rax
                	jne	<addr>
                	movl	$0x1, %eax
-               	retq
-               	leaq	0x8(%rax), %rcx
-               	subq	%rax, %rcx
-               	cmpq	$0x8, %rcx
-               	je	<addr>
-               	movl	$0x2, %eax
                	retq
                	xorl	%eax, %eax
                	movl	%eax, <rip> # <addr>

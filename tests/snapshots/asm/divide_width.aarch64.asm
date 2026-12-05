@@ -59,10 +59,6 @@ Disassembly of section .text:
                	sub	x0, x0, x1, lsl #3
                	ret
 
-<urem_bounded>:
-               	mov	x0, #0x5                // =5
-               	ret
-
 <pair>:
                	sdiv	w2, w0, w1
                	sxtw	x3, w2
@@ -156,26 +152,6 @@ Disassembly of section .text:
                	mov	x0, x20
                	bl	<addr>
                	cbnz	w0, <addr>
-               	mov	x0, #-0xd               // =-13
-               	bl	<addr>
-               	cmn	w0, #0x5
-               	b.ne	<addr>
-               	mov	x0, #0xd                // =13
-               	bl	<addr>
-               	cmp	w0, #0x5
-               	b.eq	<addr>
-               	mov	x0, #0x6                // =6
-               	ldp	x29, x30, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x20
-               	ret
-               	mov	x0, #0xffffffff         // =4294967295
-               	bl	<addr>
-               	cmp	w0, #0x5
-               	b.eq	<addr>
-               	mov	x0, #0x7                // =7
-               	ldp	x29, x30, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x20
-               	ret
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldrsw	x0, [x1, #0x8]
@@ -215,6 +191,10 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x20
                	ret
                	mov	x0, #0x0                // =0
+               	ldp	x29, x30, [sp, #0x10]
+               	ldp	x20, x21, [sp], #0x20
+               	ret
+               	mov	x0, #0x6                // =6
                	ldp	x29, x30, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x20
                	ret

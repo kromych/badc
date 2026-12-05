@@ -1,14 +1,11 @@
 //! Relocatable DWARF emitter for `OutputKind::Relocatable` output.
 
-#![allow(dead_code)]
-
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::program::Program;
-use super::super::token::Ty;
 use super::Build;
 use super::dwarf::{
     LineState, base_key_for_leaf, dwarf_file_numbers, frame_offset, push_file_entry,
@@ -19,13 +16,6 @@ use crate::c5::codegen::ssa::cfi::{write_sleb128, write_uleb128};
 use crate::c5::compiler::{StructDef, StructField};
 use crate::c5::layout::write_struct;
 use crate::c5::symbol::DeclSpelling;
-
-/// Section that an emitted reloc lives in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DwarfSectionKind {
-    Info,
-    Line,
-}
 
 /// Section symbol the reloc resolves against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +66,6 @@ fn push_addr_slot(out: &mut Vec<u8>, width: DwarfRelocWidth) {
 /// bases are known.
 #[derive(Debug, Clone)]
 pub(crate) struct DwarfReloc {
-    pub section: DwarfSectionKind,
     pub offset: u64,
     pub width: DwarfRelocWidth,
     pub target: DwarfRelocTarget,
@@ -141,6 +130,7 @@ const DW_CC_NORMAL: u8 = 0x01;
 const DW_AT_UPPER_BOUND: u8 = 0x2f;
 const DW_AT_CONST_VALUE: u8 = 0x1c;
 const DW_AT_DECLARATION: u8 = 0x3c;
+const DW_AT_ADDRESS_CLASS: u8 = 0x33;
 
 const DW_FORM_ADDR: u8 = 0x01;
 const DW_FORM_DATA8: u8 = 0x07;
@@ -154,17 +144,9 @@ const DW_FORM_FLAG: u8 = 0x0c;
 const DW_FORM_FLAG_PRESENT: u8 = 0x19;
 const DW_FORM_SDATA: u8 = 0x0d;
 
-const DW_ATE_SIGNED: u8 = 0x05;
-const DW_ATE_UNSIGNED: u8 = 0x07;
-const DW_ATE_SIGNED_CHAR: u8 = 0x06;
-const DW_ATE_UNSIGNED_CHAR: u8 = 0x08;
-const DW_ATE_BOOLEAN: u8 = 0x02;
-const DW_ATE_FLOAT: u8 = 0x04;
-
 const DW_OP_REG29: u8 = 0x6d; // aarch64 frame pointer x29
 const DW_OP_REG6: u8 = 0x56; // x86_64 frame pointer rbp
 const DW_OP_BREG7: u8 = 0x77; // x86_64 rsp plus an offset
-const DW_OP_FBREG: u8 = 0x91; // fbreg N (SLEB128 N)
 const DW_OP_ADDR: u8 = 0x03; // addr <target address size>
 const DW_OP_CONST8U: u8 = 0x0e; // const8u <8-byte operand>
 const DW_OP_GNU_PUSH_TLS_ADDRESS: u8 = 0xe0;
@@ -231,6 +213,8 @@ const ABBREV_SUBROUTINE_TYPE_VOID_UNPROTOTYPED: u64 = 48;
 const ABBREV_SUBROUTINE_TYPE_NO_PARAMS: u64 = 49;
 const ABBREV_SUBROUTINE_TYPE_VOID_NO_PARAMS: u64 = 50;
 const ABBREV_ENUMERATION_TYPE_DECL: u64 = 51;
+const ABBREV_POINTER_TYPE_ADDR_CLASS: u64 = 52;
+const ABBREV_POINTER_TYPE_VOID_ADDR_CLASS: u64 = 53;
 
 /// Compilation-unit header for `.debug_info` (DWARF 4, 32-bit form).
 #[repr(C, packed)]
@@ -778,17 +762,26 @@ const ABBREV_DECLS: &[AbbrevDecl] = &[
         has_children: false,
         attrs: &[],
     },
+    AbbrevDecl {
+        code: ABBREV_POINTER_TYPE_ADDR_CLASS,
+        tag: DW_TAG_POINTER_TYPE,
+        has_children: false,
+        attrs: &[
+            (DW_AT_BYTE_SIZE, DW_FORM_DATA1),
+            (DW_AT_ADDRESS_CLASS, DW_FORM_UDATA),
+            (DW_AT_TYPE, DW_FORM_REF4),
+        ],
+    },
+    AbbrevDecl {
+        code: ABBREV_POINTER_TYPE_VOID_ADDR_CLASS,
+        tag: DW_TAG_POINTER_TYPE,
+        has_children: false,
+        attrs: &[
+            (DW_AT_BYTE_SIZE, DW_FORM_DATA1),
+            (DW_AT_ADDRESS_CLASS, DW_FORM_UDATA),
+        ],
+    },
 ];
-
-/// Every declaration's `(attribute, form)` pairs, for the cross-producer
-/// form check in `dwarf`.
-#[cfg(test)]
-pub(super) fn abbrev_attr_forms() -> Vec<(u8, u8)> {
-    ABBREV_DECLS
-        .iter()
-        .flat_map(|d| d.attrs.iter().copied())
-        .collect()
-}
 
 fn build_debug_abbrev() -> Vec<u8> {
     let mut out = Vec::new();
@@ -899,7 +892,6 @@ impl RelocInfoUnit<'_> {
     /// A relocated slot at the current position of `self.body`.
     fn reloc(&mut self, width: DwarfRelocWidth, target: DwarfRelocTarget, addend: i64) {
         self.relocs.push(DwarfReloc {
-            section: DwarfSectionKind::Info,
             offset: DEBUG_INFO_UNIT_HEADER_SIZE + self.body.len() as u64,
             width,
             target,
@@ -945,12 +937,17 @@ impl RelocInfoUnit<'_> {
             .iter()
             .map(|&i| catalog.of_symbol(&program.symbols[i]))
             .collect();
+        // The function symbols by link name; the first of a name stands.
+        let mut functions: alloc::collections::BTreeMap<&str, &crate::c5::symbol::Symbol> =
+            alloc::collections::BTreeMap::new();
+        for s in &program.symbols {
+            if s.class == super::super::token::Token::Fun as i64 {
+                functions.entry(s.link_name()).or_insert(s);
+            }
+        }
         self.fn_facts = (0..build.func_ent_pcs.len())
             .map(|i| {
-                let sym = program.symbols.iter().find(|s| {
-                    s.class == super::super::token::Token::Fun as i64
-                        && s.link_name() == subprogram_name(build, i)
-                });
+                let sym = functions.get(subprogram_name(build, i)).copied();
                 FnFacts {
                     is_variadic: sym.is_some_and(|s| s.is_variadic()),
                     external: sym.is_none_or(|s| s.linkage != crate::c5::symbol::Linkage::Internal),
@@ -989,7 +986,6 @@ impl RelocInfoUnit<'_> {
             }
             for &(at, str_off) in strs.iter() {
                 self.relocs.push(DwarfReloc {
-                    section: DwarfSectionKind::Info,
                     offset: self.type_offsets[i] as u64 + at as u64,
                     width: DwarfRelocWidth::W4,
                     target: DwarfRelocTarget::DebugStr,
@@ -1089,6 +1085,7 @@ impl RelocInfoUnit<'_> {
     fn emit_subprograms(&mut self) {
         let (program, build) = (self.program, self.build);
         let addr_width = self.addr_width;
+        let own_variables = super::dwarf::variables_by_function(program);
         for (i, &ent_pc) in build.func_ent_pcs.iter().enumerate() {
             let lo = match build.pc_to_native.get(ent_pc).copied() {
                 Some(off) if off != usize::MAX => off as u64,
@@ -1106,12 +1103,10 @@ impl RelocInfoUnit<'_> {
                 prototyped,
                 ret,
             } = self.fn_facts[i];
-            let vars: Vec<(&super::super::program::VariableInfo, TypeId)> = program
-                .variables
-                .iter()
-                .zip(self.var_types.iter().copied())
-                .filter(|(v, _)| v.function_bc_pc == ent_pc as u64)
-                .collect();
+            let vars: Vec<(&super::super::program::VariableInfo, TypeId)> =
+                (own_variables.get(&(ent_pc as u64)).into_iter().flatten())
+                    .map(|&k| (&program.variables[k], self.var_types[k]))
+                    .collect();
             let has_children = !vars.is_empty() || is_variadic;
             write_uleb128(
                 &mut self.body,
@@ -1141,8 +1136,8 @@ impl RelocInfoUnit<'_> {
             }
             // An x86-64 frame with no pointer: rsp plus the prologue's
             // movement, where rbp would stand.
-            let sp_base = (build.fn_unwind.iter())
-                .find(|u| u64::from(u.begin) == lo)
+            let sp_base = (usize::try_from(lo).ok())
+                .and_then(|lo| build.fn_unwind_at(lo))
                 .and_then(|u| u.sp_frame_base());
             if let Some(off) = sp_base {
                 let mut expr = alloc::vec![DW_OP_BREG7];
@@ -1191,7 +1186,6 @@ impl RelocInfoUnit<'_> {
             Vec::with_capacity(DEBUG_INFO_UNIT_HEADER_SIZE as usize + self.body.len());
         write_struct(&mut out, &header);
         self.relocs.push(DwarfReloc {
-            section: DwarfSectionKind::Info,
             offset: 6, // unit_length(4) + version(2)
             width: DwarfRelocWidth::W4,
             target: DwarfRelocTarget::DebugAbbrev,
@@ -1308,7 +1302,6 @@ fn write_set_address_reloc(
     let addr_pos_in_prog = prog.len() as u64;
     push_addr_slot(prog, addr_width);
     relocs.push(DwarfReloc {
-        section: DwarfSectionKind::Line,
         offset: prefix_size + addr_pos_in_prog,
         width: addr_width,
         target: DwarfRelocTarget::Text,
@@ -1352,7 +1345,6 @@ impl StrPool {
 /// Append a `DW_FORM_strp` slot naming `s`.
 fn push_strp(out: &mut Vec<u8>, relocs: &mut Vec<DwarfReloc>, strs: &mut StrPool, s: &str) {
     relocs.push(DwarfReloc {
-        section: DwarfSectionKind::Info,
         offset: DEBUG_INFO_UNIT_HEADER_SIZE + out.len() as u64,
         width: DwarfRelocWidth::W4,
         target: DwarfRelocTarget::DebugStr,
@@ -1372,8 +1364,11 @@ type TypeId = usize;
 enum TypeNode {
     /// C99 scalar, keyed by the leaf tag with its unsigned marker.
     Base(i64),
-    /// `DW_TAG_pointer_type`.
-    Pointer(Option<TypeId>),
+    /// `DW_TAG_pointer_type`, with an optional `DW_AT_address_class`.
+    Pointer {
+        inner: Option<TypeId>,
+        addr_class: Option<u32>,
+    },
     /// Struct / union whose definition this unit has.
     Aggregate(usize),
     /// Struct / union the unit only forward-declares (C99 6.7.2.3).
@@ -1424,6 +1419,7 @@ struct Spelled {
     typedef: Option<u32>,
     base: Quals,
     outer: Quals,
+    addr_space: Option<(u32, u8)>,
 }
 
 impl Spelled {
@@ -1431,9 +1427,16 @@ impl Spelled {
     /// level at the object's depth answers the same base-vs-object
     /// question the two `const` carriers do (C99 6.7.5.1p1).
     fn of(tag: i64, spelling: DeclSpelling, typedef: Option<u32>) -> Self {
-        use crate::c5::compiler::types::{is_volatile_object_ty, is_volatile_ty};
+        use crate::c5::compiler::types::{
+            dwarf_segment_address_space, is_volatile_object_ty, is_volatile_ty,
+        };
         let volatile_object = is_volatile_object_ty(tag);
         let volatile_base = is_volatile_ty(tag) && !volatile_object;
+        let addr_space = if spelling.addr_space != 0 {
+            Some((spelling.addr_space, spelling.addr_space_level))
+        } else {
+            dwarf_segment_address_space(tag)
+        };
         Spelled {
             typedef,
             base: Quals {
@@ -1446,6 +1449,7 @@ impl Spelled {
                 volatile: volatile_object,
                 restrict: spelling.outer_restrict,
             },
+            addr_space,
         }
     }
 }
@@ -1537,7 +1541,10 @@ impl<'a> TypeCatalog<'a> {
     fn pointer_chain(&mut self, base: TypeId, depth: u8) -> TypeId {
         let mut cur = base;
         for _ in 0..depth {
-            cur = self.intern(TypeNode::Pointer(Some(cur)));
+            cur = self.intern(TypeNode::Pointer {
+                inner: Some(cur),
+                addr_class: None,
+            });
         }
         cur
     }
@@ -1615,15 +1622,19 @@ impl<'a> TypeCatalog<'a> {
             Some((i, levels)) => (Some(self.of_typedef(i)), levels),
             None => (self.of_key_base(key), key.depth()),
         };
+        let base_depth = key.depth() - levels;
         cur = self.qualify(cur, sp.base);
-        for _ in 0..levels {
-            cur = Some(self.intern(TypeNode::Pointer(cur)));
+        for i in 0..levels {
+            let pointee_depth = base_depth + i;
+            let addr_class = sp
+                .addr_space
+                .and_then(|(n, lvl)| (lvl == pointee_depth).then_some(n));
+            cur = Some(self.intern(TypeNode::Pointer {
+                inner: cur,
+                addr_class,
+            }));
         }
         self.qualify(cur, sp.outer)
-    }
-
-    fn of_key(&mut self, key: TypeKey) -> TypeId {
-        self.of_key_spelled(key, Spelled::default())
     }
 
     /// The DIE of the typedef at symbol `i` over the type its own
@@ -1661,7 +1672,7 @@ impl<'a> TypeCatalog<'a> {
             );
             // A function type is the pointer's referent (`typedef int F(int)`).
             return match (sym.is_function_type, &self.nodes[fn_ptr]) {
-                (true, TypeNode::Pointer(inner)) => *inner,
+                (true, TypeNode::Pointer { inner, .. }) => *inner,
                 _ => Some(fn_ptr),
             };
         }
@@ -1672,7 +1683,13 @@ impl<'a> TypeCatalog<'a> {
 
     fn of_tag(&mut self, tag: i64) -> TypeId {
         match decompose_pointer_chain(tag) {
-            Some(key) => self.of_key(key),
+            Some(key) => {
+                let sp = Spelled {
+                    addr_space: crate::c5::compiler::types::dwarf_segment_address_space(tag),
+                    ..Spelled::default()
+                };
+                self.of_key_spelled(key, sp)
+            }
             None => self.unspecified(),
         }
     }
@@ -1850,6 +1867,11 @@ impl<'a> TypeCatalog<'a> {
                     typedef: alias,
                     base,
                     outer: Quals::default(),
+                    addr_space: if spelling.addr_space != 0 {
+                        Some((spelling.addr_space, spelling.addr_space_level))
+                    } else {
+                        crate::c5::compiler::types::dwarf_segment_address_space(tag)
+                    },
                 };
                 let ret = match key.peel(depth) {
                     None => Some(self.unspecified()),
@@ -1981,13 +2003,36 @@ fn build_type_die(catalog: &mut TypeCatalog, node: &TypeNode, strs: &mut StrPool
             die.bytes.push(base.byte_size);
             die.bytes.push(base.encoding);
         }
-        TypeNode::Pointer(None) => {
+        TypeNode::Pointer {
+            inner: None,
+            addr_class: None,
+        } => {
             write_uleb128(&mut die.bytes, ABBREV_POINTER_TYPE_VOID);
             die.bytes.push(catalog.addr_bytes);
         }
-        TypeNode::Pointer(Some(inner)) => {
+        TypeNode::Pointer {
+            inner: None,
+            addr_class: Some(class),
+        } => {
+            write_uleb128(&mut die.bytes, ABBREV_POINTER_TYPE_VOID_ADDR_CLASS);
+            die.bytes.push(catalog.addr_bytes);
+            write_uleb128(&mut die.bytes, u64::from(*class));
+        }
+        TypeNode::Pointer {
+            inner: Some(inner),
+            addr_class: None,
+        } => {
             write_uleb128(&mut die.bytes, ABBREV_POINTER_TYPE);
             die.bytes.push(catalog.addr_bytes);
+            die.push_ref(*inner);
+        }
+        TypeNode::Pointer {
+            inner: Some(inner),
+            addr_class: Some(class),
+        } => {
+            write_uleb128(&mut die.bytes, ABBREV_POINTER_TYPE_ADDR_CLASS);
+            die.bytes.push(catalog.addr_bytes);
+            write_uleb128(&mut die.bytes, u64::from(*class));
             die.push_ref(*inner);
         }
         TypeNode::Declaration(id) => {
@@ -2161,59 +2206,17 @@ impl TypeKey {
 
 /// Split a c5 type tag into its catalog key.
 fn decompose_pointer_chain(type_tag: i64) -> Option<TypeKey> {
-    use crate::c5::compiler::types::{PLAIN_CHAR_BIT, UNSIGNED_BIT, VOID_BIT};
-    const TY_PTR: i64 = Ty::Ptr as i64;
-    const BAND_SIZE: i64 = 100;
-    const STRUCT_BASE: i64 = 1000;
-    const STRUCT_STRIDE: i64 = 1000;
-    let unsigned = (type_tag & UNSIGNED_BIT) != 0;
-    let bare = crate::c5::compiler::types::strip_unsigned(type_tag);
-    if bare < 0 {
-        return None;
-    }
-    if bare >= STRUCT_BASE {
-        let band_off = bare - STRUCT_BASE;
-        let id = (band_off / STRUCT_STRIDE) as usize;
-        let depth_off = band_off % STRUCT_STRIDE;
-        if depth_off % TY_PTR != 0 {
-            return None;
-        }
-        let depth = (depth_off / TY_PTR) as u8;
-        return Some(TypeKey::Aggregate { id, depth });
-    }
-    let (leaf, depth) = if bare < BAND_SIZE {
-        let leaf = if bare % TY_PTR == 0 {
-            Ty::Char as i64
-        } else {
-            Ty::Int as i64
-        };
-        (leaf, (bare / TY_PTR) as u8)
-    } else if (Ty::Float as i64..Ty::Float as i64 + BAND_SIZE).contains(&bare) {
-        (Ty::Float as i64, ((bare - Ty::Float as i64) / TY_PTR) as u8)
-    } else if (Ty::Double as i64..Ty::Double as i64 + BAND_SIZE).contains(&bare) {
-        (
-            Ty::Double as i64,
-            ((bare - Ty::Double as i64) / TY_PTR) as u8,
-        )
-    } else if (Ty::Long as i64..Ty::Long as i64 + BAND_SIZE).contains(&bare) {
-        (Ty::Long as i64, ((bare - Ty::Long as i64) / TY_PTR) as u8)
-    } else if (Ty::Short as i64..Ty::Short as i64 + BAND_SIZE).contains(&bare) {
-        (Ty::Short as i64, ((bare - Ty::Short as i64) / TY_PTR) as u8)
-    } else if (Ty::LongLong as i64..Ty::LongLong as i64 + BAND_SIZE).contains(&bare) {
-        (
-            Ty::LongLong as i64,
-            ((bare - Ty::LongLong as i64) / TY_PTR) as u8,
-        )
-    } else if (Ty::Bool as i64..Ty::Bool as i64 + BAND_SIZE).contains(&bare) {
-        (Ty::Bool as i64, ((bare - Ty::Bool as i64) / TY_PTR) as u8)
-    } else {
-        return None;
+    use crate::c5::compiler::types::{Derivation, derivation_of, with_identity_markers_of};
+    let (from, depth) = derivation_of(type_tag)?;
+    let depth = depth as u8;
+    let leaf = match from {
+        Derivation::Struct(id) => return Some(TypeKey::Aggregate { id, depth }),
+        Derivation::Scalar(leaf) => leaf,
     };
     // The signedness, plain-char and void markers ride the leaf so the
     // three character types get distinct DIEs and `void *` stays
     // distinguishable from `unsigned char *`.
-    let leaf = if unsigned { leaf | UNSIGNED_BIT } else { leaf }
-        | (type_tag & (VOID_BIT | PLAIN_CHAR_BIT));
+    let leaf = with_identity_markers_of(leaf, type_tag);
     Some(TypeKey::Scalar { leaf, depth })
 }
 
@@ -2253,7 +2256,8 @@ mod abbrev_golden {
              00222e00030e110112073f19270c360b0000232e01030e110112073f19270c360b40\
              180000242e00030e11011207270c360b0000252e01030e11011207270c360b401800\
              00261600030e49130000271600030e00002826004913000029260000002a35004913\
-             00002b350000002c3700491300002d3700000000"
+             00002b350000002c3700491300002d37000000340f000b0b330f49130000350f000b\
+             0b330f000000"
         );
     }
 }
@@ -2320,6 +2324,7 @@ mod str_pool {
 #[cfg(test)]
 mod address_width {
     use super::*;
+    use crate::c5::token::Ty;
 
     /// The `DW_AT_byte_size` a pointer DIE for `int *` carries, and the one
     /// the `long` base type carries, for an object of `class`.
@@ -2328,12 +2333,15 @@ mod address_width {
         let symbols: [crate::c5::symbol::Symbol; 0] = [];
         let addr_bytes = class.addr_size() as u8;
         let mut catalog = TypeCatalog::new(&structs, &symbols, target, addr_bytes);
-        let int_ptr = catalog.of_key(TypeKey::Scalar {
-            leaf: Ty::Int as i64,
-            depth: 1,
-        });
+        let int_ptr = catalog.of_key_spelled(
+            TypeKey::Scalar {
+                leaf: Ty::Int as i64,
+                depth: 1,
+            },
+            Spelled::default(),
+        );
         let node = catalog.node(int_ptr).clone();
-        assert!(matches!(node, TypeNode::Pointer(Some(_))));
+        assert!(matches!(node, TypeNode::Pointer { inner: Some(_), .. }));
         let die = build_type_die(&mut catalog, &node, &mut StrPool::new());
         let long = base_key_for_leaf(Ty::Long as i64, target, addr_bytes).expect("long base type");
         (die.bytes[1], long.byte_size)

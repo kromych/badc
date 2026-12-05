@@ -130,24 +130,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	retq
 
-<fill>:
-               	movq	%rsi, (%rdi)
-               	retq
-
-<set_local>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, %rsi
-               	leaq	0x8(%rsp), %rdi
-               	callq	<addr>
-               	cmpq	$0x0, 0x8(%rsp)
-               	je	<addr>
-               	movl	$0x1, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	xorl	%eax, %eax
-               	addq	$0x18, %rsp
-               	retq
-
 <read_then_clear>:
                	movsbq	(%rdi), %rcx
                	xorl	%eax, %eax
@@ -156,18 +138,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	retq
-
-<length>:
-               	movq	%rdi, %rax
-               	movq	%rax, %rdi
-               	cmpb	$0x0, (%rdi)
-               	je	<addr>
-               	incq	%rdi
-               	cmpb	$0x0, (%rdi)
-               	jne	<addr>
-               	subq	%rax, %rdi
-               	movq	%rdi, %rax
                	retq
 
 <main>:
@@ -394,21 +364,6 @@ Disassembly of section .text:
                	movl	$0x9, %eax
                	addq	$0x88, %rsp
                	retq
-               	xorl	%edi, %edi
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movabsq	$0x100000000, %rdi      # imm = 0x100000000
-               	callq	<addr>
-               	testl	%eax, %eax
-               	je	<addr>
-               	movq	$-0x1, %rdi
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0xa, %eax
-               	addq	$0x88, %rsp
-               	retq
                	movb	$0x5, 0x20(%rsp)
                	leaq	0x20(%rsp), %rdi
                	leaq	0x20(%rsp), %rsi
@@ -426,17 +381,6 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0xc, %eax
-               	addq	$0x88, %rsp
-               	retq
-               	leaq	<rip>, %rdi
-               	callq	<addr>
-               	testq	%rax, %rax
-               	jne	<addr>
-               	leaq	<rip>, %rdi
-               	callq	<addr>
-               	cmpq	$0x7, %rax
-               	je	<addr>
-               	movl	$0xd, %eax
                	addq	$0x88, %rsp
                	retq
                	xorl	%eax, %eax

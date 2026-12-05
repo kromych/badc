@@ -22,6 +22,7 @@
 //! address is taken, and every load from that point on reads memory
 //! ([`SlotEscape`]).
 
+use crate::c5::ir::CallOperands;
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
@@ -107,7 +108,7 @@ fn candidate_slots(func: &FunctionSsa) -> BTreeSet<i64> {
 /// spliced call leaves for an argument it passed by address, makes none.
 pub(crate) fn address_free_slots(func: &FunctionSsa) -> BTreeSet<i64> {
     let mut slots = candidate_slots(func);
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     for (v, inst) in func.insts.iter().enumerate() {
         if let Inst::LocalAddr(off) = inst
             && uses.get(v).is_none_or(|&n| n > 0)
@@ -130,8 +131,21 @@ pub(crate) fn successors(
     cg_targets: &[BlockId],
     jump_tables: &[Vec<BlockId>],
 ) -> Vec<BlockId> {
+    let mut out = Vec::new();
+    successors_into(term, cg_targets, jump_tables, &mut out);
+    out
+}
+
+/// [`successors`], appended to `out`.
+pub(crate) fn successors_into(
+    term: &Terminator,
+    cg_targets: &[BlockId],
+    jump_tables: &[Vec<BlockId>],
+    out: &mut Vec<BlockId>,
+) {
+    let at = out.len();
     match term {
-        Terminator::Jmp(b) | Terminator::FallThrough(b) => alloc::vec![*b],
+        Terminator::Jmp(b) => out.push(*b),
         Terminator::Bz {
             target,
             fall_through,
@@ -141,38 +155,130 @@ pub(crate) fn successors(
             target,
             fall_through,
             ..
-        } => alloc::vec![*target, *fall_through],
-        Terminator::GotoIndirect { .. } => cg_targets.to_vec(),
+        } => out.extend_from_slice(&[*target, *fall_through]),
+        Terminator::GotoIndirect { .. } => out.extend_from_slice(cg_targets),
         Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } => {
-            let mut out: Vec<BlockId> = Vec::new();
-            for &t in &jump_tables[*table as usize] {
-                if !out.contains(&t) {
-                    out.push(t);
+            // A short table is searched; a long one would take a search
+            // an entry for each of its entries.
+            let entries = &jump_tables[*table as usize];
+            if entries.len() <= 32 {
+                for &t in entries {
+                    if !out[at..].contains(&t) {
+                        out.push(t);
+                    }
                 }
+            } else {
+                let mut seen: hashbrown::HashSet<BlockId> = hashbrown::HashSet::new();
+                out.extend(entries.iter().copied().filter(|&t| seen.insert(t)));
             }
-            out
         }
-        Terminator::Return(_) | Terminator::TailExt(_) | Terminator::Unreachable => Vec::new(),
+        Terminator::Return(_) | Terminator::TailExt(_) | Terminator::Unreachable => {}
     }
 }
 
 /// Predecessor block ids for every block, indexed by `BlockId`.
 /// Built by inverting each block's terminator successors.
-pub(crate) fn predecessors(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
-    let graph = SuccGraph::new(func);
-    let mut preds: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); func.blocks.len()];
-    for b in 0..func.blocks.len() {
-        for &succ in graph.of(b as BlockId) {
-            preds[succ as usize].push(b as BlockId);
+pub(crate) fn predecessors(func: &FunctionSsa) -> Preds {
+    SuccGraph::current(func).preds()
+}
+
+/// Each block's predecessors, read as one slice per block: ascending, with
+/// an edge's repeats. Indexed by `BlockId`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Preds {
+    offsets: Vec<u32>,
+    preds: Vec<BlockId>,
+}
+
+impl Preds {
+    pub(crate) fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    pub(crate) fn get(&self, b: usize) -> Option<&[BlockId]> {
+        (b < self.len()).then(|| &self[b])
+    }
+
+    pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = &[BlockId]> + '_ {
+        (self.offsets.windows(2)).map(|w| &self.preds[w[0] as usize..w[1] as usize])
+    }
+
+    /// The lists as vectors of their own, for a caller that edits them.
+    pub(crate) fn to_lists(&self) -> Vec<Vec<BlockId>> {
+        self.iter().map(<[BlockId]>::to_vec).collect()
+    }
+}
+
+impl core::ops::Index<usize> for Preds {
+    type Output = [BlockId];
+
+    fn index(&self, b: usize) -> &[BlockId] {
+        &self.preds[self.offsets[b] as usize..self.offsets[b + 1] as usize]
+    }
+}
+
+/// The predecessors past which a merge's incoming lists are indexed.
+const MERGE_INDEX_MIN: usize = 16;
+
+// Incoming entries [`income`] searched on this thread, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static INCOMING_SEARCHES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// Where each predecessor of a merge of [`MERGE_INDEX_MIN`] or more stands
+/// in the incoming list of the merge's first phi, so no list is searched
+/// for each edge. [`income`] checks a position against the list it reads.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MergeIndex(alloc::collections::BTreeMap<(BlockId, BlockId), u32>);
+
+impl MergeIndex {
+    pub(crate) fn new(func: &FunctionSsa) -> Self {
+        let mut index = alloc::collections::BTreeMap::new();
+        for (b, blk) in func.blocks.iter().enumerate() {
+            let first = (!blk.inst_range.is_empty())
+                .then(|| func.insts.get(blk.inst_range.start as usize))
+                .flatten();
+            let Some(Inst::Phi { incoming, .. }) = first else {
+                continue;
+            };
+            if incoming.len() >= MERGE_INDEX_MIN {
+                for (k, &(p, _)) in incoming.iter().enumerate() {
+                    index.entry((b as BlockId, p)).or_insert(k as u32);
+                }
+            }
+        }
+        MergeIndex(index)
+    }
+
+    /// Where `pred` stands in the lists of `succ`'s phis, when indexed.
+    pub(crate) fn position(&self, succ: BlockId, pred: BlockId) -> Option<usize> {
+        self.0.get(&(succ, pred)).map(|&k| k as usize)
+    }
+}
+
+/// The value a phi's `incoming` list takes from `pred`: the entry at `at`
+/// ([`MergeIndex::position`]) when it names `pred`, else the first to.
+pub(crate) fn income(
+    incoming: &[(BlockId, ValueId)],
+    at: Option<usize>,
+    pred: BlockId,
+) -> Option<ValueId> {
+    match at.and_then(|k| incoming.get(k)) {
+        Some(&(p, v)) if p == pred => Some(v),
+        _ => {
+            #[cfg(test)]
+            INCOMING_SEARCHES.with(|c| c.set(c.get() + incoming.len() as u64));
+            incoming.iter().find(|e| e.0 == pred).map(|e| e.1)
         }
     }
-    preds
 }
 
 /// Successor adjacency for a function's CFG in flat form: block `b`'s
 /// successors, in branch order, are `targets[offsets[b]..offsets[b+1]]`.
 /// Built once per walk so a CFG traversal does not re-derive -- and
 /// re-allocate -- a successor list at every visit.
+#[derive(Debug, PartialEq)]
 pub(crate) struct SuccGraph {
     offsets: Vec<u32>,
     targets: Vec<BlockId>,
@@ -187,32 +293,90 @@ std::thread_local! {
     pub(crate) static EDGE_LIST_READS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
+/// The state of the arrays a successor graph is built from.
+type CfgKey = (u64, u64, u64);
+
+fn cfg_key(func: &FunctionSsa) -> CfgKey {
+    let (b, j, c) = (&func.blocks, &func.jump_tables, &func.computed_goto_targets);
+    (b.stamp(), j.stamp(), c.stamp())
+}
+
+/// A body's successor graph and dominator tree, each held with the state
+/// of the arrays it was derived from.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HeldCfg {
+    graph: crate::c5::ir::Derived<CfgKey, alloc::sync::Arc<SuccGraph>>,
+    idom: crate::c5::ir::Derived<CfgKey, alloc::sync::Arc<Vec<BlockId>>>,
+}
+
+/// Whether the successor graph and the dominator tree `func` holds, if
+/// any, are the ones its body gives.
+pub(crate) fn check_held_cfg(func: &FunctionSsa) -> Result<(), alloc::string::String> {
+    let key = cfg_key(func);
+    let fresh = SuccGraph::new(func);
+    let graph = func.cfg.graph.held(&key).is_some_and(|g| *g != fresh);
+    let idom = (func.cfg.idom.held(&key)).is_some_and(|d| *d != dominators_of(&fresh));
+    match (graph, idom) {
+        (false, false) => Ok(()),
+        (true, _) => Err(alloc::format!(
+            "{}: the held successor graph is not the body's",
+            func.name
+        )),
+        (_, true) => Err(alloc::format!(
+            "{}: the held dominator tree is not the body's",
+            func.name
+        )),
+    }
+}
+
 impl SuccGraph {
+    /// The graph of `func` as it stands, built once per state of its block
+    /// list and jump tables.
+    pub(crate) fn current(func: &FunctionSsa) -> alloc::sync::Arc<Self> {
+        let key = cfg_key(func);
+        if let Some(held) = func.cfg.graph.held(&key) {
+            return held;
+        }
+        let graph = alloc::sync::Arc::new(Self::new(func));
+        func.cfg.graph.hold(key, graph.clone());
+        graph
+    }
+
     pub(crate) fn new(func: &FunctionSsa) -> Self {
-        Self::from_edges(func.blocks.iter().map(|block| {
-            successors(
-                &block.terminator,
-                &func.computed_goto_targets,
-                &func.jump_tables,
-            )
-        }))
+        let n = func.blocks.len();
+        let mut offsets: Vec<u32> = Vec::with_capacity(n + 1);
+        let mut targets: Vec<BlockId> = Vec::with_capacity(n * 2);
+        for block in &func.blocks {
+            offsets.push(targets.len() as u32);
+            let (cg, tables) = (&func.computed_goto_targets, &func.jump_tables);
+            successors_into(&block.terminator, cg, tables, &mut targets);
+        }
+        offsets.push(targets.len() as u32);
+        Self::from_lists(offsets, targets)
     }
 
     /// The graph whose node `b` has the `b`-th list's successors; node 0
     /// is the entry.
+    #[cfg(test)]
     pub(crate) fn from_edges(succs: impl ExactSizeIterator<Item = Vec<BlockId>>) -> Self {
         let n = succs.len();
         let mut offsets: Vec<u32> = Vec::with_capacity(n + 1);
         let mut targets: Vec<BlockId> = Vec::with_capacity(n * 2);
-        let mut pred_counts: Vec<u32> = alloc::vec![0; n + 1];
         for list in succs {
             offsets.push(targets.len() as u32);
-            for s in list {
-                targets.push(s);
-                pred_counts[s as usize] += 1;
-            }
+            targets.extend(list);
         }
         offsets.push(targets.len() as u32);
+        Self::from_lists(offsets, targets)
+    }
+
+    /// The graph of the successor lists `targets[offsets[b]..offsets[b + 1]]`.
+    fn from_lists(offsets: Vec<u32>, targets: Vec<BlockId>) -> Self {
+        let n = offsets.len() - 1;
+        let mut pred_counts: Vec<u32> = alloc::vec![0; n + 1];
+        for &s in &targets {
+            pred_counts[s as usize] += 1;
+        }
         // Counting sort of the reversed edge set into CSR form.
         let mut pred_offsets: Vec<u32> = Vec::with_capacity(n + 1);
         let mut acc = 0u32;
@@ -241,6 +405,14 @@ impl SuccGraph {
         #[cfg(test)]
         EDGE_LIST_READS.with(|n| n.set(n.get() + 1));
         &self.targets[self.offsets[b as usize] as usize..self.offsets[b as usize + 1] as usize]
+    }
+
+    /// The graph's predecessors, as [`predecessors`] gives them.
+    pub(crate) fn preds(&self) -> Preds {
+        Preds {
+            offsets: self.pred_offsets.clone(),
+            preds: self.preds.clone(),
+        }
     }
 
     pub(crate) fn preds_of(&self, b: BlockId) -> &[u32] {
@@ -395,39 +567,57 @@ const NO_BLOCK: BlockId = BlockId::MAX;
 /// Depth-first postorder of the blocks reachable from the entry
 /// (block 0). Blocks unreachable from the entry do not appear.
 pub(crate) fn postorder(func: &FunctionSsa) -> Vec<BlockId> {
-    SuccGraph::new(func).postorder()
+    SuccGraph::current(func).postorder()
 }
 
 /// Immediate dominator of every block, indexed by `BlockId`
 /// (Cooper-Harvey-Kennedy iterative dominators, which handle
 /// irreducible control flow from `goto`). `idom[entry] == entry`;
 /// blocks unreachable from the entry get [`NO_BLOCK`].
-pub(crate) fn dominators(func: &FunctionSsa) -> Vec<BlockId> {
-    dominators_of(&SuccGraph::new(func))
+/// Held with the successor graph's key, so a body unchanged since the last
+/// call shares its tree.
+pub(crate) fn dominators(func: &FunctionSsa) -> alloc::sync::Arc<Vec<BlockId>> {
+    let key = cfg_key(func);
+    if let Some(held) = func.cfg.idom.held(&key) {
+        return held;
+    }
+    let idom = alloc::sync::Arc::new(dominators_of(&SuccGraph::current(func)));
+    func.cfg.idom.hold(key, idom.clone());
+    idom
 }
 
-/// [`post_dominators`]' entry for a block post-dominated by the exit alone.
+/// [`post_dominators_of`]' entry for a block post-dominated by the exit alone.
 pub(crate) const EXIT: BlockId = BlockId::MAX - 1;
 
-/// Immediate post-dominator of every block: the dominators of the
-/// reversed graph rooted at an exit every returning block reaches.
+/// [`post_dominators_of`] `func`'s successor graph.
+#[cfg(test)]
+pub(crate) fn post_dominators(func: &FunctionSsa) -> Vec<BlockId> {
+    post_dominators_of(&SuccGraph::current(func))
+}
+
+/// Immediate post-dominator of every block of `graph`: the dominators of
+/// the reversed graph rooted at an exit every returning block reaches.
 /// [`EXIT`] for a block post-dominated by that exit alone, [`NO_BLOCK`]
 /// for one that reaches no exit.
-pub(crate) fn post_dominators(func: &FunctionSsa) -> Vec<BlockId> {
-    let n = func.blocks.len();
-    let graph = SuccGraph::new(func);
-    // Node 0 is the exit; block `b` is node `b + 1`.
-    let mut rev: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n + 1];
-    for b in 0..n {
-        let succ = graph.of(b as BlockId);
-        if succ.is_empty() {
-            rev[0].push(b as BlockId + 1);
-        }
-        for &s in succ {
-            rev[s as usize + 1].push(b as BlockId + 1);
-        }
+pub(crate) fn post_dominators_of(graph: &SuccGraph) -> Vec<BlockId> {
+    let n = graph.offsets.len() - 1;
+    // The reversed graph: node 0 is the exit, whose successors are the
+    // blocks with none; block `b` is node `b + 1`, whose successors are
+    // its predecessors.
+    let mut offsets: Vec<u32> = Vec::with_capacity(n + 2);
+    let mut targets: Vec<BlockId> = Vec::with_capacity(graph.preds.len() + n);
+    offsets.push(0);
+    targets.extend(
+        (0..n as BlockId)
+            .filter(|&b| graph.of(b).is_empty())
+            .map(|b| b + 1),
+    );
+    for s in 0..n as BlockId {
+        offsets.push(targets.len() as u32);
+        targets.extend(graph.preds_of(s).iter().map(|&p| p + 1));
     }
-    let ipdom = dominators_of(&SuccGraph::from_edges(rev.into_iter()));
+    offsets.push(targets.len() as u32);
+    let ipdom = dominators_of(&SuccGraph::from_lists(offsets, targets));
     (1..=n)
         .map(|v| match ipdom[v] {
             NO_BLOCK => NO_BLOCK,
@@ -437,46 +627,90 @@ pub(crate) fn post_dominators(func: &FunctionSsa) -> Vec<BlockId> {
         .collect()
 }
 
-/// [`dominators`] over a successor graph already built.
+/// [`dominators`] over a successor graph already built: the semi-NCA
+/// algorithm (Georgiadis, "Linear-Time Algorithms for Dominators and
+/// Related Problems", 2005). Semidominators come from one pass over the
+/// depth-first numbering with path compression, and each immediate
+/// dominator from a climb of the tree built so far. The iterative scheme
+/// this replaces walked up the tree once for every predecessor of a merge,
+/// the square of the block count for a chain of blocks that all jump to
+/// one.
 pub(crate) fn dominators_of(graph: &SuccGraph) -> Vec<BlockId> {
+    const UNSEEN: u32 = u32::MAX;
     let n = graph.offsets.len() - 1;
     let mut idom = alloc::vec![NO_BLOCK; n];
     if n == 0 {
         return idom;
     }
-    let po = graph.postorder();
-    // Postorder number per block; entry has the highest number.
-    let mut po_num = alloc::vec![usize::MAX; n];
-    for (i, &b) in po.iter().enumerate() {
-        po_num[b as usize] = i;
-    }
-    idom[0] = 0;
-    // Reverse postorder, entry first.
-    let rpo: Vec<BlockId> = po.iter().rev().copied().collect();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in &rpo {
-            if b == 0 || po_num[b as usize] == usize::MAX {
-                continue;
-            }
-            let mut new_idom = NO_BLOCK;
-            for &p in graph.preds_of(b) {
-                if idom[p as usize] == NO_BLOCK {
-                    continue;
-                }
-                new_idom = if new_idom == NO_BLOCK {
-                    p
-                } else {
-                    intersect(p, new_idom, &idom, &po_num)
-                };
-            }
-            if new_idom != NO_BLOCK && idom[b as usize] != new_idom {
-                idom[b as usize] = new_idom;
-                changed = true;
-            }
+    // Depth-first preorder from the entry: each block's number, the block
+    // of each number, and each number's parent in the search tree.
+    let mut number = alloc::vec![UNSEEN; n];
+    let mut block: Vec<BlockId> = alloc::vec![0];
+    let mut parent: Vec<u32> = alloc::vec![0];
+    let mut stack: Vec<(BlockId, usize)> = alloc::vec![(0, 0)];
+    number[0] = 0;
+    while let Some(top) = stack.last_mut() {
+        let (b, at) = *top;
+        let Some(&s) = graph.of(b).get(at) else {
+            stack.pop();
+            continue;
+        };
+        top.1 += 1;
+        if number[s as usize] == UNSEEN {
+            number[s as usize] = block.len() as u32;
+            parent.push(number[b as usize]);
+            block.push(s);
+            stack.push((s, 0));
         }
     }
+    let m = block.len();
+    // By number. `semi`: the semidominator. `above` and `least` are the
+    // link-eval forest: a linked vertex's ancestor in it, and the vertex
+    // of least semidominator on the compressed path to that ancestor.
+    let mut semi: Vec<u32> = (0..m as u32).collect();
+    let mut least: Vec<u32> = (0..m as u32).collect();
+    let mut above = alloc::vec![UNSEEN; m];
+    let mut path: Vec<u32> = Vec::new();
+    for w in (1..m).rev() {
+        for &p in graph.preds_of(block[w]) {
+            let v = number[p as usize];
+            if v == UNSEEN {
+                continue;
+            }
+            let mut u = v;
+            if above[v as usize] != UNSEEN {
+                // Compress the path from `v`, top down.
+                let mut x = v;
+                while above[above[x as usize] as usize] != UNSEEN {
+                    path.push(x);
+                    x = above[x as usize];
+                }
+                for y in path.drain(..).rev() {
+                    let a = above[y as usize];
+                    if semi[least[a as usize] as usize] < semi[least[y as usize] as usize] {
+                        least[y as usize] = least[a as usize];
+                    }
+                    above[y as usize] = above[a as usize];
+                }
+                u = least[v as usize];
+            }
+            semi[w] = semi[w].min(semi[u as usize]);
+        }
+        above[w] = parent[w];
+    }
+    // In preorder, a vertex's immediate dominator is the nearest ancestor
+    // of its parent in the dominator tree numbered at or below its
+    // semidominator.
+    let mut up = alloc::vec![0u32; m];
+    for w in 1..m {
+        let mut d = parent[w];
+        while d > semi[w] {
+            d = up[d as usize];
+        }
+        up[w] = d;
+        idom[block[w] as usize] = block[d as usize];
+    }
+    idom[0] = 0;
     idom
 }
 
@@ -553,6 +787,7 @@ impl DomOrder {
 
 /// Walk two finger pointers up the partial dominator tree until they
 /// meet, the block with the smaller postorder number climbing first.
+#[cfg(test)]
 fn intersect(mut b1: BlockId, mut b2: BlockId, idom: &[BlockId], po_num: &[usize]) -> BlockId {
     while b1 != b2 {
         while po_num[b1 as usize] < po_num[b2 as usize] {
@@ -580,9 +815,10 @@ pub(crate) fn dominance_frontiers(func: &FunctionSsa, idom: &[BlockId]) -> Vec<B
             if idom[p as usize] == NO_BLOCK {
                 continue;
             }
+            // A block that holds `b` already was climbed through for another
+            // predecessor, to `b`'s dominator: the rest of the way is done.
             let mut runner = p;
-            while runner != idom[b] {
-                df[runner as usize].insert(b as BlockId);
+            while runner != idom[b] && df[runner as usize].insert(b as BlockId) {
                 runner = idom[runner as usize];
             }
         }
@@ -642,20 +878,31 @@ pub(crate) fn phi_placement(
     result
 }
 
-/// Per-block live-in sets over promotable slots, held as a dense
-/// bitset: `bits[b * words .. (b + 1) * words]` is block `b`'s set,
-/// indexed by each slot's rank in the analyzed slot set.
+/// Per-block live-in sets over promotable slots, indexed by each slot's
+/// rank in the analyzed slot set.
 pub(crate) struct SlotLiveIn {
     rank: alloc::collections::BTreeMap<i64, usize>,
-    words: usize,
-    bits: Vec<u64>,
+    sets: LiveInSets,
+}
+
+enum LiveInSets {
+    /// A bit row a block: `bits[b * words .. (b + 1) * words]` is block
+    /// `b`'s set.
+    Rows { words: usize, bits: Vec<u64> },
+    /// The ranks live into each block, ascending.
+    Lists(Vec<Vec<u32>>),
 }
 
 impl SlotLiveIn {
     pub(crate) fn contains(&self, block: BlockId, slot: i64) -> bool {
-        match self.rank.get(&slot) {
-            Some(&r) => self.bits[block as usize * self.words + r / 64] & (1u64 << (r % 64)) != 0,
-            None => false,
+        let Some(&r) = self.rank.get(&slot) else {
+            return false;
+        };
+        match &self.sets {
+            LiveInSets::Rows { words, bits } => {
+                bits[block as usize * words + r / 64] & (1u64 << (r % 64)) != 0
+            }
+            LiveInSets::Lists(lists) => lists[block as usize].binary_search(&(r as u32)).is_ok(),
         }
     }
 }
@@ -686,7 +933,7 @@ impl SlotEscape {
         let nblocks = func.blocks.len();
         let mut rank: alloc::collections::BTreeMap<i64, usize> =
             alloc::collections::BTreeMap::new();
-        let uses = super::reg_alloc::compute_use_counts(func);
+        let uses = super::operands::compute_use_counts(func);
         for (v, inst) in func.insts.iter().enumerate() {
             if let Inst::LocalAddr(off) = inst
                 && candidates.contains(off)
@@ -715,7 +962,7 @@ impl SlotEscape {
         }
         // Reverse postorder off a worklist that re-queues a block's
         // successors when its entry state grows.
-        let graph = SuccGraph::new(func);
+        let graph = SuccGraph::current(func);
         let mut worklist: Vec<BlockId> = graph.postorder();
         let mut queued: Vec<bool> = alloc::vec![false; nblocks];
         for &b in &worklist {
@@ -811,44 +1058,82 @@ fn slot_live_in_sets(
     promotable: &BTreeSet<i64>,
     escape: &SlotEscape,
 ) -> SlotLiveIn {
+    slot_live_in_sets_within(func, promotable, escape, ROWS_MAX)
+}
+
+/// The words of bit rows a function's liveness takes without asking
+/// whether the sets are sparse: 8 MiB a table.
+pub(crate) const ROWS_MAX: usize = 1 << 20;
+
+/// [`slot_live_in_sets`], with the rows taken unasked up to `rows_max`
+/// words. Past it the sets are sought slot by slot first, which costs what
+/// they hold: a function of thousands of block-scoped locals, each live in
+/// a few of its thousands of blocks, has sets a thousandth the size of its
+/// rows. Where the sets hold more than the rows would, the rows stand.
+fn slot_live_in_sets_within(
+    func: &FunctionSsa,
+    promotable: &BTreeSet<i64>,
+    escape: &SlotEscape,
+    rows_max: usize,
+) -> SlotLiveIn {
     let nblocks = func.blocks.len();
     let rank: alloc::collections::BTreeMap<i64, usize> = promotable
         .iter()
         .enumerate()
         .map(|(i, &s)| (s, i))
         .collect();
-    let words = promotable.len().div_ceil(64).max(1);
-    // gen_set[B]: slots with an upward-exposed load (loaded before any
-    // store of that slot in B). kill[B]: slots stored in B.
-    let mut gen_set: Vec<u64> = alloc::vec![0; nblocks * words];
-    let mut kill: Vec<u64> = alloc::vec![0; nblocks * words];
-    let mut stored: Vec<u64> = alloc::vec![0; words];
+    let n = promotable.len();
+    let words = n.div_ceil(64).max(1);
+    // Per slot, the blocks with an upward-exposed load of it (one before
+    // any store of the slot in the block) and the blocks that store it.
+    let mut exposed: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
+    let mut stores: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
     let mut cursor = escape.cursor();
     for (b, block) in func.blocks.iter().enumerate() {
-        stored.fill(0);
-        cursor.enter(b as BlockId);
+        let b = b as BlockId;
+        cursor.enter(b);
         for inst in &func.insts[block.inst_range.start as usize..block.inst_range.end as usize] {
             cursor.step(inst);
             match inst {
                 Inst::LoadLocal { disp: 0, off, .. } => {
                     if let Some(&r) = rank.get(off)
-                        && stored[r / 64] & (1u64 << (r % 64)) == 0
+                        && stores[r].last() != Some(&b)
+                        && exposed[r].last() != Some(&b)
                         && !cursor.escaped(*off)
                     {
-                        gen_set[b * words + r / 64] |= 1u64 << (r % 64);
+                        exposed[r].push(b);
                     }
                 }
                 Inst::StoreLocal { disp: 0, off, .. } => {
-                    if let Some(&r) = rank.get(off) {
-                        stored[r / 64] |= 1u64 << (r % 64);
-                        kill[b * words + r / 64] |= 1u64 << (r % 64);
+                    if let Some(&r) = rank.get(off)
+                        && stores[r].last() != Some(&b)
+                    {
+                        stores[r].push(b);
                     }
                 }
                 _ => {}
             }
         }
     }
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
+    let rows = nblocks.saturating_mul(words);
+    if rows > rows_max
+        && let Some((lists, _)) = slot_live_lists(&graph, nblocks, &exposed, &stores, rows, false)
+    {
+        let sets = LiveInSets::Lists(lists);
+        return SlotLiveIn { rank, sets };
+    }
+    // gen_set[B]: the slots exposed in B. kill[B]: the slots stored in B.
+    let mut gen_set: Vec<u64> = alloc::vec![0; nblocks * words];
+    let mut kill: Vec<u64> = alloc::vec![0; nblocks * words];
+    for r in 0..n {
+        for &b in &exposed[r] {
+            gen_set[b as usize * words + r / 64] |= 1u64 << (r % 64);
+        }
+        for &b in &stores[r] {
+            kill[b as usize * words + r / 64] |= 1u64 << (r % 64);
+        }
+    }
     let mut live_in: Vec<u64> = alloc::vec![0; nblocks * words];
     let mut queued: Vec<bool> = alloc::vec![true; nblocks];
     let mut worklist: Vec<BlockId> = graph.backward_worklist();
@@ -874,11 +1159,71 @@ fn slot_live_in_sets(
             }
         }
     }
-    SlotLiveIn {
-        rank,
+    let sets = LiveInSets::Rows {
         words,
         bits: live_in,
+    };
+    SlotLiveIn { rank, sets }
+}
+
+/// The ranks of the slots in a set, ascending, for each block.
+pub(crate) type SlotLists = Vec<Vec<u32>>;
+
+/// The live-in sets as a list of ranks a block and, with `outs`, the
+/// live-out sets as well, or `None` once they hold more than `most`
+/// members. `exposed[r]` are the blocks that load slot `r` ahead of any
+/// store of it and `stores[r]` the blocks that store it. A slot is live
+/// into the blocks its exposed loads are in and, back from each of those,
+/// out of every predecessor and into each that does not store it: the
+/// least fixed point the rows' dataflow reaches, one slot at a time.
+pub(crate) fn slot_live_lists(
+    graph: &SuccGraph,
+    nblocks: usize,
+    exposed: &[Vec<BlockId>],
+    stores: &[Vec<BlockId>],
+    most: usize,
+    outs: bool,
+) -> Option<(SlotLists, SlotLists)> {
+    let mut ins: Vec<Vec<u32>> = alloc::vec![Vec::new(); nblocks];
+    let mut out: Vec<Vec<u32>> = alloc::vec![Vec::new(); if outs { nblocks } else { 0 }];
+    // The slot, by rank plus one, each block was last marked for.
+    let mut stored: Vec<u32> = alloc::vec![0; nblocks];
+    let mut live: Vec<u32> = alloc::vec![0; nblocks];
+    let mut left: Vec<u32> = alloc::vec![0; if outs { nblocks } else { 0 }];
+    let mut work: Vec<BlockId> = Vec::new();
+    let mut members = 0usize;
+    for r in 0..exposed.len() {
+        let mark = r as u32 + 1;
+        for &b in &stores[r] {
+            stored[b as usize] = mark;
+        }
+        for &b in &exposed[r] {
+            live[b as usize] = mark;
+            ins[b as usize].push(r as u32);
+            work.push(b);
+        }
+        members += work.len();
+        while let Some(b) = work.pop() {
+            for &p in graph.preds_of(b) {
+                let p = p as usize;
+                if outs && left[p] != mark {
+                    left[p] = mark;
+                    out[p].push(r as u32);
+                    members += 1;
+                }
+                if stored[p] != mark && live[p] != mark {
+                    live[p] = mark;
+                    ins[p].push(r as u32);
+                    work.push(p as BlockId);
+                    members += 1;
+                }
+            }
+        }
+        if members > most {
+            return None;
+        }
     }
+    Some((ins, out))
 }
 
 // TODO: per-arch lowering of `Inst::Phi`: IR position is a no-op;
@@ -895,8 +1240,8 @@ fn slot_live_in_sets(
 /// on top of the phi value).
 ///
 /// The rewrite rebuilds `func.insts`, `func.inst_src`, every
-/// `Block::inst_range`, every operand, every terminator, and every
-/// `Block::exit_acc` via a single `value_remap[old_id] = new_id`
+/// `Block::inst_range`, every operand, and every terminator via a
+/// single `value_remap[old_id] = new_id`
 /// pass so existing `ValueId` references remain consistent. The
 /// phis added at a block's head occupy the first slots of its new
 /// `inst_range`; their order is the iteration order of the per-slot
@@ -951,9 +1296,10 @@ pub(crate) fn insert_phis(
 /// which the prologue stores, and a call's aggregate result temporary.
 fn filled_locals(func: &FunctionSsa) -> BTreeSet<i64> {
     let calls = func.insts.iter().filter_map(|inst| match inst {
-        Inst::Call { ret_slot_local, .. }
-        | Inst::CallIndirect { ret_slot_local, .. }
-        | Inst::CallExt { ret_slot_local, .. } => Some(*ret_slot_local),
+        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
+            let CallOperands { ret_slot_local, .. } = &**call;
+            Some(*ret_slot_local)
+        }
         _ => None,
     });
     calls
@@ -975,8 +1321,8 @@ pub(crate) fn zero_read_undefs(func: &mut FunctionSsa) {
         return;
     }
     drop_undefined_stores(func);
-    let counts = super::reg_alloc::compute_use_counts(func);
-    let reads = super::reg_alloc::operands_read(func, &counts);
+    let counts = super::operands::compute_use_counts(func);
+    let reads = super::operands::operands_read(func, &counts);
     let lows: BTreeSet<ValueId> = func
         .insts
         .iter()
@@ -1002,9 +1348,9 @@ pub(crate) fn zero_read_undefs(func: &mut FunctionSsa) {
     for block in &func.blocks {
         block.terminator.for_each_operand(&mut mark);
     }
-    for (inst, read) in func.insts.iter_mut().zip(read) {
-        if read && matches!(inst, Inst::Undef) {
-            *inst = Inst::Imm(0);
+    for (v, read) in read.into_iter().enumerate() {
+        if read && matches!(func.insts[v], Inst::Undef) {
+            func.insts[v] = Inst::Imm(0);
         }
     }
 }
@@ -1015,7 +1361,7 @@ fn drop_undefined_stores(func: &mut FunctionSsa) {
     if !func.insts.iter().any(|i| matches!(i, Inst::Undef)) {
         return;
     }
-    let counts = super::reg_alloc::compute_use_counts(func);
+    let counts = super::operands::compute_use_counts(func);
     for v in 0..func.insts.len() {
         if let Inst::StoreLocal {
             value,
@@ -1040,7 +1386,7 @@ fn undefine_covered_zeros(func: &mut FunctionSsa) {
     {
         return;
     }
-    let counts = super::reg_alloc::compute_use_counts(func);
+    let counts = super::operands::compute_use_counts(func);
     let zeros: Vec<ValueId> = func
         .insts
         .iter()
@@ -1100,22 +1446,15 @@ fn rebuild_tape(
         func.blocks[b_idx].inst_range = new_start..order.len() as u32;
     }
     let mut value_remap: Vec<ValueId> = alloc::vec![NO_VALUE; func.insts.len()];
-    let mut new_insts: Vec<Inst> = Vec::with_capacity(order.len());
-    let mut new_src: Vec<crate::c5::ir::InstSrc> = Vec::with_capacity(order.len());
-    let mut new_f32: Vec<bool> = Vec::with_capacity(order.len());
+    let mut tape = super::tape::Rebuild::with_capacity(order.len());
     for item in order {
         match item {
-            Item::Old(old_id) => {
-                let o = old_id as usize;
-                value_remap[o] = new_insts.len() as ValueId;
-                new_insts.push(func.insts[o].clone());
-                new_src.push(func.inst_src.get(o).copied().unwrap_or_default());
-                new_f32.push(func.f32_values.get(o).copied().unwrap_or(false));
+            Item::Old(old) => {
+                let inst = func.insts[old as usize].clone();
+                value_remap[old as usize] = tape.keep(func, old, inst);
             }
             Item::Head(inst, f32) => {
-                new_insts.push(inst);
-                new_src.push(crate::c5::ir::InstSrc::default());
-                new_f32.push(f32);
+                tape.add(inst, crate::c5::ir::InstSrc::default(), f32);
             }
         }
     }
@@ -1125,22 +1464,13 @@ fn rebuild_tape(
             *op = value_remap[*op as usize];
         }
     };
-    for inst in new_insts.iter_mut() {
+    for inst in tape.insts_mut() {
         inst.for_each_operand_mut(remap);
     }
     for block in func.blocks.iter_mut() {
-        if block.exit_acc != NO_VALUE && (block.exit_acc as usize) < value_remap.len() {
-            block.exit_acc = value_remap[block.exit_acc as usize];
-        }
         block.terminator.for_each_operand_mut(remap);
     }
-    // The relocation tables key on the value id of the instruction that
-    // names the symbol, so they move with the operands above.
-    super::tape::rekey_refs(func, &value_remap);
-
-    func.insts = new_insts;
-    func.inst_src = new_src;
-    func.f32_values = new_f32;
+    tape.install(func);
     head_ids
 }
 
@@ -1623,9 +1953,6 @@ fn copy_words(func: &mut FunctionSsa) {
     }
     for block in &func.blocks {
         block.terminator.for_each_operand(|v| uses[v as usize] += 1);
-        if block.exit_acc != NO_VALUE {
-            uses[block.exit_acc as usize] += 1;
-        }
     }
     let volatile: BTreeSet<i64> = func
         .insts
@@ -1816,7 +2143,22 @@ enum Arm {
 /// blocks with no other predecessor, as an inlined aggregate return's
 /// merge reaches the caller's copy.
 fn split_address_phi_loads(func: &mut FunctionSsa) -> bool {
-    let uses = super::reg_alloc::compute_use_counts(func);
+    // Every plan loads through a phi taking a frame object's address.
+    let object = |v: ValueId| matches!(func.insts.get(v as usize), Some(Inst::LocalAddr(_)));
+    let through_objects = |i: &Inst| match *i {
+        Inst::Load {
+            addr,
+            volatile: false,
+            pc_rel: false,
+            ..
+        } => matches!(func.insts.get(addr as usize),
+            Some(Inst::Phi { incoming, .. }) if incoming.iter().any(|&(_, v)| object(v))),
+        _ => false,
+    };
+    if !func.insts.iter().any(through_objects) {
+        return false;
+    }
+    let uses = super::operands::compute_use_counts(func);
     let preds = predecessors(func);
     let quiet = |inst: &Inst| {
         inst.is_pure()
@@ -2069,7 +2411,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
 /// and one bounded below its width, keep the address
 /// ([`crate::c5::codegen::passes::index_fold::local_form`]).
 fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
-    use crate::c5::codegen::passes::index_fold::{load_width, local_form, store_width};
+    use crate::c5::codegen::passes::index_fold::local_form;
     let mut direct: Vec<bool> = (func.insts.iter())
         .map(|i| matches!(i, Inst::LocalAddr(_)))
         .collect();
@@ -2088,7 +2430,7 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
             }
             _ => None,
         };
-        super::reg_alloc::for_each_operand(inst, |op| {
+        super::operands::for_each_operand(inst, |op| {
             // The address operand once; a stored address escapes.
             if through == Some(op) {
                 through = None;
@@ -2099,9 +2441,6 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
     }
     for block in &func.blocks {
         block.terminator.for_each_operand(&mut escape);
-        if block.exit_acc != NO_VALUE {
-            escape(block.exit_acc);
-        }
     }
     let mut folded: Vec<(usize, Inst, i64)> = Vec::new();
     for v in 0..func.insts.len() {
@@ -2124,10 +2463,10 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
         let (off, disp, w) = match *inst {
             Inst::LoadLocal {
                 off, disp, kind, ..
-            } => (off, disp, load_width(kind)),
+            } => (off, disp, kind.bytes()),
             Inst::StoreLocal {
                 off, disp, kind, ..
-            } => (off, disp, store_width(kind)),
+            } => (off, disp, kind.object_bytes()),
             _ => continue,
         };
         let seen = width.entry(off).or_insert(w);
@@ -2152,100 +2491,111 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
     }
 }
 
-fn promote(func: &mut FunctionSsa) -> Vec<i64> {
-    // Opt out of promotion for A/B measurement against the unpromoted
-    // frame-slot codegen. Diagnostic only: read under the `codegen_test`
-    // feature so a production build never consults the environment.
-    #[cfg(feature = "codegen_test")]
-    if std::env::var("BADC_NO_MEM2REG").is_ok() {
-        return Vec::new();
+/// Insert a phi at each iterated-dominance-frontier block of a promoted
+/// slot that needs one. Gives, by block, the slots and their phis.
+fn promoted_phis(
+    func: &mut FunctionSsa,
+    (phi_blocks, fp_slot_kind): (
+        &alloc::collections::BTreeMap<i64, BTreeSet<BlockId>>,
+        &alloc::collections::BTreeMap<i64, LoadKind>,
+    ),
+    slots: &BTreeSet<i64>,
+    phi_promote: bool,
+) -> Vec<Vec<(i64, ValueId)>> {
+    let phi_id_at: alloc::collections::BTreeMap<(BlockId, i64), ValueId> = if phi_promote {
+        let promoted_phi_blocks: alloc::collections::BTreeMap<i64, BTreeSet<BlockId>> = phi_blocks
+            .iter()
+            .filter(|(s, _)| slots.contains(s))
+            .map(|(s, b)| (*s, b.clone()))
+            .collect();
+        // An FP-classed slot's phi carries its FP `LoadKind` so
+        // `result_kind` classes the phi in the FP register file; every
+        // other slot uses the full-width integer kind (a narrow-load
+        // slot extends the reaching value at each load, on top of an
+        // `I64` phi).
+        let phi_slot_kind: alloc::collections::BTreeMap<i64, LoadKind> = promoted_phi_blocks
+            .keys()
+            .map(|s| (*s, fp_slot_kind.get(s).copied().unwrap_or(LoadKind::I64)))
+            .collect();
+        insert_phis(func, &promoted_phi_blocks, &phi_slot_kind)
+    } else {
+        alloc::collections::BTreeMap::new()
+    };
+    let mut phis_at: Vec<Vec<(i64, ValueId)>> = alloc::vec![Vec::new(); func.blocks.len()];
+    for ((b, slot), id) in &phi_id_at {
+        phis_at[*b as usize].push((*slot, *id));
     }
-    let _ = split_address_phi_loads(func);
-    fold_direct_slot_accesses(func);
-    // A non-zero `AllocaInit` moves sp at runtime, but both the fixed
-    // locals and the allocator spills are then frame-pointer-relative
-    // (`Frame::dynamic_sp`); only the alloca storage rides sp, reached
-    // through `Alloca` / `AllocaSave` / `AllocaRestore` SSA values, not
-    // a promotable slot. Address-free slots are therefore disjoint from
-    // the dynamic region and promote safely (`candidate_slots` already
-    // excludes the reserved slot), so such a local's constant reaches
-    // an `"i"` asm operand.
-    copy_words(func);
-    let candidates = candidate_slots(func);
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-    let escape = SlotEscape::new(func, &candidates);
-    let access = slot_accesses(func, &candidates, &escape);
-    // A slot whose every load sits past its escape has nothing to
-    // promote. A write-only address-free slot stays for the dead-store
-    // neutralization below.
-    let promotable: BTreeSet<i64> = candidates
-        .into_iter()
-        .filter(|s| access[s].has_load || !escape.escapes(*s))
-        .collect();
-    if promotable.is_empty() {
-        return Vec::new();
-    }
-    // A slot live into the entry block is read on some path no store
-    // reaches. An automatic object's read there yields an indeterminate
-    // value (C99 6.2.4p5, 6.7.8p10), which the rename supplies; a
-    // parameter cell, or storage the prologue or a call fills, holds a
-    // value no instruction stores and stays in memory.
-    let live = slot_live_in_sets(func, &promotable, &escape);
-    let filled = filled_locals(func);
-    let promotable: BTreeSet<i64> = promotable
-        .into_iter()
-        .filter(|&s| !(live.contains(0, s) && (s >= 0 || filled.contains(&s))))
-        .collect();
-    if promotable.is_empty() {
-        return Vec::new();
-    }
-    // Write-only address-free slots: every store is dead per C99
-    // 6.2.4p2 (the slot's value is never observed). Neutralize each
-    // such store to `Inst::Imm(0)`; the dead-pure check in the emit
-    // drops it, the frame slot remains allocated by the prologue but
-    // costs no per-call memory traffic.
-    let dead_slots: BTreeSet<i64> = promotable
-        .iter()
-        .filter(|s| access[s].has_store && !access[s].has_load)
-        .copied()
-        .collect();
-    if !dead_slots.is_empty() {
-        for inst in func.insts.iter_mut() {
-            if let Inst::StoreLocal { disp: 0, off, .. } = inst
-                && dead_slots.contains(off)
-            {
-                *inst = Inst::Imm(0);
-            }
+    phis_at
+}
+
+/// The children of each block in the dominator tree `idom` describes.
+fn dom_children(idom: &[BlockId]) -> Vec<Vec<BlockId>> {
+    let mut children: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); idom.len()];
+    for (b, &id) in idom.iter().enumerate() {
+        if id != NO_BLOCK && id as usize != b {
+            children[id as usize].push(b as BlockId);
         }
     }
-    let idom = dominators(func);
-    let df = dominance_frontiers(func, &idom);
-    let phi_blocks = phi_placement(func, &promotable, &df, &live);
-    // A label's phi moves run at the end of each indirect branch, on its
-    // other edges too; `split_crit_edges` isolates them for one branch only,
-    // so a slot merging at a label two branches reach stays in memory.
-    let label_merges: BTreeSet<i64> = if func.indirect_branches().nth(1).is_some() {
-        phi_blocks
+    children
+}
+
+/// Under `codegen_test`, the counts `BADC_MEM2REG_STATS` asks for and the
+/// slots `BADC_DUMP_MEM2REG` asks for.
+#[allow(unused_variables)]
+fn report_promotion(
+    func: &FunctionSsa,
+    promotable: &BTreeSet<i64>,
+    phi_blocks: &alloc::collections::BTreeMap<i64, BTreeSet<BlockId>>,
+    slots: &BTreeSet<i64>,
+) {
+    #[cfg(feature = "codegen_test")]
+    if std::env::var("BADC_MEM2REG_STATS").is_ok() {
+        let phi_gated = promotable
             .iter()
-            .filter(|(_, bs)| bs.iter().any(|b| func.computed_goto_targets.contains(b)))
-            .map(|(&s, _)| s)
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
-    // Multi-block merges promote through an SSA phi at each join: the
-    // per-arch emit reads `Inst::Phi` and emits the predecessor-exit
-    // moves the parallel-copy lowering expects, and the allocator
-    // coalesces each phi class through the interference-checked
-    // congruence. The per-thread override lets a test force the
-    // pre-promotion frame-slot lowering for an A/B comparison without
-    // touching a sibling test on another thread.
-    #[cfg(feature = "std")]
-    let phi_promote = phi_promote_override().unwrap_or(true);
-    #[cfg(not(feature = "std"))]
-    let phi_promote = true;
+            .filter(|s| phi_blocks.contains_key(s))
+            .count();
+        eprintln!(
+            "mem2reg-stats: promotable={} phi_gated={phi_gated} promoted={}",
+            promotable.len(),
+            slots.len()
+        );
+    }
+    #[cfg(feature = "codegen_test")]
+    if std::env::var("BADC_DUMP_MEM2REG").is_ok() {
+        eprintln!(
+            "mem2reg: fn {} ent_pc={} promoting slots {:?}",
+            func.name, func.ent_pc, slots
+        );
+    }
+}
+
+/// The promoted slots and the form the rename takes each one's values
+/// in: a narrow integer extended at each load, a floating-point slot's
+/// kind, a slot reused at several widths, and a slot read in both register
+/// files.
+struct SlotForms {
+    slots: BTreeSet<i64>,
+    narrow_load: alloc::collections::BTreeMap<i64, LoadKind>,
+    fp_slot_kind: alloc::collections::BTreeMap<i64, LoadKind>,
+    mixed_slots: BTreeSet<i64>,
+    bits: alloc::collections::BTreeMap<i64, SlotClass>,
+}
+
+/// Decide [`SlotForms`] for the `promotable` slots. A double stored into an
+/// integer-file slot is rewritten to the cast in place.
+fn slot_forms(
+    func: &mut FunctionSsa,
+    (promotable, escape, access): (
+        &BTreeSet<i64>,
+        &SlotEscape,
+        &alloc::collections::BTreeMap<i64, SlotAccess>,
+    ),
+    (phi_blocks, label_merges): (
+        &alloc::collections::BTreeMap<i64, BTreeSet<BlockId>>,
+        &BTreeSet<i64>,
+    ),
+    phi_promote: bool,
+) -> SlotForms {
     // Slots read at one narrow width promote by extending the reaching
     // value at each load; full-width I64 slots redirect the load to
     // the value directly. An FP-classed slot (all stores produce a
@@ -2355,69 +2705,137 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
     // only prunes FP slots excluded by an earlier filter such as the
     // phi-promote gate).
     fp_slot_kind.retain(|s, _| slots.contains(s));
+    SlotForms {
+        slots,
+        narrow_load,
+        fp_slot_kind,
+        mixed_slots,
+        bits,
+    }
+}
+
+fn promote(func: &mut FunctionSsa) -> Vec<i64> {
+    // Opt out of promotion for A/B measurement against the unpromoted
+    // frame-slot codegen. Diagnostic only: read under the `codegen_test`
+    // feature so a production build never consults the environment.
+    #[cfg(feature = "codegen_test")]
+    if std::env::var("BADC_NO_MEM2REG").is_ok() {
+        return Vec::new();
+    }
+    let _ = split_address_phi_loads(func);
+    fold_direct_slot_accesses(func);
+    // A non-zero `AllocaInit` moves sp at runtime, but both the fixed
+    // locals and the allocator spills are then frame-pointer-relative
+    // (`Frame::dynamic_sp`); only the alloca storage rides sp, reached
+    // through `Alloca` / `AllocaSave` / `AllocaRestore` SSA values, not
+    // a promotable slot. Address-free slots are therefore disjoint from
+    // the dynamic region and promote safely (`candidate_slots` already
+    // excludes the reserved slot), so such a local's constant reaches
+    // an `"i"` asm operand.
+    copy_words(func);
+    let candidates = candidate_slots(func);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let escape = SlotEscape::new(func, &candidates);
+    let access = slot_accesses(func, &candidates, &escape);
+    // A slot whose every load sits past its escape has nothing to
+    // promote. A write-only address-free slot stays for the dead-store
+    // neutralization below.
+    let promotable: BTreeSet<i64> = candidates
+        .into_iter()
+        .filter(|s| access[s].has_load || !escape.escapes(*s))
+        .collect();
+    if promotable.is_empty() {
+        return Vec::new();
+    }
+    // A slot live into the entry block is read on some path no store
+    // reaches. An automatic object's read there yields an indeterminate
+    // value (C99 6.2.4p5, 6.7.8p10), which the rename supplies; a
+    // parameter cell, or storage the prologue or a call fills, holds a
+    // value no instruction stores and stays in memory.
+    let live = slot_live_in_sets(func, &promotable, &escape);
+    let filled = filled_locals(func);
+    let promotable: BTreeSet<i64> = promotable
+        .into_iter()
+        .filter(|&s| !(live.contains(0, s) && (s >= 0 || filled.contains(&s))))
+        .collect();
+    if promotable.is_empty() {
+        return Vec::new();
+    }
+    // Write-only address-free slots: every store is dead per C99
+    // 6.2.4p2 (the slot's value is never observed). Neutralize each
+    // such store to `Inst::Imm(0)`; the dead-pure check in the emit
+    // drops it, the frame slot remains allocated by the prologue but
+    // costs no per-call memory traffic.
+    let dead_slots: BTreeSet<i64> = promotable
+        .iter()
+        .filter(|s| access[s].has_store && !access[s].has_load)
+        .copied()
+        .collect();
+    if !dead_slots.is_empty() {
+        for inst in func.insts.iter_mut() {
+            if let Inst::StoreLocal { disp: 0, off, .. } = inst
+                && dead_slots.contains(off)
+            {
+                *inst = Inst::Imm(0);
+            }
+        }
+    }
+    let idom = dominators(func);
+    let df = dominance_frontiers(func, &idom);
+    let phi_blocks = phi_placement(func, &promotable, &df, &live);
+    // A label's phi moves run at the end of each indirect branch, on its
+    // other edges too; `split_crit_edges` isolates them for one branch only,
+    // so a slot merging at a label two branches reach stays in memory.
+    let label_merges: BTreeSet<i64> = if func.indirect_branches().nth(1).is_some() {
+        phi_blocks
+            .iter()
+            .filter(|(_, bs)| bs.iter().any(|b| func.computed_goto_targets.contains(b)))
+            .map(|(&s, _)| s)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    // Multi-block merges promote through an SSA phi at each join: the
+    // per-arch emit reads `Inst::Phi` and emits the predecessor-exit
+    // moves the parallel-copy lowering expects, and the allocator
+    // coalesces each phi class through the interference-checked
+    // congruence. The per-thread override lets a test force the
+    // pre-promotion frame-slot lowering for an A/B comparison without
+    // touching a sibling test on another thread.
+    #[cfg(feature = "std")]
+    let phi_promote = phi_promote_override().unwrap_or(true);
+    #[cfg(not(feature = "std"))]
+    let phi_promote = true;
+    let SlotForms {
+        slots,
+        narrow_load,
+        fp_slot_kind,
+        mixed_slots,
+        bits,
+    } = slot_forms(
+        func,
+        (&promotable, &escape, &access),
+        (&phi_blocks, &label_merges),
+        phi_promote,
+    );
     // A slot that needs a join phi (its definition reaches a merge
     // from more than one block) is not promoted by the redirect; count
     // these to size the remaining opportunity.
-    #[cfg(feature = "codegen_test")]
-    if std::env::var("BADC_MEM2REG_STATS").is_ok() {
-        let phi_gated = promotable
-            .iter()
-            .filter(|s| phi_blocks.contains_key(s))
-            .count();
-        eprintln!(
-            "mem2reg-stats: promotable={} phi_gated={phi_gated} promoted={}",
-            promotable.len(),
-            slots.len()
-        );
-    }
+    report_promotion(func, &promotable, &phi_blocks, &slots);
     if slots.is_empty() {
         return Vec::new();
     }
-    #[cfg(feature = "codegen_test")]
-    if std::env::var("BADC_DUMP_MEM2REG").is_ok() {
-        eprintln!(
-            "mem2reg: fn {} ent_pc={} promoting slots {:?}",
-            func.name, func.ent_pc, slots
-        );
-    }
 
     // Phi insertion at iterated-dominance-frontier blocks, for the
-    // promoted slots that need it. `phi_id_at[(b, slot)]` is the new
-    // `Inst::Phi` value-id at block `b`'s head; `phis_at[b]` is the
-    // same lookup keyed by block, populated for O(1) iteration at
-    // block entry and at the predecessor-exit `incoming` push below.
-    let n = func.blocks.len();
-    let phi_id_at: alloc::collections::BTreeMap<(BlockId, i64), ValueId> = if phi_promote {
-        let promoted_phi_blocks: alloc::collections::BTreeMap<i64, BTreeSet<BlockId>> = phi_blocks
-            .iter()
-            .filter(|(s, _)| slots.contains(s))
-            .map(|(s, b)| (*s, b.clone()))
-            .collect();
-        // An FP-classed slot's phi carries its FP `LoadKind` so
-        // `result_kind` classes the phi in the FP register file; every
-        // other slot uses the full-width integer kind (a narrow-load
-        // slot extends the reaching value at each load, on top of an
-        // `I64` phi).
-        let phi_slot_kind: alloc::collections::BTreeMap<i64, LoadKind> = promoted_phi_blocks
-            .keys()
-            .map(|s| (*s, fp_slot_kind.get(s).copied().unwrap_or(LoadKind::I64)))
-            .collect();
-        insert_phis(func, &promoted_phi_blocks, &phi_slot_kind)
-    } else {
-        alloc::collections::BTreeMap::new()
-    };
-    let mut phis_at: Vec<Vec<(i64, ValueId)>> = alloc::vec![Vec::new(); n];
-    for ((b, slot), id) in &phi_id_at {
-        phis_at[*b as usize].push((*slot, *id));
-    }
+    // promoted slots that need it: `phis_at[b]` holds the slots and their
+    // phis at block `b`'s head, read at block entry and at the
+    // predecessor-exit `incoming` push below.
+    let phis_at = promoted_phis(func, (&phi_blocks, &fp_slot_kind), &slots, phi_promote);
 
     // Dominator-tree children, from idom.
-    let mut children: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
-    for (b, &id) in idom.iter().enumerate() {
-        if id != NO_BLOCK && id as usize != b {
-            children[id as usize].push(b as BlockId);
-        }
-    }
+    let children = dom_children(&idom);
 
     // A load no store reaches reads an indeterminate value (C99 6.2.4p5,
     // 6.7.8p10) and becomes `Inst::Undef` in place. A phi takes one over an
@@ -2665,7 +3083,8 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
             redirect[load_id as usize] = Some(x);
         }
     }
-    store_ids.retain(|id| !marked_stores.contains(id));
+    let marked: hashbrown::HashSet<u32> = marked_stores.iter().copied().collect();
+    store_ids.retain(|id| !marked.contains(id));
 
     // Narrow loads keep their own id but become an extension of the
     // reaching value, so their consumers read the same low bytes the
@@ -2754,15 +3173,6 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
         inst.for_each_operand_mut(|op| *op = resolve(&redirect, *op));
     }
     for block in func.blocks.iter_mut() {
-        if block.exit_acc != NO_VALUE {
-            let acc = marked_value.get(&block.exit_acc).copied();
-            block.exit_acc = match acc {
-                Some(v) if matches!(func.insts[block.exit_acc as usize], Inst::FpCast { .. }) => {
-                    resolve(&redirect, v)
-                }
-                _ => resolve(&redirect, block.exit_acc),
-            };
-        }
         block
             .terminator
             .for_each_operand_mut(|v| *v = resolve(&redirect, *v));
@@ -2809,8 +3219,53 @@ mod tests {
             start_pc: 0,
             inst_range: 0..0,
             terminator: term,
-            exit_acc: NO_VALUE,
         }
+    }
+
+    /// The successor graph is held for the block list and jump tables it
+    /// was built from: a read keeps it, and a write to a jump table or to a
+    /// terminator builds it afresh.
+    #[test]
+    fn the_held_successor_graph_follows_the_blocks_and_tables() {
+        let mut f = FunctionSsa {
+            blocks: alloc::vec![
+                empty_block(Terminator::AsmGoto { table: 0 }),
+                empty_block(Terminator::Jmp(2)),
+                empty_block(Terminator::Return(None)),
+            ]
+            .into(),
+            jump_tables: alloc::vec![alloc::vec![1]].into(),
+            ..Default::default()
+        };
+        let first = SuccGraph::current(&f);
+        assert!(alloc::sync::Arc::ptr_eq(&first, &SuccGraph::current(&f)));
+        assert_eq!(first.of(0), [1]);
+        f.jump_tables[0].push(2);
+        assert_eq!(SuccGraph::current(&f).of(0), [1, 2]);
+        f.blocks[1].terminator = Terminator::Return(None);
+        assert!(SuccGraph::current(&f).of(1).is_empty());
+        assert_eq!(check_held_cfg(&f), Ok(()));
+    }
+
+    /// The dominator tree is held under the successor graph's key: a read
+    /// shares it, and a write to a terminator derives it afresh.
+    #[test]
+    fn the_held_dominator_tree_follows_the_blocks() {
+        let mut f = FunctionSsa {
+            blocks: alloc::vec![
+                empty_block(Terminator::Jmp(1)),
+                empty_block(Terminator::Jmp(2)),
+                empty_block(Terminator::Return(None)),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let first = dominators(&f);
+        assert!(alloc::sync::Arc::ptr_eq(&first, &dominators(&f)));
+        assert_eq!(*first, [0, 0, 1]);
+        f.blocks[0].terminator = Terminator::Jmp(2);
+        assert_eq!(*dominators(&f), [0, NO_BLOCK, 0]);
+        assert_eq!(check_held_cfg(&f), Ok(()));
     }
 
     /// Give every `LocalAddr` a reader, a store through it at the end of
@@ -2844,6 +3299,9 @@ mod tests {
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
+            use_counts: Default::default(),
+            settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -2871,10 +3329,11 @@ mod tests {
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; insts.len()].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -2886,9 +3345,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -2903,8 +3362,8 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -2959,7 +3418,7 @@ mod tests {
                 target: 1,
                 fall_through: 3,
             }),
-            empty_block(Terminator::Return(NO_VALUE)),
+            empty_block(Terminator::Return(None)),
             empty_block(Terminator::Jmp(1)),
         ];
         let f = func_with(Vec::new(), blocks);
@@ -3018,7 +3477,7 @@ mod tests {
                 nsw: false,
             },
         ];
-        let blocks = alloc::vec![empty_block(Terminator::Return(NO_VALUE))];
+        let blocks = alloc::vec![empty_block(Terminator::Return(None))];
         let (insts, blocks) = with_read_addresses(insts, blocks);
         let f = func_with(insts, blocks);
         let p = address_free_slots(&f);
@@ -3051,7 +3510,7 @@ mod tests {
                 volatile: true,
             },
         ];
-        let blocks = alloc::vec![empty_block(Terminator::Return(2))];
+        let blocks = alloc::vec![empty_block(Terminator::Return(Some(2)))];
         let f = func_with(insts, blocks);
         assert!(
             !address_free_slots(&f).contains(&-1),
@@ -3089,8 +3548,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..5,
-            terminator: Terminator::Return(4),
-            exit_acc: 4,
+            terminator: Terminator::Return(Some(4)),
         }];
         let mut f = func_with(insts, blocks);
         let _ = run(&mut f);
@@ -3105,13 +3563,9 @@ mod tests {
         }
         // The Return's value still points at Imm(99).
         match f.blocks[0].terminator {
-            Terminator::Return(v) => assert_eq!(v, 4),
+            Terminator::Return(Some(v)) => assert_eq!(v, 4),
             ref other => panic!("terminator should still return v4, got {other:?}"),
         }
-        assert_eq!(
-            f.blocks[0].exit_acc, 4,
-            "exit_acc must still point at the return value"
-        );
         // The Imm RHS of the first StoreLocal is still in the IR
         // (the emit's is_dead_pure check drops it because the
         // neutralized store no longer references it); confirm the
@@ -3147,12 +3601,12 @@ mod tests {
             }),
             empty_block(Terminator::Jmp(3)),
             empty_block(Terminator::Jmp(3)),
-            empty_block(Terminator::Return(NO_VALUE)),
+            empty_block(Terminator::Return(None)),
         ];
         let f = func_with(Vec::new(), blocks);
         let idom = dominators(&f);
         // Every block is dominated directly by the entry.
-        assert_eq!(idom, alloc::vec![0, 0, 0, 0]);
+        assert_eq!(*idom, alloc::vec![0, 0, 0, 0]);
         let df = dominance_frontiers(&f, &idom);
         assert_eq!(df[0], BTreeSet::new());
         assert_eq!(df[1], BTreeSet::from([3]));
@@ -3171,7 +3625,7 @@ mod tests {
                 fall_through: 2,
             }),
             empty_block(Terminator::Jmp(1)),
-            empty_block(Terminator::Return(NO_VALUE)),
+            empty_block(Terminator::Return(None)),
         ];
         let f = func_with(Vec::new(), blocks);
         let idom = dominators(&f);
@@ -3227,7 +3681,6 @@ mod tests {
             start_pc: 0,
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         };
         let blocks = alloc::vec![
             block(
@@ -3240,7 +3693,7 @@ mod tests {
             ),
             block(1..4, Terminator::Jmp(3)),
             block(4..7, Terminator::Jmp(3)),
-            block(7..9, Terminator::Return(8)),
+            block(7..9, Terminator::Return(Some(8))),
         ];
         let mut f = func_with(insts, blocks);
         run(&mut f);
@@ -3250,7 +3703,7 @@ mod tests {
             }
             f.insts.get(v as usize).cloned()
         };
-        let Terminator::Return(r) = f.blocks[3].terminator else {
+        let Terminator::Return(Some(r)) = f.blocks[3].terminator else {
             panic!("{:?}", f.blocks[3].terminator)
         };
         let Some(Inst::Phi { incoming, .. }) = value(r) else {
@@ -3312,7 +3765,7 @@ mod tests {
             ),
             block(2..5, Terminator::Jmp(3)),
             block(5..5, jump),
-            block(5..7, Terminator::Return(6)),
+            block(5..7, Terminator::Return(Some(6))),
         ];
         func_with(insts, blocks)
     }
@@ -3330,7 +3783,7 @@ mod tests {
             }
             f.insts.get(v as usize).cloned()
         };
-        let Terminator::Return(r) = f.blocks[3].terminator else {
+        let Terminator::Return(Some(r)) = f.blocks[3].terminator else {
             panic!("{:?}", f.blocks[3].terminator)
         };
         let Some(Inst::Phi { incoming, .. }) = value(r) else {
@@ -3441,7 +3894,7 @@ mod tests {
             ),
             block(2..6, Terminator::Jmp(3)),
             block(6..7, Terminator::Jmp(3)),
-            block(7..9, Terminator::Return(8)),
+            block(7..9, Terminator::Return(Some(8))),
         ];
         let mut f = func_with(insts, blocks);
         f.locals = 2;
@@ -3483,13 +3936,11 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
                 inst_range: 2..3,
-                terminator: Terminator::Return(2),
-                exit_acc: 2,
+                terminator: Terminator::Return(Some(2)),
             },
         ];
         let mut f = func_with(insts, blocks);
@@ -3498,8 +3949,10 @@ mod tests {
         assert!(matches!(f.insts[1], Inst::Imm(0)));
         assert!(matches!(f.insts[2], Inst::Imm(0)));
         // The return now reads the stored value (id 0), not the load.
-        assert!(matches!(f.blocks[1].terminator, Terminator::Return(0)));
-        assert_eq!(f.blocks[1].exit_acc, 0);
+        assert!(matches!(
+            f.blocks[1].terminator,
+            Terminator::Return(Some(0))
+        ));
     }
 
     /// A slot written as a double in block 0 and read in block 1, where
@@ -3532,13 +3985,11 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
                 inst_range: 2..end,
-                terminator: Terminator::Return(ret),
-                exit_acc: ret,
+                terminator: Terminator::Return(Some(ret)),
             },
         ];
         func_with(insts, blocks)
@@ -3599,8 +4050,10 @@ mod tests {
             "{:?}",
             f.insts
         );
-        assert!(matches!(f.blocks[1].terminator, Terminator::Return(5)));
-        assert_eq!(f.blocks[0].exit_acc, 0, "the block names the stored double");
+        assert!(matches!(
+            f.blocks[1].terminator,
+            Terminator::Return(Some(5))
+        ));
     }
 
     /// A slot written only as a double and read as an integer stays in the
@@ -3620,7 +4073,10 @@ mod tests {
             "{:?}",
             f.insts
         );
-        assert!(matches!(f.blocks[1].terminator, Terminator::Return(2)));
+        assert!(matches!(
+            f.blocks[1].terminator,
+            Terminator::Return(Some(2))
+        ));
     }
 
     /// A double's store read as the stored value cannot become the bits, so
@@ -3688,8 +4144,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..6,
-            terminator: Terminator::Return(5),
-            exit_acc: 5,
+            terminator: Terminator::Return(Some(5)),
         }];
         let mut f = func_with(insts, blocks);
         run(&mut f);
@@ -3705,7 +4160,7 @@ mod tests {
             f.insts
         );
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(2)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(2))),
             "{:?}",
             f.insts
         );
@@ -3757,13 +4212,12 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..5,
-            terminator: Terminator::Return(4),
-            exit_acc: 4,
+            terminator: Terminator::Return(Some(4)),
         }];
         let mut f = func_with(insts, blocks);
         run(&mut f);
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(0)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(0))),
             "{:?}",
             f.insts
         );
@@ -3794,13 +4248,11 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
                 inst_range: 2..3,
-                terminator: Terminator::Return(2),
-                exit_acc: 2,
+                terminator: Terminator::Return(Some(2)),
             },
         ];
         let mut f = func_with(insts, blocks);
@@ -3819,7 +4271,7 @@ mod tests {
             let mut f = constant_slot(store, load, true);
             run(&mut f);
             assert!(
-                matches!(f.blocks[1].terminator, Terminator::Return(0)),
+                matches!(f.blocks[1].terminator, Terminator::Return(Some(0))),
                 "{store:?}: {:?}",
                 f.insts
             );
@@ -3879,19 +4331,16 @@ mod tests {
                     target: 2,
                     fall_through: 1,
                 },
-                exit_acc: 2,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(2),
-                exit_acc: 4,
             },
             Block {
                 start_pc: 0,
                 inst_range: 5..6,
-                terminator: Terminator::Return(5),
-                exit_acc: 5,
+                terminator: Terminator::Return(Some(5)),
             },
         ];
         let mut f = func_with(insts, blocks);
@@ -3930,8 +4379,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..4,
-            terminator: Terminator::Return(3),
-            exit_acc: 3,
+            terminator: Terminator::Return(Some(3)),
         }];
         let (insts, blocks) = with_read_addresses(insts, blocks);
         let mut f = func_with(insts, blocks);
@@ -3940,7 +4388,10 @@ mod tests {
             matches!(f.insts[1], Inst::StoreLocal { disp: 0, .. }),
             "address-taken slot's store must remain"
         );
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(3)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(3))
+        ));
     }
 
     #[test]
@@ -3972,8 +4423,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..4,
-            terminator: Terminator::Return(3),
-            exit_acc: 3,
+            terminator: Terminator::Return(Some(3)),
         }];
         let mut f = func_with(insts, blocks);
         let promoted = run(&mut f);
@@ -3986,7 +4436,10 @@ mod tests {
             matches!(f.insts[2], Inst::AllocaInit(-8)),
             "AllocaInit marker must survive the rewrite"
         );
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(0)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(0))
+        ));
     }
 
     /// `AllocaInit(off)` reserves slot `off` for the alloca bookkeeping, so
@@ -4014,13 +4467,15 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..4,
-            terminator: Terminator::Return(3),
-            exit_acc: 3,
+            terminator: Terminator::Return(Some(3)),
         }];
         let mut f = func_with(insts, blocks);
         assert!(run(&mut f).is_empty());
         assert!(matches!(f.insts[3], Inst::LoadLocal { off: -8, .. }));
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(3)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(3))
+        ));
     }
 
     #[test]
@@ -4048,8 +4503,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..3,
-            terminator: Terminator::Return(2),
-            exit_acc: 2,
+            terminator: Terminator::Return(Some(2)),
         }];
         let mut f = func_with(insts, blocks);
         run(&mut f);
@@ -4093,8 +4547,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..3,
-            terminator: Terminator::Return(2),
-            exit_acc: 2,
+            terminator: Terminator::Return(Some(2)),
         }];
         let mut f = func_with(insts, blocks);
         run(&mut f);
@@ -4158,13 +4611,11 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..3,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 2,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..6,
-                terminator: Terminator::Return(5),
-                exit_acc: 5,
+                terminator: Terminator::Return(Some(5)),
             },
         ];
         let mut f = func_with(insts, blocks);
@@ -4175,7 +4626,10 @@ mod tests {
         );
         // The I32 constant load folds straight to its Imm (fits I32),
         // so the return reads the constant, not a frame load.
-        assert!(matches!(f.blocks[1].terminator, Terminator::Return(3)));
+        assert!(matches!(
+            f.blocks[1].terminator,
+            Terminator::Return(Some(3))
+        ));
         assert!(matches!(f.insts[4], Inst::Imm(0)), "I32 store neutralized");
         assert!(matches!(f.insts[1], Inst::Imm(0)), "I64 store neutralized");
     }
@@ -4206,8 +4660,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..3,
-            terminator: Terminator::Return(2),
-            exit_acc: 2,
+            terminator: Terminator::Return(Some(2)),
         }];
         let mut f = func_with(insts, blocks);
         run(&mut f);
@@ -4216,7 +4669,7 @@ mod tests {
             "narrow store must remain"
         );
         assert!(
-            matches!(f.blocks[0].terminator, Terminator::Return(2)),
+            matches!(f.blocks[0].terminator, Terminator::Return(Some(2))),
             "wide load must remain in memory"
         );
     }
@@ -4261,25 +4714,21 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(3),
-                exit_acc: NO_VALUE,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(3),
-                exit_acc: NO_VALUE,
             },
             Block {
                 start_pc: 0,
                 inst_range: 5..6,
-                terminator: Terminator::Return(5),
-                exit_acc: 5,
+                terminator: Terminator::Return(Some(5)),
             },
         ];
         let f = func_with(insts, blocks);
@@ -4339,25 +4788,21 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 3,
             },
             Block {
                 start_pc: 0,
                 inst_range: 5..6,
-                terminator: Terminator::Return(5),
-                exit_acc: 5,
+                terminator: Terminator::Return(Some(5)),
             },
         ];
         let mut f = func_with(insts, blocks);
@@ -4415,10 +4860,9 @@ mod tests {
         // value_remap shifts it to 6 (the same shift the LoadLocal
         // took).
         match f.blocks[3].terminator {
-            Terminator::Return(v) => assert_eq!(v, 6),
+            Terminator::Return(Some(v)) => assert_eq!(v, 6),
             ref other => panic!("expected Return at block 3, got {other:?}"),
         }
-        assert_eq!(f.blocks[3].exit_acc, 6);
     }
 
     /// `insert_phis` renumbers every value when it prepends phis. The
@@ -4468,25 +4912,21 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 3,
             },
             Block {
                 start_pc: 0,
                 inst_range: 5..7,
-                terminator: Terminator::Return(6),
-                exit_acc: 6,
+                terminator: Terminator::Return(Some(6)),
             },
         ];
         let mut f = func_with(insts, blocks);
@@ -4569,25 +5009,21 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 3,
             },
             Block {
                 start_pc: 0,
                 inst_range: 5..6,
-                terminator: Terminator::Return(5),
-                exit_acc: 5,
+                terminator: Terminator::Return(Some(5)),
             },
         ];
         let mut f = func_with(insts, blocks);
@@ -4650,16 +5086,12 @@ mod tests {
         // LoadLocal (id 6).
         let phi_id_u32 = phi_id as u32;
         match f.blocks[3].terminator {
-            Terminator::Return(v) => assert_eq!(
+            Terminator::Return(Some(v)) => assert_eq!(
                 v, phi_id_u32,
                 "Return's operand should be redirected from the LoadLocal to the phi"
             ),
             ref other => panic!("expected Return at block 3, got {other:?}"),
         }
-        assert_eq!(
-            f.blocks[3].exit_acc, phi_id_u32,
-            "exit_acc should follow the redirect to the phi"
-        );
     }
 
     /// `int f(int c){ int x; if(c) x=7; return x; }` with `x` at `slot`,
@@ -4692,19 +5124,16 @@ mod tests {
                     target: 2,
                     fall_through: 1,
                 },
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(2),
-                exit_acc: NO_VALUE,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..4,
-                terminator: Terminator::Return(3),
-                exit_acc: 3,
+                terminator: Terminator::Return(Some(3)),
             },
         ];
         func_with(insts, blocks)
@@ -4718,7 +5147,7 @@ mod tests {
         let mut f = stored_on_one_arm(-1);
         let promoted = with_phi_promote_override(true, || run(&mut f));
         assert_eq!(promoted, alloc::vec![-1]);
-        let Terminator::Return(r) = f.blocks[2].terminator else {
+        let Terminator::Return(Some(r)) = f.blocks[2].terminator else {
             panic!("block 2 returns");
         };
         let Inst::Phi { incoming, .. } = &f.insts[r as usize] else {
@@ -4748,14 +5177,18 @@ mod tests {
         let mut result = stored_on_one_arm(-1);
         result.insts.push(Inst::CallExt {
             binding_idx: 0,
-            args: Vec::new(),
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: -1,
+            call: CallOperands {
+                args: Vec::new(),
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return: false,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: -1,
+                ..Default::default()
+            }
+            .into(),
         });
         result.inst_src.push(crate::c5::ir::InstSrc::default());
         result.f32_values.push(false);
@@ -4805,13 +5238,15 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..3,
-            terminator: Terminator::Return(2),
-            exit_acc: NO_VALUE,
+            terminator: Terminator::Return(Some(2)),
         }];
         let mut f = func_with(insts, blocks);
         assert_eq!(run(&mut f), alloc::vec![-1]);
         assert!(matches!(f.insts[0], Inst::Undef));
-        assert!(matches!(f.blocks[0].terminator, Terminator::Return(0)));
+        assert!(matches!(
+            f.blocks[0].terminator,
+            Terminator::Return(Some(0))
+        ));
         zero_read_undefs(&mut f);
         assert!(matches!(f.insts[0], Inst::Imm(0)));
     }
@@ -4841,7 +5276,7 @@ mod tests {
             }),
             empty_block(Terminator::Jmp(3)),
             empty_block(Terminator::Jmp(3)),
-            empty_block(Terminator::Return(NO_VALUE)),
+            empty_block(Terminator::Return(None)),
         ];
         let f = func_with(Vec::new(), blocks);
         let preds = predecessors(&f);
@@ -4849,6 +5284,24 @@ mod tests {
         assert_eq!(preds[1], alloc::vec![0]);
         assert_eq!(preds[2], alloc::vec![0]);
         assert_eq!(preds[3], alloc::vec![1, 2]);
+    }
+
+    #[test]
+    fn predecessor_lists_ascend_and_keep_an_edges_repeats() {
+        // Block 2 branches to 1 both ways; blocks 0 and 3 jump to 1.
+        let blocks = alloc::vec![
+            empty_block(Terminator::Jmp(1)),
+            empty_block(Terminator::Return(None)),
+            empty_block(Terminator::Bnz {
+                cond: NO_VALUE,
+                target: 1,
+                fall_through: 1,
+            }),
+            empty_block(Terminator::Jmp(1)),
+        ];
+        let f = func_with(Vec::new(), blocks);
+        let graph = SuccGraph::new(&f);
+        assert_eq!(graph.preds()[1], alloc::vec![0, 2, 2, 3]);
     }
 
     /// Loop-head dom-tree children where the body has multiple
@@ -4916,7 +5369,6 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
@@ -4926,19 +5378,16 @@ mod tests {
                     target: 3,
                     fall_through: 2,
                 },
-                exit_acc: 2,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..7,
                 terminator: Terminator::Jmp(1),
-                exit_acc: 6,
             },
             Block {
                 start_pc: 0,
                 inst_range: 7..8,
-                terminator: Terminator::Return(7),
-                exit_acc: 7,
+                terminator: Terminator::Return(Some(7)),
             },
         ];
         let mut f = func_with(insts, blocks);
@@ -4952,7 +5401,7 @@ mod tests {
         // pre-fix forward-walk of Frame::Restore, the operand
         // landed at one of the body's `Inst::Imm` intermediates
         // (imm(7) or imm(9)), never an `Inst::Phi`.
-        let Terminator::Return(ret_v) = f.blocks.last().unwrap().terminator else {
+        let Terminator::Return(Some(ret_v)) = f.blocks.last().unwrap().terminator else {
             panic!("expected Return terminator on the last block");
         };
         assert!(
@@ -4961,6 +5410,219 @@ mod tests {
              slot -1; instead got v{ret_v} = {:?}",
             f.insts[ret_v as usize],
         );
+    }
+
+    /// A chain of diamonds, each storing a slot of its own in both arms
+    /// and loading it at the join, and one slot stored at the entry and
+    /// loaded at every join. The sets hold a member or two a block, so past
+    /// the row limit they are lists, which answer as the rows do. Where the
+    /// last join loads every slot and nothing stores them, each is live
+    /// through every block: the lists would hold more than the rows, and
+    /// the rows stand.
+    #[test]
+    fn sparse_slot_liveness_is_lists_that_answer_as_the_rows_do() {
+        const K: usize = 64;
+        let (load, store) = (
+            |off: i64| Inst::LoadLocal {
+                disp: 0,
+                off,
+                kind: LoadKind::I64,
+                volatile: false,
+            },
+            |off: i64| Inst::StoreLocal {
+                off,
+                disp: 0,
+                value: 0,
+                kind: StoreKind::I64,
+                volatile: false,
+                nsw: false,
+            },
+        );
+        for scoped in [true, false] {
+            let mut insts = alloc::vec![Inst::Imm(1), store(-1)];
+            let mut blocks: Vec<Block> = Vec::new();
+            for d in 0..K {
+                let (head, own) = ((4 * d) as BlockId, -(d as i64) - 2);
+                let at = insts.len() as u32;
+                let lead = if d == 0 { 0 } else { at };
+                blocks.push(Block {
+                    start_pc: 0,
+                    inst_range: lead..at,
+                    terminator: Terminator::Bz {
+                        cond: 0,
+                        target: head + 1,
+                        fall_through: head + 2,
+                    },
+                });
+                for _ in 0..2 {
+                    insts.push(store(if scoped { own } else { -1 }));
+                    let at = insts.len() as u32;
+                    blocks.push(Block {
+                        start_pc: 0,
+                        inst_range: at - 1..at,
+                        terminator: Terminator::Jmp(head + 3),
+                    });
+                }
+                let at = insts.len() as u32;
+                let last = d + 1 == K;
+                if scoped {
+                    insts.push(load(own));
+                } else if last {
+                    insts.extend((2..=K as i64 + 1).map(|s| load(-s)));
+                }
+                insts.push(load(-1));
+                blocks.push(Block {
+                    start_pc: 0,
+                    inst_range: at..insts.len() as u32,
+                    terminator: match last {
+                        true => Terminator::Return(Some(at)),
+                        false => Terminator::Jmp(head + 4),
+                    },
+                });
+            }
+            let f = func_with(insts, blocks);
+            let promotable: BTreeSet<i64> = (1..=K as i64 + 1).map(|s| -s).collect();
+            let escape = SlotEscape::new(&f, &promotable);
+            let rows = slot_live_in_sets_within(&f, &promotable, &escape, usize::MAX);
+            let sought = slot_live_in_sets_within(&f, &promotable, &escape, 0);
+            assert!(matches!(rows.sets, LiveInSets::Rows { .. }));
+            assert_eq!(matches!(sought.sets, LiveInSets::Lists(_)), scoped);
+            for b in 0..f.blocks.len() as BlockId {
+                for &slot in &promotable {
+                    assert_eq!(
+                        rows.contains(b, slot),
+                        sought.contains(b, slot),
+                        "block {b}, slot {slot}"
+                    );
+                }
+            }
+            if let LiveInSets::Lists(lists) = &sought.sets {
+                let members: usize = lists.iter().map(Vec::len).sum();
+                assert!(members <= 2 * f.blocks.len(), "{members} members");
+            }
+        }
+    }
+
+    /// The iterative scheme of Cooper, Harvey and Kennedy, the reference
+    /// [`dominators_of`] is checked against.
+    fn dominators_by_iteration(graph: &SuccGraph) -> Vec<BlockId> {
+        let n = graph.offsets.len() - 1;
+        let mut idom = alloc::vec![NO_BLOCK; n];
+        if n == 0 {
+            return idom;
+        }
+        let po = graph.postorder();
+        // Postorder number per block; entry has the highest number.
+        let mut po_num = alloc::vec![usize::MAX; n];
+        for (i, &b) in po.iter().enumerate() {
+            po_num[b as usize] = i;
+        }
+        idom[0] = 0;
+        // Reverse postorder, entry first.
+        let rpo: Vec<BlockId> = po.iter().rev().copied().collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in &rpo {
+                if b == 0 || po_num[b as usize] == usize::MAX {
+                    continue;
+                }
+                let mut new_idom = NO_BLOCK;
+                for &p in graph.preds_of(b) {
+                    if idom[p as usize] == NO_BLOCK {
+                        continue;
+                    }
+                    new_idom = if new_idom == NO_BLOCK {
+                        p
+                    } else {
+                        intersect(p, new_idom, &idom, &po_num)
+                    };
+                }
+                if new_idom != NO_BLOCK && idom[b as usize] != new_idom {
+                    idom[b as usize] = new_idom;
+                    changed = true;
+                }
+            }
+        }
+        idom
+    }
+
+    /// The tests that time a pass against a larger input; the test runner
+    /// runs them apart from the rest, one at a time.
+    #[cfg(not(debug_assertions))]
+    mod scaling {
+        use super::*;
+
+        /// A chain of blocks, every other one jumping to the last: a switch of
+        /// ranges tested in turn, each body leaving for the block after it. The
+        /// merge's dominator is the first block, and each body's is a block of
+        /// the chain; eight times the blocks take under 24 times the thread CPU
+        /// time, where the walk up the tree for each of the merge's
+        /// predecessors took 64.
+        #[test]
+        #[cfg(not(debug_assertions))]
+        fn dominators_of_a_chain_into_one_merge_take_linear_time() {
+            use crate::c5::tests::thread_cpu_time;
+            let chain = |n: usize| {
+                let edges = (0..n).map(|b| match b {
+                    b if b + 1 == n => Vec::new(),
+                    b if b % 2 == 0 => {
+                        alloc::vec![(b + 1) as BlockId, ((b + 2).min(n - 1)) as BlockId]
+                    }
+                    _ => alloc::vec![(n - 1) as BlockId],
+                });
+                SuccGraph::from_edges(edges.collect::<Vec<_>>().into_iter())
+            };
+            let (small, large) = (chain(20_000), chain(160_000));
+            let cost = |g: &SuccGraph, reps: u32| {
+                let start = thread_cpu_time();
+                for _ in 0..reps {
+                    assert_eq!(dominators_of(g)[g.offsets.len() - 2], 0);
+                }
+                thread_cpu_time() - start
+            };
+            let growth =
+                crate::c5::tests::cpu_growth((8, 8), || cost(&small, 8), || cost(&large, 1));
+            assert!(
+                growth < 24.0,
+                "8x the blocks took {growth:.1}x the CPU time"
+            );
+        }
+    }
+
+    /// Random flow graphs of up to 24 blocks, some with blocks the entry
+    /// does not reach, and a chain of blocks that all jump to one: the
+    /// dominators agree with the iterative scheme's on each.
+    #[test]
+    fn dominators_agree_with_the_iterative_scheme() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        for round in 0..4000 {
+            let n = 1 + next(24);
+            let edges = (0..n).map(|_| {
+                let fan = next(4);
+                (0..fan).map(|_| next(n) as BlockId).collect::<Vec<_>>()
+            });
+            let graph = SuccGraph::from_edges(edges.collect::<Vec<_>>().into_iter());
+            assert_eq!(
+                dominators_of(&graph),
+                dominators_by_iteration(&graph),
+                "round {round}"
+            );
+        }
+        const N: usize = 3000;
+        let chain = (0..N).map(|b| match b {
+            b if b + 1 == N => Vec::new(),
+            b if b % 2 == 0 => alloc::vec![(b + 1) as BlockId, ((b + 2).min(N - 1)) as BlockId],
+            _ => alloc::vec![(N - 1) as BlockId],
+        });
+        let graph = SuccGraph::from_edges(chain.collect::<Vec<_>>().into_iter());
+        assert_eq!(dominators_of(&graph), dominators_by_iteration(&graph));
     }
 
     /// Live-in dataflow over a CFG whose block indices run opposite to
@@ -4984,8 +5646,7 @@ mod tests {
         blocks.push(Block {
             start_pc: 0,
             inst_range: 0..1,
-            terminator: Terminator::Return(0),
-            exit_acc: NO_VALUE,
+            terminator: Terminator::Return(Some(0)),
         });
         for b in 2..N {
             blocks.push(empty_block(Terminator::Jmp((b - 1) as BlockId)));
@@ -5043,8 +5704,7 @@ mod tests {
         let blocks = alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..6,
-            terminator: Terminator::Return(5),
-            exit_acc: 5,
+            terminator: Terminator::Return(Some(5)),
         }];
         let (insts, blocks) = with_read_addresses(insts, blocks);
         let mut f = func_with(insts, blocks);
@@ -5105,7 +5765,6 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
-                exit_acc: NO_VALUE,
             },
             Block {
                 start_pc: 0,
@@ -5115,13 +5774,11 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 2,
             },
             Block {
                 start_pc: 0,
                 inst_range: 4..4,
-                terminator: Terminator::Return(2),
-                exit_acc: 2,
+                terminator: Terminator::Return(Some(2)),
             },
         ];
         let (insts, blocks) = with_read_addresses(insts, blocks);
@@ -5147,7 +5804,10 @@ mod tests {
             f.blocks[1].terminator,
             Terminator::Bnz { cond: 2, .. }
         ));
-        assert!(matches!(f.blocks[2].terminator, Terminator::Return(2)));
+        assert!(matches!(
+            f.blocks[2].terminator,
+            Terminator::Return(Some(2))
+        ));
     }
 
     #[test]
@@ -5208,25 +5868,21 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: 0,
             },
             Block {
                 start_pc: 0,
                 inst_range: 1..3,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 1,
             },
             Block {
                 start_pc: 0,
                 inst_range: 3..5,
                 terminator: Terminator::Jmp(3),
-                exit_acc: 3,
             },
             Block {
                 start_pc: 0,
                 inst_range: 5..9,
-                terminator: Terminator::Return(8),
-                exit_acc: 8,
+                terminator: Terminator::Return(Some(8)),
             },
         ];
         let (insts, blocks) = with_read_addresses(insts, blocks);
@@ -5282,7 +5938,10 @@ mod tests {
             "the join load reads the phi, the load past the LocalAddr reads memory: {:?}",
             f.insts[9]
         );
-        assert!(matches!(f.blocks[3].terminator, Terminator::Return(9)));
+        assert!(matches!(
+            f.blocks[3].terminator,
+            Terminator::Return(Some(9))
+        ));
     }
 
     /// A diamond and a block looping on itself: each arm and the entry are
@@ -5307,14 +5966,14 @@ mod tests {
                 entry,
                 empty_block(Terminator::Jmp(3)),
                 empty_block(Terminator::Jmp(3)),
-                empty_block(Terminator::Return(NO_VALUE)),
+                empty_block(Terminator::Return(None)),
                 empty_block(Terminator::Jmp(4)),
             ],
         );
         assert_eq!(post_dominators(&f), [3, 3, 3, EXIT, NO_BLOCK]);
         let one = super::super::reg_alloc::FREQ_ONE;
         assert_eq!(
-            super::super::reg_alloc::block_frequencies(&f)[..4],
+            super::super::reg_alloc::frequencies_of(&f)[..4],
             [one, one / 2, one / 2, one]
         );
     }
@@ -5340,10 +5999,10 @@ mod tests {
                     fall_through: 2,
                 }),
                 empty_block(Terminator::Jmp(1)),
-                empty_block(Terminator::Return(NO_VALUE)),
+                empty_block(Terminator::Return(None)),
             ],
         );
-        let freqs = super::super::reg_alloc::block_frequencies(&f);
+        let freqs = super::super::reg_alloc::frequencies_of(&f);
         let one = super::super::reg_alloc::FREQ_ONE;
         assert!(freqs[1] > one, "{freqs:?}");
         assert_eq!(freqs[2], freqs[1], "{freqs:?}");
@@ -5355,7 +6014,6 @@ mod tests {
             start_pc: 0,
             inst_range: range,
             terminator,
-            exit_acc: NO_VALUE,
         }
     }
 
@@ -5409,7 +6067,7 @@ mod tests {
         let mut blocks = alloc::vec![
             block(0..3, site(2, 3)),
             block(3..7, site(6, 3)),
-            block(7..8, Terminator::Return(7)),
+            block(7..8, Terminator::Return(Some(7))),
         ];
         if factored {
             insts.push(Inst::Phi {
@@ -5419,7 +6077,7 @@ mod tests {
             blocks.push(block(8..9, Terminator::GotoIndirect { target: 8 }));
         }
         let mut f = func_with(insts, blocks);
-        f.computed_goto_targets = alloc::vec![1, 2];
+        f.computed_goto_targets = alloc::vec![1, 2].into();
         f
     }
 
@@ -5526,7 +6184,6 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Jmp(1),
-                exit_acc: NO_VALUE,
             },
             Block {
                 start_pc: 0,
@@ -5536,13 +6193,11 @@ mod tests {
                     target: 1,
                     fall_through: 2,
                 },
-                exit_acc: NO_VALUE,
             },
             Block {
                 start_pc: 0,
                 inst_range: 6..6,
-                terminator: Terminator::Return(5),
-                exit_acc: NO_VALUE,
+                terminator: Terminator::Return(Some(5)),
             },
         ];
         let mut f = func_with(insts, blocks);

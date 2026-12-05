@@ -10,6 +10,7 @@ pub(crate) mod eval;
 mod fenv;
 mod link;
 mod ssa;
+pub(crate) use ssa::{CtfeConfig, ctfe_mutable_objects, run_ctfe_agg_call, run_ctfe_call};
 
 /// Whether the VM prints each SSA instruction it executes to stderr --
 /// the function, the block and the instruction -- during `run`. Only
@@ -105,29 +106,13 @@ fn bind_interpreter_library(
         .map(|(pc, name)| (*pc, name.clone()))
         .collect();
     let to_call_ext = |inst: &mut Inst, binding_idx: i64| {
-        if let Inst::Call {
-            args,
-            fp_arg_mask,
-            low_word_args,
-            arg_widths,
-            fp_return,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } = inst
-        {
-            *inst = Inst::CallExt {
-                binding_idx,
-                args: core::mem::take(args),
-                fp_arg_mask: core::mem::take(fp_arg_mask),
-                low_word_args: *low_word_args,
-                arg_widths: core::mem::take(arg_widths),
-                fp_return: *fp_return,
-                arg_aggs: core::mem::take(arg_aggs),
-                ret_agg: *ret_agg,
-                ret_slot_local: *ret_slot_local,
-            };
+        if let Inst::Call { call, .. } = inst {
+            // A call through a binding carries no convention, fixed count or parts.
+            let mut call = core::mem::take(call);
+            call.fixed_args = 0;
+            call.callee_conv = Default::default();
+            call.parts = Vec::new();
+            *inst = Inst::CallExt { binding_idx, call };
         }
     };
     for f in funcs {

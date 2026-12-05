@@ -238,10 +238,11 @@ fn sym_directive_items(
         ".globl" | ".global" | ".weak" | ".local" | ".hidden" | ".internal" | ".protected"
     ) && rest.contains(',')
     {
-        return rest
-            .split(',')
-            .map(|name| parse_section_item(tok, name.trim(), is_aarch64))
-            .collect();
+        let mut items = alloc::vec::Vec::new();
+        for part in split_unquoted_commas(rest) {
+            items.push(parse_section_item(tok, part.trim(), is_aarch64)?);
+        }
+        return Ok(items);
     }
     // Apple's private external symbol: global to the link, hidden from the
     // image's dynamic symbols.
@@ -288,6 +289,7 @@ fn extract_asm_sections_impl(
     let mut code = alloc::string::String::with_capacity(text.len());
     let mut sym_items: alloc::vec::Vec<AsmSectionItem> = alloc::vec::Vec::new();
     let mut blocks: alloc::vec::Vec<AsmSectionBlock> = alloc::vec::Vec::new();
+    let mut first = FirstBlocks::default();
     // The current stream (`None` is the code stream; file-scope asm has none
     // and starts in `.text`), the stream the latest section change left,
     // which `.previous` swaps in, and the `.pushsection` frames. A frame
@@ -295,8 +297,8 @@ fn extract_asm_sections_impl(
     // so a push/pop pair leaves a later `.previous` where the `.section`
     // before the pair put it.
     let mut now: Option<usize> = if file_scope {
-        blocks.push(parse_section_args(".text").expect("`.text` is a section"));
-        Some(0)
+        let text = parse_section_args(".text").expect("`.text` is a section");
+        Some(first.push(&mut blocks, text))
     } else {
         None
     };
@@ -345,10 +347,11 @@ fn extract_asm_sections_impl(
                         code.push_str(name);
                         code.push_str(":\n");
                     }
-                    Some(idx) => blocks[idx].push(
-                        line,
-                        AsmSectionItem::Label(alloc::string::String::from(name)),
-                    ),
+                    Some(idx) => {
+                        let label = parse_asm_symbol(name)
+                            .unwrap_or_else(|| alloc::string::String::from(name));
+                        blocks[idx].push(line, AsmSectionItem::Label(label));
+                    }
                 }
                 stmt = rest;
             }
@@ -477,15 +480,9 @@ fn extract_asm_sections_impl(
                     (_, s) => s.max(1).next_power_of_two().min(16),
                 });
                 if local {
-                    let idx = match blocks
-                        .iter()
-                        .position(|b| b.name == ".bss" && b.subsection == 0)
-                    {
+                    let idx = match first.base(&blocks, ".bss") {
                         Some(i) => i,
-                        None => {
-                            blocks.push(parse_section_args(".bss")?);
-                            blocks.len() - 1
-                        }
+                        None => first.push(&mut blocks, parse_section_args(".bss")?),
                     };
                     for (t, r) in [
                         (".balign", alloc::format!("{align}")),
@@ -516,9 +513,8 @@ fn extract_asm_sections_impl(
             }
             match tok {
                 ".pushsection" | ".section" => {
-                    let block = reenter_section(&blocks, rest)?;
-                    let idx = blocks.len();
-                    blocks.push(block);
+                    let block = reenter_section(&blocks, &first, rest)?;
+                    let idx = first.push(&mut blocks, block);
                     if tok == ".pushsection" {
                         pushed.push((now, prev));
                     }
@@ -546,16 +542,25 @@ fn extract_asm_sections_impl(
                 }
                 // File-scope base-section shorthands (`.text`, `.data`, ...): switch
                 // the current base to that section, reusing an existing block of the
-                // same name so repeated switches accumulate into one section.
+                // same name so repeated switches accumulate into one section. An
+                // operand is the subsection (`.text subsection`).
                 _ if file_scope && base_section_shorthand(tok) => {
-                    let idx = match blocks
-                        .iter()
-                        .position(|b| b.name == tok && b.subsection == 0)
-                    {
+                    let base = match first.base(&blocks, tok) {
                         Some(i) => i,
-                        None => {
-                            blocks.push(parse_section_args(tok)?);
-                            blocks.len() - 1
+                        None => first.push(&mut blocks, parse_section_args(tok)?),
+                    };
+                    let idx = match rest.trim() {
+                        "" | "0" => base,
+                        number => {
+                            let subsection = number.parse().map_err(|_| {
+                                alloc::format!("inline asm: bad `{tok}` subsection `{rest}`")
+                            })?;
+                            let block = AsmSectionBlock {
+                                subsection,
+                                items: alloc::vec::Vec::new(),
+                                ..blocks[base].clone_identity()
+                            };
+                            first.push(&mut blocks, block)
                         }
                     };
                     prev = Some(now);
@@ -578,12 +583,12 @@ fn extract_asm_sections_impl(
                         alloc::format!("inline asm: bad `.subsection` number `{rest}`")
                     })?;
                     let cur = now.expect("file scope always in a section");
-                    blocks.push(AsmSectionBlock {
+                    let block = AsmSectionBlock {
                         subsection: n,
                         items: alloc::vec::Vec::new(),
                         ..blocks[cur].clone_identity()
-                    });
-                    let idx = blocks.len() - 1;
+                    };
+                    let idx = first.push(&mut blocks, block);
                     prev = Some(now);
                     now = Some(idx);
                     return Ok(());
@@ -644,8 +649,8 @@ fn extract_asm_sections_impl(
     })
 }
 
-/// `.comm` / `.lcomm name, size[, align]` in the ELF syntax. TODO: Mach-O's
-/// `as` reads the alignment as a power of two.
+/// `.comm` / `.lcomm name, size[, align]` in the ELF syntax. TODO: the Mach-O
+/// syntax gives the alignment as a power of two.
 fn parse_common_args<'a>(
     tok: &str,
     rest: &'a str,
@@ -678,6 +683,68 @@ fn is_code_mode_directive(tok: &str) -> bool {
     matches!(tok, ".code16" | ".code32" | ".code64")
 }
 
+/// A section's identity: its name, its group's name and the section it is
+/// ordered after.
+type BlockIdentity = (
+    alloc::string::String,
+    Option<alloc::string::String>,
+    Option<alloc::string::String>,
+);
+
+fn block_identity(b: &AsmSectionBlock) -> BlockIdentity {
+    let group = b.group.as_ref().map(|g| g.name.clone());
+    (b.name.clone(), group, b.link.clone())
+}
+
+/// The first block of each section identity and of each name's subsection
+/// 0, which a directive entering a section again asks for. Every block of
+/// a statement list is pushed through it.
+#[derive(Default)]
+struct FirstBlocks {
+    of_section: hashbrown::HashMap<BlockIdentity, usize>,
+    of_base: hashbrown::HashMap<alloc::string::String, usize>,
+}
+
+impl FirstBlocks {
+    fn push(&mut self, blocks: &mut alloc::vec::Vec<AsmSectionBlock>, b: AsmSectionBlock) -> usize {
+        let at = blocks.len();
+        self.of_section.entry(block_identity(&b)).or_insert(at);
+        if b.subsection == 0 {
+            self.of_base.entry_ref(b.name.as_str()).or_insert(at);
+        }
+        blocks.push(b);
+        at
+    }
+
+    /// The first block of `b`'s section.
+    fn same_section<'a>(
+        &self,
+        blocks: &'a [AsmSectionBlock],
+        b: &AsmSectionBlock,
+    ) -> Option<&'a AsmSectionBlock> {
+        let at = self.of_section.get(&block_identity(b)).copied();
+        debug_assert_eq!(
+            at,
+            blocks
+                .iter()
+                .position(|p| block_identity(p) == block_identity(b))
+        );
+        at.map(|i| &blocks[i])
+    }
+
+    /// The first block named `name` in subsection 0.
+    fn base(&self, blocks: &[AsmSectionBlock], name: &str) -> Option<usize> {
+        let at = self.of_base.get(name).copied();
+        debug_assert_eq!(
+            at,
+            blocks
+                .iter()
+                .position(|b| b.name == name && b.subsection == 0)
+        );
+        at
+    }
+}
+
 /// The block a `.section` / `.pushsection` with arguments `rest` opens.
 /// A section is identified by its name, its group and the section it is
 /// ordered after: entering one again without a flags string keeps its
@@ -685,14 +752,11 @@ fn is_code_mode_directive(tok: &str) -> bool {
 /// error -- except for a special name, whose first attributes stand.
 fn reenter_section(
     prior: &[AsmSectionBlock],
+    first: &FirstBlocks,
     rest: &str,
 ) -> Result<AsmSectionBlock, alloc::string::String> {
     let (block, written) = parse_section_directive(rest)?;
-    let group = |b: &AsmSectionBlock| b.group.as_ref().map(|g| g.name.clone());
-    let Some(first) = prior
-        .iter()
-        .find(|b| b.name == block.name && group(b) == group(&block) && b.link == block.link)
-    else {
+    let Some(first) = first.same_section(prior, &block) else {
         return Ok(block);
     };
     let changed = |what: &str| {
@@ -855,10 +919,27 @@ fn parse_section_directive(
                 group = Some(AsmSectionGroup {
                     name: alloc::string::String::from(g),
                     comdat,
+                    selection: None,
                 });
             }
             _ => flags.retain(|c| c != 'G'),
         }
+    }
+    // The COFF form names a COMDAT selection and the symbol whose section
+    // decides it; the section joins that symbol's group.
+    if group.is_none()
+        && let Some(selection) = parts.peek().and_then(|p| ComdatSelection::from_keyword(p))
+    {
+        parts.next();
+        let symbol = parts
+            .next()
+            .map(|s| unquote(s).unwrap_or(s))
+            .unwrap_or(name);
+        group = Some(AsmSectionGroup {
+            name: alloc::string::String::from(symbol),
+            comdat: true,
+            selection: Some(selection),
+        });
     }
     if let Some(p) = parts.next() {
         return Err(bad(p));
@@ -1012,28 +1093,12 @@ pub(crate) fn parse_section_item(
             short: None,
         });
     }
-    let width = match is_aarch64 {
-        true => data_directive_width(tok),
-        false => x86_data_directive_width(tok),
-    };
-    if let Some(w) = width {
-        // `.word` is target-dependent: 2 bytes on x86 ELF, 4 on AArch64.
-        let w = if tok == ".word" && is_aarch64 { 4 } else { w };
-        let mut values = alloc::vec::Vec::new();
-        // Split the value list on commas outside double quotes (a quoted
-        // symbol name may contain any character).
-        let (mut start, mut quoted) = (0usize, false);
-        for (i, c) in rest.bytes().enumerate() {
-            match c {
-                b'"' => quoted = !quoted,
-                b',' if !quoted => {
-                    values.push(parse_section_value(rest[start..i].trim())?);
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        values.push(parse_section_value(rest[start..].trim())?);
+    if let Some(w) = data_directive_width(tok, is_aarch64) {
+        // A quoted symbol name in the value list may contain any character.
+        let values = split_unquoted_commas(rest)
+            .into_iter()
+            .map(|v| parse_section_value(v.trim()))
+            .collect::<Result<alloc::vec::Vec<_>, _>>()?;
         return Ok(AsmSectionItem::Data {
             width: w as u8,
             values,
@@ -1059,7 +1124,7 @@ pub(crate) fn parse_section_item(
             };
             let rest = rest.trim();
             if let Some(n) = parse_raw_int(rest).filter(|&n| n >= 0) {
-                return Ok(AsmSectionItem::Org(n as u32, fill));
+                return Ok(AsmSectionItem::Org(n as u64, fill));
             }
             // `.org label + expr`: the target is a section-local label's offset
             // plus a constant. Split on the first `+`; the label must be a
@@ -1095,13 +1160,11 @@ pub(crate) fn parse_section_item(
         // directive on ELF targets; `.zero` fixes the fill at zero; `.fill`
         // repeats a multi-byte unit.
         ".skip" | ".space" | ".zero" | ".fill" => parse_fill_directive(tok, rest),
-        ".ascii" | ".asciz" | ".string" => parse_string_directive(tok, rest),
+        _ if is_string_directive(tok) => parse_string_directive(tok, rest),
         ".globl" | ".global" => {
-            let name = rest.trim();
-            if !is_asm_symbol_name(name) {
-                return Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`"));
-            }
-            Ok(AsmSectionItem::Global(alloc::string::String::from(name)))
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
+            Ok(AsmSectionItem::Global(name))
         }
         // `.ltorg` flushes the AArch64 literal pool accumulated since the
         // previous flush. The arch backend fills the entries in before
@@ -1114,6 +1177,22 @@ pub(crate) fn parse_section_item(
         // does not emit for asm bodies.
         ".extern" | ".arch" | ".arch_extension" | ".cpu" | ".ltorg" | ".loc" => {
             Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new()))
+        }
+        // AArch64 build attributes. None is recorded: a zero value says
+        // what their absence does, and a set one is refused.
+        ".aeabi_subsection" if is_aarch64 => Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new())),
+        ".aeabi_attribute" if is_aarch64 => {
+            match rest
+                .rsplit(',')
+                .next()
+                .and_then(|v| parse_raw_int(v.trim()))
+            {
+                Some(0) => Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new())),
+                _ => Err(alloc::format!(
+                    "inline asm: the build attribute `{}` is not recorded",
+                    rest.trim()
+                )),
+            }
         }
         // `.file "name"` names the unit's STT_FILE symbol; the numbered
         // DWARF form is line-table input like `.loc` and deposits nothing.
@@ -1168,44 +1247,35 @@ pub(crate) fn parse_section_item(
         ".code16" | ".code32" | ".code64" if !is_aarch64 => {
             Ok(AsmSectionItem::Code(alloc::string::String::from(tok)))
         }
+        // `.att_syntax [prefix]`: the syntax read here; `noprefix` is not.
+        ".att_syntax" if !is_aarch64 && matches!(rest.trim(), "" | "prefix") => {
+            Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new()))
+        }
         ".weak" => {
-            let name = rest.trim();
-            if !is_asm_symbol_name(name) {
-                return Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`"));
-            }
-            Ok(AsmSectionItem::Weak(alloc::string::String::from(name)))
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
+            Ok(AsmSectionItem::Weak(name))
         }
         ".local" => {
-            let name = rest.trim();
-            if !is_asm_symbol_name(name) {
-                return Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`"));
-            }
-            Ok(AsmSectionItem::Local(alloc::string::String::from(name)))
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
+            Ok(AsmSectionItem::Local(name))
         }
         ".hidden" | ".internal" | ".protected" => {
-            let name = rest.trim();
-            if !is_asm_symbol_name(name) {
-                return Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`"));
-            }
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
             use crate::c5::program::SymVisibility;
             let vis = match tok {
                 ".internal" => SymVisibility::Internal,
                 ".protected" => SymVisibility::Protected,
                 _ => SymVisibility::Hidden,
             };
-            Ok(AsmSectionItem::Visibility {
-                name: alloc::string::String::from(name),
-                vis,
-            })
+            Ok(AsmSectionItem::Visibility { name, vis })
         }
         ".variant_pcs" if is_aarch64 => {
-            let name = rest.trim();
-            if !is_asm_symbol_name(name) {
-                return Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`"));
-            }
-            Ok(AsmSectionItem::VariantPcs(alloc::string::String::from(
-                name,
-            )))
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
+            Ok(AsmSectionItem::VariantPcs(name))
         }
         ".reloc" => parse_reloc_directive(rest),
         // A `.set` / `.equ` names a symbol (`.set alias, target`, a unit-level
@@ -1220,18 +1290,20 @@ pub(crate) fn parse_section_item(
             {
                 return parse_section_item(".org", v.trim(), is_aarch64);
             }
-            let (name, value) = rest
-                .split_once(',')
-                .map(|(n, t)| (n.trim(), t.trim()))
-                .filter(|(n, t)| is_asm_symbol_name(n) && !t.is_empty())
-                .ok_or_else(|| alloc::format!("inline asm: `{tok} {rest}` is not `name, value`"))?;
-            let name = alloc::string::String::from(name);
+            let (Some(name), Some(value)) = split_sym_comma(rest)
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(s, v)| (parse_asm_symbol(s), Some(v)))
+                .unwrap_or((None, None))
+            else {
+                return Err(alloc::format!(
+                    "inline asm: `{tok} {rest}` is not `name, value`"
+                ));
+            };
             // `.set name, .` values the location counter, not an alias.
-            if is_asm_symbol_name(value) && value != "." {
-                return Ok(AsmSectionItem::SymSet {
-                    name,
-                    target: alloc::string::String::from(value),
-                });
+            if value != "."
+                && let Some(target) = parse_asm_symbol(value)
+            {
+                return Ok(AsmSectionItem::SymSet { name, target });
             }
             if let Some(v) = parse_raw_int(value) {
                 return Ok(AsmSectionItem::AbsSet { name, value: v });
@@ -1328,7 +1400,7 @@ pub(crate) fn parse_fill_operands<'a>(
             // A unit above eight is clamped rather than rejected.
             (size.min(8) as u8, num(fields.next())?.unwrap_or(0) as u32)
         }
-        ".zero" => (1u8, 0u32),
+        // `.zero` is `.skip` under another name, fill operand included.
         _ => (1u8, num(fields.next())?.unwrap_or(0) as u32 & 0xff),
     };
     if fields.next().is_some() {
@@ -1358,6 +1430,12 @@ fn parse_quoted_text(
         Ok(_) => unreachable!(),
         Err(_) => Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`")),
     }
+}
+
+/// `.ascii`, `.asciz` and `.string`, whose operands are string literals: data
+/// bytes, never symbol or label references.
+pub(crate) fn is_string_directive(tok: &str) -> bool {
+    matches!(tok, ".ascii" | ".asciz" | ".string")
 }
 
 pub(crate) fn parse_string_directive(
@@ -1507,12 +1585,27 @@ pub(crate) fn eval_fill_count_with(
 }
 
 /// Append `count` repetitions of one fill unit: the low `unit` bytes of the
-/// value zero-extended to eight, little-endian.
-pub(crate) fn push_fill(out: &mut alloc::vec::Vec<u8>, count: i64, unit: u8, value: u32) {
+/// value zero-extended to eight, little-endian. A count that would take the
+/// section past [`super::section::MAX_SECTION_BYTES`] appends nothing.
+pub(crate) fn push_fill(
+    out: &mut alloc::vec::Vec<u8>,
+    count: i64,
+    unit: u8,
+    value: u32,
+) -> Result<(), alloc::string::String> {
+    let add = count.max(0).saturating_mul(i64::from(unit));
+    super::section::check_section_size((out.len() as i64).saturating_add(add))?;
     let bytes = (value as u64).to_le_bytes();
-    for _ in 0..count {
-        out.extend_from_slice(&bytes[..unit as usize]);
+    let unit = &bytes[..unit as usize];
+    if unit.iter().all(|&b| b == unit[0]) {
+        out.resize(out.len() + add as usize, unit.first().copied().unwrap_or(0));
+    } else {
+        out.reserve(add as usize);
+        for _ in 0..count.max(0) {
+            out.extend_from_slice(unit);
+        }
     }
+    Ok(())
 }
 
 /// Split a directive's leading symbol name from the rest of its operands.
@@ -1520,9 +1613,12 @@ pub(crate) fn push_fill(out: &mut alloc::vec::Vec<u8>, count: i64, unit: u8, val
 /// follows, so `name, rest` and `name rest` are the same input.
 fn split_symbol_operand(rest: &str) -> (&str, &str) {
     let rest = rest.trim();
-    let end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
-        .unwrap_or(rest.len());
+    let end = if rest.starts_with('"') {
+        scan_quoted_symbol(rest).map_or(0, |(_, len)| len)
+    } else {
+        rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+            .unwrap_or(rest.len())
+    };
     let (name, tail) = rest.split_at(end);
     let tail = tail.trim_start();
     (name, tail.strip_prefix(',').unwrap_or(tail).trim())
@@ -1538,10 +1634,9 @@ pub(crate) fn parse_type_directive(rest: &str) -> Result<AsmSectionItem, alloc::
     if !rest.is_empty() && rest.trim().bytes().all(|b| b.is_ascii_digit()) {
         return Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new()));
     }
-    let (name, ty) = split_symbol_operand(rest);
-    if !is_asm_symbol_name(name) {
-        return Err(alloc::format!("inline asm: bad `.type` symbol `{name}`"));
-    }
+    let (raw_name, ty) = split_symbol_operand(rest);
+    let name = parse_asm_symbol(raw_name)
+        .ok_or_else(|| alloc::format!("inline asm: bad `.type` symbol `{raw_name}`"))?;
     if ty.is_empty() {
         return Err(alloc::format!(
             "inline asm: `.type` expects `name, @type`, got `{rest}`"
@@ -1558,31 +1653,27 @@ pub(crate) fn parse_type_directive(rest: &str) -> Result<AsmSectionItem, alloc::
         "notype" | "STT_NOTYPE" => AsmSymType::NoType,
         _ => return Err(alloc::format!("inline asm: unsupported `.type` `{ty}`")),
     };
-    Ok(AsmSectionItem::Type {
-        name: alloc::string::String::from(name),
-        sym_type,
-    })
+    Ok(AsmSectionItem::Type { name, sym_type })
 }
 
 /// `.size name, expr`. The expression is a byte count evaluated at
 /// materialize time; parsing keeps it as text since label offsets are not
 /// yet known.
 fn parse_size_directive(rest: &str) -> Result<AsmSectionItem, alloc::string::String> {
-    let (name, expr) = rest
-        .split_once(',')
-        .ok_or_else(|| alloc::format!("inline asm: `.size` expects `name, expr`, got `{rest}`"))?;
-    let name = name.trim();
-    let expr = expr.trim();
-    if !is_asm_symbol_name(name) {
-        return Err(alloc::format!("inline asm: bad `.size` symbol `{name}`"));
-    }
+    let Some((raw_name, expr)) = split_sym_comma(rest) else {
+        return Err(alloc::format!(
+            "inline asm: `.size` expects `name, expr`, got `{rest}`"
+        ));
+    };
+    let name = parse_asm_symbol(raw_name)
+        .ok_or_else(|| alloc::format!("inline asm: bad `.size` symbol `{raw_name}`"))?;
     if expr.is_empty() {
         return Err(alloc::string::String::from(
             "inline asm: empty `.size` expression",
         ));
     }
     Ok(AsmSectionItem::Size {
-        name: alloc::string::String::from(name),
+        name,
         expr: alloc::string::String::from(expr),
     })
 }
@@ -1602,7 +1693,7 @@ fn parse_incbin_directive(rest: &str) -> Result<AsmSectionItem, alloc::string::S
         })?;
     let args = args.trim();
     let args = match args.strip_prefix(',') {
-        Some(a) => super::gas::split_top_commas(a),
+        Some(a) => super::macros::split_top_commas(a),
         None if args.is_empty() => alloc::vec::Vec::new(),
         None => {
             return Err(alloc::format!(
@@ -1881,11 +1972,17 @@ pub(crate) fn flatten_addsub_terms<'a>(
     if matches!(b.get(i), Some(b'+' | b'-')) {
         i += 1;
     }
-    let (mut depth, mut start, mut quoted) = (0i32, i, false);
+    let (mut depth, mut start) = (0i32, i);
     while i < b.len() {
         match b[i] {
-            b'"' => quoted = !quoted,
-            _ if quoted => {}
+            b'"' => {
+                let (end, closed) = quoted_run(b, i);
+                if !closed {
+                    return false;
+                }
+                i = end;
+                continue;
+            }
             b'(' => depth += 1,
             b')' => {
                 depth -= 1;
@@ -1904,7 +2001,7 @@ pub(crate) fn flatten_addsub_terms<'a>(
         }
         i += 1;
     }
-    depth == 0 && !quoted && push_reloc_term(&s[start..], neg, out)
+    depth == 0 && push_reloc_term(&s[start..], neg, out)
 }
 
 /// Parse a section data value as a relocatable expression: a single symbolic
@@ -1919,13 +2016,6 @@ fn parse_reloc_expr(a: &str) -> Result<AsmSectionValue, alloc::string::String> {
     }
     let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
     let is_name = |s: &str| !s.is_empty() && s.bytes().all(ident);
-    // A double-quoted symbol name is valid wherever a bare one is; the
-    // quotes are not part of the name.
-    fn unquote(s: &str) -> Option<&str> {
-        s.strip_prefix('"')
-            .and_then(|r| r.strip_suffix('"'))
-            .filter(|n| !n.is_empty() && !n.contains('"'))
-    }
     // A term is a constant when it evaluates with the operand resolver treated
     // as present; a label or symbol reference does not.
     let is_const = |t: &str| eval_const_expr_ops(t, &|_| Some(0)).is_some();
@@ -1933,16 +2023,20 @@ fn parse_reloc_expr(a: &str) -> Result<AsmSectionValue, alloc::string::String> {
     let (mut names, mut dots) = (0usize, 0usize);
     let mut addend = alloc::string::String::new();
     for &(neg, t) in &terms {
-        let (t, quoted) = match unquote(t) {
-            Some(n) => (n, true),
-            None => (t, false),
-        };
-        if quoted {
+        // A double-quoted symbol name is valid wherever a bare one is; the
+        // quotes are not part of the name.
+        let quoted = t.starts_with('"');
+        if quoted || (t != "." && !is_const(t) && is_name(t)) {
+            let name = match quoted {
+                true => parse_asm_symbol(t)
+                    .ok_or_else(|| alloc::format!("inline asm: bad section value `{t}`"))?,
+                false => alloc::string::String::from(t),
+            };
             names += 1;
             if neg {
-                neg_name = Some(t);
+                neg_name = Some(name);
             } else {
-                base = Some(t);
+                base = Some(name);
             }
         } else if t == "." {
             dots += 1;
@@ -1952,13 +2046,6 @@ fn parse_reloc_expr(a: &str) -> Result<AsmSectionValue, alloc::string::String> {
         } else if is_const(t) {
             addend.push_str(if neg { " - " } else { " + " });
             addend.push_str(t);
-        } else if is_name(t) {
-            names += 1;
-            if neg {
-                neg_name = Some(t);
-            } else {
-                base = Some(t);
-            }
         } else {
             return Err(alloc::format!("inline asm: bad section value `{t}`"));
         }
@@ -1967,18 +2054,18 @@ fn parse_reloc_expr(a: &str) -> Result<AsmSectionValue, alloc::string::String> {
     if names == 2
         && dots == 0
         && addend.is_empty()
-        && let (Some(m), Some(s)) = (base, neg_name)
+        && let (Some(m), Some(s)) = (&base, neg_name)
     {
         return Ok(AsmSectionValue::LabelDiff {
-            minuend: alloc::string::String::from(m),
-            subtrahend: alloc::string::String::from(s),
+            minuend: m.clone(),
+            subtrahend: s,
         });
     }
     // A single relocation base with a folded constant addend. `- .` marks it
     // PC-relative; the addend is prefixed with `0` so its leading sign parses.
     match base {
         Some(name) if names == 1 && dots <= 1 => Ok(AsmSectionValue::Ref {
-            name: alloc::string::String::from(name),
+            name,
             pcrel: dots == 1,
             addend: if addend.is_empty() {
                 addend

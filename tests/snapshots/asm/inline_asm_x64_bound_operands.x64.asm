@@ -97,22 +97,13 @@ Disassembly of section .text:
                	retq
 
 <vec_across_call>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x20, %rsp
                	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, 0x10(%rsp)
-               	movups	0x10(%rax), %xmm14
-               	movups	%xmm14, (%rsp)
-               	xorl	%edi, %edi
-               	callq	<addr>
-               	movups	(%rsp), %xmm14
-               	movups	0x10(%rsp), %xmm0
-               	paddd	%xmm14, %xmm0
+               	movups	(%rax), %xmm0
+               	movups	0x10(%rax), %xmm1
+               	movl	$0x1, %eax
+               	paddd	%xmm1, %xmm0
                	leaq	<rip>, %rcx # <addr>
                	movups	%xmm0, 0x10(%rcx)
-               	leave
                	retq
 
 <main>:
@@ -207,8 +198,6 @@ Disassembly of section .text:
                	cmpl	$0x6e, %eax
                	jne	<addr>
                	callq	<addr>
-               	cmpq	$0x1, %rax
-               	jne	<addr>
                	movl	<rip>, %eax # <addr>
                	movl	<rip>, %ecx # <addr>
                	addq	%rcx, %rax

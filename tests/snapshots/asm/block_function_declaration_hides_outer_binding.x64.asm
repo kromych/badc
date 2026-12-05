@@ -25,39 +25,11 @@ Disassembly of section .text:
                	int3
                	int3
 
-<hides_local>:
-               	movl	$0x70, %eax
-               	retq
-
-<hides_parameter>:
-               	movl	$0x8, %eax
-               	retq
-
-<hides_static>:
-               	movl	$0x3c, %eax
-               	retq
-
-<hides_block_local>:
-               	movl	$0x46, %eax
-               	retq
-
-<hides_enumerator>:
-               	movl	$0x10, %eax
-               	retq
-
-<hides_typedef>:
-               	movl	$0x5a, %eax
-               	retq
-
 <hides_library>:
                	pushq	%rax
                	movq	$-0x5, %rdi
                	callq	<addr>
                	popq	%r11
-               	retq
-
-<composite_prototype>:
-               	movl	$0x78, %eax
                	retq
 
 <hides_with_variadic>:
@@ -189,52 +161,10 @@ Disassembly of section .text:
 <main>:
                	pushq	%rbx
                	callq	<addr>
-               	cmpl	$0x70, %eax
+               	cmpl	$0x5, %eax
                	setne	%bl
                	movzbq	%bl, %rbx
-               	movl	$0x1, %edi
-               	callq	<addr>
-               	cmpl	$0x8, %eax
-               	setne	%al
-               	movzbq	%al, %rax
-               	shlq	%rax
-               	orq	%rax, %rbx
-               	callq	<addr>
-               	cmpl	$0x3c, %eax
-               	setne	%al
-               	movzbq	%al, %rax
-               	shlq	$0x2, %rax
-               	orq	%rax, %rbx
-               	callq	<addr>
-               	cmpl	$0x46, %eax
-               	setne	%al
-               	movzbq	%al, %rax
-               	shlq	$0x3, %rax
-               	orq	%rax, %rbx
-               	callq	<addr>
-               	cmpl	$0x10, %eax
-               	setne	%al
-               	movzbq	%al, %rax
-               	shlq	$0x4, %rax
-               	orq	%rax, %rbx
-               	callq	<addr>
-               	cmpl	$0x5a, %eax
-               	setne	%al
-               	movzbq	%al, %rax
-               	shlq	$0x5, %rax
-               	orq	%rax, %rbx
-               	callq	<addr>
-               	cmpl	$0x5, %eax
-               	setne	%al
-               	movzbq	%al, %rax
-               	shlq	$0x6, %rax
-               	orq	%rax, %rbx
-               	callq	<addr>
-               	cmpl	$0x78, %eax
-               	setne	%al
-               	movzbq	%al, %rax
-               	shlq	$0x7, %rax
-               	orq	%rax, %rbx
+               	shlq	$0x6, %rbx
                	callq	<addr>
                	ucomisd	<rip>, %xmm0
                	setne	%al

@@ -3,6 +3,9 @@
 use crate::c5::codegen::BuildId;
 use crate::c5::linker::dynamic::{self};
 use crate::c5::object::eh_frame;
+use crate::c5::object::elf_abi::{
+    SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERSYM, SHT_HASH,
+};
 use crate::c5::object::elf_reloc_types::{self as rt, GOT_BASE_SYMBOL as GOT_SYMBOL};
 use alloc::format;
 use alloc::vec::Vec;
@@ -146,7 +149,7 @@ impl<'a> LdsLinker<'a> {
         self.verdefs = self.script_verdefs();
         let mut secs: Vec<(&str, u32, u64, u64)> = Vec::new();
         if self.opts.hash_style.sysv() {
-            secs.push((SYNTH_HASH, dynamic::SHT_HASH, SHF_ALLOC, 4));
+            secs.push((SYNTH_HASH, SHT_HASH, SHF_ALLOC, 4));
         }
         if self.opts.hash_style.gnu() {
             // `.gnu.hash` takes a 4-byte entsize on ELF32 only:
@@ -154,20 +157,15 @@ impl<'a> LdsLinker<'a> {
             let ent = if self.class.is32() { 4 } else { 0 };
             secs.push((SYNTH_GNU_HASH, dynamic::SHT_GNU_HASH, SHF_ALLOC, ent));
         }
-        secs.push((
-            SYNTH_DYNSYM,
-            dynamic::SHT_DYNSYM,
-            SHF_ALLOC,
-            self.class.sym_size(),
-        ));
+        secs.push((SYNTH_DYNSYM, SHT_DYNSYM, SHF_ALLOC, self.class.sym_size()));
         secs.push((SYNTH_DYNSTR, SHT_STRTAB, SHF_ALLOC, 0));
         if !self.verdefs.is_empty() {
-            secs.push((SYNTH_VERSYM, dynamic::SHT_GNU_VERSYM, SHF_ALLOC, 2));
-            secs.push((SYNTH_VERDEF, dynamic::SHT_GNU_VERDEF, SHF_ALLOC, 0));
+            secs.push((SYNTH_VERSYM, SHT_GNU_VERSYM, SHF_ALLOC, 2));
+            secs.push((SYNTH_VERDEF, SHT_GNU_VERDEF, SHF_ALLOC, 0));
         }
         secs.push((
             SYNTH_DYNAMIC,
-            dynamic::SHT_DYNAMIC,
+            SHT_DYNAMIC,
             SHF_ALLOC | SHF_WRITE,
             self.class.dyn_size(),
         ));

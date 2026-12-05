@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 
 /// Per-function stack-frame layout. Every region is an explicit byte
 /// count so the prologue and epilogue read the same values.
@@ -9,10 +10,6 @@ pub(crate) struct Frame {
     pub frame_bytes: u32,
     /// Byte distance from the frame base down to the allocator spill region.
     pub alloc_spill_base: u32,
-    /// Bytes of the parameter cell region between the locals and the
-    /// allocator spills: one 16-byte cell per register-carried parameter
-    /// once some register parameter's home store survives, 0 otherwise.
-    pub param_cells_bytes: u32,
     /// fp-relative offset of the lowest parameter cell; 0 when the region
     /// is empty.
     pub param_cells_off: i64,
@@ -204,6 +201,7 @@ impl Frame {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn compute_frame(
     func: &FunctionSsa,
     alloc: &Allocation,
@@ -214,7 +212,7 @@ pub(crate) fn compute_frame(
     compute_frame_with_tail_calls(func, alloc, abi, target, (max_call_scratch, (0, 0)), &[])
 }
 
-/// [`compute_frame`] for a body whose calls at `tail_calls` are tail calls.
+/// `compute_frame` for a body whose calls at `tail_calls` are tail calls.
 pub(crate) fn compute_frame_with_tail_calls(
     func: &FunctionSsa,
     alloc: &Allocation,
@@ -326,7 +324,6 @@ pub(crate) fn compute_frame_with_tail_calls(
             aligned: static_region_bytes,
             outgoing: outgoing_bytes,
         },
-        param_cells_bytes,
         param_cells_off: if param_cells_bytes > 0 {
             -(upper_bytes as i64)
         } else {
@@ -392,7 +389,7 @@ fn local_base_wins(
     for block in &func.blocks {
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
-            if super::ssa::emit_common::is_dead_pure(inst, v, alloc) {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
                 continue;
             }
             match inst {
@@ -449,7 +446,7 @@ fn x19_overwritten(func: &FunctionSsa, fixed: super::FixedRegs) -> bool {
 /// included) and the binary128 conversion sequences' register borrows.
 /// The two never run concurrently, so the maximum covers both; a frame
 /// whose sp stays put reserves it once in the prologue
-/// ([`compute_frame`]) and every site addresses its slice at fixed
+/// (`compute_frame`) and every site addresses its slice at fixed
 /// offsets from sp.
 pub(super) fn outgoing_bytes(
     func: &FunctionSsa,
@@ -471,7 +468,7 @@ pub(super) fn outgoing_bytes(
         let (mz, mp) = copies.get();
         copies.set((mz.max(z), mp.max(p)));
     };
-    let call_scratch = |ops: super::CallOperands, callee_variadic: bool, fixed_args: usize| {
+    let call_scratch = |ops: super::CallSite, callee_variadic: bool, fixed_args: usize| {
         let plan = ops.plan(func, abi, callee_variadic, fixed_args);
         note_copies(&plan, ops.args);
         plan.scratch_bytes
@@ -479,42 +476,48 @@ pub(super) fn outgoing_bytes(
     for block in &func.blocks {
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
-            if super::ssa::emit_common::is_dead_pure(inst, v, alloc) {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
                 continue;
             }
             match inst {
                 Inst::Call {
-                    target_pc,
-                    args,
-                    fixed_args,
-                    fp_arg_mask,
-                    arg_widths,
-                    arg_aggs,
-                    ..
-                } => note(
-                    &mut max_out,
-                    call_scratch(
-                        super::CallOperands {
-                            args,
-                            fp_arg_mask,
-                            arg_widths: *arg_widths,
-                            arg_aggs,
-                            ret_agg: None,
-                            ret_slot_off: 0,
-                            ends_path: false,
-                        },
-                        variadic_targets.contains(target_pc),
-                        *fixed_args,
-                    ),
-                ),
-                Inst::CallExt {
-                    binding_idx,
-                    args,
-                    fp_arg_mask,
-                    arg_widths,
-                    arg_aggs,
-                    ..
+                    target_pc, call, ..
                 } => {
+                    let CallOperands {
+                        arg_aggs,
+                        arg_widths,
+                        args,
+                        fixed_args,
+                        fp_arg_mask,
+                        ..
+                    } = &**call;
+                    note(
+                        &mut max_out,
+                        call_scratch(
+                            super::CallSite {
+                                args,
+                                fp_arg_mask,
+                                arg_widths: *arg_widths,
+                                arg_aggs,
+                                ret_agg: None,
+                                ret_slot_off: 0,
+                                ends_path: false,
+                            },
+                            variadic_targets.contains(target_pc),
+                            *fixed_args,
+                        ),
+                    )
+                }
+                Inst::CallExt {
+                    binding_idx, call, ..
+                } => {
+                    let CallOperands {
+                        arg_aggs,
+                        arg_widths,
+                        args,
+                        fp_arg_mask,
+                        ..
+                    } = &**call;
                     let Some(i) = imports.index_of_binding(*binding_idx) else {
                         continue;
                     };
@@ -522,7 +525,7 @@ pub(super) fn outgoing_bytes(
                     note(
                         &mut max_out,
                         call_scratch(
-                            super::CallOperands {
+                            super::CallSite {
                                 args,
                                 fp_arg_mask,
                                 arg_widths: *arg_widths,
@@ -538,16 +541,20 @@ pub(super) fn outgoing_bytes(
                 }
                 Inst::CallIndirect {
                     target,
-                    args,
                     callee_variadic,
-                    fixed_args,
-                    fp_arg_mask,
-                    arg_widths,
-                    arg_aggs,
-                    ret_agg,
+                    call,
                     ..
                 } => {
-                    let ops = super::CallOperands {
+                    let CallOperands {
+                        arg_aggs,
+                        arg_widths,
+                        args,
+                        fixed_args,
+                        fp_arg_mask,
+                        ret_agg,
+                        ..
+                    } = &**call;
+                    let ops = super::CallSite {
                         args,
                         fp_arg_mask,
                         arg_widths: *arg_widths,
@@ -653,57 +660,29 @@ pub(super) fn asm_capture_units(op: &super::super::ir::AsmOperand) -> usize {
     }
 }
 
-/// Statements share the scratch region -- each one's slots are dead at
-/// its own end -- unless a template names the stack pointer. Such a
-/// block can be resumed by a branch from outside the control-flow graph,
-/// after a later statement has reused the region, so its store-back
-/// would read that statement's value as the output address. Every
-/// statement then owns a slice of its own.
-fn asm_regions_are_private(func: &FunctionSsa) -> bool {
-    func.has_sp_asm()
-}
-
-/// Frame scratch bytes the function's inline asm needs: the largest
-/// statement, or the sum where the statements do not share
-/// ([`asm_regions_are_private`]).
+/// [`super::ssa::emit_common::asm_scratch_bytes`] of this target's
+/// statements.
 pub(super) fn asm_scratch_bytes(
     func: &FunctionSsa,
     alloc: &Allocation,
     fixed: super::FixedRegs,
 ) -> u32 {
-    let private = asm_regions_are_private(func);
-    let mut bytes = 0u32;
-    for inst in &func.insts {
-        let Inst::InlineAsm { asm, args } = inst else {
-            continue;
-        };
-        let Some(n) = asm_stmt_bytes(func, alloc, fixed, asm, args) else {
-            continue;
-        };
-        bytes = if private { bytes + n } else { bytes.max(n) };
-    }
-    (bytes + 15) & !15
+    super::ssa::emit_common::asm_scratch_bytes(func, |asm, args| {
+        asm_stmt_bytes(func, alloc, fixed, asm, args)
+    })
 }
 
-/// Byte offset of one statement's slice from the region base: zero while
-/// the statements share it, else the sum of the slices ahead of it.
+/// [`super::ssa::emit_common::asm_region_offset`] of this target's
+/// statements.
 pub(super) fn asm_region_offset(
     func: &FunctionSsa,
     alloc: &Allocation,
     fixed: super::FixedRegs,
     site: usize,
 ) -> u32 {
-    if !asm_regions_are_private(func) {
-        return 0;
-    }
-    let mut off = 0u32;
-    for inst in func.insts.iter().take(site) {
-        let Inst::InlineAsm { asm, args } = inst else {
-            continue;
-        };
-        off += asm_stmt_bytes(func, alloc, fixed, asm, args).unwrap_or(0);
-    }
-    off
+    super::ssa::emit_common::asm_region_offset(func, site, |asm, args| {
+        asm_stmt_bytes(func, alloc, fixed, asm, args)
+    })
 }
 
 /// The operand register assignment one statement's lowering makes; the
@@ -1084,8 +1063,9 @@ pub(super) fn param_home_store_dead(
     param_home_masks(func, alloc, abi).1
 }
 
-/// [`param_elidable_mask`] and [`param_home_store_dead`] from one scan of
-/// the body.
+/// [`super::ssa::emit_common::param_home_masks`] of the AArch64
+/// placements. An SVE value is read through its `ParamRef` alone, its cell
+/// never.
 fn param_home_masks(
     func: &FunctionSsa,
     alloc: &Allocation,
@@ -1095,29 +1075,9 @@ fn param_home_masks(
     if placements.is_empty() {
         return (alloc::vec::Vec::new(), alloc::vec::Vec::new());
     }
-    let (seeded, addr_taken, needed) = super::ssa::emit_common::scan_param_slot_usage(func, alloc);
-    let written_first =
-        super::ssa::emit_common::param_cell_written_first(func, alloc, placements.len());
-    let mut elidable = alloc::vec![false; placements.len()];
-    let mut store_dead = alloc::vec![false; placements.len()];
-    for (i, p) in placements.iter().enumerate() {
-        // An SVE value is read through its `ParamRef` alone, its cell never.
-        if super::sve::sve_param(func, i) {
-            (elidable[i], store_dead[i]) = (true, true);
-            continue;
-        }
-        if !matches!(
-            p,
-            super::ArgPlacement::IntReg(_) | super::ArgPlacement::FpReg(_)
-        ) {
-            continue;
-        }
-        let slot = (i as i64) + 2;
-        elidable[i] =
-            seeded.contains(&(i as u32)) && !addr_taken.contains(&slot) && !needed.contains(&slot);
-        store_dead[i] = elidable[i] || written_first[i];
-    }
-    (elidable, store_dead)
+    super::ssa::emit_common::param_home_masks(func, alloc, &placements, |i| {
+        super::sve::sve_param(func, i).then_some((true, true))
+    })
 }
 
 /// Bytes of the parameter cell region: one cell per register-carried
@@ -1139,23 +1099,15 @@ fn param_cells_bytes(func: &FunctionSsa, alloc: &Allocation, abi: super::Abi) ->
     16 * placements.iter().filter(|p| register_carried(p)).count() as u32
 }
 
-/// Whether any parameter is read from memory: a register scalar whose home
-/// store survives, or one that arrives on the incoming stack. A
-/// register-passed aggregate lives in its body local.
+/// [`super::ssa::emit_common::param_home_needed`] of this target's
+/// placements.
 fn param_home_needed(func: &FunctionSsa, alloc: &Allocation, abi: super::Abi) -> bool {
-    let placements = param_placements(func, abi);
     let elidable = param_elidable_mask(func, alloc, abi);
-    placements.iter().enumerate().any(|(i, p)| match p {
-        super::ArgPlacement::IntReg(_) | super::ArgPlacement::FpReg(_) => !elidable[i],
-        super::ArgPlacement::StructRegs { .. } | super::ArgPlacement::PredReg(_) => false,
-        _ => true,
-    })
+    super::ssa::emit_common::param_home_needed(&param_placements(func, abi), &elidable)
 }
 
-/// What the prologue reserves below the return address: the frame record,
-/// the frame's regions, a variadic callee's register save area, and the
-/// realigned region with the slack its `and` may descend by. What
-/// `-Wframe-larger-than=` measures.
+/// [`super::ssa::emit_common::frame_stack`] of this target's frame, whose
+/// record is 16 bytes; nothing for a function that sets up no frame.
 pub(super) fn frame_stack(
     func: &FunctionSsa,
     frame: Frame,
@@ -1164,15 +1116,8 @@ pub(super) fn frame_stack(
     if func.is_naked || is_full_leaf(frame, alloc) {
         return Default::default();
     }
-    let mut parts = frame.parts;
-    parts.record = 16;
-    if frame.realign_align > 0 {
-        parts.aligned = parts
-            .aligned
-            .saturating_add(frame.realign_region_bytes)
-            .saturating_add(frame.realign_align - 1);
-    }
-    parts
+    let realign = (frame.realign_align, frame.realign_region_bytes);
+    super::ssa::emit_common::frame_stack(frame.parts, 16, realign)
 }
 
 /// A function with no call, no frame, no parameter read from memory and no
@@ -1232,7 +1177,7 @@ fn writes_x19(func: &FunctionSsa, alloc: &Allocation, abi: super::Abi) -> bool {
         .flat_map(|b| b.inst_range.clone())
         .any(|v| {
             let inst = &func.insts[v as usize];
-            if super::ssa::emit_common::is_dead_pure(inst, v, alloc) {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
                 return false;
             }
             match inst {

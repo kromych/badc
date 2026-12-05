@@ -61,8 +61,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      # build.py shrinks the module with binaryen's `wasm-opt -Oz`.
       - name: build the playground's module
-        run: python3 playground/build.py
+        run: |
+          sudo apt-get install -y --no-install-recommends binaryen
+          python3 playground/build.py
       - name: stage the documentation
         run: |
           mkdir -p _src

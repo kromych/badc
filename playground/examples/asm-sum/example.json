@@ -1,0 +1,1 @@
+{"name": "Vectorized Sum", "mode": "asm", "flags": "-O -Wall", "order": 1}

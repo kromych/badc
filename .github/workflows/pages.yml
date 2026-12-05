@@ -66,6 +66,10 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends binaryen
           python3 playground/build.py
+      # Every example the page offers runs in each of its languages, with
+      # the output of its C version.
+      - name: check the playground's examples
+        run: node playground/check_examples.mjs
       - name: stage the documentation
         run: |
           mkdir -p _src

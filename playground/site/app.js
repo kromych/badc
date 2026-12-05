@@ -34,6 +34,8 @@ import {
   EXAMPLES,
   LANGUAGE_STARTERS,
   TARGET_META,
+  exampleLanguages,
+  exampleVariant,
   getAsmStarter,
   getStarter,
   isKindCompatible,
@@ -196,6 +198,10 @@ let streamRaf = 0;
 let wasmReady = false;
 let activeMode = "run";
 let activeLang = "c";
+// The example the current project was loaded from, with the files it was
+// given, so a language switch can swap in the example's version while they
+// are unchanged.
+let loadedExample = null;
 let themePref = "system";
 let cliOpen = true;
 let signMode = "off"; // "off" | "self-signed" | "existing" (in-memory only)
@@ -2108,31 +2114,54 @@ function initExamples() {
     const opt = document.createElement("option");
     opt.value = ex.id;
     opt.textContent = ex.name;
+    opt.title = exampleLanguages(ex).map((l) => LANGUAGES[l].label).join(", ");
     els.exampleSelect.appendChild(opt);
   }
 }
 
-function loadExample(id, autoRun = true) {
+// Load the example in `lang`, or in C when it has no version in `lang`.
+function loadExample(id, autoRun = true, lang = activeLang) {
   const ex = EXAMPLES.find((e) => e.id === id) || EXAMPLES[0];
+  const target = ex.target || "linux-x64";
+  let variant = exampleVariant(ex, lang, target);
+  if (!variant) {
+    variant = exampleVariant(ex, "c", target);
+    if (lang !== "c") flashNotice(`${ex.name} has no ${LANGUAGES[lang].label} version; showing C`);
+  }
   closeProjectNameForm();
   closeNewFileForm();
   markUserChange();
   const proj = currentProject();
-  const nextFiles = Array.isArray(ex.files) && ex.files.length > 0
-    ? ex.files.map((f) => ({ name: f.name, content: f.content }))
-    : [{ name: "main.c", content: ex.source }];
+  const nextFiles = variant.files.map((f) => ({ name: f.name, content: f.content }));
   proj.files = nextFiles;
   proj.activeFile = nextFiles[0].name;
+  loadedExample = {
+    id: ex.id,
+    project: proj,
+    files: nextFiles.map((f) => ({ name: f.name, content: f.content })),
+  };
   els.flagsInput.value = ex.flags;
   els.exampleSelect.value = ex.id;
-  els.targetSelect.value = ex.target || "linux-x64";
-  els.binarySelect.value = ex.binaryKind || "exe";
-  setLang(langForFilename(nextFiles[0].name, "c"));
+  els.targetSelect.value = target;
+  els.binarySelect.value = variant.binaryKind;
+  setLang(variant.lang);
   setEditorSource(nextFiles[0].content, true);
   syncControlsFromFlags();
   renderFileTabs();
   renderProjectSelect();
-  selectMode(ex.mode, autoRun);
+  selectMode(variant.mode, autoRun);
+}
+
+// The example the current project still holds unchanged, or null.
+function unchangedExample() {
+  const proj = currentProject();
+  if (!loadedExample || loadedExample.project !== proj) return null;
+  const now = proj.files.map((f) =>
+    f.name === proj.activeFile ? { name: f.name, content: els.codeEditor.value } : f);
+  const same = now.length === loadedExample.files.length &&
+    now.every((f, i) => f.name === loadedExample.files[i].name &&
+      f.content === loadedExample.files[i].content);
+  return same ? EXAMPLES.find((e) => e.id === loadedExample.id) || null : null;
 }
 
 function toggleFlag(flag) {
@@ -2667,6 +2696,13 @@ els.newFileInput.addEventListener("keydown", (e) => {
 for (const radio of els.langRadios) {
   radio.addEventListener("change", () => {
     if (!radio.checked) return;
+    // An unchanged example switches to its version in the new language.
+    const ex = unchangedExample();
+    if (ex && exampleVariant(ex, radio.value, els.targetSelect.value)) {
+      loadExample(ex.id, true, radio.value);
+      saveState();
+      return;
+    }
     markUserChange();
     const proj = currentProject();
     const singleFile = proj.files.length === 1;

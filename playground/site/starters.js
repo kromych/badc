@@ -1,3 +1,5 @@
+import { EXAMPLE_SOURCES } from "./examples.js";
+
 // Starter templates for every (binaryKind, platform) combination plus curated examples.
 // Used on first visit (and whenever the editor still holds an unmodified starter)
 // so switching Platform or Binary always gives clean, compiling code out of the box.
@@ -526,8 +528,24 @@ export const EXAMPLES = [
     mode: "run",
     binaryKind: "exe",
     flags: "-O -Wall",
-    source: getStarter("exe", "linux-x64"),
+    // Each language's starter greets in its own words.
+    sameOutput: false,
+    // A variant is the files a language gives the example, or a function of
+    // the target that returns them.
+    variants: {
+      c: (target) => ({ files: [{ name: "main.c", content: getStarter("exe", target) }] }),
+      modula2: { files: [{ name: "Fibonacci.mod", content: LANGUAGE_STARTERS.modula2 }] },
+      hare: { files: [{ name: "main.ha", content: LANGUAGE_STARTERS.hare }] },
+      c3: { files: [{ name: "main.c3", content: LANGUAGE_STARTERS.c3 }] },
+      asm: (target) => ({
+        files: [{ name: "main.s", content: getAsmStarter(target) }],
+        mode: "build",
+        binaryKind: "obj",
+      }),
+    },
   },
+  // Each language's version of these is under playground/examples/.
+  ...EXAMPLE_SOURCES,
   {
     id: "multifile-c",
     name: "Multi-file C (main.c + math.h + math.c)",
@@ -692,35 +710,11 @@ uint32_t fnv1a_32(const uint8_t *data, size_t len) {
     ],
   },
   {
-    id: "asm-sum",
-    name: "Vectorized Sum",
-    target: "linux-x64",
-    mode: "asm",
-    binaryKind: "exe",
-    flags: "-O -Wall",
-    source: `/* Auto-vectorized at -O (AVX2 ymm on x86-64, NEON .4s on AArch64).
- * Try -march=x86-64-v4 (AVX-512 zmm) or -fno-vectorize to compare. */
-#include <stdint.h>
-
-int32_t sum_i32(const int32_t *a, int n) {
-    int32_t s = 0;
-    for (int i = 0; i < n; i++) {
-        s += a[i];
-    }
-    return s;
-}
-
-void add_f32(float *restrict out, const float *restrict a, const float *restrict b, int n) {
-    for (int i = 0; i < n; i++) {
-        out[i] = a[i] + b[i];
-    }
-}
-`,
-  },
-  {
     id: "track-pointers",
     name: "Use-After-Free (--track-pointers)",
     target: "linux-x64",
+    // The run stops at the access after free, which is what it shows.
+    expectError: "use-after-free",
     mode: "run",
     binaryKind: "exe",
     flags: "--track-pointers -Wall",
@@ -1090,6 +1084,30 @@ for (const target of Object.keys(TARGET_META)) {
 }
 for (const src of Object.values(LANGUAGE_STARTERS)) {
   KNOWN_STARTER_SOURCES.add(src);
+}
+
+/// The example's version in `lang` for `target`: its language, files, mode
+/// and binary kind, or null when the example has none. An example without
+/// variants is C only.
+export function exampleVariant(ex, lang, target) {
+  const v = ex.variants
+    ? ex.variants[lang]
+    : lang === "c"
+      ? { files: ex.files || [{ name: "main.c", content: ex.source }] }
+      : null;
+  const variant = typeof v === "function" ? v(target) : v;
+  if (!variant) return null;
+  return {
+    lang,
+    files: variant.files,
+    mode: variant.mode || ex.mode,
+    binaryKind: variant.binaryKind || ex.binaryKind || "exe",
+  };
+}
+
+/// The languages an example comes in, in the page's order.
+export function exampleLanguages(ex) {
+  return ["c", "modula2", "hare", "c3", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));
 }
 
 export function isStarterSource(src) {

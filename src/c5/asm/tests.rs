@@ -29,7 +29,7 @@ fn expanded_text(
     inst_width: usize,
     subst: &dyn Fn(&str) -> Option<alloc::string::String>,
 ) -> Result<Option<alloc::string::String>, alloc::string::String> {
-    expand_asm_macros(text, inst_width, subst).map(|e| e.text)
+    expand_asm_macros(text, inst_width, Some(subst)).map(|e| e.text)
 }
 
 #[test]

@@ -2536,7 +2536,9 @@ fn lower_inline_asm(
         },
         outs,
     };
-    let expansion = crate::c5::asm::expand_asm_macros(&text, 4, &|tok| ops.macro_subst(tok))?;
+    let subst = |tok: &str| ops.macro_subst(tok);
+    let subst: Option<crate::c5::asm::OperandSubst<'_>> = (!asm.basic).then_some(&subst);
+    let expansion = crate::c5::asm::expand_asm_macros(&text, 4, subst)?;
     (out.asm_warnings).extend(
         expansion
             .warnings

@@ -38,17 +38,19 @@ const MACRO_DEPTH_LIMIT: usize = 64;
 /// expanded bodies, and `.equ` symbols resolve in every expression. `None`
 /// when the template uses none of these (the common case).
 ///
-/// `subst` resolves an operand reference (`%0` / `%w0` / `%c0`) to its
-/// register-name or constant text, applied across the template before the
-/// directives run -- mirroring the compiler substitution that precedes the
-/// assembler, so an operand register is concrete before the `.equ`
-/// register-number table (`.L__gpr_num_x1 = 1`) resolves it. The macro and
-/// symbol tables are call-local, giving two expansions in one unit the
+/// `subst`, given for an extended-asm template, resolves an operand
+/// reference (`%0` / `%w0` / `%c0`) to its register-name or constant text,
+/// applied across the template before the directives run -- mirroring the
+/// compiler substitution that precedes the assembler, so an operand register
+/// is concrete before the `.equ` register-number table
+/// (`.L__gpr_num_x1 = 1`) resolves it. A basic asm template takes `None`:
+/// `%` is an operand reference only in an extended-asm template. The macro
+/// and symbol tables are call-local, giving two expansions in one unit the
 /// independence of a `.purgem`'d macro.
 pub(crate) fn expand_asm_macros(
     text: &str,
     inst_width: usize,
-    subst: &dyn Fn(&str) -> Option<alloc::string::String>,
+    subst: Option<OperandSubst<'_>>,
 ) -> Result<AsmExpanded, alloc::string::String> {
     let Some(ex) = expand_macros(text, inst_width, subst, false) else {
         return Ok(AsmExpanded::default());
@@ -59,6 +61,10 @@ pub(crate) fn expand_asm_macros(
         warnings: warnings.into_iter().map(|e| e.text).collect(),
     })
 }
+
+/// An extended template's operand resolver: a reference (`%0`, `%w0`,
+/// `%c0`) to its register or constant text.
+pub(crate) type OperandSubst<'a> = &'a dyn Fn(&str) -> Option<alloc::string::String>;
 
 /// A template's expansion, `None` when it needed none, and the warnings its
 /// `.warning` directives raised.
@@ -75,34 +81,72 @@ pub(crate) struct AsmExpanded {
 /// instruction stream with no carrier for such a symbol, so the entry point
 /// above keeps only the assignments a later read needs. The lines a macro
 /// invocation, `.rept` or `.irp` expands to come from the invocation's line.
+/// The text takes no operand substitution: outside an extended-asm template
+/// `%` is an ordinary character, so `%%` stays two.
 pub(crate) fn expand_file_asm_macros(text: &str, inst_width: usize) -> Option<AsmPrepared> {
-    expand_macros(text, inst_width, &|_| None, true)
+    expand_macros(text, inst_width, None, true)
+}
+
+/// The directives the expansion acts on when one leads a statement.
+const EXPANDED_DIRECTIVES: &[&str] = &[
+    ".irp",
+    ".irpc",
+    ".rept",
+    ".rep",
+    ".macro",
+    ".purgem",
+    ".inst",
+    ".inst.n",
+    ".inst.w",
+    ".equ",
+    ".set",
+    ".equiv",
+    ".unreq",
+    ".if",
+    ".ifeq",
+    ".ifne",
+    ".ifgt",
+    ".iflt",
+    ".ifge",
+    ".ifle",
+    ".ifc",
+    ".ifnc",
+    ".ifb",
+    ".ifnb",
+    ".ifdef",
+    ".ifndef",
+    ".ifnotdef",
+    ".error",
+    ".warning",
+];
+
+/// Whether a statement of `text`, its labels aside, is one the expansion
+/// acts on: it starts with one of [`EXPANDED_DIRECTIVES`], defines a `.req`
+/// alias, or is a `name = expr` assignment. A directive's name elsewhere --
+/// in a symbol name such as `bytes.equal`, or in a string -- is not one.
+fn needs_expansion(text: &str) -> bool {
+    split_asm_statements(text).into_iter().any(|s| {
+        let (_, body) = split_leading_labels(s);
+        let (tok, rest) = split_first_token(body);
+        let name = tok.find('(').map_or(tok, |p| &tok[..p]);
+        EXPANDED_DIRECTIVES.contains(&name)
+            || rest.starts_with(".req")
+            || split_assignment(tok, rest).is_some()
+    })
 }
 
 fn expand_macros(
     text: &str,
     inst_width: usize,
-    subst: &dyn Fn(&str) -> Option<alloc::string::String>,
+    subst: Option<OperandSubst<'_>>,
     keep_sets: bool,
 ) -> Option<AsmPrepared> {
-    if !(text.contains(".irp")
-        || text.contains(".rep")
-        || text.contains(".macro")
-        || text.contains(".inst")
-        || text.contains(".equ")
-        || text.contains(".set")
-        || text.contains(".purgem")
-        || text.contains(".req")
-        || text.contains(".if")
-        || text.contains(".error")
-        || text.contains(".warning")
-        || has_assignment(text))
-    {
+    if !needs_expansion(text) {
         return None;
     }
-    let substituted = subst_asm_operands(text, subst);
+    let substituted = subst.map(|subst| subst_asm_operands(text, subst));
     let (lines, stmts): (alloc::vec::Vec<u32>, alloc::vec::Vec<alloc::string::String>) =
-        split_asm_statement_lines(&substituted)
+        split_asm_statement_lines(substituted.as_deref().unwrap_or(text))
             .into_iter()
             .map(|(line, s)| (line, alloc::string::String::from(s.trim())))
             .unzip();
@@ -635,16 +679,7 @@ fn expand_statements(
                 // `name = expr`: the assignment spelling of `.set`.
                 // A foldable value joins the symbol table; one over
                 // locations is rewritten to `.set` for the section parser.
-                let assign = if is_asm_symbol_name(tok) {
-                    rest.strip_prefix('=')
-                        .filter(|r| !r.starts_with('='))
-                        .map(|e| (tok, alloc::string::String::from(e.trim())))
-                } else {
-                    tok.split_once('=')
-                        .filter(|(n, e)| is_asm_symbol_name(n) && !e.starts_with('='))
-                        .map(|(n, e)| (n, alloc::format!("{e} {rest}")))
-                };
-                if let Some((aname, aexpr)) = assign {
+                if let Some((aname, aexpr)) = split_assignment(tok, rest) {
                     let aexpr = aexpr.trim();
                     st.defined.insert(alloc::string::String::from(aname));
                     let table = &st.equ;
@@ -716,18 +751,19 @@ fn expand_statements(
     Ok(())
 }
 
-/// Whether the text holds a `name = expr` assignment, the spelling of
-/// `.set`. An `=` that is part of a comparison or a compound operator is not
-/// one, and neither is a macro parameter's `=default`, which the directives
-/// above already trigger on.
-fn has_assignment(text: &str) -> bool {
-    const OPS: &[u8] = b"=!<>+-*/%&|^";
-    let b = text.as_bytes();
-    (0..b.len()).any(|i| {
-        b[i] == b'='
-            && b.get(i + 1) != Some(&b'=')
-            && !i.checked_sub(1).is_some_and(|p| OPS.contains(&b[p]))
-    })
+/// A statement's `name = expr` or `name=expr`, the assignment spelling of
+/// `.set`, from its first token and the rest: the name and the expression.
+/// `==` is a comparison.
+fn split_assignment<'a>(tok: &'a str, rest: &str) -> Option<(&'a str, alloc::string::String)> {
+    if is_asm_symbol_name(tok) {
+        rest.strip_prefix('=')
+            .filter(|r| !r.starts_with('='))
+            .map(|e| (tok, alloc::string::String::from(e.trim())))
+    } else {
+        tok.split_once('=')
+            .filter(|(n, e)| is_asm_symbol_name(n) && !e.starts_with('='))
+            .map(|(n, e)| (n, alloc::format!("{e} {rest}")))
+    }
 }
 
 /// `name = %reg` / `.set name, %reg`: the register equate, the same

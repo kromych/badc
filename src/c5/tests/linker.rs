@@ -11059,6 +11059,75 @@ fn string_directive_operands_are_data_not_labels() {
     }
 }
 
+/// The bytes of section `name` in the ELF relocatable `target` emits for C
+/// source `src`, or for assembler source `src` when `assemble` is set.
+fn emitted_section(src: &str, target: crate::c5::Target, assemble: bool, name: &str) -> Vec<u8> {
+    use crate::c5::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
+    let program = if assemble {
+        let copts = CompileOptions::default().with_no_entry_point(true);
+        Compiler::assemble(src, target, copts).expect("assemble")
+    } else {
+        let copts = CompileOptions::default().with_no_entry_point(true);
+        Compiler::with_options(String::from(src), target, copts)
+            .compile()
+            .expect("compile")
+    };
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let bytes = emit_native_with_options(&program, target, opts).expect("emit");
+    let found = elf_sections(&bytes)
+        .into_iter()
+        .find(|(n, _, _, _)| n == name);
+    found
+        .unwrap_or_else(|| panic!("{target:?}: {name} missing"))
+        .3
+}
+
+/// `%` is an operand reference only in an extended-asm template; in an
+/// assembler source file and in basic asm it is an ordinary character, so
+/// `%%` stays two, with or without a `.set` for the macro expansion to fold.
+#[test]
+fn percent_is_an_ordinary_character_outside_an_extended_template() {
+    use crate::c5::Target;
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for set in ["", ".set x, 1\n"] {
+            let file = format!("{set}.section .str,\"a\"\n.ascii \"a%%b\"\n");
+            assert_eq!(emitted_section(&file, target, true, ".str"), b"a%%b");
+            let c = format!(
+                "void f(void) {{ __asm__(\"{set}.pushsection .str,\\\"a\\\"\\n\
+                 .ascii \\\"a%%b\\\"\\n.popsection\"); }}\n"
+            );
+            assert_eq!(emitted_section(&c, target, false, ".str"), b"a%%b");
+        }
+    }
+}
+
+/// The macro expansion runs for a statement that starts with one of its
+/// directives; the same name inside a symbol (`bytes.equal`) or a string
+/// (`".set"`) leaves an extended template's `%%`, in a string and in the
+/// `%%k1` opmask register, as it is in a template without them.
+#[test]
+fn a_directive_name_inside_a_symbol_or_string_does_not_start_the_expansion() {
+    use crate::c5::Target;
+    let template = |sym: &str, word: &str, code: &str| {
+        format!(
+            "void f(int a) {{ __asm__ volatile(\".pushsection .x,\\\"ax\\\"\\n{code}\
+             .ascii \\\"%%\\\"\\n.popsection\\n.pushsection .y,\\\"a\\\"\\n\
+             .quad {sym}\\n.ascii \\\"{word}\\\"\\n.popsection\" : : \"r\"(a)); }}\n"
+        )
+    };
+    for (target, code) in [
+        (Target::LinuxX64, "kmovw %%k1, %%eax\\n"),
+        (Target::LinuxAarch64, ""),
+    ] {
+        let plain = emitted_section(&template("bytes_eqal", "set", code), target, false, ".x");
+        let named = emitted_section(&template("bytes.equal", ".set", code), target, false, ".x");
+        assert_eq!(named, plain, "{target:?}");
+    }
+}
+
 #[test]
 fn file_scope_asm_numeric_labels_bind_per_definition() {
     // Numeric labels are redefinable: each `10:` is a new instance

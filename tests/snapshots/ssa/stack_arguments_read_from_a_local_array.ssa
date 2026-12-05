@@ -173,7 +173,7 @@ fn ent_pc=1 n_params=2 variadic=false locals=20
     v121 LoadLocal { off=-20, disp=152, kind=I64 }        -> -
     v122 Imm(0)                                           -> -
     v123 LocalAddr(-20)                                   -> -
-    v124 LoadLocal { off=-20, kind=I64 }                  -> -
+    v124 Imm(1000)                                        -> -
     v125 Call { target_pc=0, args=[v45, v49, v53, v57, v61, v65, v69, v73, v77, v81, v85, v89, v93, v97, v101, v105, v109, v113, v117, v121, v40, v124], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v126 Imm(0)                                           -> -
     v127 Imm(0)                                           -> x2

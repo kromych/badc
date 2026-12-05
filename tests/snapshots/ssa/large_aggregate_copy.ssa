@@ -22,7 +22,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1126
   block 1  start_pc=0
     v141 Imm(9000)                                        -> x1
     v142 BinopI { op=ge, lhs=v141, rhs_imm=64 }           -> x2
-    terminator Bz { cond=v142, target=b14, fall=b2 }
+    terminator Bz { cond=v142, target=b13, fall=b2 }
   block 2  start_pc=0
     v143 BinopI { op=and, lhs=v141, rhs_imm=-32 }         -> x0
     v144 LocalAddr(-1126)                                 -> x2
@@ -121,7 +121,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1126
     v26  Extend { value=v25, kind=I32, nsw }              -> -
     terminator Jmp(b8)
   block 8  start_pc=0
-    v15  Phi { incoming=[b14:v13, b7:v25, b6:v143], kind=I64 } -> x0
+    v15  Phi { incoming=[b13:v13, b7:v25, b6:v143], kind=I64 } -> x0
     v16  Extend { value=v15, kind=I32 }                   -> -
     v17  BinopI { op=lt, lhs=v15, rhs_imm=9000 }          -> x1 [cmp32]
     terminator Bz { cond=v17, target=b9, fall=b7 }
@@ -136,7 +136,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1126
     v34  Imm(0)                                           -> -
     v35  LoadLocal { off=-1126, disp=8192, kind=U8 }      -> x1
     v36  Imm(0)                                           -> -
-    v37  LoadLocal { off=-1126, disp=9000, kind=U32 }     -> -
+    v37  Imm(1234)                                        -> -
     v38  Imm(0)                                           -> -
     v39  Imm(0)                                           -> -
     v40  Imm(0)                                           -> -
@@ -225,16 +225,14 @@ fn ent_pc=0 n_params=0 variadic=false locals=1126
     v127 Imm(0)                                           -> -
     v128 Imm(0)                                           -> -
     v129 Imm(1234)                                        -> -
-    v130 Imm(0)                                           -> - [cmp32]
-    terminator Jmp(b13)
+    v130 Imm(0)                                           -> -
+    v131 Imm(0)                                           -> x0
+    v132 LifetimeEnd(0)                                   -> -
+    v133 LifetimeEnd(-1126)                               -> -
+    v134 LifetimeEnd(0)                                   -> -
+    v135 LifetimeEnd(0)                                   -> -
+    terminator Return(v131)
   block 13  start_pc=0
-    v136 Imm(0)                                           -> x0
-    v137 LifetimeEnd(0)                                   -> -
-    v138 LifetimeEnd(-1126)                               -> -
-    v139 LifetimeEnd(0)                                   -> -
-    v140 LifetimeEnd(0)                                   -> -
-    terminator Return(v136)
-  block 14  start_pc=0
     terminator Jmp(b8)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=main

@@ -26,14 +26,10 @@ Disassembly of section .text:
                	int3
 
 <write_all>:
-               	leaq	0x1(%rsi), %rax
-               	movq	%rax, (%rdi)
-               	leaq	0x2(%rsi), %rax
-               	movq	%rax, 0x8(%rdi)
-               	leaq	0x3(%rsi), %rax
-               	movq	%rax, 0x10(%rdi)
-               	leaq	0x4(%rsi), %rax
-               	movq	%rax, 0x18(%rdi)
+               	movq	$0xb, (%rdi)
+               	movq	$0xc, 0x8(%rdi)
+               	movq	$0xd, 0x10(%rdi)
+               	movq	$0xe, 0x18(%rdi)
                	retq
 
 <main>:

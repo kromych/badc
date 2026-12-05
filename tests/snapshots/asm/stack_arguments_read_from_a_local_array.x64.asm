@@ -135,8 +135,7 @@ Disassembly of section .text:
                	movq	0x118(%rsp), %r10
                	movq	%r10, 0x68(%rsp)
                	movq	%rax, 0x70(%rsp)
-               	movq	0x80(%rsp), %r10
-               	movq	%r10, 0x78(%rsp)
+               	movq	$0x3e8, 0x78(%rsp)      # imm = 0x3E8
                	movl	$0x15, %edi
                	movb	$0x0, %al
                	callq	<addr>
@@ -147,6 +146,7 @@ Disassembly of section .text:
                	imulq	%rcx, %rsi
                	addq	%rsi, %rdx
                	incq	%rcx
+               	nopl	(%rax)
                	cmpl	$0x14, %ecx
                	jl	<addr>
                	leaq	0x521c(%rdx), %rcx

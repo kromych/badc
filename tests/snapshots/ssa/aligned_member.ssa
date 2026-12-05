@@ -84,16 +84,14 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v64  Imm(-3)                                          -> -
     v65  StoreLocal { off=-20, disp=24, value=v64, kind=I64 } -> -
     v66  LocalAddr(-20)                                   -> -
-    v67  BinopI { op=add, lhs=v26, rhs_imm=16 }           -> -
-    v68  LoadLocal { off=-20, disp=16, kind=I64 }         -> -
+    v67  BinopI { op=add, lhs=v66, rhs_imm=16 }           -> -
+    v68  Imm(1234605616436508552)                         -> -
     v69  Imm(0)                                           -> -
     v70  Imm(0)                                           -> -
-    terminator Jmp(b8)
-  block 8  start_pc=0
     v71  LocalAddr(-20)                                   -> -
     v72  BinopI { op=add, lhs=v71, rhs_imm=16 }           -> -
     v73  BinopI { op=add, lhs=v71, rhs_imm=24 }           -> -
-    v74  Load { addr=v73, disp=0, kind=I64 }              -> -
+    v74  Imm(-3)                                          -> -
     v75  Imm(0)                                           -> -
     v76  Imm(0)                                           -> -
     v77  Imm(0)                                           -> -

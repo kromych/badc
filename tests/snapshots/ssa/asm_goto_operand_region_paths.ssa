@@ -164,9 +164,9 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     terminator Return(v36)
   block 14  start_pc=0
     v95  LocalAddr(-13)                                   -> -
-    v96  LoadLocal { off=-13, kind=I64 }                  -> -
+    v96  Imm(4)                                           -> -
     v97  Imm(4)                                           -> -
-    v98  InlineAsm { template="testl %0, %0; jnz %l0", ops=1, args=[v97] } -> -
+    v98  InlineAsm { template="testl %0, %0; jnz %l0", ops=1, args=[v15] } -> -
     terminator AsmGoto { table=4 }   [b15, b33]
   block 15  start_pc=0
     v99  LocalAddr(-13)                                   -> -

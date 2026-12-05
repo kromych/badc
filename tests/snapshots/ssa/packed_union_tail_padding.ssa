@@ -47,16 +47,14 @@ fn ent_pc=0 n_params=0 variadic=false locals=15
     v33  Imm(7)                                           -> -
     v34  StoreLocal { off=-8, disp=59, value=v33, kind=I8 } -> -
     v35  LocalAddr(-8)                                    -> -
-    v36  BinopI { op=add, lhs=v30, rhs_imm=59 }           -> -
-    v37  LoadLocal { off=-8, disp=59, kind=U8 }           -> -
+    v36  BinopI { op=add, lhs=v35, rhs_imm=59 }           -> -
+    v37  Imm(7)                                           -> -
     v38  Imm(0)                                           -> -
     v39  Imm(0)                                           -> -
-    v40  Imm(0)                                           -> - [cmp32]
-    terminator Jmp(b5)
-  block 5  start_pc=0
-    v49  LifetimeEnd(-8)                                  -> -
-    v50  Imm(0)                                           -> x0
-    terminator Return(v50)
+    v40  Imm(0)                                           -> -
+    v41  LifetimeEnd(-8)                                  -> -
+    v42  Imm(0)                                           -> x0
+    terminator Return(v42)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

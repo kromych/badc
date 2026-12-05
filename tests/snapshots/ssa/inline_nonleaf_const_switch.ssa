@@ -42,7 +42,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=3
     v36  Imm(287454020)                                   -> -
     v37  Imm(68)                                          -> -
     v38  StoreLocal { off=-1, value=v37, kind=I8 }        -> -
-    v39  LoadLocal { off=-3, kind=U32 }                   -> -
+    v39  Imm(287454020)                                   -> -
     v40  Imm(0)                                           -> -
     v41  LoadLocal { off=-2, kind=U32 }                   -> x0
     v42  BinopI { op=xor, lhs=v41, rhs_imm=13124 }        -> x0

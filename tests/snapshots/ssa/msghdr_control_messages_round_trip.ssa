@@ -633,7 +633,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=29
     v660 StoreLocal { off=-15, disp=40, value=v659, kind=I64 } -> -
     v661 LocalAddr(-15)                                   -> -
     v662 BinopI { op=add, lhs=v661, rhs_imm=40 }          -> -
-    v663 Load { addr=v662, disp=0, kind=I64 }             -> -
+    v663 Imm(48)                                          -> -
     v664 Imm(1)                                           -> -
     v665 LocalAddr(-15)                                   -> -
     v666 BinopI { op=add, lhs=v639, rhs_imm=32 }          -> -
@@ -718,7 +718,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=29
     v722 StoreLocal { off=-15, disp=40, value=v721, kind=I64 } -> -
     v723 LocalAddr(-15)                                   -> -
     v724 BinopI { op=add, lhs=v723, rhs_imm=40 }          -> -
-    v725 Load { addr=v724, disp=0, kind=I64 }             -> -
+    v725 Imm(15)                                          -> -
     v726 Imm(0)                                           -> -
     v727 Imm(0)                                           -> x0
     v728 LifetimeEnd(-15)                                 -> -
@@ -780,7 +780,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=29
     v454 StoreLocal { off=-15, disp=40, value=v453, kind=I64 } -> -
     v455 LocalAddr(-15)                                   -> -
     v456 BinopI { op=add, lhs=v455, rhs_imm=40 }          -> -
-    v457 Load { addr=v456, disp=0, kind=I64 }             -> -
+    v457 Imm(24)                                          -> -
     v458 Imm(1)                                           -> -
     v459 LocalAddr(-15)                                   -> -
     v460 BinopI { op=add, lhs=v409, rhs_imm=32 }          -> -

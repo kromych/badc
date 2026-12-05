@@ -96,7 +96,6 @@ Disassembly of section .text:
                	subq	$0x20, %rsp
                	pushq	%rbx
                	xorl	%edi, %edi
-               	movq	$0xf, 0x18(%rsp)
                	movq	%rdi, 0x18(%rsp)
                	movl	$0x5, %esi
                	leaq	0x18(%rsp), %rdx

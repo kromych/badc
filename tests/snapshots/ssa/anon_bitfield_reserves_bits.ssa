@@ -299,8 +299,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=2
     v293 Imm(0)                                           -> -
     v294 Imm(0)                                           -> -
     v295 LifetimeEnd(0)                                   -> -
-    v296 LocalAddr(-2)                                    -> x0
-    v297 Imm(0)                                           -> -
+    v296 LocalAddr(-2)                                    -> x1
+    v297 Imm(0)                                           -> x0
     v298 Imm(0)                                           -> -
     v299 Imm(0)                                           -> -
     v300 Imm(0)                                           -> -
@@ -343,7 +343,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=2
     v337 LocalAddr(-2)                                    -> -
     v338 BinopI { op=add, lhs=v296, rhs_imm=8 }           -> -
     v339 Imm(287454020)                                   -> -
-    v340 Imm(6153737367135073092)                         -> x1
+    v340 Imm(6153737367135073092)                         -> x2
     v341 LocalAddr(-2)                                    -> -
     v342 BinopI { op=add, lhs=v296, rhs_imm=8 }           -> -
     v343 Imm(4)                                           -> -
@@ -351,50 +351,44 @@ fn ent_pc=0 n_params=0 variadic=false locals=2
     v345 Imm(1432778632)                                  -> -
     v346 StoreLocal { off=-2, disp=8, value=v340, kind=I64 } -> -
     v347 LocalAddr(-2)                                    -> -
-    v348 LoadLocal { off=-2, kind=U32 }                   -> -
+    v348 Imm(1)                                           -> -
     v349 Imm(0)                                           -> -
     v350 Imm(0)                                           -> -
-    v351 Imm(0)                                           -> - [cmp32]
-    terminator Jmp(b1)
-  block 1  start_pc=0
-    v364 LocalAddr(-2)                                    -> -
-    v365 BinopI { op=add, lhs=v296, rhs_imm=8 }           -> -
+    v351 Imm(0)                                           -> -
+    v352 LocalAddr(-2)                                    -> -
+    v353 BinopI { op=add, lhs=v352, rhs_imm=8 }           -> -
+    v354 Imm(0)                                           -> -
+    v355 Imm(287454020)                                   -> -
+    v356 Imm(0)                                           -> -
+    v357 Imm(0)                                           -> -
+    v358 Imm(0)                                           -> -
+    v359 Imm(0)                                           -> -
+    v360 LocalAddr(-2)                                    -> -
+    v361 BinopI { op=add, lhs=v360, rhs_imm=8 }           -> -
+    v362 Imm(4)                                           -> -
+    v363 BinopI { op=add, lhs=v360, rhs_imm=12 }          -> -
+    v364 Imm(1432778632)                                  -> -
+    v365 Imm(0)                                           -> -
     v366 Imm(0)                                           -> -
-    v367 LoadLocal { off=-2, disp=8, kind=U32 }           -> -
+    v367 Imm(0)                                           -> -
     v368 Imm(0)                                           -> -
     v369 Imm(0)                                           -> -
-    v370 Imm(0)                                           -> - [cmp32]
-    v371 Imm(0)                                           -> -
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v372 LocalAddr(-2)                                    -> -
-    v373 BinopI { op=add, lhs=v296, rhs_imm=8 }           -> -
-    v374 Imm(4)                                           -> -
-    v375 BinopI { op=add, lhs=v296, rhs_imm=12 }          -> -
-    v376 LoadLocal { off=-2, disp=12, kind=U32 }          -> -
-    v377 Imm(0)                                           -> -
-    v378 Imm(0)                                           -> -
-    v379 Imm(0)                                           -> - [cmp32]
-    v380 Imm(0)                                           -> -
-    v381 Imm(0)                                           -> -
-    v382 Imm(0)                                           -> -
-    terminator Jmp(b3)
-  block 3  start_pc=0
-    v385 LocalAddr(-2)                                    -> -
-    v386 BinopI { op=add, lhs=v296, rhs_imm=8 }           -> x1
-    v387 Imm(0)                                           -> -
-    v388 LocalAddr(-2)                                    -> -
-    v389 Binop { op=sub, lhs=v386, rhs=v296 }             -> x1
-    v390 BinopI { op=ne, lhs=v389, rhs_imm=8 }            -> x0
-    terminator Bz { cond=v390, target=b5, fall=b4 }
-  block 4  start_pc=0
+    v370 Imm(0)                                           -> -
+    v371 LocalAddr(-2)                                    -> -
+    v372 BinopI { op=add, lhs=v296, rhs_imm=8 }           -> x2
+    v373 Imm(0)                                           -> -
+    v374 LocalAddr(-2)                                    -> -
+    v375 Binop { op=sub, lhs=v372, rhs=v296 }             -> x2
+    v376 BinopI { op=ne, lhs=v375, rhs_imm=8 }            -> x1
+    terminator Bz { cond=v376, target=b2, fall=b1 }
+  block 1  start_pc=0
     v391 Imm(24)                                          -> x0
     v392 LifetimeEnd(-2)                                  -> -
     terminator Return(v391)
-  block 5  start_pc=0
+  block 2  start_pc=0
     v393 LifetimeEnd(-2)                                  -> -
-    v394 Imm(0)                                           -> x0
-    terminator Return(v394)
+    v394 Imm(0)                                           -> -
+    terminator Return(v297)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

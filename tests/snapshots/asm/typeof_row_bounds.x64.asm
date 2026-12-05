@@ -40,12 +40,6 @@ Disassembly of section .text:
                	movq	%rax, 0x20(%rsp)
                	movabsq	$0x1700000016, %rax     # imm = 0x1700000016
                	movq	%rax, 0x28(%rsp)
-               	movl	0x10(%rsp), %eax
-               	cmpl	$0xa, %eax
-               	je	<addr>
-               	movl	$0x5, %eax
-               	addq	$0x38, %rsp
-               	retq
                	leaq	0x10(%rcx), %rax
                	subq	%rcx, %rax
                	movq	%rax, %rcx

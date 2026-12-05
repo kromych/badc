@@ -363,7 +363,7 @@ fn ent_pc=10 n_params=1 variadic=false locals=2
     v17  LocalAddr(-2)                                    -> -
     v18  LifetimeEnd(-2)                                  -> -
     v19  LoadLocal { off=-2, kind=I64 }                   -> x0
-    v20  LoadLocal { off=-2, disp=8, kind=U8 }            -> -
+    v20  Imm(3)                                           -> -
     v21  AggParts { desc=0, parts=[v19, v13], fp_mask=0x0 } -> -
     terminator Return(v21)
 ; --- SSA dump (ok=true) ent_pc=11 ---

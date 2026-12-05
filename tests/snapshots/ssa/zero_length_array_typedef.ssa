@@ -38,25 +38,23 @@ fn ent_pc=0 n_params=0 variadic=false locals=2
     v32  Imm(9)                                           -> -
     v33  StoreLocal { off=-2, disp=8, value=v32, kind=I64 } -> -
     v34  LocalAddr(-2)                                    -> -
-    v35  LoadLocal { off=-2, kind=I64 }                   -> -
+    v35  Imm(1234605616436508552)                         -> -
     v36  Imm(0)                                           -> -
-    terminator Jmp(b1)
+    v37  LocalAddr(-2)                                    -> -
+    v38  BinopI { op=add, lhs=v37, rhs_imm=8 }            -> -
+    v39  Imm(9)                                           -> -
+    v40  Imm(0)                                           -> -
+    v41  LocalAddr(-2)                                    -> -
+    v42  BinopI { op=add, lhs=v27, rhs_imm=8 }            -> x1
+    v43  LocalAddr(-2)                                    -> -
+    v44  Binop { op=sub, lhs=v42, rhs=v27 }               -> x1
+    v45  BinopI { op=ne, lhs=v44, rhs_imm=8 }             -> x0
+    terminator Bz { cond=v45, target=b2, fall=b1 }
   block 1  start_pc=0
-    v53  LocalAddr(-2)                                    -> -
-    v54  BinopI { op=add, lhs=v53, rhs_imm=8 }            -> -
-    v55  Load { addr=v54, disp=0, kind=I64 }              -> -
-    v56  Imm(0)                                           -> -
-    v57  LocalAddr(-2)                                    -> -
-    v58  BinopI { op=add, lhs=v27, rhs_imm=8 }            -> x1
-    v59  LocalAddr(-2)                                    -> -
-    v60  Binop { op=sub, lhs=v58, rhs=v27 }               -> x1
-    v61  BinopI { op=ne, lhs=v60, rhs_imm=8 }             -> x0
-    terminator Bz { cond=v61, target=b3, fall=b2 }
-  block 2  start_pc=0
     v64  Imm(23)                                          -> x0
     v65  LifetimeEnd(-2)                                  -> -
     terminator Return(v64)
-  block 3  start_pc=0
+  block 2  start_pc=0
     v66  Imm(0)                                           -> x0
     v67  LifetimeEnd(-2)                                  -> -
     terminator Return(v66)

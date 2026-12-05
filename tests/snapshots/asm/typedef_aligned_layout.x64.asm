@@ -81,24 +81,7 @@ Disassembly of section .text:
                	movl	$0x24, %eax
                	leave
                	retq
-               	movl	0x10(%rsp), %eax
-               	addq	$0x9, %rax
-               	movsbq	0x20(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movsbq	(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movsbq	0x30(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movl	0x40(%rsp), %ecx
-               	addq	%rcx, %rax
-               	movsbq	0x50(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movsbq	-0x8(%rbp), %rcx
-               	addq	%rcx, %rax
-               	movl	-0x7(%rbp), %ecx
-               	addq	%rcx, %rax
-               	subq	$0x9, %rax
-               	subq	$0x24, %rax
+               	xorl	%eax, %eax
                	leave
                	retq
 

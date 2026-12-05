@@ -15102,6 +15102,80 @@ fn constant_p_marker_folds_through_an_aggregate_returning_splice() {
     }
 }
 
+/// A local reached through its own address -- a one-word array and a
+/// scalar whose address an inline helper takes -- holds the constants
+/// stored into it, so `__builtin_constant_p` of a value read back answers
+/// 1: the `addr != 0` and `*addr` queries select the constant arm of a
+/// bit operation, and a count of the stored bits folds. A word loaded from
+/// a parameter keeps its query open and its call.
+#[test]
+fn constant_p_reads_constants_stored_through_a_local_address() {
+    use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "\
+        extern void not_folded(void) __attribute__((__error__(\"not folded\")));\n\
+        extern void runtime_word(void) __attribute__((__warning__(\"runtime\")));\n\
+        static inline int const_test(int nr, const unsigned long *p) { return (*p >> nr) & 1; }\n\
+        static inline int var_test(int nr, const volatile unsigned long *p) {\n\
+            int r; __asm__ volatile(\"\" : \"=r\"(r) : \"r\"(nr), \"r\"(p) : \"memory\"); return r;\n\
+        }\n\
+        static inline void const_flip(int nr, unsigned long *p) { *p ^= 1UL << nr; }\n\
+        static inline void var_flip(int nr, volatile unsigned long *p) {\n\
+            __asm__ volatile(\"\" : : \"r\"(nr), \"r\"(p) : \"memory\");\n\
+        }\n\
+        #define bitop(op, nr, addr) \\\n\
+            ((__builtin_constant_p(nr) && __builtin_constant_p((unsigned long)(addr) != 0UL) && \\\n\
+              (unsigned long)(addr) != 0UL && __builtin_constant_p(*(const unsigned long *)(addr))) \\\n\
+             ? const_##op(nr, addr) : var_##op(nr, addr))\n\
+        static inline void clear_all(unsigned long *p) { *p &= 0; }\n\
+        static inline void set_range(unsigned long *p, int s, int n) { *p |= ((1UL << n) - 1) << s; }\n\
+        static inline unsigned weight(unsigned long w) {\n\
+            return __builtin_constant_p(w) ? (unsigned)__builtin_popcountl(w) : 99;\n\
+        }\n\
+        int eval(void) {\n\
+            unsigned long map[1];\n\
+            unsigned long word = 0;\n\
+            int res;\n\
+            clear_all(map);\n\
+            if (!bitop(test, 7, map)) set_range(map, 5, 2);\n\
+            res = weight(map[0] & 0xfffff);\n\
+            if (!__builtin_constant_p(res) || res != 2) not_folded();\n\
+            bitop(flip, 31, &word);\n\
+            word >>= 11;\n\
+            res = !bitop(test, 18, &word);\n\
+            if (!__builtin_constant_p(res) || !res) not_folded();\n\
+            return res;\n\
+        }\n\
+        int eval_rt(unsigned long seed) {\n\
+            unsigned long word = seed;\n\
+            int res = !bitop(test, 18, &word);\n\
+            if (!__builtin_constant_p(res)) runtime_word();\n\
+            return res;\n\
+        }\n";
+    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        let prog = crate::Compiler::with_options(
+            alloc::string::String::from(SRC),
+            target,
+            CompileOptions::default().with_no_entry_point(true),
+        )
+        .compile()
+        .unwrap_or_else(|e| panic!("compile for {target:?}: {e}"));
+        let opt = emit_native_with_options(
+            &prog,
+            target,
+            NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..NativeOptions::new().with_optimize()
+            },
+        )
+        .unwrap_or_else(|e| panic!("emit -O for {target:?}: {e}"));
+        let syms = elf_symbol_shndx(&opt);
+        assert!(
+            syms.iter().any(|(n, _)| n == "runtime_word"),
+            "{target:?}: a word loaded from a parameter keeps its query open"
+        );
+    }
+}
+
 /// A local whose address escapes keeps its frame slot, so every read of
 /// it is a reload. What the body last stored into that slot still bounds
 /// the reload, which is what decides the signedness tag a type-checked

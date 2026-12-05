@@ -136,7 +136,7 @@ Disassembly of section .text:
                	ldur	x16, [x29, #-0x8]
                	str	x16, [sp, #0x58]
                	str	x0, [sp, #0x60]
-               	ldur	x16, [x29, #-0xa0]
+               	mov	x16, #0x3e8             // =1000
                	str	x16, [sp, #0x68]
                	mov	x0, #0x15               // =21
                	bl	<addr>

@@ -79,10 +79,6 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x18, %rsp
-               	movl	$0xffffffff, 0x8(%rsp)  # imm = 0xFFFFFFFF
-               	movl	$0x0, 0x8(%rsp)
-               	movl	$0x1, 0x8(%rsp)
-               	movl	$0x1, 0x8(%rsp)
                	movl	$0x4, 0x8(%rsp)
                	leaq	0x8(%rsp), %rdi
                	callq	<addr>

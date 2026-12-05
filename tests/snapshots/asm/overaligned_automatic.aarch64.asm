@@ -43,9 +43,6 @@ Disassembly of section .text:
                	str	x2, [sp, #0x40]
                	mov	x2, #0x2c               // =44
                	str	w2, [sp, #0x80]
-               	ldrsw	x2, [sp, #0x6c]
-               	cmp	w2, #0x16
-               	b.ne	<addr>
                	orr	x0, x0, x1
                	cbz	x0, <addr>
                	mov	x0, #0x3                // =3
@@ -53,10 +50,6 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
-               	mov	sp, x29
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x2                // =2
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret

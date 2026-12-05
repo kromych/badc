@@ -24,7 +24,7 @@
 //! A PE image that loads the user-mode C runtime also links kernel32.dll
 //! by default, as link.exe does through the C runtime library's
 //! `/DEFAULTLIB:kernel32.lib`; a name no other input resolves is looked up
-//! in its export list ([`super::kernel32`]), which no bundled header's
+//! in its description ([`super::system_dlls`]), which no bundled header's
 //! bindings cover in full.
 
 #![cfg(feature = "std")]
@@ -55,6 +55,8 @@ fn c_library_dylib(target: Target) -> &'static str {
 /// The `#pragma dylib` name and the DLL of the UCRT, which the bundled
 /// headers bind what msvcrt.dll lacks to.
 const UCRT_DYLIB: &str = "ucrtbase";
+/// The DLL a PE image loading the user-mode C runtime links by default.
+const DEFAULT_DLL: &str = "kernel32.dll";
 const UCRT_DLL: &str = "ucrtbase.dll";
 
 fn target_machine(target: Target) -> NativeMachine {
@@ -72,8 +74,11 @@ pub struct TargetCLibrary {
     dylib: &'static str,
     lib: SharedLibrary,
     /// kernel32.dll, whose functions a PE image loading the user-mode C
-    /// runtime takes by default ([`super::kernel32`]); `None` elsewhere.
+    /// runtime takes by default, with the exports admitted so far, and its
+    /// description, read on the first name the headers do not bind;
+    /// `None` elsewhere.
     default_dll: Option<SharedLibrary>,
+    default_dll_exports: Option<SharedLibrary>,
     /// ucrtbase.dll on PE: the names the bundled headers bind to it, which
     /// msvcrt.dll lacks, such as the entry points the UCRT's own headers
     /// call. `None` elsewhere.
@@ -88,23 +93,7 @@ pub struct TargetCLibrary {
 
 /// A library with no export admitted yet.
 fn no_exports(soname: &str, target: Target) -> SharedLibrary {
-    SharedLibrary {
-        soname: soname.to_string(),
-        machine: target_machine(target),
-        exports: BTreeSet::new(),
-        slot_exports: Default::default(),
-        data_exports: BTreeSet::new(),
-        tls_exports: BTreeSet::new(),
-        object_sizes: Default::default(),
-        export_symbols: BTreeMap::new(),
-        export_versions: BTreeMap::new(),
-        from_image: false,
-        main_executable: false,
-        export_ordinals: Default::default(),
-        export_hints: Default::default(),
-        references: Default::default(),
-        protected_exports: Default::default(),
-    }
+    SharedLibrary::described(soname.to_string(), target_machine(target))
 }
 
 impl TargetCLibrary {
@@ -114,7 +103,8 @@ impl TargetCLibrary {
             target,
             dylib: c_library_dylib(target),
             lib: no_exports("", target),
-            default_dll: pe.then(|| no_exports(super::kernel32::DLL, target)),
+            default_dll: pe.then(|| no_exports(DEFAULT_DLL, target)),
+            default_dll_exports: None,
             ucrt: pe.then(|| no_exports(UCRT_DLL, target)),
             scanned: BTreeSet::new(),
             data_headers: BTreeMap::new(),
@@ -149,13 +139,20 @@ impl TargetCLibrary {
                 return true;
             }
         }
-        if let Some(dll) = self.default_dll.as_mut()
-            && super::kernel32::exports(self.target.is_x86_64(), name)
-        {
-            dll.exports.insert(name.to_string());
-            return true;
+        let Some(dll) = self.default_dll.as_mut() else {
+            return false;
+        };
+        let machine = target_machine(self.target);
+        let all = (self.default_dll_exports)
+            .get_or_insert_with(|| super::system_dlls::system_dll(DEFAULT_DLL, machine).unwrap());
+        if !all.exports.contains(name) {
+            return false;
         }
-        false
+        if all.data_exports.contains(name) {
+            dll.data_exports.insert(name.to_string());
+        }
+        dll.exports.insert(name.to_string());
+        true
     }
 
     /// The symbol an admitted `name` is exported as where that is another

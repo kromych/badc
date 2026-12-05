@@ -675,6 +675,18 @@ impl Inputs {
                     }
                 }
                 None if !cli.freestanding && c_library_part(&name, cli.target) => {}
+                // A Windows system DLL badc describes needs no file: on a host
+                // without the Windows SDK, `-luser32` is its description.
+                None if !in_process
+                    && let Some(lib) = (cli.target.binary_format() == badc::BinaryFormat::Pe)
+                        .then(|| badc::system_dll(&name, target_machine(cli.target)))
+                        .flatten() =>
+                {
+                    self.shared_lib_paths.push(lib.soname.clone());
+                    self.shared_libs.push(lib);
+                    self.ordered
+                        .push(LinkInput::Shared(self.shared_libs.len() - 1));
+                }
                 None => {
                     let spellings: Vec<String> = if let Some(file) = name.strip_prefix(':') {
                         vec![file.to_string()]

@@ -1,0 +1,16 @@
+; The exports of ntdll.dll on Windows 10.0.26300.10075 x64 and 10.0.26300.9974 arm64 that only x64 has (scripts/gen_dll_defs.py).
+LIBRARY "ntdll.dll"
+EXPORTS
+    RtlCaptureContext2
+    RtlCreateUserFiberShadowStack
+    RtlFreeUserFiberShadowStack
+    RtlIsEcCode
+    RtlRaiseExceptionForReturnAddressHijack
+    RtlRaiseNoncontinuableException
+    RtlXRestore
+    RtlXSave
+    RtlpWow64CtxFromAmd64
+    RtlpWow64GetContextOnAmd64
+    RtlpWow64SetContextOnAmd64
+    __misaligned_access
+    _setjmp

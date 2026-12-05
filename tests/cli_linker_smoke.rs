@@ -6526,6 +6526,59 @@ fn an_image_relative_field_naming_an_import_takes_its_stub() {
     }
 }
 
+/// `-l<name>` naming a Windows system DLL badc describes resolves with no
+/// import library or DLL on the search path: each name the program declares
+/// itself is imported from the named DLL that exports it, and a name none of
+/// them exports stays undefined.
+#[test]
+fn a_system_dll_resolves_without_a_file() {
+    for target in ["windows-x64", "windows-arm64"] {
+        let dir = tempdir(&format!("system-dll-{target}"));
+        let src = write_source(
+            &dir,
+            "prog.c",
+            "char *CharUpperA(char *);\nvoid *GetStockObject(int);\n\
+             unsigned short htons(unsigned short);\n\
+             int main(void) { char s[] = \"a\"; CharUpperA(s);\n\
+             return GetStockObject(0) != 0 && htons(1) == 256; }\n",
+        );
+        let image = dir.join("prog.exe");
+        let link = |libs: &[&str]| {
+            (Command::new(badc())
+                .arg(format!("--target={target}"))
+                .arg(&src))
+            .args(libs)
+            .arg("-o")
+            .arg(&image)
+            .output()
+            .expect("run badc")
+        };
+        let out = link(&["-luser32", "-lGDI32", "-lws2_32"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{target}: {err}");
+        let imports: Vec<(String, String)> = pe_imports(&std::fs::read(&image).unwrap())
+            .into_iter()
+            .map(|(dll, name)| (dll.to_lowercase(), name))
+            .collect();
+        for (dll, name) in [
+            ("user32.dll", "CharUpperA"),
+            ("gdi32.dll", "GetStockObject"),
+            ("ws2_32.dll", "htons"),
+        ] {
+            assert!(
+                imports.contains(&(dll.into(), name.into())),
+                "{target}: {imports:?}"
+            );
+        }
+        let out = link(&["-luser32", "-lgdi32"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("`htons`"),
+            "{target}: {err}"
+        );
+    }
+}
+
 /// A kernel-mode (native-subsystem) image takes the language handler, and
 /// the rest of the C runtime it calls, from ntoskrnl.exe.
 /// A driver takes the C runtime it imports, `__C_specific_handler` among it,

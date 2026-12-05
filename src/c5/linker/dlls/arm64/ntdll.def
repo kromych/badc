@@ -1,0 +1,9 @@
+; The exports of ntdll.dll on Windows 10.0.26300.10075 x64 and 10.0.26300.9974 arm64 that only arm64 has (scripts/gen_dll_defs.py).
+LIBRARY "ntdll.dll"
+EXPORTS
+    KiUserCallbackDispatcherReturn
+    RtlFillMemoryUlong
+    RtlFillMemoryUlonglong
+    RtlUlongByteSwap
+    RtlUlonglongByteSwap
+    RtlUshortByteSwap

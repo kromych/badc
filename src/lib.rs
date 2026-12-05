@@ -197,7 +197,7 @@ pub use c5::{
     parse_mach_o_loader, parse_native_elf, parse_native_mach_o, parse_native_object,
     parse_native_object_for, parse_pe_dll, parse_shared_library, parse_tbd, parse_z_keyword,
     pe_link_supplies_tls_support, read_archive_at, read_indexed_archive_at, render_link_map,
-    resolve_exec_stack, run_ld, script_unreadable, traditional_imports, write_executable_elf64,
-    write_import_library, write_native_image_and_pdb, write_native_image_from_merged,
-    write_native_image_from_merged_ex,
+    resolve_exec_stack, run_ld, script_unreadable, system_dll, traditional_imports,
+    write_executable_elf64, write_import_library, write_native_image_and_pdb,
+    write_native_image_from_merged, write_native_image_from_merged_ex,
 };

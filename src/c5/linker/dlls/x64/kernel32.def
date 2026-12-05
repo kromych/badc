@@ -1,0 +1,9 @@
+; The exports of kernel32.dll on Windows 10.0.26300.10075 x64 and 10.0.26300.9974 arm64 that only x64 has (scripts/gen_dll_defs.py).
+LIBRARY "kernel32.dll"
+EXPORTS
+    RtlIsEcCode
+    RtlRaiseException
+    __C_specific_handler
+    __chkstk
+    __misaligned_access
+    _local_unwind

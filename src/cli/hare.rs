@@ -316,13 +316,14 @@ fn write_typedefs(path: Option<&Path>, td: &str) -> Result<(), String> {
 }
 
 fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), String> {
-    let needs_pe_link = matches!(cli.mode, HareMode::Executable)
-        && matches!(cli.target, Target::WindowsX64 | Target::WindowsAarch64);
+    // An executable links through badc's C driver, as `--hare build` links a
+    // program without Hare's runtime: the startup code and the target's C
+    // library, which the runtime fallback and `@symbol` declarations call.
+    let links = matches!(cli.mode, HareMode::Executable);
     let (output_kind, listing) = match cli.mode {
         HareMode::Object => (OutputKind::Relocatable, false),
         HareMode::Listing => (OutputKind::Relocatable, true),
-        HareMode::Executable if needs_pe_link => (OutputKind::Relocatable, false),
-        HareMode::Executable => (OutputKind::Executable, false),
+        HareMode::Executable => (OutputKind::Relocatable, false),
         _ => unreachable!(),
     };
     // The runtime's `debug` module walks the call chain by the frame
@@ -349,13 +350,13 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
         match cli.mode {
             HareMode::Object => first.with_extension("o"),
             HareMode::Listing => first.with_extension("s"),
-            HareMode::Executable if needs_pe_link => PathBuf::from("a.exe"),
+            HareMode::Executable if cli.target.is_windows() => PathBuf::from("a.exe"),
             HareMode::Executable => PathBuf::from("a.out"),
             _ => unreachable!(),
         }
     });
-    if needs_pe_link {
-        let work_dir = hare_build::make_temp_dir("badc-hare-pe")?;
+    if links {
+        let work_dir = hare_build::make_temp_dir("badc-hare-link")?;
         let tmp_obj = work_dir.join("out.o");
         let res = (|| -> Result<(), String> {
             std::fs::write(&tmp_obj, &emitted.image)
@@ -380,9 +381,6 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
     }
     std::fs::write(&out_path, payload)
         .map_err(|e| format!("failed to write '{}': {e}", out_path.display()))?;
-    if matches!(cli.mode, HareMode::Executable) {
-        hare_build::mark_executable(&out_path);
-    }
     Ok(())
 }
 
@@ -440,6 +438,12 @@ pub(crate) fn run(args: &[String]) -> i32 {
     ) {
         opts.emit_native_init_funcs = true;
     }
+    // A run resolves the fallback's C calls through the host's C library, an
+    // executable through the target's.
+    opts.runtime_fallback = matches!(
+        cli.mode,
+        HareMode::Vm | HareMode::Jit | HareMode::Executable
+    );
 
     if matches!(cli.mode, HareMode::CheckOnly) {
         return match parse_and_check(&refs, opts) {

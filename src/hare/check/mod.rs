@@ -41,6 +41,10 @@ pub struct CheckOptions {
     /// Optional `-M <path>` module path prefix stripped from input file paths in diagnostics
     /// and embedded `rt.abort` / `rt.fixedabort` source paths.
     pub mod_path: Option<String>,
+    /// The module is the whole program, linked without Hare's `rt`: [`crate::hare::compile`]
+    /// joins [`crate::hare::runtime_fallback_source`] for the `rt.abort_fixed` and `rt.abort`
+    /// the module does not define.
+    pub runtime_fallback: bool,
 }
 
 impl CheckOptions {
@@ -57,6 +61,7 @@ impl CheckOptions {
             emit_native_init_funcs: !matches!(target, Target::LinuxX64 | Target::LinuxAarch64),
             strict_const: false,
             mod_path: None,
+            runtime_fallback: false,
         }
     }
 }

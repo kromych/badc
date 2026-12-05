@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use badc::hare::ast::Subunit;
-use badc::hare::hir::{FixedAbort, SymKind};
+use badc::hare::hir::SymKind;
 use badc::hare::lower::lower_unit;
 use badc::hare::parse::Parser;
 use badc::hare::{CheckOptions, parse_and_check};
@@ -1055,61 +1055,8 @@ fn emit_rt_abort_fallback(
     has_rt_abort_fixed: bool,
     has_rt_abort: bool,
 ) -> Result<PathBuf, String> {
-    // Without the Hare runtime the C library reports the abort: the message
-    // goes to standard error in the runtime's form, then `abort` ends the
-    // process.
-    let (write_sym, count_ty) = if cli.target.is_windows() {
-        ("_write", "uint")
-    } else {
-        ("write", "size")
-    };
-    let reasons: Vec<String> = FixedAbort::ALL
-        .iter()
-        .map(|r| format!("\"{}\"", r.message()))
-        .collect();
-    let mut rt_stub = format!(
-        "@symbol(\"abort\") fn __badc_c_abort() never;\n\
-         @symbol(\"{write_sym}\") fn __badc_c_write(fd: int, buf: *opaque, n: {count_ty}) int;\n\
-         fn __badc_put(s: str) void = {{\n\
-             __badc_c_write(2, *(&s: **opaque), len(s): {count_ty});\n\
-         }};\n\
-         fn __badc_put_u64(v: u64) void = {{\n\
-             if (v >= 10) __badc_put_u64(v / 10);\n\
-             let d = 48u8 + (v % 10): u8;\n\
-             __badc_c_write(2, &d, 1);\n\
-         }};\n\
-         fn __badc_report(p: *str, l: u64, c: u64, msg: str) never = {{\n\
-             __badc_put(\"Abort: \");\n\
-             __badc_put(*p);\n\
-             __badc_put(\":\");\n\
-             __badc_put_u64(l);\n\
-             __badc_put(\":\");\n\
-             __badc_put_u64(c);\n\
-             __badc_put(\": \");\n\
-             __badc_put(msg);\n\
-             __badc_put(\"\\n\");\n\
-             __badc_c_abort();\n\
-         }};\n\
-         const __badc_reasons: [_]str = [{}];\n",
-        reasons.join(", ")
-    );
-    if !has_rt_abort_fixed {
-        rt_stub.push_str(
-            "export @symbol(\"rt.abort_fixed\") fn __badc_rt_abort_fixed(\
-                 p: *str, l: u64, c: u64, r: u64) never = {\n\
-                 const msg = if (r < len(__badc_reasons): u64) __badc_reasons[r: size] else \"abort\";\n\
-                 __badc_report(p, l, c, msg);\n\
-             };\n",
-        );
-    }
-    if !has_rt_abort {
-        rt_stub.push_str(
-            "export @symbol(\"rt.abort\") fn __badc_rt_abort(\
-                 p: *str, l: u64, c: u64, msg: str) never = {\n\
-                 __badc_report(p, l, c, msg);\n\
-             };\n",
-        );
-    }
+    let rt_stub =
+        badc::hare::runtime_fallback_source(cli.target, !has_rt_abort_fixed, !has_rt_abort);
     let stub_o = work_dir.join("998_rt_fallback.o");
     compile_hare_module(
         &[],

@@ -1,7 +1,7 @@
 //! CLI end-to-end tests for `badc --hare`, `badc --hare build|run|test`, and direct `.ha` inputs.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 fn badc_bin() -> PathBuf {
@@ -894,6 +894,70 @@ fn cli_hare_fallback_abort_writes_its_message() {
         assert!(
             err.starts_with("Abort: ") && err.contains(want),
             "{name}: {err}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A single module run under `--interp` or `--jit`, or built as an
+/// executable, has no Hare runtime: a bounds-checked access links against
+/// the library's fallback, which reports an out-of-bounds index in the
+/// runtime's form and aborts.
+#[test]
+fn cli_hare_without_the_runtime_reports_an_abort() {
+    let dir = temp_dir("run_fallback");
+    let body = |i: u32| {
+        format!(
+            "export fn main() void = {{\n\tlet a: [3]int = [1, 2, 3];\n\tlet i = {i}z;\n\ta[i] = 5;\n}};\n"
+        )
+    };
+    let (good, bad) = (dir.join("good.ha"), dir.join("bad.ha"));
+    std::fs::write(&good, body(1)).unwrap();
+    std::fs::write(&bad, body(7)).unwrap();
+    for mode in ["--interp", "--jit"] {
+        let run = |path: &Path| {
+            Command::new(badc_bin())
+                .args(["--hare", mode])
+                .arg(path)
+                .output()
+                .expect("run")
+        };
+        let ok = run(&good);
+        assert!(
+            ok.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        let out = run(&bad);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{mode}: {err}");
+        assert!(
+            err.starts_with("Abort: ") && err.contains(":4:3: slice or array access out of bounds"),
+            "{mode}: {err}"
+        );
+    }
+    // An executable links the target's C library, which the fallback calls.
+    for (src, ok) in [(&good, true), (&bad, false)] {
+        let exe = src.with_extension("exe");
+        let build = Command::new(badc_bin())
+            .arg("--hare")
+            .arg(src)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("build");
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&exe).output().expect("run");
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.success(), ok, "{err}");
+        assert_eq!(
+            err.contains(":4:3: slice or array access out of bounds"),
+            !ok,
+            "{err}"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);

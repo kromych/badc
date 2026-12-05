@@ -9,9 +9,9 @@ Disassembly of section .text:
 
 <get_f>:
                	adrp	x0, <addr>
-		R_AARCH64_ADR_GOT_PAGE	wf
-               	ldr	x0, [x0]
-		R_AARCH64_LD64_GOT_LO12_NC	wf
+		R_AARCH64_ADR_PREL_PG_HI21	wf
+               	add	x0, x0, #0x0
+		R_AARCH64_ADD_ABS_LO12_NC	wf
                	ret
 
 <main>:
@@ -19,9 +19,9 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	adrp	x0, <addr>
-		R_AARCH64_ADR_GOT_PAGE	wobj
-               	ldr	x0, [x0]
-		R_AARCH64_LD64_GOT_LO12_NC	wobj
+		R_AARCH64_ADR_PREL_PG_HI21	wobj
+               	add	x0, x0, #0x0
+		R_AARCH64_ADD_ABS_LO12_NC	wobj
                	ldr	x0, [x0]
                	adrp	x1, <addr>
 		R_AARCH64_ADR_PREL_PG_HI21	.data+0x20
@@ -36,9 +36,9 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	adrp	x0, <addr>
-		R_AARCH64_ADR_GOT_PAGE	ws
-               	ldr	x0, [x0]
-		R_AARCH64_LD64_GOT_LO12_NC	ws
+		R_AARCH64_ADR_PREL_PG_HI21	ws
+               	add	x0, x0, #0x0
+		R_AARCH64_ADD_ABS_LO12_NC	ws
                	ldr	x0, [x0, #0x8]
                	cmp	x0, #0x2
                	b.eq	<addr>

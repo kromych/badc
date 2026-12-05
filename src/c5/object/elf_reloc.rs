@@ -2061,6 +2061,15 @@ impl<'a> RelocWriter<'a> {
         match self.machine {
             Machine::X86_64 if self.kernel_abs => ExternAddrForm::Abs32,
             Machine::X86_64 => ExternAddrForm::Got,
+            // A definition here that no other component preempts has a link-time
+            // address whichever definition the link keeps, weak or not.
+            Machine::Aarch64
+                if !self.program.interposable_refs
+                    && (self.unit_defines(name)
+                        || self.names.asm_defined_labels.contains(name)) =>
+            {
+                ExternAddrForm::Direct
+            }
             Machine::Aarch64 if self.names.weak_names.contains(name) => ExternAddrForm::Got,
             // A position-independent ELF object reaches a name that may bind
             // elsewhere through its GOT slot, the form any AAELF64 link takes

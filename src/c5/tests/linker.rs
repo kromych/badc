@@ -15205,6 +15205,58 @@ fn weak_extern_data_ref_is_got_pair_aarch64() {
     assert!(relocs.iter().any(|r| r.rtype == 312));
 }
 
+/// A weak definition has a link-time address whichever definition the link
+/// keeps, so a position-dependent or PIE unit takes it with the page pair;
+/// a shared-object unit, where another component may preempt it, through
+/// the GOT. A weak name the unit does not define stays on the GOT.
+#[test]
+fn an_aarch64_weak_definition_binds_through_the_page_pair() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::object::elf_reloc_types::{
+        R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_GOT_PAGE, R_AARCH64_ADR_PREL_PG_HI21,
+        R_AARCH64_LD64_GOT_LO12_NC,
+    };
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let src = "__attribute__((weak)) int wdef;\n__attribute__((weak)) int wini = 3;\n\
+               extern __attribute__((weak)) int wund;\n\
+               int *f(void) { return &wdef; }\nint *g(void) { return &wini; }\n\
+               int *h(void) { return &wund; }\n";
+    let forms = |name: &str, pic: bool, pie: bool| -> alloc::collections::BTreeSet<u32> {
+        let options = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.to_string(), Target::LinuxAarch64, options)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            pic,
+            pie,
+            pic_link: pic,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, Target::LinuxAarch64, opts).expect("emit");
+        let obj = parse_native_elf(&bytes).expect("parse");
+        (obj.text_relocs.iter())
+            .filter(|r| obj.symbols[r.sym_idx].name == name)
+            .map(|r| r.rtype)
+            .collect()
+    };
+    let got = [R_AARCH64_ADR_GOT_PAGE, R_AARCH64_LD64_GOT_LO12_NC].into();
+    let pair = [R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_ADD_ABS_LO12_NC].into();
+    for name in ["wdef", "wini"] {
+        assert_eq!(
+            forms(name, false, false),
+            pair,
+            "{name}, position-dependent"
+        );
+        assert_eq!(forms(name, true, true), pair, "{name}, PIE");
+        assert_eq!(forms(name, true, false), got, "{name}, PIC");
+    }
+    for (pic, pie) in [(false, false), (true, true), (true, false)] {
+        assert_eq!(forms("wund", pic, pie), got, "wund, pic {pic} pie {pie}");
+    }
+}
+
 /// A position-independent aarch64 ELF object reaches a name that may bind
 /// elsewhere through its GOT slot, the AAELF64 pair GNU ld requires in a
 /// shared object; a position-dependent one, and a Mach-O

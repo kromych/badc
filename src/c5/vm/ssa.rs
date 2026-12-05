@@ -3679,7 +3679,31 @@ impl<'a> Varargs<'a> {
 /// caller to hand to `host.write`. An unrecognized conversion
 /// emits its spec text verbatim without consuming an argument
 /// (undefined per 7.19.6.1p9).
-fn format_printf(fmt: &[u8], mut args: Varargs<'_>, mem: &mut Memory) -> Result<Vec<u8>, C5Error> {
+/// A conversion's width or precision written as digits, saturated past
+/// `INT_MAX`, which no count of characters `printf` returns can reach.
+fn printf_field(fmt: &[u8], i: &mut usize) -> usize {
+    let mut v = 0usize;
+    while let Some(d) = fmt.get(*i).filter(|d| d.is_ascii_digit()) {
+        v = v
+            .saturating_mul(10)
+            .saturating_add((d - b'0') as usize)
+            .min(PRINTF_LIMIT + 1);
+        *i += 1;
+    }
+    v
+}
+
+/// The most characters a `printf` call can produce: it returns their count
+/// as an `int` (C17 7.21.6.1p14), and fails with `EOVERFLOW` past it (POSIX).
+const PRINTF_LIMIT: usize = i32::MAX as usize;
+
+/// The output of `fmt` over `args`, or `None` when its length, or a width or
+/// precision of one of its conversions, is past [`PRINTF_LIMIT`].
+fn format_printf(
+    fmt: &[u8],
+    mut args: Varargs<'_>,
+    mem: &mut Memory,
+) -> Result<Option<Vec<u8>>, C5Error> {
     let mut out: Vec<u8> = Vec::new();
     let mut i = 0usize;
     while i < fmt.len() {
@@ -3720,11 +3744,8 @@ fn format_printf(fmt: &[u8], mut args: Varargs<'_>, mem: &mut Memory) -> Result<
             let w = args.next(mem)? as i32;
             s.width = Some(w.unsigned_abs() as usize);
             s.minus |= w < 0;
-        } else {
-            while let Some(d) = fmt.get(i).filter(|d| d.is_ascii_digit()) {
-                s.width = Some(s.width.unwrap_or(0) * 10 + (d - b'0') as usize);
-                i += 1;
-            }
+        } else if fmt.get(i).is_some_and(u8::is_ascii_digit) {
+            s.width = Some(printf_field(fmt, &mut i));
         }
         if fmt.get(i) == Some(&b'.') {
             i += 1;
@@ -3734,12 +3755,11 @@ fn format_printf(fmt: &[u8], mut args: Varargs<'_>, mem: &mut Memory) -> Result<
                 let p = args.next(mem)? as i32;
                 s.precision = (p >= 0).then_some(p as usize);
             } else {
-                s.precision = Some(0);
-                while let Some(d) = fmt.get(i).filter(|d| d.is_ascii_digit()) {
-                    s.precision = Some(s.precision.unwrap_or(0) * 10 + (d - b'0') as usize);
-                    i += 1;
-                }
+                s.precision = Some(printf_field(fmt, &mut i));
             }
+        }
+        if s.width.max(s.precision).is_some_and(|n| n > PRINTF_LIMIT) {
+            return Ok(None);
         }
         match fmt.get(i) {
             Some(b'h') => {
@@ -3905,7 +3925,7 @@ fn format_printf(fmt: &[u8], mut args: Varargs<'_>, mem: &mut Memory) -> Result<
             }
         }
     }
-    Ok(out)
+    Ok((out.len() <= PRINTF_LIMIT).then_some(out))
 }
 
 /// Pad `body` to the spec's field width (7.19.6.1p5): spaces on
@@ -6475,20 +6495,43 @@ mod tests {
         // those two raw bytes, not the 4-byte Latin-1 -> UTF-8 re-encoding
         // the old path produced.
         let mut mem = Memory::with_stdio(b"\xC3\xA9\x00", crate::c5::codegen::Target::LinuxX64);
-        let out = format_printf(b"%s", Varargs::values(&[0]), &mut mem).expect("format");
+        let out = format_printf(b"%s", Varargs::values(&[0]), &mut mem)
+            .expect("format")
+            .expect("fits");
         assert_eq!(out, alloc::vec![0xC3u8, 0xA9]);
     }
 
     #[test]
     fn printf_char_preserves_high_byte() {
         let mut mem = Memory::with_stdio(b"\x00", crate::c5::codegen::Target::LinuxX64);
-        let out = format_printf(b"%c", Varargs::values(&[0x80]), &mut mem).expect("format");
+        let out = format_printf(b"%c", Varargs::values(&[0x80]), &mut mem)
+            .expect("format")
+            .expect("fits");
         assert_eq!(out, alloc::vec![0x80u8]);
+    }
+
+    /// A width or precision past `INT_MAX`, written or taken from `*`, leaves
+    /// a count `printf` cannot return (C17 7.21.6.1p14); a run of digits past
+    /// `usize` reads as one, not as an arithmetic overflow.
+    #[test]
+    fn a_printf_field_past_int_max_has_no_output() {
+        let mut mem = Memory::with_stdio(b"\x00", crate::c5::codegen::Target::LinuxX64);
+        let mut run = |fmt: &[u8], args: &[i64]| {
+            format_printf(fmt, Varargs::values(args), &mut mem).expect("format")
+        };
+        assert_eq!(run(b"%99999999999999999999999d", &[1]), None);
+        assert_eq!(run(b"%2147483648d", &[1]), None);
+        assert_eq!(run(b"%.2147483648d", &[1]), None);
+        assert_eq!(run(b"%*d", &[i64::from(i32::MIN), 1]), None);
+        assert_eq!(run(b"%.2147483647s", &[0]), Some(alloc::vec![]));
+        assert_eq!(run(b"%5d", &[1]), Some(b"    1".to_vec()));
     }
 
     fn fmt1(fmt: &[u8], args: &[i64]) -> alloc::string::String {
         let mut mem = Memory::with_stdio(b"abcdef\x00", crate::c5::codegen::Target::LinuxX64);
-        let out = format_printf(fmt, Varargs::values(args), &mut mem).expect("format");
+        let out = format_printf(fmt, Varargs::values(args), &mut mem)
+            .expect("format")
+            .expect("fits");
         alloc::string::String::from_utf8(out).expect("utf8")
     }
 
@@ -6550,7 +6593,9 @@ mod tests {
 
     fn fmt_on(target: crate::c5::codegen::Target, data: &[u8], fmt: &[u8], args: &[i64]) -> String {
         let mut mem = Memory::with_stdio(data, target);
-        let out = format_printf(fmt, Varargs::values(args), &mut mem).expect("format");
+        let out = format_printf(fmt, Varargs::values(args), &mut mem)
+            .expect("format")
+            .expect("fits");
         String::from_utf8(out).expect("utf8")
     }
 
@@ -6633,7 +6678,9 @@ mod tests {
     fn printf_percent_n_stores_count() {
         // C99 7.19.6.1p8: %n stores the bytes written so far.
         let mut mem = Memory::with_stdio(&[0u8; 16], crate::c5::codegen::Target::LinuxX64);
-        let out = format_printf(b"abc%nd", Varargs::values(&[8]), &mut mem).expect("format");
+        let out = format_printf(b"abc%nd", Varargs::values(&[8]), &mut mem)
+            .expect("format")
+            .expect("fits");
         assert_eq!(out, b"abcd".to_vec());
         assert_eq!(load_from_memory(&mem, 8, LoadKind::I32).unwrap(), 3);
     }

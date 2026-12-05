@@ -412,7 +412,7 @@ sum_four:
 }
 
 export const LANGUAGE_STARTERS = {
-  modula2: `(* Modula-2 syntax highlight preview -- nested (* comments *) supported *)
+  modula2: `(* Modula-2: ISO/IEC 10514-1 with the bundled library; (* comments *) nest *)
 MODULE Fibonacci;
 
 FROM InOut IMPORT WriteString, WriteCard, WriteLn;
@@ -444,10 +444,25 @@ BEGIN
   END;
 END Fibonacci.
 `,
-  hare: `// Hare syntax highlight preview
-use fmt;
+  hare: `// Hare 0.26. Hare's standard library is not bundled: this program
+// prints through the C library's putchar.
+@symbol("putchar") fn putchar(c: int) int;
 
 def LIMIT: uint = 10;
+
+fn print(s: str) void = {
+\tconst b = *(&s: *[]u8);
+\tfor (let i = 0z; i < len(b); i += 1) {
+\t\t_ = putchar(b[i]: int);
+\t};
+};
+
+fn printu(n: u64) void = {
+\tif (n >= 10) {
+\t\tprintu(n / 10);
+\t};
+\t_ = putchar(48 + (n % 10): int);
+};
 
 fn fib(n: uint) u64 = {
 \tlet a: u64 = 0u64, b: u64 = 1u64;
@@ -460,13 +475,17 @@ fn fib(n: uint) u64 = {
 };
 
 export fn main() void = {
-\tfmt::println("Hello from Hare!")!;
+\tprint("Hello from Hare!\\n");
 \tfor (let i: uint = 0; i <= LIMIT; i += 1) {
-\t\tfmt::printfln("fib({}) = {}", i, fib(i))!;
+\t\tprint("fib(");
+\t\tprintu(i);
+\t\tprint(") = ");
+\t\tprintu(fib(i));
+\t\tprint("\\n");
 \t};
 };
 `,
-  c3: `// C3 syntax highlight preview
+  c3: `// C3 with the bundled std::io, std::math and collections
 module playground;
 import std::io;
 
@@ -867,6 +886,192 @@ int main(void) {
     binaryKind: "macos-bundle",
     flags: "-O -Wall",
     source: getStarter("macos-bundle", "macos-aarch64"),
+  },
+  {
+    id: "modula2-modules",
+    name: "Modula-2 Modules (Main.mod + Stack.def + Stack.mod)",
+    target: "linux-x64",
+    mode: "run",
+    binaryKind: "exe",
+    flags: "-O",
+    files: [
+      {
+        name: "Main.mod",
+        content: `(* A program module importing a library module: Stack.def declares it,
+   Stack.mod implements it, and the bundled STextIO and SWholeIO print. *)
+MODULE Main;
+
+FROM Stack IMPORT Push, Pop, Empty;
+FROM STextIO IMPORT WriteString, WriteLn;
+FROM SWholeIO IMPORT WriteInt;
+
+VAR i: INTEGER;
+
+BEGIN
+  FOR i := 1 TO 6 DO
+    Push(i * i)
+  END;
+  WriteString("squares, last first:");
+  WHILE NOT Empty() DO
+    WriteInt(Pop(), 4)
+  END;
+  WriteLn
+END Main.
+`,
+      },
+      {
+        name: "Stack.def",
+        content: `DEFINITION MODULE Stack;
+
+PROCEDURE Push(x: INTEGER);
+PROCEDURE Pop(): INTEGER;
+PROCEDURE Empty(): BOOLEAN;
+
+END Stack.
+`,
+      },
+      {
+        name: "Stack.mod",
+        content: `IMPLEMENTATION MODULE Stack;
+
+CONST Max = 64;
+
+VAR
+  items: ARRAY [0..Max - 1] OF INTEGER;
+  top: CARDINAL;
+
+PROCEDURE Push(x: INTEGER);
+BEGIN
+  items[top] := x;
+  INC(top)
+END Push;
+
+PROCEDURE Pop(): INTEGER;
+BEGIN
+  DEC(top);
+  RETURN items[top]
+END Pop;
+
+PROCEDURE Empty(): BOOLEAN;
+BEGIN
+  RETURN top = 0
+END Empty;
+
+BEGIN
+  top := 0
+END Stack.
+`,
+      },
+    ],
+  },
+  {
+    id: "hare-tagged-unions",
+    name: "Hare Tagged Unions & Errors",
+    target: "linux-x64",
+    mode: "run",
+    binaryKind: "exe",
+    flags: "-O",
+    files: [
+      {
+        name: "shapes.ha",
+        content: `// Tagged unions, an error type and match. Hare's standard library is not
+// bundled, so the program prints through the C library's putchar.
+@symbol("putchar") fn putchar(c: int) int;
+
+type circle = struct { r: uint };
+type square = struct { side: uint };
+type shape = (circle | square);
+type degenerate = !void;
+
+fn print(s: str) void = {
+	const b = *(&s: *[]u8);
+	for (let i = 0z; i < len(b); i += 1) {
+		_ = putchar(b[i]: int);
+	};
+};
+
+fn printu(n: u64) void = {
+	if (n >= 10) {
+		printu(n / 10);
+	};
+	_ = putchar(48 + (n % 10): int);
+};
+
+// An approximation good enough for a demo: pi is 3.
+fn area(s: shape) (uint | degenerate) = {
+	match (s) {
+	case let c: circle =>
+		if (c.r == 0) {
+			return degenerate;
+		};
+		return 3 * c.r * c.r;
+	case let q: square =>
+		return q.side * q.side;
+	};
+};
+
+export fn main() void = {
+	const shapes: [_]shape = [circle { r = 2 }, square { side = 3 }, circle { r = 0 }];
+	for (let s .. shapes) {
+		match (area(s)) {
+		case let a: uint =>
+			print("area ");
+			printu(a);
+			print("\\n");
+		case degenerate =>
+			print("degenerate shape\\n");
+		};
+	};
+};
+`,
+      },
+    ],
+  },
+  {
+    id: "c3-optionals",
+    name: "C3 Optionals, Faults & Generic List",
+    target: "linux-x64",
+    mode: "run",
+    binaryKind: "exe",
+    flags: "-O",
+    files: [
+      {
+        name: "lists.c3",
+        content: `// Optionals and faults, a generic List from the bundled collections, and
+// contracts checked at run time.
+module lists;
+import std::io;
+import std::collections::list;
+
+faultdef NOT_FOUND;
+
+<* @require values.len > 0 *>
+fn int? index_of(int[] values, int wanted) {
+    foreach (i, v : values) {
+        if (v == wanted) return (int)i;
+    }
+    return NOT_FOUND?;
+}
+
+fn int main() {
+    List{int} squares;
+    for (int i = 1; i <= 6; i++) squares.push(i * i);
+    io::printfn("%d squares, the last %d", squares.len(), squares[squares.len() - 1]);
+
+    int[] values = { 4, 8, 15, 16, 23, 42 };
+    foreach (wanted : (int[]){ 23, 7 }) {
+        if (try at = index_of(values, wanted)) {
+            io::printfn("%d is at %d", wanted, at);
+        } else {
+            io::printfn("%d is not there", wanted);
+        }
+    }
+    squares.free();
+    return 0;
+}
+`,
+      },
+    ],
   },
 ];
 

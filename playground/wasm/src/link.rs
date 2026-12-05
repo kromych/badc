@@ -12,7 +12,7 @@ thread_local! {
         const { RefCell::new(BTreeMap::new()) };
 }
 
-use badc::diag::{Diagnostic, Level};
+use badc::diag::{Code, Diagnostic, Level, Loc};
 use badc::{
     BinaryFormat, C5Error, CompileOptions, Compiler, ExecForm, ImageOptions, LinkOptions,
     NativeObject, NativeOptions, NativeSymSection, OutputKind, Preemption, Program, RelinkOptions,
@@ -22,7 +22,7 @@ use badc::{
     parse_native_elf, write_native_image_from_merged_ex,
 };
 
-use crate::flags::BinaryKind;
+use crate::flags::{BinaryKind, FrontendOptions};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UnitKind {
@@ -30,12 +30,217 @@ pub enum UnitKind {
     Asm,
     AsmWithCpp,
     HeaderOrData,
+    Modula2,
+    Hare,
+    C3,
+}
+
+impl UnitKind {
+    /// A language whose files compile together into one program.
+    pub fn is_frontend(self) -> bool {
+        matches!(self, Self::Modula2 | Self::Hare | Self::C3)
+    }
+
+    /// The language's name, for a message.
+    pub fn language(self) -> &'static str {
+        match self {
+            Self::C | Self::HeaderOrData => "C",
+            Self::Asm | Self::AsmWithCpp => "assembly",
+            Self::Modula2 => "Modula-2",
+            Self::Hare => "Hare",
+            Self::C3 => "C3",
+        }
+    }
 }
 
 pub struct ProjectFile {
     pub name: String,
     pub content: String,
     pub kind: UnitKind,
+    /// For a frontend unit, every file of its language, as (name, text).
+    pub group: Vec<(String, String)>,
+    /// For a frontend unit, how its language compiles.
+    pub frontend: FrontendOptions,
+}
+
+/// One unit per frontend language among `files`, holding all its files and
+/// named after its program module or its first file.
+pub fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<ProjectFile> {
+    [UnitKind::Modula2, UnitKind::Hare, UnitKind::C3]
+        .into_iter()
+        .filter_map(|kind| {
+            let members: Vec<&ProjectFile> = files.iter().filter(|f| f.kind == kind).collect();
+            let lead = (members.iter())
+                .find(|f| kind == UnitKind::Modula2 && is_m2_program(&f.content))
+                .or(members.first())?;
+            Some(ProjectFile {
+                name: lead.name.clone(),
+                content: lead.content.clone(),
+                kind,
+                group: (members.iter())
+                    .map(|f| (f.name.clone(), f.content.clone()))
+                    .collect(),
+                frontend,
+            })
+        })
+        .collect()
+}
+
+/// Whether a Modula-2 source is a program module: its first keyword is
+/// `MODULE` rather than `DEFINITION` or `IMPLEMENTATION`.
+fn is_m2_program(text: &str) -> bool {
+    let mut rest = text.trim_start();
+    while let Some(after) = rest.strip_prefix("(*") {
+        rest = after.split_once("*)").map_or("", |(_, r)| r).trim_start();
+    }
+    rest.starts_with("MODULE")
+}
+
+fn frontend_error(code: Code, file: &str, line: u32, text: &str) -> Diagnostic {
+    Diagnostic::new(code, Level::Error, Some(Loc::new(file, line)), text)
+}
+
+fn compile_modula2(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+    use badc::m2::{self, LineMap, ParseError};
+    let mut opts = m2::CompileOptions::default().with_dialect(unit.frontend.m2_dialect);
+    opts.target = target;
+    opts.runtime_checks = unit.frontend.m2_checks;
+    let maps: Vec<LineMap> = (unit.group.iter()).map(|(_, s)| LineMap::new(s)).collect();
+    // Parse units are numbered from 1; an error's span names its file.
+    let report = |errors: Vec<ParseError>| {
+        let diags = (errors.iter())
+            .map(|e| {
+                let k = (e.span.unit as usize).wrapping_sub(1);
+                let k = if k < unit.group.len() { k } else { 0 };
+                e.to_diagnostic(&unit.group[k].0, &unit.group[k].1, &maps[k])
+            })
+            .collect();
+        C5Error::Compile(diags)
+    };
+    let (mut defs, mut impls, mut mains, mut errors) = (vec![], vec![], vec![], vec![]);
+    for (k, (_, text)) in unit.group.iter().enumerate() {
+        match m2::parse_with_options(text, opts.parse.clone().with_unit(k as u32 + 1)) {
+            Ok(u) => match u.kind {
+                m2::UnitKind::Definition(_) => defs.push(u),
+                m2::UnitKind::Implementation(_) => impls.push(u),
+                m2::UnitKind::Program(_) => mains.push(u),
+            },
+            Err(e) => errors.extend(e),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(report(errors));
+    }
+    let main = match mains.len() {
+        1 => mains.remove(0),
+        n => {
+            let what = if n == 0 {
+                "no program module"
+            } else {
+                "more than one program module"
+            };
+            let text = format!("{what} (`MODULE name;`) among the Modula-2 files");
+            return Err(C5Error::Compile(vec![frontend_error(
+                Code::SYNTAX,
+                &unit.name,
+                1,
+                &text,
+            )]));
+        }
+    };
+    m2::compile_parsed_modules(&defs, &impls, &main, opts).map_err(report)
+}
+
+fn compile_hare(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+    use badc::hare::{self, ErrorKind, HareError};
+    let sources: Vec<(&str, &str)> = (unit.group.iter())
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    // The program links without Hare's runtime: the library supplies its aborts.
+    let mut opts = hare::CheckOptions::new(target);
+    opts.emit_native_init_funcs = true;
+    opts.runtime_fallback = true;
+    let diag = |e: &HareError| {
+        let code = match e.kind {
+            ErrorKind::Lex => Code::INVALID_TOKEN,
+            ErrorKind::Parse => Code::SYNTAX,
+            _ => Code::INVALID_DECLARATION,
+        };
+        let file = sources.get(e.loc.file).map_or(unit.name.as_str(), |s| s.0);
+        frontend_error(code, file, e.loc.line, &e.message)
+    };
+    match hare::compile(&sources, opts) {
+        Ok(out) => Ok(out.program),
+        Err(e) => Err(C5Error::Compile(
+            std::iter::once(&e).chain(&e.extra).map(diag).collect(),
+        )),
+    }
+}
+
+fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+    use badc::c3::{self, LineMap, Phase, SourceUnit};
+    let maps: Vec<LineMap> = (unit.group.iter()).map(|(_, s)| LineMap::new(s)).collect();
+    let diag = |e: &c3::C3Error, fallback: usize| {
+        let k = (e.file.as_ref())
+            .and_then(|f| unit.group.iter().position(|(n, _)| n == f))
+            .unwrap_or(fallback);
+        let code = match e.phase {
+            Phase::Lex => Code::INVALID_TOKEN,
+            Phase::Parse => Code::SYNTAX,
+            _ => Code::INVALID_DECLARATION,
+        };
+        let line = maps[k].line_col(e.span.start).line;
+        frontend_error(code, &unit.group[k].0, line, &e.message)
+    };
+    let mut units = Vec::new();
+    let mut errors = Vec::new();
+    for (k, (name, text)) in unit.group.iter().enumerate() {
+        match c3::parse(text) {
+            Ok(file) => units.push(SourceUnit {
+                default_module: c3_module_name(name),
+                file_name: name.clone(),
+                external_only: false,
+                file,
+            }),
+            Err(errs) => errors.extend(errs.iter().map(|e| diag(e, k))),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(C5Error::Compile(errors));
+    }
+    let opts = c3::CompileOptions::default()
+        .with_target(target)
+        .with_stdlib(true)
+        .with_runtime_checks(unit.frontend.c3_checks)
+        .with_debug_sources(
+            unit.group
+                .iter()
+                .map(|(n, _)| n.clone())
+                .zip(maps.iter().cloned())
+                .collect(),
+        )
+        .with_debug_texts(unit.group.iter().map(|(_, s)| s.clone()).collect());
+    c3::compile_units(&units, &opts)
+        .map_err(|errs| C5Error::Compile(errs.iter().map(|e| diag(e, 0)).collect()))
+}
+
+/// A file's default C3 module: its stem, lowercased, other characters as `_`.
+fn c3_module_name(name: &str) -> String {
+    let stem = name.rsplit('/').next().unwrap_or(name);
+    let stem = stem.split('.').next().unwrap_or(stem);
+    let mut out = String::new();
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.is_empty() {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        String::from("main")
+    } else {
+        out
+    }
 }
 
 pub struct LinkedBuild {
@@ -64,6 +269,9 @@ pub fn compile_unit(
             copts = copts.with_asm_source(true);
             Compiler::assemble(&preprocessed, target, copts)
         }
+        UnitKind::Modula2 => compile_modula2(file, target),
+        UnitKind::Hare => compile_hare(file, target),
+        UnitKind::C3 => compile_c3(file, target),
         UnitKind::HeaderOrData => Err(C5Error::Runtime(format!(
             "`{}` is not a compilable translation unit",
             file.name

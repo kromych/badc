@@ -1,9 +1,9 @@
 # badc playground
 
 badc compiled to WebAssembly (`wasm32-unknown-unknown`) and a static page that
-drives it: C sources are compiled, run and linked, and assembly sources
-assembled and linked, in the browser, with no server beyond the one that
-serves the files. The
+drives it: C, Modula-2, Hare and C3 sources are compiled, run and linked, and
+assembly sources assembled and linked, in the browser, with no server beyond
+the one that serves the files. The
 site is published at <https://badc.dev/playground/>.
 
 ## What it does
@@ -12,6 +12,10 @@ site is published at <https://badc.dev/playground/>.
   resolve among them), up to 32 KiB of source, kept in `localStorage`;
   projects export and import as `.badc.json` or `.zip`, and a share link
   carries a project in the URL's fragment.
+* **Languages:** a file's extension picks its compiler: C (`.c`), assembly
+  (`.s`, `.S`, `.asm`), and badc's frontends for Modula-2 (`.mod`, `.def`,
+  `.m2`, `.mi`), Hare (`.ha`) and C3 (`.c3`, `.c3i`). A language's files
+  compile together into one program, which links with the C units.
 * **Run:** the program runs in badc's interpreter in a Web Worker, with
   `--track-pointers` and `--trace` available and stdout and stderr streamed
   as it runs.
@@ -24,7 +28,9 @@ site is published at <https://badc.dev/playground/>.
   where the format takes a signature (ad hoc or CMS for Mach-O, Authenticode
   for PE), and downloaded.
 * **Options:** the platform, output, binary kind and `-O` are menus; a
-  command-line field takes badc's options and stays in step with them.
+  command-line field takes badc's options and stays in step with them,
+  including the frontends' `--m2-dialect=iso|pim|gm2-iso|gm2-pim`,
+  `--m2-no-checks` and `--c3-no-checks`.
 
 ## Running it locally
 
@@ -58,11 +64,9 @@ The pages workflow builds the module and publishes `site/` at
 
 ## Limits
 
-* The interpreter calls `<math.h>` functions through the host's C library,
-  which a browser does not provide; under **Run**, a program that calls one
-  stops at the call. TODO: the interpreter supplies `<math.h>` where the
-  host has no dynamic loader.
 * Each request is capped at 32 KiB of source; the compiler's own limits are
   those of a native build.
-* TODO: Hare, Modula-2 and C3 sources, through the frontends' features;
-  the highlighter already knows the three languages.
+* Hare's standard library is not bundled: a Hare program calls the C library
+  through `@symbol` declarations, and an abort or a failed bounds check is
+  reported by the library's runtime fallback. Modula-2 and C3 use their
+  bundled libraries.

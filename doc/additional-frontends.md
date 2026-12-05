@@ -42,6 +42,9 @@ badc --interp hello.ha                         # run in the interpreter
 badc -O --target=windows-x64 hello.mod -o hello.exe
 ```
 
+The [playground](https://badc.dev/playground/) compiles, runs and links the
+three in the browser, with the libraries the frontends bundle.
+
 Each frontend adds options of its own:
 
 * Modula-2: `--m2-dialect=iso|pim|gm2-iso|gm2-pim` selects the dialect,

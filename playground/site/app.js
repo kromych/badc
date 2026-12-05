@@ -415,7 +415,7 @@ function isCompilableLang() {
   if (proj.files.length > 1) {
     return proj.files.some((f) => isCompilableFilename(f.name));
   }
-  return activeLang === "c" || activeLang === "asm";
+  return Object.hasOwn(LANGUAGES, activeLang);
 }
 
 function projectHasAsmUnits() {
@@ -451,7 +451,7 @@ function defaultEditorNotice() {
     return "Assembled by badc (-x assembler) \u00b7 Ctrl/Cmd+Enter";
   }
   if (activeLang !== "c") {
-    return `Syntax highlight: ${LANGUAGES[activeLang].label} (badc compiles C & Asm)`;
+    return `${LANGUAGES[activeLang].label} frontend \u00b7 Ctrl/Cmd+Enter \u00b7 32 KiB max`;
   }
   return "Ctrl/Cmd+Enter to execute \u00b7 32 KiB max";
 }

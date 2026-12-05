@@ -22,6 +22,9 @@ badc = { path = "../..", default-features = false, features = [
     "target-aarch64",
     "inline-asm",
     "assembler",
+    "modula2",
+    "hare",
+    "c3",
 ] }
 
 [profile.release]

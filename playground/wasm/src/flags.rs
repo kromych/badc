@@ -170,8 +170,29 @@ impl BinaryKind {
     }
 }
 
+/// How the frontends compile a project's Modula-2 and C3 files: the CLI's
+/// `--m2-dialect=`, `--m2-checks` / `--m2-no-checks` and `--c3-checks` /
+/// `--c3-no-checks`.
+#[derive(Clone, Copy, Debug)]
+pub struct FrontendOptions {
+    pub m2_dialect: badc::m2::Dialect,
+    pub m2_checks: bool,
+    pub c3_checks: bool,
+}
+
+impl Default for FrontendOptions {
+    fn default() -> Self {
+        Self {
+            m2_dialect: badc::m2::Dialect::Iso,
+            m2_checks: true,
+            c3_checks: true,
+        }
+    }
+}
+
 pub struct ParsedFlags {
     pub target: Target,
+    pub frontend: FrontendOptions,
     pub mode_override: Option<RequestMode>,
     pub binary_kind_override: Option<BinaryKind>,
     pub export_all: bool,
@@ -383,6 +404,7 @@ pub fn parse_cli_flags(
     let mut entry_symbol: Option<String> = None;
     let mut optimize = false;
     let mut track_pointers = false;
+    let mut frontend = FrontendOptions::default();
     let mut trace = false;
     let mut dump_ssa = false;
     let mut explain: Option<String> = None;
@@ -486,6 +508,10 @@ pub fn parse_cli_flags(
             "-mconsole" => binary_kind_override = Some(BinaryKind::Exe),
             "--interp" => mode_override = Some(RequestMode::Run),
             "--track-pointers" => track_pointers = true,
+            "--m2-checks" => frontend.m2_checks = true,
+            "--m2-no-checks" => frontend.m2_checks = false,
+            "--c3-checks" => frontend.c3_checks = true,
+            "--c3-no-checks" => frontend.c3_checks = false,
             "--trace" => trace = true,
             "--dump-ssa" => dump_ssa = true,
             "--explain" => {
@@ -627,6 +653,20 @@ pub fn parse_cli_flags(
                 let spec = &arg["--target=".len()..];
                 target =
                     Target::parse(Some(spec)).ok_or_else(|| format!("unknown target `{spec}`"))?;
+            }
+            _ if arg.starts_with("--m2-dialect=") => {
+                use badc::m2::Dialect;
+                frontend.m2_dialect = match &arg["--m2-dialect=".len()..] {
+                    "iso" => Dialect::Iso,
+                    "pim" => Dialect::Pim,
+                    "gm2-iso" => Dialect::Gm2Iso,
+                    "gm2-pim" => Dialect::Gm2Pim,
+                    other => {
+                        return Err(format!(
+                            "unknown Modula-2 dialect `{other}` (iso, pim, gm2-iso, gm2-pim)"
+                        ));
+                    }
+                };
             }
             _ if arg.starts_with("--subsystem=") => {
                 let kind = &arg["--subsystem=".len()..];
@@ -857,6 +897,7 @@ pub fn parse_cli_flags(
 
     Ok(ParsedFlags {
         target,
+        frontend,
         mode_override,
         binary_kind_override,
         export_all,

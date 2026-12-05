@@ -739,7 +739,14 @@ fn classify_file(name: &str, single_file_asm_override: Option<bool>) -> UnitKind
         return UnitKind::AsmWithCpp;
     }
     let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".c") {
+    let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
+    if matches!(ext, "mod" | "m2" | "mi" | "def") {
+        UnitKind::Modula2
+    } else if ext == "ha" {
+        UnitKind::Hare
+    } else if matches!(ext, "c3" | "c3i") {
+        UnitKind::C3
+    } else if lower.ends_with(".c") {
         UnitKind::C
     } else if lower.ends_with(".s") || lower.ends_with(".asm") {
         UnitKind::Asm
@@ -1000,6 +1007,8 @@ fn handle_request(req: &[u8]) -> u64 {
             name: default_name.to_string(),
             content: source.to_string(),
             kind,
+            group: Vec::new(),
+            frontend: Default::default(),
         });
     } else {
         for (raw_name, content) in raw_files {
@@ -1022,6 +1031,8 @@ fn handle_request(req: &[u8]) -> u64 {
                 name: clean_name,
                 content,
                 kind,
+                group: Vec::new(),
+                frontend: Default::default(),
             });
         }
     }
@@ -1058,6 +1069,14 @@ fn handle_request(req: &[u8]) -> u64 {
             })
             .or_else(|| project_files.first())
             .unwrap();
+        if target_file.kind.is_frontend() {
+            let msg = format!(
+                "badc: error: `-E` preprocesses C and assembly; `{}` is a {} source",
+                target_file.name,
+                target_file.kind.language()
+            );
+            return error_response("pp", target.id_str(), &msg, None);
+        }
         let mut pp_opts = copts.with_source_label(target_file.name.clone());
         if matches!(target_file.kind, UnitKind::Asm | UnitKind::AsmWithCpp) {
             let mut defines = vec![("__ASSEMBLER__".to_string(), "1".to_string())];
@@ -1080,16 +1099,19 @@ fn handle_request(req: &[u8]) -> u64 {
         }
     }
 
+    // Each frontend language's files compile together, as one unit.
+    let frontend_units = link::frontend_units(&project_files, parsed.frontend);
     let units: Vec<&ProjectFile> = project_files
         .iter()
-        .filter(|f| !matches!(f.kind, UnitKind::HeaderOrData))
+        .filter(|f| !matches!(f.kind, UnitKind::HeaderOrData) && !f.kind.is_frontend())
+        .chain(&frontend_units)
         .collect();
 
     if units.is_empty() {
         return error_response(
             mode.as_str(),
             target.id_str(),
-            "badc: error: no compilable source files (.c, .s, .S) in project",
+            "badc: error: no compilable source files (.c, .s, .S, .mod, .ha, .c3) in project",
             None,
         );
     }
@@ -1338,7 +1360,9 @@ fn handle_request(req: &[u8]) -> u64 {
             let fmt = binary_format_label(target, binary_kind, parsed.no_pie);
 
             // Fast single-TU path preserves exact single-file behavior (plus virtual headers).
-            if units.len() == 1 {
+            // A frontend's program links with the startup runtime and the
+            // target's C library, as a project of several units does.
+            if units.len() == 1 && !units[0].kind.is_frontend() {
                 let unit = units[0];
                 let is_asm = matches!(unit.kind, UnitKind::Asm | UnitKind::AsmWithCpp);
                 let needs_entry = !is_asm

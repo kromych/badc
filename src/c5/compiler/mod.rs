@@ -670,6 +670,9 @@ pub struct CompileOptions {
     /// `-I path` -- filesystem search paths probed before the
     /// bundled in-binary headers on `#include`.
     pub include_paths: Vec<String>,
+    /// Files `#include` and `#embed` read ahead of the filesystem, by path
+    /// (see [`CompileOptions::with_files`]).
+    pub files: alloc::collections::BTreeMap<String, Vec<u8>>,
     /// `-iquote path` -- search paths for `#include "..."` only,
     /// probed after the including file's directory and before the
     /// `-I` paths.
@@ -1037,6 +1040,14 @@ impl CompileOptions {
     /// (`-nostdinc`).
     pub fn with_nostdinc(mut self, on: bool) -> Self {
         self.nostdinc = on;
+        self
+    }
+    /// Files `#include` and `#embed` read ahead of the filesystem, keyed by
+    /// their path from the working directory: an embedder with no
+    /// filesystem supplies a program's headers this way, and the include
+    /// search finds them through the directories it would probe on disk.
+    pub fn with_files(mut self, files: alloc::collections::BTreeMap<String, Vec<u8>>) -> Self {
+        self.files = files;
         self
     }
     /// The same, keeping the compiler's own headers (`-nostdlibinc`).
@@ -3506,6 +3517,7 @@ impl Compiler {
         for path in &opts.own_header_roots {
             pp.add_own_header_root(path);
         }
+        pp.set_files(&opts.files);
         pp.set_nostdinc(opts.nostdinc);
         pp.set_nostdlibinc(opts.nostdlibinc);
         if let Some(dir) = &opts.compiler_include_dir {

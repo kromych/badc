@@ -323,7 +323,7 @@ impl Preprocessor {
             };
             let read = |dir: &str| {
                 let path = join_include_path(dir, &name);
-                std::fs::read(&path).ok().map(|bytes| (path, bytes))
+                self.read_file(&path).map(|(bytes, _)| (path, bytes))
             };
             if std::path::Path::new(&name).is_absolute() {
                 return read("");
@@ -541,12 +541,12 @@ impl Preprocessor {
             if !runs(step) || supplier.as_ref().is_some_and(alias) {
                 return None;
             }
-            probe_dir(name, dir, step)
+            self.probe_dir(name, dir, step)
         };
         #[cfg(feature = "std")]
         {
             if std::path::Path::new(name).is_absolute() {
-                return probe_dir(name, "", SearchStep::Absolute);
+                return self.probe_dir(name, "", SearchStep::Absolute);
             }
             if let SearchStart::Quoted(dirs) = &start
                 && let Some(found) = dirs
@@ -681,17 +681,65 @@ fn join_include_path(dir: &str, name: &str) -> String {
     }
 }
 
-/// `name` in `dir`, as a resolved include supplied by `step`.
 #[cfg(feature = "std")]
-fn probe_dir(name: &str, dir: &str, step: SearchStep) -> Option<Resolved> {
-    use std::io::Read;
-    let candidate = join_include_path(dir, name);
-    let mut file = std::fs::File::open(&candidate).ok()?;
-    let meta = file.metadata().ok();
-    let mut body = String::with_capacity(meta.as_ref().map_or(0, |m| m.len() as usize));
-    file.read_to_string(&mut body).ok()?;
-    let id = file_id(meta.as_ref(), &candidate);
-    Some(Resolved::file(body, candidate, id, step, dir))
+impl Preprocessor {
+    /// `name` in `dir`, as a resolved include supplied by `step`.
+    fn probe_dir(&self, name: &str, dir: &str, step: SearchStep) -> Option<Resolved> {
+        let candidate = join_include_path(dir, name);
+        let (bytes, id) = self.read_file(&candidate)?;
+        let body = String::from_utf8(bytes).ok()?;
+        Some(Resolved::file(body, candidate, id, step, dir))
+    }
+
+    /// The bytes and identity of the file at `path`: a supplied file (see
+    /// `set_files`), matched without regard to case where the target's
+    /// filesystems are, else the file on disk.
+    fn read_file(&self, path: &str) -> Option<(Vec<u8>, FileId)> {
+        if !self.files.is_empty()
+            && let Some(key) = normal_path(path)
+        {
+            let windows = matches!(self.target, Target::WindowsX64 | Target::WindowsAarch64);
+            let found = (self.files.get_key_value(&key)).or_else(|| {
+                (windows.then(|| {
+                    self.files
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                }))
+                .flatten()
+            });
+            if let Some((k, body)) = found {
+                return Some((body.clone(), FileId::Path(k.clone())));
+            }
+        }
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).ok()?;
+        let meta = file.metadata().ok();
+        let mut bytes = Vec::with_capacity(meta.as_ref().map_or(0, |m| m.len() as usize));
+        file.read_to_end(&mut bytes).ok()?;
+        Some((bytes, file_id(meta.as_ref(), path)))
+    }
+}
+
+/// `path` with `.` and empty segments dropped, `..` taken against the
+/// segment before it, and `\` read as `/`; `None` for a `..` past the
+/// path's start. An absolute path keeps its leading `/`.
+pub(super) fn normal_path(path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in path.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            seg => parts.push(seg),
+        }
+    }
+    let root = if path.starts_with(['/', '\\']) {
+        "/"
+    } else {
+        ""
+    };
+    (!parts.is_empty()).then(|| format!("{root}{}", parts.join("/")))
 }
 
 /// The identity of the file at `path` whose metadata is `meta`: its

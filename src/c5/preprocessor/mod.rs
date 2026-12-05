@@ -231,6 +231,9 @@ pub(crate) struct Preprocessor {
     /// On-disk copies of the compiler's own header set, probed by name
     /// ahead of the in-binary bodies. See `add_own_header_root`.
     own_header_roots: SearchPaths,
+    /// Files an embedder supplies, by normalized path, read ahead of the
+    /// filesystem. See `set_files`.
+    files: alloc::collections::BTreeMap<String, Vec<u8>>,
     /// Directories probed for `#include "..."` only (the `-iquote`
     /// scope), after the including file's directory and before
     /// `search_paths`. An angle include never reads them.
@@ -1337,6 +1340,7 @@ impl Preprocessor {
             msvc_include_search: false,
             search_paths: SearchPaths::default(),
             own_header_roots: SearchPaths::default(),
+            files: alloc::collections::BTreeMap::new(),
             quote_search_paths: SearchPaths::default(),
             embed_search_paths: SearchPaths::default(),
             isystem_paths: SearchPaths::default(),
@@ -1717,6 +1721,15 @@ impl Preprocessor {
 
     /// `-nostdinc`: take the standard library headers off the `#include`
     /// search. See [`Preprocessor::nostdinc`].
+    /// Files `#include` and `#embed` read ahead of the filesystem, keyed by
+    /// path: an include resolves through the same search, so a file a
+    /// directory step names is found whether it is on disk or here.
+    pub fn set_files(&mut self, files: &alloc::collections::BTreeMap<String, Vec<u8>>) {
+        self.files = (files.iter())
+            .filter_map(|(path, body)| Some((include::normal_path(path)?, body.clone())))
+            .collect();
+    }
+
     pub fn set_nostdinc(&mut self, on: bool) {
         self.nostdinc = on;
     }

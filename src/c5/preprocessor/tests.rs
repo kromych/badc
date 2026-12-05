@@ -7159,3 +7159,56 @@ fn the_macos_deployment_target_is_spelled_as_clang_spells_it() {
         }
     }
 }
+
+fn supplied(pairs: &[(&str, &[u8])]) -> alloc::collections::BTreeMap<String, Vec<u8>> {
+    (pairs.iter())
+        .map(|(path, body)| (path.to_string(), body.to_vec()))
+        .collect()
+}
+
+/// A supplied file resolves through the include search as one on disk
+/// does: beside the including file, in a `-I` directory, by any spelling
+/// of its path, which `#pragma once` takes as one file; `#embed` reads
+/// its bytes.
+#[test]
+fn supplied_files_resolve_through_the_include_search() {
+    let mut pp = Preprocessor::new("linux-x64", Target::LinuxX64, "0.1.0");
+    pp.set_files(&supplied(&[
+        ("lib/a.h", b"#include \"b.h\"\nint a;\n"),
+        ("lib/b.h", b"#pragma once\nint b;\n"),
+        ("inc/c.h", b"int c;\n"),
+        ("data.bin", &[0, 255]),
+    ]));
+    pp.add_search_path("inc");
+    let src = "#include \"lib/a.h\"\n#include \"./lib/../lib/b.h\"\n#include <c.h>\n#embed \"data.bin\"\n";
+    let out = pp.process(src).expect("preprocessor failed");
+    assert!(out.contains("int a;"), "{out}");
+    assert_eq!(out.matches("int b;").count(), 1, "{out}");
+    assert!(out.contains("int c;"), "{out}");
+    assert!(out.contains("0,255"), "{out}");
+}
+
+/// A supplied file's path matches without regard to case on a Windows
+/// target, whose filesystems do, and exactly elsewhere.
+#[test]
+fn supplied_files_match_case_where_the_target_does() {
+    for (name, target, found) in [
+        ("windows-x64", Target::WindowsX64, true),
+        ("linux-x64", Target::LinuxX64, false),
+    ] {
+        let mut pp = Preprocessor::new(name, target, "0.1.0");
+        pp.set_files(&supplied(&[("Inc/D.h", b"int d;\n")]));
+        let out = pp.process("#include \"inc/d.h\"\n");
+        assert_eq!(out.is_ok_and(|o| o.contains("int d;")), found, "{name}");
+    }
+}
+
+/// Files given to `CompileOptions::with_files` reach the preprocessor.
+#[test]
+fn compile_options_supply_files() {
+    let opts = crate::c5::compiler::CompileOptions::default()
+        .with_files(supplied(&[("v.h", b"#define V 7\n")]));
+    let src = String::from("#include \"v.h\"\nint x = V;\n");
+    let out = crate::c5::compiler::Compiler::preprocess(src, Target::LinuxX64, opts).expect("-E");
+    assert!(out.contains("int x = 7;"), "{out}");
+}

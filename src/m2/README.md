@@ -359,7 +359,7 @@ badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 | Construct | `Dialect::Iso` (default) | `Dialect::Pim` (PIM3/PIM4) |
 |---|---|---|
 | Extra keywords (`EXCEPT`, `FINALLY`, `FORWARD`, `PACKEDSET`, `REM`, `RETRY`) | Reserved keywords | Ordinary identifiers |
-| Underscores in identifiers | Allowed | Rejected |
+| Underscores in identifiers | Allowed | Allowed, as GNU Modula-2 reads them |
 | Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>` | Rejected |
 | Alternative tokens `(: :)`, `(! !)`, `!`, `@` | Accepted (`[ ]`, `{ }`, `\|`, `^`) | Rejected (`&`, `~`, `<>` accepted in both) |
 | Multi-dimensional open arrays (`ARRAY OF ARRAY OF T`) | Accepted | Rejected |

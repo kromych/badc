@@ -1,11 +1,16 @@
 /target/
 /target-*/
+/llvm/
+/obj/
 *.exe
 *.dll
 *.so
 *.obj
 *.o
 .DS_Store
+.sass-cache
+*.input
+testdata
 # raylib source -- not committed; `demos/raylib/setup.py` fetches the
 # 6.0 tag archive from the vendor-deps mirror into src/ (RGFW backend).
 # The game sources, headers, runner scripts and README ARE committed.

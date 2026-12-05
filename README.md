@@ -21,7 +21,7 @@ From any host, `badc` builds native images for five targets: macOS on ARM64,
 Linux on ARM64 and x86-64, and Windows on ARM64 and x86-64. It has its own
 preprocessor, assembler, linker, archiver, and debug-info writers (DWARF and
 PDB), as well as an in-process JIT and an SSA interpreter. CI runs more than
-80 jobs and more than 5,000 tests on every pull request and every push to
+90 jobs and more than 6,500 tests on every pull request and every push to
 `master`. The tests run a second time with the register allocator held to two
 registers per bank; programs must give the same result in the interpreter and
 natively; the SSA and the x86-64 and ARM64 assembly of every test fixture are
@@ -62,10 +62,8 @@ exercises.
   [Hare](./src/hare/README.md) and [C3](./src/c3/README.md), each behind an
   opt-in feature (`modula2`, `hare`, `c3`); each README says how to enable and
   run the frontend and what it implements. Their demos
-  ([Modula-2](./demos/modula2/), [Hare](./demos/hare/), [C3](./demos/c3/)) run
-  gcc 14.2.0's gm2 testsuite and libraries, the Amsterdam Compiler Kit's
-  Modula-2 library and programs, harec 0.26.3's tests, the Hare standard
-  library's tests, and C3's test suite, unit tests and standard library.
+  ([Modula-2](./demos/modula2/), [Hare](./demos/hare/), [C3](./demos/c3/)) build
+  and run various real-world codebases and tests.
 * _Systems software_: [SQLite](./demos/sqlite3/), [curl](./demos/curl/),
   [QEMU](./demos/qemu/). QEMU is over a thousand units per target, linked by
   badc's own linker. The badc-built `qemu-system-aarch64` and

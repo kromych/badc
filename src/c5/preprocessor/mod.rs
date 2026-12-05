@@ -1237,11 +1237,13 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// date of translation is not available).
 fn default_translation_time() -> i64 {
     #[cfg(feature = "std")]
-    {
+    if crate::c5::host::STD_HAS_CLOCK {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0)
+    } else {
+        0
     }
     #[cfg(not(feature = "std"))]
     {

@@ -19,6 +19,11 @@
 //! special-cases them in intrinsics but the trait hides whether they map
 //! to host streams, in-memory buffers, or are just refused.
 
+/// Whether the platform's `std` reads a clock. `wasm32-unknown-unknown`'s
+/// does not: `SystemTime::now` and `Instant::now` panic there, so a time is
+/// the embedder's to supply.
+pub(crate) const STD_HAS_CLOCK: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
+
 use alloc::string::String;
 
 /// Whether [`Host::setenv`] should replace an existing value.
@@ -503,6 +508,28 @@ mod std_host {
             // failure -- the inverse of POSIX dlclose. Translate.
             let r = unsafe { FreeLibrary(handle as Hmodule) };
             if r != 0 { 0 } else { -1 }
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        fn dlopen(&mut self, _path: Option<&str>, _flags: i64) -> i64 {
+            self.loader_error = Some(String::from("dlopen: the platform has no dynamic loader"));
+            0
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        fn dlsym(&mut self, _handle: i64, name: &str) -> i64 {
+            self.loader_error = Some(format!("dlsym: {name}: the platform has no dynamic loader"));
+            0
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        fn dlclose(&mut self, _handle: i64) -> i64 {
+            -1
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        fn dlerror(&mut self) -> Option<String> {
+            self.loader_error.take()
         }
 
         #[cfg(windows)]

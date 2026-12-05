@@ -3562,7 +3562,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         b.dump_unit(program, &ssa_funcs, &ssa_allocs, &mut ssa_dump);
     }
     #[cfg(feature = "std")]
-    let _ssa_emit_pass_start = std::time::Instant::now();
+    let emit_start = time_passes_enabled().then(std::time::Instant::now);
     let name2entpc: alloc::collections::BTreeMap<alloc::string::String, usize> = ssa_funcs
         .iter()
         .map(|f| (f.name.clone(), f.ent_pc))
@@ -3616,8 +3616,8 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     }
     b.after_functions(&mut st, &native);
     #[cfg(feature = "std")]
-    if time_passes_enabled() {
-        let us = _ssa_emit_pass_start.elapsed().as_micros();
+    if let Some(start) = emit_start {
+        let us = start.elapsed().as_micros();
         eprintln!("pass: {} -- {us}us", B::WALK_PASS);
     }
     st.pc_to_native[pc_extent] = st.code.len();

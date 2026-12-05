@@ -2917,9 +2917,8 @@ pub(crate) trait LowerTarget {
 fn call_diagnostic_functions(
     program: &super::super::program::Program,
 ) -> alloc::vec::Vec<&crate::c5::symbol::Symbol> {
-    use crate::c5::token::Token;
     (program.symbols.iter())
-        .filter(|s| s.class == Token::Fun as i64 && s.call_diagnostic.is_some())
+        .filter(|s| s.is_fun_entity() && s.call_diagnostic.is_some())
         .collect()
 }
 

@@ -20554,6 +20554,37 @@ fn a_call_left_to_an_error_or_warning_function_is_diagnosed() {
     }
 }
 
+/// A function declared with `error` in a block, as a compile-time assertion
+/// declares it, keeps the attribute past the block: its scope ends there
+/// (C99 6.2.1p4), the function and its calls do not.
+#[test]
+fn a_block_scope_error_function_is_diagnosed_past_its_block() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "void f(int x) {\n\
+               do { extern void assert_1(void) __attribute__((error(\"x is set\")));\n\
+               if (x) assert_1(); } while (0);\n}\n";
+    for optimize in [false, true] {
+        let program = Compiler::with_options(
+            src.to_string(),
+            Target::LinuxX64,
+            CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(optimize),
+        )
+        .compile()
+        .expect("compile");
+        let mut opts = NativeOptions::new();
+        opts.output_kind = OutputKind::Relocatable;
+        let err = crate::c5::codegen::lower_for(&program, Target::LinuxX64, opts)
+            .expect_err("the call stays")
+            .to_string();
+        assert!(
+            err.contains("call to `assert_1` declared with attribute error: x is set"),
+            "{err}"
+        );
+    }
+}
+
 /// A function holding an automatic object aligned above 16 is spliced: its
 /// object joins the caller's over-aligned region at its own alignment, and
 /// the caller's prologue realigns sp to it.

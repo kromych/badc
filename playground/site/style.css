@@ -1595,3 +1595,5 @@ html, body {
     cursor: row-resize;
   }
 }
+.ssa-val { color: var(--asm-label); }
+.ssa-key { color: var(--asm-comment); }

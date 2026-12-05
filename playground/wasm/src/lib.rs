@@ -773,7 +773,35 @@ fn render_string_array_json(items: &[&str]) -> String {
     out
 }
 
-fn render_asm_line_map_json(files: &[String], rows: &[(usize, usize, u32)]) -> String {
+/// Rows of a line map for an output whose line `base + k` shows what
+/// `lines[k]` places, its file named through `names` and the unit's name,
+/// and each file entered once in `files`.
+fn map_rows(
+    lines: &[Option<(u32, u32)>],
+    names: &[String],
+    unit: &str,
+    base: usize,
+    files: &mut Vec<String>,
+    rows: &mut Vec<(usize, usize, u32)>,
+) {
+    for (offset, loc) in lines.iter().enumerate() {
+        let Some((fidx, src_line)) = loc else {
+            continue;
+        };
+        let raw = names.get(*fidx as usize).map(String::as_str).unwrap_or("");
+        let fname = if raw.is_empty() { unit } else { raw };
+        let unified = match files.iter().position(|f| f == fname) {
+            Some(i) => i,
+            None => {
+                files.push(fname.to_string());
+                files.len() - 1
+            }
+        };
+        rows.push((base + offset, unified, *src_line));
+    }
+}
+
+fn render_line_map_json(files: &[String], rows: &[(usize, usize, u32)]) -> String {
     if rows.is_empty() {
         return "null".into();
     }
@@ -813,6 +841,7 @@ struct ResponseMeta<'a> {
     binary_kind: &'a str,
     binary_size: usize,
     asm_line_map_json: String,
+    ssa_line_map_json: String,
     linked_units_json: String,
     diagnostics_json: String,
 }
@@ -836,6 +865,7 @@ impl<'a> ResponseMeta<'a> {
             binary_kind: "",
             binary_size: 0,
             asm_line_map_json: "null".into(),
+            ssa_line_map_json: "null".into(),
             linked_units_json: "[]".into(),
             diagnostics_json: "[]".into(),
         }
@@ -861,6 +891,7 @@ impl<'a> ResponseMeta<'a> {
         obj.usize("binary_size", self.binary_size);
         obj.str("version", badc::VERSION_LINE);
         obj.raw("asm_line_map", &self.asm_line_map_json);
+        obj.raw("ssa_line_map", &self.ssa_line_map_json);
         obj.raw("linked_units", &self.linked_units_json);
         obj.raw("diagnostics", &self.diagnostics_json);
         pack_response(&obj.finish(), binary)
@@ -1251,8 +1282,10 @@ fn handle_request(req: &[u8]) -> u64 {
             let mut all_diags: Vec<Diagnostic> = Vec::new();
             let mut asm_out = String::new();
             let mut ssa_out = String::new();
-            let mut asm_files: Vec<String> = Vec::new();
+            // The files both views' line maps name, and each view's rows.
+            let mut map_files: Vec<String> = Vec::new();
             let mut asm_rows: Vec<(usize, usize, u32)> = Vec::new();
+            let mut ssa_rows: Vec<(usize, usize, u32)> = Vec::new();
 
             for (idx, unit) in units.iter().enumerate() {
                 let is_asm = matches!(unit.kind, UnitKind::Asm | UnitKind::AsmWithCpp);
@@ -1307,28 +1340,14 @@ fn handle_request(req: &[u8]) -> u64 {
                             ));
                         } else {
                             let base_line = asm_out.bytes().filter(|&b| b == b'\n').count();
-                            for (offset, loc) in emitted.listing_lines.iter().enumerate() {
-                                if let Some((fidx, src_line)) = loc {
-                                    let raw = emitted
-                                        .listing_files
-                                        .get(*fidx as usize)
-                                        .map(String::as_str)
-                                        .unwrap_or("");
-                                    let fname = if raw.is_empty() {
-                                        unit.name.as_str()
-                                    } else {
-                                        raw
-                                    };
-                                    let unified = match asm_files.iter().position(|f| f == fname) {
-                                        Some(i) => i,
-                                        None => {
-                                            asm_files.push(fname.to_string());
-                                            asm_files.len() - 1
-                                        }
-                                    };
-                                    asm_rows.push((base_line + offset, unified, *src_line));
-                                }
-                            }
+                            map_rows(
+                                &emitted.listing_lines,
+                                &emitted.listing_files,
+                                &unit.name,
+                                base_line,
+                                &mut map_files,
+                                &mut asm_rows,
+                            );
                             asm_out.push_str(&emitted.listing);
                         }
                         if is_asm && emitted.ssa_dump.is_empty() {
@@ -1336,6 +1355,15 @@ fn handle_request(req: &[u8]) -> u64 {
                                 "; Raw assembly source (.s/.S) bypasses C-to-SSA lowering.\n",
                             );
                         } else {
+                            let base_line = ssa_out.bytes().filter(|&b| b == b'\n').count();
+                            map_rows(
+                                &emitted.ssa_lines,
+                                &emitted.listing_files,
+                                &unit.name,
+                                base_line,
+                                &mut map_files,
+                                &mut ssa_rows,
+                            );
                             ssa_out.push_str(&emitted.ssa_dump);
                         }
                     }
@@ -1358,7 +1386,8 @@ fn handle_request(req: &[u8]) -> u64 {
             res.ssa = &ssa_out;
             res.compile_ms = compile_ms;
             res.binary_kind = binary_kind.as_str();
-            res.asm_line_map_json = render_asm_line_map_json(&asm_files, &asm_rows);
+            res.asm_line_map_json = render_line_map_json(&map_files, &asm_rows);
+            res.ssa_line_map_json = render_line_map_json(&map_files, &ssa_rows);
             res.linked_units_json = linked_units_json;
             res.diagnostics_json = render_diagnostics_json(&all_diags);
             res.finish(&[])

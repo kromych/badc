@@ -534,6 +534,7 @@ impl Memory {
     /// `n` bytes at `addr` set to `val`, checked as [`Self::write_bytes`]
     /// checks a store.
     fn fill_bytes(&mut self, addr: usize, val: u8, n: usize) -> Result<(), C5Error> {
+        Self::null_access("store", addr, n)?;
         if addr.checked_add(n).is_none_or(|end| end > self.bytes.len()) {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: store: addr 0x{addr:x}, {n} bytes past memory len {}",
@@ -608,6 +609,18 @@ impl Memory {
         self.stack_top = base;
     }
 
+    /// An access of `n` bytes at `addr` that touches the null pointer's bytes,
+    /// which no object holds (`DATA_GUARD`), reported as the dereference it
+    /// is; an access of no bytes touches none.
+    fn null_access(what: &str, addr: usize, n: usize) -> Result<(), C5Error> {
+        if n == 0 || addr >= crate::c5::layout::DATA_GUARD {
+            return Ok(());
+        }
+        Err(C5Error::Runtime(format!(
+            "null pointer dereference: {what} of {n} bytes at 0x{addr:x}"
+        )))
+    }
+
     /// `addr..addr + n` when the memory holds all of it; an end past the
     /// host's width is not one it holds.
     fn span(&self, addr: usize, n: usize) -> Option<core::ops::Range<usize>> {
@@ -617,6 +630,7 @@ impl Memory {
     }
 
     fn read_bytes(&self, addr: usize, n: usize) -> Result<&[u8], C5Error> {
+        Self::null_access("load", addr, n)?;
         let Some(range) = self.span(addr, n) else {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: load: addr 0x{addr:x}, {n} bytes past memory len {}",
@@ -639,6 +653,7 @@ impl Memory {
     }
 
     fn write_bytes(&mut self, addr: usize, src: &[u8]) -> Result<(), C5Error> {
+        Self::null_access("store", addr, src.len())?;
         if self.ctfe_readonly_data && addr < self.data_end {
             return Err(C5Error::Runtime(
                 "CTFE: cannot modify global or static storage".to_string(),
@@ -661,6 +676,8 @@ impl Memory {
     }
 
     fn copy_within(&mut self, dst: usize, src: usize, n: usize) -> Result<(), C5Error> {
+        Self::null_access("copy from", src, n)?;
+        Self::null_access("copy to", dst, n)?;
         if self.ctfe_readonly_data && dst < self.data_end {
             return Err(C5Error::Runtime(
                 "CTFE: cannot modify global or static storage".to_string(),
@@ -7021,30 +7038,33 @@ mod tests {
     #[test]
     fn printf_long_double_reads_the_target_image() {
         // An `L` argument on the Linux targets is the address of the 16-byte
-        // image; `%La` writes every digit the format holds.
+        // image, here past the null pointer's guard; `%La` writes every digit
+        // the format holds.
         use crate::c5::codegen::Target::{LinuxAarch64, LinuxX64};
         let x87 = |frac: u64, se: u16| {
-            let mut img = frac.to_le_bytes().to_vec();
+            let mut img = alloc::vec![0u8; 16];
+            img.extend(frac.to_le_bytes());
             img.extend(se.to_le_bytes());
-            img.resize(16, 0);
+            img.resize(32, 0);
             img
         };
         let (frac, se) = crate::c5::softfp::f64_to_f80(4.5f64.to_bits());
         let f = b"%Lf %La %d";
         assert_eq!(
-            fmt_on(LinuxX64, &x87(frac, se), f, &[0, 0, 7]),
+            fmt_on(LinuxX64, &x87(frac, se), f, &[16, 16, 7]),
             "4.500000 0x9p-1 7"
         );
         let near_two = x87(u64::MAX, 0x3fff);
         assert_eq!(
-            fmt_on(LinuxX64, &near_two, b"%La %.0La", &[0, 0]),
+            fmt_on(LinuxX64, &near_two, b"%La %.0La", &[16, 16]),
             "0xf.fffffffffffffffp-3 0x1p+1"
         );
         let (lo, hi) = crate::c5::softfp::f64_to_f128((-0.25f64).to_bits());
-        let mut img = lo.to_le_bytes().to_vec();
+        let mut img = alloc::vec![0u8; 16];
+        img.extend(lo.to_le_bytes());
         img.extend(hi.to_le_bytes());
         assert_eq!(
-            fmt_on(LinuxAarch64, &img, f, &[0, 0, 7]),
+            fmt_on(LinuxAarch64, &img, f, &[16, 16, 7]),
             "-0.250000 -0x1p-2 7"
         );
     }

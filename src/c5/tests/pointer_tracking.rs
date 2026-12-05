@@ -283,3 +283,30 @@ fn a_fill_or_resize_past_the_interpreters_memory_is_a_runtime_error() {
         assert!(err.to_string().contains(needle), "{body}: {err}");
     }
 }
+
+/// A load, a store or a copy through a null pointer is a run-time error in
+/// every run, as the null page is on a host: the interpreter's address 0 is
+/// the guard byte no object holds. A zero-length copy touches no byte.
+#[test]
+fn a_null_pointer_dereference_is_caught() {
+    let run = |body: &str| {
+        let src = format!("#include <string.h>\nint main(void) {{ int *p = 0; {body} }}\n");
+        Vm::new(compile_str(&src)).run().map_err(|e| e.to_string())
+    };
+    for (body, what) in [
+        ("*p = 1; return 0;", "store of 4 bytes at 0x0"),
+        ("return *p;", "load of 4 bytes at 0x0"),
+        (
+            "int q = 2; memcpy(p, &q, 4); return 0;",
+            "copy to of 4 bytes at 0x0",
+        ),
+        ("memset(p, 0, 4); return 0;", "store of 4 bytes at 0x0"),
+    ] {
+        let err = run(body).expect_err(body);
+        assert!(
+            err.contains(&format!("null pointer dereference: {what}")),
+            "{body}: {err}"
+        );
+    }
+    assert_eq!(run("memcpy(p, p, 0); return 3;"), Ok(3));
+}

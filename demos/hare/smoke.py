@@ -44,7 +44,6 @@ from __future__ import annotations
 import importlib.util
 import os
 import platform
-import re
 import shutil
 import struct
 import subprocess
@@ -52,6 +51,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+from hostenv import refused_by_env
 
 HARE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = HARE_DIR.parent.parent
@@ -137,28 +138,6 @@ def resolve_badc() -> Path:
             f"smoke: badc not built at {p} -- run `cargo build --release --features full`"
         )
     return p
-
-
-# Hare's os::exec starts a program with execveat(fd, "", argv, envp,
-# AT_EMPTY_PATH), so the program's file is /dev/fd/N. uutils' multicall env
-# takes the utility from that name and refuses ("Requested utility `4` does
-# not match executable name"); GNU env does not look. With uutils' env the
-# stdlib tests that run env fail on the host, whatever compiled them.
-EXEC_ENV_TESTS = {"os::exec::env", "os::exec::args"}
-
-
-def env_is_uutils() -> bool:
-    env = shutil.which("env")
-    if env is None:
-        return False
-    out = subprocess.run([env, "--version"], capture_output=True, text=True)
-    return "uutils" in out.stdout + out.stderr
-
-
-def failed_tests(output: str) -> list[str]:
-    """The tests `hare test` lists under `Failures:`."""
-    _, _, failures = output.partition("\nFailures:\n")
-    return re.findall(r"(?m)^([A-Za-z_][\w:]*): \S+:\d+:\d+: ", failures)
 
 
 def fail(step: str, detail: str = "") -> None:
@@ -550,10 +529,10 @@ def run_linux_execution(
         cwd=hare_tree, env=run_env, capture_output=True, text=True,
     )
     if rt.returncode != 0:
-        failed = failed_tests(rt.stdout)
-        if not (failed and set(failed) <= EXEC_ENV_TESTS and env_is_uutils()):
+        refused = refused_by_env(rt.stdout)
+        if not refused:
             fail("self-hosted hare test (stdlib)", rt.stdout + rt.stderr)
-        print(f"hare smoke: not counted, uutils' env refuses an exec by descriptor: {', '.join(failed)}")
+        print(f"hare smoke: not counted, uutils' env refuses an exec by descriptor: {', '.join(refused)}")
     summary = next(
         (l for l in reversed(rt.stdout.splitlines()) if "passed" in l), "passed"
     )

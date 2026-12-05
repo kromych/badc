@@ -149,8 +149,9 @@ FORWARD_EXACT = {
     "-fasynchronous-unwind-tables", "-funwind-tables",
     "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
     # The top-level Makefile adds this: the inliner's stack-growth bounds
-    # tighten to gcc's values under it.
-    "-fconserve-stack",
+    # tighten to gcc's values under it. The sanitizer and kcov runtime units
+    # take it back with the negative spelling, which badc also takes.
+    "-fconserve-stack", "-fno-conserve-stack",
     # The purgatory units keep an object initialized to zero in .data.
     "-fno-zero-initialized-in-bss",
     # Early-boot units that run with the MMU off are built with this: memory
@@ -277,6 +278,10 @@ FORWARD_PREFIX = (
 UNSUPPORTED_EXACT = {
     # Calls mcount/__fentry__ on entry; see -mfentry below.
     "-pg",
+    # gcov's arc counters and notes (CONFIG_GCOV_KERNEL); badc emits neither,
+    # so a unit built here has no coverage. -fno-tree-loop-im rides with
+    # them, keeping the counter updates in their loops.
+    "-fprofile-arcs", "-ftest-coverage", "-fno-tree-loop-im",
 }
 
 UNSUPPORTED_PREFIX = (
@@ -285,10 +290,17 @@ UNSUPPORTED_PREFIX = (
     # it does not -- array bounds and `bool` among them -- is absent from a
     # unit built here and reported.
     "-fsanitize=", "-fsanitize-trap=",
+    # KASAN's shadow mapping and KCOV's call per block or comparison, for
+    # the instrumentation badc does not emit; gcov's counter update mode.
+    "-fasan-", "-fsanitize-coverage=", "-fprofile-update=",
     # Clears the call-clobbered registers a function used before it returns
     # (CONFIG_ZERO_CALL_USED_REGS). badc emits no such epilogue.
     # TODO: implement the register-clearing epilogue and forward the flag.
     "-fzero-call-used-regs=",
+    # CONFIG_READABLE_ASM keeps blocks in source order for a readable
+    # listing; badc's layout pass reorders them (fallthrough chains, loop
+    # rotation). The order is not a property the kernel relies on.
+    "-fno-reorder-blocks",
     # Rewrites the prefix of the path `__FILE__` and `__builtin_FILE()`
     # expand to; kbuild's `./=` (6.1 through 6.12) strips a leading `./`.
     # badc expands the path it was given, so a unit's file-name strings can
@@ -347,6 +359,10 @@ IGNORE_EXACT = {
     # x87 for floating point, which badc's x86-64 backend never uses; the
     # kernel's FPU units pass it beside -msse.
     "-mhard-float",
+    # CONFIG_READABLE_ASM's other two: badc clones no function for a
+    # constant argument (`ipa_const_param` substitutes the constant every
+    # call site agrees on) and inlines only whole functions.
+    "-fno-ipa-cp-clone", "-fno-partial-inlining",
 }
 
 IGNORE_PREFIX = (

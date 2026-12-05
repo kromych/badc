@@ -1649,3 +1649,43 @@ fn dylib_reads_host_data_symbol_through_its_import_slot() {
     );
     assert_eq!(call_fn, 0xbeef, "the call import returned {call_fn:#x}");
 }
+
+/// A direct emission takes the executable form and the Mach-O container
+/// options `NativeOptions` names, as a link takes them from `ImageOptions`:
+/// a freestanding ELF executable asks for no program interpreter, and a
+/// Mach-O shared library under `bundle` is file type `MH_BUNDLE`.
+#[test]
+fn direct_emission_takes_the_image_form() {
+    let program = Compiler::new(String::from("int main(void) { return 0; }"))
+        .compile()
+        .expect("compile");
+    let emit = |target, opts| emit_native_with_options(&program, target, opts).expect("emit");
+    let interpreted = |elf: &[u8]| {
+        let at =
+            |o: usize, n: usize| (0..n).fold(0usize, |v, k| v | (elf[o + k] as usize) << (8 * k));
+        let (phoff, size, count) = (at(0x20, 8), at(0x36, 2), at(0x38, 2));
+        (0..count).any(|i| at(phoff + i * size, 4) == 3)
+    };
+    assert!(interpreted(&emit(
+        Target::LinuxX64,
+        NativeOptions::default()
+    )));
+    let free = NativeOptions {
+        exec_form: crate::ExecForm::Freestanding,
+        ..NativeOptions::default()
+    };
+    assert!(!interpreted(&emit(Target::LinuxX64, free)));
+    let file_type = |macho: &[u8]| u32::from_le_bytes(macho[12..16].try_into().expect("header"));
+    assert_eq!(
+        file_type(&emit(Target::MacOSAarch64, NativeOptions::default())),
+        2
+    );
+    let dylib = NativeOptions {
+        output_kind: crate::OutputKind::SharedLibrary,
+        ..NativeOptions::default()
+    };
+    let mut bundle = dylib.clone();
+    bundle.mach_o.bundle = true;
+    assert_eq!(file_type(&emit(Target::MacOSAarch64, dylib)), 6);
+    assert_eq!(file_type(&emit(Target::MacOSAarch64, bundle)), 8);
+}

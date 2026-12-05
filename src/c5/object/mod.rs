@@ -512,7 +512,10 @@ pub fn emit_native_reporting(
 ) -> Result<NativeEmit, C5Error> {
     let output_kind = options.output_kind;
     let freed_by_exit = options.freed_by_exit;
+    let (exec_form, mach_o) = (options.exec_form, options.mach_o);
     let (compacted, bss_size, mut build) = compact_and_lower(program, target, options)?;
+    build.exec_form = exec_form;
+    build.mach_o = mach_o;
     let ssa_dump = core::mem::take(&mut build.ssa_dump);
     let program = &compacted;
     build.bss_size = bss_size;

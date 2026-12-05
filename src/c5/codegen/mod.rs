@@ -5126,6 +5126,11 @@ pub struct NativeOptions {
     pub branches_within_32b: Option<bool>,
     /// Leave the program, the lowering and dead bodies unfreed to the process exit.
     pub freed_by_exit: bool,
+    /// The executable's loading form, which a direct `Executable` emission
+    /// takes from here as a link takes it from `ImageOptions::exec_form`.
+    pub exec_form: ExecForm,
+    /// A Mach-O image's container options, as `ImageOptions::mach_o`.
+    pub mach_o: MachOImageOptions,
     /// `-fpatchable-function-entry=N,M`: the NOP area at every function
     /// entry. A function's own `patchable_function_entry` attribute
     /// replaces it.
@@ -5629,6 +5634,15 @@ impl NativeOptions {
             min_function_alignment: 1,
             branches_within_32b: None,
             freed_by_exit: false,
+            exec_form: ExecForm::Pie,
+            mach_o: MachOImageOptions {
+                bundle: false,
+                flat_namespace: false,
+                sdk: None,
+                min_os: None,
+                header_pad: 0,
+                header_pad_max_install_names: false,
+            },
             patchable_function_entry: PatchableEntry::NONE,
             profiling: Profiling::OFF,
             in_process: false,

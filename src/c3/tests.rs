@@ -139,6 +139,25 @@ fn analysis_accepts_typed_programs_and_refuses_ill_typed_ones() {
     assert_eq!(at.line, 2);
 }
 
+/// A contract is lexed again from its doc comment; its expressions keep
+/// their places in the file, so an error in one names its line and column,
+/// after an `@ensure`'s `return` as before it.
+#[test]
+fn an_error_in_a_contract_names_its_place() {
+    let src = "<*\n @require missing > 0\n*>\nfn int f(int a) => a;\n\
+               <* @ensure return > absent *>\nfn int g() => 1;\n";
+    let errs = analyze(src).expect_err("undeclared names");
+    let map = LineMap::new(src);
+    let places: Vec<(u32, u32)> = (errs.iter())
+        .map(|e| {
+            let at = map.line_col(e.span.start);
+            (at.line, at.col)
+        })
+        .collect();
+    assert!(places.contains(&(2, 11)), "{places:?}");
+    assert!(places.contains(&(5, 21)), "{places:?}");
+}
+
 #[test]
 fn constant_pointer_arithmetic_counts_elements() {
     // Pointer +- integer moves by whole elements and pointer - pointer is

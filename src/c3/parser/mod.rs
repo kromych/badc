@@ -92,6 +92,8 @@ const MAX_MODULE_PATH: usize = 63;
 
 pub(crate) struct Parser {
     pub(crate) src: String,
+    /// The file offset of `src`'s first byte, for a parser over part of a file.
+    pub(crate) src_base: u32,
     pub(crate) tokens: Vec<Token>,
     pub(crate) pos: usize,
     pub(crate) errors: Vec<C3Error>,
@@ -106,8 +108,15 @@ impl Parser {
     }
 
     pub(crate) fn new_with_src(tokens: Vec<Token>, src: &str) -> Self {
+        Self::new_at(tokens, src, 0)
+    }
+
+    /// A parser over `src`, the part of a file from offset `base`, whose
+    /// tokens' spans are file offsets.
+    pub(crate) fn new_at(tokens: Vec<Token>, src: &str, base: u32) -> Self {
         Self {
             src: String::from(src),
+            src_base: base,
             tokens,
             pos: 0,
             errors: Vec::new(),
@@ -119,8 +128,8 @@ impl Parser {
 
     pub(crate) fn count_newlines_between(&self, a: Span, b: Span) -> usize {
         let bytes = self.src.as_bytes();
-        let lo = (a.end as usize).min(bytes.len());
-        let hi = (b.start as usize).min(bytes.len());
+        let lo = (a.end.saturating_sub(self.src_base) as usize).min(bytes.len());
+        let hi = (b.start.saturating_sub(self.src_base) as usize).min(bytes.len());
         if lo >= hi {
             return 0;
         }

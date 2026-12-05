@@ -158,8 +158,10 @@ impl Parser {
             }
         }
 
+        // The body starts after `<*`, verbatim from the file.
         let mut cur = DocStream {
             src: dir_src,
+            base: span.start + 2 + dir_idx as u32,
             toks: &toks,
             line_starts: &at_line_start,
             pos: 0,
@@ -446,14 +448,13 @@ impl Parser {
         } else {
             String::from(cond_raw)
         };
-        let Ok(sub_toks) = lex(&cond_src) else {
+        let Some(mut sub) = cur.parser_over(cond_raw, &cond_src) else {
             self.err(
                 cur.doc_span,
                 format!("invalid syntax in contract `{cond_raw}`"),
             );
             return false;
         };
-        let mut sub = Parser::new_with_src(sub_toks, &cond_src);
         let mut exprs = Vec::new();
         while !sub.at_eof() {
             exprs.push(sub.parse_expr());
@@ -462,19 +463,16 @@ impl Parser {
             }
         }
         if sub.errors.is_empty() && sub.at_eof() && !exprs.is_empty() {
+            let at = sub.src_base;
             for cond in exprs {
-                let s0 = (cond.span.start as usize).min(cond_src.len());
-                let s1 = (cond.span.end as usize).min(cond_src.len());
+                let s0 = (cond.span.start.saturating_sub(at) as usize).min(cond_raw.len());
+                let s1 = (cond.span.end.saturating_sub(at) as usize).min(cond_raw.len());
                 let raw_piece = if s0 < s1 {
-                    cond_src[s0..s1].trim()
+                    cond_raw[s0..s1].trim()
                 } else {
                     cond_raw.trim()
                 };
-                let cond_text = if is_ensure {
-                    raw_piece.replace("__c3_ret_val", "return")
-                } else {
-                    String::from(raw_piece)
-                };
+                let cond_text = String::from(raw_piece);
                 spec.clauses.push(ContractClause {
                     is_ensure,
                     param_filter: param_filter.clone(),
@@ -509,11 +507,10 @@ impl Parser {
             self.err(cur.doc_span, "You need to use ':' before the description.");
             return false;
         }
-        let Ok(sub_toks) = lex(raw) else {
+        let Some(mut sub) = cur.parser_over(raw, raw) else {
             self.err(cur.doc_span, "Invalid syntax in '@return?'.");
             return false;
         };
-        let mut sub = Parser::new_with_src(sub_toks, raw);
         let mut exprs: Vec<Expr> = Vec::new();
         while !sub.at_eof() {
             exprs.push(sub.parse_expr());
@@ -532,6 +529,8 @@ impl Parser {
 
 struct DocStream<'a> {
     src: &'a str,
+    /// The file offset of `src`'s first byte.
+    base: u32,
     toks: &'a [Token],
     line_starts: &'a [bool],
     pos: usize,
@@ -539,6 +538,25 @@ struct DocStream<'a> {
 }
 
 impl<'a> DocStream<'a> {
+    /// A parser over `lexed`, the text of `raw` -- a slice of this stream --
+    /// with an `@ensure`'s `return` written `__c3_ret_val`. Its tokens' spans
+    /// are `raw`'s places in the file, so a diagnostic about the contract
+    /// names its line; `None` when `lexed` does not lex.
+    fn parser_over(&self, raw: &str, lexed: &str) -> Option<Parser> {
+        let at = self.base + (raw.as_ptr() as usize - self.src.as_ptr() as usize) as u32;
+        let renamed: Vec<u32> = (lexed.match_indices("__c3_ret_val"))
+            .map(|(i, _)| i as u32)
+            .collect();
+        let longer = ("__c3_ret_val".len() - "return".len()) as u32;
+        let place =
+            |off: u32| at + off - longer * renamed.iter().filter(|&&i| i < off).count() as u32;
+        let mut toks = lex(lexed).ok()?;
+        for t in &mut toks {
+            t.span = Span::new(place(t.span.start), place(t.span.end));
+        }
+        Some(Parser::new_at(toks, raw, at))
+    }
+
     fn at_eof(&self) -> bool {
         matches!(
             self.toks.get(self.pos).map(|t| &t.kind),

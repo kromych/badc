@@ -323,27 +323,30 @@ reach badc. badc rejects the argument sets it does not implement, so a
 spelling it does not cover fails the unit rather than building it
 unprotected.
 
-Every other flag on the command line is accounted for too. It is forwarded, or
-listed in `UNSUPPORTED_*` -- badc has no equivalent and the object's difference
-is measured or not ruled out, so each unit that carries one reports
-`<flag> not applied` down the diagnostic channel and the count lands in the
-build's summary -- or listed in `IGNORE_*` with the measurement showing badc's
-object is the same without it. A flag on no list fails the unit and names itself
-in the manifest. Silently discarding what the shim does not recognize is what
-let `-fno-jump-tables` reach no compiler while every `.o.cmd` recorded it: the
-probe behind it is delegated to the reference compiler, so nothing in the
-build's own artifacts disagreed. On `defconfig` no unit reports one: the
-vDSO's `-fasynchronous-unwind-tables`, the last such flag, is forwarded, and
-badc emits `.eh_frame` for it as gcc does. The ftrace patch sites are forwarded:
+Every other flag on the command line is accounted for by badc itself: the
+shim passes the unit's line as kbuild wrote it, and badc's command line takes
+each gcc option, applies it, or reports it (`doc/std-conformance.md`,
+"Command-line compatibility"). An option badc already satisfies is silent, an
+optimization it does not follow is `ignored-optimization-argument`, and
+instrumentation or a convention it does not implement is `unsupported-option`,
+an error. The shim appends the build's policy: `-Wno-error=` for those two, so
+the unit builds without them and the report lands in the warning log, and
+`-Wno-unimplemented-warning-option`, since the `-W` options were chosen by the
+reference compiler's probes. An option badc does not know fails the unit and
+names itself in the manifest. Silently discarding what was not recognized is
+what let `-fno-jump-tables` reach no compiler while every `.o.cmd` recorded
+it: the probe behind it is delegated to the reference compiler, so nothing in
+the build's own artifacts disagreed. The ftrace patch sites are forwarded:
 `-fpatchable-function-entry=N,M` gives every function its NOP area and its
 `__patchable_function_entries` record, and on x86_64
 `-pg -mfentry -mrecord-mcount` gives it the `__fentry__` call and the
 `__mcount_loc` entry, in the forms gcc emits. `-ftrivial-auto-var-init=zero`
 (CONFIG_INIT_STACK_ALL_ZERO) is forwarded and implemented;
-`-fzero-init-padding-bits=all` is dropped with the measurement that an automatic
-aggregate initializer already zero-fills the whole object, padding included,
-before storing the members. `buildcc.py --self-test` checks the classification
-and takes no tree; `verify.py --self-test` runs it, which CI does on every push.
+`-fzero-init-padding-bits=all` asks for what badc does: an automatic aggregate
+initializer zero-fills the whole object, padding included, before storing the
+members. `buildcc.py --self-test` checks the routing and the command it
+builds, and takes no tree; `verify.py --self-test` runs it, which CI does on
+every push.
 
 Everything else (probes, `-E`, `-S`, links, the host tools under
 `scripts/` and `tools/`) goes to gcc untouched, so the configuration and

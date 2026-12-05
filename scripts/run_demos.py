@@ -9,9 +9,10 @@ the command line runs, and the closing lines print the roster and the
 width.
 
 An entry `path@config` runs the smoke under that configuration's
-environment in `DEMO_ENV`, with the arguments in `DEMO_ARGS`. The
-configurations of one smoke share its cache, so they run one after another
-in one pool slot, each with its own verdict. `--lane KIND` takes the gate's
+environment in `DEMO_ENV`, with the arguments in `DEMO_ARGS`. The entries of
+one demo directory -- a smoke's configurations, and scripts beside it --
+share the directory's cache and sources, so they run one after another in
+one pool slot, each with its own verdict. `--lane KIND` takes the gate's
 roster for that lane kind instead of a list. An entry in `AFTER_POOL` runs once the pool has drained, one at a
 time, with the host to itself: the pool holds the host's load lock shared
 and those entries exclusively (`host_load.py`), so neither this run's pool
@@ -58,13 +59,13 @@ def name(entry: str) -> str:
 
 
 def slots(entries: list[str]) -> list[list[str]]:
-    """The roster as pool tasks: one per smoke, holding its entries in
-    roster order, without the `AFTER_POOL` ones."""
-    by_script: dict[str, list[str]] = {}
+    """The roster as pool tasks: one per demo directory, holding its entries
+    in roster order, without the `AFTER_POOL` ones."""
+    by_dir: dict[str, list[str]] = {}
     for e in entries:
         if e not in AFTER_POOL:
-            by_script.setdefault(script(e), []).append(e)
-    return list(by_script.values())
+            by_dir.setdefault(str(pathlib.Path(script(e)).parent), []).append(e)
+    return list(by_dir.values())
 
 
 def command(entry: str) -> list[str]:
@@ -187,8 +188,8 @@ def run_roster(
 
 def self_test() -> int:
     """An `AFTER_POOL` entry starts once every pool entry has finished and
-    another lane's shared holder of the load lock has let it go; a smoke's
-    configurations run in roster order in one slot."""
+    another lane's shared holder of the load lock has let it go; the entries
+    of one demo directory run in roster order in one slot."""
     roster = [
         f"{OPENSSL}@untimed",
         f"{OPENSSL}@asm-untimed",
@@ -199,6 +200,8 @@ def self_test() -> int:
         "demos/tcl/smoke.py@timed",
         "demos/qemu/smoke.py@O",
         "demos/lua/smoke.py",
+        "demos/c3/frontend_smoke.py",
+        "demos/c3/smoke.py",
     ]
     spans: dict[str, tuple[float, float]] = {}
     long = ("demos/tcl/smoke.py@untimed", f"{OPENSSL}@asm-untimed")
@@ -237,6 +240,8 @@ def self_test() -> int:
         # Without fcntl (Windows) nothing locks.
         assert host_load.fcntl is None or start >= let_go, (entry, let_go)
     assert spans["demos/qemu/smoke.py"][1] <= spans["demos/qemu/smoke.py@O"][0], spans
+    # Two scripts of one demo directory share its cache: never side by side.
+    assert spans["demos/c3/frontend_smoke.py"][1] <= spans["demos/c3/smoke.py"][0], spans
     assert spans[f"{OPENSSL}@untimed"][1] <= spans[f"{OPENSSL}@asm-untimed"][0], spans
     for entry in roster:
         asm = entry.startswith(f"{OPENSSL}@asm-")

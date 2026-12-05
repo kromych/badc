@@ -961,7 +961,9 @@ def self_test() -> int:
     # The timer-bound entries start after this pool and another lane's.
     assert run_demos.self_test() == 0
     assert qemu in slots and sum(map(len, slots)) + len(after) == len(roster), slots
-    assert all(len({run_demos.script(e) for e in s}) == 1 for s in slots), slots
+    # A slot is one demo directory's entries, which share its cache.
+    assert all(len({Path(run_demos.script(e)).parent for e in s}) == 1 for s in slots), slots
+    assert ["demos/c3/smoke.py", "demos/c3/frontend_smoke.py"] in slots, slots
     assert " ".join(qemu) in demo_command(boxes[0], DEMO_JOBS, "python3")
 
     # The tree the step builds comes from setup.py's pin, not from a glob of

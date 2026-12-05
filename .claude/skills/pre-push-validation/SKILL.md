@@ -73,8 +73,9 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     runs the lane's set concurrently; `run_demos.py --lane linux|windows|macos`
     runs the gate's set for that kind. An entry `path@config` runs a smoke in a
     configuration the runner's `DEMO_ENV` and `DEMO_ARGS` define; the
-    configurations of one smoke share its cache, so they run back to back in
-    one slot, each with its own verdict. tcl and openssl run their timer-bound
+    entries of one demo directory -- a smoke's configurations and the
+    scripts beside it -- share its cache, so they run back to back in one
+    slot, each with its own verdict. tcl and openssl run their timer-bound
     tests after the pool drains (the runner's `AFTER_POOL`): `tcl@untimed` and
     the box's `openssl@untimed` or `openssl@asm-untimed` in the pool, then its
     `openssl@timed` or `openssl@asm-timed` and `tcl@timed`, one at a time, with

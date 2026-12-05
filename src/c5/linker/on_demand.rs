@@ -129,14 +129,20 @@ impl OnDemandSources {
                 eager: false,
             })
         };
-        let members: Vec<Member> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = (self.sources.iter())
-                .map(|source| scope.spawn(move || compile(source)))
-                .collect();
-            (jobs.into_iter())
-                .map(|job| job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-                .collect::<Result<_, C5Error>>()
-        })?;
+        let members: Vec<Member> = if crate::c5::host::STD_HAS_THREADS {
+            std::thread::scope(|scope| {
+                let jobs: Vec<_> = (self.sources.iter())
+                    .map(|source| scope.spawn(move || compile(source)))
+                    .collect();
+                (jobs.into_iter())
+                    .map(|job| job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                    .collect::<Result<_, C5Error>>()
+            })?
+        } else {
+            (self.sources.iter())
+                .map(compile)
+                .collect::<Result<_, C5Error>>()?
+        };
         out.extend(
             members
                 .into_iter()

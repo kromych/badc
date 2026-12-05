@@ -24,6 +24,10 @@
 /// the embedder's to supply.
 pub(crate) const STD_HAS_CLOCK: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
 
+/// Whether the platform's `std` starts threads. `wasm32-unknown-unknown`'s
+/// does not: `thread::spawn` panics there.
+pub(crate) const STD_HAS_THREADS: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
+
 use alloc::string::String;
 
 /// Whether [`Host::setenv`] should replace an existing value.

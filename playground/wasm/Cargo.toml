@@ -1,0 +1,32 @@
+[package]
+name = "badc-playground-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Its own workspace: the crate builds for wasm32-unknown-unknown alone.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+badc = { path = "../..", default-features = false, features = [
+    "std",
+    "linker",
+    "headers",
+    "optimizer",
+    "native-emit",
+    "listing",
+    "target-x86_64",
+    "target-aarch64",
+    "inline-asm",
+    "assembler",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

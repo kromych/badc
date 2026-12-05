@@ -1,0 +1,1065 @@
+// Zero-dependency single-pass syntax highlighters for C, Hare, Modula-2, C3, and Asm.
+// Every highlighter is strictly O(n) and preserves all characters and newlines
+// verbatim so an overlaid <pre> aligns pixel-for-pixel with a <textarea>.
+
+export const LANGUAGES = {
+  c: { label: "C", filename: "playground.c" },
+  hare: { label: "Hare", filename: "playground.ha" },
+  modula2: { label: "Modula-2", filename: "playground.mod" },
+  c3: { label: "C3", filename: "playground.c3" },
+  asm: { label: "Asm", filename: "playground.s" },
+};
+
+const C_KEYWORDS = new Set([
+  "auto", "break", "case", "const", "continue", "default", "do", "else",
+  "enum", "extern", "for", "goto", "if", "inline", "register", "restrict",
+  "return", "sizeof", "static", "struct", "switch", "typedef", "union",
+  "volatile", "while",
+  "_Alignas", "_Alignof", "_Atomic", "_Generic", "_Noreturn",
+  "_Static_assert", "_Thread_local", "_Pragma",
+  "alignas", "alignof", "constexpr", "defined", "false", "nullptr",
+  "static_assert", "thread_local", "true", "typeof", "typeof_unqual",
+  "asm", "__asm", "__asm__", "__volatile__", "__inline", "__inline__",
+  "__restrict", "__restrict__", "__attribute__", "__declspec",
+  "__extension__", "__typeof__", "__typeof",
+]);
+
+const C_TYPES = new Set([
+  "void", "char", "short", "int", "long", "float", "double",
+  "signed", "unsigned", "bool", "_Bool", "_Complex", "_Imaginary", "_BitInt",
+  "__int128", "__uint128_t", "__int128_t",
+  "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t",
+  "intmax_t", "uintmax_t", "wchar_t", "char8_t", "char16_t", "char32_t",
+  "FILE", "va_list", "time_t", "clockid_t", "off_t", "pid_t", "mode_t",
+  "int8_t", "int16_t", "int32_t", "int64_t",
+  "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+  "int_least8_t", "int_least16_t", "int_least32_t", "int_least64_t",
+  "uint_least8_t", "uint_least16_t", "uint_least32_t", "uint_least64_t",
+  "int_fast8_t", "int_fast16_t", "int_fast32_t", "int_fast64_t",
+  "uint_fast8_t", "uint_fast16_t", "uint_fast32_t", "uint_fast64_t",
+  "NTSTATUS", "EFI_STATUS", "EFI_HANDLE", "CHAR16",
+  "BOOL", "BYTE", "WORD", "DWORD", "QWORD", "HANDLE", "HINSTANCE", "HWND",
+  "LPSTR", "LPCSTR", "LPWSTR", "LPCWSTR",
+]);
+
+const C_MACROS = new Set([
+  "NULL", "EOF", "EXIT_SUCCESS", "EXIT_FAILURE",
+  "STDIN_FILENO", "STDOUT_FILENO", "STDERR_FILENO",
+  "CLOCK_MONOTONIC", "CLOCK_REALTIME",
+  "__LINE__", "__FILE__", "__func__", "__DATE__", "__TIME__",
+  "__STDC__", "__STDC_VERSION__", "__STDC_HOSTED__",
+  "__x86_64__", "__aarch64__", "__linux__", "__APPLE__", "_WIN32",
+  "__BADC_INTERP__", "__GNUC__",
+]);
+
+const M2_KEYWORDS = new Set([
+  "AND", "ARRAY", "BEGIN", "BY", "CASE", "CONST", "DEFINITION", "DIV", "DO",
+  "ELSE", "ELSIF", "END", "EXCEPT", "EXIT", "EXPORT", "FINALLY", "FOR",
+  "FORWARD", "FROM", "IF", "IMPLEMENTATION", "IMPORT", "IN", "LOOP", "MOD",
+  "MODULE", "NOT", "OF", "OR", "PACKEDSET", "POINTER", "PROCEDURE",
+  "QUALIFIED", "RECORD", "REM", "REPEAT", "RETRY", "RETURN", "SET", "THEN",
+  "TO", "TYPE", "UNTIL", "VAR", "WHILE", "WITH",
+]);
+
+const M2_TYPES = new Set([
+  "ADDRESS", "BITSET", "BOOLEAN", "BYTE", "CARDINAL", "CHAR", "COMPLEX",
+  "INTEGER", "LOC", "LONGCARD", "LONGCOMPLEX", "LONGINT", "LONGREAL", "PROC",
+  "REAL", "SHORTCARD", "SHORTINT", "WORD",
+]);
+
+const M2_BUILTINS = new Set([
+  "ABS", "ADR", "CAP", "CHR", "CMPLX", "DEC", "DISPOSE", "EXCL", "FLOAT",
+  "HALT", "HIGH", "IM", "INC", "INCL", "INT", "LENGTH", "LFLOAT", "MAX",
+  "MIN", "NEW", "ODD", "ORD", "RE", "SIZE", "TRUNC", "TSIZE", "VAL",
+]);
+
+const M2_CONSTS = new Set(["TRUE", "FALSE", "NIL"]);
+
+const HARE_KEYWORDS = new Set([
+  "abort", "alloc", "append", "as", "assert", "break", "case", "const",
+  "continue", "def", "defer", "delete", "else", "enum", "export", "false",
+  "fn", "for", "free", "if", "insert", "is", "len", "let", "match", "null",
+  "nullable", "offset", "return", "static", "struct", "switch", "true",
+  "type", "union", "use", "vaarg", "vaend", "vastart", "yield",
+]);
+
+const HARE_TYPES = new Set([
+  "bool", "done", "f32", "f64", "i8", "i16", "i32", "i64", "int", "never",
+  "nomem", "opaque", "rune", "size", "str", "u8", "u16", "u32", "u64",
+  "uint", "uintptr", "valist", "void",
+]);
+
+const C3_KEYWORDS = new Set([
+  "alias", "asm", "assert", "attrdef", "bitstruct", "break", "case", "catch",
+  "const", "continue", "def", "default", "defer", "distinct", "do", "else",
+  "enum", "extern", "false", "fault", "faultdef", "fn", "for", "foreach",
+  "foreach_r", "if", "import", "inline", "interface", "macro", "module",
+  "nextcase", "null", "return", "static", "struct", "switch", "tlocal",
+  "true", "try", "typedef", "union", "var", "while",
+]);
+
+const C3_TYPES = new Set([
+  "any", "anyfault", "bfloat16", "bool", "char", "double", "DString", "float",
+  "float16", "float128", "ichar", "int", "int128", "iptr", "isz", "long",
+  "short", "String", "typeid", "uint", "uint128", "ulong", "uptr", "ushort",
+  "usz", "void", "WString", "ZString",
+]);
+
+function escapeHtml(s) {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function span(cls, raw) {
+  return `<span class="${cls}">${escapeHtml(raw)}</span>`;
+}
+
+function isAlpha(ch) {
+  return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
+}
+
+function isDigit(ch) {
+  return ch >= 48 && ch <= 57;
+}
+
+function isHexDigit(ch) {
+  return isDigit(ch) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102);
+}
+
+function isIdentStart(ch, allowDollar = false) {
+  return isAlpha(ch) || ch === 95 || (allowDollar && ch === 36);
+}
+
+function isIdentPart(ch, allowDollar = false) {
+  return isIdentStart(ch, allowDollar) || isDigit(ch);
+}
+
+function isAllCaps(ident) {
+  if (ident.length < 2) return false;
+  let hasUpper = false;
+  for (let i = 0; i < ident.length; i++) {
+    const c = ident.charCodeAt(i);
+    if (c >= 65 && c <= 90) hasUpper = true;
+    else if (isDigit(c) || c === 95) continue;
+    else return false;
+  }
+  return hasUpper;
+}
+
+function isPascalType(ident) {
+  if (ident.length < 2) return false;
+  const first = ident.charCodeAt(0);
+  if (first < 65 || first > 90) return false;
+  let hasLower = false;
+  for (let i = 1; i < ident.length; i++) {
+    const c = ident.charCodeAt(i);
+    if (c >= 97 && c <= 122) hasLower = true;
+  }
+  return hasLower;
+}
+
+function isFollowedByParen(src, idx) {
+  const n = src.length;
+  let look = idx;
+  while (look < n && (src.charCodeAt(look) === 32 || src.charCodeAt(look) === 9)) {
+    look++;
+  }
+  return look < n && src.charCodeAt(look) === 40;
+}
+
+function scanSpaces(src, i) {
+  const n = src.length;
+  while (i < n) {
+    const c = src.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 13 || c === 12) i++;
+    else break;
+  }
+  return i;
+}
+
+function scanLineComment(src, i, allowContinuation = false) {
+  const n = src.length;
+  i += 2;
+  while (i < n) {
+    if (src.charCodeAt(i) === 10) {
+      if (allowContinuation) {
+        let back = i - 1;
+        if (back >= 0 && src.charCodeAt(back) === 13) back--;
+        if (back >= 0 && src.charCodeAt(back) === 92) {
+          i++;
+          continue;
+        }
+      }
+      break;
+    }
+    i++;
+  }
+  return i;
+}
+
+function scanNestedBlockComment(src, i, openA, openB, closeA, closeB, nestable) {
+  const n = src.length;
+  i += 2;
+  let depth = 1;
+  while (i < n && depth > 0) {
+    const a = src.charCodeAt(i);
+    const b = i + 1 < n ? src.charCodeAt(i + 1) : 0;
+    if (nestable && a === openA && b === openB) {
+      depth++;
+      i += 2;
+    } else if (a === closeA && b === closeB) {
+      depth--;
+      i += 2;
+    } else {
+      i++;
+    }
+  }
+  return i;
+}
+
+function scanQuotedEscaped(src, start, quote, allowMultiline = false) {
+  const n = src.length;
+  let i = start;
+  while (i < n) {
+    const c = src.charCodeAt(i);
+    if (c === 92 /* \ */) {
+      i = Math.min(i + 2, n);
+      continue;
+    }
+    if (c === quote) {
+      return i + 1;
+    }
+    if (!allowMultiline && c === 10) {
+      return i;
+    }
+    i++;
+  }
+  return i;
+}
+
+function highlightStringWithEscapes(src, start, end) {
+  let out = '<span class="tok-str">';
+  let i = start;
+  let chunkStart = i;
+  while (i < end) {
+    if (src.charCodeAt(i) === 92 /* \ */ && i + 1 < end) {
+      if (i > chunkStart) out += escapeHtml(src.slice(chunkStart, i));
+      let escEnd = i + 2;
+      const next = src.charCodeAt(i + 1);
+      if (next === 120 /* x */) {
+        while (escEnd < end && isHexDigit(src.charCodeAt(escEnd))) escEnd++;
+      } else if (next >= 48 && next <= 55 /* 0-7 */) {
+        let count = 1;
+        while (escEnd < end && count < 3) {
+          const d = src.charCodeAt(escEnd);
+          if (d >= 48 && d <= 55) {
+            escEnd++;
+            count++;
+          } else {
+            break;
+          }
+        }
+      } else if (next === 117 /* u */ || next === 85 /* U */) {
+        const want = next === 117 ? 4 : 8;
+        let count = 0;
+        while (escEnd < end && count < want && isHexDigit(src.charCodeAt(escEnd))) {
+          escEnd++;
+          count++;
+        }
+      }
+      out += `<span class="tok-esc">${escapeHtml(src.slice(i, escEnd))}</span>`;
+      i = escEnd;
+      chunkStart = i;
+    } else {
+      i++;
+    }
+  }
+  if (end > chunkStart) out += escapeHtml(src.slice(chunkStart, end));
+  out += "</span>";
+  return out;
+}
+
+function scanCommonNumber(src, i, sepCode, allowOctalPrefix = false) {
+  const n = src.length;
+  const ch = src.charCodeAt(i);
+  const next = i + 1 < n ? src.charCodeAt(i + 1) : 0;
+
+  if (ch === 48 && (next === 120 || next === 88 /* 0x */)) {
+    i += 2;
+    while (i < n) {
+      const c = src.charCodeAt(i);
+      if (isHexDigit(c) || (c === sepCode && i + 1 < n && isHexDigit(src.charCodeAt(i + 1)))) {
+        i++;
+      } else if (c === 46 && (i + 1 >= n || src.charCodeAt(i + 1) !== 46)) {
+        i++;
+      } else if ((c === 112 || c === 80) && i + 1 < n) {
+        i++;
+        if (i < n && (src.charCodeAt(i) === 43 || src.charCodeAt(i) === 45)) i++;
+      } else {
+        break;
+      }
+    }
+  } else if (ch === 48 && (next === 98 || next === 66 /* 0b */)) {
+    i += 2;
+    while (i < n) {
+      const c = src.charCodeAt(i);
+      if (c === 48 || c === 49 || (c === sepCode && i + 1 < n && (src.charCodeAt(i + 1) === 48 || src.charCodeAt(i + 1) === 49))) {
+        i++;
+      } else {
+        break;
+      }
+    }
+  } else if (allowOctalPrefix && ch === 48 && (next === 111 || next === 79 /* 0o */)) {
+    i += 2;
+    while (i < n) {
+      const c = src.charCodeAt(i);
+      if ((c >= 48 && c <= 55) || (c === sepCode && i + 1 < n && src.charCodeAt(i + 1) >= 48 && src.charCodeAt(i + 1) <= 55)) {
+        i++;
+      } else {
+        break;
+      }
+    }
+  } else {
+    i++;
+    while (i < n) {
+      const c = src.charCodeAt(i);
+      if (isDigit(c) || (c === sepCode && i + 1 < n && isDigit(src.charCodeAt(i + 1)))) {
+        i++;
+      } else if (c === 46 && (i + 1 >= n || src.charCodeAt(i + 1) !== 46)) {
+        i++;
+      } else if (c === 101 || c === 69) {
+        i++;
+        if (i < n && (src.charCodeAt(i) === 43 || src.charCodeAt(i) === 45)) i++;
+      } else {
+        break;
+      }
+    }
+  }
+  while (i < n && isIdentPart(src.charCodeAt(i))) i++;
+  return i;
+}
+
+function finalizeHtml(src, out) {
+  return src.endsWith("\n") ? `${out} ` : out;
+}
+
+export function highlightC(src) {
+  const n = src.length;
+  let out = "";
+  let i = 0;
+  let atLineStart = true;
+  let expectIncludeArg = false;
+  let expectMacroName = false;
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+
+    if (ch === 10) {
+      out += "\n";
+      i++;
+      atLineStart = true;
+      expectIncludeArg = false;
+      expectMacroName = false;
+      continue;
+    }
+
+    if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
+      const end = scanSpaces(src, i);
+      out += src.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
+      const end = scanLineComment(src, i, true);
+      out += span("tok-cmt", src.slice(i, end));
+      i = end;
+      atLineStart = false;
+      continue;
+    }
+
+    if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
+      const end = scanNestedBlockComment(src, i, 47, 42, 42, 47, false);
+      out += span("tok-cmt", src.slice(i, end));
+      i = end;
+      atLineStart = false;
+      continue;
+    }
+
+    if (atLineStart && ch === 35 /* # */) {
+      const start = i;
+      i = scanSpaces(src, i + 1);
+      const dirStart = i;
+      while (i < n && isIdentPart(src.charCodeAt(i))) i++;
+      const dirName = src.slice(dirStart, i);
+      out += span("tok-pp", src.slice(start, i));
+      atLineStart = false;
+      expectIncludeArg = dirName === "include" || dirName === "include_next" || dirName === "embed";
+      expectMacroName = dirName === "define" || dirName === "undef" || dirName === "ifdef" || dirName === "ifndef";
+      continue;
+    }
+
+    atLineStart = false;
+
+    if (expectIncludeArg && ch === 60 /* < */) {
+      const start = i;
+      i++;
+      while (i < n && src.charCodeAt(i) !== 62 && src.charCodeAt(i) !== 10) i++;
+      if (i < n && src.charCodeAt(i) === 62) i++;
+      out += span("tok-str", src.slice(start, i));
+      expectIncludeArg = false;
+      continue;
+    }
+
+    let litPrefixLen = 0;
+    if (
+      (ch === 76 || ch === 117 || ch === 85) &&
+      i + 1 < n &&
+      (src.charCodeAt(i + 1) === 34 || src.charCodeAt(i + 1) === 39)
+    ) {
+      litPrefixLen = 1;
+    } else if (
+      ch === 117 &&
+      i + 2 < n &&
+      src.charCodeAt(i + 1) === 56 &&
+      (src.charCodeAt(i + 2) === 34 || src.charCodeAt(i + 2) === 39)
+    ) {
+      litPrefixLen = 2;
+    }
+
+    if (ch === 34 || ch === 39 || litPrefixLen > 0) {
+      const quote = src.charCodeAt(i + litPrefixLen);
+      const end = scanQuotedEscaped(src, i + litPrefixLen + 1, quote, false);
+      out += highlightStringWithEscapes(src, i, end);
+      i = end;
+      expectIncludeArg = false;
+      continue;
+    }
+
+    if (isDigit(ch) || (ch === 46 && i + 1 < n && isDigit(src.charCodeAt(i + 1)))) {
+      const end = scanCommonNumber(src, i, 39 /* ' */, false);
+      out += span("tok-num", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    if (isIdentStart(ch, true)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(src.charCodeAt(i), true)) i++;
+      const word = src.slice(start, i);
+
+      if (expectMacroName) {
+        expectMacroName = false;
+        out += span("tok-macro", word);
+      } else if (C_KEYWORDS.has(word)) {
+        out += span("tok-kw", word);
+      } else if (C_TYPES.has(word) || (word.length > 2 && word.endsWith("_t") && !word.startsWith("__"))) {
+        out += span("tok-type", word);
+      } else if (C_MACROS.has(word)) {
+        out += span("tok-macro", word);
+      } else if (word.startsWith("__builtin_") || isFollowedByParen(src, i)) {
+        out += span("tok-fn", word);
+      } else if (isAllCaps(word)) {
+        out += span("tok-macro", word);
+      } else {
+        out += escapeHtml(word);
+      }
+      continue;
+    }
+
+    if ("+-*/%&|^~!=<>?:".includes(src[i])) {
+      const start = i;
+      i++;
+      while (i < n && "+-*/%&|^~!=<>?:".includes(src[i])) {
+        if (src.charCodeAt(i) === 47 && i + 1 < n && (src.charCodeAt(i + 1) === 47 || src.charCodeAt(i + 1) === 42)) {
+          break;
+        }
+        i++;
+      }
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    out += escapeHtml(src[i]);
+    i++;
+  }
+
+  return finalizeHtml(src, out);
+}
+
+export function highlightModula2(src) {
+  const n = src.length;
+  let out = "";
+  let i = 0;
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+
+    if (ch === 10) {
+      out += "\n";
+      i++;
+      continue;
+    }
+
+    if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
+      const end = scanSpaces(src, i);
+      out += src.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Nested Modula-2 comment: (* ... *)
+    if (ch === 40 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
+      const end = scanNestedBlockComment(src, i, 40, 42, 42, 41, true);
+      out += span("tok-cmt", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // ISO Modula-2 pragma: <* ... *>
+    if (ch === 60 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
+      const end = scanNestedBlockComment(src, i, 60, 42, 42, 62, false);
+      out += span("tok-pp", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Modula-2 strings ('...' or "...", no backslash escaping)
+    if (ch === 34 || ch === 39) {
+      const start = i;
+      const quote = ch;
+      i++;
+      while (i < n && src.charCodeAt(i) !== quote && src.charCodeAt(i) !== 10) i++;
+      if (i < n && src.charCodeAt(i) === quote) i++;
+      out += span("tok-str", src.slice(start, i));
+      continue;
+    }
+
+    // Modula-2 numeric literals: hex (0FFH), octal (177B), char (12C), decimal/real (1.5E-3)
+    if (isDigit(ch)) {
+      const start = i;
+      let hexEnd = i;
+      while (hexEnd < n && isHexDigit(src.charCodeAt(hexEnd))) hexEnd++;
+      let octEnd = i;
+      while (octEnd < n && src.charCodeAt(octEnd) >= 48 && src.charCodeAt(octEnd) <= 55) octEnd++;
+
+      if (hexEnd < n && src.charCodeAt(hexEnd) === 72 /* H */) {
+        i = hexEnd + 1;
+      } else if (
+        octEnd > i &&
+        octEnd < n &&
+        (src.charCodeAt(octEnd) === 66 /* B */ || src.charCodeAt(octEnd) === 67 /* C */)
+      ) {
+        i = octEnd + 1;
+      } else {
+        while (i < n && isDigit(src.charCodeAt(i))) i++;
+        if (i < n && src.charCodeAt(i) === 46 && (i + 1 >= n || src.charCodeAt(i + 1) !== 46)) {
+          i++;
+          while (i < n && isDigit(src.charCodeAt(i))) i++;
+        }
+        if (i < n && (src.charCodeAt(i) === 69 || src.charCodeAt(i) === 101)) {
+          i++;
+          if (i < n && (src.charCodeAt(i) === 43 || src.charCodeAt(i) === 45)) i++;
+          while (i < n && isDigit(src.charCodeAt(i))) i++;
+        }
+      }
+      out += span("tok-num", src.slice(start, i));
+      continue;
+    }
+
+    if (isIdentStart(ch, false)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(src.charCodeAt(i), false)) i++;
+      const word = src.slice(start, i);
+
+      if (M2_KEYWORDS.has(word)) {
+        out += span("tok-kw", word);
+      } else if (M2_TYPES.has(word)) {
+        out += span("tok-type", word);
+      } else if (M2_CONSTS.has(word)) {
+        out += span("tok-macro", word);
+      } else if (M2_BUILTINS.has(word) || isFollowedByParen(src, i)) {
+        out += span("tok-fn", word);
+      } else if (isAllCaps(word)) {
+        out += span("tok-macro", word);
+      } else {
+        out += escapeHtml(word);
+      }
+      continue;
+    }
+
+    // Range operator ..
+    if (ch === 46 && i + 1 < n && src.charCodeAt(i + 1) === 46) {
+      out += span("tok-op", "..");
+      i += 2;
+      continue;
+    }
+
+    // Operators (:=, <>, <=, >=, #, ^, &, ~, +, -, *, /, =)
+    if (":+-*/=<>#^&~".includes(src[i])) {
+      const start = i;
+      i++;
+      while (i < n && ":+-*/=<>#^&~".includes(src[i])) {
+        if (src.charCodeAt(i) === 60 && i + 1 < n && src.charCodeAt(i + 1) === 42) break;
+        i++;
+      }
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    out += escapeHtml(src[i]);
+    i++;
+  }
+
+  return finalizeHtml(src, out);
+}
+
+export function highlightHare(src) {
+  const n = src.length;
+  let out = "";
+  let i = 0;
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+
+    if (ch === 10) {
+      out += "\n";
+      i++;
+      continue;
+    }
+
+    if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
+      const end = scanSpaces(src, i);
+      out += src.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Line comment // ...
+    if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
+      const end = scanLineComment(src, i, false);
+      out += span("tok-cmt", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Attributes: @packed, @symbol, @offset, @init, @fini, @test, @noreturn, etc.
+    if (ch === 64 /* @ */ && i + 1 < n && isIdentStart(src.charCodeAt(i + 1))) {
+      const start = i;
+      i += 2;
+      while (i < n && isIdentPart(src.charCodeAt(i))) i++;
+      out += span("tok-pp", src.slice(start, i));
+      continue;
+    }
+
+    // Raw strings: `...` (multi-line, no escapes)
+    if (ch === 96 /* ` */) {
+      const start = i;
+      i++;
+      while (i < n && src.charCodeAt(i) !== 96) i++;
+      if (i < n) i++;
+      out += span("tok-str", src.slice(start, i));
+      continue;
+    }
+
+    // Double-quoted strings & rune literals '...'
+    if (ch === 34 || ch === 39) {
+      const end = scanQuotedEscaped(src, i + 1, ch, false);
+      out += highlightStringWithEscapes(src, i, end);
+      i = end;
+      continue;
+    }
+
+    // Numbers (0x, 0o, 0b, _ separators, Hare suffixes like u32/i64/z/f64)
+    if (isDigit(ch)) {
+      const end = scanCommonNumber(src, i, 95 /* _ */, true);
+      out += span("tok-num", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    if (isIdentStart(ch, false)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(src.charCodeAt(i), false)) i++;
+      const word = src.slice(start, i);
+
+      if (word === "size" && isFollowedByParen(src, i)) {
+        out += span("tok-kw", word);
+      } else if (HARE_KEYWORDS.has(word)) {
+        out += span("tok-kw", word);
+      } else if (HARE_TYPES.has(word)) {
+        out += span("tok-type", word);
+      } else if (isFollowedByParen(src, i)) {
+        out += span("tok-fn", word);
+      } else if (isAllCaps(word)) {
+        out += span("tok-macro", word);
+      } else {
+        out += escapeHtml(word);
+      }
+      continue;
+    }
+
+    // Range / variadic dots .. / ...
+    if (ch === 46 && i + 1 < n && src.charCodeAt(i + 1) === 46) {
+      const start = i;
+      while (i < n && src.charCodeAt(i) === 46) i++;
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    if ("+-*/%&|^~!=<>?:".includes(src[i])) {
+      const start = i;
+      i++;
+      while (i < n && "+-*/%&|^~!=<>?:".includes(src[i])) {
+        if (src.charCodeAt(i) === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) break;
+        i++;
+      }
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    out += escapeHtml(src[i]);
+    i++;
+  }
+
+  return finalizeHtml(src, out);
+}
+
+export function highlightC3(src) {
+  const n = src.length;
+  let out = "";
+  let i = 0;
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+
+    if (ch === 10) {
+      out += "\n";
+      i++;
+      continue;
+    }
+
+    if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
+      const end = scanSpaces(src, i);
+      out += src.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Line comment // ...
+    if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
+      const end = scanLineComment(src, i, false);
+      out += span("tok-cmt", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Nested C3 block comment /* ... */
+    if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
+      const end = scanNestedBlockComment(src, i, 47, 42, 42, 47, true);
+      out += span("tok-cmt", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // C3 doc/contract comment <* ... *>
+    if (ch === 60 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
+      const end = scanNestedBlockComment(src, i, 60, 42, 42, 62, false);
+      out += span("tok-cmt", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Compile-time directives/constants ($if, $sizeof, $$LINE) and attributes (@inline, @export)
+    if (ch === 36 /* $ */ || ch === 64 /* @ */) {
+      let identAt = i + 1;
+      if (ch === 36 && identAt < n && src.charCodeAt(identAt) === 36) identAt++;
+      if (identAt < n && isIdentStart(src.charCodeAt(identAt))) {
+        const start = i;
+        i = identAt + 1;
+        while (i < n && isIdentPart(src.charCodeAt(i))) i++;
+        out += span("tok-pp", src.slice(start, i));
+        continue;
+      }
+    }
+
+    // Raw string `...` (doubled `` escapes a literal backtick)
+    if (ch === 96 /* ` */) {
+      const start = i;
+      i++;
+      while (i < n) {
+        if (src.charCodeAt(i) === 96) {
+          i++;
+          if (i < n && src.charCodeAt(i) === 96) {
+            i++;
+            continue;
+          }
+          break;
+        }
+        i++;
+      }
+      out += span("tok-str", src.slice(start, i));
+      continue;
+    }
+
+    // C3 byte-array literals: x'...' / x"..." / b64'...' / b64"..."
+    let bytePrefix = 0;
+    if (ch === 120 /* x */ && i + 1 < n && (src.charCodeAt(i + 1) === 39 || src.charCodeAt(i + 1) === 34)) {
+      bytePrefix = 1;
+    } else if (
+      ch === 98 /* b */ &&
+      i + 3 < n &&
+      src.slice(i, i + 3) === "b64" &&
+      (src.charCodeAt(i + 3) === 39 || src.charCodeAt(i + 3) === 34)
+    ) {
+      bytePrefix = 3;
+    }
+    if (bytePrefix > 0) {
+      const start = i;
+      const quote = src.charCodeAt(i + bytePrefix);
+      i += bytePrefix + 1;
+      while (i < n && src.charCodeAt(i) !== quote) i++;
+      if (i < n) i++;
+      out += span("tok-str", src.slice(start, i));
+      continue;
+    }
+
+    // Standard strings and char literals
+    if (ch === 34 || ch === 39) {
+      const end = scanQuotedEscaped(src, i + 1, ch, false);
+      out += highlightStringWithEscapes(src, i, end);
+      i = end;
+      continue;
+    }
+
+    // Numbers (0x, 0o, 0b, _ separators, floats)
+    if (isDigit(ch) || (ch === 46 && i + 1 < n && isDigit(src.charCodeAt(i + 1)))) {
+      const end = scanCommonNumber(src, i, 95 /* _ */, true);
+      out += span("tok-num", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    if (isIdentStart(ch, false)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(src.charCodeAt(i), false)) i++;
+      const word = src.slice(start, i);
+
+      if (C3_KEYWORDS.has(word)) {
+        out += span("tok-kw", word);
+      } else if (C3_TYPES.has(word)) {
+        out += span("tok-type", word);
+      } else if (isFollowedByParen(src, i)) {
+        out += span("tok-fn", word);
+      } else if (isAllCaps(word)) {
+        out += span("tok-macro", word);
+      } else if (isPascalType(word)) {
+        out += span("tok-type", word);
+      } else {
+        out += escapeHtml(word);
+      }
+      continue;
+    }
+
+    if (ch === 46 && i + 1 < n && src.charCodeAt(i + 1) === 46) {
+      const start = i;
+      while (i < n && src.charCodeAt(i) === 46) i++;
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    if ("+-*/%&|^~!=<>?:".includes(src[i])) {
+      const start = i;
+      i++;
+      while (i < n && "+-*/%&|^~!=<>?:".includes(src[i])) {
+        const c = src.charCodeAt(i);
+        const nxt = i + 1 < n ? src.charCodeAt(i + 1) : 0;
+        if ((c === 47 && (nxt === 47 || nxt === 42)) || (c === 60 && nxt === 42)) break;
+        i++;
+      }
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    out += escapeHtml(src[i]);
+    i++;
+  }
+
+  return finalizeHtml(src, out);
+}
+
+const AARCH64_REG_RE =
+  /^(?:[xwvqdsbh](?:[12]?\d|3[01])|sp|wsp|lr|fp|xzr|wzr|pc)(?:\.(?:[1248]?[bhsd]|16b|2d))?$/i;
+
+function isAsmImmediateAt(src, i) {
+  const n = src.length;
+  let p = i + 1;
+  if (p >= n) return false;
+  const c = src.charCodeAt(p);
+  if (c === 45 || c === 43) p++;
+  return p < n && isDigit(src.charCodeAt(p));
+}
+
+export function highlightAsm(src) {
+  const n = src.length;
+  let out = "";
+  let i = 0;
+  let atStmtStart = true;
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+
+    if (ch === 10) {
+      out += "\n";
+      i++;
+      atStmtStart = true;
+      continue;
+    }
+
+    if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
+      const end = scanSpaces(src, i);
+      out += src.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Line comments: // ..., ; ..., or # ... (when not an AArch64 #imm like #42 / #-1 / #0x10)
+    if (
+      (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) ||
+      ch === 59 /* ; */ ||
+      (ch === 35 /* # */ && (atStmtStart || !isAsmImmediateAt(src, i)))
+    ) {
+      const start = i;
+      while (i < n && src.charCodeAt(i) !== 10) i++;
+      out += span("tok-cmt", src.slice(start, i));
+      continue;
+    }
+
+    // Block comment /* ... */
+    if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
+      const end = scanNestedBlockComment(src, i, 47, 42, 42, 47, false);
+      out += span("tok-cmt", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Strings and char literals
+    if (ch === 34 || ch === 39) {
+      const end = scanQuotedEscaped(src, i + 1, ch, false);
+      out += highlightStringWithEscapes(src, i, end);
+      i = end;
+      atStmtStart = false;
+      continue;
+    }
+
+    // x86-64 registers: %rax, %xmm0, %ymm1, %rip, ...
+    if (ch === 37 /* % */ && i + 1 < n && isIdentPart(src.charCodeAt(i + 1))) {
+      const start = i;
+      i += 2;
+      while (i < n && isIdentPart(src.charCodeAt(i))) i++;
+      out += span("tok-type", src.slice(start, i));
+      atStmtStart = false;
+      continue;
+    }
+
+    // Immediate constants: $0x10, $-4, #42, #-16, #0xff
+    if ((ch === 36 /* $ */ || ch === 35 /* # */) && isAsmImmediateAt(src, i)) {
+      const start = i;
+      i++;
+      if (src.charCodeAt(i) === 45 || src.charCodeAt(i) === 43) i++;
+      i = scanCommonNumber(src, i, 0, false);
+      out += span("tok-num", src.slice(start, i));
+      atStmtStart = false;
+      continue;
+    }
+
+    // Assembler directives (.text, .globl, .section) or local labels (.LBB0_1:)
+    if (ch === 46 /* . */ && i + 1 < n && isIdentStart(src.charCodeAt(i + 1))) {
+      const start = i;
+      i += 2;
+      while (i < n && (isIdentPart(src.charCodeAt(i)) || src.charCodeAt(i) === 46)) i++;
+      if (i < n && src.charCodeAt(i) === 58 /* : */) {
+        i++;
+        out += span("tok-fn", src.slice(start, i));
+        atStmtStart = true;
+      } else {
+        out += span("tok-pp", src.slice(start, i));
+        atStmtStart = false;
+      }
+      continue;
+    }
+
+    // Numeric literals (including numeric local labels `1:`)
+    if (isDigit(ch)) {
+      const start = i;
+      const end = scanCommonNumber(src, i, 0, false);
+      if (end < n && src.charCodeAt(end) === 58 /* : */) {
+        out += span("tok-fn", src.slice(start, end + 1));
+        i = end + 1;
+        atStmtStart = true;
+      } else {
+        out += span("tok-num", src.slice(start, end));
+        i = end;
+        atStmtStart = false;
+      }
+      continue;
+    }
+
+    // Identifiers: labels (`foo:`), mnemonics (at stmt start), AArch64 regs, or symbols
+    if (isIdentStart(ch, false)) {
+      const start = i;
+      i++;
+      while (i < n && (isIdentPart(src.charCodeAt(i), false) || src.charCodeAt(i) === 46)) i++;
+      const word = src.slice(start, i);
+
+      if (i < n && src.charCodeAt(i) === 58 /* : */) {
+        i++;
+        out += span("tok-fn", src.slice(start, i));
+        atStmtStart = true;
+      } else if (atStmtStart) {
+        out += span("tok-kw", word);
+        atStmtStart = false;
+      } else if (AARCH64_REG_RE.test(word)) {
+        out += span("tok-type", word);
+      } else if (isAllCaps(word)) {
+        out += span("tok-macro", word);
+      } else {
+        out += escapeHtml(word);
+      }
+      continue;
+    }
+
+    if ("+-*/%&|^~!=<>@".includes(src[i])) {
+      out += span("tok-op", src[i]);
+      i++;
+      atStmtStart = false;
+      continue;
+    }
+
+    out += escapeHtml(src[i]);
+    i++;
+  }
+
+  return finalizeHtml(src, out);
+}
+
+export function highlightCode(src, lang = "c") {
+  switch (lang) {
+    case "asm":
+      return highlightAsm(src);
+    case "modula2":
+      return highlightModula2(src);
+    case "hare":
+      return highlightHare(src);
+    case "c3":
+      return highlightC3(src);
+    default:
+      return highlightC(src);
+  }
+}

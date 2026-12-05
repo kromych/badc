@@ -1049,10 +1049,13 @@ jobs:
     if: needs.verified.outputs.run == ''
     name: feature combos
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           key: features
@@ -1066,6 +1069,14 @@ jobs:
       # this builds it with the feature-gated modules `cargo install` uses.
       - name: cargo package --all-features
         run: cargo package --locked --all-features
+      # The playground links the library for wasm32-unknown-unknown, whose
+      # std starts no thread and has no clock or dynamic loader; a change
+      # that needs one there fails here rather than in the pages build.
+      - name: the playground for wasm32
+        working-directory: playground/wasm
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 
   # badc's Modula-2, Hare and C3 frontends, each an opt-in feature outside
   # `full`: their lints and documentation links, their unit and CLI tests,

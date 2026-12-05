@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-S2vLOikyjr4zv2x88D0LZTJNjty5NfsMVhrsW6vvzF4='; style-src 'self' 'unsafe-inline'; worker-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <title>badc playground</title>
+  <script>
+    if (!location.pathname.endsWith("/") && !/\.html?$/i.test(location.pathname)) {
+      location.replace(location.pathname + "/" + location.search + location.hash);
+    }
+  </script>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23161b22'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-weight='700' font-size='16' fill='%2358a6ff'%3Ebc%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">badc</span>
+        <span class="subtitle">playground</span>
+        <a id="version-badge" class="badge badge-muted badge-link" target="_blank" rel="noopener noreferrer">loading wasm&hellip;</a>
+        <label class="select-wrap" title="Load a sample program">
+          <span class="select-label">Example</span>
+          <select id="example-select"></select>
+        </label>
+      </div>
+
+      <div class="controls">
+        <button id="run-btn" class="btn btn-primary" disabled title="Execute or build (Ctrl/Cmd+Enter)">
+          <span id="run-btn-icon" class="btn-icon">&#9654;</span>
+          <span id="run-btn-label">Run</span>
+        </button>
+
+        <button id="stop-btn" class="btn btn-danger hidden" title="Terminate the running Web Worker">
+          &#9632; Stop
+        </button>
+
+        <button id="download-btn" class="btn btn-secondary" disabled title="Build selected binary format and download">
+          &#8681; Download
+        </button>
+
+        <button id="share-btn" class="btn btn-secondary" title="Create and copy a shareable link to this playground state">
+          &#128279; Share
+        </button>
+
+        <button id="cli-toggle-btn" class="btn btn-ghost" aria-expanded="true" title="Show or hide raw CLI options bar">
+          CLI <span id="cli-count" class="cli-count hidden"></span>
+        </button>
+
+        <div class="theme-switch" role="radiogroup" aria-label="Color theme">
+          <button type="button" class="theme-opt" data-theme-pref="system" role="radio" aria-checked="true" title="Follow system appearance">Auto</button>
+          <button type="button" class="theme-opt" data-theme-pref="dark" role="radio" aria-checked="false" title="Dark theme">Dark</button>
+          <button type="button" class="theme-opt" data-theme-pref="light" role="radio" aria-checked="false" title="Light theme">Light</button>
+        </div>
+
+        <button id="help-btn" class="btn btn-ghost" title="Shortcuts, CLI flags, and code signing guide">Help</button>
+        <button id="about-btn" class="btn btn-ghost" title="About badc playground">About</button>
+      </div>
+    </header>
+
+    <section id="share-bar" class="sharebar hidden" aria-label="Shareable link">
+      <span id="share-status" class="share-status">Share link</span>
+      <input
+        id="share-url-input"
+        class="share-url-input"
+        type="text"
+        readonly
+        aria-label="Shareable playground URL"
+      />
+      <button id="share-save-project-btn" type="button" class="btn btn-sm btn-primary hidden" title="Save this shared snippet as a local project">Save as Project</button>
+      <button id="share-copy-btn" type="button" class="btn btn-sm btn-secondary">Copy</button>
+      <button id="share-close-btn" type="button" class="btn btn-sm btn-ghost" aria-label="Close share bar">&times;</button>
+    </section>
+
+    <section class="configbar" aria-label="Compilation settings">
+      <div class="config-selects">
+        <div class="project-group" aria-label="Projects">
+          <label class="select-wrap" title="Switch saved project in browser localStorage">
+            <span class="select-label">Project</span>
+            <select id="project-select"></select>
+          </label>
+          <div id="project-name-form" class="inline-form hidden">
+            <input
+              id="project-name-input"
+              class="inline-input"
+              type="text"
+              maxlength="48"
+              placeholder="Project name"
+              aria-label="Project name"
+            />
+            <button id="project-name-ok" type="button" class="btn btn-sm btn-primary">Save</button>
+            <button id="project-name-cancel" type="button" class="btn btn-sm btn-ghost" aria-label="Cancel">&times;</button>
+          </div>
+          <button id="project-new-btn" type="button" class="btn btn-sm btn-ghost" title="Create a new project">+</button>
+          <button id="project-rename-btn" type="button" class="btn btn-sm btn-ghost" title="Rename current project">Rename</button>
+          <button id="project-delete-btn" type="button" class="btn btn-sm btn-ghost" title="Delete current project">Delete</button>
+          <button id="project-export-json-btn" type="button" class="btn btn-sm btn-ghost" title="Export current project as .json (Shift+click to back up all projects)">JSON &#8681;</button>
+          <button id="project-export-zip-btn" type="button" class="btn btn-sm btn-ghost" title="Export current project files as a .zip archive">ZIP &#8681;</button>
+          <button id="project-import-btn" type="button" class="btn btn-sm btn-ghost" title="Import a project or multi-project backup (.json or .zip)">Import</button>
+          <input id="project-import-input" type="file" accept=".json,.zip,application/json,application/zip" class="hidden" />
+        </div>
+
+        <label class="select-wrap" title="Target OS, ABI, headers, and machine architecture">
+          <span class="select-label">Platform</span>
+          <select id="target-select">
+            <option value="linux-x64">Linux x86-64</option>
+            <option value="linux-aarch64">Linux AArch64</option>
+            <option value="macos-aarch64">macOS AArch64</option>
+            <option value="windows-x64">Windows x64</option>
+            <option value="windows-arm64">Windows ARM64</option>
+          </select>
+        </label>
+
+        <label class="select-wrap" title="Choose whether to execute, inspect assembly/SSA/preprocessor, or build a downloadable binary">
+          <span class="select-label">Output</span>
+          <select id="output-select">
+            <option value="run">Run (SSA Interpreter)</option>
+            <option value="asm">Assembly (-S)</option>
+            <option value="ssa">SSA IR (--dump-ssa)</option>
+            <option value="pp">Preprocess (-E)</option>
+            <option value="build">Download Binary</option>
+          </select>
+        </label>
+
+        <label class="select-wrap" title="Native binary container and subsystem for Download Binary">
+          <span class="select-label">Binary</span>
+          <select id="binary-select">
+            <optgroup label="Cross-platform">
+              <option value="exe">Executable (ELF)</option>
+              <option value="shared">Shared Library (.so)</option>
+              <option value="obj">Relocatable Object (.o)</option>
+            </optgroup>
+            <optgroup label="Windows &amp; UEFI (PE32+)">
+              <option value="win-gui">Windows GUI (.exe)</option>
+              <option value="win-driver">Windows Driver (.sys)</option>
+              <option value="win-native">Windows NT Native (.exe)</option>
+              <option value="efi-app">UEFI Application (.efi)</option>
+              <option value="efi-boot">UEFI Boot Driver (.efi)</option>
+              <option value="efi-runtime">UEFI Runtime Driver (.efi)</option>
+              <option value="efi-rom">UEFI Option ROM (.rom)</option>
+            </optgroup>
+            <optgroup label="Linux / macOS">
+              <option value="freestanding">Freestanding ELF (_start)</option>
+              <option value="macos-bundle">macOS Bundle (.bundle)</option>
+            </optgroup>
+          </select>
+        </label>
+
+        <label class="select-wrap" title="SSA optimization level (applies to Assembly, SSA IR, and Binary builds)">
+          <span class="select-label">Opt</span>
+          <select id="opt-select">
+            <option value="O0">-O0</option>
+            <option value="O" selected>-O</option>
+          </select>
+        </label>
+
+        <label id="sign-wrap" class="select-wrap" title="Cryptographically sign macOS Mach-O (CMS) or Windows/UEFI PE32+ (Authenticode) binaries locally in your browser">
+          <span class="select-label">Sign</span>
+          <select id="sign-select">
+            <option value="off">Off</option>
+            <option value="self-signed">Self-signed pair</option>
+            <option value="existing">Existing key&hellip;</option>
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <section id="sign-bar" class="signbar hidden" aria-label="Code signing configuration">
+      <div id="sign-self-controls" class="sign-group hidden">
+        <span class="sign-label">Self-signed X.509</span>
+        <input
+          id="sign-cn-input"
+          class="sign-input"
+          type="text"
+          maxlength="64"
+          value="badc Playground Code Signing"
+          placeholder="Common Name (CN)"
+          aria-label="Certificate Common Name"
+        />
+        <button id="sign-gen-btn" type="button" class="btn btn-sm btn-secondary">New Pair</button>
+        <button id="sign-dl-cert-btn" type="button" class="btn btn-sm btn-ghost" disabled title="Download generated X.509 certificate (.pem)">Cert .pem</button>
+        <button id="sign-dl-key-btn" type="button" class="btn btn-sm btn-ghost" disabled title="Download generated PKCS#8 private key (.pem)">Key .pem</button>
+      </div>
+
+      <div id="sign-existing-controls" class="sign-group hidden">
+        <span class="sign-label">Existing PEM Key</span>
+        <button id="sign-load-btn" type="button" class="btn btn-sm btn-secondary">Load Cert &amp; Key&hellip;</button>
+        <button id="sign-clear-btn" type="button" class="btn btn-sm btn-ghost hidden">Clear</button>
+      </div>
+
+      <span id="sign-status" class="badge badge-muted">no key</span>
+      <span class="sign-note">Keys stay in browser RAM only (never uploaded or stored)</span>
+    </section>
+
+    <section id="flagsbar" class="flagsbar" aria-label="Command line options">
+      <div class="flags-input-wrap">
+        <span class="flags-prompt">badc</span>
+        <input
+          id="flags-input"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="off"
+          placeholder="Optional CLI flags, e.g. -Wall --track-pointers -std=c23 --entry=my_main --subsystem=driver"
+          aria-label="Command line options"
+        />
+      </div>
+
+      <div class="flag-chips" role="group" aria-label="Quick flags">
+        <button type="button" class="chip" data-flag="-Wall">-Wall</button>
+        <button type="button" class="chip" data-flag="-Wextra">-Wextra</button>
+        <button type="button" class="chip" data-flag="--track-pointers">--track-pointers</button>
+        <button type="button" class="chip" data-flag="--trace">--trace</button>
+        <button type="button" class="chip" data-flag="-std=c23">-std=c23</button>
+        <button type="button" class="chip" data-flag="--export-all">--export-all</button>
+        <button type="button" class="chip" data-flag="-no-pie">-no-pie</button>
+      </div>
+    </section>
+
+    <main class="workspace" id="workspace">
+      <section class="pane pane-left" id="pane-left" aria-label="Source editor">
+        <div class="pane-header pane-header-editor">
+          <div class="pane-header-row">
+            <span id="editor-filename" class="pane-title">main.c</span>
+            <div class="editor-header-right">
+              <div class="lang-switch" role="radiogroup" aria-label="Language">
+                <label class="lang-radio"><input type="radio" name="lang" value="c" checked /><span>C</span></label>
+                <label class="lang-radio"><input type="radio" name="lang" value="hare" /><span>Hare</span></label>
+                <label class="lang-radio"><input type="radio" name="lang" value="modula2" /><span>Modula-2</span></label>
+                <label class="lang-radio"><input type="radio" name="lang" value="c3" /><span>C3</span></label>
+                <label class="lang-radio"><input type="radio" name="lang" value="asm" /><span>Asm</span></label>
+              </div>
+              <span id="size-meter" class="size-meter" title="Maximum source size is 32768 UTF-8 bytes (32 KiB)">0 / 32768 B</span>
+            </div>
+          </div>
+          <span id="editor-notice" class="pane-hint">Ctrl/Cmd+Enter to execute &middot; 32 KiB max</span>
+        </div>
+        <div class="filebar" aria-label="Project files">
+          <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div>
+          <div id="new-file-form" class="inline-form hidden">
+            <input
+              id="new-file-input"
+              class="inline-input inline-input-sm"
+              type="text"
+              maxlength="64"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              placeholder="helper.c, util.h, fast.S"
+              aria-label="New filename"
+            />
+            <button id="new-file-ok" type="button" class="btn btn-sm btn-primary">Add</button>
+            <button id="new-file-cancel" type="button" class="btn btn-sm btn-ghost" aria-label="Cancel">&times;</button>
+          </div>
+          <button id="add-file-btn" type="button" class="btn btn-sm btn-ghost file-add-btn" title="Add a file (.c, .h, .s, .S) to compile or #include">+ File</button>
+        </div>
+        <div class="editor-wrap">
+          <div id="line-numbers" class="line-numbers" aria-hidden="true"></div>
+          <div class="editor-stack">
+            <div class="code-highlight-viewport" aria-hidden="true">
+              <div id="editor-line-bands" class="editor-line-bands"></div>
+              <pre id="code-highlight" class="code-highlight"></pre>
+            </div>
+            <textarea
+              id="code-editor"
+              class="code-editor"
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+              autocorrect="off"
+              wrap="off"
+              aria-label="Program source code"
+            ></textarea>
+          </div>
+        </div>
+      </section>
+
+      <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" title="Drag to resize panes"></div>
+
+      <section class="pane pane-right" id="pane-right" aria-label="Output pane">
+        <div class="pane-header pane-header-tabs">
+          <div class="tabs" role="tablist">
+            <button type="button" class="tab active" role="tab" data-mode="run" aria-selected="true">Run</button>
+            <button type="button" class="tab" role="tab" data-mode="asm" aria-selected="false">Asm</button>
+            <button type="button" class="tab" role="tab" data-mode="ssa" aria-selected="false">SSA</button>
+            <button type="button" class="tab" role="tab" data-mode="pp" aria-selected="false">-E</button>
+            <button type="button" class="tab" role="tab" data-mode="build" aria-selected="false">Binary</button>
+          </div>
+
+          <div class="output-tools">
+            <label id="asm-hex-wrap" class="check-opt hidden" title="Show encoded instruction bytes">
+              <input type="checkbox" id="asm-hex-toggle" checked />
+              <span>Hex</span>
+            </label>
+            <label id="asm-nop-wrap" class="check-opt hidden" title="Hide trailing padding NOP instructions">
+              <input type="checkbox" id="asm-nop-toggle" checked />
+              <span>Hide NOPs</span>
+            </label>
+            <label id="asm-color-wrap" class="check-opt hidden" title="Highlight matching source and assembly lines until the file is edited">
+              <input type="checkbox" id="asm-color-toggle" checked />
+              <span>Lines</span>
+            </label>
+            <span id="status-pill" class="badge badge-muted">idle</span>
+            <span id="timing-text" class="timing"></span>
+            <button id="copy-btn" class="btn btn-ghost btn-sm" title="Copy output to clipboard">Copy</button>
+          </div>
+        </div>
+
+        <div id="binary-banner" class="binary-banner hidden">
+          <div class="binary-banner-info">
+            <strong id="binary-name"></strong>
+            <span id="binary-meta"></span>
+          </div>
+          <div class="binary-banner-actions">
+            <code id="binary-hint" class="binary-hint"></code>
+            <button id="redownload-btn" class="btn btn-sm btn-secondary">Download again</button>
+          </div>
+        </div>
+
+        <div id="output-body" class="output-body">
+          <div id="run-view" class="output-view">
+            <div id="shared-run-gate" class="shared-run-gate hidden" role="region" aria-label="Shared code execution confirmation">
+              <div class="shared-run-gate-text">
+                <strong>Shared code paused before execution</strong>
+                <span>This snippet came from a share link and was not run automatically. Review the code first, run it in the sandboxed interpreter, or inspect <strong>Asm</strong> / <strong>SSA</strong> passively.</span>
+              </div>
+              <div class="shared-run-gate-actions">
+                <button id="shared-run-btn" type="button" class="btn btn-primary btn-sm">&#9654; Run shared code</button>
+                <button id="shared-inspect-asm-btn" type="button" class="btn btn-secondary btn-sm">Inspect Asm</button>
+              </div>
+            </div>
+            <div id="run-note" class="info-banner hidden"></div>
+            <div id="run-error" class="error-banner hidden"></div>
+            <pre id="stdout-pre" class="output-pre"></pre>
+            <div id="stderr-section" class="stderr-section hidden">
+              <div class="section-label">stderr</div>
+              <pre id="stderr-pre" class="output-pre stderr-pre"></pre>
+            </div>
+            <div id="run-empty" class="empty-state">
+              Click <strong>Run</strong> (or press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Enter</kbd>) to execute in the in-browser SSA interpreter, or use the <strong>Output</strong> dropdown for Assembly, SSA IR, or native Binary builds.
+            </div>
+          </div>
+
+          <div id="asm-view" class="output-view hidden">
+            <pre id="asm-pre" class="output-pre asm-pre"></pre>
+          </div>
+
+          <div id="ssa-view" class="output-view hidden">
+            <pre id="ssa-pre" class="output-pre"></pre>
+          </div>
+
+          <div id="pp-view" class="output-view hidden">
+            <pre id="pp-pre" class="output-pre"></pre>
+          </div>
+
+          <div id="build-view" class="output-view hidden">
+            <div id="build-error" class="error-banner hidden"></div>
+            <div id="build-card" class="build-card hidden">
+              <div class="build-card-head">
+                <div>
+                  <div id="build-card-name" class="build-card-name"></div>
+                  <div id="build-card-format" class="build-card-format"></div>
+                </div>
+                <button id="build-card-download" class="btn btn-primary">
+                  &#8681; Download File
+                </button>
+              </div>
+              <dl class="build-meta-grid">
+                <div>
+                  <dt>Target</dt>
+                  <dd id="build-meta-target"></dd>
+                </div>
+                <div>
+                  <dt>Binary Type</dt>
+                  <dd id="build-meta-kind"></dd>
+                </div>
+                <div>
+                  <dt>Size</dt>
+                  <dd id="build-meta-size"></dd>
+                </div>
+                <div id="build-meta-units-wrap" class="build-meta-full hidden">
+                  <dt>Linked Units</dt>
+                  <dd id="build-meta-units"></dd>
+                </div>
+                <div class="build-meta-full">
+                  <dt>Signature</dt>
+                  <dd id="build-meta-sig"></dd>
+                </div>
+                <div class="build-meta-full">
+                  <dt>SHA-256</dt>
+                  <dd id="build-meta-sha" class="mono-truncate"></dd>
+                </div>
+              </dl>
+              <div id="build-card-hint-wrap" class="build-hint-row hidden">
+                <span class="build-hint-label">Usage</span>
+                <code id="build-card-hint" class="binary-hint"></code>
+              </div>
+              <div class="build-hex-wrap">
+                <div class="section-label build-hex-label">Header preview (first 256 bytes)</div>
+                <pre id="build-hex-pre" class="output-pre build-hex-pre"></pre>
+              </div>
+            </div>
+            <div id="build-empty" class="empty-state">
+              Choose a <strong>Platform</strong> and <strong>Binary</strong> type above (Executable, Shared Library <code>.so</code>/<code>.dylib</code>/<code>.dll</code>, Windows Driver <code>.sys</code>, UEFI <code>.efi</code>, Freestanding ELF, etc.), then click <strong>Build &amp; Download</strong>.
+            </div>
+          </div>
+        </div>
+
+        <div id="diag-panel" class="diag-panel hidden" aria-label="Compiler diagnostics">
+          <div class="diag-header">
+            <span id="diag-title">Diagnostics</span>
+          </div>
+          <ul id="diag-list" class="diag-list"></ul>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Import Existing Signing Key Dialog -->
+  <dialog id="sign-key-dialog" class="modal" aria-labelledby="sign-key-title">
+    <div class="modal-head">
+      <h2 id="sign-key-title">Import Existing Code Signing Key</h2>
+      <button type="button" class="btn btn-sm btn-ghost modal-close" data-close-dialog aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-note">
+        Provide an X.509 certificate (PEM) and its matching unencrypted private key
+        (PKCS#8 <code>BEGIN PRIVATE KEY</code> or PKCS#1 <code>BEGIN RSA PRIVATE KEY</code>; RSA or ECDSA P-256/P-384).
+        Keys stay in browser RAM only &mdash; never uploaded, saved to storage, or embedded in share links.
+      </p>
+      <div class="modal-field">
+        <div class="modal-field-head">
+          <label for="import-cert-text">Certificate PEM (leaf first, optional chain)</label>
+          <label class="btn btn-sm btn-ghost file-btn">
+            Load file&hellip;
+            <input id="import-cert-file" type="file" accept=".pem,.crt,.cer,.txt" hidden />
+          </label>
+        </div>
+        <textarea id="import-cert-text" class="modal-textarea" rows="5" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"></textarea>
+      </div>
+      <div class="modal-field">
+        <div class="modal-field-head">
+          <label for="import-key-text">Private Key PEM</label>
+          <label class="btn btn-sm btn-ghost file-btn">
+            Load file&hellip;
+            <input id="import-key-file" type="file" accept=".pem,.key,.txt" hidden />
+          </label>
+        </div>
+        <textarea id="import-key-text" class="modal-textarea" rows="5" spellcheck="false" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
+      </div>
+      <div id="import-key-error" class="error-banner hidden"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-ghost" data-close-dialog>Cancel</button>
+      <button id="import-key-submit" type="button" class="btn btn-primary">Import Key</button>
+    </div>
+  </dialog>
+
+  <!-- Help Dialog -->
+  <dialog id="help-dialog" class="modal" aria-labelledby="help-title">
+    <div class="modal-head">
+      <h2 id="help-title">Help &amp; Reference</h2>
+      <button type="button" class="btn btn-sm btn-ghost modal-close" data-close-dialog aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body modal-prose">
+      <h3>Shortcuts</h3>
+      <ul>
+        <li><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Enter</kbd> &mdash; Run, compile, or build &amp; download for the active Output mode.</li>
+        <li><kbd>Tab</kbd> &mdash; Insert 4 spaces in the source editor.</li>
+        <li><kbd>Esc</kbd> &mdash; Close open dialogs.</li>
+      </ul>
+
+      <h3>Controls &amp; Output Modes</h3>
+      <ul>
+        <li><strong>Platform:</strong> Selects target OS, ABI, bundled headers, and machine code (<code>linux-x64</code>, <code>linux-aarch64</code>, <code>macos-aarch64</code>, <code>windows-x64</code>, <code>windows-arm64</code>).</li>
+        <li><strong>Output:</strong> Switch between <em>Run (SSA Interpreter)</em>, <em>Assembly (-S)</em>, <em>SSA IR (--dump-ssa)</em>, <em>Preprocess (-E)</em>, and <em>Download Binary</em>.</li>
+        <li><strong>Binary:</strong> Choose Executable, Shared Library (<code>.so</code>/<code>.dylib</code>/<code>.dll</code>), Relocatable Object (<code>.o</code>), Windows GUI (<code>.exe</code>), Kernel Driver (<code>.sys</code>), NT Native (<code>.exe</code>), UEFI (<code>.efi</code>/<code>.rom</code>), Freestanding ELF, or macOS Bundle (<code>.bundle</code>).</li>
+        <li><strong>Starters &amp; Projects:</strong> On first visit (or while holding an unmodified starter), switching Platform or Binary loads a matching compiling starter. Use the <strong>Project</strong> bar to create, rename, switch, or delete named multi-file projects persisted in <code>localStorage</code> (~5 MiB per origin), export a project via <strong>JSON &darr;</strong> (<code>Shift+click</code> to back up all projects) or <strong>ZIP &darr;</strong>, and restore via <strong>Import</strong> (<code>.json</code> or <code>.zip</code>).</li>
+        <li><strong>Multi-file Compilation &amp; Linking:</strong> Click <strong>+ File</strong> to add <code>.c</code>, <code>.h</code>, <code>.s</code>, or preprocessed <code>.S</code> files (double-click a tab to rename). <code>#include "local.h"</code> resolves project headers automatically; multi-file C projects execute directly in the SSA interpreter (<strong>Run</strong>), and mixed C + Assembly projects compile and link into native ELF / Mach-O / PE32+ binaries (or merged <code>.o</code> via relocatable link).</li>
+        <li><strong>Source &harr; Assembly Line Tracking:</strong> In <em>Assembly (-S)</em> mode, compiled instructions are color-linked to their originating C lines across files (hover or click either pane to highlight/jump; toggle with <strong>Lines</strong>). Tracking clears immediately when you edit a file until the next compile.</li>
+      </ul>
+
+      <h3>Code Signing (macOS &amp; Windows/UEFI)</h3>
+      <ul>
+        <li><strong>Supported formats:</strong> macOS Mach-O executables, <code>.dylib</code>, and <code>.bundle</code> (embedded CMS <code>LC_CODE_SIGNATURE</code>); Windows &amp; UEFI PE32+ <code>.exe</code>, <code>.dll</code>, <code>.sys</code>, and <code>.efi</code> (Authenticode SHA-256 PKCS#7).</li>
+        <li><strong>Self-signed pair:</strong> Generates an RSA-2048 X.509 v3 code-signing cert &amp; key locally via WebCrypto; download <code>Cert .pem</code> / <code>Key .pem</code> to trust or reuse.</li>
+        <li><strong>Existing key:</strong> Import a PEM certificate + PKCS#8/PKCS#1 private key (RSA or ECDSA P-256/P-384). Keys stay strictly in RAM.</li>
+        <li><strong>Verify locally:</strong> <code>codesign -dvvv --verify --strict &lt;file&gt;</code> on macOS, or <code>signtool verify /pa /v &lt;file&gt;</code> / <code>Get-AuthenticodeSignature</code> on Windows.</li>
+      </ul>
+
+      <h3>Common CLI Flags</h3>
+      <p class="modal-code-list">
+        <code>-O</code> <code>-O0</code> <code>-Wall</code> <code>-Wextra</code> <code>-Werror</code>
+        <code>-std=c23</code> <code>-DNAME=VAL</code> <code>--track-pointers</code> <code>--trace</code>
+        <code>-S</code> <code>-E</code> <code>--dump-ssa</code> <code>-c</code> <code>-x assembler</code>
+        <code>--shared</code> <code>-bundle</code> <code>--freestanding</code> <code>-no-pie</code>
+        <code>--export-all</code> <code>--subsystem=driver</code> <code>--entry=SYM</code>
+        <code>-march=x86-64-v3</code> <code>--explain B6010</code>
+      </p>
+
+      <h3>Sharing &amp; Limits</h3>
+      <p>
+        Click <strong>Share</strong> to encode your code and settings into a compressed URL hash (<code>#v1z=...</code>).
+        Shared links in <em>Run</em> mode pause before executing so you can review untrusted code first (or inspect <em>Asm</em>/<em>SSA</em> passively).
+        Source code is capped at <strong>32 KiB (32768 UTF-8 bytes)</strong>, and SSA interpreter runs enforce a <strong>10 s</strong> worker timeout (use <strong>Stop</strong> to abort immediately).
+      </p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-primary" data-close-dialog>Close</button>
+    </div>
+  </dialog>
+
+  <!-- About Dialog -->
+  <dialog id="about-dialog" class="modal" aria-labelledby="about-title">
+    <div class="modal-head">
+      <h2 id="about-title">About badc playground</h2>
+      <button type="button" class="btn btn-sm btn-ghost modal-close" data-close-dialog aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body modal-prose">
+      <p>
+        <strong>badc playground</strong> is a zero-backend, client-side C17/C23 compiler, SSA interpreter,
+        assembly explorer, and cross-platform native binary builder running
+        <a href="https://github.com/kromych/badc" target="_blank" rel="noopener noreferrer"><code>badc</code></a>
+        compiled to WebAssembly (<code>wasm32-unknown-unknown</code>).
+      </p>
+      <dl class="about-facts">
+        <div>
+          <dt>Compiler</dt>
+          <dd id="about-version">loading&hellip;</dd>
+        </div>
+        <div>
+          <dt>Execution</dt>
+          <dd>In-browser Web Worker (multi-TU SSA VM + native ELF / Mach-O / PE32+ compiler &amp; linker)</dd>
+        </div>
+        <div>
+          <dt>Languages</dt>
+          <dd>C &amp; Asm (compiled/assembled by badc); Hare, Modula-2 &amp; C3 syntax highlighters</dd>
+        </div>
+        <div>
+          <dt>Privacy</dt>
+          <dd>100% local in your browser &mdash; source code, built binaries, and signing keys are never uploaded.</dd>
+        </div>
+      </dl>
+      <p>
+        Learn more at
+        <a href="https://badc.dev" target="_blank" rel="noopener noreferrer">badc.dev</a>
+        or view the compiler source on
+        <a href="https://github.com/kromych/badc" target="_blank" rel="noopener noreferrer">GitHub</a>.
+      </p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-primary" data-close-dialog>Close</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

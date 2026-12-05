@@ -188,6 +188,20 @@ fn asm_section_flags(name: &str, letters: &str, pe: bool) -> Result<(u64, bool),
     Ok((flags, nobits))
 }
 
+/// The characteristics a PE target gives an assembled section named with no
+/// flags: those of its special section in PE/COFF ("Special Sections"), a
+/// grouped `name$suffix` taking its `name`'s ("Grouped Sections"), in COFF
+/// letters. ELF's special names come from the directive; these do not.
+fn pe_special_section_letters(name: &str) -> Option<&'static str> {
+    Some(match name.split('$').next().unwrap_or(name) {
+        ".text" => "x",
+        ".data" | ".sdata" | ".idata" => "dw",
+        ".bss" | ".sbss" => "b",
+        ".rdata" | ".srdata" | ".xdata" | ".pdata" | ".edata" => "dr",
+        _ => return None,
+    })
+}
+
 /// Diagnostic for an assembler `.section` / `.pushsection` argument the
 /// relocatable writer cannot reproduce faithfully.
 fn asm_section_err(name: &str, what: &str) -> C5Error {
@@ -1637,7 +1651,11 @@ impl<'a> RelocWriter<'a> {
     fn place_asm_sections(&mut self) -> Result<(), C5Error> {
         let pe = self.target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
         for s in self.asm_sections {
-            let (mut flags, nobits) = asm_section_flags(&s.name, &s.flags, pe)?;
+            let letters = match pe_special_section_letters(&s.name) {
+                Some(l) if pe && s.flags.is_empty() => l,
+                _ => &s.flags,
+            };
+            let (mut flags, nobits) = asm_section_flags(&s.name, letters, pe)?;
             if let Some(selection) = s.group.as_ref().and_then(|g| g.selection) {
                 use crate::c5::asm::ComdatSelection::{Associative, Discard};
                 // An ELF group keeps one member of a signature and drops the

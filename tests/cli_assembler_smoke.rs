@@ -4921,3 +4921,52 @@ fn quoted_symbol_operands_and_labels_assemble_on_both_arches() {
         ]
     );
 }
+
+/// On a PE target a section named with no flags takes the characteristics of
+/// its special section in PE/COFF, a grouped `name$suffix` its `name`'s:
+/// `.rdata` and `.rdata$zz` read-only data, `.text$mn` code. A reference into
+/// each links, and the image's `.rdata` is readable and not writable.
+#[test]
+fn pe_special_sections_take_their_characteristics() {
+    let d = dir("pe-special-sections");
+    let src = write(
+        &d,
+        "a.S",
+        "    .section .text$mn\n    .globl f\nf:\n\
+         #if defined(__x86_64__)\n\
+             lea one(%rip), %rax\n    lea two(%rip), %rcx\n    ret\n\
+         #else\n\
+             adrp x0, one\n    add x0, x0, :lo12:one\n    adrp x1, two\n    ret\n\
+         #endif\n\
+             .section .rdata\none:\n    .short 1\n\
+             .section .rdata$zz\ntwo:\n    .short 2\n",
+    );
+    for target in ["windows-x64", "windows-arm64"] {
+        let image = d.join(format!("a-{target}.efi"));
+        let out = Command::new(badc())
+            .arg(format!("--target={target}"))
+            .args(["--subsystem=efi_application", "--entry=f"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&image)
+            .output()
+            .expect("run badc");
+        assert!(
+            out.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let pe = std::fs::read(&image).unwrap();
+        let at =
+            |o: usize, n: usize| u32::from_le_bytes(pe[o..o + 4].try_into().unwrap()) as usize & n;
+        let hdr = at(0x3c, usize::MAX);
+        let count = u16::from_le_bytes(pe[hdr + 6..hdr + 8].try_into().unwrap()) as usize;
+        let opt = u16::from_le_bytes(pe[hdr + 20..hdr + 22].try_into().unwrap()) as usize;
+        let rdata = (0..count)
+            .map(|i| hdr + 24 + opt + i * 40)
+            .find(|&s| pe[s..s + 8].starts_with(b".rdata"))
+            .unwrap_or_else(|| panic!("{target}: no .rdata section"));
+        let flags = at(rdata + 36, usize::MAX) as u32;
+        assert_eq!(flags & 0xc000_0000, 0x4000_0000, "{target}: {flags:#x}");
+    }
+}

@@ -2049,6 +2049,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_x64_setjmp_label.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_setjmp_region_slices.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_stream_branches.c", 42).skip(A64 | CLI_A64, X64_ASM),
+    row("inline_asm_x64_rel8_branches.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_sp_callee_regions.c", 0).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_mem_disp.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_m_global_call.c", 42).skip(CLI_A64, X64_ASM),

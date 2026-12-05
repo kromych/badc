@@ -2985,6 +2985,55 @@ impl AsmPass<'_> {
         Some(Ok(()))
     }
 
+    /// `loop` / `loope` / `loopne` / `jrcxz` / `jecxz` to a local label of the
+    /// stream. They have only the rel8 form (SDM Vol. 2A, LOOPcc and Jcc), so
+    /// a target past the byte's reach, or bound at link time, has no encoding.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_short_label_branch(
+        &self,
+        name: &str,
+        op: u8,
+        num: u32,
+        forward: bool,
+        ii: usize,
+        out: &mut Out,
+        layout: &mut AsmLayout,
+        long_sites: &alloc::collections::BTreeSet<usize>,
+    ) -> Emit {
+        if self.weak_target_name(num).is_some() {
+            return fail(alloc::format!("inline asm: `{name}` to a weak label"));
+        }
+        if long_sites.contains(&ii) {
+            return fail(alloc::format!(
+                "inline asm: `{name}` target out of rel8 reach"
+            ));
+        }
+        let prefix = e3_branch_prefix(name, super::table::Mode::Bits64).or_else(fail)?;
+        let code = &mut *out.cx.code;
+        let at = code.len();
+        code.note_branch();
+        code.extend_from_slice(prefix.as_slice());
+        code.extend_from_slice(&[op, 0]);
+        let field = 1 + prefix.is_some() as u8;
+        code.describe(at, || {
+            t::Text::with(
+                &alloc::format!("{name} "),
+                t::Operand::PcRel { field, width: 1 },
+                "",
+            )
+        });
+        layout.label_fixups.push(LabelFixup {
+            at: code.len() - 1,
+            width: 1,
+            end: code.len(),
+            num,
+            forward,
+            ii,
+        });
+        layout.after_insn = true;
+        Ok(())
+    }
+
     /// The direct-branch forms: a jmp / jcc to a local label or to an
     /// `asm goto` label, a `call` / `jmp` to a symbol.
     /// `None` when `insn` is none of these.
@@ -3039,6 +3088,15 @@ impl AsmPass<'_> {
                 layout.after_insn = true;
                 return Some(Ok(()));
             }
+            if let Mnemonic::Table(name) = insn.mnemonic
+                && let Some(op) = short_branch_opcode(name)
+            {
+                return Some(
+                    self.emit_short_label_branch(
+                        name, op, num, forward, ii, out, layout, long_sites,
+                    ),
+                );
+            }
             let cc = match Self::branch_cc(insn) {
                 Ok(cc) => cc,
                 Err(e) => return Some(Err(e)),
@@ -3088,6 +3146,15 @@ impl AsmPass<'_> {
             };
             if 1 + k as usize >= row.len() {
                 return Some(fail("inline asm: `%l` label index out of range"));
+            }
+            // A block's place is decided after the statement, past any
+            // byte's reach guarantee.
+            if let Mnemonic::Table(name) = insn.mnemonic
+                && short_branch_opcode(name).is_some()
+            {
+                return Some(fail(alloc::format!(
+                    "inline asm: `{name}` has only a rel8 form, which cannot reach an `asm goto` label"
+                )));
             }
             let cc = match Self::branch_cc(insn) {
                 Ok(cc) => cc,

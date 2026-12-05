@@ -36,6 +36,44 @@ fn a_call_to_a_local_label_is_a_rel32_near_call() {
     }
 }
 
+/// `loop` and its relatives have only the rel8 form: a local label past the
+/// byte's reach, or an `asm goto` label, is refused rather than encoded.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a_rel8_only_branch_is_refused_past_its_reach() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let emit = |src: &str| {
+        let copts = CompileOptions {
+            no_entry_point: true,
+            ..Default::default()
+        };
+        let program = Compiler::with_options(String::from(src), Target::LinuxX64, copts)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        crate::emit_native_with_options(&program, Target::LinuxX64, opts).map_err(|e| e.to_string())
+    };
+    let near =
+        "void f(long n) { __asm__ volatile(\"1: .skip 126, 0x90\\n\\tloop 1b\" : \"+c\"(n)); }";
+    let obj = emit(near).expect("in reach");
+    assert!(
+        obj.windows(2).any(|w| w == [0xE2, 0x80]),
+        "loop back over 128 bytes"
+    );
+    let far = near.replace("126", "127");
+    let err = emit(&far).expect_err("past rel8");
+    assert!(
+        err.contains("inline asm: `loop` target out of rel8 reach"),
+        "{err}"
+    );
+    let goto = "void g(long n) { __asm__ goto(\"jrcxz %l[out]\" : : \"c\"(n) : : out); out:; }";
+    let err = emit(goto).expect_err("asm goto");
+    assert!(err.contains("`jrcxz` has only a rel8 form"), "{err}");
+}
+
 /// Classify an output constraint for an x86_64 target.
 /// A basic asm statement's template reaches the assembler unsubstituted
 /// (GCC manual, "Basic Asm"), so its `%k1` is the opmask register; in

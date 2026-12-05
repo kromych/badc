@@ -17960,6 +17960,41 @@ fn the_ld_persona_refuses_a_library_built_for_another_machine() {
     }
 }
 
+// `-m elf32_x86_64` names x32, x86-64 at ELFCLASS32: an ELF64 input is of the
+// wrong class for it, and a relocatable link, which writes ELFCLASS64, does
+// not take it.
+#[test]
+fn the_ld_persona_holds_an_x32_link_to_its_class() {
+    let dir = tempdir("x32-class");
+    write_source(&dir, "a.s", ".globl _start\n_start: ret\n");
+    run(
+        Command::new(badc())
+            .args(["-q", "-c", "--target=linux-x64", "a.s", "-o", "a.o"])
+            .current_dir(&dir),
+        "assemble x86-64",
+    );
+    for (extra, want) in [
+        (
+            &[][..],
+            "a.o: ELF class is incompatible with the requested emulation",
+        ),
+        (&["-r"][..], "a relocatable link writes ELFCLASS64 only"),
+    ] {
+        let out = Command::new(badc())
+            .args(["--ld", "-m", "elf32_x86_64"])
+            .args(extra)
+            .args(["a.o", "-o", "out"])
+            .current_dir(&dir)
+            .output()
+            .expect("run badc --ld");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(want),
+            "{extra:?}: {err}"
+        );
+    }
+}
+
 // The -l search skips a library built for another machine than the link's,
 // in GNU ld's words "skipping incompatible <path> when searching for -l<name>",
 // and searches on: to the archive in the same directory, then to the next

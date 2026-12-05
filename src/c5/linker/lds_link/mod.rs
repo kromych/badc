@@ -103,12 +103,13 @@ const STT_COMMON: u8 = 5;
 
 const PT_GNU_PROPERTY: u32 = 0x6474e553;
 
-/// ELF class an emulation's machine is linked at. Only i386 among the
-/// machines badc targets is ELF32.
-fn class_for_machine(machine: u16) -> ElfClass {
+/// Whether `machine` links at `class`: i386 is ELF32, aarch64 ELF64, and
+/// x86-64 either -- ELF32 is its ILP32 model, x32 (x86-64 psABI).
+fn class_fits_machine(machine: u16, class: ElfClass) -> bool {
     match machine {
-        EM_386 => ElfClass::Elf32,
-        _ => ElfClass::Elf64,
+        EM_386 => class == ElfClass::Elf32,
+        EM_X86_64 => true,
+        _ => class == ElfClass::Elf64,
     }
 }
 
@@ -864,8 +865,9 @@ impl<'a> LdsLinker<'a> {
                 ));
             }
         }
+        let class = objects[0].class;
         for o in &objects {
-            if o.class != class_for_machine(machine) {
+            if o.class != class || !class_fits_machine(machine, class) {
                 return Err(link_err(
                     Code::LINK,
                     MODULE,
@@ -891,11 +893,8 @@ impl<'a> LdsLinker<'a> {
                     .collect()
             })
             .collect();
-        let gnu_property = gnu_property::merge_section(
-            &prop_notes,
-            class_for_machine(machine).addr_size() as usize,
-        )
-        .unwrap_or_default();
+        let gnu_property = gnu_property::merge_section(&prop_notes, class.addr_size() as usize)
+            .unwrap_or_default();
         // `.note.GNU-stack` conveys stack executability and nothing
         // else; the link consumes it and never places it. Keeping it would
         // put a PROGBITS input in whatever `*(.note*)` rule claims it,
@@ -942,14 +941,13 @@ impl<'a> LdsLinker<'a> {
             source: "<linker>".to_string(),
             bytes: Vec::new(),
             machine,
-            class: class_for_machine(machine),
+            class,
             sections: Vec::new(),
             symbols: Vec::new(),
             groups: Vec::new(),
             shndx_map: HashMap::new(),
         });
 
-        let class = class_for_machine(machine);
         let mut config = opts.diag.clone();
         if !opts.emit_warnings {
             config.inhibit_warnings(true);

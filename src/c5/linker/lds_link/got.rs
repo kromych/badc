@@ -680,14 +680,25 @@ impl<'a> LdsLinker<'a> {
             || (synth.sections.iter()).any(|s| s.name == SYNTH_GOTPLT && s.size != 0)
     }
 
+    /// Bytes of a `.got` or `.got.plt` slot. x86-64 code reads a slot with
+    /// a 64-bit `mov` or `jmp *`, so under ELFCLASS32 (x32) it is eight
+    /// bytes too, its upper half zero; elsewhere it is the address size.
+    pub(super) fn got_slot_size(&self) -> u64 {
+        if self.machine == EM_X86_64 {
+            8
+        } else {
+            self.class.addr_size()
+        }
+    }
+
     /// The address of the first GOT entry, past the reserved header.
     pub(super) fn got_slot_base(&self) -> Option<u64> {
-        Some(self.got_addr_prevpass()? + self.got_reserved() * self.class.addr_size())
+        Some(self.got_addr_prevpass()? + self.got_reserved() * self.got_slot_size())
     }
 
     pub(super) fn got_slot_addr(&self, oi: usize, r: &RawReloc) -> Option<u64> {
         let idx = *self.got_map.get(&self.got_key(oi, r.sym)?)?;
-        Some(self.got_slot_base()? + idx as u64 * self.class.addr_size())
+        Some(self.got_slot_base()? + idx as u64 * self.got_slot_size())
     }
 
     /// The slot key of symbol `sym` of object `oi`; a section symbol,

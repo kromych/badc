@@ -128,7 +128,7 @@ impl<'a> LdsLinker<'a> {
             let got = self.push_synth_section(SYNTH_GOT, SHT_PROGBITS, SHF_ALLOC | SHF_WRITE);
             let gotplt = self.push_synth_section(SYNTH_GOTPLT, SHT_PROGBITS, SHF_ALLOC | SHF_WRITE);
             let synth = self.synth_obj;
-            let slot = self.class.addr_size();
+            let slot = self.got_slot_size();
             let reserved = self.got_reserved();
             self.objects[synth].sections[got].entsize = slot;
             // .got: the reserved header, where this target keeps it;
@@ -239,6 +239,7 @@ impl<'a> LdsLinker<'a> {
         let plt_rel_name = self.plt_reloc_name();
         let slot = class.addr_size();
         let aw = slot as usize;
+        let got_slot = self.got_slot_size() as usize;
         let use_rela = machine_uses_rela(self.machine);
         let synth = self.synth_obj;
         for sec_idx in 0..self.objects[synth].sections.len() {
@@ -276,7 +277,7 @@ impl<'a> LdsLinker<'a> {
                     bytes.extend_from_slice(&class.addr_bytes(at)[..aw]);
                     bytes.extend_from_slice(&class.addr_bytes(info)[..aw]);
                     if use_rela {
-                        bytes.extend_from_slice(&[0; 8]);
+                        bytes.extend_from_slice(&[0; 8][..aw]);
                     }
                 }
             } else {
@@ -292,37 +293,38 @@ impl<'a> LdsLinker<'a> {
                         // holds the `.dynamic` address.
                         if self.got_reserved() != 0 {
                             bytes.extend_from_slice(
-                                &class.addr_bytes(dyn_section_addr.unwrap_or(0))[..aw],
+                                &class.addr_bytes(dyn_section_addr.unwrap_or(0))[..got_slot],
                             );
                         }
                         let base = self.got_slot_base().unwrap_or(0);
                         for (k, key) in self.got_slots.iter().enumerate() {
                             let v = self.slot_value(key).unwrap_or(0);
-                            let slot_addr = base + k as u64 * slot;
+                            let slot_addr = base + (k * got_slot) as u64;
                             let write = relr_set.contains(&slot_addr)
                                 || self.opts.apply_dynamic_relocs
                                 || self.opts.emit != LdsEmit::Dyn
                                 || !self.slot_holds_load_address(key);
                             bytes.extend_from_slice(
-                                &class.addr_bytes(if write { v } else { 0 })[..aw],
+                                &class.addr_bytes(if write { v } else { 0 })[..got_slot],
                             );
                         }
                     }
                     SYNTH_GOTPLT => {
-                        bytes.resize(GOTPLT_RESERVED as usize * aw, 0);
+                        bytes.resize(GOTPLT_RESERVED as usize * got_slot, 0);
                         // Where `_GLOBAL_OFFSET_TABLE_` names this
                         // section, its first slot is the header the
                         // psABI points at `.dynamic`; the next two are
                         // the dynamic linker's. The PLT entries' slots
                         // follow.
                         if self.got_on_got_plt() {
-                            bytes[..aw].copy_from_slice(
-                                &class.addr_bytes(dyn_section_addr.unwrap_or(0))[..aw],
+                            bytes[..got_slot].copy_from_slice(
+                                &class.addr_bytes(dyn_section_addr.unwrap_or(0))[..got_slot],
                             );
                         }
                         for k in 0..self.plt_syms.len() {
-                            bytes
-                                .extend_from_slice(&class.addr_bytes(self.gotplt_initial(k))[..aw]);
+                            bytes.extend_from_slice(
+                                &class.addr_bytes(self.gotplt_initial(k))[..got_slot],
+                            );
                         }
                     }
                     SYNTH_BUILD_ID => bytes = self.opts.build_id.note(),

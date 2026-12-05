@@ -11,6 +11,7 @@
 #![cfg(feature = "std")]
 
 use crate::c5::object::elf_abi::{EM_386, EM_AARCH64, EM_X86_64};
+use crate::c5::object::elf_class::ElfClass;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -281,17 +282,21 @@ pub fn run_ld(args: &[String]) -> i32 {
         print_ld_version();
         return 0;
     }
-    let machine = match a.emulation.as_deref() {
+    let target = match a.emulation.as_deref() {
         None => None,
-        Some("elf_x86_64") => Some(EM_X86_64),
-        Some("elf_i386") => Some(EM_386),
-        Some("aarch64linux" | "aarch64elf") => Some(EM_AARCH64),
+        Some("elf_x86_64") => Some((EM_X86_64, ElfClass::Elf64)),
+        Some("elf32_x86_64") => Some((EM_X86_64, ElfClass::Elf32)),
+        Some("elf_i386") => Some((EM_386, ElfClass::Elf32)),
+        Some("aarch64linux" | "aarch64elf") => Some((EM_AARCH64, ElfClass::Elf64)),
         Some(other) => return ld_err(format!("unsupported emulation `{other}`")),
     };
     if a.relocatable {
-        run_relocatable_link(&a, machine)
+        if let Some((_, ElfClass::Elf32)) = target {
+            return ld_err("a relocatable link writes ELFCLASS64 only");
+        }
+        run_relocatable_link(&a, target.map(|(m, _)| m))
     } else {
-        run_final_link(&a, machine)
+        run_final_link(&a, target)
     }
 }
 
@@ -1145,7 +1150,8 @@ fn is_shared_object(bytes: &[u8]) -> bool {
 /// Final (non-`-r`) link: lay the inputs out under the script and
 /// write the image. With no `-T`/`--script` the built-in default
 /// script runs.
-fn run_final_link(a: &LdArgs, machine: Option<u16>) -> i32 {
+fn run_final_link(a: &LdArgs, target: Option<(u16, ElfClass)>) -> i32 {
+    let machine = target.map(|(m, _)| m);
     let text = match &a.script {
         Some(spath) => match std::fs::read_to_string(spath) {
             Ok(t) => t,
@@ -1172,14 +1178,24 @@ fn run_final_link(a: &LdArgs, machine: Option<u16>) -> i32 {
     if objs.is_empty() {
         return ld_err("no input files");
     }
+    if let Some((_, class)) = target
+        && let Some(o) = objs.iter().find(|o| o.class != class)
+    {
+        return ld_err(format!(
+            "{}: ELF class is incompatible with the requested emulation",
+            o.source
+        ));
+    }
     let m = machine.unwrap_or(objs[0].machine);
+    let class = target.map_or(objs[0].class, |(_, c)| c);
     // A dynamic executable names GNU ld's built-in interpreter unless the
     // command line names one; a compiler driver always does.
     let dynamic_exe = !a.shared_object && (a.shared || !libs.is_empty());
     let interp = (a.interp.clone()).or_else(|| {
-        let default = match m {
-            EM_AARCH64 => "/lib/ld-linux-aarch64.so.1",
-            EM_386 => "/usr/lib/libc.so.1",
+        let default = match (m, class) {
+            (EM_AARCH64, _) => "/lib/ld-linux-aarch64.so.1",
+            (EM_386, _) => "/usr/lib/libc.so.1",
+            (_, ElfClass::Elf32) => "/lib/ldx32.so.1",
             _ => "/lib/ld64.so.1",
         };
         (dynamic_exe && !a.no_interp).then(|| String::from(default))

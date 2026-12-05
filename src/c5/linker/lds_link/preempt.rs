@@ -281,7 +281,7 @@ impl<'a> LdsLinker<'a> {
             return self.plt_entry_addr(k);
         }
         let k = *self.got_map.get(&GotKey::Global(String::from(name)))?;
-        Some(self.got_slot_base()? + k as u64 * self.class.addr_size())
+        Some(self.got_slot_base()? + k as u64 * self.got_slot_size())
     }
 
     pub(super) fn preempted_refusal(&self, oi: usize, si: usize, r: &RawReloc) -> String {

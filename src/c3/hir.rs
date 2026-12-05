@@ -75,6 +75,11 @@ pub struct TypedProgram {
     pub type_meta: Vec<TypeMetaEntry>,
     pub entry_fn: Option<FnId>,
     pub entry_kind: EntryKind,
+    /// The libraries the `@link` attributes of each function and global name,
+    /// its module section's included; c3c links those of the declarations it
+    /// emits.
+    pub fn_links: BTreeMap<FnId, Vec<String>>,
+    pub global_links: BTreeMap<GlobalId, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -6579,6 +6579,79 @@ fn a_system_dll_resolves_without_a_file() {
     }
 }
 
+/// A unit's default libraries, `#pragma comment(lib, ...)` here, resolve as
+/// `-l<name>` does, after the inputs: on ELF a shared library on `-L` becomes
+/// a `DT_NEEDED` entry, as lld takes `.deplibs`, and a part of the C library
+/// needs nothing; on PE a system DLL badc describes needs no file. A library
+/// found nowhere is passed over, and its names stay undefined.
+#[test]
+fn default_libraries_resolve_as_l_does() {
+    let dir = tempdir("default-libraries");
+    let lib = write_source(&dir, "foo.c", "int foo_value(void) { return 7; }\n");
+    let so = dir.join("libfoo.so");
+    run(
+        Command::new(badc())
+            .args(["--target=linux-x64", "-shared"])
+            .arg(&lib)
+            .arg("-o")
+            .arg(&so),
+        "link libfoo.so",
+    );
+    let user = write_source(
+        &dir,
+        "use.c",
+        "#pragma comment(lib, \"foo\")\n#pragma comment(lib, \"m\")\n\
+         int foo_value(void);\nint main(void) { return foo_value() - 7; }\n",
+    );
+    let exe = dir.join("use");
+    let link = |extra: &[&str]| {
+        (Command::new(badc())
+            .arg("--target=linux-x64")
+            .args(extra)
+            .arg(&user))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("run badc")
+    };
+    let out = link(&[&format!("-L{}", dir.display())]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let needed = elf_needed(&std::fs::read(&exe).unwrap());
+    assert!(needed.iter().any(|n| n == "libfoo.so"), "{needed:?}");
+    let out = link(&[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("`foo_value`"),
+        "{err}"
+    );
+    let win = write_source(
+        &dir,
+        "win.c",
+        "#pragma comment(lib, \"user32\")\n#pragma comment(lib, \"gdi32.lib\")\n\
+         char *CharUpperA(char *);\nvoid *GetStockObject(int);\n\
+         int main(void) { char s[] = \"a\"; CharUpperA(s); return GetStockObject(0) == 0; }\n",
+    );
+    for target in ["windows-x64", "windows-arm64"] {
+        let image = dir.join(format!("win-{target}.exe"));
+        run(
+            Command::new(badc())
+                .arg(format!("--target={target}"))
+                .arg(&win)
+                .arg("-o")
+                .arg(&image),
+            &format!("{target}: link"),
+        );
+        let dlls = pe_import_dll_names(&std::fs::read(&image).unwrap());
+        for dll in ["user32.dll", "gdi32.dll"] {
+            assert!(dlls.iter().any(|d| d == dll), "{target}: {dlls:?}");
+        }
+    }
+}
+
 /// A kernel-mode (native-subsystem) image takes the language handler, and
 /// the rest of the C runtime it calls, from ntoskrnl.exe.
 /// A driver takes the C runtime it imports, `__C_specific_handler` among it,

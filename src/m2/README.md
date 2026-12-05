@@ -310,6 +310,19 @@ PROCEDURE snprintf(VAR buf: ARRAY OF CHAR; n: size_t; fmt-: ARRAY OF CHAR; SEQ x
 END CBridge.
 ```
 
+In ISO mode, `<* LINK "name" {, "name"} *>` in any compiled module requests
+the libraries its procedures come from, as `-l<name>` does (a default library,
+`doc/native-compilation.md`); ISO 10514-1 leaves a pragma's meaning to the
+implementation. One in a skipped `<* IF *>` group does not count:
+
+```modula2
+DEFINITION MODULE FOR "C" User32;
+<* LINK "user32" *>
+FROM SYSTEM IMPORT ADDRESS;
+PROCEDURE MessageBoxA(hwnd, text, caption: ADDRESS; type: CARDINAL): INTEGER;
+END User32.
+```
+
 ### Calling Modula-2 from C (C-Owned `main`)
 
 Exported procedures in a Modula-2 `IMPLEMENTATION MODULE M` are emitted with C

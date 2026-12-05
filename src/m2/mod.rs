@@ -164,12 +164,57 @@ pub fn compile_parsed_modules(
         impl_refs.push(u);
     }
     let typed = analyze_modules(&def_refs, &impl_refs, main_unit)?;
-    Ok(lower_to_program_named(
+    let units = def_refs.iter().chain(&impl_refs).copied();
+    let default_libs = link_pragmas(units.chain(core::iter::once(main_unit)))?;
+    let mut program = lower_to_program_named(
         &typed,
         options.target,
         options.runtime_checks,
         &options.source_names,
-    ))
+    );
+    program.default_libs = default_libs;
+    Ok(program)
+}
+
+/// The libraries the `<* LINK "name" {, "name"} *>` pragmas of the compiled
+/// modules request, in order: an ISO 10514-1 pragma whose meaning the
+/// standard leaves to the implementation, which a foreign definition module
+/// uses to name the library its procedures come from. One in a skipped
+/// conditional group does not count.
+pub fn link_pragmas<'a>(
+    units: impl Iterator<Item = &'a CompilationUnit>,
+) -> Result<Vec<String>, Vec<ParseError>> {
+    let mut out: Vec<String> = Vec::new();
+    for p in units.flat_map(|u| &u.pragmas) {
+        let Some(rest) = p.text.trim().strip_prefix("LINK") else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let bad = || {
+            alloc::vec![ParseError::new(
+                ErrorKind::Syntax,
+                p.span,
+                "`<* LINK *>` takes library names in quotes, separated by commas",
+            )]
+        };
+        let names: Vec<&str> = rest.split(',').map(str::trim).collect();
+        for n in names {
+            let q = n
+                .chars()
+                .next()
+                .filter(|&c| c == '"' || c == '\'')
+                .ok_or_else(bad)?;
+            let name = (n.strip_prefix(q).and_then(|s| s.strip_suffix(q)))
+                .filter(|s| !s.is_empty() && !s.contains(q))
+                .ok_or_else(bad)?;
+            if !out.iter().any(|o| o == name) {
+                out.push(String::from(name));
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn compile_modules(

@@ -450,6 +450,34 @@ impl Analyzer {
         }
     }
 
+    /// The libraries the `@link` attributes in `attrs` and `sec_attrs` name:
+    /// each one's strings, unless its first argument is a constant `false`.
+    pub(crate) fn link_names(
+        &mut self,
+        attrs: &[Attribute],
+        sec_attrs: &[Attribute],
+    ) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for a in attrs.iter().chain(sec_attrs).filter(|a| a.name == "link") {
+            let cond = a.args.first().and_then(|e| match self.eval_const_expr(e) {
+                Some(ConstVal::Bool(b)) => Some(b),
+                _ => None,
+            });
+            if cond == Some(false) {
+                continue;
+            }
+            for arg in &a.args[usize::from(cond.is_some())..] {
+                if let Some(ConstVal::String(s)) = self.eval_const_expr(arg) {
+                    let name = String::from_utf8_lossy(&s).into_owned();
+                    if !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub(crate) fn check_common_decl_attrs(
         &mut self,
         attrs: &[Attribute],
@@ -589,6 +617,12 @@ impl Analyzer {
         params: &[FnParamSig],
         fid: FnId,
     ) {
+        if !self.in_defined_probe {
+            let links = self.link_names(f_attrs, sec_attrs);
+            if !links.is_empty() {
+                self.fn_links.insert(fid, links);
+            }
+        }
         let ext_only = self
             .unit_external_only
             .get(self.cur_unit_idx)

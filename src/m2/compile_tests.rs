@@ -4844,3 +4844,25 @@ fn statements_name_the_file_of_their_unit() {
     );
     assert_eq!(program.source_path, "hello.mod");
 }
+
+/// `<* LINK "name" {, "name"} *>` in a compiled module requests its libraries
+/// as `-l` would; one in a skipped conditional group does not, and a name
+/// out of quotes is an error at the pragma.
+#[test]
+fn link_pragmas_request_libraries() {
+    let def = "DEFINITION MODULE FOR \"C\" Win;\n\
+               <* LINK \"user32\", 'gdi32' *>\n\
+               <* IF NEVER THEN *> <* LINK \"skipped\" *> <* END *>\n\
+               PROCEDURE CharUpperA(s: INTEGER): INTEGER;\n\
+               END Win.\n";
+    let main = "MODULE Main;\n<* LINK \"user32\" *>\nIMPORT Win;\n\
+                BEGIN IF Win.CharUpperA(0) = 0 THEN END END Main.\n";
+    let prog = compile_modules(&[def], &[], main, CompileOptions::default()).expect("compiles");
+    assert_eq!(prog.default_libs, ["user32", "gdi32"]);
+    let bad = "MODULE Main;\n<* LINK user32 *>\nEND Main.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.message.contains("`<* LINK *>`")),
+        "{errs:?}"
+    );
+}

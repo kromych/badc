@@ -67,6 +67,18 @@ fn target_machine(target: Target) -> NativeMachine {
     }
 }
 
+/// A `-l` naming a part of the target's C library, whose functions the bundled
+/// headers route: glibc's libc, libm, libpthread, libdl, librt and libutil;
+/// libSystem's libc, libm, libpthread and libdl; on Windows libm and
+/// libpthread, which the on-demand sources stand for.
+pub fn c_library_part(name: &str, target: Target) -> bool {
+    match target.binary_format() {
+        BinaryFormat::Elf => matches!(name, "c" | "m" | "pthread" | "dl" | "rt" | "util"),
+        BinaryFormat::MachO => matches!(name, "c" | "m" | "pthread" | "dl"),
+        BinaryFormat::Pe => matches!(name, "m" | "pthread"),
+    }
+}
+
 /// The target's C library, materialized from the bundled headers as
 /// names are queried, and on PE the DLL a hosted image links by default.
 pub struct TargetCLibrary {

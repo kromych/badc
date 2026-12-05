@@ -87,8 +87,8 @@ or without the archive, it prints a skip and exits 0.
 `test_suite` targets badc has no backend for keep their architecture
 (macos-x64 is checked as linux-x64); riscv, wasm and 32-bit x86 files are
 skipped. On Windows a program importing `lib/std` does not link yet: the
-driver neither honors `@link` nor adds the system libraries c3c links by
-default.
+driver resolves `@link` but does not add the system libraries c3c links by
+default, dbghelp and the UCRT among them.
 
 ## Requirements
 

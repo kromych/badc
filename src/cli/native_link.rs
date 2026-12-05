@@ -7,8 +7,8 @@ use super::compile::{CompileCfg, Recompile, compile_native_tu, compile_units, wo
 use super::diag::{eprint_diagnostic, eprint_error, rendered};
 
 use super::inputs::{
-    Inputs, LinkInput, StdinSource, fat_slice_for_target, foreign_object_reason, machine_label,
-    target_machine, unreadable_object_reason,
+    Inputs, LinkInput, StdinSource, fat_slice_for_target, find_library, foreign_object_reason,
+    machine_label, read_shared_library, target_machine, unreadable_object_reason,
 };
 use super::options::Mode;
 use super::output::{post_write_native, write_output};
@@ -1229,8 +1229,8 @@ fn select_archive_members(
     if !in_order {
         let span = all_lazy(&slots);
         sel.pull(&mut slots, &span);
-        pull_default_libraries(embedded.cli, &mut sel, &mut slots, shared_libs);
     }
+    pull_default_libraries(embedded.cli, &mut sel, &mut slots, shared_libs);
     // An image no library gives one goes without it, unless it claims
     // Control Flow Guard: the loader reads the guard table through it, and
     // the runtime's is offered with the on-demand sources.
@@ -1390,15 +1390,20 @@ fn yield_pool_definitions(objs: &mut [badc::NativeObject], pool: core::ops::Rang
     }
 }
 
-/// The units' default libraries (`/DEFAULTLIB:`, `#pragma comment(lib)`) as
-/// link.exe adds them: `<name>[.lib]` or `lib<name>.a` in the working directory,
-/// on `-L` and on PE's `LIB`, if found; the C runtime's are left to badc's.
+/// The units' default libraries -- COFF `/DEFAULTLIB:`, ELF `.deplibs`, which
+/// C's `#pragma comment(lib)`, C3's `@link` and Modula-2's `<* LINK *>` write
+/// -- added after the inputs, as link.exe and lld add them, in the working
+/// directory, on `-L` and on PE's `LIB`. On PE a name is `<name>[.lib]` or
+/// `lib<name>.a`, else a system DLL badc describes; elsewhere it is found as
+/// `-l<name>` is, and a part of the target's C library needs nothing. The C
+/// runtime's are left to badc's, and a name found nowhere is passed over.
 fn pull_default_libraries(
     cli: &Cli,
     sel: &mut Selection,
     slots: &mut Vec<Slot>,
     shared_libs: &mut Vec<badc::SharedLibrary>,
 ) {
+    let fmt = cli.target.binary_format();
     let mut dirs: Vec<String> = vec![String::new()];
     dirs.extend(cli.link.library_paths.iter().cloned());
     if let Some(root) = &cli.sysroot {
@@ -1416,20 +1421,47 @@ fn pull_default_libraries(
             .flat_map(|o| o.default_libs.iter().cloned())
             .filter(|n| searched.insert(n.to_ascii_lowercase()) && !is_c_runtime_library(n))
             .collect();
-        let mut added = false;
+        let first = slots.len();
         for name in named {
-            let file = if std::path::Path::new(&name).extension().is_some() {
-                vec![name.clone()]
-            } else {
-                vec![format!("{name}.lib"), format!("lib{name}.a")]
-            };
-            let Some(path) = (dirs.iter())
-                .flat_map(|d| file.iter().map(move |f| std::path::Path::new(d).join(f)))
-                .find(|p| p.is_file())
-            else {
+            let found = if fmt == badc::BinaryFormat::Pe {
+                let file = if std::path::Path::new(&name).extension().is_some() {
+                    vec![name.clone()]
+                } else {
+                    vec![format!("{name}.lib"), format!("lib{name}.a")]
+                };
+                (dirs.iter())
+                    .flat_map(|d| file.iter().map(move |f| std::path::Path::new(d).join(f)))
+                    .find(|p| p.is_file())
+                    .map(|p| p.to_string_lossy().into_owned())
+            } else if badc::c_library_part(&name, cli.target) {
                 continue;
+            } else {
+                find_library(&name, &dirs, cli.target)
             };
-            let (members, imports) = read_archive_members(&path.to_string_lossy(), cli.target);
+            let shared = match &found {
+                Some(path) => std::fs::read(path)
+                    .ok()
+                    .and_then(|b| read_shared_library(path, &b, cli.target).ok().flatten()),
+                None => {
+                    let stem = name.strip_suffix(".lib").unwrap_or(&name);
+                    (fmt == badc::BinaryFormat::Pe)
+                        .then(|| badc::system_dll(stem, target_machine(cli.target)))
+                        .flatten()
+                }
+            };
+            if let Some(lib) = shared {
+                if fmt == badc::BinaryFormat::Elf {
+                    for n in &lib.exports {
+                        sel.undefined.remove(n);
+                        sel.shared.insert(n.clone());
+                    }
+                }
+                shared_libs.push(lib);
+                slots.push(Slot::Shared(shared_libs.len() - 1));
+                continue;
+            }
+            let Some(path) = found else { continue };
+            let (members, imports) = read_archive_members(&path, cli.target);
             for lib in imports {
                 shared_libs.push(lib);
                 slots.push(Slot::Shared(shared_libs.len() - 1));
@@ -1438,12 +1470,18 @@ fn pull_default_libraries(
                 members,
                 pulled: Vec::new(),
             });
-            added = true;
         }
-        if !added {
+        if slots.len() == first {
             return;
         }
-        let span: Vec<usize> = (0..slots.len())
+        // An ELF link takes the added archives in order after the inputs;
+        // the others search every archive.
+        let from = if fmt == badc::BinaryFormat::Elf {
+            first
+        } else {
+            0
+        };
+        let span: Vec<usize> = (from..slots.len())
             .filter(|&k| matches!(slots[k], Slot::Lazy { .. }))
             .collect();
         sel.pull(slots, &span);

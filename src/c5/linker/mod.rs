@@ -190,5 +190,5 @@ pub use synth_build::{
 pub use system_dlls::system_dll;
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
-pub use target_libc::{TargetCLibrary, library_bindings};
+pub use target_libc::{TargetCLibrary, c_library_part, library_bindings};
 pub use zkeyword::{ZKeyword, ZKeywords, ZSupport, parse_z_keyword, resolve_exec_stack};

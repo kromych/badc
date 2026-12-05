@@ -837,7 +837,8 @@ partial, `__ARM_FEATURE_SVE` stays undefined and `-march=` / `-mcpu=` refuse
   definition without a section of its own takes the one in effect for its
   kind. The image keeps each named section under its name, a code section
   ahead of `.text` with its functions' unwind rows and `__try` scopes.
-- `#pragma comment(lib, "name")`, a default library, and on the PE targets
+- `#pragma comment(lib, "name")`, a default library, which the link resolves
+  after its inputs as it resolves `-l<name>`, and on the PE targets
   `#pragma comment(linker, "options")`, link.exe options the object carries as
   cl's `.drectve` does: `/EXPORT:` (under another name, or forwarded as
   `name=dll.export`; `,DATA`), `/INCLUDE:`, `/DEFAULTLIB:`, `/alternatename:`,

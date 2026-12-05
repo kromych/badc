@@ -186,6 +186,11 @@ pub struct NativeEmit {
     /// The assembly listing of a relocatable object under
     /// [`NativeOptions::listing`], empty otherwise.
     pub listing: alloc::string::String,
+    /// Per line of `listing`, the source position of the instruction it
+    /// shows: an index into `listing_files` and a line number.
+    pub listing_lines: Vec<Option<(u32, u32)>>,
+    /// The source files `listing_lines` names: `Program::source_files`.
+    pub listing_files: Vec<alloc::string::String>,
 }
 
 /// A linked image and the program database its debug directory names.
@@ -558,7 +563,7 @@ pub fn emit_native_reporting(
     }
     let diagnostics = core::mem::take(&mut build.diagnostics);
     #[cfg(feature = "listing")]
-    let (image, listing) = match build.listing.take() {
+    let (image, listing, listing_lines) = match build.listing.take() {
         Some(mut l) if output_kind == OutputKind::Relocatable => {
             let machine = match target {
                 Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
@@ -571,19 +576,25 @@ pub fn emit_native_reporting(
                 target,
                 Some(&mut l),
             )?;
-            let text = crate::c5::codegen::listing::render(&l, program, &build);
-            (image, text)
+            let rendered = crate::c5::codegen::listing::render(&l, program, &build);
+            (image, rendered.text, rendered.sources)
         }
         _ => (
             write_for(program, &build, target)?,
-            alloc::string::String::new(),
+            Default::default(),
+            Vec::new(),
         ),
     };
     #[cfg(not(feature = "listing"))]
-    let (image, listing) = (
+    let (image, listing, listing_lines) = (
         write_for(program, &build, target)?,
-        alloc::string::String::new(),
+        Default::default(),
+        Vec::new(),
     );
+    let listing_files = match listing_lines.is_empty() {
+        true => Vec::new(),
+        false => program.source_files.clone(),
+    };
     if freed_by_exit {
         core::mem::forget(build);
         core::mem::forget(compacted);
@@ -593,6 +604,8 @@ pub fn emit_native_reporting(
         diagnostics,
         ssa_dump,
         listing,
+        listing_lines,
+        listing_files,
     })
 }
 

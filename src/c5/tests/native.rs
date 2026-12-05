@@ -1689,3 +1689,44 @@ fn direct_emission_takes_the_image_form() {
     assert_eq!(file_type(&emit(Target::MacOSAarch64, dylib)), 6);
     assert_eq!(file_type(&emit(Target::MacOSAarch64, bundle)), 8);
 }
+
+/// A relocatable object's listing names each instruction's source line, as
+/// the line program places it, and no line for a label or section header;
+/// the map has one entry per line of the text.
+#[cfg(feature = "listing")]
+#[test]
+fn the_listing_names_each_instructions_source_line() {
+    let src = "int f(int x)\n{\n    int y = x * 3;\n    return y + 1;\n}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let options = crate::CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            listing: true,
+            ..NativeOptions::default()
+        };
+        let e = crate::emit_native_reporting(program, target, opts, None).expect("emit");
+        assert_eq!(
+            e.listing.lines().count(),
+            e.listing_lines.len(),
+            "{target:?}"
+        );
+        assert!(!e.listing_files.is_empty(), "{target:?}");
+        let lines: Vec<u32> = e.listing_lines.iter().flatten().map(|&(_, l)| l).collect();
+        assert!(
+            lines.iter().all(|l| (1..=5).contains(l)),
+            "{target:?}: {lines:?}"
+        );
+        assert!(
+            lines.contains(&3) && lines.contains(&4),
+            "{target:?}: {lines:?}"
+        );
+        for (text, src) in e.listing.lines().zip(&e.listing_lines) {
+            if text.is_empty() || text.ends_with(':') || text.contains(".section") {
+                assert_eq!(*src, None, "{target:?}: {text}");
+            }
+        }
+    }
+}

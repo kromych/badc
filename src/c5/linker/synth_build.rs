@@ -406,6 +406,7 @@ fn synth_program_and_build(
         data_liveness: None,
         stopped_at_data_liveness: false,
         ssa_dump: alloc::string::String::new(),
+        ssa_dump_lines: alloc::vec::Vec::new(),
         #[cfg(feature = "listing")]
         listing: None,
         asm_sections: Vec::new(),

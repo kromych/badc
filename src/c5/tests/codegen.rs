@@ -20900,3 +20900,35 @@ fn windows_winhttp_fileapi_sal_and_memory_status_surfaces() {
         assert!(!bytes.is_empty(), "{target:?}");
     }
 }
+
+/// Each line of the SSA dump that shows an instruction or a terminator names
+/// the source line it came from, as the listing's lines do; the others none.
+#[test]
+fn ssa_dump_lines_name_their_source_lines() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src =
+        "int f(int x)\n{\n  int y = x * 3;\n  if (y > 10)\n    return y + 1;\n  return y;\n}\n";
+    let program = Compiler::with_options(
+        src.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let mut opts = NativeOptions::new().with_optimize().with_dump_ssa();
+    opts.output_kind = OutputKind::Relocatable;
+    let e = crate::emit_native_reporting(program, Target::LinuxX64, opts, None).expect("emit");
+    let lines: alloc::vec::Vec<&str> = e.ssa_dump.lines().collect();
+    assert_eq!(lines.len(), e.ssa_lines.len());
+    let line_of = |needle: &str| {
+        let at = lines.iter().position(|l| l.contains(needle)).expect(needle);
+        e.ssa_lines[at].map(|(_, line)| line)
+    };
+    assert_eq!(line_of("op=mul"), Some(3));
+    assert_eq!(line_of("op=gt"), Some(4));
+    assert_eq!(line_of("op=add"), Some(5));
+    assert_eq!(line_of("terminator Return(v4)"), Some(6));
+    assert_eq!(line_of("fn ent_pc="), None);
+}

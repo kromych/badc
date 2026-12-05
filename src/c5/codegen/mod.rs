@@ -2747,6 +2747,8 @@ pub(crate) struct Build {
     /// straight to stderr: a build discarded by the compaction retry
     /// must not leave its dump behind next to the final one.
     pub ssa_dump: alloc::string::String,
+    /// Per line of `ssa_dump`, the source position of what it shows.
+    pub ssa_dump_lines: alloc::vec::Vec<crate::c5::ir::InstSrc>,
     /// Each instruction's text, under [`NativeOptions::listing`].
     #[cfg(feature = "listing")]
     pub listing: Option<listing::Listing>,

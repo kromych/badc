@@ -34,20 +34,50 @@ use alloc::format;
 use alloc::string::String;
 
 use super::super::ir::{
-    BinOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
+    BinOp, BlockId, FpCastKind, FunctionSsa, Inst, InstSrc, LoadKind, NO_VALUE, StoreKind,
+    Terminator,
 };
 use super::reg_alloc::{Allocation, Place};
 
-/// Format an entire function. Newline-terminated; one call per
-/// function in `BADC_DUMP_SSA` mode.
-pub(crate) fn dump_function(func: &FunctionSsa, alloc: &Allocation) -> String {
-    dump_ssa(func, Some(alloc))
+/// A dump's text and, per line, the source position of what the line
+/// shows: an instruction's, a terminator's, or none.
+#[derive(Default)]
+pub(crate) struct SsaDump {
+    pub(crate) text: String,
+    pub(crate) lines: alloc::vec::Vec<InstSrc>,
 }
 
-/// [`dump_function`] for SSA the allocator has not placed: every value's
-/// place prints as `-`.
+impl SsaDump {
+    /// Append `text`, whose lines show no instruction.
+    pub(crate) fn push_str(&mut self, text: &str) {
+        self.text.push_str(text);
+        let n = text.bytes().filter(|&b| b == b'\n').count();
+        self.lines.resize(self.lines.len() + n, InstSrc::default());
+    }
+
+    /// Append one newline-terminated line showing what `src` placed.
+    fn line(&mut self, text: &str, src: InstSrc) {
+        self.text.push_str(text);
+        self.text.push('\n');
+        self.lines.push(src);
+    }
+
+    /// Append the allocated function.
+    pub(crate) fn function(&mut self, func: &FunctionSsa, alloc: &Allocation) {
+        write_ssa(self, func, Some(alloc));
+    }
+}
+
+/// The text of SSA the allocator has not placed: every value's place
+/// prints as `-`.
+#[cfg(any(test, feature = "codegen_test"))]
 pub(crate) fn dump_ssa(func: &FunctionSsa, alloc: Option<&Allocation>) -> String {
-    let mut out = String::new();
+    let mut out = SsaDump::default();
+    write_ssa(&mut out, func, alloc);
+    out.text
+}
+
+fn write_ssa(out: &mut SsaDump, func: &FunctionSsa, alloc: Option<&Allocation>) {
     out.push_str(&format!(
         "fn ent_pc={} n_params={} variadic={} locals={}\n",
         func.ent_pc, func.n_params, func.is_variadic, func.locals,
@@ -76,13 +106,12 @@ pub(crate) fn dump_ssa(func: &FunctionSsa, alloc: Option<&Allocation>) -> String
                     line.push_str(&format!(" [{name}]"));
                 }
             }
-            line.push('\n');
-            out.push_str(&line);
+            out.line(
+                &line,
+                func.inst_src.get(v as usize).copied().unwrap_or_default(),
+            );
         }
-        out.push_str(&format!(
-            "    terminator {}",
-            fmt_terminator(block.terminator),
-        ));
+        let mut line = format!("    terminator {}", fmt_terminator(block.terminator));
         if let Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } =
             block.terminator
         {
@@ -90,14 +119,13 @@ pub(crate) fn dump_ssa(func: &FunctionSsa, alloc: Option<&Allocation>) -> String
                 .iter()
                 .map(|b| format!("b{b}"))
                 .collect();
-            out.push_str(&format!("   [{}]", targets.join(", ")));
+            line.push_str(&format!("   [{}]", targets.join(", ")));
         }
         if func.low_word_tests.get(b_idx).copied().unwrap_or(false) {
-            out.push_str("   (low word)");
+            line.push_str("   (low word)");
         }
-        out.push('\n');
+        out.line(&line, block.term_src);
     }
-    out
 }
 
 fn fmt_inst(inst: &Inst) -> String {

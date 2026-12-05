@@ -57,7 +57,7 @@ features; `examples/emit_image.rs` writes an executable for any target.
 | `codegen_test` | register-allocator limits for tests (`BADC_MAX_GPR`, `BADC_MAX_FPR`), and the SSA after the passes `BADC_DUMP_AFTER` names, for the functions `BADC_DUMP_FN` names |
 | `modula2` | opt-in Modula-2 frontend (`badc::m2`: lexer, parser, semantic analyzer, SSA lowering onto `Program`); excluded from `default` and `full`; see [Modula-2](../src/m2/README.md) |
 | `hare` | opt-in Hare frontend (`badc::hare`: lexer, parser, type checker, SSA lowering onto `Program`) and the `badc --hare` driver; excluded from `default` and `full`; see [Hare](../src/hare/README.md) |
-| `c3` | the C3 frontend (`badc::c3`), which lowers `.c3` / `.c3i` sources onto `badc::Program`, and the driver's C3 inputs; excluded from `default` and `full`; builds under `no_std + alloc` |
+| `c3` | the C3 frontend (`badc::c3`), which lowers `.c3` / `.c3i` sources onto `badc::Program`, and the driver's C3 inputs; excluded from `default` and `full`; builds under `no_std + alloc`; see [C3](../src/c3/README.md) |
 
 ## `no_std`
 

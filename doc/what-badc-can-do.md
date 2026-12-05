@@ -86,6 +86,14 @@ interpreter that keeps code apart from data and can check every heap access
 ([`--interp` and `--jit`](./interpreter.md)). A `.c` file that starts with a
 `#!` line can be run directly.
 
+## Compile Modula-2, Hare and C3
+
+Opt-in frontends lower Modula-2 (ISO, PIM and gm2's dialects), Hare 0.26.3
+and C3 onto the same SSA IR as C, so programs in them run under `--interp`
+and `--jit`, are optimized, and are emitted for the five targets. Modula-2
+and C3 sources share a command line with C and call it, and are called from
+it, under the C ABI ([additional frontends](./additional-frontends.md)).
+
 ## Be a library
 
 `cargo add badc` compiles and runs C from a Rust program, with `std` or with

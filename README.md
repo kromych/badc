@@ -58,12 +58,14 @@ exercises.
 * _Language interpreters_: [Python](./demos/python/) 3.15 on all five
   targets, [Lua](./demos/lua/), [QuickJS](./demos/quickjs/),
   [Tcl](./demos/tcl/).
-* _Language frontends_: badc's [Modula-2](./demos/modula2/) (ISO, PIM, gm2),
-  [Hare](./demos/hare/) and [C3](./demos/c3/) frontends, behind the opt-in
-  features `modula2`, `hare` and `c3`, run gcc 14.2.0's gm2 testsuite and
-  libraries, the Amsterdam Compiler Kit's Modula-2 library and programs,
-  harec 0.26.3's tests, the Hare standard library's tests, and C3's test
-  suite, unit tests and standard library.
+* _Language frontends_: [Modula-2](./src/m2/README.md) (ISO, PIM, gm2),
+  [Hare](./src/hare/README.md) and [C3](./src/c3/README.md), each behind an
+  opt-in feature (`modula2`, `hare`, `c3`); each README says how to enable and
+  run the frontend and what it implements. Their demos
+  ([Modula-2](./demos/modula2/), [Hare](./demos/hare/), [C3](./demos/c3/)) run
+  gcc 14.2.0's gm2 testsuite and libraries, the Amsterdam Compiler Kit's
+  Modula-2 library and programs, harec 0.26.3's tests, the Hare standard
+  library's tests, and C3's test suite, unit tests and standard library.
 * _Systems software_: [SQLite](./demos/sqlite3/), [curl](./demos/curl/),
   [QEMU](./demos/qemu/). QEMU is over a thousand units per target, linked by
   badc's own linker. The badc-built `qemu-system-aarch64` and
@@ -158,14 +160,16 @@ exit(0) cycle = 11152710
 * [`--interp` and `--jit`](./doc/interpreter.md): running C without writing
   an image, and the interpreter's pointer checks.
 * [Library and `no_std`](./doc/library-and-no-std.md): using badc from Rust.
-* [Modula-2 frontend](./src/m2/README.md): the opt-in ISO/IEC 10514-1 and
-  PIM Modula-2 front end (`--features modula2`), its bundled library, and
-  calls between Modula-2 and C.
-* [Hare frontend](./src/hare/README.md): the opt-in Hare 0.26.3 frontend
-  (`--features hare`, `badc --hare`), its `build`/`run`/`test` driver for
-  programs of many modules, and the Hare toolchain it builds.
-* [C3 frontend](./src/c3/README.md): the opt-in C3 frontend (`--features c3`),
-  which compiles `.c3` and `.c3i` sources beside C.
+* [Additional frontends](./doc/additional-frontends.md): Modula-2, Hare and C3
+  -- enabling, running, mixing with C, what is checked, and the limits.
+  * [Modula-2 frontend](./src/m2/README.md): the opt-in ISO/IEC 10514-1 and
+    PIM Modula-2 front end (`--features modula2`), its bundled library, and
+    calls between Modula-2 and C.
+  * [Hare frontend](./src/hare/README.md): the opt-in Hare 0.26.3 frontend
+    (`--features hare`, `badc --hare`), its `build`/`run`/`test` driver for
+    programs of many modules, and the Hare toolchain it builds.
+  * [C3 frontend](./src/c3/README.md): the opt-in C3 frontend
+    (`--features c3`), which compiles `.c3` and `.c3i` sources beside C.
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.

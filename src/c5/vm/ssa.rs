@@ -90,7 +90,8 @@ pub(super) const IMPORT_ADDR_TAG: i64 = 0x2000_0000_0000_0000;
 ///                                     no-op (the SSA-VM is
 ///                                     short-lived). The whole
 ///                                     memory stays within
-///                                     [`Memory::LIMIT`] bytes.
+///                                     the run's memory limit,
+///                                     [`MEMORY_LIMIT`] by default.
 ///
 /// `Inst::LocalAddr(off)` returns a real byte address into
 /// `bytes`. `Inst::ImmData(off)` returns `off` (which lands in
@@ -100,8 +101,16 @@ pub(super) const IMPORT_ADDR_TAG: i64 = 0x2000_0000_0000_0000;
 /// 128 bits, the architecture's least.
 pub(crate) const SVE_DEFAULT_VL_BYTES: usize = 16;
 
+/// The default of the bytes the guest memory may span
+/// ([`crate::Vm::with_memory_limit`]). A request past the bound, or past what
+/// the host reserves, is space that cannot be allocated, for which the
+/// allocation functions return a null pointer (C99 7.20.3).
+pub(crate) const MEMORY_LIMIT: u64 = 4 << 30;
+
 struct Memory {
     bytes: Vec<u8>,
+    /// The bytes the guest memory may span.
+    limit: u64,
     /// The SVE vector length in bytes the run models, fixed for the run.
     sve_vl_bytes: usize,
     /// The SVE values of the call being entered, by argument position, and
@@ -251,6 +260,7 @@ impl Memory {
         bytes.resize(total, 0);
         let mut mem = Self {
             bytes,
+            limit: MEMORY_LIMIT,
             sve_vl_bytes: SVE_DEFAULT_VL_BYTES,
             sve_args: Vec::new(),
             sve_ret: Vec::new(),
@@ -475,11 +485,6 @@ impl Memory {
         base
     }
 
-    /// Bytes the guest memory may span. A request past it, or past what
-    /// the host reserves, is space that cannot be allocated, for which
-    /// the allocation functions return a null pointer (C99 7.20.3).
-    const LIMIT: u64 = 4 << 30;
-
     /// The greatest fundamental alignment of the targets, `max_align_t`'s
     /// (C17 7.19p2), which every allocation's address is a multiple of
     /// (C17 7.22.3p1).
@@ -492,7 +497,7 @@ impl Memory {
     fn heap_alloc(&mut self, n: u64) -> usize {
         let Some(size) = (n.max(1))
             .checked_next_multiple_of(Self::MAX_ALIGN as u64)
-            .filter(|&size| size <= Self::LIMIT)
+            .filter(|&size| size <= self.limit)
             .map(|size| size as usize)
         else {
             return 0;
@@ -503,7 +508,7 @@ impl Memory {
         let base = past_code_window(self.heap_top, size);
         let next = (base as u64)
             .checked_add(size as u64)
-            .filter(|&end| end <= Self::LIMIT)
+            .filter(|&end| end <= self.limit)
             .and_then(|end| usize::try_from(end).ok());
         let Some(next) = next else {
             return 0;
@@ -1009,7 +1014,7 @@ pub(super) fn run_program_with_args<H: Host>(
         entry_pc,
         host,
         args,
-        (false, SVE_DEFAULT_VL_BYTES),
+        (false, SVE_DEFAULT_VL_BYTES, MEMORY_LIMIT),
         false,
         &[],
         &[],
@@ -1030,7 +1035,7 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
     entry_pc: usize,
     host: &mut H,
     args: &[alloc::string::String],
-    (track_pointers, sve_vl_bytes): (bool, usize),
+    (track_pointers, sve_vl_bytes, memory_limit): (bool, usize, u64),
     trace: bool,
     init_pcs: &[usize],
     fini_pcs: &[usize],
@@ -1055,6 +1060,7 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
     let (data_with_argv, argc, argv_addr) = stage_argv(data, args);
     let mut mem = Memory::new(&data_with_argv, stdio, target).with_track_pointers(track_pointers);
     mem.sve_vl_bytes = sve_vl_bytes;
+    mem.limit = memory_limit;
     let uses_coro = funcs.iter().any(|f| {
         f.insts.iter().any(|i| {
             matches!(

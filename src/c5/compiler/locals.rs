@@ -1584,6 +1584,7 @@ impl Compiler {
                 DataStore::Static
             };
             let align = self.static_local_placement_align(loc_idx, ty, bytes);
+            self.check_static_storage(bytes)?;
             let off = match (is_tls, staged || self.lex.tk == Token::Assign) {
                 (true, false) => self.reserve_thread_local_zero_bytes(align, bytes as usize),
                 (false, _) if self.takes_zero_region(loc_idx, ty) => {

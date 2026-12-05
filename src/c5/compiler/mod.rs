@@ -858,6 +858,13 @@ pub struct CompileOptions {
     pub std: CStd,
     /// Translation phase 1 replaces trigraphs (C17 5.2.1.1).
     pub trigraphs: bool,
+    /// The most bytes of static storage a translation unit defines --
+    /// initialized and zero-initialized, ordinary and thread-local; a
+    /// definition past it is refused. `None`: only the image's bounds.
+    pub static_storage_limit: Option<usize>,
+    /// The most tokens one line's macro expansion holds; `None` for the
+    /// default, 2^24.
+    pub macro_expansion_limit: Option<usize>,
 }
 
 /// The edition of the C standard a unit is compiled to (`-std=`), held as
@@ -1087,6 +1094,18 @@ impl CompileOptions {
     /// Compile for a freestanding implementation (`-ffreestanding`).
     pub fn with_freestanding(mut self, on: bool) -> Self {
         self.freestanding = on;
+        self
+    }
+    /// Refuse a definition that takes the unit's static storage past
+    /// `bytes`; see [`Self::static_storage_limit`].
+    pub fn with_static_storage_limit(mut self, bytes: usize) -> Self {
+        self.static_storage_limit = Some(bytes);
+        self
+    }
+    /// Stop a line's macro expansion at `tokens`; see
+    /// [`Self::macro_expansion_limit`].
+    pub fn with_macro_expansion_limit(mut self, tokens: usize) -> Self {
+        self.macro_expansion_limit = Some(tokens);
         self
     }
 
@@ -3013,6 +3032,9 @@ pub struct Compiler {
     /// Mirror of [`CompileOptions::freestanding`], read where `nostdinc` is.
     @[keep Unit]
     freestanding: bool,
+    /// Mirror of [`CompileOptions::static_storage_limit`].
+    @[keep Unit]
+    static_storage_limit: Option<usize>,
     /// Mirror of [`CompileOptions::x86_features`], which the program carries.
     @[keep Unit]
     x86_features: crate::c5::X86Features,
@@ -3531,6 +3553,9 @@ impl Compiler {
             pp.set_no_builtin_name(name);
         }
         pp.set_hosted(!opts.freestanding);
+        if let Some(tokens) = opts.macro_expansion_limit {
+            pp.set_expansion_limit(tokens);
+        }
         for name in &opts.force_includes {
             pp.add_force_include(name);
         }
@@ -3900,6 +3925,7 @@ impl Compiler {
                 }),
             nostdinc: opts.library_headers_withdrawn(),
             freestanding: opts.freestanding,
+            static_storage_limit: opts.static_storage_limit,
             x86_features: opts.x86_features,
             no_fp_regs: opts.no_fp_regs,
             atomic_types_formed: Vec::new(),

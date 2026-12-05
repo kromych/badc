@@ -53,6 +53,8 @@ pub struct Vm<H: Host> {
     track_pointers: bool,
     /// The SVE vector length in bytes the run models.
     sve_vl_bytes: usize,
+    /// The bytes the guest memory may span; see [`Vm::with_memory_limit`].
+    memory_limit: u64,
     /// Base address (within `data`) of the thread-local block.
     /// `Inst::TlsAddr N` resolves to `tls_base + N`. The VM is
     /// single-threaded, so the per-thread isolation native
@@ -199,6 +201,7 @@ impl<H: Host> Vm<H> {
             args: Vec::new(),
             binding_names: linked.binding_names,
             track_pointers: false,
+            memory_limit: ssa::MEMORY_LIMIT,
             sve_vl_bytes: ssa::SVE_DEFAULT_VL_BYTES,
             tls_base: linked.tls_base,
             ssa_funcs,
@@ -238,6 +241,14 @@ impl<H: Host> Vm<H> {
         self
     }
 
+    /// Bound the guest memory -- static storage, stack and heap -- at
+    /// `bytes`: an allocation past it returns a null pointer, as one the
+    /// host cannot back does (C17 7.22.3). The default is 4 GiB.
+    pub fn with_memory_limit(mut self, bytes: u64) -> Self {
+        self.memory_limit = bytes;
+        self
+    }
+
     /// Model an SVE vector length of `bits`, a multiple of 128 from 128 to
     /// 2048 (Arm ARM, SVE vector length), for the whole run.
     pub fn with_sve_vector_bits(mut self, bits: usize) -> Self {
@@ -273,7 +284,7 @@ impl<H: Host> Vm<H> {
             self.entry_pc,
             &mut self.host,
             &self.args,
-            (self.track_pointers, self.sve_vl_bytes),
+            (self.track_pointers, self.sve_vl_bytes, self.memory_limit),
             self.trace == Trace::On,
             &self.init_pcs,
             &self.fini_pcs,

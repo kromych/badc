@@ -268,6 +268,8 @@ pub(crate) struct Preprocessor {
     no_builtin: bool,
     /// `-fno-builtin-<name>`: the same for the names given.
     no_builtin_names: BTreeSet<String>,
+    /// The most tokens one line's macro expansion holds.
+    pub(crate) expansion_limit: usize,
     /// The `-include FILE` set: headers processed as if the user had
     /// written `#include "name"` at the top of the unit, resolved
     /// through the same chain.
@@ -1352,6 +1354,7 @@ impl Preprocessor {
             compiler_include_dir: None,
             no_builtin: false,
             no_builtin_names: BTreeSet::new(),
+            expansion_limit: expand::MAX_EXPANSION_TOKENS,
             force_includes: Vec::new(),
             source_label: "<source>".to_string(),
             sink: Sink::default(),
@@ -1758,6 +1761,11 @@ impl Preprocessor {
     /// opaque, as `-fno-builtin` makes every library name.
     pub fn set_no_builtin_name(&mut self, name: &str) {
         self.no_builtin_names.insert(name.to_string());
+    }
+
+    /// Stop a line's macro expansion at `tokens`, reporting it.
+    pub fn set_expansion_limit(&mut self, tokens: usize) {
+        self.expansion_limit = tokens;
     }
 
     /// `__STDC_HOSTED__`: 1 for a hosted implementation, 0 for a

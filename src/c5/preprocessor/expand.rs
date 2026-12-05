@@ -782,7 +782,7 @@ impl<'a> Exp<'a> {
         while let Some(tok) = rest.pop() {
             // The hideset arena is indexed in 32 bits, and each macro of a
             // chain can double what the one before it left.
-            let most = expansion_bound();
+            let most = pp.expansion_limit;
             if self.ar.too_large || out.len() + rest.len() > most {
                 if !self.ar.too_large {
                     self.ar.too_large = true;
@@ -1990,24 +1990,9 @@ fn join_head(name: &str, pp: &Preprocessor) -> bool {
 /// left unexpanded rather than overflowing the native stack.
 pub(super) const MAX_MACRO_DEPTH: usize = 200;
 
-/// Cap on the tokens one line's expansion holds, produced and still to
-/// rescan: 2^24, some 100 MB of text.
+/// The default cap on the tokens one line's expansion holds, produced and
+/// still to rescan: 2^24, some 100 MB of text.
 pub(super) const MAX_EXPANSION_TOKENS: usize = 1 << 24;
-
-#[cfg(test)]
-thread_local! {
-    /// A test's bound in place of [`MAX_EXPANSION_TOKENS`]; 0 for none.
-    pub(crate) static EXPANSION_BOUND: core::cell::Cell<usize> =
-        const { core::cell::Cell::new(0) };
-}
-
-fn expansion_bound() -> usize {
-    #[cfg(test)]
-    if let bound @ 1.. = EXPANSION_BOUND.with(|b| b.get()) {
-        return bound;
-    }
-    MAX_EXPANSION_TOKENS
-}
 
 /// True when a body identifier names the variadic tail: the standard
 /// `__VA_ARGS__`, or the GNU C named-rest parameter (`#define foo(rest...)`

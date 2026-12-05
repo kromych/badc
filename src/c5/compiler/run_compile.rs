@@ -3149,6 +3149,9 @@ impl Compiler {
         let extern_tls_ref = was_extern_only_decl
             && (thread_local
                 || (!self.symbols[id_idx].defined_here && align > self.static_align_limit()));
+        if !extern_tls_ref && !reuse_prior_storage {
+            self.check_static_storage(bytes)?;
+        }
         let var_offset = if extern_tls_ref {
             self.symbols[id_idx].is_extern_decl = true;
             self.symbols[id_idx].defined_here = false;

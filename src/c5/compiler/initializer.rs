@@ -497,6 +497,22 @@ impl Compiler {
         }
     }
 
+    /// Refuse a definition whose `bytes` of static storage would take the
+    /// unit's past [`super::CompileOptions::static_storage_limit`]; checked
+    /// before the storage is reserved.
+    pub(super) fn check_static_storage(&self, bytes: i64) -> Result<(), C5Error> {
+        let Some(limit) = self.static_storage_limit else {
+            return Ok(());
+        };
+        let used =
+            self.data.len() + self.tls_data.len() + self.zero_region.len + self.tls_zero_region.len;
+        if used.saturating_add(bytes.max(0) as usize) > limit {
+            let msg = format!("the unit's static storage would pass its limit of {limit} bytes");
+            return Err(self.compile_err(Code::LIMIT, msg));
+        }
+        Ok(())
+    }
+
     /// Whether the static object `idx` being declared, of type `ty`, takes
     /// the zero region: no initializer follows or came with an earlier
     /// declaration (C17 6.9.2p1), and neither `const` (read-only pages hold

@@ -9725,3 +9725,58 @@ fn math_functions_run_under_the_interpreter_for_every_target() {
         assert_eq!(crate::Vm::new(program).run().expect("run"), 0, "{target:?}");
     }
 }
+
+/// `CompileOptions::with_static_storage_limit` bounds a unit's static
+/// storage: an initialized, zero-initialized or thread-local definition
+/// that would pass it is refused before its storage is reserved, at file and
+/// at block scope; one within it compiles.
+#[test]
+fn static_storage_past_its_limit_is_refused() {
+    let compile = |src: &str| {
+        let opts = crate::CompileOptions::default().with_static_storage_limit(1 << 16);
+        crate::Compiler::with_options(src.to_string(), crate::Target::LinuxX64, opts).compile()
+    };
+    for src in [
+        "static char big[1 << 20] = {1};\nint main(void) { return big[0]; }",
+        "static char big[1 << 20];\nint main(void) { return big[0]; }",
+        "_Thread_local char big[1 << 20];\nint main(void) { return big[0]; }",
+        "int main(void) { static char big[1 << 20] = {1}; return big[0]; }",
+    ] {
+        let err = compile(src).expect_err(src).to_string();
+        let want = "static storage would pass its limit of 65536 bytes";
+        assert!(err.contains(want), "{src}: {err}");
+    }
+    compile("static char small[1 << 15] = {1};\nint main(void) { return small[0]; }")
+        .expect("within the limit");
+}
+
+/// `CompileOptions::with_macro_expansion_limit` bounds a line's macro
+/// expansion in the preprocessor the compiler runs.
+#[test]
+fn the_macro_expansion_limit_is_a_compile_option() {
+    let src = "#define A 1+1+1+1\n#define B A+A+A+A+A+A+A+A\nint main(void) { return B; }";
+    let compile = |opts: crate::CompileOptions| {
+        crate::Compiler::with_options(src.to_string(), crate::Target::LinuxX64, opts).compile()
+    };
+    compile(crate::CompileOptions::default()).expect("the default limit");
+    let err = compile(crate::CompileOptions::default().with_macro_expansion_limit(32))
+        .expect_err("past the limit")
+        .to_string();
+    assert!(
+        err.contains("a macro expands to more than 32 tokens"),
+        "{err}"
+    );
+}
+
+/// `Vm::with_memory_limit` bounds the guest memory: an allocation past the
+/// bound returns a null pointer (C17 7.22.3), one within it succeeds.
+#[test]
+fn an_allocation_past_the_memory_limit_returns_null() {
+    let program = compile_str(
+        "#include <stdlib.h>\nint main(void) {\n  void *small = malloc(1 << 10);\n  \
+         void *big = malloc(16 << 20);\n  return (small != 0) + 2 * (big == 0);\n}\n",
+    );
+    assert_eq!(crate::Vm::new(program.clone()).run().expect("run"), 1);
+    let limited = crate::Vm::new(program).with_memory_limit(8 << 20);
+    assert_eq!(limited.run().expect("run"), 3);
+}

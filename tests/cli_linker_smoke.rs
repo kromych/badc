@@ -6652,6 +6652,43 @@ fn default_libraries_resolve_as_l_does() {
     }
 }
 
+/// `<windows.h>` declares `MessageBoxA` and `MessageBoxW`, bound to
+/// user32.dll, with the message-box constants: a GUI program calling one
+/// links with no other declaration and imports it from user32.dll.
+#[test]
+fn windows_h_declares_the_message_box() {
+    let dir = tempdir("message-box");
+    let src = write_source(
+        &dir,
+        "gui.c",
+        "#include <windows.h>\n\
+         int WINAPI WinMain(HINSTANCE i, HINSTANCE p, LPSTR c, int s) {\n\
+         (void)i; (void)p; (void)c; (void)s;\n\
+         return MessageBox(NULL, \"text\", \"caption\", MB_OK | MB_ICONINFORMATION) == IDOK;\n\
+         }\n",
+    );
+    for target in ["windows-x64", "windows-arm64"] {
+        let image = dir.join(format!("gui-{target}.exe"));
+        let out = Command::new(badc())
+            .args([&format!("--target={target}"), "-Werror", "-mwindows"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&image)
+            .output()
+            .expect("run badc");
+        assert!(
+            out.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let imports = pe_imports(&std::fs::read(&image).unwrap());
+        assert!(
+            imports.contains(&("user32.dll".into(), "MessageBoxA".into())),
+            "{target}: {imports:?}"
+        );
+    }
+}
+
 /// A kernel-mode (native-subsystem) image takes the language handler, and
 /// the rest of the C runtime it calls, from ntoskrnl.exe.
 /// A driver takes the C runtime it imports, `__C_specific_handler` among it,

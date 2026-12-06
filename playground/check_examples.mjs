@@ -1,7 +1,8 @@
 // Run every example the playground offers, in every language it comes in,
 // through the built module: a run example's output in each language must be
-// the C version's, unless its languages print their own (`sameOutput`), and
-// one that shows an error must stop with it (`expectError`); an assembly
+// the C version's, unless its languages print their own (`sameOutput`), with
+// the part that differs between runs (`varies`, a regular expression) masked,
+// and one that shows an error must stop with it (`expectError`); an assembly
 // version is built for each target.
 //   node playground/check_examples.mjs [example-id...]
 // Needs site/badc_playground.wasm and site/examples.js (build.py).
@@ -79,9 +80,10 @@ for (const ex of EXAMPLES) {
       const ok = ex.expectError
         ? (r.meta.error || "").includes(ex.expectError)
         : r.meta.ok && (v.mode !== "run" || r.meta.exit_code === 0);
+      const stdout = ex.varies ? r.stdout.replace(new RegExp(ex.varies, "g"), "<varies>") : r.stdout;
       const same = v.mode !== "run" || ex.sameOutput === false || expect === null ||
-        r.stdout === expect;
-      if (v.mode === "run" && lang === "c") expect = r.stdout;
+        stdout === expect;
+      if (v.mode === "run" && lang === "c") expect = stdout;
       if (!ok || !same) failed++;
       const what = !ok ? `FAILED: ${(r.meta.error || "").slice(0, 200)}` : same ? "ok" : "OUTPUT DIFFERS from C";
       console.log(`${ex.id} ${lang} ${v.mode} ${t}: ${what}`);

@@ -10,6 +10,21 @@ export const LANGUAGES = {
   asm: { label: "Asm", filename: "playground.s" },
 };
 
+export function langForFilename(filename, fallback = "c") {
+  if (typeof filename !== "string") return fallback;
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".c") || lower.endsWith(".h") || lower.endsWith(".hpp") || lower.endsWith(".inc")) {
+    return "c";
+  }
+  if (filename.endsWith(".S") || filename.endsWith(".sx") || lower.endsWith(".s") || lower.endsWith(".asm")) {
+    return "asm";
+  }
+  if (lower.endsWith(".ha")) return "hare";
+  if (lower.endsWith(".mod") || lower.endsWith(".def")) return "modula2";
+  if (lower.endsWith(".c3") || lower.endsWith(".c3i")) return "c3";
+  return Object.hasOwn(LANGUAGES, fallback) ? fallback : "c";
+}
+
 const C_KEYWORDS = new Set([
   "auto", "break", "case", "const", "continue", "default", "do", "else",
   "enum", "extern", "for", "goto", "if", "inline", "register", "restrict",

@@ -1,4 +1,5 @@
 import { EXAMPLE_SOURCES } from "./examples.js";
+import { langForFilename } from "./highlight.js";
 
 // Starter templates for every (binaryKind, platform) combination plus curated examples.
 // Used on first visit (and whenever the editor still holds an unmodified starter)
@@ -1061,12 +1062,13 @@ for (const src of Object.values(LANGUAGE_STARTERS)) {
 
 /// The example's version in `lang` for `target`: its language, files, mode
 /// and binary kind, or null when the example has none. An example without
-/// variants is C only.
+/// variants comes only in the language its first file's name implies.
 export function exampleVariant(ex, lang, target) {
+  const files = ex.files || [{ name: "main.c", content: ex.source }];
   const v = ex.variants
     ? ex.variants[lang]
-    : lang === "c"
-      ? { files: ex.files || [{ name: "main.c", content: ex.source }] }
+    : lang === langForFilename(files[0].name)
+      ? { files }
       : null;
   const variant = typeof v === "function" ? v(target) : v;
   if (!variant) return null;

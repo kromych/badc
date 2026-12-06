@@ -187,7 +187,7 @@ const els = {
   diagList: document.getElementById("diag-list"),
 };
 
-let projectStore = { cliOpen: true, activeProjectId: "p_default", projects: [makeDefaultProject({ id: "p_default", name: "Default" })] };
+let projectStore = { cliOpen: false, activeProjectId: "p_default", projects: [makeDefaultProject({ id: "p_default", name: "Default" })] };
 let sharedPreviewProject = null;
 let projectFormMode = null; // "new" | "rename" | null
 let worker = null;
@@ -203,7 +203,7 @@ let activeLang = "c";
 // are unchanged.
 let loadedExample = null;
 let themePref = "system";
-let cliOpen = true;
+let cliOpen = false;
 let signMode = "off"; // "off" | "self-signed" | "existing" (in-memory only)
 let selfSignedIdentity = null;
 let selfSignedPromise = null;
@@ -2205,14 +2205,16 @@ function initExamples() {
   }
 }
 
-// Load the example in `lang`, or in C when it has no version in `lang`.
+// Load the example in `lang`, or in the first language it comes in when it
+// has no version in `lang`.
 function loadExample(id, autoRun = true, lang = activeLang) {
   const ex = EXAMPLES.find((e) => e.id === id) || EXAMPLES[0];
   const target = ex.target || "linux-x64";
   let variant = exampleVariant(ex, lang, target);
   if (!variant) {
-    variant = exampleVariant(ex, "c", target);
-    if (lang !== "c") flashNotice(`${ex.name} has no ${LANGUAGES[lang].label} version; showing C`);
+    const own = exampleLanguages(ex).find((l) => exampleVariant(ex, l, target));
+    variant = exampleVariant(ex, own, target);
+    flashNotice(`${ex.name} has no ${LANGUAGES[lang].label} version; showing ${LANGUAGES[own].label}`);
   }
   closeProjectNameForm();
   closeNewFileForm();
@@ -2782,11 +2784,21 @@ els.newFileInput.addEventListener("keydown", (e) => {
 for (const radio of els.langRadios) {
   radio.addEventListener("change", () => {
     if (!radio.checked) return;
-    // An unchanged example switches to its version in the new language.
+    // An unchanged example switches to its version in the new language, and
+    // stays in its language when it has none: relabeling its source would
+    // detach the example, and a later switch would not find it again.
     const ex = unchangedExample();
-    if (ex && exampleVariant(ex, radio.value, els.targetSelect.value)) {
+    const target = els.targetSelect.value;
+    if (ex && exampleVariant(ex, radio.value, target)) {
       loadExample(ex.id, true, radio.value);
       saveState();
+      return;
+    }
+    if (ex) {
+      setLang(activeLang);
+      const has = exampleLanguages(ex).filter((l) => exampleVariant(ex, l, target));
+      flashNotice(`${ex.name} has no ${LANGUAGES[radio.value].label} version; ` +
+        `it comes in ${has.map((l) => LANGUAGES[l].label).join(", ")}`);
       return;
     }
     markUserChange();

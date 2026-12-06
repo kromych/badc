@@ -390,8 +390,10 @@ pub fn build_multi_unit(
             (msg, all_diags.clone())
         })?;
         all_diags.extend(program.warnings.iter().cloned());
+        // A unit names the entry by `#pragma entrypoint` alone; the binary
+        // kind picks the default, so a defined `main` does not outrank it.
         if unit_entry.is_none() {
-            unit_entry = program.entry_name.clone();
+            unit_entry = program.entry_pragma.clone();
         }
         if unit_subsystem.is_none() {
             unit_subsystem = program.subsystem;

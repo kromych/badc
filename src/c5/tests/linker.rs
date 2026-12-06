@@ -10100,6 +10100,64 @@ fn interprocedural_param_range_folds_out_of_line_sign_assert() {
     );
 }
 
+/// The same canary on `p + 1` with an `int` parameter, as `max(size + 1,
+/// len)` reads it. An argument is bounded by what its operands are bounded
+/// by (`2 + c[1]` over an `unsigned char`), and a parameter an out-of-line
+/// function forwards carries the bound its own call sites agree on. A
+/// forward reached with a signed argument and a self-recursive function
+/// keep theirs.
+#[test]
+fn interprocedural_param_range_reads_computed_and_forwarded_arguments() {
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let canary = |err: &str| {
+        alloc::format!(
+            "if (!(__builtin_constant_p((long long)(p + 1) >= 0) && ((long long)(p + 1) >= 0)))\n\
+                 {err}();\n"
+        )
+    };
+    let program = Compiler::new(alloc::format!(
+        "{TEST_PRELUDE}\
+         extern void sign_folded(void);\n\
+         extern void sign_signed(void);\n\
+         extern void sign_cycle(void);\n\
+         extern long work(long);\n\
+         __attribute__((noinline)) static long keeps(int p) {{ {} return work(p); }}\n\
+         __attribute__((noinline)) static long fwd(int p) {{ return keeps(p) + work(0); }}\n\
+         __attribute__((noinline)) static long mixed(int p) {{ {} return work(p); }}\n\
+         __attribute__((noinline)) static long fwd_signed(int p) {{ return mixed(p) + work(1); }}\n\
+         __attribute__((noinline)) static long rec(int p) {{ {} return p ? rec(p - 1) : work(2); }}\n\
+         long c1(const unsigned char *c) {{ return keeps(2 + c[1]) + fwd(1) + fwd(c[0]); }}\n\
+         long c2(int v) {{ return fwd_signed(v) + mixed(3) + rec(4); }}\n\
+         int main(void) {{ return (int)(c1((const unsigned char *)\"ab\") + c2(5)); }}\n",
+        canary("sign_folded"),
+        canary("sign_signed"),
+        canary("sign_cycle"),
+    ))
+    .compile()
+    .expect("compile");
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            optimize: true,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, target, opts).expect("emit -O");
+        let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+        assert!(
+            !has(b"sign_folded"),
+            "{target:?}: every argument reaching `keeps` is in [0, 257]"
+        );
+        assert!(
+            has(b"sign_signed"),
+            "{target:?}: an int argument reaches `mixed` through `fwd_signed`"
+        );
+        assert!(
+            has(b"sign_cycle"),
+            "{target:?}: `rec` reaches itself with `p - 1`"
+        );
+    }
+}
+
 /// `.text N` and `.data N` assemble onto subsection N of the section, laid
 /// out after every lower-numbered one, as `.subsection N` does.
 #[test]

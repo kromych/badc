@@ -10,7 +10,8 @@ assembler and linker, `-g` line information, and the five native targets
 
 Each frontend is an opt-in Cargo feature that is part of neither `default` nor
 `full`. Without it, its source files are unrecognized inputs and its options
-unknown. Each also builds as a library under `--no-default-features`
+unknown. A release ships two binaries per target: `badc` (`full`) and `badc-x`
+(`full modula2 hare c3`). Each also builds as a library under `--no-default-features`
 (`no_std + alloc`).
 
 | | Modula-2 | Hare | C3 |

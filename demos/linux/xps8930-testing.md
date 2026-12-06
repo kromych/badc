@@ -327,8 +327,10 @@ the machine.
    `Linux version 7.1.10 ... (badc 0.4.2 (gcc-compatible, GNU C 4.3.0), GNU ld (badc 0.4.2) ...)`
 5. If ssh comes back, run the same checks the qemu lane runs -- `uname -r`,
    `/proc/sys/kernel/tainted`, `systemctl is-system-running`, `lsmod | wc -l`,
-   the root disk driver chain, and `demos/linux/exercise.py` -- so the hardware
+   the root disk driver chain, and the exercise stage -- so the hardware
    result is comparable to the qemu result rather than a separate vocabulary.
+   `packages.py --phases hw --hw-host USER@HOST` runs the probes and the
+   stage's gate steps (`exercise.GATE_STEPS`) against the machine.
 6. If ssh does not come back within a few minutes, wait for the panic reboot
    (30 s) or the watchdog (60 s). When it returns on the stock kernel, read
    `/sys/fs/pstore/`.

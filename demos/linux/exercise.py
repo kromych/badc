@@ -45,7 +45,9 @@ import time
 from pathlib import Path
 
 LINUX_DIR = Path(__file__).resolve().parent
-GUEST_DIR = "/home/badc/badc-exercise"
+# Relative to the login's home, where ssh commands and scp destinations start:
+# the vm lane's account and a physical machine's login both hold it.
+GUEST_DIR = "badc-exercise"
 DMESG_LOG = "/var/tmp/badc-exercise-dmesg.log"
 
 # Kernel-log patterns that report a fault. The boot probes compare the second

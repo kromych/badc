@@ -1,0 +1,1 @@
+{"name": "Shared Library (.so / .dylib / .dll)", "mode": "build", "binaryKind": "shared", "flags": "-O -Wall", "order": 37}

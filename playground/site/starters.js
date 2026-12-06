@@ -619,15 +619,6 @@ int main(void) {
 `,
   },
   {
-    id: "shared-lib",
-    name: "Shared Library (.so / .dylib / .dll)",
-    target: "linux-x64",
-    mode: "build",
-    binaryKind: "shared",
-    flags: "-O -Wall",
-    source: getStarter("shared", "linux-x64"),
-  },
-  {
     id: "freestanding-elf",
     name: "Freestanding ELF (_start)",
     target: "linux-x64",

@@ -1,0 +1,10 @@
+(* Linux x86-64 Shared Library (.so): the procedures tagged ["C"] are
+   exported under their own names. *)
+DEFINITION MODULE SharedLib;
+
+FROM SYSTEM IMPORT ADDRESS;
+
+PROCEDURE ["C"] add_i64(a, b: LONGINT): LONGINT;
+PROCEDURE ["C"] fnv1a_32(data: ADDRESS; len: LONGCARD): CARDINAL;
+
+END SharedLib.

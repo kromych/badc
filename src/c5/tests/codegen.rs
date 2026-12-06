@@ -12009,6 +12009,50 @@ fn static_link_indexes_data_by_its_address() {
     );
 }
 
+/// A call whose callee writes nothing but its own frame and whose result
+/// nothing reads is not evaluated at `-O`, `noinline` and a section of its
+/// own notwithstanding, so the symbols only its arguments named are not
+/// referenced. A callee that writes a static, a call whose result is
+/// returned, and a weak callee keep their calls.
+#[test]
+fn a_call_to_a_function_with_no_effect_is_not_evaluated() {
+    use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "\
+        extern int only_empty[], only_reads[], only_pure[], kept_write[], kept_used[], kept_weak[];\n\
+        __attribute__((noinline, section(\".init.text\"))) void empty(int *s, int *e) { }\n\
+        __attribute__((noinline)) int reads(int *s) { int t = 0; for (int i = 0; i < 2; i++) t += s[i]; return t; }\n\
+        __attribute__((noinline)) int pure1(int *s) { return s[0] + 1; }\n\
+        static int seen;\n\
+        __attribute__((noinline)) void writes(int *s) { seen = s[0]; }\n\
+        __attribute__((weak, noinline)) void weak_empty(int *s) { }\n\
+        void calls(void) { empty(only_empty, only_empty); reads(only_reads); pure1(only_pure);\n\
+            writes(kept_write); weak_empty(kept_weak); }\n\
+        int used(void) { return pure1(kept_used); }\n";
+    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        let prog = crate::Compiler::with_options(
+            alloc::string::String::from(SRC),
+            target,
+            CompileOptions::default().with_no_entry_point(true),
+        )
+        .compile()
+        .unwrap_or_else(|e| panic!("compile for {target:?}: {e}"));
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize()
+        };
+        let obj = emit_native_with_options(&prog, target, opts)
+            .unwrap_or_else(|e| panic!("emit -O for {target:?}: {e}"));
+        let syms = elf_symbol_shndx(&obj);
+        let named = |n: &str| syms.iter().any(|(s, _)| s == n);
+        for gone in ["only_empty", "only_reads", "only_pure"] {
+            assert!(!named(gone), "{target:?}: `{gone}` is still referenced");
+        }
+        for kept in ["kept_write", "kept_used", "kept_weak"] {
+            assert!(named(kept), "{target:?}: `{kept}` lost its call");
+        }
+    }
+}
+
 /// Under the kernel code model the address of the unit's own object,
 /// function or literal is its sign-extended 32-bit link-time address, as an
 /// external name's is: `mov reg, imm32` with `R_X86_64_32S`. Code running

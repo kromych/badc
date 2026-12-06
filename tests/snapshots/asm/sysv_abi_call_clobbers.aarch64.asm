@@ -13,23 +13,10 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<clobber>:
-               	ret
-
 <keep_fp>:
-               	stp	d8, d9, [sp, #-0x30]!
-               	str	d10, [sp, #0x10]
-               	stp	x29, x30, [sp, #0x20]
-               	add	x29, sp, #0x20
-               	fmov	d8, d0
-               	fmov	d9, d1
-               	fmul	d10, d8, d9
-               	bl	<addr>
-               	fadd	d0, d10, d8
-               	fadd	d0, d0, d9
-               	ldp	x29, x30, [sp, #0x20]
-               	ldr	d10, [sp, #0x10]
-               	ldp	d8, d9, [sp], #0x30
+               	fmul	d2, d0, d1
+               	fadd	d0, d2, d0
+               	fadd	d0, d0, d1
                	ret
 
 <keep_gpr>:

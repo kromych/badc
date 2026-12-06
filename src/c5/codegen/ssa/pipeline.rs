@@ -501,6 +501,13 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |cx, funcs| passes::noreturn::run(funcs, cx.program, true),
     },
+    // A call whose callee has no effect and whose result nothing reads is
+    // not evaluated, once the inliner has taken the callees it absorbs.
+    Pass {
+        name: "passes::effect_free_calls::run",
+        when: walked,
+        run: |cx, funcs| passes::effect_free_calls::run(funcs, cx.program),
+    },
     // Forward an inlined one-word struct return out of its frame slot:
     // a single full-width store + slot reads collapse to the stored
     // register value. Runs after the inliner produces the slot and

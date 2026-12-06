@@ -15,6 +15,7 @@ pub(crate) mod dead_slot_stores;
 pub(crate) mod divmod_const;
 pub(crate) mod divmod_pair;
 pub(crate) mod drop_redundant_extend;
+pub(crate) mod effect_free_calls;
 pub(crate) mod factor_gotos;
 pub(crate) mod fma;
 pub(crate) mod general_regs;

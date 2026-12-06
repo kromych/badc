@@ -257,25 +257,7 @@ fn dead(func: &FunctionSsa, counts: &[u32], inst: &Inst, i: usize) -> bool {
 }
 
 fn use_counts(func: &FunctionSsa) -> Vec<u32> {
-    let mut counts = crate::c5::codegen::ssa::operands::operand_reads(func);
-    // A pure value nothing reads goes with the emit's dead-pure skip, and
-    // its operands lose that use.
-    let mut dead: Vec<usize> = (0..counts.len())
-        .filter(|&i| counts[i] == 0 && func.is_pure(&func.insts[i]))
-        .collect();
-    while let Some(i) = dead.pop() {
-        crate::c5::codegen::ssa::operands::for_each_operand(&func.insts[i], |v| {
-            if let Some(c) = counts.get_mut(v as usize)
-                && *c > 0
-            {
-                *c -= 1;
-                if *c == 0 && func.is_pure(&func.insts[v as usize]) {
-                    dead.push(v as usize);
-                }
-            }
-        });
-    }
-    counts
+    crate::c5::codegen::ssa::operands::live_reads(func)
 }
 
 /// `(base, index, shift)` of `lhs + rhs` read as `base + index * scale`.

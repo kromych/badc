@@ -1544,3 +1544,60 @@ fn the_runtime_fallback_joins_only_what_the_program_calls() {
     );
     assert!(defined("rt.abort_fixed") && !defined("rt.memcpy") && !defined("rt.ensure"));
 }
+
+/// A match on a nullable pointer with a `null` case and a pointer case
+/// covers every value: no case-not-matched abort is lowered, so a program
+/// that calls no runtime function, as a driver must not, names none.
+#[test]
+fn a_complete_nullable_match_lowers_no_abort() {
+    let opts = crate::hare::CheckOptions::new(Target::WindowsX64);
+    let src = "export fn f(p: nullable *int) int = match (p) {\n\
+               case null => yield 0;\n\
+               case let q: *int => yield *q;\n\
+               };\n";
+    let prog = crate::hare::compile(&[("prog.ha", src)], opts)
+        .expect("compiles")
+        .program;
+    assert!(
+        !prog
+            .symbols
+            .iter()
+            .any(|s| s.link_name() == "rt.abort_fixed")
+    );
+}
+
+/// The runtime fallback's definitions are the program's own: an optimized
+/// object keeps only those its code still calls. A bounds check `-O` folds
+/// away takes `rt.abort_fixed`, and with it the C library's `abort` and
+/// `_write`, out of a UEFI image's object.
+#[cfg(feature = "full")]
+#[test]
+fn an_optimized_program_keeps_only_the_fallback_it_calls() {
+    use crate::{OutputKind, emit_native_with_options, parse_native_elf};
+
+    let src = "const hello: [_]u16 = ['h', 'i', 0];\n\
+               @symbol(\"put\") fn put(s: *const u16) void;\n\
+               export @symbol(\"efi_main\") fn efi_main() u64 = {\n\
+               \tput(&hello[0]);\n\
+               \treturn 0;\n\
+               };\n";
+    let mut opts = CheckOptions::new(Target::WindowsX64);
+    opts.runtime_fallback = true;
+    let out = compile(&[("uefi.ha", src)], opts).expect("compile");
+    let emit = |optimize| {
+        let nopts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            optimize,
+            ..NativeOptions::default()
+        };
+        let bytes = emit_native_with_options(&out.program, Target::WindowsX64, nopts).unwrap();
+        let obj = parse_native_elf(&bytes).expect("parse object");
+        obj.symbols
+            .into_iter()
+            .map(|s| s.name)
+            .collect::<Vec<String>>()
+    };
+    let calls_libc = |names: &[String]| names.iter().any(|n| n == "abort" || n == "_write");
+    assert!(calls_libc(&emit(false)));
+    assert!(!calls_libc(&emit(true)), "{:?}", emit(true));
+}

@@ -768,12 +768,25 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
         let case_bbs: Vec<u32> = (0..cases.len()).map(|_| self.b.new_block()).collect();
         let mut default_bb = None;
+        // A nullable pointer is null or not: with a case for each, the last
+        // typed case takes what the tests before it leave, and no value
+        // falls through to the abort.
+        let is_null = |ty| self.ts().dealias(ty) == TypeId::NULL;
+        let typed = || cases.iter().filter_map(|c| c.ty);
+        let complete = matches!(scrut, MatchScrut::NullablePtr { .. })
+            && typed().any(is_null)
+            && typed().any(|ty| !is_null(ty));
+        let last_typed = cases.iter().rposition(|c| c.ty.is_some());
 
         for (i, c) in cases.iter().enumerate() {
             let Some(cty) = c.ty else {
                 default_bb = Some(case_bbs[i]);
                 continue;
             };
+            if complete && Some(i) == last_typed {
+                self.b.jmp(case_bbs[i]);
+                continue;
+            }
             let matched = match scrut {
                 MatchScrut::NullablePtr { ptr } => {
                     let z = self.b.imm(0);
@@ -794,10 +807,10 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.b.branch_nonzero(matched, case_bbs[i], next_check);
             self.b.switch_to(next_check);
         }
-        if let Some(dbb) = default_bb {
-            self.b.jmp(dbb);
-        } else {
-            self.emit_abort_fixed(value.loc, FixedAbort::Unreachable);
+        match default_bb {
+            _ if complete => {}
+            Some(dbb) => self.b.jmp(dbb),
+            None => self.emit_abort_fixed(value.loc, FixedAbort::Unreachable),
         }
 
         for (i, c) in cases.iter().enumerate() {

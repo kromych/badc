@@ -188,7 +188,7 @@ pub fn runtime_fallback_source(target: Target, missing: &[&str]) -> String {
     for name in missing {
         src.push_str(match *name {
             "rt.abort_fixed" => {
-                "export @symbol(\"rt.abort_fixed\") fn __badc_rt_abort_fixed(\
+                "@symbol(\"rt.abort_fixed\") fn __badc_rt_abort_fixed(\
                      p: *str, l: u64, c: u64, r: u64) never = {\n\
                      const msg = if (r < len(__badc_reasons): u64) __badc_reasons[r: size] \
                      else \"abort\";\n\
@@ -196,31 +196,31 @@ pub fn runtime_fallback_source(target: Target, missing: &[&str]) -> String {
                  };\n"
             }
             "rt.abort" => {
-                "export @symbol(\"rt.abort\") fn __badc_rt_abort(\
+                "@symbol(\"rt.abort\") fn __badc_rt_abort(\
                      p: *str, l: u64, c: u64, msg: str) never = {\n\
                      __badc_report(p, l, c, msg);\n\
                  };\n"
             }
             "rt.memcpy" => {
-                "export @symbol(\"rt.memcpy\") fn __badc_rt_memcpy(\
+                "@symbol(\"rt.memcpy\") fn __badc_rt_memcpy(\
                      dst: *opaque, src: *opaque, amt: size) void = {\n\
                      __badc_c_memcpy(dst, src, amt);\n\
                  };\n"
             }
             "rt.memmove" => {
-                "export @symbol(\"rt.memmove\") fn __badc_rt_memmove(\
+                "@symbol(\"rt.memmove\") fn __badc_rt_memmove(\
                      dst: *opaque, src: *opaque, amt: size) void = {\n\
                      __badc_c_memmove(dst, src, amt);\n\
                  };\n"
             }
             "rt.memset" => {
-                "export @symbol(\"rt.memset\") fn __badc_rt_memset(\
+                "@symbol(\"rt.memset\") fn __badc_rt_memset(\
                      dst: *opaque, val: u8, amt: size) void = {\n\
                      __badc_c_memset(dst, val: int, amt);\n\
                  };\n"
             }
             "rt.strcmp" => {
-                "export @symbol(\"rt.strcmp\") fn __badc_rt_strcmp(a: str, b: str) bool = {\n\
+                "@symbol(\"rt.strcmp\") fn __badc_rt_strcmp(a: str, b: str) bool = {\n\
                      if (len(a) != len(b)) return false;\n\
                      const ap = *(&a: **[*]u8), bp = *(&b: **[*]u8);\n\
                      for (let i = 0z; i < len(a); i += 1) {\n\
@@ -230,16 +230,16 @@ pub fn runtime_fallback_source(target: Target, missing: &[&str]) -> String {
                  };\n"
             }
             "rt.malloc" => {
-                "export @symbol(\"rt.malloc\") fn __badc_rt_malloc(n: size) nullable *opaque = \
+                "@symbol(\"rt.malloc\") fn __badc_rt_malloc(n: size) nullable *opaque = \
                      __badc_c_malloc(n);\n"
             }
             "rt.free" => {
-                "export @symbol(\"rt.free\") fn __badc_rt_free(p: nullable *opaque) void = {\n\
+                "@symbol(\"rt.free\") fn __badc_rt_free(p: nullable *opaque) void = {\n\
                      __badc_c_free(p);\n\
                  };\n"
             }
             "rt.ensure" => {
-                "export @symbol(\"rt.ensure\") fn __badc_rt_ensure(\
+                "@symbol(\"rt.ensure\") fn __badc_rt_ensure(\
                      sp: *opaque, membsz: size) bool = {\n\
                      const s = sp: *__badc_slice;\n\
                      if (s.capacity >= s.length) return true;\n\
@@ -253,7 +253,7 @@ pub fn runtime_fallback_source(target: Target, missing: &[&str]) -> String {
                  };\n"
             }
             "rt.unensure" => {
-                "export @symbol(\"rt.unensure\") fn __badc_rt_unensure(\
+                "@symbol(\"rt.unensure\") fn __badc_rt_unensure(\
                      s: *opaque, membsz: size) void = {\n\
                      _ = s;\n\
                      _ = membsz;\n\

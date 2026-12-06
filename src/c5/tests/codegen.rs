@@ -12053,12 +12053,13 @@ fn a_call_to_a_function_with_no_effect_is_not_evaluated() {
     }
 }
 
-/// Under the kernel code model the address of the unit's own object,
-/// function or literal is its sign-extended 32-bit link-time address, as an
-/// external name's is: `mov reg, imm32` with `R_X86_64_32S`. Code running
-/// before its virtual mapping subtracts one such address from another, which
-/// a RIP-relative address there breaks. A load stays RIP-relative, and so
-/// does the memory operand of `lgdt` naming a static object.
+/// Under the kernel code model the address of the unit's own object or
+/// literal is its sign-extended 32-bit link-time address, as an external
+/// name's is: `mov reg, imm32` with `R_X86_64_32S`. Code running before its
+/// virtual mapping subtracts one such address from another, which a
+/// RIP-relative address there breaks. A load stays RIP-relative, and so do
+/// the memory operand of `lgdt` naming a static object and a template's own
+/// `leaq %c1(%%rip)`, which asks for the address the code runs at.
 #[test]
 fn kernel_model_takes_the_units_own_addresses_absolute() {
     use crate::c5::object::elf_reloc_types::{R_X86_64_32S, R_X86_64_PC32};
@@ -12072,7 +12073,9 @@ fn kernel_model_takes_the_units_own_addresses_absolute() {
         const char *lit(void) { return \"literal\"; }\n\
         struct desc { unsigned short size; unsigned long address; } __attribute__((packed));\n\
         static struct desc gd = {7, 0};\n\
-        void ld(void) { __asm__ volatile(\"lgdt %0\" : : \"m\"(gd)); }\n";
+        void ld(void) { __asm__ volatile(\"lgdt %0\" : : \"m\"(gd)); }\n\
+        static long here_obj;\n\
+        void *here(void) { void *p; __asm__(\"leaq %c1(%%rip), %0\" : \"=r\"(p) : \"i\"(&here_obj)); return p; }\n";
     for code_model in [CodeModel::Kernel, CodeModel::Small] {
         let opts = NativeOptions {
             code_model,
@@ -12087,9 +12090,9 @@ fn kernel_model_takes_the_units_own_addresses_absolute() {
             .collect();
         abs.sort_unstable();
         abs.dedup();
-        let own = [".data", ".rodata", ".text"];
+        let own = [".data", ".bss", ".rodata", ".text"];
         if code_model == CodeModel::Kernel {
-            assert_eq!(abs, [".data", ".rodata", ".text", "ext"]);
+            assert_eq!(abs, [".data", ".rodata", "ext"]);
             for (at, rtype, _, _) in &rows {
                 if *rtype == R_X86_64_32S {
                     assert_eq!(text[at - 3] & 0xf8, 0x48, "REX.W at {at:#x}");
@@ -12110,6 +12113,15 @@ fn kernel_model_takes_the_units_own_addresses_absolute() {
                     && t == ".data"
                     && text[at - 3..at] == [0x0f, 0x01, 0x15]),
             "{code_model:?}: `lgdt` of a static object is RIP-relative"
+        );
+        // `leaq disp32(%rip), reg` is `REX.W 8d /r` with modrm.rm 101.
+        assert!(
+            rows.iter()
+                .any(|&(at, rtype, ref t, _)| rtype == R_X86_64_PC32
+                    && t == ".bss"
+                    && text[at - 2] == 0x8d
+                    && text[at - 1] & 0xc7 == 0x05),
+            "{code_model:?}: the template's `leaq %c1(%%rip)` stays RIP-relative"
         );
     }
 }

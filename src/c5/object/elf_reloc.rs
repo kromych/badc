@@ -2049,10 +2049,11 @@ impl<'a> RelocWriter<'a> {
         }
     }
 
-    /// Whether the site is `lea reg, [rip+disp32]` of the unit's own object
-    /// or function under the x86-64 kernel code model, which takes the
-    /// sign-extended 32-bit link-time address (`mov reg, imm32`) as an
-    /// external name's does.
+    /// Whether the site is the codegen's `lea reg, [rip+disp32]` of the
+    /// unit's own object or literal under the x86-64 kernel code model,
+    /// which takes the sign-extended 32-bit link-time address (`mov reg,
+    /// imm32`) as an external name's does. An inline-asm operand records
+    /// its RIP-relative field as `Disp32` and keeps it.
     fn abs_lea(&self, at: usize, part: AddrPart) -> bool {
         self.kernel_abs
             && part == AddrPart::Whole
@@ -3714,18 +3715,12 @@ impl<'a> RelocWriter<'a> {
             }
         }
         for fx in &build.func_fixups {
-            let target = fx.target_native_offset as i64 + fx.addend;
-            if self.abs_lea(fx.instr_offset, fx.part) {
-                let at = fx.instr_offset as u64;
-                emit_abs32_ref_reloc(&mut table, at, self.syms.text_sym_idx, target);
-                continue;
-            }
             emit_addr_fixup_relocs(
                 machine,
                 &mut table,
                 fx.instr_offset as u64,
                 self.syms.text_sym_idx,
-                target,
+                fx.target_native_offset as i64 + fx.addend,
                 fx.part,
             )?;
         }
@@ -4847,15 +4842,13 @@ impl<'a> RelocWriter<'a> {
                 got_sites.push(s.instr_offset);
             }
         }
-        let own = (build.data_fixups.iter().map(|f| (f.instr_offset, f.part)))
-            .chain(
-                build
-                    .rodata
-                    .addr_fixups
-                    .iter()
-                    .map(|f| (f.code_offset, f.part)),
-            )
-            .chain(build.func_fixups.iter().map(|f| (f.instr_offset, f.part)));
+        let own = (build.data_fixups.iter().map(|f| (f.instr_offset, f.part))).chain(
+            build
+                .rodata
+                .addr_fixups
+                .iter()
+                .map(|f| (f.code_offset, f.part)),
+        );
         abs_sites.extend(
             own.filter(|&(at, part)| self.abs_lea(at, part))
                 .map(|(at, _)| at),

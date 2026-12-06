@@ -3819,12 +3819,14 @@ impl AsmPass<'_> {
                         import_slot: false,
                     });
                 }
+                // The field itself: a template's RIP-relative operand stays
+                // RIP-relative under every code model.
                 AsmRipSym::Local { data_offset } => {
                     out.cx.data_fixups.push(DataFixup {
-                        instr_offset,
+                        instr_offset: instr_offset + 3,
                         data_offset: data_offset as u64,
                         addend: disp - trailing,
-                        part: AddrPart::Whole,
+                        part: AddrPart::Disp32,
                     });
                 }
                 AsmRipSym::Text { ent_pc } if disp == 0 && trailing == 0 => {

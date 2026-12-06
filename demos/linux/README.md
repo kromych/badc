@@ -1511,6 +1511,8 @@ A machine with no reachable serial port cannot run the phase, because the
 phase reads its verdict off the console. It can still be booted by hand, and
 [`xps8930-testing.md`](xps8930-testing.md) documents that lane: what a boot
 proves without a console, and what it leaves behind when it fails.
+[`asahi-testing.md`](asahi-testing.md) documents an Apple Silicon machine
+booted the same way, and why its install bypasses `kernel-install`.
 `hwprep.py` prepares either kind of machine and undoes the preparation:
 
 ```sh

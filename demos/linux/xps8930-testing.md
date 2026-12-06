@@ -260,6 +260,9 @@ runs keeps the variable store from filling.
 The stock command line carries `rhgb quiet`, which suppresses exactly the
 messages worth having. Drop both from the badc entry. Leave
 `/etc/default/grub` alone so the stock entries keep their normal behavior.
+TODO(#2428): the verbose console also moves device probe timing, which on the
+Apple Silicon machine ([asahi-testing.md](asahi-testing.md#results)) produces a
+warning on either kernel that the quiet baseline never shows.
 
 ## Preparation, in order
 

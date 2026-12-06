@@ -4831,8 +4831,8 @@ fn statements_name_the_file_of_their_unit() {
         parse_with_options(src, opts.parse.clone().with_unit(n)).expect("parses")
     };
     let (defs, impls) = ([unit(def, 2)], [unit(imp, 3)]);
-    let program =
-        compile_parsed_modules(&defs, &impls, &unit(main, 1), opts.clone()).expect("compiles");
+    let program = compile_parsed_modules(&defs, &impls, Some(&unit(main, 1)), opts.clone())
+        .expect("compiles");
     let lines: alloc::collections::BTreeSet<(&str, u32)> = (program.user_ssa_funcs.iter())
         .flat_map(|f| f.inst_src.iter())
         .filter(|s| s.line != 0)
@@ -4863,6 +4863,53 @@ fn link_pragmas_request_libraries() {
     let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
     assert!(
         errs.iter().any(|e| e.message.contains("`<* LINK *>`")),
+        "{errs:?}"
+    );
+}
+
+/// A procedure whose heading carries the XDS `"C"` language tag is named by
+/// its identifier and has external linkage, in a library module and in a
+/// program module; units with no program module compile as a library. The
+/// tag on a nested procedure, or on only one of a procedure's two
+/// declarations, is an error.
+#[test]
+fn a_c_tagged_procedure_is_named_by_its_identifier() {
+    let def = "DEFINITION MODULE Lib;\nPROCEDURE [\"C\"] add_i64(a, b: LONGINT): LONGINT;\n\
+               PROCEDURE Plain(a: LONGINT): LONGINT;\nEND Lib.\n";
+    let imp = "IMPLEMENTATION MODULE Lib;\n\
+               PROCEDURE [\"C\"] add_i64(a, b: LONGINT): LONGINT;\nBEGIN RETURN a + b END add_i64;\n\
+               PROCEDURE Plain(a: LONGINT): LONGINT;\nBEGIN RETURN a END Plain;\nEND Lib.\n";
+    let opts = CompileOptions::default();
+    let unit = |src: &str| parse_with_options(src, opts.parse.clone()).expect("parses");
+    let external = |p: &Program, name: &str| {
+        (p.user_ssa_funcs.iter())
+            .find(|f| f.name == name)
+            .map(|f| !f.is_internal)
+    };
+    let lib = compile_parsed_modules(&[unit(def)], &[unit(imp)], None, opts.clone())
+        .expect("a library compiles");
+    assert_eq!(external(&lib, "add_i64"), Some(true));
+    assert_eq!(external(&lib, "Lib__Plain"), Some(true));
+    let drv = "MODULE Drv;\nPROCEDURE [\"C\"] DriverEntry(): INTEGER;\n\
+               BEGIN RETURN 0 END DriverEntry;\nBEGIN\nEND Drv.\n";
+    let prog = compile_modules(&[], &[], drv, opts.clone()).expect("compiles");
+    assert_eq!(external(&prog, "DriverEntry"), Some(true));
+
+    let nested = "MODULE N;\nPROCEDURE Outer;\n  PROCEDURE [\"C\"] inner; BEGIN END inner;\n\
+                  BEGIN inner END Outer;\nBEGIN Outer END N.\n";
+    let one_side = "IMPLEMENTATION MODULE Lib;\n\
+                    PROCEDURE add_i64(a, b: LONGINT): LONGINT;\nBEGIN RETURN a + b END add_i64;\n\
+                    PROCEDURE Plain(a: LONGINT): LONGINT;\nBEGIN RETURN a END Plain;\nEND Lib.\n";
+    let errs = compile_modules(&[], &[], nested, opts.clone()).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("not declared at module level")),
+        "{errs:?}"
+    );
+    let errs = compile_parsed_modules(&[unit(def)], &[unit(one_side)], None, opts).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("in only one of its declarations")),
         "{errs:?}"
     );
 }

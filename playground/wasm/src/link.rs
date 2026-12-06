@@ -136,24 +136,18 @@ fn compile_modula2(unit: &ProjectFile, target: Target) -> Result<Program, C5Erro
     if !errors.is_empty() {
         return Err(report(errors));
     }
-    let main = match mains.len() {
-        1 => mains.remove(0),
-        n => {
-            let what = if n == 0 {
-                "no program module"
-            } else {
-                "more than one program module"
-            };
-            let text = format!("{what} (`MODULE name;`) among the Modula-2 files");
-            return Err(C5Error::Compile(vec![frontend_error(
-                Code::SYNTAX,
-                &unit.name,
-                1,
-                &text,
-            )]));
-        }
-    };
-    m2::compile_parsed_modules(&defs, &impls, &main, opts).map_err(report)
+    // Without a program module the files are a library; the binary kind
+    // decides whether that links.
+    if mains.len() > 1 {
+        let text = "more than one program module (`MODULE name;`) among the Modula-2 files";
+        return Err(C5Error::Compile(vec![frontend_error(
+            Code::SYNTAX,
+            &unit.name,
+            1,
+            text,
+        )]));
+    }
+    m2::compile_parsed_modules(&defs, &impls, mains.first(), opts).map_err(report)
 }
 
 fn compile_hare(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {

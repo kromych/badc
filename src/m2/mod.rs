@@ -137,14 +137,18 @@ pub fn compile_with_options(
     compile_modules(&[], &[], source, options)
 }
 
+/// Compile parsed units into one program. Without a program module the
+/// result is a library: the implementation modules' exported procedures and
+/// their initializers, for a shared object, a bundle, an object file or an
+/// image whose entry point a `["C"]` procedure names.
 pub fn compile_parsed_modules(
     def_units: &[CompilationUnit],
     impl_units: &[CompilationUnit],
-    main_unit: &CompilationUnit,
+    main_unit: Option<&CompilationUnit>,
     options: CompileOptions,
 ) -> Result<Program, Vec<ParseError>> {
     let (std_defs, std_impls) = if options.use_stdlib {
-        resolve_stdlib_modules(def_units, impl_units, main_unit)?
+        resolve_stdlib_modules_opt(def_units, impl_units, main_unit)?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -163,9 +167,9 @@ pub fn compile_parsed_modules(
     for u in impl_units {
         impl_refs.push(u);
     }
-    let typed = analyze_modules(&def_refs, &impl_refs, main_unit)?;
+    let typed = analyze_modules_opt(&def_refs, &impl_refs, main_unit)?;
     let units = def_refs.iter().chain(&impl_refs).copied();
-    let default_libs = link_pragmas(units.chain(core::iter::once(main_unit)))?;
+    let default_libs = link_pragmas(units.chain(main_unit))?;
     let mut program = lower_to_program_named(
         &typed,
         options.target,
@@ -232,5 +236,5 @@ pub fn compile_modules(
         impl_units.push(parse_with_options(src, options.parse.clone())?);
     }
     let main_unit = parse_with_options(main_source, options.parse.clone())?;
-    compile_parsed_modules(&def_units, &impl_units, &main_unit, options)
+    compile_parsed_modules(&def_units, &impl_units, Some(&main_unit), options)
 }

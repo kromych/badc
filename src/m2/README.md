@@ -326,7 +326,13 @@ END User32.
 ### Calling Modula-2 from C (C-Owned `main`)
 
 Exported procedures in a Modula-2 `IMPLEMENTATION MODULE M` are emitted with C
-external linkage under the mangled name `M__Proc`. When a C source supplies
+external linkage under the mangled name `M__Proc`. A procedure whose heading
+carries the XDS language tag `["C"]` (or `["StdCall"]`) is named by its own
+identifier instead, with external linkage, in an implementation or a program
+module: that is how a module defines a symbol a C caller or the platform
+names (`DriverEntry`, `efi_main`, `_start`, a shared library's API). A
+definition and its implementation agree on the tag, and a nested procedure
+cannot carry it. Units with no program module compile as a library. When a C source supplies
 `main()`, Modula-2 library units register their `BEGIN` initializers and
 `FINALLY` finalizers via `Program::init_funcs` (running before `main` and at
 process exit across `--interp`, `--jit`, and native executables):

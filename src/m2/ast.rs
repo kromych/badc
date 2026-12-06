@@ -244,6 +244,9 @@ pub struct ProcHeading {
     pub return_type: Option<QualIdent>,
     /// A result written `: [T]`, which a call may discard (GNU Modula-2).
     pub optional_return: bool,
+    /// Its language tag names the C convention (XDS `["C"]`, `["StdCall"]`):
+    /// the procedure is named by its identifier, unmangled.
+    pub c_name: bool,
     pub span: Span,
 }
 

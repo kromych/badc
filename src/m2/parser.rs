@@ -830,16 +830,26 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    fn eat_lang_tag(&mut self) -> Option<Span> {
+    /// A bracketed language tag or attribute list (`["C"]`, `[2]`,
+    /// `[EXPORT, OSCall]`): the closing bracket's span, and whether the tag
+    /// names the C convention -- XDS's `"C"` or `"StdCall"`.
+    fn eat_lang_tag(&mut self) -> Option<(Span, bool)> {
         if !self.at(TokenKind::LBracket) {
             return None;
         }
         let mut i = self.pos + 1;
         let mut count = 0usize;
+        let mut c_name = false;
         loop {
-            let tok = self.tokens.get(i)?;
+            let tok = *self.tokens.get(i)?;
             match tok.kind {
-                TokenKind::IntLit { .. } | TokenKind::StringLit(_) | TokenKind::Export => {
+                TokenKind::StringLit(quote) => {
+                    let lang = self.string_content(tok, quote);
+                    c_name |=
+                        lang.eq_ignore_ascii_case("C") || lang.eq_ignore_ascii_case("StdCall");
+                    i += 1;
+                }
+                TokenKind::IntLit { .. } | TokenKind::Export => {
                     i += 1;
                 }
                 TokenKind::Ident => {
@@ -872,7 +882,7 @@ impl<'a> Parser<'a> {
         {
             let span = rb.span;
             self.pos = i + 1;
-            Some(span)
+            Some((span, c_name))
         } else {
             None
         }
@@ -930,7 +940,7 @@ impl<'a> Parser<'a> {
 
     fn parse_proc_heading(&mut self) -> Result<ProcHeading, ()> {
         let start = self.expect(TokenKind::Procedure)?.span;
-        self.eat_lang_tag();
+        let mut c_name = self.eat_lang_tag().is_some_and(|(_, c)| c);
         if self.options.dialect.gm2() {
             self.skip_builtin_mark();
         }
@@ -983,8 +993,9 @@ impl<'a> Parser<'a> {
                 optional_return = optional;
             }
         }
-        if let Some(attr_end) = self.eat_lang_tag() {
+        if let Some((attr_end, c)) = self.eat_lang_tag() {
             end = attr_end;
+            c_name |= c;
         }
 
         Ok(ProcHeading {
@@ -993,6 +1004,7 @@ impl<'a> Parser<'a> {
             is_variadic,
             return_type,
             optional_return,
+            c_name,
             span: start.merge(end),
         })
     }
@@ -1326,7 +1338,7 @@ impl<'a> Parser<'a> {
                 optional_return = optional;
             }
         }
-        if let Some(attr_end) = self.eat_lang_tag() {
+        if let Some((attr_end, _)) = self.eat_lang_tag() {
             end = attr_end;
         }
 

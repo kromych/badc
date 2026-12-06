@@ -1401,15 +1401,22 @@ fn handle_request(req: &[u8]) -> u64 {
             // Fast single-TU path preserves exact single-file behavior (plus virtual headers).
             // A frontend's program links with the startup runtime and the
             // target's C library, as a project of several units does.
-            if units.len() == 1 && !units[0].kind.is_frontend() {
+            'single: {
+                // An assembler unit links as a project does: its image takes
+                // its entry from the source, as the startup runtime finds it.
                 let unit = units[0];
-                let is_asm = matches!(unit.kind, UnitKind::Asm | UnitKind::AsmWithCpp);
-                let needs_entry = !is_asm
-                    && !matches!(
-                        binary_kind,
-                        BinaryKind::Obj | BinaryKind::Shared | BinaryKind::MacosBundle
-                    );
-                let mut single_copts = copts.with_source_label(unit.name.clone());
+                if units.len() != 1
+                    || unit.kind.is_frontend()
+                    || matches!(unit.kind, UnitKind::Asm | UnitKind::AsmWithCpp)
+                    || !parsed.libs.is_empty()
+                {
+                    break 'single;
+                }
+                let needs_entry = !matches!(
+                    binary_kind,
+                    BinaryKind::Obj | BinaryKind::Shared | BinaryKind::MacosBundle
+                );
+                let mut single_copts = copts.clone().with_source_label(unit.name.clone());
                 if !needs_entry {
                     single_copts = single_copts.with_no_entry_point(true);
                 }
@@ -1417,20 +1424,7 @@ fn handle_request(req: &[u8]) -> u64 {
                     single_copts = single_copts.with_export_all_functions(true);
                 }
 
-                let program = if is_asm {
-                    match compile_unit(unit, target, &single_copts) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            let msg = e.to_string();
-                            return error_response(
-                                "build",
-                                target.id_str(),
-                                &msg,
-                                Some(e.diagnostics()),
-                            );
-                        }
-                    }
-                } else {
+                let program = {
                     let compile_source = prepare_build_source(
                         &unit.content,
                         &unit.name,
@@ -1452,6 +1446,10 @@ fn handle_request(req: &[u8]) -> u64 {
                     }
                 };
 
+                // A unit naming default libraries links as a project does.
+                if !program.default_libs.is_empty() {
+                    break 'single;
+                }
                 let mut all_diags = program.warnings.clone();
                 if all_diags.iter().any(|d| d.level == Level::Error) {
                     return error_response(
@@ -1481,7 +1479,7 @@ fn handle_request(req: &[u8]) -> u64 {
                     nopts = nopts.with_dump_ssa();
                 }
 
-                match emit_native_reporting(program, target, nopts, shared_name) {
+                return match emit_native_reporting(program, target, nopts, shared_name) {
                     Ok(emitted) => {
                         let compile_ms = (now_ms() - t_compile_start).max(0.0);
                         all_diags.extend(emitted.diagnostics);
@@ -1509,8 +1507,9 @@ fn handle_request(req: &[u8]) -> u64 {
                         all_diags.extend(e.diagnostics().iter().cloned());
                         error_response("build", target.id_str(), &msg, Some(&all_diags))
                     }
-                }
-            } else {
+                };
+            }
+            {
                 // Multi-file native compilation & linking across `.c`, `.s`, `.S`, and virtual `.h`!
                 match build_multi_unit(
                     &units,
@@ -1524,6 +1523,7 @@ fn handle_request(req: &[u8]) -> u64 {
                     parsed.dump_ssa,
                     now_epoch,
                     shared_name,
+                    &parsed.libs,
                 ) {
                     Ok(built) => {
                         let compile_ms = (now_ms() - t_compile_start).max(0.0);

@@ -6689,6 +6689,35 @@ fn windows_h_declares_the_message_box() {
     }
 }
 
+/// A function of glibc's libm or libdl that the program declares itself, as
+/// C99 7.1.4p2 lets it, resolves as libc's do: the image needs the part
+/// that exports it.
+#[test]
+fn a_self_declared_function_of_a_c_library_part_links() {
+    let dir = tempdir("c-library-parts");
+    let src = write_source(
+        &dir,
+        "parts.c",
+        "double cos(double);\nvoid *dlopen(const char *, int);\n\
+         int main(void) { return (int)cos(0.0) - 1 + (dlopen(0, 2) == 0); }\n",
+    );
+    for target in ["linux-x64", "linux-aarch64"] {
+        let exe = dir.join(format!("parts-{target}"));
+        run(
+            Command::new(badc())
+                .arg(format!("--target={target}"))
+                .arg(&src)
+                .arg("-o")
+                .arg(&exe),
+            &format!("{target}: link"),
+        );
+        let needed = elf_needed(&std::fs::read(&exe).unwrap());
+        for lib in ["libm.so.6", "libdl.so.2"] {
+            assert!(needed.iter().any(|n| n == lib), "{target}: {needed:?}");
+        }
+    }
+}
+
 /// A kernel-mode (native-subsystem) image takes the language handler, and
 /// the rest of the C runtime it calls, from ntoskrnl.exe.
 /// A driver takes the C runtime it imports, `__C_specific_handler` among it,

@@ -276,6 +276,11 @@ on PE `<name>.lib` or `lib<name>.a` first, in the working directory, the `-L`
 directories, and `LIB`; a part of the C library needs nothing. One found
 nowhere is passed over, and the names it would define stay undefined.
 
+A function of the target's C library that the program declares itself, as
+C99 7.1.4p2 allows, is imported as the bundled headers bind it, from the part
+of the library that exports it: glibc's libc, libm, libdl, libpthread, librt,
+or libutil; libSystem on macOS; msvcrt.dll, or ucrtbase.dll for what it lacks.
+
 A PE link then searches the directories of `LIB`, as link.exe does. No other
 directory is read, on a native link too. The host's `/usr/lib` is an
 input only when the command names it (`--sysroot=/`), so one command builds the

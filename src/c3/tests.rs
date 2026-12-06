@@ -4226,3 +4226,51 @@ fn link_attributes_request_the_libraries_of_emitted_declarations() {
         ["lib_a", "lib_b", "lib_section", "lib_data"]
     );
 }
+
+/// The `(gpr, fpr)` masks an `asm { }` block's template takes as clobbers.
+#[cfg(feature = "inline-asm")]
+fn asm_writes(target: crate::c5::codegen::Target, t: &str) -> (u32, u32) {
+    crate::c5::codegen::asm_template_writes(target, t.as_bytes())
+}
+
+/// SYSCALL writes RCX and R11, CPUID the four accumulators, a one-operand
+/// multiply RDX:RAX, a repeated string op RCX beside its pointers (SDM vol. 2).
+#[test]
+#[cfg(feature = "inline-asm")]
+fn asm_block_x86_instructions_write_their_implicit_registers() {
+    let x = crate::c5::codegen::Target::LinuxX64;
+    let gprs = |t| asm_writes(x, t).0;
+    let (ax, cx, dx, bx, si, di) = (1, 1 << 1, 1 << 2, 1 << 3, 1 << 6, 1 << 7);
+    assert_eq!(gprs("movq $39, %%rax\nsyscall"), ax | cx | 1 << 11);
+    assert_eq!(gprs("cpuid"), ax | bx | cx | dx);
+    assert_eq!(gprs("rdtsc"), ax | dx);
+    assert_eq!(gprs("mulq %0"), ax | dx);
+    assert_eq!(gprs("mulb %0"), ax);
+    assert_eq!(gprs("imulq %1, %0"), 0);
+    assert_eq!(gprs("cqto; idivq %1"), ax | dx);
+    assert_eq!(gprs("rep movsb"), si | di | cx);
+    assert_eq!(gprs("rep; stosq"), di | cx);
+    assert_eq!(gprs("lodsb"), si | ax);
+    assert_eq!(gprs("lock cmpxchgq %1, (%0)"), ax);
+    assert_eq!(gprs("1: loop 1b"), cx);
+    // A named register is written or may be; the stack and frame pointers
+    // and operand references are not taken.
+    assert_eq!(gprs("xchgq %%rbx, %%r12"), bx | 1 << 12);
+    assert_eq!(gprs("movq %%rsp, %0\nmovq %%rbp, %1"), 0);
+    assert_eq!(gprs("movsd %1, %0"), 0);
+    assert_eq!(asm_writes(x, "vzeroupper").1, u32::MAX);
+    assert_eq!(asm_writes(x, "movaps %%xmm3, %0").1, 1 << 3);
+}
+
+/// A branch with link writes x30 (Arm ARM C6.2); a named register other than
+/// sp and the frame pointer is taken, an operand reference is not.
+#[test]
+#[cfg(feature = "inline-asm")]
+fn asm_block_aarch64_instructions_write_their_implicit_registers() {
+    let a = crate::c5::codegen::Target::LinuxAarch64;
+    assert_eq!(asm_writes(a, "bl f"), (1 << 30, 0));
+    assert_eq!(asm_writes(a, "mov x8, #93\nsvc #0"), (1 << 8, 0));
+    assert_eq!(asm_writes(a, "add %0, %1, %2"), (0, 0));
+    assert_eq!(asm_writes(a, "ldr %x0, [sp, #8]\nmov x29, sp"), (0, 0));
+    assert_eq!(asm_writes(a, "fmov d2, %d0"), (0, 1 << 2));
+}

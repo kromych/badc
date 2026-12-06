@@ -553,6 +553,8 @@ pub enum StmtKind {
         outputs: Vec<(String, Expr)>,
         inputs: Vec<(String, Expr)>,
         clobbers: Vec<String>,
+        /// The `asm { }` block form, whose clobbers the compiler infers.
+        block: bool,
     },
 }
 

@@ -241,6 +241,8 @@ pub enum TypedStmtKind {
         outputs: Vec<(String, TypedExpr)>,
         inputs: Vec<(String, TypedExpr)>,
         clobbers: Vec<String>,
+        /// The `asm { }` block form, whose clobbers the compiler infers.
+        block: bool,
     },
     Trap,
 }

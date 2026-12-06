@@ -1009,6 +1009,7 @@ impl Parser {
                     outputs,
                     inputs,
                     clobbers,
+                    block: false,
                 },
                 span: start.merge(end),
             };
@@ -1243,6 +1244,7 @@ impl Parser {
                 outputs,
                 inputs,
                 clobbers: alloc::vec![String::from("memory")],
+                block: true,
             },
             span: start.merge(end),
         }
@@ -1669,7 +1671,6 @@ impl Parser {
         }
         let mut vars: Vec<VarOp> = Vec::new();
         let mut extra_inputs: Vec<(String, Expr)> = Vec::new();
-        let mut clobbers: Vec<String> = alloc::vec![String::from("memory")];
         let mut pieces: Vec<Piece> = Vec::new();
 
         for (li, line) in lines.iter().enumerate() {
@@ -1714,13 +1715,6 @@ impl Parser {
                 if op_toks.len() == 1 {
                     match &op_toks[0].kind {
                         TokenKind::CtIdent(r) if is_hw_asm_reg(r) => {
-                            if is_dst
-                                && (dst_wo || dst_rw)
-                                && let Some(cl) = hw_reg_clobber_root(r)
-                                && !clobbers.iter().any(|c| c == cl)
-                            {
-                                clobbers.push(String::from(cl));
-                            }
                             cur.push(Piece::Text(if is_arm {
                                 r.clone()
                             } else {
@@ -1959,7 +1953,8 @@ impl Parser {
                 template: text.into_bytes(),
                 outputs,
                 inputs,
-                clobbers,
+                clobbers: alloc::vec![String::from("memory")],
+                block: true,
             },
             span,
         }
@@ -2087,34 +2082,6 @@ fn is_hw_asm_reg(r: &str) -> bool {
         }
     }
     false
-}
-
-fn hw_reg_clobber_root(r: &str) -> Option<&'static str> {
-    match r {
-        "rax" | "eax" | "ax" | "al" | "ah" => Some("rax"),
-        "rbx" | "ebx" | "bx" | "bl" | "bh" => Some("rbx"),
-        "rcx" | "ecx" | "cx" | "cl" | "ch" => Some("rcx"),
-        "rdx" | "edx" | "dx" | "dl" | "dh" => Some("rdx"),
-        "rsi" | "esi" | "si" | "sil" => Some("rsi"),
-        "rdi" | "edi" | "di" | "dil" => Some("rdi"),
-        "r8" | "r8d" | "r8w" | "r8b" => Some("r8"),
-        "r9" | "r9d" | "r9w" | "r9b" => Some("r9"),
-        "r10" | "r10d" | "r10w" | "r10b" => Some("r10"),
-        "r11" | "r11d" | "r11w" | "r11b" => Some("r11"),
-        "r12" | "r12d" | "r12w" | "r12b" => Some("r12"),
-        "r13" | "r13d" | "r13w" | "r13b" => Some("r13"),
-        "r14" | "r14d" | "r14w" | "r14b" => Some("r14"),
-        "r15" | "r15d" | "r15w" | "r15b" => Some("r15"),
-        "xmm0" => Some("xmm0"),
-        "xmm1" => Some("xmm1"),
-        "xmm2" => Some("xmm2"),
-        "xmm3" => Some("xmm3"),
-        "xmm4" => Some("xmm4"),
-        "xmm5" => Some("xmm5"),
-        "xmm6" => Some("xmm6"),
-        "xmm7" => Some("xmm7"),
-        _ => None,
-    }
 }
 
 fn is_att_dst_last_mnemonic(op: &str) -> bool {

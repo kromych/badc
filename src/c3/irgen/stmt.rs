@@ -283,6 +283,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 outputs,
                 inputs,
                 clobbers,
+                block,
             } => {
                 let is_aarch64 = self.m.target.is_aarch64();
                 let mut operands = Vec::with_capacity(outputs.len() + inputs.len());
@@ -336,8 +337,14 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     });
                     args.push(val);
                 }
-                let (mut clobber_regs, clobber_fp_regs, clobber_memory) =
+                let (mut clobber_regs, mut clobber_fp_regs, clobber_memory) =
                     parse_c3_asm_clobbers(self.m.target, clobbers);
+                if *block {
+                    let (gpr, fpr) =
+                        crate::c5::codegen::asm_template_writes(self.m.target, template);
+                    clobber_regs |= gpr;
+                    clobber_fp_regs |= fpr;
+                }
                 for op in &operands {
                     if let AsmConstraint::Fixed(r) | AsmConstraint::RegOrImm { reg: Some(r), .. } =
                         op.constraint

@@ -519,6 +519,72 @@ pub(crate) fn numbered_clobber(n: u32, clang: bool) -> Option<(u32, u32)> {
     })
 }
 
+/// Whether `name` is an instruction prefix written as its own word (`lock`,
+/// `rep`, a segment override), and whether it repeats a string operation.
+#[cfg(feature = "c3")]
+pub(crate) fn prefix_kind(name: &str) -> Option<bool> {
+    match mnemonic_by_name(name)? {
+        Mnemonic::Prefix(b) => Some(matches!(b, 0xF2 | 0xF3)),
+        _ => None,
+    }
+}
+
+/// The `(gpr, fpr)` masks of the registers instruction `name` writes without
+/// an operand naming them (SDM vol. 2, each instruction's Operation section).
+/// `operands` counts its explicit operands; `rep` marks a repeat prefix. The
+/// TDX calls return in registers their leaf selects, so they take every
+/// general register but the stack and frame pointers.
+#[cfg(feature = "c3")]
+pub(crate) fn implicit_writes(name: &str, operands: usize, rep: bool) -> (u32, u32) {
+    const AX: u32 = 1;
+    const CX: u32 = 1 << 1;
+    const DX: u32 = 1 << 2;
+    const BX: u32 = 1 << 3;
+    const SI: u32 = 1 << 6;
+    const DI: u32 = 1 << 7;
+    if let Some(Mnemonic::StringOp { opcode, .. }) = string_op(name) {
+        let rcx = if rep { CX } else { 0 };
+        return match opcode & !1 {
+            0xA4 | 0xA6 => (SI | DI | rcx, 0),
+            0xAC => (SI | AX | rcx, 0),
+            0xAA | 0xAE | 0x6C => (DI | rcx, 0),
+            0x6E => (SI | rcx, 0),
+            // `xlat` (D7) loads AL.
+            _ => (AX, 0),
+        };
+    }
+    // The accumulator forms, sized by an AT&T suffix (`mulq`, `cmpxchgb`); the
+    // byte multiply and divide write AX alone.
+    let sized = name.strip_suffix(['b', 'w', 'l', 'q']);
+    let pair = if name.ends_with('b') { AX } else { AX | DX };
+    for base in core::iter::once(name).chain(sized) {
+        match base {
+            "mul" | "div" | "idiv" => return (pair, 0),
+            "imul" if operands == 1 => return (pair, 0),
+            "cmpxchg" => return (AX, 0),
+            _ => {}
+        }
+    }
+    let gpr = match name {
+        "syscall" => CX | 1 << 11,
+        "cpuid" | "encls" | "enclu" | "enclv" => AX | BX | CX | DX,
+        "rdtsc" | "rdpmc" | "rdmsr" | "xgetbv" | "rdpkru" | "rdpru" => AX | DX,
+        "rdtscp" => AX | CX | DX,
+        "getsec" => AX | BX | CX,
+        "cwd" | "cdq" | "cqo" | "cwtd" | "cltd" | "cqto" => DX,
+        "cbw" | "cwde" | "cdqe" | "cbtw" | "cwtl" | "cltq" | "lahf" | "xbegin" | "pconfig" => AX,
+        "cmpxchg8b" | "cmpxchg16b" => AX | DX,
+        "loop" | "loope" | "loopz" | "loopne" | "loopnz" => CX,
+        "tdcall" | "seamcall" => 0xffff & !(1 << 4 | 1 << 5),
+        "pcmpestri" | "pcmpistri" | "vpcmpestri" | "vpcmpistri" => CX,
+        "pcmpestrm" | "pcmpistrm" | "vpcmpestrm" | "vpcmpistrm" => return (0, 1),
+        "vzeroall" | "vzeroupper" | "fxrstor" | "fxrstor64" | "xrstor" | "xrstor64" | "xrstors"
+        | "xrstors64" => return (0, u32::MAX),
+        _ => 0,
+    };
+    (gpr, 0)
+}
+
 /// AT&T name (without the `%` prefix) of a GPR by architectural number and
 /// byte width, the inverse of the width tables in [`reg_by_name`]. `None` for
 /// a width other than 1/2/4/8 or a number outside 0..16.

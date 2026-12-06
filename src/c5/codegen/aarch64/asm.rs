@@ -626,6 +626,21 @@ pub(crate) fn clobber_by_name(name: &str) -> Option<(u32, u32)> {
     numbered(&["pn", "p"], 15).map(|_| (0, 0))
 }
 
+/// The `(gpr, fpr)` masks of the registers instruction `name` writes without
+/// an operand naming them (Arm ARM C6.2): the branch-with-link forms and the
+/// LR-signing hints write x30, the `1716` pointer-authentication hints x17.
+#[cfg(feature = "c3")]
+pub(crate) fn implicit_writes(name: &str) -> (u32, u32) {
+    match name {
+        "bl" | "blr" | "blraa" | "blraaz" | "blrab" | "blrabz" | "paciasp" | "pacibsp"
+        | "autiasp" | "autibsp" | "paciaz" | "pacibz" | "autiaz" | "autibz" | "xpaclri" => {
+            (1 << 30, 0)
+        }
+        "pacia1716" | "pacib1716" | "autia1716" | "autib1716" => (1 << 17, 0),
+        _ => (0, 0),
+    }
+}
+
 /// The masks of gcc 16's register `n` (`REGISTER_NAMES`, config/aarch64/aarch64.h)
 /// or clang 22's (`GCCRegNames`, lib/Basic/Targets/AArch64.cpp).
 pub(crate) fn numbered_clobber(n: u32, clang: bool) -> Option<(u32, u32)> {

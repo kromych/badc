@@ -1020,6 +1020,7 @@ impl Analyzer {
                 outputs,
                 inputs,
                 clobbers,
+                block,
             } => {
                 if !cfg!(feature = "inline-asm") {
                     self.err(span, "inline assembly requires the `inline-asm` feature");
@@ -1041,6 +1042,7 @@ impl Analyzer {
                         outputs: t_out,
                         inputs: t_in,
                         clobbers: clobbers.clone(),
+                        block: *block,
                     },
                     span,
                 }

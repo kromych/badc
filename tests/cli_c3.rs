@@ -1543,3 +1543,48 @@ fn c3_cli_json_paths_symlinks_and_printf() {
         "expected libmy_lib.a (target name, not root output)"
     );
 }
+
+/// An `asm { }` block clobbers the registers its instructions write without
+/// naming them: SYSCALL loads RCX with the return address and R11 with
+/// RFLAGS (SDM vol. 2), so no value computed before it is read from either.
+#[test]
+fn c3_asm_block_syscall_clobbers_rcx_and_r11() {
+    let dir = TempDir::new("badc-cli-c3-asm-syscall");
+    let src = dir.join("clob.c3");
+    std::fs::write(
+        &src,
+        r#"module clob;
+fn long f(long a, long b, long c, long d, long e)
+{
+    long x = a * 3; long y = b * 5; long z = c * 7; long w = d * 11; long v = e * 13;
+    asm { movq $rax, 39; syscall; }
+    return x + y + z + w + v;
+}
+fn int main() { return (int)f(1, 2, 3, 4, 5); }
+"#,
+    )
+    .unwrap();
+    let asm = dir.join("clob.s");
+    let out = badc()
+        .args(["--target", "linux-x64", "-O", "-S"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&asm)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(&asm).unwrap();
+    let body = text
+        .split("__c3_clob_f:")
+        .nth(1)
+        .and_then(|f| f.split("syscall").nth(1))
+        .and_then(|tail| tail.split("ret").next())
+        .unwrap_or_else(|| panic!("no syscall in f:\n{text}"));
+    for reg in ["%rcx", "%ecx", "%r11"] {
+        assert!(!body.contains(reg), "{reg} read after the syscall:\n{text}");
+    }
+}

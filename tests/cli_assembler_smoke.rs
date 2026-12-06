@@ -4547,6 +4547,7 @@ f:
     movsx eax, bh
     mov ch, dl
     add dh, 3
+    enter 32, 1
     and r8, NOT 15
     mov eax, (3 SHL 4) or 1
     mov ecx, 12 MOD 5
@@ -4611,6 +4612,7 @@ f:
     movsbl %bh, %eax
     movb %dl, %ch
     addb $3, %dh
+    enter $32, $1
     and $~15, %r8
     mov $((3 << 4) | 1), %eax
     mov $(12 % 5), %ecx

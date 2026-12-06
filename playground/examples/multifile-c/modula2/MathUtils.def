@@ -1,0 +1,9 @@
+DEFINITION MODULE MathUtils;
+
+VAR
+  calls: INTEGER;
+
+PROCEDURE Gcd(a, b: INTEGER): INTEGER;
+PROCEDURE IPow(base: INTEGER; exp: CARDINAL): INTEGER;
+
+END MathUtils.

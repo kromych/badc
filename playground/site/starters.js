@@ -576,15 +576,6 @@ int main(void) {
 `,
   },
   {
-    id: "freestanding-elf",
-    name: "Freestanding ELF (_start)",
-    target: "linux-x64",
-    mode: "build",
-    binaryKind: "freestanding",
-    flags: "-O -Wall",
-    source: getStarter("freestanding", "linux-x64"),
-  },
-  {
     id: "modula2-modules",
     name: "Modula-2 Modules (Main.mod + Stack.def + Stack.mod)",
     target: "linux-x64",

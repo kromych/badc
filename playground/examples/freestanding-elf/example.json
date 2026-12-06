@@ -1,0 +1,1 @@
+{"name": "Freestanding ELF (_start)", "mode": "build", "binaryKind": "freestanding", "flags": "-O -Wall", "order": 38}

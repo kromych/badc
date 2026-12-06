@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#161922" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-S2vLOikyjr4zv2x88D0LZTJNjty5NfsMVhrsW6vvzF4='; style-src 'self' 'unsafe-inline'; worker-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
   <title>badc playground</title>
   <script>
@@ -48,12 +49,7 @@
           CLI <span id="cli-count" class="cli-count hidden"></span>
         </button>
 
-        <div class="theme-switch" role="radiogroup" aria-label="Color theme">
-          <button type="button" class="theme-opt" data-theme-pref="system" role="radio" aria-checked="true" title="Follow system appearance">Auto</button>
-          <button type="button" class="theme-opt" data-theme-pref="dark" role="radio" aria-checked="false" title="Dark theme">Dark</button>
-          <button type="button" class="theme-opt" data-theme-pref="light" role="radio" aria-checked="false" title="Light theme">Light</button>
-        </div>
-
+        <button id="settings-btn" type="button" class="btn btn-ghost btn-settings" aria-haspopup="dialog" aria-label="Settings" title="Settings: color scheme, scale, editor font, run time limit">&#9881;&#xFE0E;</button>
         <button id="help-btn" class="btn btn-ghost" title="Shortcuts, CLI flags, and code signing guide">Help</button>
         <button id="about-btn" class="btn btn-ghost" title="About badc playground">About</button>
       </div>
@@ -479,6 +475,7 @@
         <li><strong>Starters &amp; Projects:</strong> On first visit (or while holding an unmodified starter), switching Platform or Binary loads a matching compiling starter. Use the <strong>Project</strong> bar to create, rename, switch, or delete named multi-file projects persisted in <code>localStorage</code> (~5 MiB per origin), export a project via <strong>JSON &darr;</strong> (<code>Shift+click</code> to back up all projects) or <strong>ZIP &darr;</strong>, and restore via <strong>Import</strong> (<code>.json</code> or <code>.zip</code>).</li>
         <li><strong>Multi-file Compilation &amp; Linking:</strong> Click <strong>+ File</strong> to add <code>.c</code>, <code>.h</code>, <code>.s</code>, or preprocessed <code>.S</code> files (double-click a tab to rename). <code>#include "local.h"</code> resolves project headers automatically; multi-file C projects execute directly in the SSA interpreter (<strong>Run</strong>), and mixed C + Assembly projects compile and link into native ELF / Mach-O / PE32+ binaries (or merged <code>.o</code> via relocatable link).</li>
         <li><strong>Languages:</strong> A file's extension picks its compiler: C (<code>.c</code>), assembly (<code>.s</code>, <code>.S</code>, <code>.asm</code>), and badc's frontends for Modula-2 (<code>.mod</code>, <code>.def</code>, <code>.m2</code>, <code>.mi</code>), Hare (<code>.ha</code>) and C3 (<code>.c3</code>, <code>.c3i</code>). A language's files compile together into one program, which runs, lists, and links like a C unit. Hare's standard library is not bundled: Hare programs call the C library through <code>@symbol</code> declarations.</li>
+        <li><strong>Settings</strong> (&#9881;&#xFE0E;): the color scheme (<em>System</em> follows the device's light or dark appearance and its increased-contrast setting), the interface scale, the editor's font and size, and the time limit for a compile or a run; they are kept in this browser.</li>
         <li><strong>Source &harr; Assembly Line Tracking:</strong> In <em>Assembly (-S)</em> mode, compiled instructions are color-linked to their originating C lines across files (hover or click either pane to highlight/jump; toggle with <strong>Lines</strong>). Tracking clears immediately when you edit a file until the next compile.</li>
       </ul>
 
@@ -508,10 +505,113 @@
       <p>
         Click <strong>Share</strong> to encode your code and settings into a compressed URL hash (<code>#v1z=...</code>).
         Shared links in <em>Run</em> mode pause before executing so you can review untrusted code first (or inspect <em>Asm</em>/<em>SSA</em> passively).
-        Source code is capped at <strong>32 KiB (32768 UTF-8 bytes)</strong>, and SSA interpreter runs enforce a <strong>10 s</strong> worker timeout (use <strong>Stop</strong> to abort immediately).
+        Source code is capped at <strong>32 KiB (32768 UTF-8 bytes)</strong>, and the worker is stopped after the time limit set in <strong>Settings</strong> (<strong>10 s</strong> unless changed; use <strong>Stop</strong> to abort immediately).
       </p>
     </div>
     <div class="modal-foot">
+      <button type="button" class="btn btn-primary" data-close-dialog>Close</button>
+    </div>
+  </dialog>
+
+  <!-- Settings Dialog -->
+  <dialog id="settings-dialog" class="modal" aria-labelledby="settings-title">
+    <div class="modal-head">
+      <h2 id="settings-title">Settings</h2>
+      <button type="button" class="btn btn-sm btn-ghost modal-close" data-close-dialog aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <fieldset class="settings-group">
+        <legend>Appearance</legend>
+        <div class="settings-field">
+          <label for="set-theme">Color scheme</label>
+          <select id="set-theme" class="settings-control" aria-describedby="set-theme-hint" autofocus>
+            <option value="system">System</option>
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <optgroup label="Schemes">
+              <option value="dracula">Dracula</option>
+              <option value="github-dark">GitHub Dark</option>
+              <option value="github-light">GitHub Light</option>
+              <option value="gruvbox-dark">Gruvbox Dark</option>
+              <option value="gruvbox-light">Gruvbox Light</option>
+              <option value="monokai">Monokai</option>
+              <option value="nord">Nord</option>
+              <option value="one-dark">One Dark</option>
+              <option value="solarized-dark">Solarized Dark</option>
+              <option value="solarized-light">Solarized Light</option>
+              <option value="tokyo-night">Tokyo Night</option>
+            </optgroup>
+            <optgroup label="High contrast">
+              <option value="high-contrast-dark">High contrast dark</option>
+              <option value="high-contrast-light">High contrast light</option>
+            </optgroup>
+          </select>
+          <p id="set-theme-hint" class="settings-hint">System follows the device's light or dark appearance, and its increased-contrast setting picks a high-contrast scheme.</p>
+        </div>
+        <div class="settings-field">
+          <label for="set-ui-scale">Interface scale</label>
+          <select id="set-ui-scale" class="settings-control">
+            <option value="0.9">90%</option>
+            <option value="1">100%</option>
+            <option value="1.15">115%</option>
+            <option value="1.3">130%</option>
+            <option value="1.5">150%</option>
+          </select>
+        </div>
+      </fieldset>
+      <fieldset class="settings-group">
+        <legend>Editor</legend>
+        <div class="settings-field">
+          <label for="set-editor-font">Font</label>
+          <select id="set-editor-font" class="settings-control" aria-describedby="set-editor-font-hint">
+            <option value="system">System default</option>
+            <optgroup label="macOS">
+              <option value="sf-mono" data-stack='"SF Mono", SFMono-Regular, ui-monospace, Menlo, monospace'>SF Mono</option>
+              <option value="menlo" data-stack="Menlo, Monaco, ui-monospace, monospace">Menlo</option>
+            </optgroup>
+            <optgroup label="Windows">
+              <option value="cascadia-mono" data-stack='"Cascadia Mono", "Cascadia Code", Consolas, monospace'>Cascadia Mono</option>
+              <option value="consolas" data-stack='Consolas, "Lucida Console", "Courier New", monospace'>Consolas</option>
+            </optgroup>
+            <optgroup label="Linux">
+              <option value="dejavu-sans-mono" data-stack='"DejaVu Sans Mono", "Bitstream Vera Sans Mono", "Liberation Mono", monospace'>DejaVu Sans Mono</option>
+              <option value="liberation-mono" data-stack='"Liberation Mono", Cousine, "DejaVu Sans Mono", monospace'>Liberation Mono</option>
+              <option value="noto-sans-mono" data-stack='"Noto Sans Mono", "Droid Sans Mono", "DejaVu Sans Mono", monospace'>Noto Sans Mono</option>
+            </optgroup>
+            <optgroup label="Generic">
+              <option value="ui-monospace" data-stack="ui-monospace, monospace">ui-monospace</option>
+              <option value="monospace" data-stack="monospace">monospace</option>
+            </optgroup>
+          </select>
+          <p id="set-editor-font-hint" class="settings-hint">A font this device lacks falls back to the next one in its list, and finally to the browser's monospace font.</p>
+        </div>
+        <div class="settings-field">
+          <label for="set-editor-size">Font size</label>
+          <select id="set-editor-size" class="settings-control">
+            <option value="11">11 px</option>
+            <option value="12">12 px</option>
+            <option value="13">13 px</option>
+            <option value="14">14 px</option>
+            <option value="15">15 px</option>
+            <option value="16">16 px</option>
+            <option value="18">18 px</option>
+            <option value="20">20 px</option>
+            <option value="22">22 px</option>
+            <option value="24">24 px</option>
+          </select>
+        </div>
+      </fieldset>
+      <fieldset class="settings-group">
+        <legend>Run</legend>
+        <div class="settings-field">
+          <label for="set-run-timeout">Time limit (seconds)</label>
+          <input id="set-run-timeout" class="settings-control" type="number" min="1" max="120" step="1" inputmode="numeric" aria-describedby="set-run-timeout-hint" />
+          <p id="set-run-timeout-hint" class="settings-hint">The worker compiling or running a program is stopped after this many seconds, from 1 to 120.</p>
+        </div>
+      </fieldset>
+    </div>
+    <div class="modal-foot modal-foot-split">
+      <button id="settings-reset" type="button" class="btn btn-secondary">Reset to defaults</button>
       <button type="button" class="btn btn-primary" data-close-dialog>Close</button>
     </div>
   </dialog>

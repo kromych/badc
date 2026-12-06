@@ -49,12 +49,22 @@ import {
   slugifyFilename,
 } from "./transfer.js";
 
-const RUN_TIMEOUT_MS = 10000;
-const THEME_STORAGE_KEY = "badc_playground_theme_v1";
+const SETTINGS_KEY = "badc_playground_settings_v1";
+// The theme choice saved before SETTINGS_KEY existed; read once to migrate.
+const LEGACY_THEME_KEY = "badc_playground_theme_v1";
+// Select-backed values are the select's option values.
+const DEFAULT_SETTINGS = Object.freeze({
+  theme: "system",
+  uiScale: "1",
+  editorFont: "system",
+  editorFontSize: "13",
+  runTimeoutSec: 10,
+});
 const WORKER_URL = new URL("./worker.js", import.meta.url);
 const WASM_URL = new URL("./badc_playground.wasm", import.meta.url).href;
 
 const systemLightQuery = window.matchMedia?.("(prefers-color-scheme: light)") ?? null;
+const moreContrastQuery = window.matchMedia?.("(prefers-contrast: more)") ?? null;
 
 const els = {
   versionBadge: document.getElementById("version-badge"),
@@ -95,7 +105,15 @@ const els = {
   shareBtn: document.getElementById("share-btn"),
   cliToggleBtn: document.getElementById("cli-toggle-btn"),
   cliCount: document.getElementById("cli-count"),
-  themeOpts: Array.from(document.querySelectorAll(".theme-opt")),
+  themeColorMeta: document.querySelector('meta[name="theme-color"]'),
+  settingsBtn: document.getElementById("settings-btn"),
+  settingsDialog: document.getElementById("settings-dialog"),
+  setTheme: document.getElementById("set-theme"),
+  setUiScale: document.getElementById("set-ui-scale"),
+  setEditorFont: document.getElementById("set-editor-font"),
+  setEditorSize: document.getElementById("set-editor-size"),
+  setRunTimeout: document.getElementById("set-run-timeout"),
+  settingsReset: document.getElementById("settings-reset"),
   helpBtn: document.getElementById("help-btn"),
   aboutBtn: document.getElementById("about-btn"),
   helpDialog: document.getElementById("help-dialog"),
@@ -132,7 +150,6 @@ const els = {
   codeHighlight: document.getElementById("code-highlight"),
   codeEditor: document.getElementById("code-editor"),
   workspace: document.getElementById("workspace"),
-  paneLeft: document.getElementById("pane-left"),
   splitter: document.getElementById("splitter"),
   tabs: Array.from(document.querySelectorAll(".tab")),
   asmHexWrap: document.getElementById("asm-hex-wrap"),
@@ -202,7 +219,7 @@ let activeLang = "c";
 // given, so a language switch can swap in the example's version while they
 // are unchanged.
 let loadedExample = null;
-let themePref = "system";
+let settings = { ...DEFAULT_SETTINGS };
 let cliOpen = false;
 let signMode = "off"; // "off" | "self-signed" | "existing" (in-memory only)
 let selfSignedIdentity = null;
@@ -365,10 +382,11 @@ function renderEditorLineBands() {
   const perFile = trackedMap().srcByFile.get(fileName);
   if (!perFile || perFile.size === 0) return;
   const maxLines = countLines(els.codeEditor.value);
+  const metrics = editorMetrics();
   let html = "";
   for (const [line, band] of perFile) {
     if (line < 1 || line > maxLines) continue;
-    const top = (line - 1) * 20 + 12;
+    const top = (line - 1) * metrics.line + metrics.top;
     const active = activeTrackedKey === srcLineKey(fileName, line) ? " active-track" : "";
     html += `<div class="editor-band band-${band}${active}" data-line="${line}" style="top:${top}px"></div>`;
   }
@@ -485,17 +503,106 @@ function flashNotice(text, isErr = false) {
   }, 4000);
 }
 
-function applyTheme(pref) {
-  const valid = pref === "dark" || pref === "light" || pref === "system" ? pref : "system";
-  themePref = valid;
-  const resolved =
-    valid === "system" ? (systemLightQuery?.matches ? "light" : "dark") : valid;
-  document.documentElement.dataset.theme = resolved;
-  for (const btn of els.themeOpts) {
-    const active = btn.dataset.themePref === valid;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-checked", String(active));
+// "system" follows the device's appearance and its contrast preference.
+function resolvedTheme(pref) {
+  if (pref !== "system") return pref;
+  const light = Boolean(systemLightQuery?.matches);
+  if (moreContrastQuery?.matches) return light ? "high-contrast-light" : "high-contrast-dark";
+  return light ? "light" : "dark";
+}
+
+function applyTheme() {
+  const root = document.documentElement;
+  root.dataset.theme = resolvedTheme(settings.theme);
+  const bar = getComputedStyle(root).getPropertyValue("--bg-elev").trim();
+  if (bar && els.themeColorMeta) els.themeColorMeta.setAttribute("content", bar);
+}
+
+function selectOffers(select, value) {
+  return typeof value === "string" && Array.from(select.options).some((o) => o.value === value);
+}
+
+function normalizeSettings(raw) {
+  const s = raw && typeof raw === "object" ? raw : {};
+  const pick = (select, key) => (selectOffers(select, s[key]) ? s[key] : DEFAULT_SETTINGS[key]);
+  const min = Number(els.setRunTimeout.min);
+  const max = Number(els.setRunTimeout.max);
+  const secs = typeof s.runTimeoutSec === "number" ? s.runTimeoutSec : Number.parseFloat(s.runTimeoutSec);
+  return {
+    theme: pick(els.setTheme, "theme"),
+    uiScale: pick(els.setUiScale, "uiScale"),
+    editorFont: pick(els.setEditorFont, "editorFont"),
+    editorFontSize: pick(els.setEditorSize, "editorFontSize"),
+    runTimeoutSec: Number.isFinite(secs)
+      ? Math.min(max, Math.max(min, Math.round(secs)))
+      : DEFAULT_SETTINGS.runTimeoutSec,
+  };
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage errors.
   }
+}
+
+// The saved settings, or the defaults with the theme an earlier version
+// saved under LEGACY_THEME_KEY or in the project store.
+function loadSettings(legacyTheme) {
+  try {
+    const saved = localStorage.getItem(SETTINGS_KEY);
+    if (saved !== null) return normalizeSettings(JSON.parse(saved));
+  } catch {
+    return normalizeSettings(null);
+  }
+  let theme = legacyTheme;
+  try {
+    theme = localStorage.getItem(LEGACY_THEME_KEY) ?? legacyTheme;
+  } catch {
+    // Ignore storage errors.
+  }
+  const migrated = normalizeSettings({ theme });
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
+    localStorage.removeItem(LEGACY_THEME_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+  return migrated;
+}
+
+function syncSettingsControls() {
+  els.setTheme.value = settings.theme;
+  els.setUiScale.value = settings.uiScale;
+  els.setEditorFont.value = settings.editorFont;
+  els.setEditorSize.value = settings.editorFontSize;
+  els.setRunTimeout.value = String(settings.runTimeoutSec);
+}
+
+function applySettings(next) {
+  settings = normalizeSettings(next);
+  const style = document.documentElement.style;
+  style.setProperty("--ui-scale", settings.uiScale);
+  style.setProperty("--editor-font", settings.editorFontSize);
+  const font = Array.from(els.setEditorFont.options).find((o) => o.value === settings.editorFont);
+  if (font?.dataset.stack) style.setProperty("--code-family", font.dataset.stack);
+  else style.removeProperty("--code-family");
+  applyTheme();
+  syncSettingsControls();
+  // The editor's line height moved: re-place the line bands.
+  renderEditorLineBands();
+}
+
+function updateSetting(key, value) {
+  applySettings({ ...settings, [key]: value });
+  saveSettings();
+}
+
+// The editor's line height and top padding in px, as laid out.
+function editorMetrics() {
+  const cs = getComputedStyle(els.codeEditor);
+  return { line: Number.parseFloat(cs.lineHeight) || 20, top: Number.parseFloat(cs.paddingTop) || 0 };
 }
 
 function setLang(lang) {
@@ -1431,7 +1538,7 @@ function jumpToLine(lineNo) {
   for (let i = 0; i < clamped - 1; i++) offset += lines[i].length + 1;
   els.codeEditor.focus();
   els.codeEditor.setSelectionRange(offset, offset + lines[clamped - 1].length);
-  els.codeEditor.scrollTop = Math.max(0, (clamped - 5) * 20);
+  els.codeEditor.scrollTop = Math.max(0, (clamped - 5) * editorMetrics().line);
   syncEditorScroll();
 }
 
@@ -1529,6 +1636,7 @@ function execute(mode, opts = {}) {
   }
 
   clearTimeout(runTimeout);
+  const limitSec = settings.runTimeoutSec;
   runTimeout = setTimeout(() => {
     if (inflightId !== id) return;
     if (streamRaf) {
@@ -1538,10 +1646,10 @@ function execute(mode, opts = {}) {
     showAbortMessage(
       "err",
       "timed out",
-      `Execution stopped after ${RUN_TIMEOUT_MS / 1000}s timeout (possible infinite loop).`
+      `Execution stopped after the ${limitSec}s time limit (possible infinite loop; the limit is in Settings).`
     );
     spawnWorker({ autoRun: false });
-  }, RUN_TIMEOUT_MS);
+  }, limitSec * 1000);
 
   worker.postMessage({
     type: "run",
@@ -1826,26 +1934,6 @@ function markUserChange() {
     adoptSharedPreviewAsProject(sharedPreviewProject?.name || "Shared Snippet");
   } else {
     clearShareHash();
-  }
-}
-
-function loadSavedTheme(fallbackTheme) {
-  try {
-    const t = localStorage.getItem(THEME_STORAGE_KEY);
-    if (t === "system" || t === "dark" || t === "light") return t;
-  } catch {
-    // Ignore storage errors.
-  }
-  return fallbackTheme === "dark" || fallbackTheme === "light" || fallbackTheme === "system"
-    ? fallbackTheme
-    : "system";
-}
-
-function saveThemePref(pref) {
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, pref);
-  } catch {
-    // Ignore storage errors.
   }
 }
 
@@ -2362,27 +2450,23 @@ async function applyShareFromHash(triggerRun) {
   return true;
 }
 
+// The splitter sets --split, the left pane's share of a side-by-side
+// workspace; the stacked layout ignores it and hides the splitter.
 function setupSplitter() {
-  let dragging = false;
-  els.splitter.addEventListener("mousedown", (e) => {
-    dragging = true;
-    els.splitter.classList.add("dragging");
+  const sp = els.splitter;
+  sp.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    sp.setPointerCapture(e.pointerId);
+    sp.classList.add("dragging");
     e.preventDefault();
   });
-  window.addEventListener("mousemove", (e) => {
-    if (!dragging) return;
+  sp.addEventListener("pointermove", (e) => {
+    if (!sp.hasPointerCapture(e.pointerId)) return;
     const rect = els.workspace.getBoundingClientRect();
-    const vertical = window.innerWidth <= 820;
-    const pct = vertical
-      ? ((e.clientY - rect.top) / rect.height) * 100
-      : ((e.clientX - rect.left) / rect.width) * 100;
-    els.paneLeft.style.flex = `0 0 ${Math.max(20, Math.min(80, pct))}%`;
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+    els.workspace.style.setProperty("--split", `${Math.max(20, Math.min(80, pct))}%`);
   });
-  window.addEventListener("mouseup", () => {
-    if (!dragging) return;
-    dragging = false;
-    els.splitter.classList.remove("dragging");
-  });
+  sp.addEventListener("lostpointercapture", () => sp.classList.remove("dragging"));
 }
 
 function openImportKeyDialog() {
@@ -2404,6 +2488,7 @@ function wireDialog(dialog) {
 wireDialog(els.helpDialog);
 wireDialog(els.aboutDialog);
 wireDialog(els.signKeyDialog);
+wireDialog(els.settingsDialog);
 
 els.signKeyDialog.addEventListener("close", () => {
   // Never retain raw private key PEM text in the DOM after dialog closes.
@@ -2898,19 +2983,30 @@ els.cliToggleBtn.addEventListener("click", () => {
   saveState();
 });
 
-for (const btn of els.themeOpts) {
-  btn.addEventListener("click", () => {
-    applyTheme(btn.dataset.themePref);
-    saveThemePref(themePref);
-  });
-}
+els.settingsBtn.addEventListener("click", () => {
+  syncSettingsControls();
+  els.settingsDialog.showModal();
+});
+els.setTheme.addEventListener("change", () => updateSetting("theme", els.setTheme.value));
+els.setUiScale.addEventListener("change", () => updateSetting("uiScale", els.setUiScale.value));
+els.setEditorFont.addEventListener("change", () => updateSetting("editorFont", els.setEditorFont.value));
+els.setEditorSize.addEventListener("change", () => updateSetting("editorFontSize", els.setEditorSize.value));
+els.setRunTimeout.addEventListener("change", () => {
+  const secs = els.setRunTimeout.valueAsNumber;
+  updateSetting("runTimeoutSec", Number.isFinite(secs) ? secs : settings.runTimeoutSec);
+});
+els.settingsReset.addEventListener("click", () => {
+  applySettings(DEFAULT_SETTINGS);
+  saveSettings();
+});
 
-if (systemLightQuery) {
-  const onSchemeChange = () => {
-    if (themePref === "system") applyTheme("system");
+for (const query of [systemLightQuery, moreContrastQuery]) {
+  if (!query) continue;
+  const onChange = () => {
+    if (settings.theme === "system") applyTheme();
   };
-  if (systemLightQuery.addEventListener) systemLightQuery.addEventListener("change", onSchemeChange);
-  else if (systemLightQuery.addListener) systemLightQuery.addListener(onSchemeChange);
+  if (query.addEventListener) query.addEventListener("change", onChange);
+  else if (query.addListener) query.addListener(onChange);
 }
 
 els.flagsInput.addEventListener("input", () => {
@@ -3007,12 +3103,13 @@ els.codeEditor.addEventListener("keyup", (e) => {
 els.codeEditor.addEventListener("mousemove", (e) => {
   if (!isLineTrackingVisible()) return;
   const rect = els.codeEditor.getBoundingClientRect();
-  const y = e.clientY - rect.top + els.codeEditor.scrollTop - 12;
+  const metrics = editorMetrics();
+  const y = e.clientY - rect.top + els.codeEditor.scrollTop - metrics.top;
   if (y < 0) {
     setActiveTrackedKey(null);
     return;
   }
-  const line = Math.floor(y / 20) + 1;
+  const line = Math.floor(y / metrics.line) + 1;
   setActiveTrackedKey(srcLineKey(currentFile().name, line));
 });
 els.codeEditor.addEventListener("mouseleave", () => setActiveTrackedKey(null));
@@ -3105,8 +3202,8 @@ async function boot() {
     activeProjectId: loaded.activeProjectId,
     projects: loaded.projects,
   };
-  // Always apply user's saved theme preference first (even when opening a shared link).
-  applyTheme(loadSavedTheme(loaded.legacyTheme));
+  // The saved settings apply before a shared link is opened, too.
+  applySettings(loadSettings(loaded.legacyTheme));
   setCliOpen(projectStore.cliOpen);
 
   const loadedShare = await applyShareFromHash(false);

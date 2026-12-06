@@ -31,6 +31,14 @@ site is published at <https://badc.dev/playground/>.
   command-line field takes badc's options and stays in step with them,
   including the frontends' `--m2-dialect=iso|pim|gm2-iso|gm2-pim`,
   `--m2-no-checks` and `--c3-no-checks`.
+* **Settings:** the color scheme -- dark, light, eleven named schemes and
+  two high-contrast ones (WCAG AAA contrast), with *System* following the
+  device's appearance and its increased-contrast preference -- the
+  interface scale, the editor's font and size, and the time limit after
+  which the worker is stopped, kept in `localStorage`. The page follows
+  forced colors, and on a narrow screen the panes stack and the page
+  scrolls. `node playground/check_themes.mjs` checks that each scheme sets
+  every color and meets the contrast floors.
 
 ## Running it locally
 

@@ -6953,6 +6953,56 @@ fn a_native_image_refuses_a_name_its_system_module_does_not_export() {
     }
 }
 
+/// An EFI image has no C runtime and a freestanding image no C library
+/// (C17 5.1.2.1): a name only the C library defines is an undefined
+/// reference, and the program may define it itself.
+#[test]
+fn an_image_without_a_c_library_refuses_a_c_library_name() {
+    let efi = (
+        ["--subsystem=efi_application", "--entry=efi_main"],
+        "efi_main",
+        "an EFI image has no C runtime",
+    );
+    let elf = (
+        ["--freestanding", "--entry=_start"],
+        "_start",
+        "a freestanding image has no C library",
+    );
+    for (target, (args, entry, want)) in [
+        ("windows-x64", efi),
+        ("windows-arm64", efi),
+        ("linux-x64", elf),
+        ("linux-aarch64", elf),
+    ] {
+        let dir = tempdir(&format!("no-c-library-{target}"));
+        let body = format!(
+            "const char *volatile name = \"hello\";\n\
+             unsigned long long {entry}(void *a, void *b) {{ return strlen(name); }}\n"
+        );
+        write_source(&dir, "a.c", &format!("#include <string.h>\n{body}"));
+        let own = "unsigned long strlen(const char *s) { unsigned long n = 0; \
+                   while (s[n]) n++; return n; }\n";
+        write_source(&dir, "own.c", &format!("{own}{body}"));
+        let link = |src: &str| {
+            Command::new(badc())
+                .arg(format!("--target={target}"))
+                .args(args)
+                .args([src, "-o", "image"])
+                .current_dir(&dir)
+                .output()
+                .expect("run badc")
+        };
+        let out = link("a.c");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(&format!("`strlen`: {want}")),
+            "{target}: {err}"
+        );
+        let out = link("own.c");
+        assert!(out.status.success(), "{target}: {out:?}");
+    }
+}
+
 /// An import library on the command line that supplies a name the bundled
 /// headers bind to the C runtime outranks the binding: the image imports
 /// the name from the library's DLL.
@@ -11412,12 +11462,21 @@ fn host_linux_target() -> &'static str {
 fn freestanding_import_is_reported() {
     const PT_INTERP: u32 = 3;
     let dir = tempdir("freestanding-import");
+    let lib_src = write_source(&dir, "lib.c", "int bound_fn(void) { return 3; }\n");
+    run(
+        Command::new(badc())
+            .args(["--target=linux-x64", "--shared", "-o"])
+            .arg(dir.join("libbound.so"))
+            .arg(&lib_src)
+            .current_dir(&dir),
+        "build the shared library",
+    );
     let src = write_source(
         &dir,
         "bound.c",
-        "#include <unistd.h>\n\
+        "int bound_fn(void);\n\
          __asm__(\".text\\n.globl _start\\n_start:\\n  call start_c\\n  hlt\\n\");\n\
-         void start_c(void) { write(1, \"bound\\n\", 6); for (;;) {} }\n",
+         void start_c(void) { bound_fn(); for (;;) {} }\n",
     );
     let out = dir.join("bound");
     let link = |flag: Option<&str>| {
@@ -11427,6 +11486,8 @@ fn freestanding_import_is_reported() {
             "--freestanding",
             "--entry=_start",
             "--target=linux-x64",
+            "-L.",
+            "-lbound",
         ]);
         if let Some(flag) = flag {
             c.arg(flag);
@@ -11439,8 +11500,8 @@ fn freestanding_import_is_reported() {
     assert!(warned.status.success(), "the link must succeed: {stderr:?}");
     assert!(
         stderr.contains("warning:")
-            && stderr.contains("`write`")
-            && stderr.contains("libc.so.6")
+            && stderr.contains("`bound_fn`")
+            && stderr.contains("libbound.so")
             && stderr.contains("[B7010] [-Wfreestanding-import]"),
         "the warning names the symbol and the library; got: {stderr:?}"
     );

@@ -471,12 +471,8 @@ impl<'a> PeWriter<'a> {
         // Index N becomes IAT slot N. The CRT / kernel32 entries the stub
         // relies on ride the embedded runtime TU's `#pragma binding`, so
         // they already sit in `build.imports`.
-        let native = match program.subsystem {
-            Some(Subsystem::Driver) => Some(true),
-            Some(Subsystem::Native) => Some(false),
-            _ => None,
-        };
-        let imports = image_imports(build, native, machine == Machine::X86_64)?;
+        let runtime = CRuntime::of(program.subsystem);
+        let imports = image_imports(build, runtime, machine == Machine::X86_64)?;
         let dlls = group_imports_by_dll(&imports);
         let text_align = build.text_align.max(16) as u32;
         // The entry stub opens `.text`, or follows the code where the named
@@ -492,7 +488,7 @@ impl<'a> PeWriter<'a> {
             target,
             is_dll,
             subsystem,
-            driver: native == Some(true),
+            driver: runtime == CRuntime::Nt(true),
             passthrough_entry,
             stub,
             imports,
@@ -2773,29 +2769,45 @@ struct DllGroup {
     members: Vec<usize>,
 }
 
+/// Where an image of a subsystem takes the C runtime from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CRuntime {
+    /// msvcrt.dll or ucrtbase.dll, loaded in user mode.
+    User,
+    /// [`nt_crt::module`]: a driver's (`true`) or a native application's.
+    Nt(bool),
+    /// None: firmware loads an EFI image and no DLL beside it.
+    Absent,
+}
+
+impl CRuntime {
+    fn of(subsystem: Option<crate::c5::preprocessor::Subsystem>) -> Self {
+        use crate::c5::preprocessor::Subsystem as S;
+        match subsystem {
+            Some(S::Driver) => CRuntime::Nt(true),
+            Some(S::Native) => CRuntime::Nt(false),
+            Some(S::EfiApplication | S::EfiBootServiceDriver | S::EfiRuntimeDriver | S::EfiRom) => {
+                CRuntime::Absent
+            }
+            Some(S::Windows | S::Console) | None => CRuntime::User,
+        }
+    }
+}
+
 /// `(name, DLL, ordinal)` per import of `build`. A native-subsystem image
-/// (`native`: `Some(driver)`) cannot load the user-mode C runtime and takes
-/// what it imports from msvcrt.dll or ucrtbase.dll, `__C_specific_handler`
-/// among it, by name from [`nt_crt::module`]; a name that module does not
-/// export is undefined.
+/// cannot load the user-mode C runtime and takes what it imports from
+/// msvcrt.dll or ucrtbase.dll, `__C_specific_handler` among it, by name from
+/// [`nt_crt::module`]; a name that module does not export is undefined, as is
+/// every C runtime name an EFI image imports.
 fn image_imports(
     build: &Build,
-    native: Option<bool>,
+    runtime: CRuntime,
     x64: bool,
 ) -> Result<Vec<(String, String, Option<u16>)>, C5Error> {
     use crate::c5::diag::{Diagnostic, Level};
     let mut undefined = Vec::new();
-    let mut refuse = |name: &str, driver: bool| {
-        let image = if driver {
-            "a driver"
-        } else {
-            "a native application"
-        };
-        let text = format!(
-            "undefined reference to `{name}`: {image} takes the C runtime from {}, which does \
-             not export it",
-            nt_crt::module(driver)
-        );
+    let mut refuse = |name: &str, why: String| {
+        let text = format!("undefined reference to `{name}`: {why}");
         let error = Diagnostic::new(Code::UNDEFINED_SYMBOL, Level::Error, None, text);
         undefined.push(error);
     };
@@ -2805,12 +2817,25 @@ fn image_imports(
             let c_runtime = ["msvcrt.dll", "ucrtbase.dll"]
                 .iter()
                 .any(|d| dll.eq_ignore_ascii_case(d));
-            match native {
-                Some(driver) if c_runtime => {
+            match runtime {
+                CRuntime::Nt(driver) if c_runtime => {
                     if !nt_crt::exports(driver, x64, &imp.real_symbol) {
-                        refuse(&imp.real_symbol, driver);
+                        let image = if driver {
+                            "a driver"
+                        } else {
+                            "a native application"
+                        };
+                        let module = nt_crt::module(driver);
+                        let why = format!(
+                            "{image} takes the C runtime from {module}, which does not export it"
+                        );
+                        refuse(&imp.real_symbol, why);
                     }
                     (imp.real_symbol.clone(), nt_crt::module(driver).into(), None)
+                }
+                CRuntime::Absent if c_runtime => {
+                    refuse(&imp.real_symbol, "an EFI image has no C runtime".into());
+                    (imp.real_symbol.clone(), dll.clone(), imp.ordinal)
                 }
                 _ => (imp.real_symbol.clone(), dll.clone(), imp.ordinal),
             }

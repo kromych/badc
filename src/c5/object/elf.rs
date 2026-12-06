@@ -1567,6 +1567,11 @@ pub(super) fn write(
     build: &Build,
     machine: Machine,
 ) -> Result<super::NativeImage, C5Error> {
+    if build.exec_form == ExecForm::Freestanding
+        && build.output_kind != super::OutputKind::SharedLibrary
+    {
+        refuse_c_library_imports(build, machine)?;
+    }
     let mut w = ElfImageWriter::new(program, build, machine)?;
     w.collect_exports()?;
     w.build_dynamic_tables();
@@ -1594,6 +1599,30 @@ pub(super) fn write(
         pdb: None,
         placement,
     })
+}
+
+/// A freestanding executable has no C library (C17 5.1.2.1): a name the
+/// image would import from it is undefined, as for a driver.
+fn refuse_c_library_imports(build: &Build, machine: Machine) -> Result<(), C5Error> {
+    use crate::c5::diag::{Code, Diagnostic, Level};
+    let undefined: Vec<Diagnostic> = (build.imports.imports.iter())
+        .filter(|imp| {
+            let soname = &build.imports.dylibs[imp.dylib_index].path;
+            super::so_versions::describes_library(machine, soname)
+        })
+        .map(|imp| {
+            let text = format!(
+                "undefined reference to `{}`: a freestanding image has no C library",
+                imp.real_symbol
+            );
+            Diagnostic::new(Code::UNDEFINED_SYMBOL, Level::Error, None, text)
+        })
+        .collect();
+    if undefined.is_empty() {
+        Ok(())
+    } else {
+        Err(C5Error::Compile(undefined))
+    }
 }
 
 impl<'a> ElfImageWriter<'a> {
@@ -5203,7 +5232,10 @@ mod tests {
             assert!(prologue > 0, "{machine:?}: the adapter precedes the code");
             assert_eq!(entry, text_addr, "{machine:?}: entry at the adapter");
 
-            let b = shaped(|b| b.exec_form = ExecForm::Freestanding);
+            let b = shaped(|b| {
+                b.exec_form = ExecForm::Freestanding;
+                b.imports.dylibs[0].path = "libfoo.so".into();
+            });
             let w = ElfImageWriter::new(&program, &b, machine).unwrap();
             assert!(
                 matches!(w.entry, Entry::Program),
@@ -5223,6 +5255,7 @@ mod tests {
     fn freestanding_image_with_an_import_keeps_the_loader_tables() {
         let mut b = tiny_build();
         b.exec_form = ExecForm::Freestanding;
+        b.imports.dylibs[0].path = "libfoo.so".into();
         b.data = vec![0; 16];
         b.data_relocs.push(crate::c5::program::DataReloc {
             data_offset: 0,
@@ -5245,6 +5278,23 @@ mod tests {
         let (_, _, data_addr, _, _) = find_section(&bytes, ".data").expect(".data");
         let slot = section_file_off(&bytes, ".data").expect(".data") as usize;
         assert_eq!(read_u64(&bytes, slot), data_addr + 8, "baked pointer");
+    }
+
+    /// A freestanding executable has no C library: a name it would import
+    /// from one is undefined, where a hosted image takes the import.
+    #[test]
+    fn a_freestanding_image_refuses_a_c_library_import() {
+        for machine in [Machine::Aarch64, Machine::X86_64] {
+            let mut b = tiny_build();
+            b.exec_form = ExecForm::Freestanding;
+            let e = write(&tiny_program(), &b, machine).unwrap_err().to_string();
+            assert!(
+                e.contains("undefined reference to `exit`: a freestanding image has no C library"),
+                "{machine:?}: {e}"
+            );
+            b.exec_form = ExecForm::Placed;
+            assert!(write(&tiny_program(), &b, machine).is_ok(), "{machine:?}");
+        }
     }
 
     /// A shared library's thread-local is published `STT_TLS`, and its GOT

@@ -64,7 +64,11 @@ the entry: `__c5_entry` by default, or the name `#pragma entrypoint` or
 (`ET_EXEC`) in two `PT_LOAD` segments, read-execute and read-write, as `ld`
 lays out a static executable. It has no interpreter and no dynamic section
 unless it calls a shared-library function. Then it has both, and badc warns
-(`-Wfreestanding-import`). `-ffreestanding` is a compile option only: it sets
+(`-Wfreestanding-import`). It has no C library (C17 5.1.2.1): a call of a
+name only the target's C library defines is an undefined reference, as it is
+in an EFI image and, for a name ntoskrnl.exe does not export, in a driver.
+Calls the compiler emits itself, such as `memcpy` or `memset`, are the
+program's to define. `-ffreestanding` is a compile option only: it sets
 `__STDC_HOSTED__` to 0 and implies `-fno-builtin`.
 
 An EFI image is a PE image with an EFI subsystem; see
@@ -565,10 +569,10 @@ any case and with `-` for `_`:
 | `windows` (`gui`)         | 2, `WINDOWS_GUI` | GUI program; the default for a program that defines `WinMain` or `wWinMain`, as link.exe infers |
 | `native` (`nt`)           | 1, `NATIVE` | NT-native user-mode program; C runtime from `ntdll.dll` |
 | `driver`                  | 1, `NATIVE` | kernel-mode driver, as `link.exe /DRIVER` builds one: sections not paged; C runtime from `ntoskrnl.exe` |
-| `efi_application`         | 10 | EFI application |
-| `efi_boot_service_driver` | 11 | EFI boot-service driver |
-| `efi_runtime_driver`      | 12 | EFI runtime driver |
-| `efi_rom`                 | 13 | EFI ROM image |
+| `efi_application`         | 10 | EFI application; no C runtime |
+| `efi_boot_service_driver` | 11 | EFI boot-service driver; no C runtime |
+| `efi_runtime_driver`      | 12 | EFI runtime driver; no C runtime |
+| `efi_rom`                 | 13 | EFI ROM image; no C runtime |
 
 `-mwindows` and `-mconsole` select `windows` and `console`.
 A non-PE target ignores the pragma, so the same source builds for every OS.

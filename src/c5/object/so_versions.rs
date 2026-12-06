@@ -51,6 +51,17 @@ pub fn manifest_version(machine: Machine, soname: &str, symbol: &str) -> Option<
     Some(table[at].2).filter(|v| !v.is_empty())
 }
 
+/// Whether `soname` is one of the libraries the target's C library manifest
+/// describes: what the bundled headers bind the C library's names to.
+pub fn describes_library(machine: Machine, soname: &str) -> bool {
+    let table = match machine {
+        Machine::X86_64 => manifest::X86_64,
+        Machine::Aarch64 => manifest::AARCH64,
+    };
+    let at = table.partition_point(|(s, ..)| *s < soname);
+    table.get(at).is_some_and(|(s, ..)| *s == soname)
+}
+
 const VERSYM_HIDDEN: u16 = 0x8000;
 const VERSYM_VERSION: u16 = 0x7fff;
 const VERDEF_SIZE: usize = 20;

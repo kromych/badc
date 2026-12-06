@@ -1662,7 +1662,6 @@ fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
         });
         emit_link_warnings(cli, looked_up);
     }
-    warn_freestanding_imports(cli, &merged);
     let (exec_stack, stack_warning) = badc::resolve_exec_stack(
         cli.link.z.exec_stack(),
         merged.exec_stack_input.as_deref(),
@@ -1743,6 +1742,8 @@ fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
             std::process::exit(1);
         }
     };
+    // After the write, which refuses what a freestanding image cannot bind.
+    warn_freestanding_imports(cli, &merged);
     let bytes = &linked.image;
     stats.mark("image");
     write_output(out, bytes, cli.target, cli.quiet, true);

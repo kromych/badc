@@ -937,12 +937,6 @@ select optgroup {
   background: var(--accent-soft);
 }
 
-.btn-settings {
-  font-size: 1.25rem;
-  line-height: 1;
-  padding: 0 0.5rem;
-}
-
 /* Settings dialog */
 .settings-group {
   display: flex;
@@ -1323,6 +1317,24 @@ select optgroup {
 .btn-ghost:hover:not(:disabled) {
   color: var(--text);
   border-color: var(--border-strong);
+}
+
+/* An icon-only button: the icon is drawn in the text color at a size of its
+   own, independent of the button's label font size. */
+.btn-settings {
+  padding: 0 0.4375rem;
+}
+
+.btn .icon {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+}
+
+@media (forced-colors: active) {
+  .btn .icon path {
+    fill: ButtonText;
+  }
 }
 
 .btn-sm {

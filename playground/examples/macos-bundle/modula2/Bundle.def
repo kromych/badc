@@ -1,0 +1,8 @@
+(* macOS AArch64 Loadable Bundle (.bundle, Mach-O MH_BUNDLE for dlopen):
+   the procedures tagged ["C"] are exported under their own names. *)
+DEFINITION MODULE Bundle;
+
+PROCEDURE ["C"] bundle_api_version(): CARDINAL;
+PROCEDURE ["C"] bundle_transform(x, scale: LONGINT): LONGINT;
+
+END Bundle.

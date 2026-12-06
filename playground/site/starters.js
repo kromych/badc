@@ -585,15 +585,6 @@ int main(void) {
     source: getStarter("freestanding", "linux-x64"),
   },
   {
-    id: "macos-bundle",
-    name: "macOS Loadable Bundle (.bundle)",
-    target: "macos-aarch64",
-    mode: "build",
-    binaryKind: "macos-bundle",
-    flags: "-O -Wall",
-    source: getStarter("macos-bundle", "macos-aarch64"),
-  },
-  {
     id: "modula2-modules",
     name: "Modula-2 Modules (Main.mod + Stack.def + Stack.mod)",
     target: "linux-x64",

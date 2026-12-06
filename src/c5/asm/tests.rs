@@ -115,6 +115,43 @@ fn an_exported_constant_assignment_defines_an_absolute_symbol() {
     assert!(len.global);
 }
 
+/// `.set name, . - label` over one section's locations is a constant, so it
+/// defines an absolute symbol of that value, global under `.globl` and
+/// local otherwise, as a constant assignment does.
+#[test]
+fn a_location_difference_assignment_defines_an_absolute_symbol() {
+    let text = ".section .text.x,\"ax\"\nf: .byte 1, 2, 3\n.globl sz\n.set sz, . - f\n\
+                .set lsz, . - f + 1\n";
+    let prepared = prepare_file_asm_text(text, AsmComments::X86)
+        .checked()
+        .unwrap();
+    let blocks = extract_file_scope_asm_sections(&prepared, false).unwrap();
+    let mut sink = AsmSectionSink::default();
+    materialize_asm_sections(
+        &blocks,
+        &AsmOperandResolver::NONE,
+        &|_| None,
+        &|_| None,
+        false,
+        &mut sink,
+    )
+    .unwrap();
+    let s = (sink.sections().iter())
+        .find(|s| s.name == ".text.x")
+        .expect("section built");
+    let label = |n: &str| {
+        s.labels
+            .iter()
+            .find(|l| l.name == n)
+            .expect("symbol defined")
+    };
+    assert_eq!((label("sz").absolute, label("sz").global), (Some(3), true));
+    assert_eq!(
+        (label("lsz").absolute, label("lsz").global),
+        (Some(4), false)
+    );
+}
+
 #[test]
 fn value_is_an_x86_two_byte_element() {
     // `.value` is x86's alone, a `.word` there; on AArch64 it is an unknown

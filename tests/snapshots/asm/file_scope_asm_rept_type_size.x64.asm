@@ -65,7 +65,7 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	popq	%r11
                	retq
-               	leaq	<rip>, %rdi
+               	leaq	<rip>, %rdi # <addr>
                	movb	$0x0, %al
                	callq	<addr>
                	movl	$0x2a, %eax

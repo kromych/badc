@@ -2319,6 +2319,32 @@ fn lay_rept(
     Ok(())
 }
 
+/// Define `name` as an absolute symbol of `value` in `sec`, section
+/// `sec_idx`, replacing an earlier definition of the name there.
+fn define_absolute(
+    sec: &mut AsmSection,
+    sec_idx: usize,
+    label_slots: &mut AsmLabelSlots,
+    name: &str,
+    value: i64,
+) {
+    match (label_slots.find(sec, sec_idx, name, 0)).map(|i| &mut sec.labels[i]) {
+        Some(l) => {
+            l.offset = 0;
+            l.absolute = Some(value);
+        }
+        None => label_slots.push(
+            sec,
+            sec_idx,
+            AsmSectionLabel {
+                name: alloc::string::String::from(name),
+                absolute: Some(value),
+                ..Default::default()
+            },
+        ),
+    }
+}
+
 /// Define label `name` at the end of `sec`, section `sec_idx`, whose first
 /// `counted` labels earlier calls published, and record it in `defined`.
 fn define_label(
@@ -2864,28 +2890,20 @@ pub(crate) fn materialize_asm_sections(
                         addend: *addend,
                     }),
                     // `.set name, sym` is a unit-level alias; a `.set` over
-                    // section-local locations was valued during measurement.
+                    // section-local locations was valued during measurement,
+                    // and one valued to a constant (a difference of
+                    // locations) defines an absolute symbol as a constant
+                    // assignment does.
                     AsmSectionItem::SymSet { .. } => {}
-                    AsmSectionItem::SetExpr { .. } => {}
+                    AsmSectionItem::SetExpr { name, .. } => {
+                        if let Some(value) = measured.symbol(name) {
+                            define_absolute(sec, sec_idx, label_slots, name, value);
+                        }
+                    }
                     // `.set name, <constant>` defines an absolute symbol. A
                     // later assignment to the same name wins.
                     AsmSectionItem::AbsSet { name, value } => {
-                        match (label_slots.find(sec, sec_idx, name, 0)).map(|i| &mut sec.labels[i])
-                        {
-                            Some(l) => {
-                                l.offset = 0;
-                                l.absolute = Some(*value);
-                            }
-                            None => label_slots.push(
-                                sec,
-                                sec_idx,
-                                AsmSectionLabel {
-                                    name: name.clone(),
-                                    absolute: Some(*value),
-                                    ..Default::default()
-                                },
-                            ),
-                        }
+                        define_absolute(sec, sec_idx, label_slots, name, *value)
                     }
                     // A section label is local unless `.globl` marked it; record a
                     // pending entry so the definition below keeps that binding.

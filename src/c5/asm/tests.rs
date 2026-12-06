@@ -2279,6 +2279,19 @@ fn asm_macro_malformed_forms_are_rejected() {
     );
 }
 
+/// A function body's `.double` / `.float` fold to the integer directive of
+/// their IEEE 754 encoding, which every backend lays as data; a macro
+/// body's do as well.
+#[test]
+fn floating_point_data_directives_fold_to_their_encoding() {
+    let none = |_: &str| None;
+    let text = ".double 0.01, -0.0\n.macro k\n.float 1.5\n.endm\nk\n.single 0.1\n";
+    assert_eq!(
+        expanded_text(text, 4, &none).unwrap().as_deref(),
+        Some(".quad 0x3f847ae147ae147b, 0x8000000000000000\n.long 0x3fc00000\n.long 0x3dcccccd\n")
+    );
+}
+
 #[test]
 fn asm_macro_spaced_qualifiers_bind() {
     // A formal's `=` / `:` separator is its own token, so whitespace may

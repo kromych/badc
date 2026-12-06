@@ -711,31 +711,6 @@ uint32_t fnv1a_32(const uint8_t *data, size_t len) {
     ],
   },
   {
-    id: "track-pointers",
-    name: "Use-After-Free (--track-pointers)",
-    target: "linux-x64",
-    // The run stops at the access after free, which is what it shows.
-    expectError: "use-after-free",
-    mode: "run",
-    binaryKind: "exe",
-    flags: "--track-pointers -Wall",
-    source: `#include <stdio.h>
-#include <stdlib.h>
-
-int main(void) {
-    int *buf = (int *)malloc(4 * sizeof(int));
-    if (!buf) return 1;
-    buf[0] = 42;
-    printf("before free: buf[0] = %d\\n", buf[0]);
-    free(buf);
-
-    /* With --track-pointers, the SSA interpreter stops here: */
-    printf("after free:  buf[0] = %d\\n", buf[0]);
-    return 0;
-}
-`,
-  },
-  {
     id: "inline-asm",
     name: "Inline Assembly (x86-64 / AArch64)",
     target: "linux-x64",

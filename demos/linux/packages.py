@@ -2516,10 +2516,12 @@ def install_cmd(arch, packages: list[Path], extra: str = "") -> str:
     compiler between them. Without it, installing into an image that already
     holds that NVR is a no-op: the guest boots the kernel already there, and
     every probe then reports on a binary that is not the one under test.
-    `dpkg -i` reinstalls an identical version already.
+    `dpkg -i` reinstalls an identical version already. `binrpm-pkg` signs
+    nothing, and RPM 6's default verification level refuses an unsigned
+    package; `--nosignature` keeps the digest checks.
     """
     tool = ("dpkg -i" if arch["pkg"] == "deb"
-            else "rpm -ivh --oldpackage --replacepkgs")
+            else "rpm -ivh --oldpackage --replacepkgs --nosignature")
     names = " ".join(shlex.quote(p.name) for p in packages)
     return " ".join(filter(None, (tool, extra, names)))
 
@@ -3769,9 +3771,11 @@ def _self_test() -> int:
     assert install_cmd(deb, [Path("/o/linux-image_1_amd64.deb")]) == (
         "dpkg -i linux-image_1_amd64.deb")
     assert install_cmd(rpm, [Path("/o/kernel-1.rpm"), Path("/o/kernel-c.rpm")]) == (
-        "rpm -ivh --oldpackage --replacepkgs kernel-1.rpm kernel-c.rpm")
+        "rpm -ivh --oldpackage --replacepkgs --nosignature kernel-1.rpm "
+        "kernel-c.rpm")
     assert install_cmd(rpm, [Path("/o/kernel-1.rpm")], "--nodeps") == (
-        "rpm -ivh --oldpackage --replacepkgs --nodeps kernel-1.rpm")
+        "rpm -ivh --oldpackage --replacepkgs --nosignature --nodeps "
+        "kernel-1.rpm")
     assert kernel_build_id("Linux version 7.1.10 (u@h) (badc 0.4.0) "
                            "#2 SMP PREEMPT_DYNAMIC Sun Aug 30 19:03:17 PDT 2026"
                            ) == "#2 SMP PREEMPT_DYNAMIC Sun Aug 30 19:03:17 PDT 2026"

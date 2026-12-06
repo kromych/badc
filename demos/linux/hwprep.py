@@ -527,7 +527,8 @@ class Prep:
         before = {v for v, _ in self.kernels()}
         default_before = self.default_kernel()
         if pkg.endswith(".rpm"):
-            cmd = ["rpm", "-ivh", "--oldpackage", pkg]
+            # kbuild's packages are unsigned; RPM 6 refuses those by default.
+            cmd = ["rpm", "-ivh", "--oldpackage", "--nosignature", pkg]
         elif pkg.endswith(".deb"):
             cmd = ["dpkg", "-i", pkg]
         else:

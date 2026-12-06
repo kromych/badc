@@ -1813,10 +1813,14 @@ impl<'a> ElfImageWriter<'a> {
     /// imports.
     fn build_dynamic_tables(&mut self) {
         let build = self.build;
+        // A freestanding executable takes the loader only for what it binds;
+        // with no loader its exports have no reader, as in a static link.
+        let exports_need_loader =
+            !self.exports.is_empty() && build.exec_form != ExecForm::Freestanding;
         self.loader_tables = self.emit_dyn
             || self.n_imports > 0
             || !build.copy_relocs.is_empty()
-            || !self.exports.is_empty();
+            || exports_need_loader;
         if !self.loader_tables {
             return;
         }
@@ -5100,6 +5104,42 @@ mod tests {
             assert_eq!(eh.e_entry, text_addr + 4, "{machine:?}: entry");
             for name in [".interp", ".dynsym", ".rela.dyn", ".dynamic", ".got"] {
                 assert!(find_section(&bytes, name).is_none(), "{machine:?}: {name}");
+            }
+        }
+    }
+
+    /// A freestanding executable's export has no reader without the loader,
+    /// so it alone leaves the image static, as a static link does; a hosted
+    /// placed image publishes it in `.dynsym`.
+    #[test]
+    fn a_freestanding_export_leaves_the_image_static() {
+        for (machine, target) in [
+            (Machine::Aarch64, super::super::Target::LinuxAarch64),
+            (Machine::X86_64, super::super::Target::LinuxX64),
+        ] {
+            for (form, loader) in [(ExecForm::Freestanding, false), (ExecForm::Placed, true)] {
+                let mut b = tiny_build();
+                b.abi = target.abi();
+                b.exec_form = form;
+                b.imports.imports.clear();
+                b.imports.dylibs.clear();
+                b.func_names = vec![String::from("_start")];
+                b.func_ent_pcs = vec![0];
+                b.pc_to_native = vec![0].into();
+                b.exports.push(crate::c5::program::ExportedFunction {
+                    name: String::from("_start"),
+                    ent_pc: 0,
+                });
+                let bytes = write(&tiny_program(), &b, machine).unwrap().image;
+                for p_type in [PT_INTERP, PT_DYNAMIC] {
+                    assert_eq!(
+                        find_phdr(&bytes, p_type).is_some(),
+                        loader,
+                        "{machine:?} {form:?}: program header {p_type:#x}"
+                    );
+                }
+                let dynsym = find_section(&bytes, ".dynsym").is_some();
+                assert_eq!(dynsym, loader, "{machine:?} {form:?}: .dynsym");
             }
         }
     }

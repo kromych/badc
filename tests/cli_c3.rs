@@ -1588,3 +1588,44 @@ fn int main() { return (int)f(1, 2, 3, 4, 5); }
         assert!(!body.contains(reg), "{reg} read after the syscall:\n{text}");
     }
 }
+
+/// `@export` publishes a symbol to other units; a freestanding executable
+/// with nothing to bind stays static, its export or not.
+#[test]
+fn c3_freestanding_export_leaves_the_image_static() {
+    let dir = TempDir::new("badc-cli-c3-freestanding-export");
+    let src = dir.join("fs.c3");
+    std::fs::write(
+        &src,
+        "module fs;\n\
+         fn void sys_exit(long code) { asm { movq $rax, 60; movq $rdi, code; syscall; } }\n\
+         fn void start() @export(\"_start\") { sys_exit(7); }\n",
+    )
+    .unwrap();
+    let image = dir.join("fs");
+    let out = badc()
+        .args(["--target", "linux-x64", "--freestanding", "--entry=_start"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let elf = std::fs::read(&image).unwrap();
+    let u64at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap()) as usize;
+    let u16at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap()) as usize;
+    let p_types: Vec<u32> = (0..u16at(56))
+        .map(|i| u32::from_le_bytes(elf[u64at(32) + i * 56..][..4].try_into().unwrap()))
+        .collect();
+    const PT_DYNAMIC: u32 = 2;
+    const PT_INTERP: u32 = 3;
+    assert_eq!(u16at(16), 2, "ET_EXEC");
+    assert!(
+        !p_types.contains(&PT_INTERP) && !p_types.contains(&PT_DYNAMIC),
+        "{p_types:x?}"
+    );
+}

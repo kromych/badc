@@ -1609,10 +1609,7 @@ impl Parser {
                 || name.starts_with("-fdiagnostics-")
                 || name.starts_with("-fno-diagnostics-") =>
             {
-                not_applied(
-                    Code::UNUSED_COMMAND_LINE_ARGUMENT,
-                    "badc lays out each diagnostic one way",
-                )
+                None
             }
             _ => return Ok(false),
         };
@@ -3649,9 +3646,10 @@ impl Parser {
     /// and each `-m<ext>` / `-mno-<ext>` adds or removes on top in order.
     /// `-mtune=` changes nothing. An extension outside
     /// [`badc::X86Features`] is refused when enabled. x86-64 code assumes
-    /// x86-64-v3, so a CPU without it is refused, and so is `-mno-<ext>`
-    /// of an extension of it the code generator emits, unless `-mno-sse`
-    /// keeps the code off the vector registers it uses. `-mno-sse` and
+    /// x86-64-v3: a CPU without it is not applied, an unsupported option
+    /// `-Wno-error=` lowers, and `-mno-<ext>` of an extension of it the code
+    /// generator emits is refused, unless `-mno-sse` keeps the code off the
+    /// vector registers it uses. `-mno-sse` and
     /// `-mgeneral-regs-only` withdraw the extensions that need SSE; `-msse`,
     /// `-msse2` and an extension that needs SSE bring the registers back, in
     /// command-line order.
@@ -3659,26 +3657,25 @@ impl Parser {
         if self.isa_args.is_empty() || !target.is_x86_64() {
             return Ok(());
         }
-        // `-m16` / `-m32` assemble; the CPU and the conventions these
-        // options name apply to C, which badc compiles to 64-bit code only.
+        // `-m16` / `-m32` units are assembly, which these options name the
+        // CPU and conventions of; the assembler encodes each instruction as
+        // written, so they change nothing.
         if self.codegen.code_mode_flag.is_some() {
-            let unused = self.isa_args.iter().map(|arg| {
-                let text = format!("`{arg}` selects nothing: badc compiles no 32-bit C");
-                (badc::diag::Code::UNUSED_COMMAND_LINE_ARGUMENT, text)
-            });
-            self.unapplied.extend(unused.collect::<Vec<_>>());
             return Ok(());
         }
         let mut features = badc::X86Features::NONE;
         let mut no_fp = false;
         for arg in self.isa_args.iter().rev() {
             if let Some(cpu) = arg.strip_prefix("-march=") {
-                features = march(cpu)?;
-                if !features.covers_baseline() {
-                    return Err(ParseError::diag(format!(
-                        "badc: error: `{arg}`: x86-64 code assumes x86-64-v3, which the \
-                         CPU lacks"
-                    )));
+                let named = march(cpu)?;
+                if named.covers_baseline() {
+                    features = named;
+                } else {
+                    let text = format!(
+                        "`{arg}` is not applied: x86-64 code assumes x86-64-v3, which the CPU lacks"
+                    );
+                    self.unapplied
+                        .push((badc::diag::Code::UNSUPPORTED_OPTION, text));
                 }
                 break;
             }
@@ -4467,7 +4464,10 @@ mod tests {
             "-fdiagnostics-format=text",
             "-fdiagnostics-urls=never",
         ] {
-            assert!(parse(&[flag, "-c", "a.c"]).diagnostics.is_empty(), "{flag}");
+            assert!(
+                parse(&["-Wall", flag, "-c", "a.c"]).diagnostics.is_empty(),
+                "{flag}"
+            );
         }
         let (message, status) = reject(&["-fdiagnostics-format=json", "-c", "a.c"]);
         assert!(
@@ -5422,12 +5422,33 @@ mod tests {
         assert!(features(&["-march=znver4"]).avx512bw());
         assert!(!features(&["-march=znver4", "-mno-avx512f"]).avx512bw());
         assert!(!features(&["-march=alderlake"]).avx512f());
-        // x86-64 code assumes x86-64-v3: a CPU below it, and the removal of
-        // an extension of it the code generator emits, are refused.
-        assert_eq!(
-            reject(&[X64, "-march=haswell", "-march=nehalem", "-c", "a.c"]).0,
-            "badc: error: `-march=nehalem`: x86-64 code assumes x86-64-v3, which the CPU lacks"
+        // x86-64 code assumes x86-64-v3: a CPU below it is not applied, an
+        // unsupported option, which `-Wno-error=` lowers to a warning with the
+        // extensions left as if no `-march=` were given, as the kernel's
+        // `-march=x86-64` is; the removal of an extension of it the code
+        // generator emits is refused.
+        let (message, status) = reject(&[X64, "-march=haswell", "-march=nehalem", "-c", "a.c"]);
+        assert!(
+            status == 1
+                && message.contains(
+                    "`-march=nehalem` is not applied: x86-64 code assumes x86-64-v3, which the \
+                     CPU lacks [B7007] [-Wunsupported-option]"
+                ),
+            "{message}"
         );
+        // A `-m16` / `-m32` unit is assembly, which these options name the
+        // CPU of; they change nothing, and `-Wall -Werror` finds nothing.
+        let real_mode = &[X64, "-Wall", "-Werror", "-m16", "-march=i386", "-c", "a.S"];
+        assert!(parse(real_mode).diagnostics.is_empty());
+        let lowered = &[
+            X64,
+            "-march=x86-64",
+            "-Wno-error=unsupported-option",
+            "-c",
+            "a.c",
+        ];
+        assert_eq!(features(lowered), badc::X86Features::NONE);
+        assert!(parse(lowered).diagnostics[0].contains("warning: `-march=x86-64` is not applied"));
         for arg in ["-mno-avx", "-mno-bmi2"] {
             assert_eq!(
                 reject(&[X64, arg, "-c", "a.c"]).0,

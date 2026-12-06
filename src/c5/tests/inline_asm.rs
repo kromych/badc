@@ -1222,8 +1222,13 @@ fn x86_constant_operand_prints_into_the_mnemonic() {
          : \"i\"(2 * sizeof(long)), \"b\"(n1), \"c\"(n2)); return ret; } \
          int main(void) { return 0; }";
     let bytes = x64_image(src, false);
+    // REX.W, and REX.B where the address register is r8-r15.
     assert!(
-        has_encoding(&bytes, &[0xF0, 0x48, 0x0F, 0xC7, 0x08], Some((4, 0xF8))),
+        [0x48, 0x49].iter().any(|&rex| has_encoding(
+            &bytes,
+            &[0xF0, rex, 0x0F, 0xC7, 0x08],
+            Some((4, 0xF8))
+        )),
         "lock cmpxchg16b (%r)"
     );
 }

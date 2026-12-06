@@ -142,6 +142,31 @@ pub(crate) fn report_diagnostics(
     Ok(())
 }
 
+/// Print `diagnostics` to stderr now, as [`report_diagnostics`] records
+/// them, and report whether none is at the error level.
+#[cfg(feature = "hare")]
+pub(crate) fn eprint_diagnostics(diagnostics: &[badc::diag::Diagnostic]) -> Result<(), ()> {
+    let mut log = TuLog::default();
+    let ok = report_diagnostics(&mut log, color_diagnostics(), diagnostics);
+    log.flush();
+    ok
+}
+
+/// Report each `-W` spelling that turns on a gcc or clang warning badc
+/// does not implement.
+pub(crate) fn report_unimplemented_warnings(sink: &mut badc::diag::Sink, spellings: &[String]) {
+    for spelling in spellings {
+        sink.emit(
+            badc::diag::Code::UNIMPLEMENTED_WARNING_OPTION,
+            None,
+            format!(
+                "`{spelling}` names a gcc or clang warning badc does not implement; \
+                 it has no effect"
+            ),
+        );
+    }
+}
+
 /// Per-translation-unit diagnostic buffer. Under `--jobs` workers
 /// finish out of order, so each records its `info:` / warning / error
 /// lines here and the driver replays them in source order: stderr stays

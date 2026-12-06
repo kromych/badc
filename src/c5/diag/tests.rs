@@ -528,6 +528,7 @@ fn the_named_codes_match_their_rows() {
         (Code::FRAME_LARGER_THAN, "frame-larger-than"),
         (Code::ATTRIBUTE_ERROR, "attribute-error"),
         (Code::ATTRIBUTE_WARNING, "attribute-warning"),
+        (Code::MATCH_NOT_EXHAUSTIVE, "match-not-exhaustive"),
         (Code::ASM_SYNTAX, "asm-syntax"),
         (Code::ASSEMBLER, "assembler"),
         (

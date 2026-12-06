@@ -854,3 +854,112 @@ fn a_filled_constant_array_stores_its_written_elements() {
     assert_eq!(stored("G"), Some((1, 1000)));
     assert!(td.contains("[1, 7...]"), "{td}");
 }
+
+/// The cases of a match, or its default case, cover every type of the
+/// matching expression (Hare specification 6.7.46.8): each member of a tagged
+/// union, and within a member that is itself a tagged union each of its
+/// members, or `null` and the non-null pointer of a nullable pointer. A match
+/// that leaves one is reported as `match-not-exhaustive`, a warning unless
+/// the options lower or raise it; the value reaches the abort of 6.7.46.9.
+#[test]
+fn a_match_that_leaves_a_type_unselected_is_reported() {
+    use crate::diag::{Code, Level};
+    let types = "type foo = void;\ntype bar = void;\ntype foobar = (foo | bar);\n\
+                 type nested = (foobar | int);\ntype deep = (nested | str);\n\
+                 type signed = (i8 | int);\ntype unsigned = (u8 | uint);\n\
+                 type integer = (...signed | ...unsigned);\n";
+    let check_with = |body: &str, option: Option<&str>| {
+        let src = format!("{types}fn f{body}\n");
+        let mut opts = CheckOptions::new(Target::LinuxX64);
+        if let Some(option) = option {
+            opts.diag.apply_option(option).unwrap();
+        }
+        let (hir, _) = parse_and_check(&[("m.ha", &src)], opts).unwrap_or_else(|e| panic!("{e}"));
+        hir.warnings
+    };
+    let check = |body: &str| check_with(body, None);
+    for (body, missing) in [
+        (
+            "(p: nullable *int) int = { match (p) { case null => return 0; }; return 1; };",
+            "*int",
+        ),
+        (
+            "(p: nullable *int) void = match (p) { case let q: *int => _ = q; };",
+            "null",
+        ),
+        (
+            "(x: (int | str | void)) void = match (x) { case int => void; case str => void; };",
+            "void",
+        ),
+        (
+            "(x: nested) void = match (x) { case int => void; case foo => void; };",
+            "bar",
+        ),
+        (
+            "(x: deep) void = match (x) { case str => void; case int => void; case bar => void; };",
+            "foo",
+        ),
+        (
+            "(x: deep) void = match (x) { case nested => void; };",
+            "str",
+        ),
+        (
+            "(x: integer) void = match (x) { case signed => void; case u8 => void; };",
+            "uint",
+        ),
+        (
+            "(x: *(int | f64 | void)) void = match (x) { case void => void; case *int => void; };",
+            "*f64",
+        ),
+        (
+            "(x: *(int | f64 | void)) void = match (x) { case *(int | f64) => void; };",
+            "void",
+        ),
+        (
+            "(x: nullable *(int | void)) void = match (x) { case *(int | void) => void; };",
+            "null",
+        ),
+        (
+            "(x: (void | !void)) void = match (x) { case void => void; };",
+            "!void",
+        ),
+    ] {
+        let want = format!("match expression is not exhaustive: no case for '{missing}'");
+        for (option, level) in [
+            (None, Level::Warning),
+            (Some("-Werror=match-not-exhaustive"), Level::Error),
+        ] {
+            let got = check_with(body, option);
+            assert!(
+                got.len() == 1
+                    && got[0].code == Code::MATCH_NOT_EXHAUSTIVE
+                    && got[0].level == level
+                    && got[0].text == want
+                    && got[0]
+                        .loc
+                        .as_ref()
+                        .is_some_and(|l| l.file == "m.ha" && l.line == 9),
+                "{body} {option:?}: {got:?}"
+            );
+        }
+        let silenced = check_with(body, Some("-Wno-match-not-exhaustive"));
+        assert!(silenced.is_empty(), "{body}: {silenced:?}");
+    }
+    for body in [
+        "(p: nullable *int) void = match (p) { case null => void; case let q: *int => _ = q; };",
+        "(p: nullable *int) void = match (p) { case null => void; case => void; };",
+        "(x: (int | void)) void = match (x) { case => void; };",
+        "(x: nested) void = match (x) { case int => void; case foo => void; case bar => void; };",
+        "(x: nested) void = match (x) { case int => void; case foo => void; case foobar => void; };",
+        "(x: nested) void = match (x) { case let z: (foo | bar) => _ = z; case int => void; };",
+        "(x: deep) void = match (x) { case str => void; case int => void; case foobar => void; };",
+        "(x: integer) void = match (x) { case signed => void; case unsigned => void; };",
+        "(x: *(int | f64 | void)) void = match (x) { case void => void; case *(int | f64) => void; };",
+        "(x: *(int | f64 | void)) void = match (x) { case *(int | f64 | void) => void; };",
+        "(x: nullable *(int | void)) void = match (x) { case null => void; case *(int | void) => void; };",
+        "(x: (void | !void)) void = match (x) { case void => void; case !void => void; };",
+    ] {
+        let got = check(body);
+        assert!(got.is_empty(), "{body}: {got:?}");
+    }
+}

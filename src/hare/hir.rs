@@ -457,4 +457,6 @@ pub struct HirUnit {
     pub funcs: Vec<HirFunc>,
     pub main_sym: Option<SymId>,
     pub imports: Vec<Ident>,
+    /// The cataloged diagnostics the checker reported, at the levels the options resolved.
+    pub warnings: Vec<crate::diag::Diagnostic>,
 }

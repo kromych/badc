@@ -151,7 +151,11 @@ fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<P
     m2::compile_parsed_modules(&defs, &impls, mains.first(), opts).map_err(report)
 }
 
-fn compile_hare(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+fn compile_hare(
+    unit: &ProjectFile,
+    target: Target,
+    diag: &badc::diag::Config,
+) -> Result<Program, C5Error> {
     use badc::hare::{self, ErrorKind, HareError};
     let sources: Vec<(&str, &str)> = (unit.group.iter())
         .map(|(n, s)| (n.as_str(), s.as_str()))
@@ -160,6 +164,7 @@ fn compile_hare(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> 
     let mut opts = hare::CheckOptions::new(target);
     opts.emit_native_init_funcs = true;
     opts.runtime_fallback = true;
+    opts.diag = diag.clone();
     let diag = |e: &HareError| {
         let code = match e.kind {
             ErrorKind::Lex => Code::INVALID_TOKEN,
@@ -272,7 +277,7 @@ pub fn compile_unit(
             Compiler::assemble(&preprocessed, target, copts)
         }
         UnitKind::Modula2 => compile_modula2(file, target, hosted),
-        UnitKind::Hare => compile_hare(file, target),
+        UnitKind::Hare => compile_hare(file, target, &copts.diag),
         UnitKind::C3 => compile_c3(file, target),
         UnitKind::HeaderOrData => Err(C5Error::Runtime(format!(
             "`{}` is not a compilable translation unit",

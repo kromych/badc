@@ -979,6 +979,20 @@ impl Checker {
             });
         }
         let sc = self.pop_scope();
+        let case_types: Vec<TypeId> = seen_case_tys.into_iter().collect();
+        let code = crate::diag::Code::MATCH_NOT_EXHAUSTIVE;
+        if !has_default
+            && self.diag.may_emit(code)
+            && let Some(missing) = self.match_uncovered(hval.ty, &case_types)
+        {
+            let text = format!(
+                "match expression is not exhaustive: no case for '{}'",
+                self.types.format_type(missing)
+            );
+            let file = self.source_files.get(loc.file).cloned().unwrap_or_default();
+            let at = crate::diag::Loc::new(file, loc.line);
+            self.diag.emit(code, Some(at), text);
+        }
         let mut all_tys = sc.result_types;
         all_tys.extend(case_tys);
         let ty = self.merge_result_types(&all_tys, hint, loc)?;
@@ -991,6 +1005,32 @@ impl Checker {
                 cases: hcases,
             },
         })
+    }
+
+    /// The first type of the matching expression's type `ty` that none of
+    /// `cases` selects: a tagged union member, `null`, or the non-null pointer.
+    fn match_uncovered(&mut self, ty: TypeId, cases: &[TypeId]) -> Option<TypeId> {
+        let TyKind::Pointer { nullable, referent } = self.types.get(self.types.dealias(ty)).kind
+        else {
+            return self.types.tagged_uncovered(ty, cases);
+        };
+        let is_null = |t| self.types.dealias(t) == TypeId::NULL;
+        if nullable && !cases.iter().any(|&c| is_null(c)) {
+            return Some(TypeId::NULL);
+        }
+        let wants: Vec<TypeId> = (cases.iter().filter(|&&c| !is_null(c)))
+            .map(|&c| self.types.pointer_case_referent(c))
+            .collect();
+        let TyKind::Tagged(_) = self.types.get(self.types.dealias(referent)).kind else {
+            return wants
+                .is_empty()
+                .then(|| self.types.mk_pointer(referent, false));
+        };
+        let missing = self.types.tagged_uncovered(referent, &wants)?;
+        if self.types.size_of(missing) == 0 {
+            return Some(missing);
+        }
+        Some(self.types.mk_pointer(missing, false))
     }
 
     pub(crate) fn check_break_or_yield(

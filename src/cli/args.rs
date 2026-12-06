@@ -848,19 +848,6 @@ fn byte_size(spec: &str) -> Option<u64> {
     number.parse::<u64>().ok()?.checked_mul(scale)
 }
 
-/// What a `-W` option's selector names: a catalog selector, or `None`
-/// for a warning gcc or clang defines that badc does not implement. `arg`
-/// is the option as written, so the rejection quotes what the user typed.
-fn selector(sel: &str, arg: &str) -> Result<Option<badc::diag::Selector>, ParseError> {
-    match badc::diag::Selector::parse(sel) {
-        Some(s) => Ok(Some(s)),
-        None if badc::diag::defined_elsewhere(sel) => Ok(None),
-        None => Err(ParseError::diag(format!(
-            "badc: error: unknown warning option `{arg}`"
-        ))),
-    }
-}
-
 /// Read the argument vector, which is the whole input. Every
 /// diagnostic is returned rather than printed, so the caller decides
 /// what to write and what to exit with.
@@ -1329,28 +1316,23 @@ impl Parser {
         Ok(true)
     }
 
-    /// The `-W` family: `-w`, `-Werror` / `-Wno-error` with or without a
-    /// selector, and `-W<sel>` / `-Wno-<sel>`. A selector is a
-    /// diagnostic's name, one of its aliases, its `B` code, or a group
-    /// (`all`, `extra`, `pedantic`). An unknown selector is refused by
-    /// name, as every other option the driver does not implement is.
-    /// Consulted last, so a family that takes an exact `-W` spelling
-    /// (`-Wa,`, `-Wp,`) keeps it.
+    /// The `-W` family, as [`badc::diag::Config::apply_option`] reads it,
+    /// and the C driver's own spellings: `-pedantic`, `-pedantic-errors`,
+    /// `-fpermissive` and the `-W` options that take an operand. An
+    /// unknown selector is refused by name, as every other option the
+    /// driver does not implement is. Consulted last, so a family that
+    /// takes an exact `-W` spelling (`-Wa,`, `-Wp,`) keeps it.
     fn diagnostic_option(&mut self, arg: &str) -> Result<bool, ParseError> {
-        match arg {
+        use badc::diag::{Level, WarningOption};
+        let effect = match arg {
             // The original spellings of `-Wpedantic` and `-Werror=pedantic`.
-            "-pedantic" => self.diag_level("pedantic", arg, badc::diag::Level::Warning)?,
-            "-pedantic-errors" => self.diag_error("pedantic", arg, true)?,
-            "-w" => self.front.diag.inhibit_warnings(true),
-            "-Werror" => self.front.diag.warnings_as_errors(true),
-            "-Wno-error" => self.front.diag.warnings_as_errors(false),
+            "-pedantic" => self.front.diag.apply_level("pedantic", arg, Level::Warning),
+            "-pedantic-errors" => self.front.diag.apply_error("pedantic", arg, true),
             // The diagnostics that are errors by default for C99 constraint
             // violations become warnings.
-            "-fpermissive" => self.front.diag.permissive(true),
-            "-fno-permissive" => self.front.diag.permissive(false),
-            s if s.starts_with("-Werror=") => self.diag_error(&s["-Werror=".len()..], s, true)?,
-            s if s.starts_with("-Wno-error=") => {
-                self.diag_error(&s["-Wno-error=".len()..], s, false)?
+            "-fpermissive" | "-fno-permissive" => {
+                self.front.diag.permissive(arg == "-fpermissive");
+                Ok(WarningOption::Applied)
             }
             // The bound is the option's operand; the row's level follows
             // the `-W` grammar from there, so a later `-Wno-` still
@@ -1363,10 +1345,10 @@ impl Parser {
                     )));
                 };
                 self.codegen.frame_larger_than = Some(bound);
-                self.front.diag.set_level(
-                    badc::diag::Code::FRAME_LARGER_THAN,
-                    badc::diag::Level::Warning,
-                );
+                self.front
+                    .diag
+                    .set_level(badc::diag::Code::FRAME_LARGER_THAN, Level::Warning);
+                Ok(WarningOption::Applied)
             }
             s if s.starts_with("-Wvla-larger-than=") => {
                 let Some(bound) = byte_size(&s["-Wvla-larger-than=".len()..]) else {
@@ -1376,16 +1358,17 @@ impl Parser {
                     )));
                 };
                 self.front.vla_larger_than = Some(bound);
-                self.front.diag.set_level(
-                    badc::diag::Code::VLA_LARGER_THAN,
-                    badc::diag::Level::Warning,
-                );
+                self.front
+                    .diag
+                    .set_level(badc::diag::Code::VLA_LARGER_THAN, Level::Warning);
+                Ok(WarningOption::Applied)
             }
             s if s == "-Wimplicit-fallthrough"
                 || s == "-Wno-implicit-fallthrough"
                 || s.starts_with("-Wimplicit-fallthrough=") =>
             {
-                self.fallthrough_level(s)?
+                self.fallthrough_level(s)?;
+                Ok(WarningOption::Applied)
             }
             "-Wframe-larger-than" => {
                 return Err(ParseError::diag(
@@ -1393,59 +1376,14 @@ impl Parser {
                      -Wframe-larger-than=<n>",
                 ));
             }
-            s if s.starts_with("-Wno-") => {
-                self.diag_level(&s["-Wno-".len()..], s, badc::diag::Level::Ignore)?
-            }
-            s if s.starts_with("-W") => {
-                self.diag_level(&s["-W".len()..], s, badc::diag::Level::Warning)?
-            }
-            _ => return Ok(false),
+            _ => self.front.diag.apply_option(arg),
+        };
+        match effect.map_err(|e| ParseError::diag(format!("badc: error: {e}")))? {
+            WarningOption::Other => return Ok(false),
+            WarningOption::Unimplemented => self.unimplemented_warnings.push(arg.to_string()),
+            WarningOption::Applied => {}
         }
         Ok(true)
-    }
-
-    /// `-W<sel>` / `-Wno-<sel>`: set the level of one row, or of every
-    /// row a group holds. A `-Wno-` of a name badc never reports holds
-    /// already, and one is taken whatever the name.
-    fn diag_level(
-        &mut self,
-        sel: &str,
-        arg: &str,
-        level: badc::diag::Level,
-    ) -> Result<(), ParseError> {
-        let silenced = level == badc::diag::Level::Ignore;
-        let named = match selector(sel, arg) {
-            Err(_) if silenced => return Ok(()),
-            named => named?,
-        };
-        let Some(named) = named else {
-            if !silenced {
-                self.unimplemented_warnings.push(arg.to_string());
-            }
-            return Ok(());
-        };
-        match named {
-            badc::diag::Selector::Group(g) if level >= badc::diag::Level::Warning => {
-                self.front.diag.enable_group(g);
-            }
-            badc::diag::Selector::Group(g) => {
-                for row in badc::diag::rows().filter(|r| r.groups.contains(g)) {
-                    self.front.diag.set_level(row.code, level);
-                }
-            }
-            sel => {
-                // `-W<sel>` enables a row at its default, so one that is an
-                // error by default stays one.
-                for code in sel.codes() {
-                    let level = match level {
-                        badc::diag::Level::Warning => level.max(code.default_level()),
-                        _ => level,
-                    };
-                    self.front.diag.set_level(code, level);
-                }
-            }
-        }
-        Ok(())
     }
 
     /// gcc's `-Wimplicit-fallthrough[=N]` is one setting, the last level
@@ -1475,29 +1413,6 @@ impl Parser {
             .set_level(badc::diag::Code::IMPLICIT_FALLTHROUGH, on);
         if (1..=4).contains(&level) {
             self.unimplemented_warnings.push(arg.to_string());
-        }
-        Ok(())
-    }
-
-    /// `-Werror=<sel>` / `-Wno-error=<sel>`.
-    fn diag_error(&mut self, sel: &str, arg: &str, on: bool) -> Result<(), ParseError> {
-        let Some(named) = selector(sel, arg)? else {
-            if on {
-                self.unimplemented_warnings.push(arg.to_string());
-            }
-            return Ok(());
-        };
-        match named {
-            badc::diag::Selector::Group(g) => {
-                for row in badc::diag::rows().filter(|r| r.groups.contains(g)) {
-                    self.front.diag.error_for(row.code, on);
-                }
-            }
-            sel => {
-                for code in sel.codes() {
-                    self.front.diag.error_for(code, on);
-                }
-            }
         }
         Ok(())
     }
@@ -3064,16 +2979,7 @@ impl Parser {
     /// other phase boundary.
     fn report_option_requests(&self, mode: Mode) -> Result<Vec<String>, ParseError> {
         let mut sink = badc::diag::Sink::new(self.front.diag.clone(), Default::default());
-        for spelling in &self.unimplemented_warnings {
-            sink.emit(
-                badc::diag::Code::UNIMPLEMENTED_WARNING_OPTION,
-                None,
-                format!(
-                    "`{spelling}` names a gcc or clang warning badc does not implement; \
-                     it has no effect"
-                ),
-            );
-        }
+        super::diag::report_unimplemented_warnings(&mut sink, &self.unimplemented_warnings);
         for (code, text) in &self.unapplied {
             sink.emit(*code, None, text.clone());
         }

@@ -3,10 +3,13 @@
 //! pragmas ask for at one position in the translation unit.
 
 use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::catalog::rows;
 use super::code::{Class, Code, Groups, Level, Status};
+use super::foreign::defined_elsewhere;
 
 /// What a `-W<selector>` names: a group, one diagnostic, or the several
 /// diagnostics a shared spelling names.
@@ -197,6 +200,123 @@ impl Config {
             }
             None => code.default_level(),
         }
+    }
+
+    /// The `-W` family: `-w`, `-Werror` / `-Wno-error` with or without a
+    /// selector, and `-W<sel>` / `-Wno-<sel>`. A selector is a
+    /// diagnostic's name, one of its aliases, its `B` code, or a group
+    /// (`all`, `extra`, `pedantic`). An unknown selector is refused by
+    /// name; the `Err` text quotes `arg` as written.
+    pub fn apply_option(&mut self, arg: &str) -> Result<WarningOption, String> {
+        match arg {
+            "-w" => self.inhibit_warnings(true),
+            "-Werror" => self.warnings_as_errors(true),
+            "-Wno-error" => self.warnings_as_errors(false),
+            _ => {
+                if let Some(sel) = arg.strip_prefix("-Werror=") {
+                    return self.apply_error(sel, arg, true);
+                }
+                if let Some(sel) = arg.strip_prefix("-Wno-error=") {
+                    return self.apply_error(sel, arg, false);
+                }
+                if let Some(sel) = arg.strip_prefix("-Wno-") {
+                    return self.apply_level(sel, arg, Level::Ignore);
+                }
+                if let Some(sel) = arg.strip_prefix("-W") {
+                    return self.apply_level(sel, arg, Level::Warning);
+                }
+                return Ok(WarningOption::Other);
+            }
+        }
+        Ok(WarningOption::Applied)
+    }
+
+    /// `-W<sel>` / `-Wno-<sel>`: set the level of one row, or of every
+    /// row a group holds. A `-Wno-` of a name badc never reports holds
+    /// already, and one is taken whatever the name.
+    pub fn apply_level(
+        &mut self,
+        sel: &str,
+        arg: &str,
+        level: Level,
+    ) -> Result<WarningOption, String> {
+        let silenced = level == Level::Ignore;
+        let named = match selector(sel, arg) {
+            Err(_) if silenced => return Ok(WarningOption::Applied),
+            named => named?,
+        };
+        let Some(named) = named else {
+            return Ok(if silenced {
+                WarningOption::Applied
+            } else {
+                WarningOption::Unimplemented
+            });
+        };
+        match named {
+            Selector::Group(g) if level >= Level::Warning => self.enable_group(g),
+            Selector::Group(g) => {
+                for row in rows().filter(|r| r.groups.contains(g)) {
+                    self.set_level(row.code, level);
+                }
+            }
+            sel => {
+                // `-W<sel>` enables a row at its default, so one that is an
+                // error by default stays one.
+                for code in sel.codes() {
+                    let level = match level {
+                        Level::Warning => level.max(code.default_level()),
+                        _ => level,
+                    };
+                    self.set_level(code, level);
+                }
+            }
+        }
+        Ok(WarningOption::Applied)
+    }
+
+    /// `-Werror=<sel>` / `-Wno-error=<sel>`.
+    pub fn apply_error(&mut self, sel: &str, arg: &str, on: bool) -> Result<WarningOption, String> {
+        let Some(named) = selector(sel, arg)? else {
+            return Ok(if on {
+                WarningOption::Unimplemented
+            } else {
+                WarningOption::Applied
+            });
+        };
+        match named {
+            Selector::Group(g) => {
+                for row in rows().filter(|r| r.groups.contains(g)) {
+                    self.error_for(row.code, on);
+                }
+            }
+            sel => {
+                for code in sel.codes() {
+                    self.error_for(code, on);
+                }
+            }
+        }
+        Ok(WarningOption::Applied)
+    }
+}
+
+/// What a `-W` family option did to a [`Config`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WarningOption {
+    /// Not an option of the family.
+    Other,
+    Applied,
+    /// It turns on a warning gcc or clang defines and badc does not
+    /// implement: no effect, and the driver reports the spelling.
+    Unimplemented,
+}
+
+/// What a `-W` option's selector names: a catalog selector, or `None`
+/// for a warning gcc or clang defines that badc does not implement.
+fn selector(sel: &str, arg: &str) -> Result<Option<Selector>, String> {
+    match Selector::parse(sel) {
+        Some(s) => Ok(Some(s)),
+        None if defined_elsewhere(sel) => Ok(None),
+        None => Err(format!("unknown warning option `{arg}`")),
     }
 }
 

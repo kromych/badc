@@ -81,6 +81,15 @@ pub fn parse_and_check(
     };
     let mut hir = check::check_unit(&unit, file_names, opts)?;
     hir.full_source_files = full_file_names;
+    for w in &mut hir.warnings {
+        let Some(loc) = &w.loc else { continue };
+        let file = hir.source_files.iter().position(|f| *f == loc.file);
+        let line = file.and_then(|i| sources.get(i)).and_then(|(_, src)| {
+            let n = (loc.line as usize).checked_sub(1)?;
+            src.lines().nth(n)
+        });
+        w.source_line = line.map(String::from);
+    }
     let td = typedef::emit_typedefs(&hir);
     Ok((hir, td))
 }
@@ -120,6 +129,7 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
             program = lower::lower_unit(&hir, target);
         }
     }
+    program.warnings = core::mem::take(&mut hir.warnings);
     Ok(HareOutput { program, typedefs })
 }
 

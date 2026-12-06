@@ -73,6 +73,10 @@ FLOORS: dict[str, dict[str, int]] = {
     },
 }
 
+# The standard library and the cmd/ tools leave types to the case-not-matched
+# abort in their matches; the B3035 warning would repeat on every module.
+STDLIB_FLAGS = ("-Wno-match-not-exhaustive",)
+
 HARE_USE_RE = re.compile(
     r"^\s*use\s+(?:[A-Za-z_][A-Za-z0-9_]*\s*=\s*)?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)",
     re.MULTILINE,
@@ -325,7 +329,7 @@ def _build_badc_hare_cmd(
         td = work / f"{safe}.td"
         obj = work / f"{safe}.o"
         cmd = [
-            str(badc), "--hare", f"--target={badc_tgt}", "--verify-ssa", "-O",
+            str(badc), "--hare", f"--target={badc_tgt}", "--verify-ssa", "-O", *STDLIB_FLAGS,
             "-c", "-t", str(td), "-o", str(obj),
         ]
         if m != cmd_mod:
@@ -519,7 +523,7 @@ def cmd_hare_builds(badc: Path, work: Path) -> None:
         out_bin = work / f"cmd-hare-build-{arch}"
         _run_badc(
             [
-                str(badc), "--hare", "build", "-O", "--verify-ssa",
+                str(badc), "--hare", "build", "-O", "--verify-ssa", *STDLIB_FLAGS,
                 f"--target={badc_tgt}", "-L", str(HARE_SRC),
                 "-o", str(out_bin), str(HARE_SRC / "cmd/hare"),
             ],
@@ -549,7 +553,7 @@ def stdlib_tests(badc: Path, work: Path, counts: dict[str, int]) -> None:
         modules_passed = tests_passed = 0
         for m in mods:
             path = HARE_SRC / m.replace("::", "/")
-            cmd = [str(badc), "--hare", "test", "-N", m, "-L", str(HARE_SRC), str(path)]
+            cmd = [str(badc), "--hare", "test", *STDLIB_FLAGS, "-N", m, "-L", str(HARE_SRC), str(path)]
             try:
                 r = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=600)
                 rc, out = r.returncode, r.stdout + r.stderr
@@ -578,7 +582,7 @@ def stdlib_tests(badc: Path, work: Path, counts: dict[str, int]) -> None:
             out_bin = work / f"stdlib-test-{arch}-{m.replace('::', '_')}"
             out = _try_badc(
                 [
-                    str(badc), "--hare", "test", f"--target={badc_tgt}", "-o", str(out_bin),
+                    str(badc), "--hare", "test", *STDLIB_FLAGS, f"--target={badc_tgt}", "-o", str(out_bin),
                     "-N", m, "-L", str(HARE_SRC), str(path),
                 ],
                 dict(os.environ), work,

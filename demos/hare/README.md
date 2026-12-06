@@ -64,6 +64,9 @@ into `demos/hare/.cache/` and verifies their SHA-256 digests before extracting.
      `@test` functions: on Linux each module's tests run under the runtime's
      test runner; elsewhere each module's test binary is built for both Linux
      targets;
+   * builds the standard library and `cmd/hare` with
+     `-Wno-match-not-exhaustive`: 37 of their matches leave a type to the
+     case-not-matched abort, which `harec` does not diagnose;
    * compares each count with the floor `FLOORS` records for the host and
      fails when one is below it. It prints a skip and exits 0 when an archive
      is not on the release or badc lacks the `hare` feature.

@@ -1566,6 +1566,46 @@ fn a_complete_nullable_match_lowers_no_abort() {
     );
 }
 
+/// A match case selects a whole member, or within a member that is itself a
+/// tagged union one of its members, on the value and through a pointer; the
+/// first case that selects the value's type runs.
+#[test]
+fn match_cases_select_within_a_nested_tagged_union() {
+    let src = format!(
+        "{MINI_RT}\n{}",
+        r#"
+type foo = void;
+type bar = void;
+type foobar = (foo | bar);
+type nested = (foobar | int);
+
+fn pick(x: nested) int = match (x) {
+case foo => yield 1;
+case let n: int => yield n;
+case foobar => yield 2;
+};
+
+fn pick_ptr(x: *nested) int = match (x) {
+case bar => yield 3;
+case let n: *int => yield *n;
+case foo => yield 4;
+};
+
+export fn test_main() int = {
+    let a: nested = bar;
+    let b: nested = foo;
+    let c: nested = 5;
+    let ok = pick(a) == 2 && pick(b) == 1 && pick(c) == 5
+        && pick_ptr(&a) == 3 && pick_ptr(&b) == 4 && pick_ptr(&c) == 5;
+    return if (ok && _rt_aborts == 0) 77 else -1;
+};
+
+export fn main() void = { _ = test_main(); };
+"#
+    );
+    run_vm_and_jit(&src, 77);
+}
+
 /// The runtime fallback's definitions are the program's own: an optimized
 /// object keeps only those its code still calls. A bounds check `-O` folds
 /// away takes `rt.abort_fixed`, and with it the C library's `abort` and

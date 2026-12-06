@@ -38,6 +38,8 @@ pub struct CheckOptions {
     /// `append`/`insert`/`delete` on `const` slice headers). Defaults to `false` for
     /// compatibility with existing Hare code that reassigns `const` locals.
     pub strict_const: bool,
+    /// The levels the `-W` options set for the cataloged diagnostics the checker reports.
+    pub diag: crate::diag::Config,
     /// Optional `-M <path>` module path prefix stripped from input file paths in diagnostics
     /// and embedded `rt.abort` / `rt.fixedabort` source paths.
     pub mod_path: Option<String>,
@@ -60,6 +62,7 @@ impl CheckOptions {
             read_env_tds: true,
             emit_native_init_funcs: !matches!(target, Target::LinuxX64 | Target::LinuxAarch64),
             strict_const: false,
+            diag: crate::diag::Config::new(),
             mod_path: None,
             runtime_fallback: false,
         }
@@ -152,6 +155,7 @@ pub struct Checker {
     pub(crate) anon_counter: u32,
     pub(crate) funcs: Vec<HirFunc>,
     pub(crate) main_sym: Option<SymId>,
+    pub(crate) diag: crate::diag::Sink,
 
     // Per-function state
     pub(crate) cur_ret_ty: TypeId,
@@ -189,6 +193,7 @@ impl Checker {
         }
         let target = opts.target;
         Ok(Self {
+            diag: crate::diag::Sink::new(opts.diag.clone(), Default::default()),
             opts,
             types: TypeStore::new(target),
             symbols: Vec::new(),
@@ -424,6 +429,7 @@ impl Checker {
             funcs: self.funcs,
             main_sym: self.main_sym,
             imports: self.imports_used,
+            warnings: self.diag.take(),
         })
     }
 

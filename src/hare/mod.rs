@@ -113,7 +113,7 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
             .filter(|n| calls(n) && !defines(n))
             .collect();
         if !missing.is_empty() {
-            let src = runtime_fallback_source(target, &missing);
+            let src = runtime_fallback_source(target, &missing, false);
             let mut all = sources.to_vec();
             all.push(("<badc_rt_fallback>", &src));
             (hir, typedefs) = parse_and_check(&all, opts)?;
@@ -140,10 +140,14 @@ pub const RUNTIME_ENTRY_POINTS: &[&str] = &[
 
 /// Hare source defining the `missing` entry points of
 /// [`RUNTIME_ENTRY_POINTS`] through the C library, for a program linked
-/// without Hare's runtime. An abort writes the runtime's
-/// `Abort: path:line:col: message` line to standard error and ends the
-/// process with `abort`; a slice grows with `realloc`, doubling its capacity.
-pub fn runtime_fallback_source(target: Target, missing: &[&str]) -> String {
+/// without Hare's runtime: exported for an object of its own, which the
+/// program's modules call into, or local to the program it joins, which an
+/// optimized object then keeps only where its code still calls. An abort
+/// writes the runtime's `Abort: path:line:col: message` line to standard
+/// error and ends the process with `abort`; a slice grows with `realloc`,
+/// doubling its capacity.
+pub fn runtime_fallback_source(target: Target, missing: &[&str], export: bool) -> String {
+    let vis = if export { "export " } else { "" };
     let (write_sym, count_ty) = if target.is_windows() {
         ("_write", "uint")
     } else {
@@ -186,7 +190,7 @@ pub fn runtime_fallback_source(target: Target, missing: &[&str]) -> String {
         reasons.join(", ")
     );
     for name in missing {
-        src.push_str(match *name {
+        let def = match *name {
             "rt.abort_fixed" => {
                 "@symbol(\"rt.abort_fixed\") fn __badc_rt_abort_fixed(\
                      p: *str, l: u64, c: u64, r: u64) never = {\n\
@@ -260,7 +264,11 @@ pub fn runtime_fallback_source(target: Target, missing: &[&str]) -> String {
                  };\n"
             }
             _ => "",
-        });
+        };
+        if !def.is_empty() {
+            src.push_str(vis);
+            src.push_str(def);
+        }
     }
     src
 }

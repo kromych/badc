@@ -1054,7 +1054,7 @@ fn emit_rt_fallback(
     work_dir: &Path,
     missing: &[&str],
 ) -> Result<PathBuf, String> {
-    let rt_stub = badc::hare::runtime_fallback_source(cli.target, missing);
+    let rt_stub = badc::hare::runtime_fallback_source(cli.target, missing, true);
     let stub_o = work_dir.join("998_rt_fallback.o");
     compile_hare_module(
         &[],

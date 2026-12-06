@@ -1,0 +1,1 @@
+{"name": "Windows GUI App (WinMain)", "mode": "build", "binaryKind": "win-gui", "target": "windows-x64", "flags": "-O -luser32", "order": 20}

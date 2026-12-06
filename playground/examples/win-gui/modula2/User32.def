@@ -1,0 +1,13 @@
+(* The user32.dll function the program calls, under its C name; the LINK
+   pragma names the library it comes from. *)
+DEFINITION MODULE FOR "C" User32;
+<* LINK "user32" *>
+
+FROM SYSTEM IMPORT ADDRESS;
+
+CONST MB_ICONINFORMATION = 40H;
+
+PROCEDURE MessageBoxA(hwnd: ADDRESS; text, caption: ARRAY OF CHAR;
+                      type: CARDINAL): INTEGER;
+
+END User32.

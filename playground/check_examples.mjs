@@ -6,7 +6,7 @@
 //   node playground/check_examples.mjs [example-id...]
 // Needs site/badc_playground.wasm and site/examples.js (build.py).
 import { readFile } from "node:fs/promises";
-import { EXAMPLES, TARGET_META, exampleLanguages, exampleVariant } from "./site/starters.js";
+import { EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible } from "./site/starters.js";
 
 const SITE = new URL("./site/", import.meta.url);
 const TARGETS = Object.keys(TARGET_META);
@@ -71,9 +71,9 @@ for (const ex of EXAMPLES) {
   let expect = null;
   for (const lang of exampleLanguages(ex)) {
     const v = exampleVariant(ex, lang, target);
-    // A version that only assembles or builds is built for every target it
-    // can be; the others for the example's own.
-    const targets = lang === "asm" ? TARGETS : [target];
+    // An assembly version is built for every target its binary kind fits;
+    // the others for the example's own.
+    const targets = lang === "asm" ? TARGETS.filter((t) => isKindCompatible(v.binaryKind, t)) : [target];
     for (const t of targets) {
       const r = run(v.mode, t, ex.flags, v.binaryKind, exampleVariant(ex, lang, t).files);
       const ok = ex.expectError

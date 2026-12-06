@@ -104,6 +104,16 @@ def entry_args_of(text):
     return []
 
 
+def entry_id_of(text):
+    """The id one `grubby --info` record carries: for a BLS entry, the name
+    `grub2-reboot` selects it by. GRUB orders the BLS menu by its own
+    version comparison, so grubby's `index=` need not be GRUB's position."""
+    for line in text.splitlines():
+        if line.startswith("id="):
+            return line.split("=", 1)[1].strip().strip('"')
+    return None
+
+
 def out_fixture(cmd):
     """The file under <root>/.out that answers one command."""
     return re.sub(r"[^A-Za-z0-9.-]+", "_", " ".join(cmd)).strip("_")
@@ -948,20 +958,16 @@ class Prep:
         if not cmd:
             print("! no grub-reboot on this machine; select the entry by hand")
             return 1
-        title = self.out(["grubby", f"--info=/boot/vmlinuz-{v}"])
-        index = None
-        for line in (title or "").splitlines():
-            if line.startswith("index="):
-                index = line.split("=", 1)[1].strip()
-        if index is None:
-            print("! cannot determine the entry index")
+        entry = entry_id_of(self.out(["grubby", f"--info=/boot/vmlinuz-{v}"]) or "")
+        if not entry:
+            print("! cannot determine the entry id")
             return 1
-        print(f"selecting {v} (index {index}) for one boot")
-        r = self.run([cmd, index], check=False)
+        print(f"selecting {v} (entry {entry}) for one boot")
+        r = self.run([cmd, entry], check=False)
         if r.returncode != 0:
             print(r.stdout + r.stderr)
             return r.returncode
-        self.record_action(action="boot", version=v, index=index)
+        self.record_action(action="boot", version=v, entry=entry)
         print()
         print("The next boot uses this kernel. Every boot after it is stock,")
         print("whether it succeeds, panics or hangs. Reboot when ready:")
@@ -1078,6 +1084,8 @@ def _self_test() -> int:
     assert entry_args_of('index=1\nargs="ro panic=30 oops=panic"\n') == \
         ["ro", "panic=30", "oops=panic"]
     assert entry_args_of("index=1\nkernel=/boot/vmlinuz-7.1.10\n") == []
+    assert entry_id_of('index=1\nid="0123abcd-7.3.3-badc"\n') == "0123abcd-7.3.3-badc"
+    assert entry_id_of("index=1\nkernel=/boot/vmlinuz-7.1.10\n") is None
     quiet = contextlib.redirect_stdout(io.StringIO())
 
     with tempfile.TemporaryDirectory() as tmp:

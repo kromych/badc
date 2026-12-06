@@ -1424,8 +1424,9 @@ The sequence:
    default, which silently removes the fallback the run checked for in
    step 2.
 6. Find the new entry with `grubby --info=ALL`, check that it names a root
-   device, and select it with `grub2-reboot <index>` -- one boot only, not
-   `grub2-set-default`.
+   device, and select it with `grub2-reboot <id>` -- one boot only, not
+   `grub2-set-default`. GRUB orders BLS entries by its own version
+   comparison, so grubby's `index=` can name another entry.
 7. Reset, and watch the console while waiting for ssh.
 8. Run the probes, assert the boot, and run the exercise stage under
    `--exercise`.

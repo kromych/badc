@@ -2049,6 +2049,17 @@ impl<'a> RelocWriter<'a> {
         }
     }
 
+    /// Whether the site is `lea reg, [rip+disp32]` of the unit's own object
+    /// or function under the x86-64 kernel code model, which takes the
+    /// sign-extended 32-bit link-time address (`mov reg, imm32`) as an
+    /// external name's does.
+    fn abs_lea(&self, at: usize, part: AddrPart) -> bool {
+        self.kernel_abs
+            && part == AddrPart::Whole
+            && matches!(self.build.text.get(at..at + 3),
+                Some(&[rex, 0x8d, modrm]) if rex & 0xf8 == 0x48 && modrm & 0xc7 == 0x05)
+    }
+
     fn extern_addr_form(&self, name: &str) -> ExternAddrForm {
         if self
             .names
@@ -3556,6 +3567,10 @@ impl<'a> RelocWriter<'a> {
                 write_struct(&mut table, &rela);
                 continue;
             }
+            if self.abs_lea(fx.instr_offset, fx.part) {
+                emit_abs32_ref_reloc(&mut table, fx.instr_offset as u64, sym, addend + fx.addend);
+                continue;
+            }
             emit_addr_fixup_relocs(
                 machine,
                 &mut table,
@@ -3567,6 +3582,10 @@ impl<'a> RelocWriter<'a> {
         }
         for fx in &build.rodata.addr_fixups {
             let (sym, addend) = self.rodata_ref(fx.rodata_offset)?;
+            if self.abs_lea(fx.code_offset, fx.part) {
+                emit_abs32_ref_reloc(&mut table, fx.code_offset as u64, sym, addend);
+                continue;
+            }
             // A literal load's in-page offset scales by its access size.
             if matches!(machine, Machine::Aarch64)
                 && let Some(size) = a64_in_page_access(&build.text, fx.code_offset)
@@ -3695,12 +3714,18 @@ impl<'a> RelocWriter<'a> {
             }
         }
         for fx in &build.func_fixups {
+            let target = fx.target_native_offset as i64 + fx.addend;
+            if self.abs_lea(fx.instr_offset, fx.part) {
+                let at = fx.instr_offset as u64;
+                emit_abs32_ref_reloc(&mut table, at, self.syms.text_sym_idx, target);
+                continue;
+            }
             emit_addr_fixup_relocs(
                 machine,
                 &mut table,
                 fx.instr_offset as u64,
                 self.syms.text_sym_idx,
-                fx.target_native_offset as i64 + fx.addend,
+                target,
                 fx.part,
             )?;
         }
@@ -4822,6 +4847,19 @@ impl<'a> RelocWriter<'a> {
                 got_sites.push(s.instr_offset);
             }
         }
+        let own = (build.data_fixups.iter().map(|f| (f.instr_offset, f.part)))
+            .chain(
+                build
+                    .rodata
+                    .addr_fixups
+                    .iter()
+                    .map(|f| (f.code_offset, f.part)),
+            )
+            .chain(build.func_fixups.iter().map(|f| (f.instr_offset, f.part)));
+        abs_sites.extend(
+            own.filter(|&(at, part)| self.abs_lea(at, part))
+                .map(|(at, _)| at),
+        );
         let mut text_body =
             rewrite_extern_addr_loads_to_got(self.machine, &build.text, &got_sites)?;
         rewrite_extern_addr_loads_to_abs32(&mut text_body, &abs_sites);

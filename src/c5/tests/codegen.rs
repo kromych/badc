@@ -12009,6 +12009,67 @@ fn static_link_indexes_data_by_its_address() {
     );
 }
 
+/// Under the kernel code model the address of the unit's own object,
+/// function or literal is its sign-extended 32-bit link-time address, as an
+/// external name's is: `mov reg, imm32` with `R_X86_64_32S`. Code running
+/// before its virtual mapping subtracts one such address from another, which
+/// a RIP-relative address there breaks. A load stays RIP-relative, and so
+/// does the memory operand of `lgdt` naming a static object.
+#[test]
+fn kernel_model_takes_the_units_own_addresses_absolute() {
+    use crate::c5::object::elf_reloc_types::{R_X86_64_32S, R_X86_64_PC32};
+    use crate::{CodeModel, NativeOptions};
+    const SRC: &str = "extern char ext[];\n\
+        static int obj[4] = {1, 2, 3, 4};\n\
+        static int inc(int x) { return x + 1; }\n\
+        int load(void) { return obj[1]; }\n\
+        unsigned long diff(unsigned long p) { return (unsigned long)obj - (unsigned long)ext + p; }\n\
+        void *fp(void) { return (void *)inc; }\n\
+        const char *lit(void) { return \"literal\"; }\n\
+        struct desc { unsigned short size; unsigned long address; } __attribute__((packed));\n\
+        static struct desc gd = {7, 0};\n\
+        void ld(void) { __asm__ volatile(\"lgdt %0\" : : \"m\"(gd)); }\n";
+    for code_model in [CodeModel::Kernel, CodeModel::Small] {
+        let opts = NativeOptions {
+            code_model,
+            ..NativeOptions::default()
+        };
+        let bytes = x64_object_at_o(SRC, opts);
+        let text = elf_text(&bytes);
+        let rows = text_rela_by_target(&bytes);
+        let mut abs: alloc::vec::Vec<&str> = (rows.iter())
+            .filter(|r| r.1 == R_X86_64_32S)
+            .map(|r| r.2.as_str())
+            .collect();
+        abs.sort_unstable();
+        abs.dedup();
+        let own = [".data", ".rodata", ".text"];
+        if code_model == CodeModel::Kernel {
+            assert_eq!(abs, [".data", ".rodata", ".text", "ext"]);
+            for (at, rtype, _, _) in &rows {
+                if *rtype == R_X86_64_32S {
+                    assert_eq!(text[at - 3] & 0xf8, 0x48, "REX.W at {at:#x}");
+                    assert_eq!(text[at - 2], 0xc7, "mov imm32 at {at:#x}");
+                }
+            }
+        } else {
+            assert!(abs.iter().all(|t| !own.contains(t)), "small model: {abs:?}");
+        }
+        assert!(
+            rows.iter().any(|r| r.1 == R_X86_64_PC32 && r.2 == ".data"),
+            "{code_model:?}: the load stays RIP-relative"
+        );
+        // `lgdt disp32(%rip)` is `0f 01 15`.
+        assert!(
+            rows.iter()
+                .any(|&(at, rtype, ref t, _)| rtype == R_X86_64_PC32
+                    && t == ".data"
+                    && text[at - 3..at] == [0x0f, 0x01, 0x15]),
+            "{code_model:?}: `lgdt` of a static object is RIP-relative"
+        );
+    }
+}
+
 /// aarch64 twin of `switch_table_lands_in_rodata_section_of_object`:
 /// the table belongs in the read-only section, not in `.text`, where a
 /// disassembler decodes it as instructions. The dispatch materializes

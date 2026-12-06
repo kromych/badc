@@ -1339,7 +1339,6 @@ fn emit_mem_operand_insn(
     frame: Frame,
 ) -> Emit {
     let s0 = scratch(code, S0);
-    use crate::c5::op::Intrinsic as I;
     if args.len() != 1 {
         return fail("single-memory-operand intrinsic expects 1 arg");
     }
@@ -1355,26 +1354,8 @@ fn emit_mem_operand_insn(
     if addr.0 != s0.0 {
         super::encode::emit_mov_rr(code, s0, addr);
     }
-    // The descriptor-table selectors are words in memory.
-    let (name, word) = match intrinsic {
-        I::X87StoreControlWord => ("fnstcw", false),
-        I::X87LoadControlWord => ("fldcw", false),
-        I::X86FxSave => ("fxsave", false),
-        I::X86FxRestore => ("fxrstor", false),
-        I::X86Sgdt => ("sgdt", false),
-        I::X86Sidt => ("sidt", false),
-        I::X86Lgdt => ("lgdt", false),
-        I::X86Lidt => ("lidt", false),
-        I::X86Sldt => ("sldt", true),
-        I::X86Str => ("str", true),
-        I::X86Lldt => ("lldt", true),
-        _ => ("clflush", false),
-    };
-    use crate::c5::ir::AsmRegSize;
-    let size = if word {
-        AsmRegSize::Word
-    } else {
-        AsmRegSize::Quad
+    let Some((name, size)) = mem_operand_form(intrinsic as i64) else {
+        return fail("single-memory-operand intrinsic: not a memory-operand form");
     };
     let mem = super::asm::Concrete::Mem {
         base: s0.0,
@@ -1385,6 +1366,52 @@ fn emit_mem_operand_insn(
     };
     let m = super::asm::mnemonic_by_name(name).unwrap_or(super::asm::Mnemonic::Table(name));
     encode_named(code, name, false, m, &[mem]).or_else(fail)
+}
+
+/// The mnemonic and operand size of a single-memory-operand form; the
+/// descriptor-table selectors are words in memory.
+pub(super) fn mem_operand_form(kind: i64) -> Option<(&'static str, crate::c5::ir::AsmRegSize)> {
+    use crate::c5::ir::AsmRegSize::{Quad, Word};
+    use crate::c5::op::Intrinsic as I;
+    Some(match I::from_i64(kind)? {
+        I::X87StoreControlWord => ("fnstcw", Quad),
+        I::X87LoadControlWord => ("fldcw", Quad),
+        I::X86FxSave => ("fxsave", Quad),
+        I::X86FxRestore => ("fxrstor", Quad),
+        I::X86Sgdt => ("sgdt", Quad),
+        I::X86Sidt => ("sidt", Quad),
+        I::X86Lgdt => ("lgdt", Quad),
+        I::X86Lidt => ("lidt", Quad),
+        I::X86Sldt => ("sldt", Word),
+        I::X86Str => ("str", Word),
+        I::X86Lldt => ("lldt", Word),
+        I::X86Clflush => ("clflush", Quad),
+        _ => return None,
+    })
+}
+
+/// A single-memory-operand form whose object is the static object at data
+/// offset `off`: `disp32(%rip)`, recorded as an [`AddrPart::Disp32`] data
+/// fixup.
+pub(super) fn emit_mem_operand_insn_rip(
+    code: &mut CodeBuf,
+    data_fixups: &mut Vec<crate::c5::codegen::DataFixup>,
+    kind: i64,
+    off: i64,
+) -> Emit {
+    let Some((name, size)) = mem_operand_form(kind) else {
+        return fail("single-memory-operand intrinsic: not a memory-operand form");
+    };
+    let m = super::asm::mnemonic_by_name(name).unwrap_or(super::asm::Mnemonic::Table(name));
+    let mem = super::asm::Concrete::RipRel { disp: 0, size };
+    encode_named(code, name, false, m, &[mem]).or_else(fail)?;
+    data_fixups.push(crate::c5::codegen::DataFixup {
+        instr_offset: code.len() - 4,
+        data_offset: off as u64,
+        addend: 0,
+        part: crate::c5::codegen::AddrPart::Disp32,
+    });
+    Ok(())
 }
 
 /// Unsigned 128/64 division (`udiv_qrnnd`): `div` reads rdx:rax = n1:n0

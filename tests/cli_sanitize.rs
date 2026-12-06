@@ -146,16 +146,32 @@ fn a_check_that_does_not_recover_reports_and_aborts() {
     assert_eq!(reports(&o).len(), 1, "{o:?}");
 }
 
+/// A sanitizer gcc has and badc does not emit is refused as an unsupported
+/// option, which `-Wno-error=unsupported-option` lowers to a warning; a name
+/// that is no check is refused with the checks and groups badc has.
 #[test]
 fn a_check_badc_does_not_implement_is_refused() {
-    let o = Command::new(env!("CARGO_BIN_EXE_badc"))
-        .args(["-fsanitize=address", "-c", "x.c"])
-        .output()
-        .expect("run badc");
-    let err = String::from_utf8_lossy(&o.stderr);
+    let badc = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .args(args)
+            .args(["-c", "x.c"])
+            .output()
+            .expect("run badc");
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (ok, err) = badc(&["-fsanitize=address"]);
     assert!(
-        !o.status.success()
-            && err.contains("error: -fsanitize=address: `address` is neither a check nor a group")
+        !ok && err.contains("`-fsanitize=address`: badc does not emit `address` instrumentation"),
+        "{err}"
+    );
+    let (_, err) = badc(&["-fsanitize=address", "-Wno-error=unsupported-option"]);
+    assert!(err.contains("warning: `-fsanitize=address`"), "{err}");
+    let (ok, err) = badc(&["-fsanitize=bogus"]);
+    assert!(
+        !ok && err.contains("error: -fsanitize=bogus: `bogus` is neither a check nor a group")
             && err.contains("signed-integer-overflow")
             && err.contains("groups: undefined"),
         "{err}"

@@ -548,61 +548,6 @@ export const EXAMPLES = [
   // Each language's version of these is under playground/examples/.
   ...EXAMPLE_SOURCES,
   {
-    id: "multifile-c-asm",
-    name: "C + Assembly Linked (main.c + fast.S)",
-    target: "linux-x64",
-    mode: "build",
-    binaryKind: "exe",
-    flags: "-O -Wall",
-    files: [
-      {
-        name: "main.c",
-        content: `/* Links C with cross-platform assembly (fast.S) into one native binary!
- * Switch Platform (Linux / macOS / Windows, x86-64 / AArch64) and build. */
-#include <stdint.h>
-#include <stdio.h>
-
-extern int64_t add_scaled(int64_t base, int64_t index);
-
-int main(void) {
-    for (int64_t i = 0; i < 5; i++) {
-        printf("add_scaled(100, %lld) = %lld\\n", (long long)i, (long long)add_scaled(100, i));
-    }
-    return 0;
-}
-`,
-      },
-      {
-        name: "fast.S",
-        content: `/* Preprocessed assembly (.S): builds for Linux, macOS, and Windows (x86-64 & AArch64)! */
-#if defined(__APPLE__)
-#  define SYM(x) _##x
-#else
-#  define SYM(x) x
-#endif
-
-.text
-.globl SYM(add_scaled)
-SYM(add_scaled):
-#if defined(__x86_64__)
-#  if defined(_WIN32)
-    /* Windows x64 ABI: rcx = base, rdx = index */
-    leaq (%rcx, %rdx, 4), %rax
-#  else
-    /* System V x86-64 ABI: rdi = base, rsi = index */
-    leaq (%rdi, %rsi, 4), %rax
-#  endif
-    ret
-#elif defined(__aarch64__)
-    /* AAPCS64 / ARM64: x0 = base, x1 = index */
-    add x0, x0, x1, lsl #2
-    ret
-#endif
-`,
-      },
-    ],
-  },
-  {
     id: "multifile-shared",
     name: "Multi-file Shared Library (api.h + api.c + hash.c)",
     target: "linux-x64",

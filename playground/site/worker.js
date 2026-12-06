@@ -15,6 +15,22 @@ const STREAM_FLUSH_MS = 32;
 const STREAM_FLUSH_BYTES = 4096;
 const pendingStream = { 1: "", 2: "" };
 let lastFlushMs = 0;
+// One decoder per stream, fed with `stream: true`: a program may write a
+// multibyte UTF-8 sequence across several writes (one byte per write, even).
+let streamDecoders = null;
+
+function resetStreams() {
+  pendingStream[1] = "";
+  pendingStream[2] = "";
+  streamDecoders = { 1: new TextDecoder("utf-8"), 2: new TextDecoder("utf-8") };
+}
+
+// The bytes a stream ended inside a sequence on decode as U+FFFD.
+function endStreams() {
+  if (!streamDecoders) return;
+  pendingStream[1] += streamDecoders[1].decode();
+  pendingStream[2] += streamDecoders[2].decode();
+}
 
 function flushStream(force = false) {
   const now = performance.now();
@@ -97,9 +113,9 @@ async function initWasm(wasmUrl, precompiledModule) {
       host_epoch_secs: () => BigInt(Math.floor(Date.now() / 1000)),
       host_write: (fd, ptr, len) => {
         if (!wasm || len === 0) return;
-        const text = readString(ptr, len);
         const key = fd === 2 ? 2 : 1;
-        pendingStream[key] += text;
+        const bytes = new Uint8Array(wasm.memory.buffer, ptr, len).slice();
+        pendingStream[key] += streamDecoders[key].decode(bytes, { stream: true });
         flushStream(false);
       },
     },
@@ -167,8 +183,7 @@ function runRequest(msg) {
   }
 
   currentRequestId = msg.id;
-  pendingStream[1] = "";
-  pendingStream[2] = "";
+  resetStreams();
   lastFlushMs = performance.now();
 
   const reqBytes = encodeRequest(
@@ -194,6 +209,7 @@ function runRequest(msg) {
     wasm.wasm_dealloc(reqPtr, reqBytes.length);
   }
 
+  endStreams();
   flushStream(true);
 
   const [resPtr, resLen] = unpackPtrLen(packed);
@@ -246,6 +262,7 @@ self.onmessage = async (event) => {
       runRequest(msg);
     }
   } catch (err) {
+    endStreams();
     flushStream(true);
     self.postMessage({
       type: "error",

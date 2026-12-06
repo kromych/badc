@@ -38,12 +38,16 @@ function request(mode, target, flags, binaryKind, files) {
 
 let wasm;
 const out = { 1: "", 2: "" };
+// One streaming decoder per stream, as site/worker.js decodes: a write may end
+// inside a multibyte sequence.
+let decoders = null;
 const { instance } = await WebAssembly.instantiate(await readFile(new URL("badc_playground.wasm", SITE)), {
   env: {
     host_now_ms: () => performance.now(),
     host_epoch_secs: () => BigInt(Math.floor(Date.now() / 1000)),
     host_write: (fd, ptr, len) => {
-      out[fd === 2 ? 2 : 1] += dec.decode(new Uint8Array(wasm.memory.buffer, ptr, len).slice());
+      const key = fd === 2 ? 2 : 1;
+      out[key] += decoders[key].decode(new Uint8Array(wasm.memory.buffer, ptr, len).slice(), { stream: true });
     },
   },
 });
@@ -51,6 +55,7 @@ wasm = instance.exports;
 
 function run(mode, target, flags, binaryKind, files) {
   out[1] = out[2] = "";
+  decoders = { 1: new TextDecoder("utf-8"), 2: new TextDecoder("utf-8") };
   const req = request(mode, target, flags, binaryKind, files);
   const p = wasm.wasm_alloc(req.length);
   new Uint8Array(wasm.memory.buffer, p, req.length).set(req);
@@ -59,6 +64,8 @@ function run(mode, target, flags, binaryKind, files) {
   const rp = Number(packed & 0xffffffffn);
   const rl = Number(packed >> 32n);
   const ml = new DataView(wasm.memory.buffer, rp, rl).getUint32(0, true);
+  out[1] += decoders[1].decode();
+  out[2] += decoders[2].decode();
   const meta = JSON.parse(dec.decode(new Uint8Array(wasm.memory.buffer, rp + 4, ml).slice()));
   wasm.wasm_dealloc(rp, rl);
   return { meta, stdout: out[1] };
@@ -92,6 +99,14 @@ for (const ex of EXAMPLES) {
       }
     }
   }
+}
+// A multibyte character written one byte per write decodes whole.
+{
+  const src = '#include <stdio.h>\n#include <unistd.h>\nint main(void) { const char *s = "\\xc2\\xa1Hola, \\xe4\\xb8\\x96\\xe7\\x95\\x8c\\n";\n  for (; *s; s++) write(1, s, 1);\n  return 0; }\n';
+  const r = run("run", "linux-x64", "-O", "exe", [{ name: "main.c", content: src }]);
+  const ok = r.meta.ok && r.stdout === "\u00a1Hola, \u4e16\u754c\n";
+  if (!ok) failed++;
+  console.log(`utf-8 across writes: ${ok ? "ok" : `FAILED: ${JSON.stringify(r.stdout)}`}`);
 }
 console.log(failed ? `${failed} failed` : "every example ran");
 process.exit(failed ? 1 : 0);

@@ -1826,6 +1826,8 @@ fn prepare_template(
         Err(m) => return fail(m),
     };
     let text = sized.as_deref().unwrap_or(text);
+    let glued = crate::c5::asm::expand_glued_const_refs(text, &|idx| stmt.const_of(idx));
+    let text = glued.as_deref().unwrap_or(text);
     // The register assignment serves the code stream and, ahead of it, the
     // macro pass and a replacement instruction referencing a template
     // operand (`popcntl %1, %0`).

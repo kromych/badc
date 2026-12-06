@@ -1211,6 +1211,26 @@ fn x86_size_suffix_modifier_prints_the_operand_width() {
 // Emits a native image, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]
+fn x86_constant_operand_prints_into_the_mnemonic() {
+    // `cmpxchg%c5b` with operand 5 the constant 16 is `cmpxchg16b`, the
+    // double-width compare-exchange: `lock cmpxchg16b (%r)` is
+    // `f0 48 0f c7 /1`.
+    let src = "int cas2(unsigned long *p, unsigned long o1, unsigned long o2, \
+         unsigned long n1, unsigned long n2) { _Bool ret; \
+         __asm__ volatile(\"lock cmpxchg%c5b %1\" \
+         : \"=@cce\"(ret), \"+m\"(p[0]), \"+m\"(p[1]), \"+a\"(o1), \"+d\"(o2) \
+         : \"i\"(2 * sizeof(long)), \"b\"(n1), \"c\"(n2)); return ret; } \
+         int main(void) { return 0; }";
+    let bytes = x64_image(src, false);
+    assert!(
+        has_encoding(&bytes, &[0xF0, 0x48, 0x0F, 0xC7, 0x08], Some((4, 0xF8))),
+        "lock cmpxchg16b (%r)"
+    );
+}
+
+// Emits a native image, so it needs `native-emit`.
+#[cfg(feature = "native-emit")]
+#[test]
 fn x86_high_byte_modifier_names_the_legacy_high_register() {
     // `%hN` names the high byte of operand N's register: `movb %dh, %al`
     // is `88 f0`. Only rax / rcx / rdx / rbx have one; an operand held

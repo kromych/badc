@@ -215,6 +215,26 @@ fn zero_filled_thread_local_storage_runs() {
     }
 }
 
+/// `leaq %P[var]` of a memory operand is the operand's address, held in its
+/// register once the transfers ran: the address arrives in `%rax`, which
+/// the `"+a"` operand's transfer then takes.
+#[test]
+fn lea_of_a_memory_operand_reads_its_address_register() {
+    let src = "struct pair { unsigned long low, high; };\n\
+        __attribute__((noinline)) struct pair *get(struct pair *p) { return p; }\n\
+        int main(void) {\n\
+            struct pair x = {1, 2};\n\
+            struct pair *v = get(&x);\n\
+            unsigned long lo = 5, hi = 6, got;\n\
+            __asm__ volatile(\"leaq %P[var], %%rsi\\n\\tmovq %%rsi, %[got]\"\n\
+                : [var] \"+m\"(*v), \"+a\"(lo), \"+d\"(hi), [got] \"=r\"(got) : : \"rsi\");\n\
+            return got == (unsigned long)&x && lo == 5 && hi == 6 ? 0 : 1;\n\
+        }\n";
+    let opts = NativeOptions::default().with_optimize();
+    let got = build_and_run_outcome_with_options(src, "lea_mem_operand", opts);
+    assert!(matches!(got, RunOutcome::Exit(0)), "{got:?}");
+}
+
 // ---- Smoke tests -- mirror the aarch64 module's shapes. ----
 
 #[test]

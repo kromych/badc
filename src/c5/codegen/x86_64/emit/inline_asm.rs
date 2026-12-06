@@ -2940,7 +2940,14 @@ impl AsmPass<'_> {
                     },
                     _ => return Some(fail("inline asm: `lea` destination must be a register")),
                 };
-                let src = match self.scratch.late_src(self.stmt, idx as usize) {
+                // An operand given a register holds its value -- a memory
+                // operand's, its address -- there once the transfers ran;
+                // the argument's own place may have been reused by them.
+                let src = match self.tpl.op_reg[idx as usize] {
+                    Some(r) => Ok(ArgSrc::Gpr(r)),
+                    None => self.scratch.late_src(self.stmt, idx as usize),
+                };
+                let src = match src {
                     Ok(src) => src,
                     Err(e) => return Some(Err(e)),
                 };

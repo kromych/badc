@@ -1,0 +1,9 @@
+(* The Linux system calls syscall.S makes, under their C names. *)
+DEFINITION MODULE FOR "C" Sys;
+
+FROM SYSTEM IMPORT ADDRESS;
+
+PROCEDURE sys_write(fd: INTEGER; buf: ADDRESS; n: LONGCARD): LONGINT;
+PROCEDURE sys_exit(code: INTEGER);
+
+END Sys.

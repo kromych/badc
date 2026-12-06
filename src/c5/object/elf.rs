@@ -5284,8 +5284,12 @@ mod tests {
     /// from one is undefined, where a hosted image takes the import.
     #[test]
     fn a_freestanding_image_refuses_a_c_library_import() {
-        for machine in [Machine::Aarch64, Machine::X86_64] {
+        for (machine, target) in [
+            (Machine::Aarch64, super::super::Target::LinuxAarch64),
+            (Machine::X86_64, super::super::Target::LinuxX64),
+        ] {
             let mut b = tiny_build();
+            b.abi = target.abi();
             b.exec_form = ExecForm::Freestanding;
             let e = write(&tiny_program(), &b, machine).unwrap_err().to_string();
             assert!(

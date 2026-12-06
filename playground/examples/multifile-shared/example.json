@@ -1,0 +1,1 @@
+{"name": "Multi-file Shared Library (api.h + api.c + hash.c)", "mode": "build", "binaryKind": "shared", "flags": "-O -Wall", "order": 32}

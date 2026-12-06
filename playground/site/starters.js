@@ -548,49 +548,6 @@ export const EXAMPLES = [
   // Each language's version of these is under playground/examples/.
   ...EXAMPLE_SOURCES,
   {
-    id: "multifile-shared",
-    name: "Multi-file Shared Library (api.h + api.c + hash.c)",
-    target: "linux-x64",
-    mode: "build",
-    binaryKind: "shared",
-    flags: "-O -Wall",
-    files: [
-      {
-        name: "api.h",
-        content: `#pragma once
-#include <stddef.h>
-#include <stdint.h>
-
-uint32_t fnv1a_32(const uint8_t *data, size_t len);
-uint32_t checksum_tagged(uint32_t tag, const uint8_t *data, size_t len);
-`,
-      },
-      {
-        name: "api.c",
-        content: `#include "api.h"
-
-uint32_t checksum_tagged(uint32_t tag, const uint8_t *data, size_t len) {
-    return (tag * 2654435761u) ^ fnv1a_32(data, len);
-}
-`,
-      },
-      {
-        name: "hash.c",
-        content: `#include "api.h"
-
-uint32_t fnv1a_32(const uint8_t *data, size_t len) {
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < len; i++) {
-        h ^= data[i];
-        h *= 16777619u;
-    }
-    return h;
-}
-`,
-      },
-    ],
-  },
-  {
     id: "inline-asm",
     name: "Inline Assembly (x86-64 / AArch64)",
     target: "linux-x64",

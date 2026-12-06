@@ -1,0 +1,17 @@
+IMPLEMENTATION MODULE Api;
+
+FROM SYSTEM IMPORT ADDRESS, CAST;
+FROM Hash IMPORT fnv1a_32;
+
+TYPE
+  Bits = SET OF [0 .. 31];
+
+PROCEDURE ["C"] checksum_tagged(tag: CARDINAL; data: ADDRESS; len: LONGCARD): CARDINAL;
+VAR
+  t: CARDINAL;
+BEGIN
+  t := VAL(CARDINAL, VAL(LONGCARD, tag) * 2654435761 MOD 100000000H);
+  RETURN CAST(CARDINAL, CAST(Bits, t) / CAST(Bits, fnv1a_32(data, len)))
+END checksum_tagged;
+
+END Api.

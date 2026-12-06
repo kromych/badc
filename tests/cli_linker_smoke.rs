@@ -6694,7 +6694,7 @@ fn windows_h_declares_the_message_box() {
 /// that exports it.
 #[test]
 fn a_self_declared_function_of_a_c_library_part_links() {
-    let dir = tempdir("c-library-parts");
+    let dir = tempdir("self-declared-c-library-parts");
     let src = write_source(
         &dir,
         "parts.c",

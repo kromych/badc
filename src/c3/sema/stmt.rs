@@ -833,10 +833,7 @@ impl Analyzer {
                 then_stmts,
                 else_stmts,
             } => {
-                let take = self
-                    .eval_const_expr(cond)
-                    .map(|v| const_is_truthy(&v))
-                    .unwrap_or(false);
+                let take = self.ct_if_condition(cond);
                 let chosen = if take { then_stmts } else { else_stmts };
                 let checked = self.check_stmt_list(chosen);
                 TypedStmt {

@@ -882,6 +882,31 @@ impl Analyzer {
         true
     }
 
+    /// The value of a `$if` condition. A path it is built from that names
+    /// nothing is an error, as it is outside a `$if`, and takes the `$else`
+    /// branch.
+    pub(crate) fn ct_if_condition(&mut self, cond: &super::ast::Expr) -> bool {
+        use super::ast::ExprKind;
+        if let Some(v) = self.eval_const_expr(cond) {
+            return const_is_truthy(&v);
+        }
+        let mut operands = alloc::vec![cond];
+        while let Some(e) = operands.pop() {
+            match &e.kind {
+                ExprKind::Unary { expr, .. } => operands.push(expr),
+                ExprKind::Binary { lhs, rhs, .. } => operands.extend([&**lhs, &**rhs]),
+                ExprKind::Path {
+                    segments,
+                    generic_args,
+                } => {
+                    let _ = self.check_path_expr(segments, generic_args, e.span);
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Evaluate `@if(...)` attributes returning `Some(true)` if all hold, `Some(false)` if any
     /// definitely fails, or `None` if a condition cannot yet be evaluated.
     pub(crate) fn eval_if_attrs_status(&mut self, attrs: &[Attribute]) -> Option<bool> {
@@ -4166,10 +4191,13 @@ impl Analyzer {
             }
             match d {
                 TopDecl::CtIf(ct) => {
-                    let take_then = self
-                        .eval_const_expr(&ct.cond)
-                        .map(|v| const_is_truthy(&v))
-                        .unwrap_or(false);
+                    // The final pass diagnoses a condition with no value; an
+                    // earlier one may run before the names it reads exist.
+                    let take_then = if defer_pass2_if {
+                        (self.eval_const_expr(&ct.cond)).is_some_and(|v| const_is_truthy(&v))
+                    } else {
+                        self.ct_if_condition(&ct.cond)
+                    };
                     let branch = if take_then {
                         &ct.then_decls
                     } else {

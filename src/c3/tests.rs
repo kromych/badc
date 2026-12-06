@@ -4315,3 +4315,46 @@ fn asm_block_aarch64_operands_bind_in_written_order() {
     };
     assert_eq!(run_all(src), 42);
 }
+
+/// `std::core::env` carries the target's constants, which `$if` selects
+/// on; a `$if` condition naming no constant is an error, not a false one.
+#[test]
+fn env_constants_follow_the_target_and_ct_if_diagnoses_an_unresolved_path() {
+    use crate::c5::codegen::Target;
+    for (target, os, arch) in [
+        (Target::LinuxX64, "LINUX", "X86_64"),
+        (Target::LinuxAarch64, "LINUX", "AARCH64"),
+        (Target::MacOSAarch64, "MACOS", "AARCH64"),
+        (Target::WindowsX64, "WIN32", "X86_64"),
+    ] {
+        let linux = os == "LINUX";
+        let src = alloc::format!(
+            "module t;\nconst bool D = env::LINUX;\n\
+             fn int main()\n{{\n\
+             $assert(D == {linux} && env::DARWIN == {} && env::WIN32 == {});\n\
+             $assert(env::OS_TYPE == env::OsType.{os});\n\
+             $assert(env::ARCH_TYPE == env::ArchType.{arch} && env::ARCH_64_BIT);\n\
+             $if env::LINUX:\n    return 1;\n$else\n    return 2;\n$endif\n}}\n",
+            os == "MACOS",
+            os == "WIN32",
+        );
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(&src, &opts);
+        assert!(prog.is_ok(), "{target:?}: {:?}", prog.err());
+    }
+    let src = "module t;\nfn int main()\n{\n$if nosuch::THING:\n    return 1;\n\
+               $else\n    return 2;\n$endif\n}\n";
+    let errs = compile_source(src).expect_err("an unresolved `$if` condition");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("unresolved path `nosuch::THING`")),
+        "{errs:?}"
+    );
+    let host = if Target::host().binary_format() == crate::BinaryFormat::Elf {
+        1
+    } else {
+        2
+    };
+    let run = "fn int main()\n{\n$if env::LINUX:\n    return 1;\n$else\n    return 2;\n$endif\n}\n";
+    assert_eq!(run_all(run), host);
+}

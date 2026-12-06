@@ -200,10 +200,11 @@ carries what `console_loglevel` admits at the time, and that is not fixed for
 the boot. The stock entries here carry `quiet`, which sets it to
 `CONFIG_CONSOLE_LOGLEVEL_QUIET` -- 3 in the Fedora configuration, and
 `/proc/sys/kernel/printk` reads `3 4 1 7` on 7.1.12 -- so `KERN_WARNING` and
-below do not leave the box. `hwprep.py entry` removes `rhgb quiet` from the
-badc entry, which starts it at `CONFIG_CONSOLE_LOGLEVEL_DEFAULT`, 7; userspace
-can lower it after that. Read `/proc/sys/kernel/printk` on the machine rather
-than assuming the level a boot ran at.
+below do not leave the box. `hwprep.py entry` keeps that on the badc entry
+(see [Console verbosity](#console-verbosity)); `entry --verbose` removes
+`rhgb quiet`, which starts it at `CONFIG_CONSOLE_LOGLEVEL_DEFAULT`, 7, and
+userspace can lower it after that. Read `/proc/sys/kernel/printk` on the
+machine rather than assuming the level a boot ran at.
 
 Prove the path carries before a boot depends on it, because a netconsole that
 does not arrive is indistinguishable from a kernel that produced no output.
@@ -255,14 +256,20 @@ being recorded and to no other.
 The ESP has 2 GB free and EFI variable space is small; clearing records between
 runs keeps the variable store from filling.
 
-### Removing `rhgb quiet`
+### Console verbosity
 
-The stock command line carries `rhgb quiet`, which suppresses exactly the
-messages worth having. Drop both from the badc entry. Leave
-`/etc/default/grub` alone so the stock entries keep their normal behavior.
-TODO(#2428): the verbose console also moves device probe timing, which on the
-Apple Silicon machine ([asahi-testing.md](asahi-testing.md#results)) produces a
-warning on either kernel that the quiet baseline never shows.
+The badc entry keeps the stock command line's `rhgb quiet`, so the boot under
+test differs from the stock baseline in the kernel alone. A verbose
+framebuffer console moves device probe timing: on the Apple Silicon machine
+([asahi-testing.md](asahi-testing.md#results)) it produces a warning under
+either kernel that no quiet boot shows.
+
+Under `quiet` netconsole still carries every oops and panic, which switch the
+console to verbose themselves, and the soft and hard lockup reports
+(`KERN_EMERG`, then a panic through the entry's arguments). Hung-task and
+RCU-stall reports are `KERN_ERR` and stay in the kernel log. To chase a hang,
+`hwprep.py entry --verbose` drops `rhgb quiet` for that boot; a later `entry`
+without it, or `rollback`, puts them back.
 
 ## Preparation, in order
 

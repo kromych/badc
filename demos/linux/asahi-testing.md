@@ -91,8 +91,8 @@ The warning is `iommu.c:656` for the audio DMA controller. Under the verbose
 console the IOMMU drivers register at 4.9 s instead of 2.0 s on either
 kernel, and the controller's deferred probe then binds between the DART's
 registration and its bus replay. It follows the command line, not the
-compiler. TODO(#2428): the hw phase boots the kernel under test verbose and
-the baseline quiet.
+compiler, which is why `hwprep.py entry` leaves the stock verbosity on the
+entry under test.
 
 Under the badc kernel the root filesystem (btrfs on NVMe), Ethernet, Wi-Fi,
 Bluetooth, HDMI, the speakers' codec, `apple-cpufreq` on all 8 CPUs, the SMC

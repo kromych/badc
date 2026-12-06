@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::io::IsTerminal;
 use std::iter::Peekable;
 use std::path::PathBuf;
 
@@ -1586,6 +1585,35 @@ impl Parser {
                 Code::UNSUPPORTED_OPTION,
                 "badc clears no register before a return",
             ),
+            // How a diagnostic is presented: its color, which follows the
+            // option, and its layout and annotations, of which badc has
+            // one form, in text.
+            "-fdiagnostics-color" | "-fno-diagnostics-color" => {
+                super::diag::set_color(match (name, value) {
+                    ("-fno-diagnostics-color", "") | (_, "never") => Some(false),
+                    ("-fdiagnostics-color", "" | "always") => Some(true),
+                    (_, "auto") => None,
+                    _ => {
+                        return Err(ParseError::diag(format!(
+                            "badc: error: `{arg}` takes `always`, `never` or `auto`"
+                        )));
+                    }
+                });
+                None
+            }
+            "-fdiagnostics-format" if value != "text" => not_applied(
+                Code::UNSUPPORTED_OPTION,
+                "badc writes its diagnostics as text",
+            ),
+            _ if name == "-fmessage-length"
+                || name.starts_with("-fdiagnostics-")
+                || name.starts_with("-fno-diagnostics-") =>
+            {
+                not_applied(
+                    Code::UNUSED_COMMAND_LINE_ARGUMENT,
+                    "badc lays out each diagnostic one way",
+                )
+            }
             _ => return Ok(false),
         };
         self.unapplied.extend(report);
@@ -3080,7 +3108,7 @@ impl Parser {
                 ),
             );
         }
-        let tty = std::io::stderr().is_terminal();
+        let tty = super::diag::color_diagnostics();
         let mut lines: Vec<String> = sink
             .diagnostics()
             .iter()
@@ -4426,6 +4454,38 @@ mod tests {
     /// output satisfies is silent, an optimization it does not follow is
     /// `ignored-optimization-argument`, and instrumentation it does not emit
     /// is `unsupported-option`, an error `-Wno-error=` lowers.
+    /// gcc's diagnostic-presentation options are taken: the layout ones
+    /// change nothing, a format other than text is refused, and the color
+    /// one decides whether diagnostics are colored.
+    #[test]
+    fn diagnostic_presentation_options_are_taken() {
+        for flag in [
+            "-fdiagnostics-show-context=2",
+            "-fmessage-length=0",
+            "-fdiagnostics-show-option",
+            "-fno-diagnostics-show-caret",
+            "-fdiagnostics-format=text",
+            "-fdiagnostics-urls=never",
+        ] {
+            assert!(parse(&[flag, "-c", "a.c"]).diagnostics.is_empty(), "{flag}");
+        }
+        let (message, status) = reject(&["-fdiagnostics-format=json", "-c", "a.c"]);
+        assert!(
+            status == 1 && message.contains("[-Wunsupported-option]"),
+            "{message}"
+        );
+        let (message, _) = reject(&["-fdiagnostics-color=maybe", "-c", "a.c"]);
+        assert!(
+            message.contains("takes `always`, `never` or `auto`"),
+            "{message}"
+        );
+        parse(&["-fdiagnostics-color", "-c", "a.c"]);
+        assert!(super::super::diag::color_diagnostics());
+        parse(&["-fno-diagnostics-color", "-c", "a.c"]);
+        assert!(!super::super::diag::color_diagnostics());
+        parse(&["-fdiagnostics-color=auto", "-c", "a.c"]);
+    }
+
     #[test]
     fn gcc_options_badc_does_not_follow_are_reported_by_kind() {
         for flag in [

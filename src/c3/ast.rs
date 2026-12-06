@@ -556,6 +556,8 @@ pub enum StmtKind {
         /// The `asm { }` block form, whose clobbers the compiler infers.
         block: bool,
     },
+    /// An `asm { }` block's `;`-delimited lines, lowered for the target.
+    AsmBlock(Vec<Vec<super::token::Token>>),
 }
 
 #[derive(Debug, Clone)]

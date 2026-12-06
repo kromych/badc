@@ -1047,6 +1047,12 @@ impl Analyzer {
                     span,
                 }
             }
+            StmtKind::AsmBlock(lines) => {
+                let mut p = crate::c3::parser::Parser::new(Vec::new());
+                let lowered = p.lower_c3_asm_block(lines, span, self.target.is_aarch64());
+                self.errors.extend(p.errors);
+                self.check_stmt(&lowered)
+            }
         }
     }
 

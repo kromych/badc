@@ -1024,9 +1024,9 @@ impl Parser {
         }
     }
 
+    /// An `asm { }` block as its `;`-delimited lines of tokens; its operand
+    /// syntax is the target's, so the lowering waits for analysis.
     fn parse_c3_asm_block(&mut self, start: Span) -> Stmt {
-        // Collect raw tokens split into `;`-delimited lines so we know operand count per line
-        // and can deduplicate `$var` operands across the entire asm block.
         let mut lines: Vec<Vec<crate::c3::token::Token>> = Vec::new();
         let mut cur_line: Vec<crate::c3::token::Token> = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
@@ -1043,49 +1043,42 @@ impl Parser {
             lines.push(cur_line);
         }
         let end = self.expect(&TokenKind::RBrace, "`}`");
+        Stmt {
+            kind: StmtKind::AsmBlock(lines),
+            span: start.merge(end),
+        }
+    }
 
-        if c3_asm_uses_structured_intel(&lines) {
-            return self.lower_c3_structured_asm(&lines, start.merge(end));
+    /// Lower an `asm { }` block's `lines` to an asm statement for an AArch64
+    /// target (`a64`) or an x86-64 one. Each variable the block names is bound
+    /// read-write: loaded into its register before the block and stored back
+    /// after it, whichever operands the instructions write.
+    pub(crate) fn lower_c3_asm_block(
+        &mut self,
+        lines: &[Vec<crate::c3::token::Token>],
+        span: Span,
+        a64: bool,
+    ) -> Stmt {
+        if c3_asm_uses_structured_intel(lines) {
+            return self.lower_c3_structured_asm(lines, span, a64);
         }
 
         enum AsmPiece {
             Text(String),
             Var(usize),
         }
-        struct AsmVar {
-            name: String,
-            span: Span,
-            read: bool,
-            written: bool,
-        }
-        let mut vars: Vec<AsmVar> = Vec::new();
+        let mut vars: Vec<(String, Span)> = Vec::new();
         let mut pieces: Vec<AsmPiece> = Vec::new();
 
         for (li, line) in lines.iter().enumerate() {
             if li > 0 {
                 pieces.push(AsmPiece::Text(String::from("\n")));
             }
-            let mnemonic = line
-                .first()
-                .and_then(|t| t.kind.as_ident_str())
-                .unwrap_or("");
-            let operand_count = line.iter().filter(|t| t.kind == TokenKind::Comma).count() + 1;
-            let att_dst_last = is_att_dst_last_mnemonic(mnemonic);
-            let dst_is_rw = is_rw_dst_mnemonic(mnemonic);
-            let dst_is_wo = is_wo_dst_mnemonic(mnemonic);
-            let dst_op_idx = if att_dst_last {
-                operand_count.saturating_sub(1)
-            } else {
-                0
-            };
-
             let mut need_space = false;
-            let mut operand_pos = 0usize;
             for (ti, tok) in line.iter().enumerate() {
                 if ti > 0 && tok.kind == TokenKind::Comma {
                     pieces.push(AsmPiece::Text(String::from(", ")));
                     need_space = false;
-                    operand_pos += 1;
                     continue;
                 }
                 match &tok.kind {
@@ -1095,23 +1088,10 @@ impl Parser {
                         if need_space {
                             pieces.push(AsmPiece::Text(String::from(" ")));
                         }
-                        let is_dst = ti > 0 && operand_pos == dst_op_idx;
-                        let writes = is_dst && (dst_is_wo || dst_is_rw);
-                        let reads = !is_dst || dst_is_rw || (!dst_is_wo && !dst_is_rw);
-                        let vidx = if let Some(pos) = vars.iter().position(|x| x.name == *v) {
-                            vars[pos].read |= reads;
-                            vars[pos].written |= writes;
-                            pos
-                        } else {
-                            let pos = vars.len();
-                            vars.push(AsmVar {
-                                name: v.clone(),
-                                span: tok.span,
-                                read: reads,
-                                written: writes,
-                            });
-                            pos
-                        };
+                        let vidx = vars.iter().position(|x| x.0 == *v).unwrap_or_else(|| {
+                            vars.push((v.clone(), tok.span));
+                            vars.len() - 1
+                        });
                         pieces.push(AsmPiece::Var(vidx));
                         need_space = true;
                     }
@@ -1207,47 +1187,14 @@ impl Parser {
             }
         }
 
-        let mut outputs: Vec<(String, Expr)> = Vec::new();
-        let mut inputs: Vec<(String, Expr)> = Vec::new();
-        let mut var_slot: Vec<(bool, usize)> = Vec::with_capacity(vars.len());
-        for v in vars {
-            let expr = Expr {
-                kind: ExprKind::Ident(v.name),
-                span: v.span,
-            };
-            if v.written {
-                let idx = outputs.len();
-                let c = if v.read { "+r" } else { "=r" };
-                outputs.push((String::from(c), expr));
-                var_slot.push((true, idx));
-            } else {
-                let idx = inputs.len();
-                inputs.push((String::from("r"), expr));
-                var_slot.push((false, idx));
-            }
-        }
-        let n_out = outputs.len();
         let mut text = String::new();
         for p in pieces {
             match p {
                 AsmPiece::Text(s) => text.push_str(&s),
-                AsmPiece::Var(vi) => {
-                    let (is_out, idx) = var_slot[vi];
-                    let num = if is_out { idx } else { n_out + idx };
-                    text.push_str(&format!("%{num}"));
-                }
+                AsmPiece::Var(vi) => text.push_str(&format!("%{vi}")),
             }
         }
-        Stmt {
-            kind: StmtKind::InlineAsm {
-                template: text.into_bytes(),
-                outputs,
-                inputs,
-                clobbers: alloc::vec![String::from("memory")],
-                block: true,
-            },
-            span: start.merge(end),
-        }
+        asm_block_stmt(text, vars, Vec::new(), span)
     }
 
     fn parse_comma_expr(&mut self) -> crate::c3::ast::Expr {
@@ -1652,10 +1599,14 @@ impl Parser {
         }
     }
 
+    /// The C3 operand syntax: destination first, `$reg` a register, a plain
+    /// identifier a variable, `[...]` an address and `(expr)` a value. The
+    /// x86-64 lowering writes the operands in AT&T order.
     fn lower_c3_structured_asm(
         &mut self,
         lines: &[Vec<crate::c3::token::Token>],
         span: Span,
+        is_arm: bool,
     ) -> Stmt {
         use crate::c3::ast::{TypeExpr, TypeExprKind, UnaryOp};
         enum Piece {
@@ -1663,13 +1614,7 @@ impl Parser {
             Var(usize),
             ExprIn(usize),
         }
-        struct VarOp {
-            name: String,
-            span: Span,
-            read: bool,
-            written: bool,
-        }
-        let mut vars: Vec<VarOp> = Vec::new();
+        let mut vars: Vec<(String, Span)> = Vec::new();
         let mut extra_inputs: Vec<(String, Expr)> = Vec::new();
         let mut pieces: Vec<Piece> = Vec::new();
 
@@ -1705,12 +1650,8 @@ impl Parser {
             if seg_start <= line.len() {
                 raw_ops.push(&line[seg_start..]);
             }
-            let is_arm = is_aarch64_only_mnemonic(mnemonic);
-            let dst_rw = is_c3_asm_dst_rw(mnemonic);
-            let dst_wo = is_c3_asm_dst_wo(mnemonic);
             let mut op_pieces_list: Vec<Vec<Piece>> = Vec::with_capacity(raw_ops.len());
-            for (oi, op_toks) in raw_ops.iter().enumerate() {
-                let is_dst = oi == 0;
+            for op_toks in &raw_ops {
                 let mut cur: Vec<Piece> = Vec::new();
                 if op_toks.len() == 1 {
                     match &op_toks[0].kind {
@@ -1736,22 +1677,11 @@ impl Parser {
                                     format!("%%{v}")
                                 }));
                             } else {
-                                let writes = is_dst && (dst_wo || dst_rw);
-                                let reads = !is_dst || dst_rw || (!dst_wo && !dst_rw);
-                                let vidx = if let Some(p) = vars.iter().position(|x| x.name == *v) {
-                                    vars[p].read |= reads;
-                                    vars[p].written |= writes;
-                                    p
-                                } else {
-                                    let p = vars.len();
-                                    vars.push(VarOp {
-                                        name: v.clone(),
-                                        span: op_toks[0].span,
-                                        read: reads,
-                                        written: writes,
+                                let vidx =
+                                    vars.iter().position(|x| x.0 == *v).unwrap_or_else(|| {
+                                        vars.push((v.clone(), op_toks[0].span));
+                                        vars.len() - 1
                                     });
-                                    p
-                                };
                                 cur.push(Piece::Var(vidx));
                             }
                         }
@@ -1911,53 +1841,45 @@ impl Parser {
             }
         }
 
-        let mut outputs: Vec<(String, Expr)> = Vec::new();
-        let mut inputs: Vec<(String, Expr)> = Vec::new();
-        let mut var_slot: Vec<(bool, usize)> = Vec::with_capacity(vars.len());
-        for v in vars {
-            let expr = Expr {
-                kind: ExprKind::Ident(v.name),
-                span: v.span,
-            };
-            if v.written {
-                let idx = outputs.len();
-                let c = if v.read { "+&r" } else { "=&r" };
-                outputs.push((String::from(c), expr));
-                var_slot.push((true, idx));
-            } else {
-                let idx = inputs.len();
-                inputs.push((String::from("r"), expr));
-                var_slot.push((false, idx));
-            }
-        }
-        let extra_base = inputs.len();
-        inputs.extend(extra_inputs);
-        let n_out = outputs.len();
+        let n_out = vars.len();
         let mut text = String::new();
         for p in pieces {
             match p {
                 Piece::Text(s) => text.push_str(&s),
-                Piece::Var(vi) => {
-                    let (is_out, idx) = var_slot[vi];
-                    let num = if is_out { idx } else { n_out + idx };
-                    text.push_str(&format!("%{num}"));
-                }
-                Piece::ExprIn(ei) => {
-                    let num = n_out + extra_base + ei;
-                    text.push_str(&format!("%{num}"));
-                }
+                Piece::Var(vi) => text.push_str(&format!("%{vi}")),
+                Piece::ExprIn(ei) => text.push_str(&format!("%{}", n_out + ei)),
             }
         }
-        Stmt {
-            kind: StmtKind::InlineAsm {
-                template: text.into_bytes(),
-                outputs,
-                inputs,
-                clobbers: alloc::vec![String::from("memory")],
-                block: true,
-            },
-            span,
-        }
+        asm_block_stmt(text, vars, extra_inputs, span)
+    }
+}
+
+/// The asm statement of an `asm { }` block: each of `vars` a read-write
+/// operand `%0`.., then `inputs`.
+fn asm_block_stmt(
+    template: String,
+    vars: Vec<(String, Span)>,
+    inputs: Vec<(String, Expr)>,
+    span: Span,
+) -> Stmt {
+    let outputs = (vars.into_iter())
+        .map(|(name, span)| {
+            let e = Expr {
+                kind: ExprKind::Ident(name),
+                span,
+            };
+            (String::from("+r"), e)
+        })
+        .collect();
+    Stmt {
+        kind: StmtKind::InlineAsm {
+            template: template.into_bytes(),
+            outputs,
+            inputs,
+            clobbers: alloc::vec![String::from("memory")],
+            block: true,
+        },
+        span,
     }
 }
 
@@ -1976,39 +1898,6 @@ fn c3_asm_uses_structured_intel(lines: &[Vec<crate::c3::token::Token>]) -> bool 
         }
     }
     false
-}
-
-fn is_aarch64_only_mnemonic(op: &str) -> bool {
-    matches!(
-        op,
-        "ldr" | "ldrb" | "ldrh" | "str" | "strb" | "strh" | "orr" | "eor" | "svc"
-    )
-}
-
-fn is_c3_asm_dst_wo(op: &str) -> bool {
-    op.starts_with("mov")
-        || op.starts_with("lea")
-        || op.starts_with("pop")
-        || op.starts_with("vadd")
-        || op == "in"
-}
-
-fn is_c3_asm_dst_rw(op: &str) -> bool {
-    op.starts_with("add")
-        || op.starts_with("adc")
-        || op.starts_with("sub")
-        || op.starts_with("sbb")
-        || op.starts_with("xor")
-        || op.starts_with("and")
-        || op.starts_with("or")
-        || op.starts_with("imul")
-        || op.starts_with("shl")
-        || op.starts_with("shr")
-        || op.starts_with("sar")
-        || op.starts_with("inc")
-        || op.starts_with("dec")
-        || op.starts_with("neg")
-        || op.starts_with("not")
 }
 
 fn is_hw_asm_reg(r: &str) -> bool {
@@ -2082,113 +1971,4 @@ fn is_hw_asm_reg(r: &str) -> bool {
         }
     }
     false
-}
-
-fn is_att_dst_last_mnemonic(op: &str) -> bool {
-    matches!(
-        op,
-        "movb"
-            | "movw"
-            | "movl"
-            | "movq"
-            | "leal"
-            | "leaq"
-            | "addb"
-            | "addw"
-            | "addl"
-            | "addq"
-            | "subb"
-            | "subw"
-            | "subl"
-            | "subq"
-            | "xorb"
-            | "xorw"
-            | "xorl"
-            | "xorq"
-            | "andb"
-            | "andw"
-            | "andl"
-            | "andq"
-            | "orb"
-            | "orw"
-            | "orl"
-            | "orq"
-            | "imull"
-            | "imulq"
-            | "shll"
-            | "shlq"
-            | "shrl"
-            | "shrq"
-            | "sarl"
-            | "sarq"
-    )
-}
-
-fn is_wo_dst_mnemonic(op: &str) -> bool {
-    matches!(
-        op,
-        "mov"
-            | "movb"
-            | "movw"
-            | "movl"
-            | "movq"
-            | "lea"
-            | "leal"
-            | "leaq"
-            | "ldr"
-            | "ldrb"
-            | "ldrh"
-            | "add"
-            | "sub"
-            | "mul"
-            | "and"
-            | "orr"
-            | "eor"
-    )
-}
-
-fn is_rw_dst_mnemonic(op: &str) -> bool {
-    matches!(
-        op,
-        "addb"
-            | "addw"
-            | "addl"
-            | "addq"
-            | "subb"
-            | "subw"
-            | "subl"
-            | "subq"
-            | "xorb"
-            | "xorw"
-            | "xorl"
-            | "xorq"
-            | "andb"
-            | "andw"
-            | "andl"
-            | "andq"
-            | "orb"
-            | "orw"
-            | "orl"
-            | "orq"
-            | "imull"
-            | "imulq"
-            | "shll"
-            | "shlq"
-            | "shrl"
-            | "shrq"
-            | "sarl"
-            | "sarq"
-            | "inc"
-            | "incl"
-            | "incq"
-            | "dec"
-            | "decl"
-            | "decq"
-            | "neg"
-            | "negl"
-            | "negq"
-            | "not"
-            | "notl"
-            | "notq"
-    )
 }

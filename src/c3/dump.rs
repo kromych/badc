@@ -195,7 +195,7 @@ fn dump_stmt(stmt: &Stmt, out: &mut String, indent: usize) {
         StmtKind::CtEcho(_) => {
             let _ = writeln!(out, "{pad}($echo)");
         }
-        StmtKind::InlineAsm { .. } => {
+        StmtKind::InlineAsm { .. } | StmtKind::AsmBlock(_) => {
             let _ = writeln!(out, "{pad}(asm)");
         }
     }

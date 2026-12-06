@@ -4274,3 +4274,44 @@ fn asm_block_aarch64_instructions_write_their_implicit_registers() {
     assert_eq!(asm_writes(a, "ldr %x0, [sp, #8]\nmov x29, sp"), (0, 0));
     assert_eq!(asm_writes(a, "fmov d2, %d0"), (0, 1 << 2));
 }
+
+/// An `asm { }` block's operand syntax is the target's: on AArch64 the
+/// operands keep their written order, the destination first, and a plain
+/// identifier binds its variable as `$name` does, read-write.
+#[test]
+#[cfg(feature = "inline-asm")]
+fn asm_block_aarch64_operands_bind_in_written_order() {
+    use crate::c5::codegen::Target;
+    use crate::c5::ir::{AsmConstraint, Inst};
+    for target in [Target::LinuxAarch64, Target::MacOSAarch64] {
+        let lower = |body: &str| {
+            let src = alloc::format!(
+                "fn ulong f(ulong a, ulong b) {{ ulong out; asm {{ {body} }} return out; }}"
+            );
+            let opts = CompileOptions::default()
+                .with_target(target)
+                .with_stdlib(false);
+            let prog = compile_source_with_options(&src, &opts).expect("compiles");
+            let asm = (prog.user_ssa_funcs.iter().flat_map(|f| &f.insts))
+                .find_map(|i| match i {
+                    Inst::InlineAsm { asm, .. } => Some(asm.clone()),
+                    _ => None,
+                })
+                .expect("an asm statement");
+            let rw = (asm.operands.iter())
+                .all(|o| o.is_output && o.is_rw && o.constraint == AsmConstraint::Reg);
+            (String::from_utf8(asm.template).unwrap(), rw)
+        };
+        let expected = (String::from("add %0, %1, %2"), true);
+        assert_eq!(lower("add out, a, b;"), expected, "{target:?}");
+        assert_eq!(lower("add $out, $a, $b;"), expected, "{target:?}");
+    }
+    let src = if Target::host().is_aarch64() {
+        "fn ulong f(ulong a, ulong b) { ulong out; asm { add out, a, b; } return out; }\n\
+         fn int main() => (int)f(20, 22);"
+    } else {
+        "fn ulong f(ulong a, ulong b) { ulong out; asm { movq out, a; addq out, b; } return out; }\n\
+         fn int main() => (int)f(20, 22);"
+    };
+    assert_eq!(run_all(src), 42);
+}

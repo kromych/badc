@@ -2284,3 +2284,37 @@ fn cli_modula2_a_coroutine_body_that_returns_or_raises_is_reported() {
         }
     }
 }
+
+/// A driver, an EFI image and a freestanding image have no C library to
+/// report a failed run-time check through, so the check traps there: a
+/// module with its checks on links into each.
+#[test]
+fn cli_modula2_checks_trap_in_an_image_without_a_c_library() {
+    let dir = TempDir::new("no-c-library");
+    let src = dir.write(
+        "Drv7.mod",
+        "MODULE Drv7;\nVAR n: INTEGER;\n\
+         PROCEDURE [\"C\"] Entry(a, b: LONGCARD): INTEGER;\nBEGIN INC(n); RETURN n END Entry;\n\
+         BEGIN\nEND Drv7.\n",
+    );
+    for (target, kind) in [
+        ("windows-x64", "--subsystem=driver"),
+        ("windows-arm64", "--subsystem=efi_application"),
+        ("windows-x64", "--subsystem=efi_application"),
+        ("linux-x64", "--freestanding"),
+        ("linux-aarch64", "--freestanding"),
+    ] {
+        let out = Command::new(badc_bin())
+            .arg(format!("--target={target}"))
+            .args([kind, "--entry=Entry"])
+            .args([src.to_str().unwrap(), "-o"])
+            .arg(dir.path.join("image"))
+            .output()
+            .expect("run badc");
+        assert!(
+            out.status.success(),
+            "{target} {kind}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

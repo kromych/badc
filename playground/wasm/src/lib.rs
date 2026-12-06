@@ -891,7 +891,7 @@ fn handle_request(req: &[u8]) -> u64 {
             let mut entry_idx: Option<usize> = None;
 
             for unit in &units {
-                match compile_unit(unit, target, &run_copts) {
+                match compile_unit(unit, target, &run_copts, true) {
                     Ok(p) => {
                         all_diags.extend(p.warnings.iter().cloned());
                         if p.entry_name.is_some() {
@@ -992,7 +992,7 @@ fn handle_request(req: &[u8]) -> u64 {
 
             for (idx, unit) in units.iter().enumerate() {
                 let is_asm = matches!(unit.kind, UnitKind::Asm | UnitKind::AsmWithCpp);
-                let program = match compile_unit(unit, target, &unit_copts) {
+                let program = match compile_unit(unit, target, &unit_copts, binary_kind.hosted()) {
                     Ok(p) => p,
                     Err(e) => {
                         let msg = e.to_string();

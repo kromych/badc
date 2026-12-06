@@ -80,18 +80,21 @@ pub fn lower_to_program_with_options(
     target: Target,
     runtime_checks: bool,
 ) -> Program {
-    lower_to_program_named(typed, target, runtime_checks, &[])
+    lower_to_program_named(typed, target, runtime_checks, true, &[])
 }
 
 /// [`lower_to_program_with_options`], with each parse unit's file name, by
 /// unit number, for the program's file table and the statements' positions.
+/// Without the C library (`hosted` false) a failed check traps.
 pub fn lower_to_program_named(
     typed: &TypedProgram,
     target: Target,
     runtime_checks: bool,
+    hosted: bool,
     names: &[(u32, String)],
 ) -> Program {
     let mut ctx = ModuleIrGen::new(typed, target, runtime_checks);
+    ctx.hosted = hosted;
     ctx.files = SourceFiles::new(names);
     ctx.layout_globals();
     ctx.layout_runtime_state();
@@ -140,6 +143,8 @@ struct ModuleIrGen<'a> {
     files: SourceFiles,
     target: Target,
     runtime_checks: bool,
+    /// The image has the C library a failed check reports through.
+    hosted: bool,
     data: Vec<u8>,
     data_object_starts: Vec<i64>,
     const_data_ranges: Vec<(i64, i64)>,
@@ -169,6 +174,7 @@ impl<'a> ModuleIrGen<'a> {
             files: SourceFiles::new(&[]),
             target,
             runtime_checks,
+            hosted: true,
             data: alloc::vec![0u8; crate::c5::layout::DATA_GUARD],
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
@@ -915,18 +921,22 @@ impl<'a> ModuleIrGen<'a> {
             }
             if let Some(uw) = raw_unwind {
                 fgen.b.switch_to(uw);
-                if let Some(es) = exc_state {
-                    let text = fgen.b.imm_data(es.msg);
-                    fgen.emit_stderr_note("uncaught exception: ", text);
-                    let z = fgen.b.imm(0);
-                    let a = fgen.b.imm_data(es.active);
-                    fgen.b.store(a, z, StoreKind::I8);
-                    let h = fgen.b.imm_data(es.handling);
-                    fgen.b.store(h, z, StoreKind::I8);
+                if !fgen.module.hosted {
+                    fgen.emit_trap();
+                } else {
+                    if let Some(es) = exc_state {
+                        let text = fgen.b.imm_data(es.msg);
+                        fgen.emit_stderr_note("uncaught exception: ", text);
+                        let z = fgen.b.imm(0);
+                        let a = fgen.b.imm_data(es.active);
+                        fgen.b.store(a, z, StoreKind::I8);
+                        let h = fgen.b.imm_data(es.handling);
+                        fgen.b.store(h, z, StoreKind::I8);
+                    }
+                    let one = fgen.b.imm(1);
+                    fgen.b.store_local(exit_slot, one, StoreKind::I32);
+                    fgen.b.jmp(fini_block);
                 }
-                let one = fgen.b.imm(1);
-                fgen.b.store_local(exit_slot, one, StoreKind::I32);
-                fgen.b.jmp(fini_block);
             }
             fgen.b.switch_to(fini_block);
             fgen.emit_restore_prot();
@@ -1287,7 +1297,18 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         put(self, nl, one);
     }
 
+    /// End the program where no C library reports or exits: the target's
+    /// trap instruction (`ud2`, `brk`).
+    fn emit_trap(&mut self) {
+        self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
+        self.b.unreachable();
+    }
+
+    /// `exit(code)` through the C library, or a trap in an image without one.
     fn emit_libc_exit(&mut self, code: ValueId) {
+        if !self.module.hosted {
+            return self.emit_trap();
+        }
         let idx = self.module.ensure_extern_binding(ExternPrim::Exit);
         let call = self
             .b
@@ -1341,6 +1362,8 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 self.b.store(end_addr, nul, StoreKind::I8);
             }
             self.b.jmp(target);
+        } else if !self.module.hosted {
+            self.emit_trap();
         } else {
             let msg_off = self.module.intern_string(msg);
             let text = self.b.imm_data(msg_off);

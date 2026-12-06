@@ -101,11 +101,12 @@ fn frontend_error(code: Code, file: &str, line: u32, text: &str) -> Diagnostic {
     Diagnostic::new(code, Level::Error, Some(Loc::new(file, line)), text)
 }
 
-fn compile_modula2(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<Program, C5Error> {
     use badc::m2::{self, LineMap, ParseError};
     let mut opts = m2::CompileOptions::default().with_dialect(unit.frontend.m2_dialect);
     opts.target = target;
     opts.runtime_checks = unit.frontend.m2_checks;
+    opts.hosted = hosted;
     // Parse units are numbered from 1, in the group's order.
     opts.source_names = (unit.group.iter().enumerate())
         .map(|(k, (name, _))| (k as u32 + 1, name.clone()))
@@ -248,10 +249,12 @@ pub struct LinkedBuild {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Compile one unit; `hosted` says whether the image has the C library.
 pub fn compile_unit(
     file: &ProjectFile,
     target: Target,
     base_copts: &CompileOptions,
+    hosted: bool,
 ) -> Result<Program, C5Error> {
     let mut copts = base_copts.clone().with_source_label(file.name.clone());
     match file.kind {
@@ -268,7 +271,7 @@ pub fn compile_unit(
             copts = copts.with_asm_source(true);
             Compiler::assemble(&preprocessed, target, copts)
         }
-        UnitKind::Modula2 => compile_modula2(file, target),
+        UnitKind::Modula2 => compile_modula2(file, target, hosted),
         UnitKind::Hare => compile_hare(file, target),
         UnitKind::C3 => compile_c3(file, target),
         UnitKind::HeaderOrData => Err(C5Error::Runtime(format!(
@@ -384,7 +387,7 @@ pub fn build_multi_unit(
         if binary_kind.is_shared() || export_all {
             copts = copts.with_export_all_functions(true);
         }
-        let program = compile_unit(unit, target, &copts).map_err(|e| {
+        let program = compile_unit(unit, target, &copts, binary_kind.hosted()).map_err(|e| {
             let msg = e.to_string();
             all_diags.extend(e.diagnostics().iter().cloned());
             (msg, all_diags.clone())

@@ -103,7 +103,10 @@ Modula-2 CLI options:
   floating-point/complex divide-by-zero (`wholeDivException`, `realDivException`,
   `complexDivException`), integer and floating-point/complex overflow
   (`wholeValueException`, `realValueException`, `complexValueException`), and
-  module priority checks.
+  module priority checks. A failed check no handler takes reports on standard
+  error and exits through the C library; in an image without one
+  (`--freestanding`, `--subsystem=driver`, `native` or an EFI subsystem;
+  `CompileOptions::with_hosted(false)`) it traps (`ud2`, `brk`).
 - `-I <dir>`: search `<dir>` (alongside the input files' directories) to
   auto-discover imported `<Module>.def`/`.DEF`/`.md` and
   `<Module>.mod`/`.MOD`/`.mi`/`.m2` files.
@@ -205,7 +208,8 @@ modules (58 public modules) are loaded on demand in ISO mode (so PIM programs
 can import them too). User-supplied modules with the same name override the
 bundled versions. Programs that do not import I/O or heap modules emit zero
 external library dependencies when compiled with `--m2-no-checks` and without
-`HALT` (default runtime checks and `HALT` bind `exit`). `COROUTINES` is also
+`HALT` (default runtime checks and `HALT` bind `exit`, except in an image
+without the C library, where they trap). `COROUTINES` is also
 loaded automatically when a program uses PIM `SYSTEM.{NEWPROCESS, TRANSFER, IOTRANSFER, LISTEN}`.
 
 External calls bind through `badc`'s `CallExt` / `DylibSpec` mechanism

@@ -56,6 +56,10 @@ pub struct CompileOptions {
     pub parse: ParseOptions,
     pub use_stdlib: bool,
     pub runtime_checks: bool,
+    /// The image has the C library, through which a failed run-time check
+    /// reports before the program exits. A driver, an EFI or a freestanding
+    /// image has none, and a failed check traps there.
+    pub hosted: bool,
     /// Each parse unit's file name, by unit number
     /// ([`ParseOptions::with_unit`]), for the program's file table.
     pub source_names: Vec<(u32, String)>,
@@ -68,6 +72,7 @@ impl Default for CompileOptions {
             parse: ParseOptions::default(),
             use_stdlib: true,
             runtime_checks: true,
+            hosted: true,
             source_names: Vec::new(),
         }
     }
@@ -80,8 +85,15 @@ impl CompileOptions {
             parse: ParseOptions::iso(),
             use_stdlib: true,
             runtime_checks: true,
+            hosted: true,
             source_names: Vec::new(),
         }
+    }
+
+    /// See [`Self::hosted`].
+    pub const fn with_hosted(mut self, hosted: bool) -> Self {
+        self.hosted = hosted;
+        self
     }
 
     pub const fn with_dialect(mut self, dialect: Dialect) -> Self {
@@ -174,6 +186,7 @@ pub fn compile_parsed_modules(
         &typed,
         options.target,
         options.runtime_checks,
+        options.hosted,
         &options.source_names,
     );
     program.default_libs = default_libs;

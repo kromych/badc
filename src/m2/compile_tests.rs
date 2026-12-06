@@ -4913,3 +4913,36 @@ fn a_c_tagged_procedure_is_named_by_its_identifier() {
         "{errs:?}"
     );
 }
+
+/// A failed run-time check reports through the C library -- `write`,
+/// `strlen`, `exit` -- in a hosted image, and traps in an image without
+/// one (a driver, an EFI or a freestanding image).
+#[test]
+fn a_failed_check_traps_in_an_image_without_a_c_library() {
+    use crate::c5::Target;
+    use crate::c5::ir::Inst;
+    use crate::c5::op::Intrinsic;
+    let def = "DEFINITION MODULE Lib7;\nPROCEDURE [\"C\"] Entry(a, b: LONGCARD): INTEGER;\n\
+               END Lib7.\n";
+    let imp = "IMPLEMENTATION MODULE Lib7;\nVAR n: INTEGER;\n\
+               PROCEDURE [\"C\"] Entry(a, b: LONGCARD): INTEGER;\n\
+               BEGIN INC(n); RETURN n END Entry;\nEND Lib7.\n";
+    for target in [Target::LinuxX64, Target::WindowsX64, Target::WindowsAarch64] {
+        for hosted in [true, false] {
+            let opts = CompileOptions::for_target(target).with_hosted(hosted);
+            let unit = |src: &str| parse_with_options(src, opts.parse.clone()).expect("parses");
+            let prog = compile_parsed_modules(&[unit(def)], &[unit(imp)], None, opts.clone())
+                .expect("compiles");
+            let bound: alloc::vec::Vec<&str> = (prog.dylibs.iter())
+                .flat_map(|d| &d.bindings)
+                .map(|b| b.local_name.as_str())
+                .collect();
+            let reports = ["exit", "strlen"].iter().all(|n| bound.contains(n));
+            assert_eq!(reports, hosted, "{target:?} hosted={hosted}: {bound:?}");
+            let traps = (prog.user_ssa_funcs.iter().flat_map(|f| &f.insts)).any(
+                |i| matches!(i, Inst::Intrinsic { kind, .. } if *kind == Intrinsic::Trap as i64),
+            );
+            assert!(traps || hosted, "{target:?}: no trap");
+        }
+    }
+}

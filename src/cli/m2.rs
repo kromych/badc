@@ -572,7 +572,11 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         .chain(&loaded.defs)
         .map(|u| (u.unit.span.unit, u.path.clone()))
         .collect();
-    let mut program = lower_to_program_named(&typed, cli.target, !cli.front.m2_no_checks, &names);
+    use badc::Subsystem as S;
+    let hosted =
+        !cli.freestanding && matches!(cli.link.subsystem, None | Some(S::Console | S::Windows));
+    let checks = !cli.front.m2_no_checks;
+    let mut program = lower_to_program_named(&typed, cli.target, checks, hosted, &names);
     let units: Vec<&LoadedUnit> = (loaded.main.iter())
         .chain(loaded.impls.iter())
         .chain(loaded.defs.iter())

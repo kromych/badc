@@ -49,7 +49,9 @@ Each frontend adds options of its own:
 
 * Modula-2: `--m2-dialect=iso|pim|gm2-iso|gm2-pim` selects the dialect,
   `--m2-checks` / `--m2-no-checks` turns the runtime checks on (the default)
-  or off, and `--m2-no-stdlib` drops the bundled library.
+  or off, and `--m2-no-stdlib` drops the bundled library. A failed check
+  reports through the C library, or traps in a `--freestanding`, driver,
+  native or EFI image, which has none.
 * Hare: `badc --hare build`, `run` and `test` resolve a program's modules from
   `-L` directories and build tags (`-T`), as `hare build`, `run` and `test`
   do; `badc --hare` alone is a `harec`-compatible single-module compiler that

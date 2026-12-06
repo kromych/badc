@@ -112,6 +112,21 @@ impl BinaryKind {
         }
     }
 
+    /// Whether the image has the C library: a driver, a native program, an
+    /// EFI image and a freestanding one do not.
+    pub fn hosted(self) -> bool {
+        !matches!(
+            self,
+            Self::WinDriver
+                | Self::WinNative
+                | Self::EfiApp
+                | Self::EfiBoot
+                | Self::EfiRuntime
+                | Self::EfiRom
+                | Self::Freestanding
+        )
+    }
+
     pub fn pe_subsystem(self) -> Option<badc::Subsystem> {
         match self {
             Self::WinGui => Some(badc::Subsystem::Windows),

@@ -4776,6 +4776,8 @@ int LoadStringW(HINSTANCE hInstance, UINT uID, LPWSTR lpBuffer, int cchBufferMax
 #pragma binding(user32::LoadImageW,                 "LoadImageW")
 #pragma binding(user32::MapVirtualKeyA,             "MapVirtualKeyA")
 #pragma binding(user32::MapVirtualKeyW,             "MapVirtualKeyW")
+#pragma binding(user32::MessageBoxA,                "MessageBoxA")
+#pragma binding(user32::MessageBoxW,                "MessageBoxW")
 #pragma binding(user32::MonitorFromPoint,           "MonitorFromPoint")
 #pragma binding(user32::MonitorFromWindow,          "MonitorFromWindow")
 #pragma binding(user32::MoveWindow,                 "MoveWindow")
@@ -4909,6 +4911,31 @@ int GetUpdateRgn(HWND hWnd, HRGN hRgn, BOOL bErase);
 BOOL BringWindowToTop(HWND hWnd);
 BOOL AdjustWindowRectEx(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, DWORD dwExStyle);
 BOOL MoveWindow(HWND hWnd, int X, int Y, int nWidth, int nHeight, BOOL bRepaint);
+
+// Message boxes (winuser.h): the button set, the icon, and the button chosen.
+#define MB_OK                0x00000000L
+#define MB_OKCANCEL          0x00000001L
+#define MB_ABORTRETRYIGNORE  0x00000002L
+#define MB_YESNOCANCEL       0x00000003L
+#define MB_YESNO             0x00000004L
+#define MB_RETRYCANCEL       0x00000005L
+#define MB_ICONHAND          0x00000010L
+#define MB_ICONQUESTION      0x00000020L
+#define MB_ICONEXCLAMATION   0x00000030L
+#define MB_ICONASTERISK      0x00000040L
+#define MB_ICONERROR         MB_ICONHAND
+#define MB_ICONSTOP          MB_ICONHAND
+#define MB_ICONWARNING       MB_ICONEXCLAMATION
+#define MB_ICONINFORMATION   MB_ICONASTERISK
+#define IDOK     1
+#define IDCANCEL 2
+#define IDABORT  3
+#define IDRETRY  4
+#define IDIGNORE 5
+#define IDYES    6
+#define IDNO     7
+int MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType);
+int MessageBoxW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType);
 BOOL ShowWindow(HWND hWnd, int nCmdShow);
 HDC GetDC(HWND hWnd);
 int ReleaseDC(HWND hWnd, HDC hDC);
@@ -5062,6 +5089,7 @@ HICON CreateIconIndirect(PICONINFO piconinfo);
 #define LoadLibraryEx __MINGW_NAME_AW(LoadLibraryEx)
 #define LookupPrivilegeValue __MINGW_NAME_AW(LookupPrivilegeValue)
 #define MapVirtualKey __MINGW_NAME_AW(MapVirtualKey)
+#define MessageBox __MINGW_NAME_AW(MessageBox)
 #define MoveFile __MINGW_NAME_AW(MoveFile)
 #define MoveFileEx __MINGW_NAME_AW(MoveFileEx)
 #define NeedCurrentDirectoryForExePath __MINGW_NAME_AW(NeedCurrentDirectoryForExePath)

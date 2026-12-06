@@ -1,0 +1,1 @@
+{"name": "Windows Kernel Driver (.sys)", "mode": "build", "binaryKind": "win-driver", "target": "windows-x64", "flags": "-O", "order": 21}

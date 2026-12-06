@@ -80,7 +80,19 @@ pub fn lower_to_program_with_options(
     target: Target,
     runtime_checks: bool,
 ) -> Program {
+    lower_to_program_named(typed, target, runtime_checks, &[])
+}
+
+/// [`lower_to_program_with_options`], with each parse unit's file name, by
+/// unit number, for the program's file table and the statements' positions.
+pub fn lower_to_program_named(
+    typed: &TypedProgram,
+    target: Target,
+    runtime_checks: bool,
+    names: &[(u32, String)],
+) -> Program {
     let mut ctx = ModuleIrGen::new(typed, target, runtime_checks);
+    ctx.files = SourceFiles::new(names);
     ctx.layout_globals();
     ctx.layout_runtime_state();
     ctx.layout_capture_frames();
@@ -88,8 +100,44 @@ pub fn lower_to_program_with_options(
     ctx.finish()
 }
 
+/// The program's file table for the units' names. The first named file is
+/// `source_path`, written `<source>` in the table as the C compiler writes
+/// it, so DWARF numbers the files in table order; the library modules, which
+/// share one unit, take one entry. With no names, one `<modula2>`.
+#[derive(Default)]
+struct SourceFiles {
+    table: Vec<String>,
+    path: String,
+    of_unit: BTreeMap<u32, u32>,
+}
+
+impl SourceFiles {
+    fn new(names: &[(u32, String)]) -> Self {
+        let Some(((_, first), rest)) = names.split_first() else {
+            let table = alloc::vec![String::from("<modula2>")];
+            return Self {
+                table,
+                ..Default::default()
+            };
+        };
+        let mut table = alloc::vec![String::from("<source>")];
+        table.extend(rest.iter().map(|(_, name)| name.clone()));
+        table.push(String::from("<stdlib>"));
+        let mut of_unit: BTreeMap<u32, u32> = (names.iter().enumerate())
+            .map(|(i, (unit, _))| (*unit, i as u32))
+            .collect();
+        of_unit.insert(crate::m2::STDLIB_UNIT, table.len() as u32 - 1);
+        Self {
+            table,
+            path: first.clone(),
+            of_unit,
+        }
+    }
+}
+
 struct ModuleIrGen<'a> {
     typed: &'a TypedProgram,
+    files: SourceFiles,
     target: Target,
     runtime_checks: bool,
     data: Vec<u8>,
@@ -118,6 +166,7 @@ impl<'a> ModuleIrGen<'a> {
     fn new(typed: &'a TypedProgram, target: Target, runtime_checks: bool) -> Self {
         Self {
             typed,
+            files: SourceFiles::new(&[]),
             target,
             runtime_checks,
             data: alloc::vec![0u8; crate::c5::layout::DATA_GUARD],
@@ -1013,8 +1062,8 @@ impl<'a> ModuleIrGen<'a> {
             exported_objects: Vec::new(),
             dylibs,
             dllmain_pc: None,
-            source_files: alloc::vec![String::from("<modula2>")],
-            source_path: String::new(),
+            source_files: self.files.table,
+            source_path: self.files.path,
             variables: Vec::new(),
             structs: Vec::new(),
             typedefs: Vec::new(),
@@ -1317,11 +1366,18 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         self.b.switch_to(ok_blk);
     }
 
-    fn set_line(&mut self, line: u32, offset: u32) {
+    fn set_line(&mut self, line: u32, span: super::span::Span) {
+        let file = self
+            .module
+            .files
+            .of_unit
+            .get(&span.unit)
+            .copied()
+            .unwrap_or(0);
         self.b.set_src(InstSrc {
             line,
-            file: 0,
-            offset,
+            file,
+            offset: span.start,
         });
     }
 
@@ -1335,7 +1391,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     }
 
     fn emit_stmt(&mut self, stmt: &TypedStmt) {
-        self.set_line(stmt.line, stmt.span.start);
+        self.set_line(stmt.line, stmt.span);
         match &stmt.kind {
             TypedStmtKind::Assign { target, value } => {
                 self.emit_assign(target, value);
@@ -2466,7 +2522,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     }
 
     fn emit_expr(&mut self, expr: &TypedExpr) -> ValueId {
-        self.set_line(expr.line, expr.span.start);
+        self.set_line(expr.line, expr.span);
         match &expr.kind {
             TypedExprKind::Int(n) => self.b.imm(*n as i64),
             TypedExprKind::Real(r) => match self.types().real_width(expr.ty) {

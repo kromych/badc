@@ -24,7 +24,7 @@
 //! A PE image that loads the user-mode C runtime also links kernel32.dll
 //! by default, as link.exe does through the C runtime library's
 //! `/DEFAULTLIB:kernel32.lib`; a name no other input resolves is looked up
-//! in its export list ([`super::kernel32`]), which no bundled header's
+//! in its description ([`super::system_dlls`]), which no bundled header's
 //! bindings cover in full.
 
 #![cfg(feature = "std")]
@@ -55,13 +55,39 @@ fn c_library_dylib(target: Target) -> &'static str {
 /// The `#pragma dylib` name and the DLL of the UCRT, which the bundled
 /// headers bind what msvcrt.dll lacks to.
 const UCRT_DYLIB: &str = "ucrtbase";
+/// The DLL a PE image loading the user-mode C runtime links by default.
+const DEFAULT_DLL: &str = "kernel32.dll";
 const UCRT_DLL: &str = "ucrtbase.dll";
+
+/// The `#pragma dylib` names of the C library's parts besides its main one:
+/// glibc's libm, libdl, libpthread, librt and libutil, whose functions a
+/// program may declare itself as it may libc's (C99 7.1.4p2), and the UCRT
+/// on PE. libSystem holds the whole C library.
+fn c_library_parts(target: Target) -> &'static [&'static str] {
+    match target.binary_format() {
+        BinaryFormat::Elf => &["libm", "libdl", "libpthread", "librt", "libutil"],
+        BinaryFormat::Pe => &[UCRT_DYLIB],
+        BinaryFormat::MachO => &[],
+    }
+}
 
 fn target_machine(target: Target) -> NativeMachine {
     if target.is_x86_64() {
         NativeMachine::X86_64
     } else {
         NativeMachine::Aarch64
+    }
+}
+
+/// A `-l` naming a part of the target's C library, whose functions the bundled
+/// headers route: glibc's libc, libm, libpthread, libdl, librt and libutil;
+/// libSystem's libc, libm, libpthread and libdl; on Windows libm and
+/// libpthread, which the on-demand sources stand for.
+pub fn c_library_part(name: &str, target: Target) -> bool {
+    match target.binary_format() {
+        BinaryFormat::Elf => matches!(name, "c" | "m" | "pthread" | "dl" | "rt" | "util"),
+        BinaryFormat::MachO => matches!(name, "c" | "m" | "pthread" | "dl"),
+        BinaryFormat::Pe => matches!(name, "m" | "pthread"),
     }
 }
 
@@ -72,12 +98,14 @@ pub struct TargetCLibrary {
     dylib: &'static str,
     lib: SharedLibrary,
     /// kernel32.dll, whose functions a PE image loading the user-mode C
-    /// runtime takes by default ([`super::kernel32`]); `None` elsewhere.
+    /// runtime takes by default, with the exports admitted so far, and its
+    /// description, read on the first name the headers do not bind;
+    /// `None` elsewhere.
     default_dll: Option<SharedLibrary>,
-    /// ucrtbase.dll on PE: the names the bundled headers bind to it, which
-    /// msvcrt.dll lacks, such as the entry points the UCRT's own headers
-    /// call. `None` elsewhere.
-    ucrt: Option<SharedLibrary>,
+    default_dll_exports: Option<SharedLibrary>,
+    /// The C library's other parts, each with its `#pragma dylib` name and
+    /// the names the bundled headers bind to it ([`c_library_parts`]).
+    parts: alloc::vec::Vec<(&'static str, SharedLibrary)>,
     /// Headers already preprocessed for this target.
     scanned: BTreeSet<&'static str>,
     /// The header whose binding admitted each data export.
@@ -88,23 +116,7 @@ pub struct TargetCLibrary {
 
 /// A library with no export admitted yet.
 fn no_exports(soname: &str, target: Target) -> SharedLibrary {
-    SharedLibrary {
-        soname: soname.to_string(),
-        machine: target_machine(target),
-        exports: BTreeSet::new(),
-        slot_exports: Default::default(),
-        data_exports: BTreeSet::new(),
-        tls_exports: BTreeSet::new(),
-        object_sizes: Default::default(),
-        export_symbols: BTreeMap::new(),
-        export_versions: BTreeMap::new(),
-        from_image: false,
-        main_executable: false,
-        export_ordinals: Default::default(),
-        export_hints: Default::default(),
-        references: Default::default(),
-        protected_exports: Default::default(),
-    }
+    SharedLibrary::described(soname.to_string(), target_machine(target))
 }
 
 impl TargetCLibrary {
@@ -114,8 +126,16 @@ impl TargetCLibrary {
             target,
             dylib: c_library_dylib(target),
             lib: no_exports("", target),
-            default_dll: pe.then(|| no_exports(super::kernel32::DLL, target)),
-            ucrt: pe.then(|| no_exports(UCRT_DLL, target)),
+            default_dll: pe.then(|| no_exports(DEFAULT_DLL, target)),
+            default_dll_exports: None,
+            parts: (c_library_parts(target).iter())
+                .map(|&d| {
+                    (
+                        d,
+                        no_exports(if d == UCRT_DYLIB { UCRT_DLL } else { "" }, target),
+                    )
+                })
+                .collect(),
             scanned: BTreeSet::new(),
             data_headers: BTreeMap::new(),
             queried: BTreeSet::new(),
@@ -132,7 +152,8 @@ impl TargetCLibrary {
     /// exports `name`, admitting it to that export set when it does.
     pub fn admit(&mut self, name: &str) -> bool {
         let has = |l: &Option<SharedLibrary>| l.as_ref().is_some_and(|d| d.exports.contains(name));
-        if self.lib.exports.contains(name) || has(&self.ucrt) || has(&self.default_dll) {
+        let in_part = |s: &Self| s.parts.iter().any(|(_, l)| l.exports.contains(name));
+        if self.lib.exports.contains(name) || in_part(self) || has(&self.default_dll) {
             return true;
         }
         if !self.queried.insert(name.to_string()) {
@@ -145,17 +166,24 @@ impl TargetCLibrary {
             if self.scanned.insert(header) {
                 self.scan(header);
             }
-            if self.lib.exports.contains(name) || has(&self.ucrt) {
+            if self.lib.exports.contains(name) || in_part(self) {
                 return true;
             }
         }
-        if let Some(dll) = self.default_dll.as_mut()
-            && super::kernel32::exports(self.target.is_x86_64(), name)
-        {
-            dll.exports.insert(name.to_string());
-            return true;
+        let Some(dll) = self.default_dll.as_mut() else {
+            return false;
+        };
+        let machine = target_machine(self.target);
+        let all = (self.default_dll_exports)
+            .get_or_insert_with(|| super::system_dlls::system_dll(DEFAULT_DLL, machine).unwrap());
+        if !all.exports.contains(name) {
+            return false;
         }
-        false
+        if all.data_exports.contains(name) {
+            dll.data_exports.insert(name.to_string());
+        }
+        dll.exports.insert(name.to_string());
+        true
     }
 
     /// The symbol an admitted `name` is exported as where that is another
@@ -172,10 +200,11 @@ impl TargetCLibrary {
         &self.lib
     }
 
-    /// The C library, ucrtbase.dll on PE, then the DLL linked by default,
+    /// The C library, its other parts, then the DLL linked by default,
     /// each with the names admitted to it.
     pub fn libraries(&self) -> impl Iterator<Item = &SharedLibrary> {
-        (core::iter::once(&self.lib).chain(&self.ucrt)).chain(&self.default_dll)
+        (core::iter::once(&self.lib).chain(self.parts.iter().map(|(_, l)| l)))
+            .chain(&self.default_dll)
     }
 
     /// A unit defining each of `names` the library exports as data,
@@ -219,10 +248,11 @@ impl TargetCLibrary {
             return;
         }
         for spec in &pp.dylibs {
-            let lib = match &mut self.ucrt {
-                Some(ucrt) if spec.name == UCRT_DYLIB => ucrt,
-                _ if spec.name == self.dylib => &mut self.lib,
-                _ => continue,
+            let part = self.parts.iter_mut().find(|(d, _)| *d == spec.name);
+            let lib = match part {
+                Some((_, l)) => l,
+                None if spec.name == self.dylib => &mut self.lib,
+                None => continue,
             };
             if lib.soname.is_empty() {
                 lib.soname = spec.path.clone();
@@ -304,8 +334,8 @@ mod tests {
         ] {
             let full = full_set(target);
             let mut lazy = TargetCLibrary::new(target);
-            let ucrt = full.ucrt.iter().flat_map(|l| &l.exports);
-            let missed: Vec<&String> = (full.lib.exports.iter().chain(ucrt))
+            let parts = full.parts.iter().flat_map(|(_, l)| &l.exports);
+            let missed: Vec<&String> = (full.lib.exports.iter().chain(parts))
                 .filter(|n| !lazy.admit(n))
                 .collect();
             assert!(
@@ -460,6 +490,26 @@ mod tests {
         }
     }
 
+    /// A function of glibc's libm or libdl that a program declares itself,
+    /// as C99 7.1.4p2 lets it, is admitted to that part under its soname;
+    /// on Mach-O libSystem exports the same names.
+    #[test]
+    fn a_self_declared_function_of_another_part_is_admitted() {
+        for target in [Target::LinuxX64, Target::LinuxAarch64] {
+            let mut lib = TargetCLibrary::new(target);
+            for name in ["cos", "dlopen", "puts"] {
+                assert!(lib.admit(name), "{target:?} {name}");
+            }
+            let part = |soname: &str| lib.libraries().find(|l| l.soname == soname).unwrap();
+            assert!(part("libm.so.6").exports.contains("cos"));
+            assert!(part("libdl.so.2").exports.contains("dlopen"));
+            assert!(part("libc.so.6").exports.contains("puts"));
+        }
+        let mut mac = TargetCLibrary::new(Target::MacOSAarch64);
+        assert!(mac.admit("dlopen") && mac.admit("cos"));
+        assert_eq!(mac.libraries().filter(|l| !l.exports.is_empty()).count(), 1);
+    }
+
     /// On PE, a name the bundled headers bind to ucrtbase.dll, such as an
     /// entry point the UCRT's own inline functions call, joins its set; a
     /// name msvcrt.dll exports stays msvcrt's, and no name is bound to both.
@@ -470,12 +520,12 @@ mod tests {
             for name in ["__stdio_common_vsnwprintf_s", "__acrt_iob_func", "puts"] {
                 assert!(win.admit(name), "{name}");
             }
-            let ucrt = win.ucrt.as_ref().unwrap();
+            let ucrt = &win.parts[0].1;
             assert_eq!(ucrt.soname, "ucrtbase.dll");
             assert!(ucrt.exports.contains("__stdio_common_vsnwprintf_s"));
             assert!(ucrt.exports.contains("__acrt_iob_func") && !ucrt.exports.contains("puts"));
             let full = full_set(target);
-            let ucrt = &full.ucrt.as_ref().unwrap().exports;
+            let ucrt = &full.parts[0].1.exports;
             assert!(full.lib.exports.iter().all(|n| !ucrt.contains(n)));
         }
     }
@@ -511,7 +561,11 @@ mod tests {
         }
         let mut linux = TargetCLibrary::new(Target::LinuxX64);
         assert!(!linux.admit("GetLastError"));
-        assert_eq!(names(&linux).len(), 1);
+        assert!(
+            !names(&linux)
+                .iter()
+                .any(|(soname, _)| soname.ends_with(".dll"))
+        );
     }
 
     /// A name the library ships under another symbol carries that

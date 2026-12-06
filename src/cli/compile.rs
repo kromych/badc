@@ -1,5 +1,3 @@
-use std::io::IsTerminal;
-
 use badc::{NativeOptions, Target};
 
 use super::args::{Cli, FrontEnd};
@@ -94,7 +92,7 @@ impl<'a> CompileCfg<'a> {
             export_all: cli.link.export_all,
             multi_tu: sources.len() > 1,
             quiet: cli.quiet,
-            stderr_is_tty: std::io::stderr().is_terminal(),
+            stderr_is_tty: super::diag::color_diagnostics(),
             deps: cli.deps.as_ref(),
             dep_output: cli.output_path.as_deref(),
             stdin_src,

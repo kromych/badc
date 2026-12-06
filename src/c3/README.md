@@ -26,7 +26,8 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    `faultdef`, `alias`, distinct `typedef`, `interface` (with `@optional`
    methods), `const`, `tlocal`, attributes (`@cname`, `@extern`, `@export`,
    `@packed`, `@align`, `@init`, `@finalizer`, `@noreturn`, `@noinit`,
-   `@private`, `@local`, `@test`, `@operator`/`@operator_s`/`@operator_r`),
+   `@private`, `@local`, `@test`, `@operator`/`@operator_s`/`@operator_r`,
+   `@link`, whose libraries an emitted declaration requests as `-l` does),
    control flow (`if`/`while`/`do`/`for`/`foreach`/`foreach_r`/`switch` with
    ranges and `nextcase`, labeled `break`/`continue`), `defer` / `defer try` /
    `defer catch`, optional/fault operators (`T?`, `FAULT?`, `!`, `!!`, `??`,
@@ -102,8 +103,9 @@ and link. Windows x64 and arm64 give the same `test_suite` counts.
 ## Limitations
 
 - On Windows a program that imports `lib/std` does not link: the driver
-  neither reads `@link` nor adds the system libraries c3c links by default
-  (`kernel32`, `ntdll`, `ws2_32`, `dbghelp`, the UCRT and others).
+  resolves `@link`, but does not add the system libraries c3c links by
+  default, so dbghelp's `Sym*` functions and the UCRT's `_aligned_recalloc`
+  and `_gmtime64_s` stay undefined.
 - On macOS, a program that imports `lib/std` stops at an undefined
   `__stdoutp` under `--interp`, and `--jit` refuses its `tlocal` storage.
   `$$syscall` calls the C library's `syscall`, which the interpreter does not

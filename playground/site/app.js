@@ -34,6 +34,8 @@ import {
   EXAMPLES,
   LANGUAGE_STARTERS,
   TARGET_META,
+  exampleLanguages,
+  exampleVariant,
   getAsmStarter,
   getStarter,
   isKindCompatible,
@@ -196,6 +198,10 @@ let streamRaf = 0;
 let wasmReady = false;
 let activeMode = "run";
 let activeLang = "c";
+// The example the current project was loaded from, with the files it was
+// given, so a language switch can swap in the example's version while they
+// are unchanged.
+let loadedExample = null;
 let themePref = "system";
 let cliOpen = true;
 let signMode = "off"; // "off" | "self-signed" | "existing" (in-memory only)
@@ -217,8 +223,10 @@ let saveTimer = null;
 let noticeTimer = null;
 let lastAsmText = "";
 let asmLineMap = null; // { files, asmToSrc, srcToBand, srcByFile } -- valid only until next edit
+let ssaLineMap = null; // the same for the SSA view
 let activeTrackedKey = null;
 let asmElemsByKey = new Map();
+let ssaElemsByKey = new Map();
 let bandElemByLine = new Map();
 let activeTrackedElems = [];
 let lastSsaText = "";
@@ -271,7 +279,6 @@ function buildAsmLineMap(rawMap) {
   const asmToSrc = new Map();
   const srcToBand = new Map();
   const srcByFile = new Map();
-  let nextBand = 0;
 
   for (const row of rawMap.rows) {
     if (!Array.isArray(row) || row.length < 3) continue;
@@ -280,12 +287,10 @@ function buildAsmLineMap(rawMap) {
     const file = files[fileIdx];
     if (!file) continue;
     const key = srcLineKey(file, srcLine);
-    let band = srcToBand.get(key);
-    if (band === undefined) {
-      band = nextBand % 8;
-      nextBand++;
-      srcToBand.set(key, band);
-    }
+    // The band follows the source line, so the assembly and the SSA view
+    // color a line alike and neighboring lines apart.
+    const band = srcLine % 8;
+    srcToBand.set(key, band);
     asmToSrc.set(asmIdx, { file, line: srcLine, key, band });
     let perFile = srcByFile.get(file);
     if (!perFile) {
@@ -297,8 +302,17 @@ function buildAsmLineMap(rawMap) {
   return asmToSrc.size > 0 ? { files, asmToSrc, srcToBand, srcByFile } : null;
 }
 
+// The line map and the mapped rows of the output view on show.
+function trackedMap() {
+  return activeMode === "asm" ? asmLineMap : activeMode === "ssa" ? ssaLineMap : null;
+}
+
+function trackedElems() {
+  return activeMode === "ssa" ? ssaElemsByKey : asmElemsByKey;
+}
+
 function isLineTrackingVisible() {
-  return Boolean(asmLineMap && activeMode === "asm" && els.asmColorToggle.checked);
+  return Boolean(trackedMap() && els.asmColorToggle.checked);
 }
 
 function clearActiveTrackedHighlight() {
@@ -310,13 +324,13 @@ function clearActiveTrackedHighlight() {
 }
 
 function setActiveTrackedKey(key, { scrollAsm = false, force = false } = {}) {
-  const next = isLineTrackingVisible() && key && asmLineMap.srcToBand.has(key) ? key : null;
+  const next = isLineTrackingVisible() && key && trackedMap().srcToBand.has(key) ? key : null;
   if (next === activeTrackedKey && !scrollAsm && !force) return;
   clearActiveTrackedHighlight();
   activeTrackedKey = next;
   if (!next) return;
 
-  const asmNodes = asmElemsByKey.get(next);
+  const asmNodes = trackedElems().get(next);
   if (asmNodes && asmNodes.length > 0) {
     for (const el of asmNodes) {
       el.classList.add("active-track");
@@ -348,7 +362,7 @@ function renderEditorLineBands() {
   bandElemByLine = new Map();
   if (!isLineTrackingVisible()) return;
   const fileName = currentFile().name;
-  const perFile = asmLineMap.srcByFile.get(fileName);
+  const perFile = trackedMap().srcByFile.get(fileName);
   if (!perFile || perFile.size === 0) return;
   const maxLines = countLines(els.codeEditor.value);
   let html = "";
@@ -369,10 +383,14 @@ function renderEditorLineBands() {
 
 function invalidateAsmLineMap() {
   editorRev++;
-  if (!asmLineMap && !activeTrackedKey) return;
+  if (!asmLineMap && !ssaLineMap && !activeTrackedKey) return;
   clearActiveTrackedHighlight();
+  const hadSsa = ssaLineMap !== null;
   asmLineMap = null;
+  ssaLineMap = null;
   asmElemsByKey = new Map();
+  ssaElemsByKey = new Map();
+  if (hadSsa) renderSsa();
   bandElemByLine = new Map();
   els.editorLineBands.innerHTML = "";
   for (const el of els.asmPre.querySelectorAll(".asm-line.asm-mapped, .asm-line.active-track")) {
@@ -1037,10 +1055,17 @@ function renderResult(meta, binary, shouldDownload, resultRev = editorRev) {
   } else if (meta.mode === "ssa") {
     if (meta.ok) {
       lastSsaText = meta.ssa || "(no SSA functions emitted)";
-      els.ssaPre.textContent = lastSsaText;
+      ssaLineMap = resultRev === editorRev ? buildAsmLineMap(meta.ssa_line_map) : null;
+      activeTrackedKey = null;
+      renderSsa();
+      renderEditorLineBands();
+      lastLineNumberKey = "";
+      updateLineNumbers();
       setStatus("ok", meta.target);
     } else {
       lastSsaText = "";
+      ssaLineMap = null;
+      ssaElemsByKey = new Map();
       els.ssaPre.textContent = meta.error || "Compilation failed";
       setStatus("err", "compile error");
     }
@@ -1254,6 +1279,73 @@ function renderAsm() {
       list.push(el);
       if (el.classList.contains("active-track")) activeTrackedElems.push(el);
     }
+  }
+}
+
+// One SSA dump line as HTML: comments, the function and block headers,
+// the value an instruction defines, its operation, the values, blocks and
+// numbers it names, and the place the allocator gave it.
+function highlightSsaLine(line) {
+  const rest = (s) =>
+    s.split(/(\bv\d+\b|\bb\d+\b|-?\b\d+\b|\b[a-z_]+=)/)
+      .map((tok) => {
+        if (/^v\d+$/.test(tok)) return `<span class="ssa-val">${tok}</span>`;
+        if (/^b\d+$/.test(tok)) return `<span class="asm-lbl">${tok}</span>`;
+        if (/^-?\d+$/.test(tok)) return `<span class="asm-imm">${tok}</span>`;
+        if (/^[a-z_]+=$/.test(tok)) return `<span class="ssa-key">${tok}</span>`;
+        return escapeHtml(tok);
+      })
+      .join("");
+  if (/^\s*;/.test(line)) return `<span class="asm-cmt">${escapeHtml(line)}</span>`;
+  let m = line.match(/^(\s*)(fn|block)\b(.*)$/);
+  if (m) return `${m[1]}<span class="asm-sec">${m[2]}</span>${rest(m[3])}`;
+  m = line.match(/^(\s*)(v\d+)(\s+)([A-Za-z][A-Za-z0-9_]*)(.*?)(\s+->\s+)(\S+)(.*)$/);
+  if (m) {
+    const [, pad, val, gap, op, args, arrow, place, marks] = m;
+    return `${pad}<span class="ssa-val">${val}</span>${gap}<span class="asm-op">${op}</span>` +
+      `${rest(args)}<span class="asm-cmt">${escapeHtml(arrow)}</span>` +
+      `<span class="asm-reg">${escapeHtml(place)}</span><span class="asm-cmt">${escapeHtml(marks)}</span>`;
+  }
+  m = line.match(/^(\s*)(terminator)(\s+)([A-Za-z]+)(.*)$/);
+  if (m) return `${m[1]}<span class="asm-sec">${m[2]}</span>${m[3]}<span class="asm-op">${m[4]}</span>${rest(m[5])}`;
+  return rest(line);
+}
+
+function renderSsa() {
+  const showLines = Boolean(ssaLineMap && els.asmColorToggle.checked);
+  const lines = lastSsaText.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  // A very large dump is shown as text.
+  const plain = lastSsaText.length > 524288;
+  const parts = [];
+  for (let idx = 0; idx < lines.length; idx++) {
+    const inner = plain ? escapeHtml(lines[idx]) : highlightSsaLine(lines[idx]);
+    const loc = showLines ? ssaLineMap.asmToSrc.get(idx) : null;
+    if (loc) {
+      const active = activeTrackedKey === loc.key ? " active-track" : "";
+      const fileAttr = escapeHtml(loc.file);
+      parts.push(
+        `<span class="asm-line asm-mapped band-${loc.band}${active}" data-src-file="${fileAttr}" data-src-line="${loc.line}" title="${fileAttr}:${loc.line} (click to jump)">${inner}</span>`
+      );
+    } else {
+      parts.push(`<span class="asm-line">${inner || " "}</span>`);
+    }
+  }
+  els.ssaPre.innerHTML = parts.join("");
+  ssaElemsByKey = new Map();
+  if (!showLines) return;
+  for (const el of els.ssaPre.children) {
+    const f = el.dataset.srcFile;
+    const ln = el.dataset.srcLine;
+    if (!f || !ln) continue;
+    const k = srcLineKey(f, Number(ln));
+    let list = ssaElemsByKey.get(k);
+    if (!list) {
+      list = [];
+      ssaElemsByKey.set(k, list);
+    }
+    list.push(el);
+    if (el.classList.contains("active-track")) activeTrackedElems.push(el);
   }
 }
 
@@ -1479,11 +1571,11 @@ function selectMode(mode, triggerRun = true, persist = true) {
   els.buildView.classList.toggle("hidden", activeMode !== "build");
   els.asmHexWrap.classList.toggle("hidden", activeMode !== "asm");
   els.asmNopWrap.classList.toggle("hidden", activeMode !== "asm");
-  els.asmColorWrap.classList.toggle("hidden", activeMode !== "asm");
+  els.asmColorWrap.classList.toggle("hidden", activeMode !== "asm" && activeMode !== "ssa");
   if (activeMode !== "run") {
     hideSharedRunGate();
   }
-  if (activeMode !== "asm") {
+  if (activeMode !== "asm" && activeMode !== "ssa") {
     els.editorLineBands.innerHTML = "";
     activeTrackedKey = null;
     lastLineNumberKey = "";
@@ -1537,7 +1629,7 @@ function countLines(str) {
 function updateLineNumbers() {
   const count = countLines(els.codeEditor.value);
   const activeFileName = currentProject().activeFile;
-  const mappedLines = isLineTrackingVisible() ? asmLineMap.srcByFile.get(activeFileName) : null;
+  const mappedLines = isLineTrackingVisible() ? trackedMap().srcByFile.get(activeFileName) : null;
   const diagByLine = new Map();
   for (const d of lastDiagnostics) {
     if (!Number.isInteger(d.line) || d.line <= 0) continue;
@@ -2108,31 +2200,54 @@ function initExamples() {
     const opt = document.createElement("option");
     opt.value = ex.id;
     opt.textContent = ex.name;
+    opt.title = exampleLanguages(ex).map((l) => LANGUAGES[l].label).join(", ");
     els.exampleSelect.appendChild(opt);
   }
 }
 
-function loadExample(id, autoRun = true) {
+// Load the example in `lang`, or in C when it has no version in `lang`.
+function loadExample(id, autoRun = true, lang = activeLang) {
   const ex = EXAMPLES.find((e) => e.id === id) || EXAMPLES[0];
+  const target = ex.target || "linux-x64";
+  let variant = exampleVariant(ex, lang, target);
+  if (!variant) {
+    variant = exampleVariant(ex, "c", target);
+    if (lang !== "c") flashNotice(`${ex.name} has no ${LANGUAGES[lang].label} version; showing C`);
+  }
   closeProjectNameForm();
   closeNewFileForm();
   markUserChange();
   const proj = currentProject();
-  const nextFiles = Array.isArray(ex.files) && ex.files.length > 0
-    ? ex.files.map((f) => ({ name: f.name, content: f.content }))
-    : [{ name: "main.c", content: ex.source }];
+  const nextFiles = variant.files.map((f) => ({ name: f.name, content: f.content }));
   proj.files = nextFiles;
   proj.activeFile = nextFiles[0].name;
+  loadedExample = {
+    id: ex.id,
+    project: proj,
+    files: nextFiles.map((f) => ({ name: f.name, content: f.content })),
+  };
   els.flagsInput.value = ex.flags;
   els.exampleSelect.value = ex.id;
-  els.targetSelect.value = ex.target || "linux-x64";
-  els.binarySelect.value = ex.binaryKind || "exe";
-  setLang(langForFilename(nextFiles[0].name, "c"));
+  els.targetSelect.value = target;
+  els.binarySelect.value = variant.binaryKind;
+  setLang(variant.lang);
   setEditorSource(nextFiles[0].content, true);
   syncControlsFromFlags();
   renderFileTabs();
   renderProjectSelect();
-  selectMode(ex.mode, autoRun);
+  selectMode(variant.mode, autoRun);
+}
+
+// The example the current project still holds unchanged, or null.
+function unchangedExample() {
+  const proj = currentProject();
+  if (!loadedExample || loadedExample.project !== proj) return null;
+  const now = proj.files.map((f) =>
+    f.name === proj.activeFile ? { name: f.name, content: els.codeEditor.value } : f);
+  const same = now.length === loadedExample.files.length &&
+    now.every((f, i) => f.name === loadedExample.files[i].name &&
+      f.content === loadedExample.files[i].content);
+  return same ? EXAMPLES.find((e) => e.id === loadedExample.id) || null : null;
 }
 
 function toggleFlag(flag) {
@@ -2667,6 +2782,13 @@ els.newFileInput.addEventListener("keydown", (e) => {
 for (const radio of els.langRadios) {
   radio.addEventListener("change", () => {
     if (!radio.checked) return;
+    // An unchanged example switches to its version in the new language.
+    const ex = unchangedExample();
+    if (ex && exampleVariant(ex, radio.value, els.targetSelect.value)) {
+      loadExample(ex.id, true, radio.value);
+      saveState();
+      return;
+    }
     markUserChange();
     const proj = currentProject();
     const singleFile = proj.files.length === 1;
@@ -2813,31 +2935,35 @@ els.asmNopToggle.addEventListener("change", renderAsm);
 els.asmColorToggle.addEventListener("change", () => {
   activeTrackedKey = null;
   renderAsm();
+  renderSsa();
   renderEditorLineBands();
   lastLineNumberKey = "";
   updateLineNumbers();
 });
 
-els.asmPre.addEventListener("mouseover", (e) => {
-  const row = e.target.closest(".asm-line[data-src-file][data-src-line]");
-  setActiveTrackedKey(row ? srcLineKey(row.dataset.srcFile, Number(row.dataset.srcLine)) : null);
-});
-els.asmPre.addEventListener("mouseleave", () => setActiveTrackedKey(null));
-els.asmPre.addEventListener("click", (e) => {
-  const row = e.target.closest(".asm-line[data-src-file][data-src-line]");
-  if (!row || !isLineTrackingVisible()) return;
-  const targetFile = row.dataset.srcFile;
-  const targetLine = Number(row.dataset.srcLine);
-  if (!targetFile || !Number.isInteger(targetLine) || targetLine <= 0) return;
-  const proj = currentProject();
-  if (proj.files.some((f) => f.name === targetFile)) {
-    if (proj.activeFile !== targetFile) {
-      switchToFile(targetFile, false);
+// Both output views link their mapped rows to the source lines.
+for (const pre of [els.asmPre, els.ssaPre]) {
+  pre.addEventListener("mouseover", (e) => {
+    const row = e.target.closest(".asm-line[data-src-file][data-src-line]");
+    setActiveTrackedKey(row ? srcLineKey(row.dataset.srcFile, Number(row.dataset.srcLine)) : null);
+  });
+  pre.addEventListener("mouseleave", () => setActiveTrackedKey(null));
+  pre.addEventListener("click", (e) => {
+    const row = e.target.closest(".asm-line[data-src-file][data-src-line]");
+    if (!row || !isLineTrackingVisible()) return;
+    const targetFile = row.dataset.srcFile;
+    const targetLine = Number(row.dataset.srcLine);
+    if (!targetFile || !Number.isInteger(targetLine) || targetLine <= 0) return;
+    const proj = currentProject();
+    if (proj.files.some((f) => f.name === targetFile)) {
+      if (proj.activeFile !== targetFile) {
+        switchToFile(targetFile, false);
+      }
+      setActiveTrackedKey(srcLineKey(targetFile, targetLine), { force: true });
+      jumpToLine(targetLine);
     }
-    setActiveTrackedKey(srcLineKey(targetFile, targetLine), { force: true });
-    jumpToLine(targetLine);
-  }
-});
+  });
+}
 
 els.lineNumbers.addEventListener("mouseover", (e) => {
   if (!isLineTrackingVisible()) return;

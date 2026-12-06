@@ -183,13 +183,17 @@ pub struct NativeEmit {
     /// The `--dump-ssa` text, for the caller to print once it knows the
     /// object is the one its link keeps.
     pub ssa_dump: alloc::string::String,
+    /// Per line of `ssa_dump`, the source position of what it shows, as
+    /// `listing_lines` gives one.
+    pub ssa_lines: Vec<Option<(u32, u32)>>,
     /// The assembly listing of a relocatable object under
     /// [`NativeOptions::listing`], empty otherwise.
     pub listing: alloc::string::String,
     /// Per line of `listing`, the source position of the instruction it
     /// shows: an index into `listing_files` and a line number.
     pub listing_lines: Vec<Option<(u32, u32)>>,
-    /// The source files `listing_lines` names: `Program::source_files`.
+    /// The source files `listing_lines` and `ssa_lines` name:
+    /// `Program::source_files`.
     pub listing_files: Vec<alloc::string::String>,
 }
 
@@ -522,6 +526,9 @@ pub fn emit_native_reporting(
     build.exec_form = exec_form;
     build.mach_o = mach_o;
     let ssa_dump = core::mem::take(&mut build.ssa_dump);
+    let ssa_lines: Vec<Option<(u32, u32)>> = (build.ssa_dump_lines.iter())
+        .map(|s| (s.line != 0).then_some((s.file, s.line)))
+        .collect();
     let program = &compacted;
     build.bss_size = bss_size;
     let mut defs = crate::c5::codegen::unit_definitions(program, &build);
@@ -591,9 +598,11 @@ pub fn emit_native_reporting(
         Default::default(),
         Vec::new(),
     );
-    let listing_files = match listing_lines.is_empty() {
+    let listing_files = match listing_lines.is_empty() && ssa_lines.iter().all(Option::is_none) {
         true => Vec::new(),
-        false => program.source_files.clone(),
+        false => (0..program.source_files.len())
+            .map(|i| program.source_file_name(i).to_string())
+            .collect(),
     };
     if freed_by_exit {
         core::mem::forget(build);
@@ -603,6 +612,7 @@ pub fn emit_native_reporting(
         image,
         diagnostics,
         ssa_dump,
+        ssa_lines,
         listing,
         listing_lines,
         listing_files,
@@ -987,6 +997,7 @@ pub(crate) mod test_support {
             data_liveness: None,
             stopped_at_data_liveness: false,
             ssa_dump: String::new(),
+            ssa_dump_lines: Vec::new(),
             #[cfg(feature = "listing")]
             listing: None,
             asm_sections: Vec::new(),

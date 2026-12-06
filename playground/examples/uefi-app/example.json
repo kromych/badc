@@ -1,0 +1,1 @@
+{"name": "UEFI Application (.efi)", "mode": "build", "binaryKind": "efi-app", "target": "windows-x64", "flags": "-O", "order": 22}

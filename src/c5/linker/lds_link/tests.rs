@@ -4180,6 +4180,64 @@ fn i386_rel_addends_come_from_the_relocated_field() {
     assert_eq!(db[6], 0x40);
 }
 
+/// x32 (x86-64's ILP32 model, x86-64 psABI) links at ELFCLASS32 with x86-64
+/// code, which reads a `.got` or `.got.plt` slot with a 64-bit load: each
+/// slot is eight bytes, while the dynamic relocations are `Elf32_Rela`,
+/// `r_info` the symbol shifted by eight.
+#[test]
+fn an_x32_image_keeps_eight_byte_slots_under_elf32_relocations() {
+    let x32 = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &[
+                0xe8, 0, 0, 0, 0, 0x48, 0x8b, 0x05, 0, 0, 0, 0, 0xc3, 0, 0, 0,
+            ],
+        )
+        .reloc(0, 1, 3, rt::R_X86_64_PLT32, -4)
+        .reloc(0, 8, 4, rt::R_X86_64_REX_GOTPCRELX, -4)
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, 13)
+        .sym("foo", STB_GLOBAL, STT_FUNC, usize::MAX, 0, 0)
+        .sym("bar", STB_GLOBAL, STT_OBJECT, usize::MAX, 0, 0)
+        .build_class(EM_X86_64, ElfClass::Elf32, true);
+    let script = parse_linker_script(&default_script(true)).expect("parses");
+    let objs = alloc::vec![parse_lds_object("a.o", x32).expect("parses")];
+    let opts = dynamic_opts(alloc::vec![shared_input("libc.so.6", &["foo"], &["bar"])]);
+    let img = link_with_script(&script, objs, &opts).expect("links").image;
+    assert_eq!(
+        (img[4], u16::from_le_bytes([img[18], img[19]])),
+        (1, EM_X86_64)
+    );
+    let rela = |name: &str| {
+        let s = elf32_section(&img, name);
+        assert_eq!(s.6, 12, "{name}: Elf32_Rela");
+        (elf32_body(&img, name).as_chunks::<12>().0.iter())
+            .map(|c| (u32_at(c, 0) as u64, u32_at(c, 4) & 0xff, u32_at(c, 4) >> 8))
+            .collect::<Vec<_>>()
+    };
+    let got = elf32_section(&img, ".got");
+    assert_eq!((got.4, got.6), (8, 8), "one eight-byte slot");
+    let glob = rela(".rela.dyn");
+    assert_eq!((glob[0].0, glob[0].1), (got.2, rt::R_X86_64_GLOB_DAT));
+    let gotplt = elf32_section(&img, ".got.plt");
+    assert_eq!(
+        (gotplt.4, gotplt.6),
+        (32, 8),
+        "three reserved slots and the entry's"
+    );
+    let jump = rela(".rela.plt");
+    assert_eq!(
+        (jump[0].0, jump[0].1),
+        (gotplt.2 + 24, rt::R_X86_64_JUMP_SLOT)
+    );
+    assert!(glob[0].2 != 0 && jump[0].2 != 0 && glob[0].2 != jump[0].2);
+    let plt = elf32_section(&img, ".plt");
+    let lazy = &elf32_body(&img, ".got.plt")[24..32];
+    assert_eq!(u64::from_le_bytes(lazy.try_into().unwrap()), plt.2 + 22);
+}
+
 #[test]
 fn i386_image_is_elf32() {
     let script = parse_linker_script(I386_SCRIPT).expect("script parses");
@@ -4844,23 +4902,28 @@ fn orphan_anchors_on_the_canonically_named_section() {
     );
 }
 
+/// An x86-64 object of either class links, but not beside one of the
+/// other: x32 (ELF32) and LP64 (ELF64) code share no ABI.
 #[test]
 fn elf32_object_in_an_x86_64_link_is_rejected() {
     let script = parse_linker_script(I386_SCRIPT).expect("script parses");
-    let a = TestObj::new()
-        .sec(
-            ".text",
-            SHT_PROGBITS,
-            SHF_ALLOC | SHF_EXECINSTR,
-            16,
-            &[0u8; 4],
-        )
-        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, 4)
-        .build_class(EM_X86_64, ElfClass::Elf32, true);
-    let objs = alloc::vec![parse_lds_object("a.o", a).expect("parses")];
+    let obj = |name: &str, class| {
+        let o = TestObj::new()
+            .sec(
+                ".text",
+                SHT_PROGBITS,
+                SHF_ALLOC | SHF_EXECINSTR,
+                16,
+                &[0u8; 4],
+            )
+            .sym(name, STB_GLOBAL, STT_FUNC, 0, 0, 4)
+            .build_class(EM_X86_64, class, true);
+        parse_lds_object(&format!("{name}.o"), o).expect("parses")
+    };
+    let objs = alloc::vec![obj("_start", ElfClass::Elf64), obj("x32", ElfClass::Elf32)];
     let e = link_with_script(&script, objs, &LdsOptions::default())
-        .expect_err("an ELF32 x86-64 object has no emulation here");
-    assert!(format!("{e}").contains("ELF class"), "{e}");
+        .expect_err("an x32 object beside an LP64 one");
+    assert!(format!("{e}").contains("x32.o: ELF class"), "{e}");
 }
 
 // ------------------------------------------- COMDAT / linkonce

@@ -850,16 +850,15 @@ fn read_directives(bytes: &[u8], sects: &[Sect]) -> Result<Directives, C5Error> 
 }
 
 /// Adds the options of one directive string to `d`.
-/// A module-definition file, link.exe's `/DEF:` input: its `EXPORTS` as the
-/// `/EXPORT:` options they stand for, in an object of no content for
-/// `machine`, and the image name its `LIBRARY` or `NAME` statement gives.
+/// A module-definition file's `EXPORTS` entries, each as written
+/// (`name[=internal]`) with its attributes (`@ordinal`, `NONAME`, `DATA`,
+/// `PRIVATE`), and the image name its `LIBRARY` or `NAME` statement gives.
 /// `;` opens a comment.
-pub fn module_definition(
-    text: &str,
-    machine: super::object::NativeMachine,
-) -> Result<(NativeObject, Option<String>), C5Error> {
+type DefExports = (Vec<(String, Vec<String>)>, Option<String>);
+
+fn module_definition_exports(text: &str) -> Result<DefExports, C5Error> {
     let bad_def = |what: &str| bad(&format!("module-definition file: {what}"));
-    let (mut options, mut image, mut exporting) = (String::new(), None, false);
+    let (mut exports, mut image, mut exporting) = (Vec::new(), None, false);
     for line in text
         .lines()
         .map(|l| l.split(';').next().unwrap_or("").trim())
@@ -869,7 +868,16 @@ pub fn module_definition(
             continue;
         };
         let unquote = |w: &str| w.trim_matches('"').to_string();
-        match first.to_ascii_uppercase().as_str() {
+        // A statement keyword is in upper case, as link.exe documents it, or
+        // in lower case; a word in mixed case is a name, such as `HeapSize`.
+        let single_case =
+            first == first.to_ascii_uppercase() || first == first.to_ascii_lowercase();
+        let keyword = if single_case {
+            first.to_ascii_uppercase()
+        } else {
+            String::new()
+        };
+        match keyword.as_str() {
             "LIBRARY" | "NAME" => {
                 image = words
                     .get(1)
@@ -892,19 +900,36 @@ pub fn module_definition(
         }
         // `name[=internal] [@ordinal [NONAME]] [DATA] [PRIVATE]`, the `=` and
         // the ordinal's `@` possibly set apart.
-        let spec = line
-            .strip_prefix(first)
-            .filter(|_| first.eq_ignore_ascii_case("EXPORTS"));
+        let spec = line.strip_prefix(first).filter(|_| keyword == "EXPORTS");
         let joined = spec.unwrap_or(line).replace(" = ", "=").replace("@ ", "@");
         let mut parts = joined.split_whitespace();
         let entry = unquote(parts.next().ok_or_else(|| bad_def("an empty export"))?);
-        options.push_str(&format!(" /EXPORT:{entry}"));
+        let mut attrs = Vec::new();
         for part in parts {
             match part.to_ascii_uppercase().as_str() {
-                p @ ("NONAME" | "DATA" | "PRIVATE") => options.push_str(&format!(",{p}")),
-                p if p.starts_with('@') => options.push_str(&format!(",{p}")),
+                p @ ("NONAME" | "DATA" | "PRIVATE") => attrs.push(p.to_string()),
+                p if p.starts_with('@') => attrs.push(p.to_string()),
                 p => return Err(bad_def(&format!("`{p}` in the export of `{entry}`"))),
             }
+        }
+        exports.push((entry, attrs));
+    }
+    Ok((exports, image))
+}
+
+/// A module-definition file, link.exe's `/DEF:` input: its `EXPORTS` as the
+/// `/EXPORT:` options they stand for, in an object of no content for
+/// `machine`, and the image name its `LIBRARY` or `NAME` statement gives.
+pub fn module_definition(
+    text: &str,
+    machine: super::object::NativeMachine,
+) -> Result<(NativeObject, Option<String>), C5Error> {
+    let (exports, image) = module_definition_exports(text)?;
+    let mut options = String::new();
+    for (entry, attrs) in &exports {
+        options.push_str(&format!(" /EXPORT:{entry}"));
+        for a in attrs {
+            options.push_str(&format!(",{a}"));
         }
     }
     let mut d = Directives::default();
@@ -916,6 +941,38 @@ pub fn module_definition(
     obj.includes = d.includes;
     obj.export_forms = d.export_forms;
     Ok((obj, image))
+}
+
+/// The DLL a module-definition file describes, as the import library built
+/// from it states it: every export but a `PRIVATE` one, a `DATA` one as
+/// data, a `NONAME` one imported by its ordinal. `LIBRARY` names the DLL.
+pub fn module_definition_library(
+    text: &str,
+    machine: super::object::NativeMachine,
+) -> Result<super::object::SharedLibrary, C5Error> {
+    let bad_def = |what: &str| bad(&format!("module-definition file: {what}"));
+    let (exports, image) = module_definition_exports(text)?;
+    let soname = image.ok_or_else(|| bad_def("no `LIBRARY` statement names the DLL"))?;
+    let mut lib = super::object::SharedLibrary::described(soname, machine);
+    for (entry, attrs) in exports {
+        let has = |a: &str| attrs.iter().any(|x| x == a);
+        if has("PRIVATE") {
+            continue;
+        }
+        let name = entry.split('=').next().unwrap_or(&entry).to_string();
+        if has("NONAME") {
+            let ordinal = (attrs.iter())
+                .find_map(|a| a.strip_prefix('@')?.parse::<u16>().ok())
+                .filter(|&n| n > 0)
+                .ok_or_else(|| bad_def(&format!("`{name}` is NONAME without an ordinal")))?;
+            lib.export_ordinals.insert(name.clone(), ordinal);
+        }
+        if has("DATA") {
+            lib.data_exports.insert(name.clone());
+        }
+        lib.exports.insert(name);
+    }
+    Ok(lib)
 }
 
 pub(crate) fn parse_directives(text: &str, d: &mut Directives) -> Result<(), C5Error> {
@@ -1964,21 +2021,8 @@ pub fn parse_pe_dll(bytes: &[u8]) -> Result<super::object::SharedLibrary, C5Erro
         Ok(String::from_utf8_lossy(&tail[..end]).into_owned())
     };
     let mut lib = super::object::SharedLibrary {
-        soname: String::new(),
-        machine,
-        exports: Default::default(),
-        slot_exports: Default::default(),
-        data_exports: Default::default(),
-        tls_exports: Default::default(),
-        object_sizes: Default::default(),
-        export_symbols: Default::default(),
-        export_versions: Default::default(),
-        references: Default::default(),
-        protected_exports: Default::default(),
         from_image: true,
-        main_executable: false,
-        export_ordinals: Default::default(),
-        export_hints: Default::default(),
+        ..super::object::SharedLibrary::described(String::new(), machine)
     };
     let dir_rva = need_u32(bytes, opt + 112, "export directory")?;
     let dir_size = need_u32(bytes, opt + 116, "export directory")?;
@@ -2329,6 +2373,33 @@ mod tests {
             super::super::object::NativeMachine::X86_64,
         );
         assert!(err.unwrap_err().to_string().contains("`STACKSIZE`"));
+    }
+
+    /// As the description of a DLL to import from, a module-definition file
+    /// gives every export but a PRIVATE one, DATA ones as data and NONAME
+    /// ones by ordinal; a statement keyword is in a single case, so the
+    /// mixed-case names `HeapSize` and `Version` are exports.
+    #[test]
+    fn a_module_definition_file_describes_a_dll() {
+        let text = "LIBRARY \"probe.dll\"\nEXPORTS\n  HeapSize\n  Version\n  zeta @5\n\
+                    beta @ 2 NONAME\n  gamma DATA\n  delta PRIVATE\n  outer = inner\n";
+        let lib =
+            module_definition_library(text, super::super::object::NativeMachine::Aarch64).unwrap();
+        assert_eq!(lib.soname, "probe.dll");
+        let names: Vec<&str> = lib.exports.iter().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["HeapSize", "Version", "beta", "gamma", "outer", "zeta"]
+        );
+        assert_eq!(lib.data_exports.iter().collect::<Vec<_>>(), ["gamma"]);
+        assert_eq!(lib.export_ordinals.get("beta"), Some(&2));
+        assert!(!lib.export_ordinals.contains_key("zeta"));
+        let (obj, _) =
+            module_definition(text, super::super::object::NativeMachine::X86_64).unwrap();
+        assert!(obj.exports.iter().any(|e| e == "HeapSize"));
+        let err =
+            module_definition_library("EXPORTS\n f\n", super::super::object::NativeMachine::X86_64);
+        assert!(err.unwrap_err().to_string().contains("no `LIBRARY`"));
     }
 
     const TEXT: u32 = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | 0x0050_0000;

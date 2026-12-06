@@ -1,0 +1,42 @@
+(* The Objective-C runtime, loaded at run time with AppKit: Load opens both
+   and sets each procedure variable to the function dlsym finds for it.
+   AppKit's classes reach the program only through messages, so loading
+   AppKit is all it takes. objc_msgSend takes a message's arguments as the
+   method it reaches declares them, so each shape of call has a procedure
+   variable of its own type. *)
+DEFINITION MODULE Objc;
+
+FROM SYSTEM IMPORT ADDRESS;
+
+TYPE
+  NameProc = PROCEDURE (ADDRESS): ADDRESS;
+  MsgProc = PROCEDURE (ADDRESS, ADDRESS): ADDRESS;
+  MsgPtrProc = PROCEDURE (ADDRESS, ADDRESS, ADDRESS): ADDRESS;
+  MsgIntProc = PROCEDURE (ADDRESS, ADDRESS, LONGINT): ADDRESS;
+  MsgRectProc = PROCEDURE (ADDRESS, ADDRESS, LONGREAL, LONGREAL, LONGREAL,
+                           LONGREAL, LONGCARD, LONGCARD, BOOLEAN): ADDRESS;
+  AllocateClassPairProc = PROCEDURE (ADDRESS, ADDRESS, LONGCARD): ADDRESS;
+  RegisterClassPairProc = PROCEDURE (ADDRESS);
+  AddMethodProc = PROCEDURE (ADDRESS, ADDRESS, ADDRESS, ADDRESS): BOOLEAN;
+
+VAR
+  GetClass, RegisterName: NameProc;
+  Msg: MsgProc;
+  MsgPtr: MsgPtrProc;
+  MsgInt: MsgIntProc;
+  MsgRect: MsgRectProc;
+  AllocateClassPair: AllocateClassPairProc;
+  RegisterClassPair: RegisterClassPairProc;
+  AddMethod: AddMethodProc;
+
+(* Whether AppKit and libobjc load and have every function. *)
+PROCEDURE Load(): BOOLEAN;
+
+(* The class, and the selector, `name` names. *)
+PROCEDURE Class(name: ARRAY OF CHAR): ADDRESS;
+PROCEDURE Selector(name: ARRAY OF CHAR): ADDRESS;
+
+(* `s` with a terminating 0C, for a C function, in `buf`. *)
+PROCEDURE CString(s: ARRAY OF CHAR; VAR buf: ARRAY OF CHAR);
+
+END Objc.

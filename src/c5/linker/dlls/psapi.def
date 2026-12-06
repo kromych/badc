@@ -1,0 +1,30 @@
+; The exports of psapi.dll on Windows 10.0.26300.10075 x64 and 10.0.26300.9974 arm64 (scripts/gen_dll_defs.py).
+LIBRARY "psapi.dll"
+EXPORTS
+    EmptyWorkingSet
+    EnumDeviceDrivers
+    EnumPageFilesA
+    EnumPageFilesW
+    EnumProcessModules
+    EnumProcessModulesEx
+    EnumProcesses
+    GetDeviceDriverBaseNameA
+    GetDeviceDriverBaseNameW
+    GetDeviceDriverFileNameA
+    GetDeviceDriverFileNameW
+    GetMappedFileNameA
+    GetMappedFileNameW
+    GetModuleBaseNameA
+    GetModuleBaseNameW
+    GetModuleFileNameExA
+    GetModuleFileNameExW
+    GetModuleInformation
+    GetPerformanceInfo
+    GetProcessImageFileNameA
+    GetProcessImageFileNameW
+    GetProcessMemoryInfo
+    GetWsChanges
+    GetWsChangesEx
+    InitializeProcessForWsWatch
+    QueryWorkingSet
+    QueryWorkingSetEx

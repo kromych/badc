@@ -56,8 +56,6 @@ mod image;
 mod implib;
 mod import_routes;
 mod import_slots;
-#[cfg(feature = "std")]
-pub(crate) mod kernel32;
 pub(crate) mod ld_driver;
 #[cfg(feature = "std")]
 pub(crate) mod lds;
@@ -81,6 +79,8 @@ pub(crate) mod relocatable;
 mod section_groups;
 #[cfg(feature = "std")]
 mod synth_build;
+#[cfg(feature = "std")]
+pub(crate) mod system_dlls;
 #[cfg(feature = "std")]
 pub(crate) mod target_libc;
 #[cfg(feature = "std")]
@@ -124,8 +124,8 @@ pub use archive::{read_archive_at, read_indexed_archive_at};
 #[allow(unused_imports)]
 pub use coff_object::{
     ImportMember, import_libraries, is_arm64x_native_member, is_coff_import_member, is_coff_object,
-    is_pe_dll, module_definition, parse_import_member, parse_native_coff, parse_pe_dll,
-    traditional_imports,
+    is_pe_dll, module_definition, module_definition_library, parse_import_member,
+    parse_native_coff, parse_pe_dll, traditional_imports,
 };
 #[cfg(feature = "std")]
 pub use delay_load::delay_load_root;
@@ -187,6 +187,8 @@ pub use synth_build::{
     write_native_image_from_merged_ex,
 };
 #[cfg(feature = "std")]
+pub use system_dlls::system_dll;
+#[cfg(feature = "std")]
 #[allow(unused_imports)]
-pub use target_libc::{TargetCLibrary, library_bindings};
+pub use target_libc::{TargetCLibrary, c_library_part, library_bindings};
 pub use zkeyword::{ZKeyword, ZKeywords, ZSupport, parse_z_keyword, resolve_exec_stack};

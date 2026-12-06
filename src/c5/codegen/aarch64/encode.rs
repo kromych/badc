@@ -3610,9 +3610,8 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         program: &Program,
         funcs: &[crate::c5::ir::FunctionSsa],
         allocs: &[super::ssa::reg_alloc::Allocation],
-        out: &mut alloc::string::String,
+        out: &mut super::ssa::dump::SsaDump,
     ) {
-        use core::fmt::Write;
         let name_by_ent: alloc::collections::BTreeMap<usize, &str> = program
             .finished_functions
             .iter()
@@ -3620,9 +3619,9 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
             .collect();
         for (f, a) in funcs.iter().zip(allocs.iter()) {
             if let Some(name) = name_by_ent.get(&f.ent_pc) {
-                let _ = writeln!(out, "; name={name}");
+                out.push_str(&alloc::format!("; name={name}\n"));
             }
-            let _ = write!(out, "{}", super::ssa::dump::dump_function(f, a));
+            out.function(f, a);
         }
     }
 

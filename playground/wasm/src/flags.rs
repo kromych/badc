@@ -206,6 +206,9 @@ pub struct ParsedFlags {
     pub copts: CompileOptions,
     pub nopts: NativeOptions,
     pub prog_args: Vec<String>,
+    /// The `-l<name>` libraries, which the link resolves against what the
+    /// target describes: its C library and, on Windows, the system DLLs.
+    pub libs: Vec<String>,
 }
 
 /// Split a shell-like CLI options string into tokens, honoring single/double
@@ -446,6 +449,7 @@ pub fn parse_cli_flags(
     let mut aarch64_arch: Option<String> = None;
     let mut aarch64_cpu: Option<String> = None;
     let mut prog_args: Vec<String> = Vec::new();
+    let mut libs: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < tokens.len() {
@@ -465,7 +469,6 @@ pub fn parse_cli_flags(
                 | "-include"
                 | "-o"
                 | "-L"
-                | "-l"
                 | "--jit"
                 | "--install"
                 | "--badc-home"
@@ -478,7 +481,6 @@ pub fn parse_cli_flags(
                 | "-MM"
         ) || arg.starts_with("-I")
             || arg.starts_with("-L")
-            || arg.starts_with("-l")
             || arg.starts_with("-o")
             || arg.starts_with("-Wl,")
             || arg.starts_with("--badc-home=")
@@ -617,6 +619,12 @@ pub fn parse_cli_flags(
                     )
                 })?);
             }
+            "-l" => {
+                let name = tokens.get(i).ok_or("`-l` requires a library name")?;
+                i += 1;
+                libs.push(name.clone());
+            }
+            _ if arg.starts_with("-l") => libs.push(String::from(&arg[2..])),
             "--entry" | "-e" => {
                 let sym = tokens
                     .get(i)
@@ -896,6 +904,7 @@ pub fn parse_cli_flags(
     }
 
     Ok(ParsedFlags {
+        libs,
         target,
         frontend,
         mode_override,

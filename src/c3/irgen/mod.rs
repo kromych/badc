@@ -1620,7 +1620,23 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
     }
 
+    /// The libraries the emitted functions and globals name by `@link`.
+    fn default_libs(&self) -> Vec<String> {
+        let r = &self.reachable;
+        let fns = (self.typed.fn_links.iter())
+            .filter(|(id, _)| r.fns.contains(id) || r.extern_fns.contains(id));
+        let globals = (self.typed.global_links.iter()).filter(|(id, _)| r.globals.contains(id));
+        let mut out: Vec<String> = Vec::new();
+        for name in fns.map(|(_, l)| l).chain(globals.map(|(_, l)| l)).flatten() {
+            if !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        out
+    }
+
     fn finish(self) -> Program {
+        let default_libs = self.default_libs();
         // A binding's flat index is its position across the DylibSpecs, so
         // each run of bindings into one library is a spec of its own.
         let mut dylibs: Vec<DylibSpec> = Vec::new();
@@ -1706,7 +1722,7 @@ impl<'a> ModuleIrGen<'a> {
             enums: self.dwarf.enums,
             entry_name,
             entry_pragma: None,
-            default_libs: Vec::new(),
+            default_libs,
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,

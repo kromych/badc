@@ -15,11 +15,12 @@ thread_local! {
 use badc::diag::{Code, Diagnostic, Level, Loc};
 use badc::{
     BinaryFormat, C5Error, CompileOptions, Compiler, ExecForm, ImageOptions, LinkOptions,
-    NativeObject, NativeOptions, NativeSymSection, OutputKind, Preemption, Program, RelinkOptions,
-    SharedLibrary, Subsystem, Target, TargetCLibrary, copy_candidates, embedded_compiler_rt,
-    embedded_libc, embedded_runtime, embedded_source_label, emit_native_reporting, emit_plt_for,
-    link_native_objects_with, link_relocatable, link_resolves_symbol, parse_et_rel,
-    parse_native_elf, write_native_image_from_merged_ex,
+    NativeMachine, NativeObject, NativeOptions, NativeSymSection, OutputKind, Preemption, Program,
+    RelinkOptions, SharedLibrary, Subsystem, Target, TargetCLibrary, c_library_part,
+    copy_candidates, embedded_compiler_rt, embedded_libc, embedded_runtime, embedded_source_label,
+    emit_native_reporting, emit_plt_for, link_native_objects_with, link_relocatable,
+    link_resolves_symbol, parse_et_rel, parse_native_elf, system_dll,
+    write_native_image_from_merged_ex,
 };
 
 use crate::flags::{BinaryKind, FrontendOptions};
@@ -105,6 +106,10 @@ fn compile_modula2(unit: &ProjectFile, target: Target) -> Result<Program, C5Erro
     let mut opts = m2::CompileOptions::default().with_dialect(unit.frontend.m2_dialect);
     opts.target = target;
     opts.runtime_checks = unit.frontend.m2_checks;
+    // Parse units are numbered from 1, in the group's order.
+    opts.source_names = (unit.group.iter().enumerate())
+        .map(|(k, (name, _))| (k as u32 + 1, name.clone()))
+        .collect();
     let maps: Vec<LineMap> = (unit.group.iter()).map(|(_, s)| LineMap::new(s)).collect();
     // Parse units are numbered from 1; an error's span names its file.
     let report = |errors: Vec<ParseError>| {
@@ -357,6 +362,7 @@ pub fn build_multi_unit(
     dump_ssa: bool,
     epoch_secs: i64,
     shared_name: Option<&str>,
+    libs: &[String],
 ) -> Result<LinkedBuild, (String, Vec<Diagnostic>)> {
     let placed = binary_kind == BinaryKind::Freestanding
         || (binary_kind == BinaryKind::Exe
@@ -765,13 +771,50 @@ pub fn build_multi_unit(
         }
     }
 
-    let shared_libs: Vec<SharedLibrary> = target_libc
+    let mut shared_libs: Vec<SharedLibrary> = target_libc
         .as_ref()
         .into_iter()
         .flat_map(|lib| lib.libraries())
         .filter(|l| !l.exports.is_empty())
         .cloned()
         .collect();
+    // `-l<name>` and the units' default libraries resolve against what the
+    // target describes, there being no files: its C library and, on Windows,
+    // the system DLLs. A default library found nowhere is passed over.
+    let machine = if target.is_x86_64() {
+        NativeMachine::X86_64
+    } else {
+        NativeMachine::Aarch64
+    };
+    let defaults = objs.iter().flat_map(|o| o.default_libs.iter());
+    let mut seen = BTreeSet::new();
+    for (name, named) in libs
+        .iter()
+        .map(|n| (n, true))
+        .chain(defaults.map(|n| (n, false)))
+    {
+        if !seen.insert(name.to_ascii_lowercase()) || c_library_part(name, target) {
+            continue;
+        }
+        let stem = name.strip_suffix(".lib").unwrap_or(name);
+        match (target.binary_format() == BinaryFormat::Pe)
+            .then(|| system_dll(stem, machine))
+            .flatten()
+        {
+            Some(lib) if !shared_libs.iter().any(|l| l.soname == lib.soname) => {
+                shared_libs.push(lib)
+            }
+            Some(_) => {}
+            None if named => {
+                let msg = format!(
+                    "`-l{name}`: the playground has no library files; it links the target's \
+                     C library and, for Windows, the system DLLs (user32, gdi32, ...)"
+                );
+                return Err((msg, all_diags.clone()));
+            }
+            None => {}
+        }
+    }
 
     let link_opts = LinkOptions {
         allow_undefined: binary_kind.is_shared() && target.binary_format() == BinaryFormat::Elf,

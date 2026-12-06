@@ -554,7 +554,6 @@ pub(super) static NAMES: &[(&str, u8)] = &[
     ("ignored-availability-without-sdk-settings", CLANG),
     ("ignored-base-class-qualifiers", CLANG),
     ("ignored-gch", CLANG),
-    ("ignored-optimization-argument", CLANG),
     ("ignored-pragma-intrinsic", CLANG),
     ("ignored-pragma-optimize", CLANG),
     ("ignored-pragmas", CLANG),

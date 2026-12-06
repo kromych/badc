@@ -520,17 +520,17 @@ mod tests {
     use super::*;
     use crate::c5::codegen::Target;
 
-    /// `sscanf(input, fmt, ...)` into one 16-byte cell per conversion: the
-    /// count and the cells.
+    /// `sscanf(input, fmt, ...)` into one 16-byte cell per conversion, past
+    /// the null pointer's guard: the count and the cells.
     fn sscanf(target: Target, input: &str, fmt: &str, cells: usize) -> (i64, Vec<[u8; 16]>) {
         let mut mem = Memory::with_stdio(&[0u8; 256], target);
-        let ptrs: Vec<i64> = (0..cells).map(|k| 16 * k as i64).collect();
+        let ptrs: Vec<i64> = (1..=cells).map(|k| 16 * k as i64).collect();
         let mut input = StrInput {
             bytes: input.as_bytes().to_vec(),
             at: 0,
         };
         let n = scan(fmt.as_bytes(), &mut input, Varargs::values(&ptrs), &mut mem).unwrap();
-        let out = (0..cells)
+        let out = (1..=cells)
             .map(|k| mem.bytes[16 * k..16 * k + 16].try_into().unwrap())
             .collect();
         (n, out)

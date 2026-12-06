@@ -1,0 +1,39 @@
+(* libX11, loaded at run time: there is no libX11 to link against in the
+   browser, so Load opens libX11.so.6 and sets each procedure variable to
+   the function dlsym finds for it. *)
+DEFINITION MODULE Xlib;
+
+FROM SYSTEM IMPORT ADDRESS;
+
+TYPE
+  Window = LONGCARD;
+  OpenDisplayProc = PROCEDURE (ADDRESS): ADDRESS;
+  DisplayProc = PROCEDURE (ADDRESS): INTEGER;
+  ScreenValueProc = PROCEDURE (ADDRESS, INTEGER): LONGCARD;
+  CreateSimpleWindowProc = PROCEDURE (ADDRESS, Window, INTEGER, INTEGER,
+                                      CARDINAL, CARDINAL, CARDINAL,
+                                      LONGCARD, LONGCARD): Window;
+  SelectInputProc = PROCEDURE (ADDRESS, Window, LONGINT): INTEGER;
+  StoreNameProc = PROCEDURE (ADDRESS, Window, ADDRESS): INTEGER;
+  WindowProc = PROCEDURE (ADDRESS, Window): INTEGER;
+  DefaultGCProc = PROCEDURE (ADDRESS, INTEGER): ADDRESS;
+  DrawStringProc = PROCEDURE (ADDRESS, Window, ADDRESS, INTEGER, INTEGER,
+                              ADDRESS, INTEGER): INTEGER;
+  NextEventProc = PROCEDURE (ADDRESS, ADDRESS): INTEGER;
+
+VAR
+  OpenDisplay: OpenDisplayProc;
+  CloseDisplay, DefaultScreen: DisplayProc;
+  RootWindow, BlackPixel, WhitePixel: ScreenValueProc;
+  CreateSimpleWindow: CreateSimpleWindowProc;
+  SelectInput: SelectInputProc;
+  StoreName: StoreNameProc;
+  MapWindow: WindowProc;
+  DefaultGC: DefaultGCProc;
+  DrawString: DrawStringProc;
+  NextEvent: NextEventProc;
+
+(* Whether libX11 is installed and has every function. *)
+PROCEDURE Load(): BOOLEAN;
+
+END Xlib.

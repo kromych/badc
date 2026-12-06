@@ -35,7 +35,7 @@ pub use ast::{
 pub use diag::{ErrorKind, ParseError, to_c5_error};
 pub use dump::dump_ast;
 pub use hir::{TypedProc, TypedProgram};
-pub use irgen::{lower_to_program, lower_to_program_with_options};
+pub use irgen::{lower_to_program, lower_to_program_named, lower_to_program_with_options};
 pub use lexer::{LexOutput, lex, lex_with_defines, lex_with_defines_and_undefines};
 pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
@@ -56,6 +56,9 @@ pub struct CompileOptions {
     pub parse: ParseOptions,
     pub use_stdlib: bool,
     pub runtime_checks: bool,
+    /// Each parse unit's file name, by unit number
+    /// ([`ParseOptions::with_unit`]), for the program's file table.
+    pub source_names: Vec<(u32, String)>,
 }
 
 impl Default for CompileOptions {
@@ -65,6 +68,7 @@ impl Default for CompileOptions {
             parse: ParseOptions::default(),
             use_stdlib: true,
             runtime_checks: true,
+            source_names: Vec::new(),
         }
     }
 }
@@ -76,6 +80,7 @@ impl CompileOptions {
             parse: ParseOptions::iso(),
             use_stdlib: true,
             runtime_checks: true,
+            source_names: Vec::new(),
         }
     }
 
@@ -91,6 +96,12 @@ impl CompileOptions {
 
     pub const fn with_runtime_checks(mut self, enabled: bool) -> Self {
         self.runtime_checks = enabled;
+        self
+    }
+
+    /// Name each parse unit's file; see [`Self::source_names`].
+    pub fn with_source_names(mut self, names: Vec<(u32, String)>) -> Self {
+        self.source_names = names;
         self
     }
 
@@ -153,11 +164,57 @@ pub fn compile_parsed_modules(
         impl_refs.push(u);
     }
     let typed = analyze_modules(&def_refs, &impl_refs, main_unit)?;
-    Ok(lower_to_program_with_options(
+    let units = def_refs.iter().chain(&impl_refs).copied();
+    let default_libs = link_pragmas(units.chain(core::iter::once(main_unit)))?;
+    let mut program = lower_to_program_named(
         &typed,
         options.target,
         options.runtime_checks,
-    ))
+        &options.source_names,
+    );
+    program.default_libs = default_libs;
+    Ok(program)
+}
+
+/// The libraries the `<* LINK "name" {, "name"} *>` pragmas of the compiled
+/// modules request, in order: an ISO 10514-1 pragma whose meaning the
+/// standard leaves to the implementation, which a foreign definition module
+/// uses to name the library its procedures come from. One in a skipped
+/// conditional group does not count.
+pub fn link_pragmas<'a>(
+    units: impl Iterator<Item = &'a CompilationUnit>,
+) -> Result<Vec<String>, Vec<ParseError>> {
+    let mut out: Vec<String> = Vec::new();
+    for p in units.flat_map(|u| &u.pragmas) {
+        let Some(rest) = p.text.trim().strip_prefix("LINK") else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let bad = || {
+            alloc::vec![ParseError::new(
+                ErrorKind::Syntax,
+                p.span,
+                "`<* LINK *>` takes library names in quotes, separated by commas",
+            )]
+        };
+        let names: Vec<&str> = rest.split(',').map(str::trim).collect();
+        for n in names {
+            let q = n
+                .chars()
+                .next()
+                .filter(|&c| c == '"' || c == '\'')
+                .ok_or_else(bad)?;
+            let name = (n.strip_prefix(q).and_then(|s| s.strip_suffix(q)))
+                .filter(|s| !s.is_empty() && !s.contains(q))
+                .ok_or_else(bad)?;
+            if !out.iter().any(|o| o == name) {
+                out.push(String::from(name));
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn compile_modules(

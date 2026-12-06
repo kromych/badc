@@ -1,14 +1,35 @@
 use std::io::IsTerminal;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Print `msg` to stderr through `colorize_diagnostic`, deciding
-/// once whether stderr is a TTY. Use for any user-visible error or
-/// warning the CLI emits -- it's a no-op for messages that don't
-/// look like a diagnostic, so plain "badc: file not found" lines
-/// pass through unchanged.
+/// `-fdiagnostics-color`'s choice: 0 when stderr being a terminal decides,
+/// 1 always, 2 never.
+static COLOR: AtomicU8 = AtomicU8::new(0);
+
+/// Color diagnostics always (`Some(true)`), never, or when stderr is a
+/// terminal (`None`), as `-fdiagnostics-color=always|never|auto` selects.
+pub(crate) fn set_color(always: Option<bool>) {
+    COLOR.store(
+        always.map_or(0, |a| if a { 1 } else { 2 }),
+        Ordering::Relaxed,
+    );
+}
+
+/// Whether diagnostics are colored.
+pub(crate) fn color_diagnostics() -> bool {
+    match COLOR.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => std::io::stderr().is_terminal(),
+    }
+}
+
+/// Print `msg` to stderr through `colorize_diagnostic`. Use for any
+/// user-visible error or warning the CLI emits -- it's a no-op for
+/// messages that don't look like a diagnostic, so plain "badc: file not
+/// found" lines pass through unchanged.
 pub(crate) fn eprint_diagnostic(msg: impl core::fmt::Display) {
-    let stderr_is_tty = std::io::stderr().is_terminal();
     let s = msg.to_string();
-    eprintln!("{}", colorize_diagnostic(&s, stderr_is_tty));
+    eprintln!("{}", colorize_diagnostic(&s, color_diagnostics()));
 }
 
 /// Add ANSI color around the severity word (`warning:`, `error:`,

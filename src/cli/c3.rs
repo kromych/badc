@@ -1,7 +1,6 @@
 //! CLI driver entry point for C3 (`.c3` / `.c3i`) translation units.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use badc::c3::{
@@ -783,7 +782,7 @@ fn run_c3_in_process(
         if cli.front.optimize {
             jit_opts = jit_opts.with_optimize();
         }
-        let tty = std::io::stderr().is_terminal();
+        let tty = super::diag::color_diagnostics();
         let mut report = |d: &badc::diag::Diagnostic| {
             eprintln!("{}", rendered(d, tty));
         };

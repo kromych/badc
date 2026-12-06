@@ -102,18 +102,6 @@ pub(crate) fn foreign_object_reason(
     })
 }
 
-/// A `-l` naming a part of the target's C library, whose functions the bundled
-/// headers route: glibc's libc, libm, libpthread, libdl, librt and libutil;
-/// libSystem's libc, libm, libpthread and libdl; on Windows libm and
-/// libpthread, which the on-demand sources stand for.
-fn c_library_part(name: &str, target: Target) -> bool {
-    match target.binary_format() {
-        badc::BinaryFormat::Elf => matches!(name, "c" | "m" | "pthread" | "dl" | "rt" | "util"),
-        badc::BinaryFormat::MachO => matches!(name, "c" | "m" | "pthread" | "dl"),
-        badc::BinaryFormat::Pe => matches!(name, "m" | "pthread"),
-    }
-}
-
 /// The file names `-l<name>` looks for on `target`, in `ld`'s order:
 /// the unversioned shared library first, then the static archive. The
 /// shared spelling follows the target's container format -- `.so` for
@@ -238,34 +226,14 @@ pub(crate) fn parse_ld_script_inputs(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Ingest one resolved `-l` / positional linker input, following GNU
-/// ld scripts. A static archive (`!<arch>` / `!<thin>`) is recorded
-/// positionally; an ELF shared object, a Mach-O dylib, a `.tbd` text stub
-/// and a PE DLL are parsed for their canonical name + exports; a binary
-/// in another container is rejected by name, since the fallthrough
-/// would read it as a linker script and resolve to no inputs at all;
-/// anything else is treated as a linker script whose GROUP / INPUT /
-/// AS_NEEDED file list is resolved recursively, as one group. Each
-/// input takes its place in the link's order.
-fn ingest_linker_input(
-    inputs: &mut Inputs,
+/// The shared library at `path` -- an ELF shared object, a Mach-O dylib or
+/// `.tbd` text stub, or a PE DLL -- for a link to `target`; `None` when the
+/// bytes are none of those.
+pub(crate) fn read_shared_library(
     path: &str,
-    search_paths: &[String],
+    bytes: &[u8],
     target: Target,
-    whole: bool,
-    depth: usize,
-) -> Result<(), String> {
-    if depth > 16 {
-        return Err(format!("linker-script nesting too deep at `{path}`"));
-    }
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read `{path}`: {e}"))?;
-    // A universal (fat) container is classified by its slice for the
-    // target. Only the path is recorded for an archive, so the archive
-    // reader re-selects the slice when it reads the path.
-    let bytes: &[u8] = match badc::mach_o_fat_slice(&bytes, target_machine(target)) {
-        Some(s) => s,
-        None => &bytes,
-    };
+) -> Result<Option<badc::SharedLibrary>, String> {
     // Substitute an empty canonical name by the file's base name, the
     // way `ld` falls back for a `.so` with no `DT_SONAME`.
     let named = |mut lib: badc::SharedLibrary| -> badc::SharedLibrary {
@@ -299,14 +267,7 @@ fn ingest_linker_input(
         }
         Ok(named(lib))
     };
-    let lib = if bytes.starts_with(b"!<arch>\n") || bytes.starts_with(b"!<thin>\n") {
-        inputs.archives.push(path.to_string());
-        inputs.ordered.push(LinkInput::Archive {
-            path: path.to_string(),
-            whole,
-        });
-        return Ok(());
-    } else if bytes.starts_with(b"\x7fELF") {
+    let lib = if bytes.starts_with(b"\x7fELF") {
         let lib = badc::parse_shared_library(bytes)
             .map_err(|e| format!("reading `{path}` as a shared library: {e}"))?;
         compatible(lib, badc::BinaryFormat::Elf)?
@@ -328,6 +289,49 @@ fn ingest_linker_input(
         )
         .map_err(|e| format!("reading `{path}` as a text stub: {e}"))?;
         compatible(lib, badc::BinaryFormat::MachO)?
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(lib))
+}
+
+/// Ingest one resolved `-l` / positional linker input, following GNU
+/// ld scripts. A static archive (`!<arch>` / `!<thin>`) is recorded
+/// positionally; an ELF shared object, a Mach-O dylib, a `.tbd` text stub
+/// and a PE DLL are parsed for their canonical name + exports; a binary
+/// in another container is rejected by name, since the fallthrough
+/// would read it as a linker script and resolve to no inputs at all;
+/// anything else is treated as a linker script whose GROUP / INPUT /
+/// AS_NEEDED file list is resolved recursively, as one group. Each
+/// input takes its place in the link's order.
+fn ingest_linker_input(
+    inputs: &mut Inputs,
+    path: &str,
+    search_paths: &[String],
+    target: Target,
+    whole: bool,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 16 {
+        return Err(format!("linker-script nesting too deep at `{path}`"));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read `{path}`: {e}"))?;
+    // A universal (fat) container is classified by its slice for the
+    // target. Only the path is recorded for an archive, so the archive
+    // reader re-selects the slice when it reads the path.
+    let bytes: &[u8] = match badc::mach_o_fat_slice(&bytes, target_machine(target)) {
+        Some(s) => s,
+        None => &bytes,
+    };
+    let lib = if bytes.starts_with(b"!<arch>\n") || bytes.starts_with(b"!<thin>\n") {
+        inputs.archives.push(path.to_string());
+        inputs.ordered.push(LinkInput::Archive {
+            path: path.to_string(),
+            whole,
+        });
+        return Ok(());
+    } else if let Some(lib) = read_shared_library(path, bytes, target)? {
+        lib
     } else if let Some(f) = badc::detect_binary_format(bytes) {
         return Err(format!(
             "`{path}` is a {} binary badc cannot link against; the shared-library inputs \
@@ -660,7 +664,7 @@ impl Inputs {
             };
             if (in_process || m2_jit_links)
                 && !cli.freestanding
-                && c_library_part(&name, cli.target)
+                && badc::c_library_part(&name, cli.target)
             {
                 continue;
             }
@@ -674,7 +678,19 @@ impl Inputs {
                         std::process::exit(1);
                     }
                 }
-                None if !cli.freestanding && c_library_part(&name, cli.target) => {}
+                None if !cli.freestanding && badc::c_library_part(&name, cli.target) => {}
+                // A Windows system DLL badc describes needs no file: on a host
+                // without the Windows SDK, `-luser32` is its description.
+                None if !in_process
+                    && let Some(lib) = (cli.target.binary_format() == badc::BinaryFormat::Pe)
+                        .then(|| badc::system_dll(&name, target_machine(cli.target)))
+                        .flatten() =>
+                {
+                    self.shared_lib_paths.push(lib.soname.clone());
+                    self.shared_libs.push(lib);
+                    self.ordered
+                        .push(LinkInput::Shared(self.shared_libs.len() - 1));
+                }
                 None => {
                     let spellings: Vec<String> = if let Some(file) = name.strip_prefix(':') {
                         vec![file.to_string()]

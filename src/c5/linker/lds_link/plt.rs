@@ -55,7 +55,7 @@ impl<'a> LdsLinker<'a> {
     /// The address of the `.got.plt` slot entry `k` jumps through.
     pub(super) fn gotplt_slot(&self, k: usize) -> Option<u64> {
         let base = self.synth_addr(SYNTH_GOTPLT)?;
-        Some(base + (GOTPLT_RESERVED + k as u64) * self.class.addr_size())
+        Some(base + (GOTPLT_RESERVED + k as u64) * self.got_slot_size())
     }
 
     pub(super) fn plt_entry_addr(&self, k: usize) -> Option<u64> {
@@ -86,7 +86,7 @@ impl<'a> LdsLinker<'a> {
             return Vec::new();
         }
         let m = self.machine;
-        let aw = self.class.addr_size();
+        let aw = self.got_slot_size();
         let ebx = self.plt_ebx();
         let mut out = Vec::new();
         if m == EM_AARCH64 {

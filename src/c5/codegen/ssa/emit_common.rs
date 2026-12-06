@@ -2825,7 +2825,7 @@ pub(crate) trait LowerTarget {
         _program: &super::super::program::Program,
         _funcs: &[super::super::ir::FunctionSsa],
         _allocs: &[super::reg_alloc::Allocation],
-        _out: &mut alloc::string::String,
+        _out: &mut super::dump::SsaDump,
     ) {
     }
 
@@ -2836,7 +2836,7 @@ pub(crate) trait LowerTarget {
         _func: &super::super::ir::FunctionSsa,
         _alloc_for: &super::reg_alloc::Allocation,
         _ok: bool,
-        _out: &mut alloc::string::String,
+        _out: &mut super::dump::SsaDump,
     ) {
     }
 
@@ -2917,9 +2917,8 @@ pub(crate) trait LowerTarget {
 fn call_diagnostic_functions(
     program: &super::super::program::Program,
 ) -> alloc::vec::Vec<&crate::c5::symbol::Symbol> {
-    use crate::c5::token::Token;
     (program.symbols.iter())
-        .filter(|s| s.class == Token::Fun as i64 && s.call_diagnostic.is_some())
+        .filter(|s| s.is_fun_entity() && s.call_diagnostic.is_some())
         .collect()
 }
 
@@ -3421,8 +3420,8 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     check_frame_limits(&ssa_funcs)?;
     // Written only under the `std` dump path; the Build field is
     // unconditional.
-    #[cfg_attr(not(feature = "std"), allow(unused_mut))]
-    let mut ssa_dump = alloc::string::String::new();
+    #[cfg(feature = "std")]
+    let mut ssa_dump = super::dump::SsaDump::default();
     let objects = super::alias::data_objects(program);
     let mut cx = super::pipeline::Cx::new(
         program,
@@ -3816,7 +3815,10 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         // Every import on this single-TU path gets a trampoline (data
         // imports ride `ResolvedImports::data_bindings`, not `imports`).
         plt_trampoline_offsets: plt_trampoline_offsets.into_iter().map(Some).collect(),
-        ssa_dump,
+        #[cfg(feature = "std")]
+        ssa_dump: ssa_dump.text,
+        #[cfg(feature = "std")]
+        ssa_dump_lines: ssa_dump.lines,
         #[cfg(feature = "listing")]
         listing,
         ..Default::default()

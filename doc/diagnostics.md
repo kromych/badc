@@ -211,4 +211,5 @@ output of `badc --list-diagnostics`.
 | B7010 | `freestanding-import` | warning | controllable | default | a freestanding image binds a shared-library symbol, so it runs through the dynamic loader |
 | B7011 | `dwarf-output` | warning | controllable | default | a `-gdwarf` option asks for a DWARF version or format the emitter does not produce |
 | B7012 | `unimplemented-warning-option` | warning | controllable | default | a diagnostic pragma or a `-W` option turns on a gcc or clang warning that badc does not implement, so it has no effect |
+| B7013 | `ignored-optimization-argument` | warning | controllable | default | a gcc optimization option badc accepts and does not follow |
 | B9001 | `internal-error` | error | hard | - | an invariant inside badc did not hold |

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use badc::m2::{
     CompilationUnit, Dialect, LineMap, ParseError, ParseOptions, STDLIB_UNIT, TypedProgram,
-    UnitKind, analyze_modules_with_external, is_stdlib_module, lower_to_program_with_options,
+    UnitKind, analyze_modules_with_external, is_stdlib_module, lower_to_program_named,
     parse_with_options, resolve_stdlib_modules_opt, stdlib::collect_unit_imports,
 };
 use badc::{
@@ -567,7 +567,23 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         }
         return;
     }
-    let program = lower_to_program_with_options(&typed, cli.target, !cli.front.m2_no_checks);
+    let names: Vec<(u32, String)> = (loaded.main.iter())
+        .chain(&loaded.impls)
+        .chain(&loaded.defs)
+        .map(|u| (u.unit.span.unit, u.path.clone()))
+        .collect();
+    let mut program = lower_to_program_named(&typed, cli.target, !cli.front.m2_no_checks, &names);
+    let units: Vec<&LoadedUnit> = (loaded.main.iter())
+        .chain(loaded.impls.iter())
+        .chain(loaded.defs.iter())
+        .collect();
+    match badc::m2::link_pragmas(units.iter().map(|u| &u.unit)) {
+        Ok(libs) => program.default_libs = libs,
+        Err(errs) => {
+            print_m2_unit_errors(&errs, &units, &primary_path);
+            std::process::exit(1);
+        }
+    }
     let main_path = loaded.main.as_ref().map(|m| m.path.as_str());
     if matches!(cli.mode, Mode::Interp | Mode::Jit) {
         run_in_process(cli, inputs, stdin, program, part, &primary_path, main_path);

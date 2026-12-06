@@ -2319,9 +2319,14 @@ fn needs_param_agg_copy(c: &FunctionSsa) -> bool {
 /// that load reads, which is the address of the caller's copy either
 /// way.
 ///
-/// `None` when a value-form argument is not a recoverable load, so the
-/// caller declines the site rather than copying from a value where the
-/// body needs an address.
+/// `agg_parts` rewrites an address-form argument of a register-passed
+/// aggregate into the value of its pieces (`Inst::AggParts`), which names
+/// no object to copy from.
+///
+/// `None` when a value-form argument is not a recoverable load, or an
+/// argument is such pieces, so the caller declines the site rather than
+/// copying from a value where the body needs an address; the call passes
+/// the pieces.
 fn splice_arg_addresses(
     insts: &[Inst],
     args: &[ValueId],
@@ -2334,6 +2339,10 @@ fn splice_arg_addresses(
         callee.param_aggs.get(i).copied().flatten().is_some()
             && callee.param_local_slots.get(i).copied().unwrap_or(0) != 0
     };
+    let pieces = |i: usize| matches!(insts.get(args[i] as usize), Some(Inst::AggParts { .. }));
+    if (0..args.len()).any(|i| copied(i) && pieces(i)) {
+        return None;
+    }
     let value_form = |i: usize| copied(i) && arg_aggs.get(i).copied().flatten().is_none();
     if !(0..args.len()).any(value_form) {
         return Some(args.to_vec());
@@ -8213,5 +8222,34 @@ mod tests {
             &[0],
             &caller_plain
         ));
+    }
+
+    /// `agg_parts` rewrites a by-value aggregate argument into the value of
+    /// its register-passed pieces. A splice fills the parameter's cell from
+    /// the argument's address, so it declines such a site rather than
+    /// copying from the value; an address-form argument binds as it is.
+    #[test]
+    fn a_splice_declines_an_aggregate_argument_in_pieces() {
+        let callee = FunctionSsa {
+            param_aggs: alloc::vec![Some(0)],
+            param_local_slots: alloc::vec![-2],
+            ..Default::default()
+        };
+        let pieces = alloc::vec![
+            Inst::Imm(1),
+            Inst::Imm(2),
+            Inst::AggParts {
+                desc: 0,
+                parts: alloc::vec![0, 1],
+                fp_mask: 0,
+            },
+        ];
+        assert_eq!(
+            splice_arg_addresses(&pieces, &[2], &[Some(0)], &callee),
+            None
+        );
+        let address = alloc::vec![Inst::LocalAddr(-4)];
+        let bound = splice_arg_addresses(&address, &[0], &[Some(0)], &callee);
+        assert_eq!(bound, Some(alloc::vec![0]));
     }
 }

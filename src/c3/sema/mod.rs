@@ -322,6 +322,8 @@ pub(crate) struct Analyzer {
     pub(crate) anon_sub_types: BTreeSet<TypeId>,
     pub(crate) faults: Vec<FaultInfo>,
     pub(crate) fn_sigs: Vec<FnSig>,
+    pub(crate) fn_links: BTreeMap<FnId, Vec<String>>,
+    pub(crate) global_links: BTreeMap<GlobalId, Vec<String>>,
     pub(crate) extern_fns: Vec<ExternFnInfo>,
     pub(crate) methods: CowBox<BTreeMap<(TypeId, String), FnId>>,
     pub(crate) method_vis: CowBox<BTreeMap<(TypeId, String), MethodVisEntry>>,
@@ -631,6 +633,8 @@ impl Analyzer {
             anon_sub_types: BTreeSet::new(),
             faults: Vec::new(),
             fn_sigs: Vec::new(),
+            fn_links: BTreeMap::new(),
+            global_links: BTreeMap::new(),
             extern_fns: Vec::new(),
             methods: CowBox::default(),
             method_vis: CowBox::default(),
@@ -3636,6 +3640,10 @@ impl Analyzer {
                         continue;
                     }
                     let gid = GlobalId(self.globals.len() as u32);
+                    let links = self.link_names(&gv_attrs, &sec.attrs);
+                    if !links.is_empty() {
+                        self.global_links.insert(gid, links);
+                    }
                     let is_exported = has_attr(&gv_attrs, "export");
                     let vis = visibility_of(&gv_attrs, &sec.attrs);
                     let is_tu_public = vis == Visibility::Public
@@ -5127,6 +5135,8 @@ impl Analyzer {
             type_meta,
             entry_fn: self.entry_fn,
             entry_kind: self.entry_kind,
+            fn_links: self.fn_links,
+            global_links: self.global_links,
         }
     }
 }

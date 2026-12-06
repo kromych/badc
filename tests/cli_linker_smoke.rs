@@ -6526,6 +6526,198 @@ fn an_image_relative_field_naming_an_import_takes_its_stub() {
     }
 }
 
+/// `-l<name>` naming a Windows system DLL badc describes resolves with no
+/// import library or DLL on the search path: each name the program declares
+/// itself is imported from the named DLL that exports it, and a name none of
+/// them exports stays undefined.
+#[test]
+fn a_system_dll_resolves_without_a_file() {
+    for target in ["windows-x64", "windows-arm64"] {
+        let dir = tempdir(&format!("system-dll-{target}"));
+        let src = write_source(
+            &dir,
+            "prog.c",
+            "char *CharUpperA(char *);\nvoid *GetStockObject(int);\n\
+             unsigned short htons(unsigned short);\n\
+             int main(void) { char s[] = \"a\"; CharUpperA(s);\n\
+             return GetStockObject(0) != 0 && htons(1) == 256; }\n",
+        );
+        let image = dir.join("prog.exe");
+        let link = |libs: &[&str]| {
+            (Command::new(badc())
+                .arg(format!("--target={target}"))
+                .arg(&src))
+            .args(libs)
+            .arg("-o")
+            .arg(&image)
+            .output()
+            .expect("run badc")
+        };
+        let out = link(&["-luser32", "-lGDI32", "-lws2_32"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{target}: {err}");
+        let imports: Vec<(String, String)> = pe_imports(&std::fs::read(&image).unwrap())
+            .into_iter()
+            .map(|(dll, name)| (dll.to_lowercase(), name))
+            .collect();
+        for (dll, name) in [
+            ("user32.dll", "CharUpperA"),
+            ("gdi32.dll", "GetStockObject"),
+            ("ws2_32.dll", "htons"),
+        ] {
+            assert!(
+                imports.contains(&(dll.into(), name.into())),
+                "{target}: {imports:?}"
+            );
+        }
+        let out = link(&["-luser32", "-lgdi32"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("`htons`"),
+            "{target}: {err}"
+        );
+    }
+}
+
+/// A unit's default libraries, `#pragma comment(lib, ...)` here, resolve as
+/// `-l<name>` does, after the inputs: on ELF a shared library on `-L` becomes
+/// a `DT_NEEDED` entry, as lld takes `.deplibs`, and a part of the C library
+/// needs nothing; on PE a system DLL badc describes needs no file. A library
+/// found nowhere is passed over, and its names stay undefined.
+#[test]
+fn default_libraries_resolve_as_l_does() {
+    let dir = tempdir("default-libraries");
+    let lib = write_source(&dir, "foo.c", "int foo_value(void) { return 7; }\n");
+    let so = dir.join("libfoo.so");
+    run(
+        Command::new(badc())
+            .args(["--target=linux-x64", "-shared"])
+            .arg(&lib)
+            .arg("-o")
+            .arg(&so),
+        "link libfoo.so",
+    );
+    let user = write_source(
+        &dir,
+        "use.c",
+        "#pragma comment(lib, \"foo\")\n#pragma comment(lib, \"m\")\n\
+         int foo_value(void);\nint main(void) { return foo_value() - 7; }\n",
+    );
+    let exe = dir.join("use");
+    let link = |extra: &[&str]| {
+        (Command::new(badc())
+            .arg("--target=linux-x64")
+            .args(extra)
+            .arg(&user))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("run badc")
+    };
+    let out = link(&[&format!("-L{}", dir.display())]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let needed = elf_needed(&std::fs::read(&exe).unwrap());
+    assert!(needed.iter().any(|n| n == "libfoo.so"), "{needed:?}");
+    let out = link(&[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("`foo_value`"),
+        "{err}"
+    );
+    let win = write_source(
+        &dir,
+        "win.c",
+        "#pragma comment(lib, \"user32\")\n#pragma comment(lib, \"gdi32.lib\")\n\
+         char *CharUpperA(char *);\nvoid *GetStockObject(int);\n\
+         int main(void) { char s[] = \"a\"; CharUpperA(s); return GetStockObject(0) == 0; }\n",
+    );
+    for target in ["windows-x64", "windows-arm64"] {
+        let image = dir.join(format!("win-{target}.exe"));
+        run(
+            Command::new(badc())
+                .arg(format!("--target={target}"))
+                .arg(&win)
+                .arg("-o")
+                .arg(&image),
+            &format!("{target}: link"),
+        );
+        let dlls = pe_import_dll_names(&std::fs::read(&image).unwrap());
+        for dll in ["user32.dll", "gdi32.dll"] {
+            assert!(dlls.iter().any(|d| d == dll), "{target}: {dlls:?}");
+        }
+    }
+}
+
+/// `<windows.h>` declares `MessageBoxA` and `MessageBoxW`, bound to
+/// user32.dll, with the message-box constants: a GUI program calling one
+/// links with no other declaration and imports it from user32.dll.
+#[test]
+fn windows_h_declares_the_message_box() {
+    let dir = tempdir("message-box");
+    let src = write_source(
+        &dir,
+        "gui.c",
+        "#include <windows.h>\n\
+         int WINAPI WinMain(HINSTANCE i, HINSTANCE p, LPSTR c, int s) {\n\
+         (void)i; (void)p; (void)c; (void)s;\n\
+         return MessageBox(NULL, \"text\", \"caption\", MB_OK | MB_ICONINFORMATION) == IDOK;\n\
+         }\n",
+    );
+    for target in ["windows-x64", "windows-arm64"] {
+        let image = dir.join(format!("gui-{target}.exe"));
+        let out = Command::new(badc())
+            .args([&format!("--target={target}"), "-Werror", "-mwindows"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&image)
+            .output()
+            .expect("run badc");
+        assert!(
+            out.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let imports = pe_imports(&std::fs::read(&image).unwrap());
+        assert!(
+            imports.contains(&("user32.dll".into(), "MessageBoxA".into())),
+            "{target}: {imports:?}"
+        );
+    }
+}
+
+/// A function of glibc's libm or libdl that the program declares itself, as
+/// C99 7.1.4p2 lets it, resolves as libc's do: the image needs the part
+/// that exports it.
+#[test]
+fn a_self_declared_function_of_a_c_library_part_links() {
+    let dir = tempdir("self-declared-c-library-parts");
+    let src = write_source(
+        &dir,
+        "parts.c",
+        "double cos(double);\nvoid *dlopen(const char *, int);\n\
+         int main(void) { return (int)cos(0.0) - 1 + (dlopen(0, 2) == 0); }\n",
+    );
+    for target in ["linux-x64", "linux-aarch64"] {
+        let exe = dir.join(format!("parts-{target}"));
+        run(
+            Command::new(badc())
+                .arg(format!("--target={target}"))
+                .arg(&src)
+                .arg("-o")
+                .arg(&exe),
+            &format!("{target}: link"),
+        );
+        let needed = elf_needed(&std::fs::read(&exe).unwrap());
+        for lib in ["libm.so.6", "libdl.so.2"] {
+            assert!(needed.iter().any(|n| n == lib), "{target}: {needed:?}");
+        }
+    }
+}
+
 /// A kernel-mode (native-subsystem) image takes the language handler, and
 /// the rest of the C runtime it calls, from ntoskrnl.exe.
 /// A driver takes the C runtime it imports, `__C_specific_handler` among it,
@@ -17956,6 +18148,41 @@ fn the_ld_persona_refuses_a_library_built_for_another_machine() {
         assert!(
             err.contains("lib64.so: error adding symbols: file in wrong format"),
             "{emulation:?}: {err}"
+        );
+    }
+}
+
+// `-m elf32_x86_64` names x32, x86-64 at ELFCLASS32: an ELF64 input is of the
+// wrong class for it, and a relocatable link, which writes ELFCLASS64, does
+// not take it.
+#[test]
+fn the_ld_persona_holds_an_x32_link_to_its_class() {
+    let dir = tempdir("x32-class");
+    write_source(&dir, "a.s", ".globl _start\n_start: ret\n");
+    run(
+        Command::new(badc())
+            .args(["-q", "-c", "--target=linux-x64", "a.s", "-o", "a.o"])
+            .current_dir(&dir),
+        "assemble x86-64",
+    );
+    for (extra, want) in [
+        (
+            &[][..],
+            "a.o: ELF class is incompatible with the requested emulation",
+        ),
+        (&["-r"][..], "a relocatable link writes ELFCLASS64 only"),
+    ] {
+        let out = Command::new(badc())
+            .args(["--ld", "-m", "elf32_x86_64"])
+            .args(extra)
+            .args(["a.o", "-o", "out"])
+            .current_dir(&dir)
+            .output()
+            .expect("run badc --ld");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(want),
+            "{extra:?}: {err}"
         );
     }
 }

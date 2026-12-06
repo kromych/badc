@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use badc::diag::{Diagnostic, Level, Selector, Severity};
 use badc::{
-    BinaryFormat, Compiler, ExecForm, Host, OutputKind, Overwrite, Program, Target, Vm,
+    BinaryFormat, Compiler, Host, OutputKind, Overwrite, Program, Target, Vm,
     emit_native_reporting, fit_expr_depth_to_stack,
 };
 
@@ -358,303 +358,6 @@ fn binary_format_label(target: Target, kind: BinaryKind, no_pie: bool) -> String
     }
 }
 
-/// Extract `<arg>` from `#pragma <name>(<arg>)` if present in `source`.
-fn extract_source_pragma_arg<'a>(source: &'a str, name: &str) -> Option<&'a str> {
-    for line in source.lines() {
-        let trimmed = line.trim_start();
-        let Some(after_hash) = trimmed.strip_prefix('#') else {
-            continue;
-        };
-        let after_hash = after_hash.trim_start();
-        let Some(after_pragma) = after_hash.strip_prefix("pragma") else {
-            continue;
-        };
-        if !after_pragma.starts_with(char::is_whitespace) {
-            continue;
-        }
-        let rest = after_pragma.trim_start();
-        let Some(after_name) = rest.strip_prefix(name) else {
-            continue;
-        };
-        let after_name = after_name.trim_start();
-        if let Some(inner) = after_name.strip_prefix('(')
-            && let Some(end) = inner.find(')')
-        {
-            return Some(inner[..end].trim());
-        }
-    }
-    None
-}
-
-fn source_has_pragma(source: &str, name: &str) -> bool {
-    extract_source_pragma_arg(source, name).is_some()
-}
-
-/// True if `ident` appears as a whole identifier token outside comments and string/char literals.
-fn source_defines_ident(source: &str, ident: &str) -> bool {
-    let bytes = source.as_bytes();
-    let needle = ident.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'/' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'/' {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if bytes[i + 1] == b'*' {
-                i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(bytes.len());
-                continue;
-            }
-        }
-        if b == b'"' || b == b'\'' {
-            let quote = b;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i = (i + 2).min(bytes.len());
-                    continue;
-                }
-                if bytes[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            if &bytes[start..i] == needle {
-                return true;
-            }
-            continue;
-        }
-        i += 1;
-    }
-    false
-}
-
-fn prepare_build_source(
-    source: &str,
-    filename: &str,
-    target: Target,
-    kind: BinaryKind,
-    entry_symbol: Option<&str>,
-) -> String {
-    let mut preamble = String::new();
-    let mut postamble = String::new();
-
-    // 1. PE subsystem pragma (only if the user source did not set one).
-    if target.is_windows()
-        && let Some(sub) = kind.pe_subsystem_pragma()
-        && !source_has_pragma(source, "subsystem")
-    {
-        preamble.push_str(&format!("#pragma subsystem({sub})\n"));
-    }
-
-    // 2. Entrypoint pragma (for executable / driver / UEFI / freestanding images).
-    let src_entry = extract_source_pragma_arg(source, "entrypoint");
-    let has_entry_kind = !matches!(
-        kind,
-        BinaryKind::Obj | BinaryKind::Shared | BinaryKind::MacosBundle
-    );
-    if has_entry_kind && src_entry.is_none() {
-        if let Some(sym) = entry_symbol {
-            preamble.push_str(&format!("#pragma entrypoint({sym})\n"));
-        } else {
-            let auto_entry = match kind {
-                BinaryKind::WinDriver => {
-                    if source_defines_ident(source, "DriverEntry")
-                        || !source_defines_ident(source, "main")
-                    {
-                        Some("DriverEntry")
-                    } else {
-                        None
-                    }
-                }
-                BinaryKind::WinNative => {
-                    if source_defines_ident(source, "NtProcessStartup")
-                        || !source_defines_ident(source, "main")
-                    {
-                        Some("NtProcessStartup")
-                    } else {
-                        None
-                    }
-                }
-                BinaryKind::EfiApp
-                | BinaryKind::EfiBoot
-                | BinaryKind::EfiRuntime
-                | BinaryKind::EfiRom => {
-                    if source_defines_ident(source, "efi_main") {
-                        Some("efi_main")
-                    } else if source_defines_ident(source, "EfiMain") {
-                        Some("EfiMain")
-                    } else if !source_defines_ident(source, "main") {
-                        Some("efi_main")
-                    } else {
-                        None
-                    }
-                }
-                BinaryKind::Freestanding => {
-                    if source_defines_ident(source, "_start")
-                        || !source_defines_ident(source, "main")
-                    {
-                        Some("_start")
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            };
-            if let Some(sym) = auto_entry {
-                preamble.push_str(&format!("#pragma entrypoint({sym})\n"));
-            }
-        }
-    }
-
-    // 3. Standalone Windows hosted CRT bindings (console exe, GUI exe, DLL).
-    //    Never inject msvcrt.dll into drivers (ntoskrnl.exe), NT native (ntdll.dll),
-    //    UEFI images (no DLLs), or relocatable objects.
-    if target.is_windows()
-        && matches!(
-            kind,
-            BinaryKind::Exe | BinaryKind::WinGui | BinaryKind::Shared
-        )
-    {
-        preamble.push_str(
-            "#pragma dylib(__badc_pg_msvcrt, \"msvcrt.dll\")\n\
-             #pragma binding(__badc_pg_msvcrt::printf, \"printf\")\n\
-             #pragma binding(__badc_pg_msvcrt::fprintf, \"fprintf\")\n\
-             #pragma binding(__badc_pg_msvcrt::sprintf, \"sprintf\")\n\
-             #pragma binding(__badc_pg_msvcrt::snprintf, \"_snprintf\")\n\
-             #pragma binding(__badc_pg_msvcrt::vprintf, \"vprintf\")\n\
-             #pragma binding(__badc_pg_msvcrt::vfprintf, \"vfprintf\")\n\
-             #pragma binding(__badc_pg_msvcrt::vsprintf, \"vsprintf\")\n\
-             #pragma binding(__badc_pg_msvcrt::vsnprintf, \"_vsnprintf\")\n\
-             #pragma binding(__badc_pg_msvcrt::scanf, \"scanf\")\n\
-             #pragma binding(__badc_pg_msvcrt::sscanf, \"sscanf\")\n\
-             #pragma binding(__badc_pg_msvcrt::fscanf, \"fscanf\")\n",
-        );
-
-        // Minimal `__c5_entry` adapter for Console & Windows GUI executables
-        // (DLLs use pe.rs's built-in DllMain stub or user DllMain).
-        if matches!(kind, BinaryKind::Exe | BinaryKind::WinGui)
-            && !source_defines_ident(source, "__c5_entry")
-        {
-            let win_entry = src_entry.or(entry_symbol).unwrap_or_else(|| {
-                if source_defines_ident(source, "main") {
-                    "main"
-                } else if source_defines_ident(source, "wmain") {
-                    "wmain"
-                } else if source_defines_ident(source, "WinMain") {
-                    "WinMain"
-                } else if source_defines_ident(source, "wWinMain") {
-                    "wWinMain"
-                } else {
-                    "main"
-                }
-            });
-
-            preamble.push_str(
-                "#pragma binding(__badc_pg_msvcrt::__badc_pg_exit, \"exit\")\n\
-                 extern void __badc_pg_exit(int);\n",
-            );
-
-            match win_entry {
-                "WinMain" => {
-                    preamble.push_str(
-                        "#pragma dylib(__badc_pg_kernel32, \"kernel32.dll\")\n\
-                         #pragma binding(__badc_pg_kernel32::__badc_pg_gmh, \"GetModuleHandleA\")\n\
-                         #pragma binding(__badc_pg_kernel32::__badc_pg_gcla, \"GetCommandLineA\")\n\
-                         extern void *__badc_pg_gmh(void *);\n\
-                         extern char *__badc_pg_gcla(void);\n",
-                    );
-                    postamble.push_str(
-                        "\nvoid __c5_entry(void *__sp, long __off) {\n\
-                             (void)__sp; (void)__off;\n\
-                             int (*__fn)(void *, void *, char *, int) = (int (*)(void *, void *, char *, int))WinMain;\n\
-                             __badc_pg_exit(__fn(__badc_pg_gmh(0), 0, __badc_pg_gcla(), 1));\n\
-                         }\n",
-                    );
-                }
-                "wWinMain" => {
-                    preamble.push_str(
-                        "#pragma dylib(__badc_pg_kernel32, \"kernel32.dll\")\n\
-                         #pragma binding(__badc_pg_kernel32::__badc_pg_gmh, \"GetModuleHandleA\")\n\
-                         #pragma binding(__badc_pg_kernel32::__badc_pg_gclw, \"GetCommandLineW\")\n\
-                         extern void *__badc_pg_gmh(void *);\n\
-                         extern unsigned short *__badc_pg_gclw(void);\n",
-                    );
-                    postamble.push_str(
-                        "\nvoid __c5_entry(void *__sp, long __off) {\n\
-                             (void)__sp; (void)__off;\n\
-                             int (*__fn)(void *, void *, unsigned short *, int) = (int (*)(void *, void *, unsigned short *, int))wWinMain;\n\
-                             __badc_pg_exit(__fn(__badc_pg_gmh(0), 0, __badc_pg_gclw(), 1));\n\
-                         }\n",
-                    );
-                }
-                "wmain" => {
-                    preamble.push_str(
-                        "#pragma binding(__badc_pg_msvcrt::__badc_pg_wgetmainargs, \"__wgetmainargs\")\n\
-                         extern int __badc_pg_wgetmainargs(int *, unsigned short ***, unsigned short ***, int, void *);\n",
-                    );
-                    postamble.push_str(
-                        "\nvoid __c5_entry(void *__sp, long __off) {\n\
-                             (void)__sp; (void)__off;\n\
-                             int __argc = 0; unsigned short **__argv = 0; unsigned short **__envp = 0; int __si = 0;\n\
-                             __badc_pg_wgetmainargs(&__argc, &__argv, &__envp, 0, &__si);\n\
-                             int (*__fn)(int, unsigned short **) = (int (*)(int, unsigned short **))wmain;\n\
-                             __badc_pg_exit(__fn(__argc, __argv));\n\
-                         }\n",
-                    );
-                }
-                entry => {
-                    preamble.push_str(
-                        "#pragma binding(__badc_pg_msvcrt::__badc_pg_getmainargs, \"__getmainargs\")\n\
-                         extern int __badc_pg_getmainargs(int *, char ***, char ***, int, void *);\n",
-                    );
-                    postamble.push_str(&format!(
-                        "\nvoid __c5_entry(void *__sp, long __off) {{\n\
-                             (void)__sp; (void)__off;\n\
-                             int __argc = 0; char **__argv = 0; char **__envp = 0; int __si = 0;\n\
-                             __badc_pg_getmainargs(&__argc, &__argv, &__envp, 0, &__si);\n\
-                             int (*__fn)(int, char **) = (int (*)(int, char **)){entry};\n\
-                             __badc_pg_exit(__fn(__argc, __argv));\n\
-                         }}\n"
-                    ));
-                }
-            }
-        }
-    }
-
-    if preamble.is_empty() && postamble.is_empty() {
-        return source.to_string();
-    }
-
-    let mut out = String::with_capacity(preamble.len() + source.len() + postamble.len() + 32);
-    if !preamble.is_empty() {
-        out.push_str(&preamble);
-        out.push_str("#line 1 ");
-        push_json_str(&mut out, filename);
-        out.push('\n');
-    }
-    out.push_str(source);
-    out.push_str(&postamble);
-    out
-}
-
 fn pack_response(meta_json: &str, binary: &[u8]) -> u64 {
     let meta = meta_json.as_bytes();
     let total = 4 + meta.len() + 4 + binary.len();
@@ -773,7 +476,35 @@ fn render_string_array_json(items: &[&str]) -> String {
     out
 }
 
-fn render_asm_line_map_json(files: &[String], rows: &[(usize, usize, u32)]) -> String {
+/// Rows of a line map for an output whose line `base + k` shows what
+/// `lines[k]` places, its file named through `names` and the unit's name,
+/// and each file entered once in `files`.
+fn map_rows(
+    lines: &[Option<(u32, u32)>],
+    names: &[String],
+    unit: &str,
+    base: usize,
+    files: &mut Vec<String>,
+    rows: &mut Vec<(usize, usize, u32)>,
+) {
+    for (offset, loc) in lines.iter().enumerate() {
+        let Some((fidx, src_line)) = loc else {
+            continue;
+        };
+        let raw = names.get(*fidx as usize).map(String::as_str).unwrap_or("");
+        let fname = if raw.is_empty() { unit } else { raw };
+        let unified = match files.iter().position(|f| f == fname) {
+            Some(i) => i,
+            None => {
+                files.push(fname.to_string());
+                files.len() - 1
+            }
+        };
+        rows.push((base + offset, unified, *src_line));
+    }
+}
+
+fn render_line_map_json(files: &[String], rows: &[(usize, usize, u32)]) -> String {
     if rows.is_empty() {
         return "null".into();
     }
@@ -813,6 +544,7 @@ struct ResponseMeta<'a> {
     binary_kind: &'a str,
     binary_size: usize,
     asm_line_map_json: String,
+    ssa_line_map_json: String,
     linked_units_json: String,
     diagnostics_json: String,
 }
@@ -836,6 +568,7 @@ impl<'a> ResponseMeta<'a> {
             binary_kind: "",
             binary_size: 0,
             asm_line_map_json: "null".into(),
+            ssa_line_map_json: "null".into(),
             linked_units_json: "[]".into(),
             diagnostics_json: "[]".into(),
         }
@@ -861,6 +594,7 @@ impl<'a> ResponseMeta<'a> {
         obj.usize("binary_size", self.binary_size);
         obj.str("version", badc::VERSION_LINE);
         obj.raw("asm_line_map", &self.asm_line_map_json);
+        obj.raw("ssa_line_map", &self.ssa_line_map_json);
         obj.raw("linked_units", &self.linked_units_json);
         obj.raw("diagnostics", &self.diagnostics_json);
         pack_response(&obj.finish(), binary)
@@ -1251,8 +985,10 @@ fn handle_request(req: &[u8]) -> u64 {
             let mut all_diags: Vec<Diagnostic> = Vec::new();
             let mut asm_out = String::new();
             let mut ssa_out = String::new();
-            let mut asm_files: Vec<String> = Vec::new();
+            // The files both views' line maps name, and each view's rows.
+            let mut map_files: Vec<String> = Vec::new();
             let mut asm_rows: Vec<(usize, usize, u32)> = Vec::new();
+            let mut ssa_rows: Vec<(usize, usize, u32)> = Vec::new();
 
             for (idx, unit) in units.iter().enumerate() {
                 let is_asm = matches!(unit.kind, UnitKind::Asm | UnitKind::AsmWithCpp);
@@ -1307,28 +1043,14 @@ fn handle_request(req: &[u8]) -> u64 {
                             ));
                         } else {
                             let base_line = asm_out.bytes().filter(|&b| b == b'\n').count();
-                            for (offset, loc) in emitted.listing_lines.iter().enumerate() {
-                                if let Some((fidx, src_line)) = loc {
-                                    let raw = emitted
-                                        .listing_files
-                                        .get(*fidx as usize)
-                                        .map(String::as_str)
-                                        .unwrap_or("");
-                                    let fname = if raw.is_empty() {
-                                        unit.name.as_str()
-                                    } else {
-                                        raw
-                                    };
-                                    let unified = match asm_files.iter().position(|f| f == fname) {
-                                        Some(i) => i,
-                                        None => {
-                                            asm_files.push(fname.to_string());
-                                            asm_files.len() - 1
-                                        }
-                                    };
-                                    asm_rows.push((base_line + offset, unified, *src_line));
-                                }
-                            }
+                            map_rows(
+                                &emitted.listing_lines,
+                                &emitted.listing_files,
+                                &unit.name,
+                                base_line,
+                                &mut map_files,
+                                &mut asm_rows,
+                            );
                             asm_out.push_str(&emitted.listing);
                         }
                         if is_asm && emitted.ssa_dump.is_empty() {
@@ -1336,6 +1058,15 @@ fn handle_request(req: &[u8]) -> u64 {
                                 "; Raw assembly source (.s/.S) bypasses C-to-SSA lowering.\n",
                             );
                         } else {
+                            let base_line = ssa_out.bytes().filter(|&b| b == b'\n').count();
+                            map_rows(
+                                &emitted.ssa_lines,
+                                &emitted.listing_files,
+                                &unit.name,
+                                base_line,
+                                &mut map_files,
+                                &mut ssa_rows,
+                            );
                             ssa_out.push_str(&emitted.ssa_dump);
                         }
                     }
@@ -1358,7 +1089,8 @@ fn handle_request(req: &[u8]) -> u64 {
             res.ssa = &ssa_out;
             res.compile_ms = compile_ms;
             res.binary_kind = binary_kind.as_str();
-            res.asm_line_map_json = render_asm_line_map_json(&asm_files, &asm_rows);
+            res.asm_line_map_json = render_line_map_json(&map_files, &asm_rows);
+            res.ssa_line_map_json = render_line_map_json(&map_files, &ssa_rows);
             res.linked_units_json = linked_units_json;
             res.diagnostics_json = render_diagnostics_json(&all_diags);
             res.finish(&[])
@@ -1369,119 +1101,9 @@ fn handle_request(req: &[u8]) -> u64 {
             let shared_name = binary_kind.is_shared().then_some(name.as_str());
             let fmt = binary_format_label(target, binary_kind, parsed.no_pie);
 
-            // Fast single-TU path preserves exact single-file behavior (plus virtual headers).
-            // A frontend's program links with the startup runtime and the
-            // target's C library, as a project of several units does.
-            if units.len() == 1 && !units[0].kind.is_frontend() {
-                let unit = units[0];
-                let is_asm = matches!(unit.kind, UnitKind::Asm | UnitKind::AsmWithCpp);
-                let needs_entry = !is_asm
-                    && !matches!(
-                        binary_kind,
-                        BinaryKind::Obj | BinaryKind::Shared | BinaryKind::MacosBundle
-                    );
-                let mut single_copts = copts.with_source_label(unit.name.clone());
-                if !needs_entry {
-                    single_copts = single_copts.with_no_entry_point(true);
-                }
-                if binary_kind.is_shared() || parsed.export_all {
-                    single_copts = single_copts.with_export_all_functions(true);
-                }
-
-                let program = if is_asm {
-                    match compile_unit(unit, target, &single_copts) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            let msg = e.to_string();
-                            return error_response(
-                                "build",
-                                target.id_str(),
-                                &msg,
-                                Some(e.diagnostics()),
-                            );
-                        }
-                    }
-                } else {
-                    let compile_source = prepare_build_source(
-                        &unit.content,
-                        &unit.name,
-                        target,
-                        binary_kind,
-                        parsed.entry_symbol.as_deref(),
-                    );
-                    match Compiler::with_options(compile_source, target, single_copts).compile() {
-                        Ok(p) => p,
-                        Err(e) => {
-                            let msg = e.to_string();
-                            return error_response(
-                                "build",
-                                target.id_str(),
-                                &msg,
-                                Some(e.diagnostics()),
-                            );
-                        }
-                    }
-                };
-
-                let mut all_diags = program.warnings.clone();
-                if all_diags.iter().any(|d| d.level == Level::Error) {
-                    return error_response(
-                        "build",
-                        target.id_str(),
-                        "badc: error: warnings treated as errors",
-                        Some(&all_diags),
-                    );
-                }
-
-                nopts.output_kind = match binary_kind {
-                    BinaryKind::Obj => OutputKind::Relocatable,
-                    BinaryKind::Shared | BinaryKind::MacosBundle => OutputKind::SharedLibrary,
-                    _ => OutputKind::Executable,
-                };
-                if binary_kind == BinaryKind::Freestanding {
-                    nopts.exec_form = ExecForm::Freestanding;
-                    nopts.pic_link = false;
-                } else if parsed.no_pie {
-                    nopts.exec_form = ExecForm::Placed;
-                }
-                if binary_kind == BinaryKind::MacosBundle {
-                    nopts.mach_o.bundle = true;
-                }
-                nopts.listing = false;
-                if parsed.dump_ssa {
-                    nopts = nopts.with_dump_ssa();
-                }
-
-                match emit_native_reporting(program, target, nopts, shared_name) {
-                    Ok(emitted) => {
-                        let compile_ms = (now_ms() - t_compile_start).max(0.0);
-                        all_diags.extend(emitted.diagnostics);
-                        if all_diags.iter().any(|d| d.level == Level::Error) {
-                            return error_response(
-                                "build",
-                                target.id_str(),
-                                "badc: error: warnings treated as errors",
-                                Some(&all_diags),
-                            );
-                        }
-                        let mut res = ResponseMeta::ok("build", target.id_str());
-                        res.ssa = &emitted.ssa_dump;
-                        res.compile_ms = compile_ms;
-                        res.binary_name = &name;
-                        res.binary_format = &fmt;
-                        res.binary_kind = binary_kind.as_str();
-                        res.binary_size = emitted.image.len();
-                        res.linked_units_json = linked_units_json;
-                        res.diagnostics_json = render_diagnostics_json(&all_diags);
-                        res.finish(&emitted.image)
-                    }
-                    Err(e) => {
-                        let msg = e.to_string();
-                        all_diags.extend(e.diagnostics().iter().cloned());
-                        error_response("build", target.id_str(), &msg, Some(&all_diags))
-                    }
-                }
-            } else {
+            // Every build links as a project of its units does, against the
+            // startup runtime and the target's C library.
+            {
                 // Multi-file native compilation & linking across `.c`, `.s`, `.S`, and virtual `.h`!
                 match build_multi_unit(
                     &units,
@@ -1495,6 +1117,7 @@ fn handle_request(req: &[u8]) -> u64 {
                     parsed.dump_ssa,
                     now_epoch,
                     shared_name,
+                    &parsed.libs,
                 ) {
                     Ok(built) => {
                         let compile_ms = (now_ms() - t_compile_start).max(0.0);

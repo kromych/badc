@@ -279,6 +279,30 @@ pub struct SharedLibrary {
     pub main_executable: bool,
 }
 
+impl SharedLibrary {
+    /// A library `soname` on `machine` with no export yet, described rather
+    /// than read from an image.
+    pub fn described(soname: String, machine: NativeMachine) -> Self {
+        Self {
+            soname,
+            machine,
+            exports: Default::default(),
+            data_exports: Default::default(),
+            slot_exports: Default::default(),
+            tls_exports: Default::default(),
+            object_sizes: Default::default(),
+            export_symbols: Default::default(),
+            export_ordinals: Default::default(),
+            export_hints: Default::default(),
+            export_versions: Default::default(),
+            references: Default::default(),
+            protected_exports: Default::default(),
+            from_image: false,
+            main_executable: false,
+        }
+    }
+}
+
 /// Read a shared object's SONAME and exported dynamic symbols from its
 /// ELF image. The SONAME comes from the `.dynamic` `DT_SONAME` entry
 /// (empty when absent -- the caller substitutes the file's base name);

@@ -85,6 +85,11 @@ impl<'a> LdsLinker<'a> {
                 rt::R_AARCH64_GLOB_DAT,
             ),
             EM_386 => (rt::R_386_32, rt::R_386_RELATIVE, rt::R_386_GLOB_DAT),
+            _ if self.class.is32() => (
+                rt::R_X86_64_32,
+                rt::R_X86_64_RELATIVE,
+                rt::R_X86_64_GLOB_DAT,
+            ),
             _ => (
                 rt::R_X86_64_64,
                 rt::R_X86_64_RELATIVE,
@@ -213,7 +218,7 @@ impl<'a> LdsLinker<'a> {
         // GOT slots are RELATIVE targets too; a slot for an import, a
         // preemptible definition or an unresolved weak reference gets
         // GLOB_DAT instead.
-        let slot_size = self.class.addr_size();
+        let slot_size = self.got_slot_size();
         if let Some(got_base) = self.got_slot_base() {
             for (k, key) in self.got_slots.iter().enumerate() {
                 let slot = got_base + k as u64 * slot_size;
@@ -280,7 +285,7 @@ impl<'a> LdsLinker<'a> {
             && (!self.got_slots.is_empty() || self.kept_synth(SYNTH_DYNAMIC).is_some());
         let (rela_name, _, rela_ent) = self.dyn_reloc_kind();
         let plt_rel_name = self.plt_reloc_name();
-        let slot = self.class.addr_size();
+        let (word, slot) = (self.class.addr_size(), self.got_slot_size());
         let called = self.plt_syms.len() as u64;
         let plt = if called == 0 {
             0
@@ -302,7 +307,7 @@ impl<'a> LdsLinker<'a> {
                 continue;
             }
             match sec.name.as_str() {
-                SYNTH_RELR => sec.size = relr_words.len() as u64 * slot,
+                SYNTH_RELR => sec.size = relr_words.len() as u64 * word,
                 SYNTH_GOT => {
                     let header = if got_header { slot } else { 0 };
                     sec.size = header + self.got_slots.len() as u64 * slot;
@@ -343,7 +348,7 @@ impl<'a> LdsLinker<'a> {
             self.got_slots = slots;
             self.got_map = map;
         }
-        let slot = self.class.addr_size();
+        let slot = self.got_slot_size();
         // The header is reserved for a slot or a reference to the GOT base.
         let reserve = !self.got_slots.is_empty() || self.referenced.contains(GOT_SYMBOL);
         let header = if self.got_reserved() != 0 && reserve {

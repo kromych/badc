@@ -20554,6 +20554,37 @@ fn a_call_left_to_an_error_or_warning_function_is_diagnosed() {
     }
 }
 
+/// A function declared with `error` in a block, as a compile-time assertion
+/// declares it, keeps the attribute past the block: its scope ends there
+/// (C99 6.2.1p4), the function and its calls do not.
+#[test]
+fn a_block_scope_error_function_is_diagnosed_past_its_block() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "void f(int x) {\n\
+               do { extern void assert_1(void) __attribute__((error(\"x is set\")));\n\
+               if (x) assert_1(); } while (0);\n}\n";
+    for optimize in [false, true] {
+        let program = Compiler::with_options(
+            src.to_string(),
+            Target::LinuxX64,
+            CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(optimize),
+        )
+        .compile()
+        .expect("compile");
+        let mut opts = NativeOptions::new();
+        opts.output_kind = OutputKind::Relocatable;
+        let err = crate::c5::codegen::lower_for(&program, Target::LinuxX64, opts)
+            .expect_err("the call stays")
+            .to_string();
+        assert!(
+            err.contains("call to `assert_1` declared with attribute error: x is set"),
+            "{err}"
+        );
+    }
+}
+
 /// A function holding an automatic object aligned above 16 is spliced: its
 /// object joins the caller's over-aligned region at its own alignment, and
 /// the caller's prologue realigns sp to it.
@@ -20868,4 +20899,36 @@ fn windows_winhttp_fileapi_sal_and_memory_status_surfaces() {
             .unwrap_or_else(|e| panic!("{target:?} msvc emit: {e}"));
         assert!(!bytes.is_empty(), "{target:?}");
     }
+}
+
+/// Each line of the SSA dump that shows an instruction or a terminator names
+/// the source line it came from, as the listing's lines do; the others none.
+#[test]
+fn ssa_dump_lines_name_their_source_lines() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src =
+        "int f(int x)\n{\n  int y = x * 3;\n  if (y > 10)\n    return y + 1;\n  return y;\n}\n";
+    let program = Compiler::with_options(
+        src.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let mut opts = NativeOptions::new().with_optimize().with_dump_ssa();
+    opts.output_kind = OutputKind::Relocatable;
+    let e = crate::emit_native_reporting(program, Target::LinuxX64, opts, None).expect("emit");
+    let lines: alloc::vec::Vec<&str> = e.ssa_dump.lines().collect();
+    assert_eq!(lines.len(), e.ssa_lines.len());
+    let line_of = |needle: &str| {
+        let at = lines.iter().position(|l| l.contains(needle)).expect(needle);
+        e.ssa_lines[at].map(|(_, line)| line)
+    };
+    assert_eq!(line_of("op=mul"), Some(3));
+    assert_eq!(line_of("op=gt"), Some(4));
+    assert_eq!(line_of("op=add"), Some(5));
+    assert_eq!(line_of("terminator Return(v4)"), Some(6));
+    assert_eq!(line_of("fn ent_pc="), None);
 }

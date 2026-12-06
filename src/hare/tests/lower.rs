@@ -1487,3 +1487,117 @@ export fn main() void = { _ = test_main(); };
     let full_rt_src = format!("{MINI_RT}\n{rt_src}");
     run_vm_and_jit(&full_rt_src, 77);
 }
+
+/// The program's file table names the source the caller gave: `<source>`
+/// stands for `source_path`, which DWARF's file 1 and a listing read.
+#[test]
+fn the_file_table_names_the_callers_source() {
+    let src = "export fn main() void = {\n\tlet x = 3;\n\tx += 1;\n};\n";
+    let opts = crate::hare::CheckOptions::new(Target::LinuxX64);
+    let out = crate::hare::compile(&[("prog.ha", src)], opts).expect("compiles");
+    assert_eq!(out.program.source_file_name(0), "prog.ha");
+}
+
+/// A program linked without Hare's runtime takes every runtime function the
+/// lowering calls from the fallback, through the C library: an array
+/// initializer copies with `rt.memcpy`, an `append` grows the slice with
+/// `rt.ensure`.
+#[test]
+fn the_runtime_fallback_supplies_every_entry_point() {
+    let src = "export fn test_main() int = {\n\
+               \tlet digits: [4]u8 = [1, 2, 3, 4];\n\
+               \tlet xs: []int = [];\n\
+               \tfor (let i = 0z; i < len(digits); i += 1) append(xs, digits[i]: int)!;\n\
+               \treturn xs[0] + xs[3] + len(xs): int;\n};\n";
+    run_vm_and_jit(src, 9);
+}
+
+/// The fallback defines only the runtime functions the program calls: one
+/// that calls none, as a UEFI image or a driver may, takes no fallback and
+/// so none of its references to the C library.
+#[test]
+fn the_runtime_fallback_joins_only_what_the_program_calls() {
+    let compile = |src: &str| {
+        let mut opts = crate::hare::CheckOptions::new(Target::LinuxX64);
+        opts.runtime_fallback = true;
+        crate::hare::compile(&[("prog.ha", src)], opts)
+            .expect("compiles")
+            .program
+    };
+    let plain = compile("export fn f(x: int) int = x * 3;\n");
+    assert!(!plain.source_files.iter().any(|f| f == "<badc_rt_fallback>"));
+    assert!(
+        !plain
+            .symbols
+            .iter()
+            .any(|s| s.link_name().starts_with("__badc_"))
+    );
+    // An index the checker cannot bound calls the fixed abort, and only it.
+    let indexes =
+        compile("export fn f(i: size) u8 = {\n\tlet a: [16]u8 = [7...];\n\treturn a[i];\n};\n");
+    let defined = |name: &str| indexes.symbols.iter().any(|s| s.link_name() == name);
+    assert!(
+        indexes
+            .source_files
+            .iter()
+            .any(|f| f == "<badc_rt_fallback>")
+    );
+    assert!(defined("rt.abort_fixed") && !defined("rt.memcpy") && !defined("rt.ensure"));
+}
+
+/// A match on a nullable pointer with a `null` case and a pointer case
+/// covers every value: no case-not-matched abort is lowered, so a program
+/// that calls no runtime function, as a driver must not, names none.
+#[test]
+fn a_complete_nullable_match_lowers_no_abort() {
+    let opts = crate::hare::CheckOptions::new(Target::WindowsX64);
+    let src = "export fn f(p: nullable *int) int = match (p) {\n\
+               case null => yield 0;\n\
+               case let q: *int => yield *q;\n\
+               };\n";
+    let prog = crate::hare::compile(&[("prog.ha", src)], opts)
+        .expect("compiles")
+        .program;
+    assert!(
+        !prog
+            .symbols
+            .iter()
+            .any(|s| s.link_name() == "rt.abort_fixed")
+    );
+}
+
+/// The runtime fallback's definitions are the program's own: an optimized
+/// object keeps only those its code still calls. A bounds check `-O` folds
+/// away takes `rt.abort_fixed`, and with it the C library's `abort` and
+/// `_write`, out of a UEFI image's object.
+#[cfg(feature = "full")]
+#[test]
+fn an_optimized_program_keeps_only_the_fallback_it_calls() {
+    use crate::{OutputKind, emit_native_with_options, parse_native_elf};
+
+    let src = "const hello: [_]u16 = ['h', 'i', 0];\n\
+               @symbol(\"put\") fn put(s: *const u16) void;\n\
+               export @symbol(\"efi_main\") fn efi_main() u64 = {\n\
+               \tput(&hello[0]);\n\
+               \treturn 0;\n\
+               };\n";
+    let mut opts = CheckOptions::new(Target::WindowsX64);
+    opts.runtime_fallback = true;
+    let out = compile(&[("uefi.ha", src)], opts).expect("compile");
+    let emit = |optimize| {
+        let nopts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            optimize,
+            ..NativeOptions::default()
+        };
+        let bytes = emit_native_with_options(&out.program, Target::WindowsX64, nopts).unwrap();
+        let obj = parse_native_elf(&bytes).expect("parse object");
+        obj.symbols
+            .into_iter()
+            .map(|s| s.name)
+            .collect::<Vec<String>>()
+    };
+    let calls_libc = |names: &[String]| names.iter().any(|n| n == "abort" || n == "_write");
+    assert!(calls_libc(&emit(false)));
+    assert!(!calls_libc(&emit(true)), "{:?}", emit(true));
+}

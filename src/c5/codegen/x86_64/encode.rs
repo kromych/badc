@@ -2582,16 +2582,14 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
         func: &crate::c5::ir::FunctionSsa,
         alloc_for: &super::ssa::reg_alloc::Allocation,
         ok: bool,
-        out: &mut alloc::string::String,
+        out: &mut super::ssa::dump::SsaDump,
     ) {
-        use core::fmt::Write;
-        let _ = write!(
-            out,
-            "; --- SSA dump (ok={ok}) ent_pc={ent_pc} ---\n; name={name}\n{body}",
+        out.push_str(&alloc::format!(
+            "; --- SSA dump (ok={ok}) ent_pc={ent_pc} ---\n; name={name}\n",
             ent_pc = func.ent_pc,
             name = func.name,
-            body = super::ssa::dump::dump_function(func, alloc_for),
-        );
+        ));
+        out.function(func, alloc_for);
     }
 
     fn align_entry(

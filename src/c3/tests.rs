@@ -4208,3 +4208,21 @@ fn malformed_literals_and_declarations_are_refused() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+/// `@link` on a function, a global or the module section requests its
+/// libraries once the declaration is emitted, as c3c links them: an uncalled
+/// function's and a `false` condition's are left out.
+#[test]
+fn link_attributes_request_the_libraries_of_emitted_declarations() {
+    let src = "module m @link(\"lib_section\");\n\
+               extern fn int used(int x) @link(\"lib_a\", \"lib_b\");\n\
+               extern fn int unused(int x) @link(\"lib_unused\");\n\
+               extern fn int off(int x) @link(false, \"lib_off\");\n\
+               extern int counter @link(true, \"lib_data\");\n\
+               fn int main() { return used(1) + off(2) + counter; }\n";
+    let prog = compile_source(src).expect("compiles");
+    assert_eq!(
+        prog.default_libs,
+        ["lib_a", "lib_b", "lib_section", "lib_data"]
+    );
+}

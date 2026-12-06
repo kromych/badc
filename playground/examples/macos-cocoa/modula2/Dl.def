@@ -1,0 +1,11 @@
+(* The C library's run-time loader, under its C names. *)
+DEFINITION MODULE FOR "C" Dl;
+
+FROM SYSTEM IMPORT ADDRESS;
+
+CONST RTLD_NOW = 2;
+
+PROCEDURE dlopen(path: ARRAY OF CHAR; mode: INTEGER): ADDRESS;
+PROCEDURE dlsym(handle: ADDRESS; name: ARRAY OF CHAR): ADDRESS;
+
+END Dl.

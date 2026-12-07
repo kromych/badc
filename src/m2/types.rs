@@ -1,3 +1,4 @@
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -150,6 +151,8 @@ pub struct M2Type {
 #[derive(Debug, Clone)]
 pub struct TypeTable {
     types: Vec<M2Type>,
+    /// The identifier a `TYPE` declaration gave each type it defines.
+    names: BTreeMap<M2TypeId, String>,
     pub ty_error: M2TypeId,
     pub ty_void: M2TypeId,
     pub ty_nil: M2TypeId,
@@ -316,6 +319,7 @@ impl TypeTable {
 
         Self {
             types,
+            names: BTreeMap::new(),
             ty_error,
             ty_void,
             ty_nil,
@@ -347,12 +351,19 @@ impl TypeTable {
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.types.len()
+    /// The id of every type in the table.
+    pub fn ids(&self) -> impl Iterator<Item = M2TypeId> {
+        (0..self.types.len() as u32).map(M2TypeId)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.types.is_empty()
+    /// Record that a `TYPE` declaration named `id` `name`.
+    pub fn set_name(&mut self, id: M2TypeId, name: String) {
+        self.names.entry(id).or_insert(name);
+    }
+
+    /// The identifier the declaration of type `id` gave it.
+    pub fn name_of(&self, id: M2TypeId) -> Option<&str> {
+        self.names.get(&id).map(String::as_str)
     }
 
     pub fn add(&mut self, kind: M2TypeKind, size: u64, align: u64) -> M2TypeId {

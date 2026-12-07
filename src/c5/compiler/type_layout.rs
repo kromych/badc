@@ -365,6 +365,9 @@ impl Compiler {
             is_enum: false,
             enum_underlying: None,
             sve: None,
+            string_view: false,
+            spelled_name: false,
+            tagged: false,
         });
         struct_ty_for(self.structs.len() - 1)
     }
@@ -466,6 +469,9 @@ impl Compiler {
             is_enum: false,
             enum_underlying: None,
             sve: None,
+            string_view: false,
+            spelled_name: false,
+            tagged: false,
         });
         struct_ty_for(self.structs.len() - 1)
     }
@@ -658,6 +664,9 @@ impl Compiler {
             is_enum: false,
             enum_underlying: None,
             sve: None,
+            string_view: false,
+            spelled_name: false,
+            tagged: false,
         });
         struct_ty_for(self.structs.len() - 1)
     }
@@ -748,6 +757,9 @@ impl Compiler {
             is_enum: false,
             enum_underlying: None,
             sve: None,
+            string_view: false,
+            spelled_name: false,
+            tagged: false,
         });
         struct_ty_for(self.structs.len() - 1)
     }
@@ -1031,68 +1043,13 @@ impl Compiler {
         Err(self.compile_err(code, msg(&spelled)))
     }
 
-    /// Size in bytes of a value of the given `ty`.
-    ///   * pointers (any base type)  -> 8
-    ///   * scalar `char`             -> 1
-    ///   * scalar `short`            -> 2
-    ///   * scalar `int`              -> 4 (32-bit signed)
-    ///   * scalar `long`             -> 4 on Windows (LLP64), 8 on Unix (LP64)
-    ///   * scalar `long long`        -> 8
-    ///   * scalar `float`            -> 4 (IEEE 754 single-precision; the
-    ///     accumulator widens to f64 across the `LoadKind::F32` load and
-    ///     narrows back across the 4-byte float store, so c5-internal
-    ///     arithmetic keeps using the existing f64 op set without
-    ///     re-tagging)
-    ///   * scalar `double`           -> 8
-    ///   * struct values             -> recorded in the struct table
+    /// Size in bytes of a value of the given `ty`: an `_Atomic` object's
+    /// layout size, otherwise [`super::types::value_size`].
     pub(super) fn size_of_type(&self, ty: i64) -> usize {
         if super::types::is_atomic_object_ty(ty) {
             return self.atomic_layout_of(ty).size;
         }
-        // A scalar `long double` takes the target ABI's storage size
-        // (16 on both Linux targets); pointers to one stay 8 bytes.
-        if is_long_double_scalar(ty) {
-            return self.target.long_double().size();
-        }
-        if super::types::is_ptr32_ty(ty) {
-            return 4;
-        }
-        // Unsigned bit is orthogonal to width: `unsigned char` is
-        // still 1 byte, `unsigned int` is still 4 bytes. Strip it
-        // before consulting the band identity.
-        let ty = strip_unsigned(ty);
-        if is_struct_ty(ty) {
-            if struct_ptr_depth(ty) > 0 {
-                8
-            } else {
-                self.structs[struct_id_of(ty)].size
-            }
-        } else if ty == Ty::Bool as i64 {
-            // C99 6.2.5p2 / 6.5.3.4: `_Bool` is a 1-byte object.
-            1
-        } else if ty == Ty::Char as i64 {
-            1
-        } else if ty == Ty::Short as i64 {
-            2
-        } else if ty == Ty::Int as i64 {
-            4
-        } else if ty == Ty::Float as i64 {
-            // C99 says `sizeof(float)` is implementation-defined but
-            // every mainstream target picks IEEE 754 single (4 bytes).
-            // `float *` (and any deeper pointer-to-float) stays at 8
-            // bytes -- that's the pointer's width, not the pointee's
-            // -- and falls through to the catch-all at the end.
-            4
-        } else if ty == Ty::Long as i64 {
-            // Per-target: LP64 (Linux / macOS) -> 8; LLP64
-            // (Windows) -> 4. The `long long` spelling stays at
-            // 8 bytes everywhere via `Ty::LongLong`.
-            if self.target.is_windows() { 4 } else { 8 }
-        } else {
-            // `long long`, `double`, all pointers (long long*, long*,
-            // int*, char*, short*, float*, double*, ...) -- 8 bytes each.
-            8
-        }
+        super::types::value_size(ty, &self.structs, self.target)
     }
 
     /// The layout of the `_Atomic` object `ty` describes.

@@ -816,12 +816,11 @@ pub struct VariableInfo {
     /// point at the declaration. Zero when the parser didn't record
     /// a position (archive-reloaded units default here).
     pub decl_line: u32,
-    /// Declared element count for true local arrays (`int xs[N]`).
-    /// Drives DW_TAG_array_type / DW_TAG_subrange_type emission so
-    /// `ptype xs` shows `int [N]` instead of just `int`. Zero for
-    /// scalars and for parameters (the latter decay to pointers per
-    /// C99 6.7.5.3p7 and keep the pointer-type DIE).
-    pub array_size: u32,
+    /// Element count of a local array (`int xs[N]`), as `Symbol::array_size`
+    /// encodes it: 0 for a non-array, among them a parameter (C99 6.7.5.3p7
+    /// adjusts an array parameter to a pointer), and -1 for an array of
+    /// unknown or zero length. Drives the `DW_TAG_array_type` description.
+    pub array_size: i64,
     /// `Compiler::source_files` index of the declaration's source
     /// file. Surfaces as `DW_AT_decl_file` after mapping to the
     /// DWARF file_names index. Zero is the primary source.
@@ -851,8 +850,60 @@ pub struct VariableInfo {
     /// Closing line of the lexical block owning this local in `decl_file`,
     /// or `0` for function-scope bindings.
     pub scope_end_line: u32,
-    /// `(ptr_slot, size_slot)` for a variable-length array local.
+    /// `(ptr_slot, size_slot)` of an object whose storage the frame reaches
+    /// through a pointer slot: a variable-length array, an SVE object or an
+    /// SVE parameter. The size slot holds the byte count.
     pub vla_slots: Option<(i64, i64)>,
+    /// The size slot of `vla_slots` holds the highest index, as for a
+    /// Modula-2 open array parameter, passed as a pointer to its first
+    /// element, which `type_tag` is the type of.
+    pub vla_high: bool,
+    /// Byte offset of the object from the address of `fp_slot`, for an
+    /// object packed inside a slot's storage, such as a nested procedure's
+    /// capture frame.
+    pub slot_offset: u32,
+}
+
+impl VariableInfo {
+    /// A variable of type `type_tag` at `fp_slot` of the function at
+    /// `function_bc_pc`, with no array, function-pointer or source-position
+    /// facts.
+    pub fn new(
+        function_bc_pc: u64,
+        name: String,
+        type_tag: i64,
+        fp_slot: i64,
+        is_parameter: bool,
+    ) -> Self {
+        VariableInfo {
+            function_bc_pc,
+            name,
+            type_tag,
+            fp_slot,
+            is_parameter,
+            decl_line: 0,
+            array_size: 0,
+            decl_file: 0,
+            fn_ptr_indirection: 0,
+            params: Vec::new(),
+            is_variadic: false,
+            prototyped: true,
+            array_dims: Vec::new(),
+            decl_spelling: crate::c5::symbol::DeclSpelling::default(),
+            scope_end_line: 0,
+            vla_slots: None,
+            vla_high: false,
+            slot_offset: 0,
+        }
+    }
+
+    /// Whether `fp_slot` names frame storage of the variable, which the debug
+    /// info and the frame layout describe. Slots 0 and 1 are the saved-frame
+    /// area: an entry there is an object the frame reaches only through
+    /// `vla_slots`.
+    pub fn has_frame_slot(&self) -> bool {
+        !matches!(self.fp_slot, 0 | 1)
+    }
 }
 
 // ---- Data-offset surface ----

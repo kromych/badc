@@ -111,8 +111,25 @@ pub struct TypedGlobal {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_stdlib: bool,
-    pub owner_fn: Option<FnId>,
+    /// The name as C3 qualifies it, `module::name`; a static local's is its
+    /// identifier.
+    pub qualified_name: String,
+    /// The index of the source file declaring the global.
+    pub source_file: u32,
+    pub local: Option<StaticLocal>,
+    /// An object the compiler introduces, not one the source declares.
+    pub artificial: bool,
     pub init: Option<GlobalInit>,
+}
+
+/// A static local's place in its function: the function, the source offset
+/// of the declaring statement, and where its scope ends, 0 for the end of
+/// the function.
+#[derive(Debug, Clone, Copy)]
+pub struct StaticLocal {
+    pub owner: FnId,
+    pub decl: u32,
+    pub scope_end: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +172,11 @@ pub struct LocalInfo {
     pub name: String,
     pub ty: TypeId,
     pub is_param: bool,
+    /// Source offset of the statement declaring the local.
+    pub decl: u32,
+    /// Source offset where the local's scope ends, 0 for the end of the
+    /// function.
+    pub scope_end: u32,
 }
 
 #[derive(Debug, Clone)]

@@ -225,6 +225,8 @@ impl Checker {
                         defined_here: true,
                         init: Some(cv),
                         owner_fn: None,
+                        scope: None,
+                        artificial: true,
                     },
                 });
                 Ok(ConstVal::Addr { sym, offset: 0 })

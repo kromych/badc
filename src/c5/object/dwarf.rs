@@ -132,13 +132,12 @@ pub(crate) enum LoweredFrame {
     Fde,
 }
 
-/// Each lowered function's text offset and rules.
 /// The positions in `program.variables` of each function's variables, by
 /// the function's entry and in the order recorded.
 pub(super) fn variables_by_function(program: &Program) -> BTreeMap<u64, Vec<usize>> {
     let mut by: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for (k, v) in program.variables.iter().enumerate() {
-        if v.vla_slots.is_some() {
+        if !v.has_frame_slot() {
             continue;
         }
         by.entry(v.function_bc_pc).or_default().push(k);

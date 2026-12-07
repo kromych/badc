@@ -10,7 +10,7 @@ use super::super::ast::{
 use super::super::error::HareResult;
 use super::super::hir::{
     ConstVal, FixedAbort, HirBindDest, HirBinding, HirExpr, HirExprKind, HirFunc, HirIterTarget,
-    HirMatchCase, HirSwitchCase, SymId, SymKind, Symbol,
+    HirMatchCase, HirSwitchCase, LocalScope, SymId, SymKind, Symbol,
 };
 use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId};
 use super::{Checker, ControlScopeKind, ScopeItem};
@@ -44,7 +44,13 @@ impl Checker {
                     .get(i)
                     .map(|p| p.name.clone())
                     .unwrap_or_else(|| pinfo.name.clone());
-                let lid = self.alloc_local(pname.clone(), pinfo.ty, false);
+                // A parameter is in scope throughout the body.
+                let decl = super::super::error::Loc {
+                    line: 0,
+                    col: 0,
+                    ..body_ast.loc
+                };
+                let lid = self.alloc_local(pname.clone(), pinfo.ty, false, Some(decl));
                 if pname != "_" {
                     self.bind_local_item(pname, ScopeItem::Local(lid));
                 }
@@ -144,7 +150,7 @@ impl Checker {
                 match &it.pattern {
                     BindingPattern::Single(None) => {}
                     BindingPattern::Single(Some(name)) => {
-                        self.alloc_static_local(name, ty, is_const, cv);
+                        self.alloc_static_local(name, ty, is_const, cv, it.loc);
                     }
                     BindingPattern::Tuple(names) => {
                         if !names.iter().any(Option::is_some) {
@@ -160,7 +166,7 @@ impl Checker {
                         }
                         for (name_opt, (_, ety, eval)) in names.iter().zip(items) {
                             if let Some(name) = name_opt {
-                                self.alloc_static_local(name, ety, is_const, eval);
+                                self.alloc_static_local(name, ety, is_const, eval, it.loc);
                             }
                         }
                     }
@@ -178,7 +184,14 @@ impl Checker {
         })
     }
 
-    fn alloc_static_local(&mut self, name: &str, ty: TypeId, is_const: bool, init: ConstVal) {
+    fn alloc_static_local(
+        &mut self,
+        name: &str,
+        ty: TypeId,
+        is_const: bool,
+        init: ConstVal,
+        loc: super::super::error::Loc,
+    ) {
         self.anon_counter += 1;
         let link_name = format!(".static.{name}.{}", self.anon_counter);
         let sym = self.alloc_sym(Symbol {
@@ -194,6 +207,12 @@ impl Checker {
                 defined_here: true,
                 init: Some(init),
                 owner_fn: self.cur_fn_sym,
+                scope: Some(LocalScope {
+                    file: loc.file,
+                    decl_line: loc.line,
+                    end_line: self.scope_ends.last().copied().unwrap_or(0),
+                }),
+                artificial: false,
             },
         });
         self.bind_local_item(String::from(name), ScopeItem::Sym(sym));
@@ -209,7 +228,7 @@ impl Checker {
         match pat {
             BindingPattern::Single(None) => Ok(HirBindDest::Discard),
             BindingPattern::Single(Some(name)) => {
-                let lid = self.alloc_local(name.clone(), ty, is_const);
+                let lid = self.alloc_local(name.clone(), ty, is_const, Some(loc));
                 self.bind_local_item(name.clone(), ScopeItem::Local(lid));
                 Ok(HirBindDest::Local(lid))
             }
@@ -227,7 +246,7 @@ impl Checker {
                 let mut slots = Vec::with_capacity(names.len());
                 for (name_opt, elem) in names.iter().zip(&elems) {
                     if let Some(name) = name_opt {
-                        let lid = self.alloc_local(name.clone(), elem.ty, is_const);
+                        let lid = self.alloc_local(name.clone(), elem.ty, is_const, Some(loc));
                         self.bind_local_item(name.clone(), ScopeItem::Local(lid));
                         slots.push((elem.offset, Some(lid)));
                     } else {
@@ -482,14 +501,16 @@ impl Checker {
         let is_const = *kind == BindingKind::Const;
 
         self.push_scope(ControlScopeKind::Lexical, None);
+        self.scope_ends.push(end_line(then_br));
         let lid = if let Some(name) = name_opt {
-            let id = self.alloc_local(name.clone(), target_ty, is_const);
+            let id = self.alloc_local(name.clone(), target_ty, is_const, Some(it.loc));
             self.bind_local_item(name.clone(), ScopeItem::Local(id));
             Some(id)
         } else {
             None
         };
         let hthen_res = self.check_expr(then_br, hint);
+        self.scope_ends.pop();
         self.pop_scope();
         let mut hthen = hthen_res?;
 
@@ -555,6 +576,7 @@ impl Checker {
         let else_br = else_br.as_deref();
         let scope_id =
             self.push_scope_with_hint(ControlScopeKind::Loop, label.map(String::from), hint);
+        self.scope_ends.push(end_line(body));
         let mut hbind = None;
         let mut hcond = None;
         let mut hafter = None;
@@ -718,6 +740,7 @@ impl Checker {
         if self.type_contains_error(hbody.ty) {
             return self.err(body.loc, "unhandled error expression in loop body");
         }
+        self.scope_ends.pop();
         let sc = self.pop_scope();
         let helse = match else_br {
             Some(e) => Some(Box::new(self.check_expr(e, hint)?)),
@@ -874,7 +897,10 @@ impl Checker {
     ) -> HareResult<HirExpr> {
         let cscope = self.push_scope_with_hint(ControlScopeKind::Compound, None, hint);
         if let Some((name, ty)) = local_bind {
-            let lid = self.alloc_local(String::from(name), ty, false);
+            let end = stmts.last().map_or(loc.line, end_line);
+            self.scope_ends.push(end);
+            let lid = self.alloc_local(String::from(name), ty, false, Some(loc));
+            self.scope_ends.pop();
             self.bind_local_item(String::from(name), ScopeItem::Local(lid));
         }
         let mut body_stmts = Vec::with_capacity(stmts.len());
@@ -1313,5 +1339,14 @@ impl Checker {
             return self.err(loc, "type is too big");
         }
         Ok(reduced)
+    }
+}
+
+/// The line an expression ends on: a block's closing brace, otherwise the
+/// line it starts on.
+fn end_line(e: &ast::Expr) -> u32 {
+    match &e.kind {
+        ast::ExprKind::Compound { end, .. } => end.line,
+        _ => e.loc.line,
     }
 }

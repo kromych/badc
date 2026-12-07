@@ -94,6 +94,7 @@ mod static_init;
 mod types;
 mod vla;
 mod vm_debugger;
+mod vm_debugger_values;
 #[cfg(feature = "linker")]
 mod x64_frame;
 mod x86_simd;

@@ -1012,6 +1012,7 @@ impl Compiler {
             linkage: crate::c5::symbol::Linkage::Internal,
             defined_here: true,
             has_initializer: true,
+            artificial: true,
             ..Default::default()
         });
         self.symbol_index.record(hash);
@@ -3131,6 +3132,7 @@ impl Compiler {
             defined_here: true,
             has_initializer: true,
             is_compound_literal: true,
+            artificial: true,
             ..Default::default()
         };
         self.symbols.push(sym);

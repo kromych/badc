@@ -32,8 +32,6 @@
 //! plenty of room for deeply-nested pointer levels without colliding
 //! with the next struct id.
 
-use alloc::vec::Vec;
-
 use super::super::ir::LoadKind;
 use super::super::token::{Tok, Token, Ty};
 pub(super) use crate::c5::layout::round_up;
@@ -292,47 +290,35 @@ pub(crate) fn add_ptr_levels(ty: i64, depth: i64) -> i64 {
     ty + depth * Ty::Ptr as i64
 }
 
-/// Add `depth` pointer levels to `leaf`, clamping total depth to
-/// [`MAX_PTR_LEVELS`] so cyclic or deeply nested types never escape their band.
-pub(crate) fn add_ptr_levels_clamped(leaf: i64, depth: i64) -> i64 {
-    let room = (MAX_PTR_LEVELS - ptr_depth_of(leaf)).max(0);
-    leaf + depth.clamp(0, room) * (Ty::Ptr as i64)
-}
-
-/// Fold outermost-first array dimensions into `(array_size, inner_array_size, array_dims)`.
-/// Non-empty arrays with any non-positive bound or a product exceeding `u32::MAX`
-/// return `(-1, 0, [])` (the unsized / zero-length array sentinel) instead of
-/// collapsing to scalar `0`.
-pub(crate) fn pack_array_dims(dims: Vec<i64>) -> (i64, i64, Vec<i64>) {
-    if dims.is_empty() {
-        return (0, 0, Vec::new());
+/// Size in bytes of a value of non-atomic type `ty` on `target`: 8 for a
+/// pointer (4 for a 32-bit one), the ABI width of a scalar (`long` is 4
+/// under LLP64, a `long double` the target's format), the laid-out size of
+/// an aggregate in `structs`. `float` is IEEE 754 single precision.
+pub(crate) fn value_size(
+    ty: i64,
+    structs: &[super::StructDef],
+    target: super::super::Target,
+) -> usize {
+    if is_long_double_scalar(ty) {
+        return target.long_double().size();
     }
-    if dims.iter().any(|&d| d <= 0) {
-        return (-1, 0, Vec::new());
+    if is_ptr32_ty(ty) {
+        return 4;
     }
-    let Some(total) = dims
-        .iter()
-        .try_fold(1i64, |acc, &d| acc.checked_mul(d))
-        .filter(|&n| n <= i64::from(u32::MAX))
-    else {
-        return (-1, 0, Vec::new());
-    };
-    if dims.len() == 1 {
-        (total, 0, Vec::new())
-    } else {
-        let inner = *dims.last().unwrap_or(&0);
-        (total, inner, dims)
+    let ty = strip_unsigned(ty);
+    if is_struct_ty(ty) {
+        return if struct_ptr_depth(ty) > 0 {
+            8
+        } else {
+            structs.get(struct_id_of(ty)).map_or(0, |s| s.size)
+        };
     }
-}
-
-/// Convert `(total, dims)` from [`pack_array_dims`] into `VariableInfo`'s
-/// `(array_size: u32, array_dims)` pair, encoding unsized/zero-length arrays
-/// (`total < 0`) as `(0, [0])` so the debugger never decodes them as scalars.
-pub(crate) fn pack_local_array(total: i64, dims: Vec<i64>) -> (u32, Vec<i64>) {
-    if total < 0 {
-        (0, alloc::vec![0])
-    } else {
-        (total.clamp(0, i64::from(u32::MAX)) as u32, dims)
+    match ty {
+        t if t == Ty::Bool as i64 || t == Ty::Char as i64 => 1,
+        t if t == Ty::Short as i64 => 2,
+        t if t == Ty::Int as i64 || t == Ty::Float as i64 => 4,
+        t if t == Ty::Long as i64 => target.long_width_bytes(),
+        _ => 8,
     }
 }
 
@@ -1090,6 +1076,22 @@ fn level_quals(ty: i64, level: i64) -> &'static str {
         | bit(atomic_level_bit(level), 2)]
 }
 
+/// `ty` spelled over the typedef `name` of type `base_ty`: its qualifiers
+/// and the pointer levels `ty` adds to it kept. `None` when `ty` is not
+/// `base_ty` with pointer levels added.
+pub(crate) fn format_type_over(ty: i64, name: &str, base_ty: i64) -> Option<alloc::string::String> {
+    let (depth, base_depth) = (ptr_depth_of(ty), ptr_depth_of(base_ty));
+    let below = ty - (depth - base_depth) * Ty::Ptr as i64;
+    if depth < base_depth || unqualified_object_ty(below) != unqualified_object_ty(base_ty) {
+        return None;
+    }
+    let stars = qualified_stars(ty, (base_depth + 1) as usize..(depth + 1) as usize);
+    Some(alloc::format!(
+        "{}{name}{stars}",
+        level_quals(ty, base_depth)
+    ))
+}
+
 /// The `*` of each pointer level of `ty` in `levels`, each followed by the
 /// `const` and `volatile` that qualify that level.
 fn qualified_stars(ty: i64, levels: core::ops::Range<usize>) -> alloc::string::String {
@@ -1160,7 +1162,11 @@ pub(crate) fn format_type(ty: i64, structs: &[super::StructDef]) -> alloc::strin
         let Ok(depth) = usize::try_from(ptr_depth_of(ty)) else {
             return format!("{prefix}ty@{bare}");
         };
-        return format!("{base_const}enum {name}{}", ptr_suffix(ty, depth));
+        let kw = match structs.get(id) {
+            Some(s) if s.spelled_name => "",
+            _ => "enum ",
+        };
+        return format!("{base_const}{kw}{name}{}", ptr_suffix(ty, depth));
     }
     if bare >= STRUCT_BASE {
         let id = struct_id_of(bare);
@@ -1198,7 +1204,7 @@ pub(crate) fn format_type(ty: i64, structs: &[super::StructDef]) -> alloc::strin
             .unwrap_or_else(|| format!("@{id}"));
         let kw = match structs.get(id) {
             // The 128-bit integer, laid out by the struct machinery.
-            Some(s) if s.name == "__int128" || s.sve.is_some() => "",
+            Some(s) if s.name == "__int128" || s.sve.is_some() || s.spelled_name => "",
             Some(s) => s.keyword(),
             None => "struct",
         };

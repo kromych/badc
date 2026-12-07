@@ -393,16 +393,10 @@ impl<'a> ModuleIrGen<'a> {
             let align = (ty.align as usize).max(8);
             let off = self.zero.reserve(align, size);
             self.global_offsets[i] = Some(off);
-            let (type_tag, array_size, inner_array_size, array_dims, fn_ptr_indirection) =
-                self.dwarf.field_type_info(&self.typed.types, g.ty);
-            let sym = Symbol {
-                name: g.name.clone(),
+            let mut sym = Symbol {
+                name: g.qualified_name.clone(),
+                asm_name: Some(g.name.clone()),
                 class: Token::Glo as i64,
-                type_: type_tag,
-                array_size,
-                inner_array_size,
-                array_dims,
-                fn_ptr_indirection,
                 val: off,
                 defined_here: true,
                 data_byte_size: size as i64,
@@ -414,6 +408,8 @@ impl<'a> ModuleIrGen<'a> {
                 },
                 ..Default::default()
             };
+            (self.dwarf.object_type(&self.typed.types, g.ty)).apply_to_symbol(&mut sym);
+            sym.binding.decl_file = self.files.of_unit.get(&g.span.unit).copied().unwrap_or(0);
             self.symbols.push(sym);
         }
     }
@@ -445,7 +441,7 @@ impl<'a> ModuleIrGen<'a> {
                         (t.size.max(1), t.align.max(1))
                     }
                 };
-                cur = cur.next_multiple_of(al.max(8));
+                cur = cur.next_multiple_of(al);
                 param_offsets[i] = Some(cur);
                 cur += sz;
             }
@@ -458,7 +454,7 @@ impl<'a> ModuleIrGen<'a> {
                 let t = self.typed.types.get(resolved);
                 let sz = t.size.max(1);
                 let al = t.align.max(1);
-                cur = cur.next_multiple_of(al.max(8));
+                cur = cur.next_multiple_of(al);
                 local_offsets[i] = Some(cur);
                 cur += sz;
             }

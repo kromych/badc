@@ -1,121 +1,79 @@
-//! DWARF type (`StructDef`, `EnumDef`) and local/parameter (`VariableInfo`)
-//! metadata builder for Hare programs.
+//! The debug description of a Hare unit: its aggregates as `StructDef`,
+//! its enumerations and tagged-union tags as `EnumDef`, the names of its
+//! aliases and primitives as typedefs, and its objects' types and locals.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::compiler::types::{
-    STRUCT_BASE, STRUCT_STRIDE, UNSIGNED_BIT, VOID_BIT, add_ptr_levels_clamped, enum_ty,
-    pack_array_dims, pack_local_array,
-};
+use crate::c5::compiler::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 use crate::c5::compiler::{EnumDef, StructDef, StructField};
+use crate::c5::debug_info::{FnShape, ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
 use crate::c5::program::VariableInfo;
-use crate::c5::symbol::DeclSpelling;
 use crate::c5::token::Ty;
 
-use super::super::ast::PrimType;
+use super::super::ast::{PrimType, Variadism};
 use super::super::hir::{HirFunc, LocalId};
 use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId, TypeStore};
 use super::LocalStorage;
 
+/// Nesting depth past which a structural type spelling is cut short.
+const MAX_SPELLING_DEPTH: u32 = 4;
+
 pub(crate) struct HareDwarfBuilder {
     pub(crate) structs: Vec<StructDef>,
     pub(crate) enums: Vec<EnumDef>,
-    alias_names: BTreeMap<TypeId, String>,
     type_to_struct_id: BTreeMap<TypeId, usize>,
     type_to_enum_id: BTreeMap<TypeId, usize>,
     tagged_tag_enums: BTreeMap<TypeId, usize>,
+    /// The symbol of the typedef naming each type that is spelled by one.
+    typedefs: BTreeMap<TypeId, u32>,
 }
 
 impl HareDwarfBuilder {
     pub(crate) fn from_types(types: &TypeStore) -> Self {
-        let mut alias_names: BTreeMap<TypeId, String> = BTreeMap::new();
-        for idx in 0..types.len() {
-            let tid = TypeId(idx as u32);
-            if let TyKind::Alias {
-                ident,
-                target: Some(target),
-                ..
-            } = &types.get(tid).kind
-            {
-                let underlying = types.dealias(*target);
-                alias_names
-                    .entry(underlying)
-                    .or_insert_with(|| ident.unparse());
-            }
-        }
-
         let mut me = Self {
             structs: Vec::new(),
             enums: Vec::new(),
-            alias_names,
             type_to_struct_id: BTreeMap::new(),
             type_to_enum_id: BTreeMap::new(),
             tagged_tag_enums: BTreeMap::new(),
+            typedefs: BTreeMap::new(),
         };
-
         for idx in 0..types.len() {
             let tid = TypeId(idx as u32);
             let entry = types.get(tid);
-            let sz = if entry.size == SIZE_UNDEFINED {
-                1
+            let size = if entry.size == SIZE_UNDEFINED {
+                0
             } else {
-                (entry.size as usize).max(1)
+                entry.size as usize
             };
-            let al = (entry.align as usize).clamp(1, 8);
+            let align = (entry.align as usize).clamp(1, 8);
+            let aggregate = |me: &mut Self, size, is_union| {
+                me.type_to_struct_id.insert(tid, me.structs.len());
+                let mut sd = StructDef::empty(spell(types, tid, 0), size, align, is_union);
+                sd.spelled_name = true;
+                sd.is_anonymous = true;
+                me.structs.push(sd);
+            };
             match &entry.kind {
                 TyKind::Prim(PrimType::Str) => {
-                    let sid = me.structs.len();
-                    me.type_to_struct_id.insert(tid, sid);
-                    me.structs
-                        .push(StructDef::empty(String::from("str"), 24, 8, false));
+                    aggregate(&mut me, 24, false);
+                    let sd = me.structs.last_mut().expect("pushed");
+                    (sd.string_view, sd.is_anonymous) = (true, false);
                 }
-                TyKind::Slice(elem) => {
-                    let sid = me.structs.len();
-                    me.type_to_struct_id.insert(tid, sid);
-                    let name = format!("[]{}", me.short_name(types, *elem, 0));
-                    me.structs.push(StructDef::empty(name, 24, 8, false));
-                }
-                TyKind::Struct { .. } => {
-                    let sid = me.structs.len();
-                    me.type_to_struct_id.insert(tid, sid);
-                    let name = me
-                        .alias_names
-                        .get(&tid)
-                        .cloned()
-                        .unwrap_or_else(|| String::from("struct"));
-                    me.structs.push(StructDef::empty(name, sz, al, false));
-                }
-                TyKind::Union { .. } => {
-                    let sid = me.structs.len();
-                    me.type_to_struct_id.insert(tid, sid);
-                    let name = me
-                        .alias_names
-                        .get(&tid)
-                        .cloned()
-                        .unwrap_or_else(|| String::from("union"));
-                    me.structs.push(StructDef::empty(name, sz, al, true));
-                }
-                TyKind::Tuple(_) => {
-                    let sid = me.structs.len();
-                    me.type_to_struct_id.insert(tid, sid);
-                    let name = me
-                        .alias_names
-                        .get(&tid)
-                        .cloned()
-                        .unwrap_or_else(|| String::from("tuple"));
-                    me.structs.push(StructDef::empty(name, sz, al, false));
-                }
+                TyKind::Slice(_) => aggregate(&mut me, 24, false),
+                TyKind::Struct { .. } | TyKind::Tuple(_) => aggregate(&mut me, size, false),
+                TyKind::Union { .. } => aggregate(&mut me, size, true),
                 TyKind::Tagged(members) => {
                     let tag_sid = me.structs.len();
                     let tag_underlying = (Ty::Int as i64) | UNSIGNED_BIT;
-                    me.structs
-                        .push(StructDef::enum_tag(String::from("tag"), tag_underlying));
-                    let constants = members
-                        .iter()
-                        .map(|&m| (me.short_name(types, m, 0), i64::from(types.hash_of(m))))
+                    let mut tag = StructDef::enum_tag(String::from("tag"), tag_underlying);
+                    tag.spelled_name = true;
+                    me.structs.push(tag);
+                    let constants = (members.iter())
+                        .map(|&m| (spell(types, m, 0), i64::from(types.hash_of(m))))
                         .collect();
                     me.enums.push(EnumDef {
                         name: String::new(),
@@ -124,15 +82,8 @@ impl HareDwarfBuilder {
                         tag_id: Some(tag_sid),
                     });
                     me.tagged_tag_enums.insert(tid, tag_sid);
-
-                    let sid = me.structs.len();
-                    me.type_to_struct_id.insert(tid, sid);
-                    let name = me
-                        .alias_names
-                        .get(&tid)
-                        .cloned()
-                        .unwrap_or_else(|| String::from("tagged"));
-                    me.structs.push(StructDef::empty(name, sz, al, false));
+                    aggregate(&mut me, size, false);
+                    me.structs.last_mut().expect("pushed").tagged = true;
                 }
                 TyKind::Enum {
                     ident,
@@ -140,18 +91,18 @@ impl HareDwarfBuilder {
                     variants,
                     ..
                 } => {
-                    let underlying = scalar_tag_for(types, *storage);
+                    let underlying = scalar_tag(types, *storage);
                     let sid = me.structs.len();
-                    let ename = ident.unparse();
-                    me.structs
-                        .push(StructDef::enum_tag(ename.clone(), underlying));
+                    let name = ident.unparse();
+                    let mut sd = StructDef::enum_tag(name.clone(), underlying);
+                    sd.spelled_name = true;
+                    me.structs.push(sd);
                     me.type_to_enum_id.insert(tid, sid);
-                    let constants = variants
-                        .iter()
+                    let constants = (variants.iter())
                         .map(|(n, &v)| (n.clone(), v as i64))
                         .collect();
                     me.enums.push(EnumDef {
-                        name: ename,
+                        name,
                         constants,
                         underlying_ty: underlying,
                         tag_id: Some(sid),
@@ -160,112 +111,139 @@ impl HareDwarfBuilder {
                 _ => {}
             }
         }
-
-        let reserved: Vec<(TypeId, usize)> = me
-            .type_to_struct_id
-            .iter()
-            .map(|(&tid, &sid)| (tid, sid))
-            .collect();
+        // An alias of an aggregate is a description of its own, so that a
+        // value is named by the alias its declaration wrote.
+        for idx in 0..types.len() {
+            let tid = TypeId(idx as u32);
+            let TyKind::Alias { ident, .. } = &types.get(tid).kind else {
+                continue;
+            };
+            let Some(&target) = me.type_to_struct_id.get(&types.dealias(tid)) else {
+                continue;
+            };
+            let mut sd = me.structs[target].clone();
+            (sd.name, sd.is_anonymous) = (ident.unparse(), false);
+            me.type_to_struct_id.insert(tid, me.structs.len());
+            me.structs.push(sd);
+        }
+        let reserved: Vec<(TypeId, usize)> =
+            me.type_to_struct_id.iter().map(|(&t, &s)| (t, s)).collect();
         for (tid, sid) in reserved {
-            let fields = me.build_struct_fields(types, tid);
+            let fields = me.build_struct_fields(types, types.dealias(tid));
             me.structs[sid].fields = fields;
         }
         me
     }
 
-    fn short_name(&self, types: &TypeStore, tid: TypeId, rec: u32) -> String {
-        if rec >= 8 {
-            return String::from("...");
-        }
-        if let TyKind::Alias { ident, .. } = &types.get(tid).kind {
-            return ident.unparse();
-        }
-        if let TyKind::Error(inner) = types.get(tid).kind {
-            return format!("!{}", self.short_name(types, inner, rec + 1));
-        }
-        let base = types.dealias(tid);
-        if let Some(name) = self.alias_names.get(&base) {
-            return name.clone();
-        }
-        match &types.get(base).kind {
-            TyKind::Prim(p) => String::from(p.as_str()),
-            TyKind::Enum { ident, .. } => ident.unparse(),
-            TyKind::Pointer { nullable, referent } => {
-                let pfx = if *nullable { "nullable *" } else { "*" };
-                format!("{pfx}{}", self.short_name(types, *referent, rec + 1))
-            }
-            TyKind::Slice(elem) => format!("[]{}", self.short_name(types, *elem, rec + 1)),
-            TyKind::Array { elem, kind } => match kind {
-                ArrayKind::Bounded(n) | ArrayKind::Expandable(n) => {
-                    format!("[{n}]{}", self.short_name(types, *elem, rec + 1))
-                }
-                ArrayKind::Unbounded => format!("[*]{}", self.short_name(types, *elem, rec + 1)),
-            },
-            TyKind::Struct { .. } => String::from("struct"),
-            TyKind::Union { .. } => String::from("union"),
-            TyKind::Tuple(_) => String::from("tuple"),
-            TyKind::Tagged(_) => String::from("tagged"),
-            TyKind::Func(_) => String::from("fn"),
-            _ => String::from("val"),
-        }
-    }
-
-    fn typed_field(
+    /// The typedefs naming the unit's types a tag does not name: aliases of
+    /// non-aggregate types, and primitives C spells otherwise.
+    pub(crate) fn typedefs_to_declare(
         &self,
         types: &TypeStore,
-        name: String,
-        offset: usize,
-        ty: TypeId,
-    ) -> StructField {
-        let (fty, arr_sz, inner_sz, dims, fn_ind) = self.field_type_info(types, ty);
-        let mut sf = StructField::plain(name, offset, fty);
-        sf.array_size = arr_sz;
-        sf.inner_array_size = inner_sz;
-        sf.array_dims = dims;
-        sf.fn_ptr_indirection = fn_ind;
+    ) -> Vec<(TypeId, String, ObjectType)> {
+        let mut out = Vec::new();
+        for idx in 0..types.len() {
+            let tid = TypeId(idx as u32);
+            let name = match &types.get(tid).kind {
+                TyKind::Alias {
+                    ident,
+                    target: Some(_),
+                    ..
+                } if !self.type_to_struct_id.contains_key(&tid) => ident.unparse(),
+                TyKind::Prim(p) if prim_spelled_by_typedef(*p) => String::from(p.as_str()),
+                _ => continue,
+            };
+            let target = match types.get(tid).kind {
+                TyKind::Alias {
+                    target: Some(t), ..
+                } => t,
+                _ => tid,
+            };
+            let ty = self.object_type_without_typedef(types, target);
+            out.push((tid, name, ty));
+        }
+        out
+    }
+
+    /// Record that the symbol at `sym` is the typedef naming `tid`.
+    pub(crate) fn bind_typedef(&mut self, tid: TypeId, sym: u32) {
+        self.typedefs.insert(tid, sym);
+    }
+
+    fn object_type_without_typedef(&self, types: &TypeStore, tid: TypeId) -> ObjectType {
+        ObjectType::of(&Shapes { types, b: self }, tid)
+    }
+
+    /// The c5 description of an object of type `tid`, and the typedef its
+    /// declaration spells, if any.
+    pub(crate) fn object_type(&self, types: &TypeStore, tid: TypeId) -> (ObjectType, Option<u32>) {
+        let ty = ObjectType::of(&Shapes { types, b: self }, tid);
+        (ty, self.spelling_typedef(types, tid))
+    }
+
+    /// The typedef naming the type below the array and pointer
+    /// derivations of `tid`, which a declarator's base type spells.
+    fn spelling_typedef(&self, types: &TypeStore, mut tid: TypeId) -> Option<u32> {
+        for _ in 0..MAX_SPELLING_DEPTH * 16 {
+            if let Some(&sym) = self.typedefs.get(&tid) {
+                return Some(sym);
+            }
+            match &types.get(tid).kind {
+                TyKind::Array { elem, .. } => tid = *elem,
+                TyKind::Pointer { referent, .. } => tid = *referent,
+                TyKind::Alias {
+                    target: Some(t), ..
+                } if !self.type_to_struct_id.contains_key(&tid) => tid = *t,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn field(&self, types: &TypeStore, name: String, offset: usize, ty: TypeId) -> StructField {
+        let mut sf = StructField::plain(name, offset, 0);
+        let (ot, typedef) = self.object_type(types, ty);
+        ot.apply_to_field(&mut sf);
+        sf.decl_spelling.typedef = typedef;
         sf.align = (types.align_of(ty) as u32).clamp(1, 8);
         sf
     }
 
     fn build_struct_fields(&self, types: &TypeStore, tid: TypeId) -> Vec<StructField> {
         let u64_tag = (Ty::LongLong as i64) | UNSIGNED_BIT;
+        let sized = |ty: TypeId| {
+            let sz = types.size_of(ty);
+            sz > 0 && sz != SIZE_UNDEFINED
+        };
         match &types.get(tid).kind {
-            TyKind::Prim(PrimType::Str) => {
-                let u8_ptr = ((Ty::Char as i64) | UNSIGNED_BIT) + Ty::Ptr as i64;
+            TyKind::Prim(PrimType::Str) | TyKind::Slice(_) => {
+                let data = match types.get(tid).kind {
+                    TyKind::Slice(elem) => ObjectType::pointer_to(&Shapes { types, b: self }, elem),
+                    _ => ObjectType::of(&Shapes { types, b: self }, TypeId::U8),
+                };
+                let mut data_field = StructField::plain(String::from("data"), 0, 0);
+                data.apply_to_field(&mut data_field);
+                if !matches!(types.get(tid).kind, TyKind::Slice(_)) {
+                    data_field.ty += Ty::Ptr as i64;
+                }
                 alloc::vec![
-                    StructField::plain(String::from("data"), 0, u8_ptr),
+                    data_field,
                     StructField::plain(String::from("length"), 8, u64_tag),
                     StructField::plain(String::from("capacity"), 16, u64_tag),
                 ]
             }
-            TyKind::Slice(elem) => {
-                let elem_ptr = self.ptr_tag(types, *elem, 1);
-                alloc::vec![
-                    StructField::plain(String::from("data"), 0, elem_ptr),
-                    StructField::plain(String::from("length"), 8, u64_tag),
-                    StructField::plain(String::from("capacity"), 16, u64_tag),
-                ]
-            }
-            TyKind::Struct { fields, .. } | TyKind::Union { fields } => fields
-                .iter()
+            TyKind::Struct { fields, .. } | TyKind::Union { fields } => (fields.iter())
                 .enumerate()
-                .filter(|(_, f)| {
-                    let sz = types.size_of(f.ty);
-                    sz > 0 && sz != SIZE_UNDEFINED
-                })
+                .filter(|(_, f)| sized(f.ty))
                 .map(|(i, f)| {
-                    let fname = f.name.clone().unwrap_or_else(|| format!("_{i}"));
-                    self.typed_field(types, fname, f.offset as usize, f.ty)
+                    let name = f.name.clone().unwrap_or_else(|| format!("_{i}"));
+                    self.field(types, name, f.offset as usize, f.ty)
                 })
                 .collect(),
-            TyKind::Tuple(elems) => elems
-                .iter()
+            TyKind::Tuple(elems) => (elems.iter())
                 .enumerate()
-                .filter(|(_, e)| {
-                    let sz = types.size_of(e.ty);
-                    sz > 0 && sz != SIZE_UNDEFINED
-                })
-                .map(|(i, e)| self.typed_field(types, format!("{i}"), e.offset as usize, e.ty))
+                .filter(|(_, e)| sized(e.ty))
+                .map(|(i, e)| self.field(types, format!("{i}"), e.offset as usize, e.ty))
                 .collect(),
             TyKind::Tagged(members) => {
                 let tag_ty = match self.tagged_tag_enums.get(&tid) {
@@ -275,106 +253,14 @@ impl HareDwarfBuilder {
                 let mut tag_field = StructField::plain(String::from("tag"), 0, tag_ty);
                 tag_field.align = 4;
                 let mut out = alloc::vec![tag_field];
-                for (i, &m) in members.iter().enumerate() {
-                    let sz = types.size_of(m);
-                    if sz == 0 || sz == SIZE_UNDEFINED {
-                        continue;
-                    }
-                    let poff = types.tagged_payload_offset(m) as usize;
-                    let label = self.short_name(types, m, 0);
-                    let fname = if out.iter().any(|f| f.name == label) {
-                        format!("{label}_{i}")
-                    } else {
-                        label
-                    };
-                    out.push(self.typed_field(types, fname, poff, m));
+                for &m in members.iter().filter(|&&m| sized(m)) {
+                    let offset = types.tagged_payload_offset(m) as usize;
+                    out.push(self.field(types, spell(types, m, 0), offset, m));
                 }
                 out
             }
             _ => Vec::new(),
         }
-    }
-
-    fn type_tag(&self, types: &TypeStore, tid: TypeId) -> i64 {
-        self.type_tag_rec(types, tid, 0)
-    }
-
-    fn type_tag_rec(&self, types: &TypeStore, tid: TypeId, rec: u32) -> i64 {
-        if rec >= 32 {
-            return (Ty::Char as i64) | VOID_BIT;
-        }
-        let base = types.dealias(tid);
-        if let Some(&sid) = self.type_to_struct_id.get(&base) {
-            return STRUCT_BASE + (sid as i64) * STRUCT_STRIDE;
-        }
-        if let Some(&eid) = self.type_to_enum_id.get(&base) {
-            let storage = types.enum_storage(base);
-            return enum_ty(scalar_tag_for(types, storage), eid);
-        }
-        match &types.get(base).kind {
-            TyKind::Pointer { referent, .. } => self.ptr_tag_rec(types, *referent, 1, rec + 1),
-            TyKind::Array { elem, .. } => self.type_tag_rec(types, *elem, rec + 1),
-            TyKind::Func(_) => ((Ty::Char as i64) | VOID_BIT) + Ty::Ptr as i64,
-            _ => scalar_tag_for(types, base),
-        }
-    }
-
-    fn ptr_tag(&self, types: &TypeStore, cur: TypeId, depth: i64) -> i64 {
-        self.ptr_tag_rec(types, cur, depth, 0)
-    }
-
-    fn ptr_tag_rec(&self, types: &TypeStore, mut cur: TypeId, mut depth: i64, rec: u32) -> i64 {
-        const VOID_PTR: i64 = ((Ty::Char as i64) | VOID_BIT) + Ty::Ptr as i64;
-        if rec >= 32 {
-            return VOID_PTR;
-        }
-        let mut steps = 0u32;
-        while steps < 64 {
-            cur = types.dealias(cur);
-            if let TyKind::Pointer { referent, .. } = types.get(cur).kind {
-                cur = referent;
-                depth += 1;
-                steps += 1;
-            } else {
-                break;
-            }
-        }
-        if steps >= 64 {
-            return VOID_PTR;
-        }
-        let leaf = self.type_tag_rec(types, cur, rec + 1);
-        add_ptr_levels_clamped(leaf, depth)
-    }
-
-    pub(crate) fn field_type_info(
-        &self,
-        types: &TypeStore,
-        tid: TypeId,
-    ) -> (i64, i64, i64, Vec<i64>, i64) {
-        let mut dims = Vec::new();
-        let mut cur = types.dealias(tid);
-        let mut steps = 0u32;
-        while steps < 64 {
-            steps += 1;
-            match types.get(cur).kind {
-                TyKind::Array {
-                    elem,
-                    kind: ArrayKind::Bounded(len) | ArrayKind::Expandable(len),
-                } => {
-                    dims.push(i64::try_from(len).unwrap_or(0));
-                    cur = types.dealias(elem);
-                }
-                _ => break,
-            }
-        }
-        let fn_ind = if matches!(types.get(cur).kind, TyKind::Func(_)) {
-            1
-        } else {
-            0
-        };
-        let elem_tag = self.type_tag(types, cur);
-        let (total, inner, dims) = pack_array_dims(dims);
-        (elem_tag, total, inner, dims, fn_ind)
     }
 
     pub(crate) fn record_fn_variables(
@@ -386,61 +272,151 @@ impl HareDwarfBuilder {
         out: &mut Vec<VariableInfo>,
     ) {
         let param_ids: BTreeSet<LocalId> = hf.params.iter().copied().collect();
-        let decl_file = hf.body.loc.file as u32;
         for (lv, storage) in hf.locals.iter().zip(locals) {
-            if lv.name.is_empty() || lv.name == "_" || lv.name.starts_with("__") {
+            let Some(scope) = lv.scope else {
+                continue;
+            };
+            if lv.name.is_empty() || lv.name == "_" {
                 continue;
             }
             let fp_slot = match *storage {
                 LocalStorage::ZeroSized => continue,
                 LocalStorage::Scalar { slot, .. } | LocalStorage::Aggregate { slot, .. } => slot,
             };
-            let (type_tag, total, _, dims, fn_ptr_indirection) = self.field_type_info(types, lv.ty);
-            let (array_size, array_dims) = pack_local_array(total, dims);
-            out.push(VariableInfo {
-                function_bc_pc: ent_pc as u64,
-                name: lv.name.clone(),
-                type_tag,
-                fp_slot,
-                is_parameter: param_ids.contains(&lv.id),
-                decl_line: 0,
-                array_size,
-                decl_file,
-                fn_ptr_indirection,
-                params: Vec::new(),
-                is_variadic: false,
-                prototyped: true,
-                array_dims,
-                decl_spelling: DeclSpelling::default(),
-                scope_end_line: 0,
-                vla_slots: None,
-            });
+            let (ty, typedef) = self.object_type(types, lv.ty);
+            let mut v = ty.variable(ent_pc, &lv.name, fp_slot, param_ids.contains(&lv.id));
+            v.decl_spelling.typedef = typedef;
+            v.decl_file = scope.file as u32;
+            v.decl_line = scope.decl_line;
+            v.scope_end_line = scope.end_line;
+            out.push(v);
         }
     }
 }
 
-fn scalar_tag_for(types: &TypeStore, tid: TypeId) -> i64 {
-    let base = types.dealias(tid);
-    match types.get(base).kind {
+/// Whether C spells the tag of primitive `p` otherwise than Hare does, so
+/// a typedef carries its name.
+fn prim_spelled_by_typedef(p: PrimType) -> bool {
+    !matches!(
+        p,
+        PrimType::Int
+            | PrimType::Str
+            | PrimType::Void
+            | PrimType::Done
+            | PrimType::Never
+            | PrimType::Nomem
+            | PrimType::Null
+            | PrimType::Opaque
+            | PrimType::Valist
+    )
+}
+
+/// The Hare type store as the c5 tag scheme sees it.
+struct Shapes<'a> {
+    types: &'a TypeStore,
+    b: &'a HareDwarfBuilder,
+}
+
+impl TypeShapes for Shapes<'_> {
+    type Id = TypeId;
+
+    fn shape(&self, tid: TypeId) -> Shape<TypeId> {
+        let types = self.types;
+        if let Some(&sid) = self.b.type_to_struct_id.get(&tid) {
+            return Shape::Leaf(struct_ty_for(sid));
+        }
+        let base = types.dealias(tid);
+        if let Some(&sid) = self.b.type_to_struct_id.get(&base) {
+            return Shape::Leaf(struct_ty_for(sid));
+        }
+        if let Some(&eid) = self.b.type_to_enum_id.get(&base) {
+            let storage = types.enum_storage(base);
+            return Shape::Leaf(enum_ty(scalar_tag(types, storage), eid));
+        }
+        match &types.get(base).kind {
+            TyKind::Pointer { referent, .. } => Shape::Pointer(*referent),
+            TyKind::Array { elem, kind } => Shape::Array(
+                *elem,
+                match kind {
+                    ArrayKind::Bounded(n) | ArrayKind::Expandable(n) => Some(*n),
+                    ArrayKind::Unbounded => None,
+                },
+            ),
+            TyKind::Func(sig) => Shape::Function(FnShape {
+                ret: (types.dealias(sig.result) != TypeId::VOID).then_some(sig.result),
+                params: sig.params.iter().map(|p| (p.ty, false)).collect(),
+                variadic: sig.variadism != Variadism::None,
+            }),
+            _ => Shape::Leaf(scalar_tag(types, base)),
+        }
+    }
+}
+
+fn scalar_tag(types: &TypeStore, tid: TypeId) -> i64 {
+    match types.get(types.dealias(tid)).kind {
         TyKind::Prim(PrimType::Bool) => Ty::Bool as i64,
-        TyKind::Prim(PrimType::I8) => Ty::Char as i64,
-        TyKind::Prim(PrimType::U8) => (Ty::Char as i64) | UNSIGNED_BIT,
-        TyKind::Prim(PrimType::I16) => Ty::Short as i64,
-        TyKind::Prim(PrimType::U16) => (Ty::Short as i64) | UNSIGNED_BIT,
-        TyKind::Prim(PrimType::I32 | PrimType::Int) => Ty::Int as i64,
-        TyKind::Prim(PrimType::U32 | PrimType::Uint | PrimType::Rune) => {
-            (Ty::Int as i64) | UNSIGNED_BIT
-        }
-        TyKind::Prim(PrimType::I64) => Ty::LongLong as i64,
-        TyKind::Prim(PrimType::U64 | PrimType::Size | PrimType::Uintptr) => {
-            (Ty::LongLong as i64) | UNSIGNED_BIT
-        }
+        TyKind::Prim(PrimType::I8) => int_tag(1, true),
+        TyKind::Prim(PrimType::U8) => int_tag(1, false),
+        TyKind::Prim(PrimType::I16) => int_tag(2, true),
+        TyKind::Prim(PrimType::U16) => int_tag(2, false),
+        TyKind::Prim(PrimType::I32 | PrimType::Int) => int_tag(4, true),
+        TyKind::Prim(PrimType::U32 | PrimType::Uint | PrimType::Rune) => int_tag(4, false),
+        TyKind::Prim(PrimType::I64) => int_tag(8, true),
+        TyKind::Prim(PrimType::U64 | PrimType::Size | PrimType::Uintptr) => int_tag(8, false),
         TyKind::Prim(PrimType::F32) => Ty::Float as i64,
         TyKind::Prim(PrimType::F64) => Ty::Double as i64,
-        TyKind::Prim(PrimType::Null) => ((Ty::Char as i64) | VOID_BIT) + Ty::Ptr as i64,
+        TyKind::Prim(PrimType::Null) => VOID_PTR,
         TyKind::Prim(
             PrimType::Void | PrimType::Done | PrimType::Nomem | PrimType::Never | PrimType::Opaque,
-        ) => (Ty::Char as i64) | VOID_BIT,
+        ) => VOID_TAG,
         _ => Ty::LongLong as i64,
+    }
+}
+
+/// The name of type `tid` as Hare spells it: an alias's or enumeration's
+/// identifier, otherwise its structure.
+fn spell(types: &TypeStore, tid: TypeId, depth: u32) -> String {
+    let inner = |id| spell(types, id, depth + 1);
+    let list = |ids: &mut dyn Iterator<Item = String>, sep: &str| -> String {
+        ids.collect::<Vec<_>>().join(sep)
+    };
+    match &types.get(tid).kind {
+        TyKind::Alias { ident, .. } | TyKind::Enum { ident, .. } => return ident.unparse(),
+        TyKind::Prim(p) => return String::from(p.as_str()),
+        _ if depth >= MAX_SPELLING_DEPTH => return String::from("..."),
+        _ => {}
+    }
+    match &types.get(tid).kind {
+        TyKind::Error(inner_ty) => format!("!{}", inner(*inner_ty)),
+        TyKind::Pointer { nullable, referent } => {
+            let nullable = if *nullable { "nullable " } else { "" };
+            format!("{nullable}*{}", inner(*referent))
+        }
+        TyKind::Slice(elem) => format!("[]{}", inner(*elem)),
+        TyKind::Array { elem, kind } => match kind {
+            ArrayKind::Bounded(n) => format!("[{n}]{}", inner(*elem)),
+            ArrayKind::Expandable(n) => format!("[{n}...]{}", inner(*elem)),
+            ArrayKind::Unbounded => format!("[*]{}", inner(*elem)),
+        },
+        TyKind::Struct { fields, .. } | TyKind::Union { fields } => {
+            let kw = match types.get(tid).kind {
+                TyKind::Union { .. } => "union",
+                _ => "struct",
+            };
+            let mut fields = fields.iter().map(|f| match &f.name {
+                Some(n) => format!("{n}: {}", inner(f.ty)),
+                None => inner(f.ty),
+            });
+            format!("{kw} {{ {} }}", list(&mut fields, ", "))
+        }
+        TyKind::Tuple(elems) => format!("({})", list(&mut elems.iter().map(|e| inner(e.ty)), ", ")),
+        TyKind::Tagged(members) => {
+            format!("({})", list(&mut members.iter().map(|&m| inner(m)), " | "))
+        }
+        TyKind::Func(sig) => {
+            let mut params = sig.params.iter().map(|p| inner(p.ty));
+            format!("fn({}) {}", list(&mut params, ", "), inner(sig.result))
+        }
+        _ => String::from("?"),
     }
 }

@@ -57,7 +57,11 @@ pub enum ConstVal {
 
 #[derive(Debug, Clone)]
 pub struct GlobalVar {
+    /// The link name: the module path and the identifier joined by `__`.
     pub name: String,
+    /// The name as Modula-2 qualifies it: the module path and the
+    /// identifier joined by `.`.
+    pub qualified_name: String,
     pub ty: M2TypeId,
     pub exported: bool,
     pub address: Option<u64>,

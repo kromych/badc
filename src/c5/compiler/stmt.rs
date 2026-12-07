@@ -183,52 +183,62 @@ impl Compiler {
                 }
                 _ => 0,
             };
+            // A static local's scope ends with the block too; its emission
+            // record carries it past the binding's restore.
+            if let Some(record) = sym.entity_record.filter(|_| sym.class == Token::Glo as i64) {
+                self.symbols[record as usize].binding.scope_end_line = scope_end_line;
+                continue;
+            }
+            let sym = &self.symbols[b.idx];
             if let Some(info) = Self::local_var_info(sym, 0, false, scope_end_line) {
                 self.pending_block_locals.push(info);
             }
         }
     }
 
-    /// Build a `VariableInfo` for a local/parameter symbol; slots 0 and 1 are
-    /// the saved-frame area, not user names.
+    /// The `VariableInfo` of local or parameter `sym`. An object the frame
+    /// reaches through a pointer slot (`is_vla`) records the slots in
+    /// `vla_slots`: a local has no frame cell of its own and takes `fp_slot`
+    /// 0, an SVE parameter keeps the pointer slot its symbol holds.
     pub(super) fn local_var_info(
         sym: &crate::c5::symbol::Symbol,
         function_bc_pc: u64,
         is_parameter: bool,
         scope_end_line: u32,
     ) -> Option<crate::c5::program::VariableInfo> {
+        let fp_slot = if sym.is_vla && !is_parameter {
+            0
+        } else {
+            sym.val
+        };
+        let mut v = crate::c5::program::VariableInfo::new(
+            function_bc_pc,
+            sym.name.clone(),
+            sym.type_,
+            fp_slot,
+            is_parameter,
+        );
         if sym.class != Token::Loc as i64
-            || (!sym.is_vla && (sym.val == 0 || sym.val == 1))
             || sym.name.is_empty()
+            || !(v.has_frame_slot() || sym.is_vla)
         {
             return None;
         }
-        // C99 6.7.5.3p7: a parameter declared as `T name[N]` decays to a pointer
-        // and carries no array-type DIE.
-        let (array_size, array_dims) = if is_parameter {
-            (0u32, Vec::new())
-        } else {
-            let (total, dims) = sym.debug_array_bounds();
-            super::types::pack_local_array(total, dims)
-        };
-        Some(crate::c5::program::VariableInfo {
-            function_bc_pc,
-            name: sym.name.clone(),
-            type_tag: sym.type_,
-            fp_slot: if sym.is_vla { 0 } else { sym.val },
-            is_parameter,
-            decl_line: sym.binding.decl_line as u32,
-            array_size,
-            decl_file: sym.binding.decl_file,
-            fn_ptr_indirection: sym.fn_ptr_indirection,
-            params: sym.params().to_vec(),
-            is_variadic: sym.is_variadic(),
-            prototyped: sym.prototyped(),
-            array_dims,
-            decl_spelling: sym.binding.decl_spelling,
-            scope_end_line,
-            vla_slots: sym.is_vla.then_some((sym.vla_ptr_slot, sym.vla_size_slot)),
-        })
+        // C99 6.7.5.3p7: a parameter declared as `T name[N]` is a pointer.
+        if !is_parameter {
+            v.array_size = sym.debug_array_size();
+            v.array_dims = sym.array_dims.clone();
+        }
+        v.decl_line = sym.binding.decl_line as u32;
+        v.decl_file = sym.binding.decl_file;
+        v.fn_ptr_indirection = sym.fn_ptr_indirection;
+        v.params = sym.params().to_vec();
+        v.is_variadic = sym.is_variadic();
+        v.prototyped = sym.prototyped();
+        v.decl_spelling = sym.binding.decl_spelling;
+        v.scope_end_line = scope_end_line;
+        v.vla_slots = sym.is_vla.then_some((sym.vla_ptr_slot, sym.vla_size_slot));
+        Some(v)
     }
 
     /// The frame slots of the automatic objects a closing block owns,

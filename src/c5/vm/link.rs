@@ -614,18 +614,13 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                     }
                 }
             }
+            let typedefs = spelled_typedefs(&u.program);
             let mut vars_by_pc: BTreeMap<u64, Vec<super::debug::DebugLocal>> = BTreeMap::new();
             for v in core::mem::take(&mut u.program.variables) {
                 let decl_file = file_map
                     .get(v.decl_file as usize)
                     .copied()
                     .unwrap_or(default_file);
-                let (array_size, array_dims) =
-                    if v.array_size == 0 && v.array_dims.first() == Some(&0) {
-                        (-1i64, Vec::new())
-                    } else {
-                        (i64::from(v.array_size), v.array_dims)
-                    };
                 vars_by_pc
                     .entry(v.function_bc_pc + b.pc as u64)
                     .or_default()
@@ -638,9 +633,12 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                         decl_file,
                         scope_end_line: v.scope_end_line,
                         vla_slots: v.vla_slots,
-                        array_size,
-                        array_dims,
+                        vla_high: v.vla_high,
+                        slot_offset: v.slot_offset,
+                        array_size: v.array_size,
+                        array_dims: v.array_dims,
                         fn_ptr_indirection: v.fn_ptr_indirection,
+                        typedef: v.decl_spelling.typedef,
                     });
             }
             for f in &funcs {
@@ -658,21 +656,8 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                         || !sym.defined_here
                         || sym.name.is_empty()
                         || sym.is_alias
-                        || sym.is_compound_literal
+                        || sym.artificial
                         || !matches!(sym.linkage, Linkage::External | Linkage::Internal)
-                    {
-                        continue;
-                    }
-                    if sym.name.starts_with('.')
-                        || sym.name.starts_with("__compound")
-                        || sym.name.starts_with("__func__.")
-                        || sym.name.starts_with("__FUNCTION__.")
-                        || sym.name.starts_with("__PRETTY_FUNCTION__.")
-                        || sym.name.starts_with("__badc_")
-                        || sym.name.starts_with("__c3_")
-                        || sym.name.starts_with("__guard_")
-                        || sym.name.starts_with("__hare_")
-                        || sym.name.starts_with("__M2")
                     {
                         continue;
                     }
@@ -717,23 +702,28 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                     } else {
                         sym.name.clone()
                     };
-                    let (array_size, array_dims) = sym.debug_array_bounds();
                     dbg.globals.push(super::debug::DebugGlobal {
                         name: display_name,
                         unit_idx: k,
                         addr,
                         type_tag: sym.type_,
-                        array_size,
-                        array_dims,
+                        array_size: sym.debug_array_size(),
+                        array_dims: sym.array_dims.clone(),
                         fn_ptr_indirection: sym.fn_ptr_indirection,
                         is_thread_local: sym.is_thread_local,
                         owner_ent_pc,
+                        decl_file: (file_map.get(sym.binding.decl_file as usize).copied())
+                            .unwrap_or(default_file),
+                        decl_line: sym.binding.decl_line as u32,
+                        scope_end_line: sym.binding.scope_end_line,
+                        typedef: sym.binding.decl_spelling.typedef,
                     });
                 }
             }
             dbg.units.push(super::debug::DebugUnit {
                 structs: core::mem::take(&mut u.program.structs),
                 enums: core::mem::take(&mut u.program.enums),
+                typedefs,
             });
         }
         out.binding_names.append(&mut u.binding_names);
@@ -763,4 +753,32 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     out.data = image;
     out.debug = debug_info;
     Ok(out)
+}
+
+/// The name and type of each typedef an object or member of `program`
+/// spells its type with, by symbol index. A typedef of an array or of a
+/// function type names more than the base type a tag spells, so it is
+/// left out.
+fn spelled_typedefs(program: &Program) -> BTreeMap<u32, (String, i64)> {
+    let objects = (program.symbols.iter()).map(|s| s.binding.decl_spelling.typedef);
+    let locals = (program.variables.iter()).map(|v| v.decl_spelling.typedef);
+    let members = (program.structs.iter())
+        .flat_map(|sd| sd.fields.iter())
+        .map(|f| f.decl_spelling.typedef);
+    let mut out = BTreeMap::new();
+    for i in objects.chain(locals).chain(members).flatten() {
+        let Some(sym) = program.symbols.get(i as usize) else {
+            continue;
+        };
+        if sym.class == Token::Typedef as i64
+            && !sym.name.is_empty()
+            && sym.array_size == 0
+            && sym.fn_ptr_indirection == 0
+            && !sym.is_function_type
+        {
+            out.entry(i)
+                .or_insert_with(|| (sym.name.clone(), sym.type_));
+        }
+    }
+    out
 }

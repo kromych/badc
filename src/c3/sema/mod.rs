@@ -91,7 +91,10 @@ pub(crate) struct GlobalInfo {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_stdlib: bool,
-    pub owner_fn: Option<FnId>,
+    pub qualified_name: String,
+    pub source_file: u32,
+    pub local: Option<crate::c3::hir::StaticLocal>,
+    pub artificial: bool,
 }
 
 pub(crate) fn is_stdlib_module_name(m: &str) -> bool {
@@ -422,6 +425,11 @@ pub(crate) struct Analyzer {
     pub(crate) cur_fn_ret: TypeId,
     pub(crate) cur_fn_ensures: Vec<ContractClause>,
     pub(crate) cur_locals: Vec<LocalInfo>,
+    /// Source offset of the statement being checked.
+    pub(crate) cur_stmt_start: u32,
+    /// Source offset of the end of each enclosing statement that opens a
+    /// scope.
+    pub(crate) scope_ends: Vec<u32>,
     pub(crate) scopes: Vec<BTreeMap<String, ScopeBinding>>,
     /// Compile-time constant values for function/block-local `const` declarations.
     pub(crate) local_const_vals: BTreeMap<LocalId, ConstVal>,
@@ -707,6 +715,8 @@ impl Analyzer {
             cur_fn_ret: TypeId::VOID,
             cur_fn_ensures: Vec::new(),
             cur_locals: Vec::new(),
+            cur_stmt_start: 0,
+            scope_ends: Vec::new(),
             scopes: Vec::new(),
             local_const_vals: BTreeMap::new(),
             unwrapped_opt_locals: BTreeMap::new(),
@@ -1113,7 +1123,10 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_stdlib: is_stdlib_module_name(&self.cur_mod),
-            owner_fn: None,
+            qualified_name: String::new(),
+            source_file: self.cur_unit_idx as u32,
+            local: None,
+            artificial: true,
         });
         self.global_inits.push(Some(init));
         gid
@@ -3175,7 +3188,10 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_stdlib: is_stdlib_module_name(&mname),
-                owner_fn: None,
+                qualified_name: format!("{mname}::{}", c.name),
+                source_file: uidx as u32,
+                local: None,
+                artificial: false,
             });
             self.global_inits.push(None);
             let is_local = self
@@ -3705,7 +3721,10 @@ impl Analyzer {
                         is_exported: is_exported && !ext_only,
                         is_external_linkage: !ext_only && is_tu_public && !is_extern,
                         is_stdlib: is_stdlib_module_name(mname),
-                        owner_fn: None,
+                        qualified_name: format!("{mname}::{}", gv.name),
+                        source_file: self.cur_unit_idx as u32,
+                        local: None,
+                        artificial: false,
                     });
                     let gtags: Vec<Attribute> = gv_attrs
                         .iter()
@@ -5015,7 +5034,10 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_stdlib: is_stdlib_module_name(&self.cur_mod),
-                owner_fn: None,
+                qualified_name: String::new(),
+                source_file: self.cur_unit_idx as u32,
+                local: None,
+                artificial: true,
             });
             self.global_inits.push(Some(GlobalInit::Zero));
             let gref = TypedExpr {
@@ -5146,7 +5168,10 @@ impl Analyzer {
                 is_exported: g.is_exported,
                 is_external_linkage: g.is_external_linkage,
                 is_stdlib: g.is_stdlib,
-                owner_fn: g.owner_fn,
+                qualified_name: g.qualified_name,
+                source_file: g.source_file,
+                local: g.local,
+                artificial: g.artificial,
                 init,
             })
             .collect();

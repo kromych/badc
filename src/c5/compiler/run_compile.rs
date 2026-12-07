@@ -2277,22 +2277,24 @@ impl Compiler {
         let mut array_slots: Vec<i64> = Vec::new();
         let mut vector_objects: Vec<i64> = core::mem::take(&mut self.vector_temps);
         for v in &self.variables[vars_start..] {
-            if v.fp_slot < 0 {
-                if v.array_size == 0
+            if v.has_frame_slot() && v.fp_slot < 0 {
+                // An array of unknown or zero length has no element cells.
+                let array_size = v.array_size.max(0);
+                if array_size == 0
                     && super::types::is_vector_ty(&self.structs, v.type_tag)
                     && !vector_objects.contains(&v.fp_slot)
                 {
                     vector_objects.push(v.fp_slot);
                 }
-                let cells = self.local_storage_slots(v.type_tag, v.array_size as i64);
-                let aggregate = is_struct_value_ty(v.type_tag) || v.array_size > 0;
+                let cells = self.local_storage_slots(v.type_tag, array_size);
+                let aggregate = is_struct_value_ty(v.type_tag) || array_size > 0;
                 if cells > 1 || (cells == 1 && aggregate) {
                     multi_cell.push((v.fp_slot, cells));
                 }
                 let facts = super::types::ssp_classify(
                     &self.structs,
                     v.type_tag,
-                    v.array_size as i64,
+                    array_size,
                     v.array_dims.len() > 1,
                     &|t| self.size_of_type(t),
                 );

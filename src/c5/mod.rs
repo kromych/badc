@@ -6,6 +6,8 @@ mod ast;
 mod attr;
 pub(crate) mod codegen;
 pub(crate) mod compiler;
+#[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
+pub(crate) mod debug_info;
 mod depfile;
 pub mod diag;
 mod error;
@@ -46,6 +48,14 @@ mod tests;
 // intended public API.
 pub(crate) use ast::expr_depth_limit;
 pub use ast::fit_expr_depth_to_stack;
+#[cfg(all(
+    test,
+    feature = "debuginfo",
+    any(feature = "modula2", feature = "hare")
+))]
+pub(crate) use object::debug_model;
+#[cfg(all(test, feature = "debuginfo"))]
+pub(crate) use object::dwarf_read::elf_debug_info;
 pub use object::elf_class::ElfClass;
 #[cfg(feature = "native-emit")]
 pub use object::pe_rsrc::is_res as is_resource_file;

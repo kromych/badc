@@ -4946,3 +4946,84 @@ fn a_failed_check_traps_in_an_image_without_a_c_library() {
         }
     }
 }
+
+/// `-g` describes a Modula-2 program's variables: a global under its
+/// qualified name and its record type's name, each procedure's parameters
+/// and locals, and the variables a nested procedure captures at their
+/// offsets in the capture frame, which their natural alignment gives
+/// (CHAR at 8, BOOLEAN at 9, INTEGER at 12, past the static link).
+#[cfg(feature = "debuginfo")]
+#[test]
+fn debug_info_describes_globals_locals_and_captured_variables() {
+    use crate::c5::debug_model::{Location, Register, Type};
+    let src = "\
+MODULE Main;
+TYPE Pt = RECORD x: INTEGER; y: LONGREAL END;
+VAR g: Pt;
+PROCEDURE Add(a, b: INTEGER): INTEGER;
+VAR sum: INTEGER;
+BEGIN sum := a + b; RETURN sum END Add;
+PROCEDURE Outer(): INTEGER;
+VAR c: CHAR; flag: BOOLEAN; n: INTEGER;
+  PROCEDURE Inner(): INTEGER;
+  BEGIN
+    IF flag THEN RETURN VAL(INTEGER, ORD(c)) + n ELSE RETURN 0 END
+  END Inner;
+BEGIN
+  c := 'A'; flag := TRUE; n := 7;
+  RETURN Inner()
+END Outer;
+BEGIN
+  g.x := Add(1, 2) + Outer()
+END Main.
+";
+    let mut opts = CompileOptions {
+        target: crate::Target::LinuxX64,
+        ..Default::default()
+    };
+    opts.source_names.push((1, "Main.mod".into()));
+    let unit = parse_with_options(src, opts.parse.clone().with_unit(1)).expect("parse");
+    let prog = compile_parsed_modules(&[], &[], Some(&unit), opts).expect("compile");
+    let info = crate::c5::elf_debug_info(&prog, crate::Target::LinuxX64);
+    let unit = &info.units[0];
+    let global = unit
+        .globals
+        .iter()
+        .find(|g| g.name == "Main.g")
+        .expect("Main.g");
+    assert!(
+        matches!(&info.types[global.ty.expect("typed")], Type::Aggregate { name: Some(n), .. } if n == "Pt"),
+        "{:?}",
+        info.types[global.ty.unwrap()]
+    );
+    let func = |name: &str| {
+        (unit.functions.iter())
+            .find(|f| f.name.contains(name))
+            .unwrap_or_else(|| panic!("no `{name}`"))
+    };
+    let names = |f: &crate::c5::debug_model::Function| -> Vec<(String, bool)> {
+        (f.scope.variables.iter())
+            .map(|v| (v.name.clone(), v.is_parameter))
+            .collect()
+    };
+    let expected = |v: &[(&str, bool)]| -> Vec<(String, bool)> {
+        v.iter().map(|&(n, p)| (n.to_string(), p)).collect()
+    };
+    assert_eq!(
+        names(func("Add")),
+        expected(&[("a", true), ("b", true), ("sum", false)])
+    );
+    let outer = func("Outer");
+    let offset = |name: &str| match outer.scope.variables.iter().find(|v| v.name == name) {
+        Some(v) => match v.location {
+            Location::RegisterRelative {
+                base: Register::FramePointer,
+                offset,
+            } => offset,
+            other => panic!("`{name}` at {other:?}"),
+        },
+        None => panic!("no `{name}` in {:?}", outer.scope.variables),
+    };
+    let c = offset("c");
+    assert_eq!((offset("flag") - c, offset("n") - c), (1, 4));
+}

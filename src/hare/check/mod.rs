@@ -13,7 +13,9 @@ use crate::Target;
 
 use super::ast::{self, Decl, DeclKind, Ident, ImportMode, Subunit, Unit};
 use super::error::{ErrorKind, HareError, HareResult, Loc};
-use super::hir::{ConstVal, HirFunc, HirUnit, LocalId, LocalVar, ScopeId, SymId, SymKind, Symbol};
+use super::hir::{
+    ConstVal, HirFunc, HirUnit, LocalId, LocalScope, LocalVar, ScopeId, SymId, SymKind, Symbol,
+};
 use super::parse::Parser;
 use super::types::{ArrayKind, TyKind, TypeId, TypeStore};
 
@@ -159,6 +161,8 @@ pub struct Checker {
 
     // Per-function state
     pub(crate) cur_fn_sym: Option<SymId>,
+    /// The closing line of each enclosing scope a binding may end with.
+    pub(crate) scope_ends: Vec<u32>,
     pub(crate) cur_ret_ty: TypeId,
     /// The variadism of the function whose body is being checked.
     pub(crate) cur_variadism: ast::Variadism,
@@ -216,6 +220,7 @@ impl Checker {
             funcs: Vec::new(),
             main_sym: None,
             cur_fn_sym: None,
+            scope_ends: Vec::new(),
             cur_ret_ty: TypeId::VOID,
             cur_variadism: ast::Variadism::None,
             cur_locals: Vec::new(),
@@ -241,13 +246,27 @@ impl Checker {
         id
     }
 
-    pub(crate) fn alloc_local(&mut self, name: String, ty: TypeId, is_const: bool) -> LocalId {
+    /// A local declared at `decl`, in scope to the end of the innermost
+    /// enclosing scope; `None` for a binding the compiler introduces.
+    pub(crate) fn alloc_local(
+        &mut self,
+        name: String,
+        ty: TypeId,
+        is_const: bool,
+        decl: Option<super::error::Loc>,
+    ) -> LocalId {
         let id = LocalId(self.cur_locals.len() as u32);
+        let scope = decl.map(|at| LocalScope {
+            file: at.file,
+            decl_line: at.line,
+            end_line: self.scope_ends.last().copied().unwrap_or(0),
+        });
         self.cur_locals.push(LocalVar {
             id,
             name,
             ty,
             is_const,
+            scope,
         });
         id
     }
@@ -445,6 +464,7 @@ impl Checker {
     fn reset_fn_state(&mut self) {
         self.cur_locals.clear();
         self.scopes.clear();
+        self.scope_ends.clear();
         self.active_iter_slices.clear();
     }
 
@@ -1044,6 +1064,8 @@ impl Checker {
                 defined_here,
                 init: init_val,
                 owner_fn: None,
+                scope: None,
+                artificial: false,
             },
         }))
     }

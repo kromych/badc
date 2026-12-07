@@ -210,6 +210,15 @@ pub struct StructDef {
     /// entry stays incomplete, so the rules of an incomplete type apply
     /// besides those the ACLE lifts.
     pub sve: Option<SveType>,
+    /// A language's string value: a data pointer and a byte length as the
+    /// first two fields. Debuggers preview it as text.
+    pub string_view: bool,
+    /// The name spells the type in its own language, keyword included;
+    /// debuggers show it without a C `struct` / `union` / `enum` keyword.
+    pub spelled_name: bool,
+    /// A tagged union: field 0 is the tag, an enumeration whose constant
+    /// named like a later field is the tag value that selects it.
+    pub tagged: bool,
 }
 
 /// An ACLE SVE type: a scalable vector, or the predicate `svbool_t`.
@@ -299,37 +308,27 @@ impl StructDef {
             is_enum,
             enum_underlying: None,
             sve: None,
+            string_view: false,
+            spelled_name: false,
+            tagged: false,
         }
     }
 
     /// A complete aggregate (`struct` or `union`) with no members yet.
+    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
     pub(crate) fn empty(name: String, size: usize, align: usize, is_union: bool) -> Self {
         StructDef {
-            name,
             size,
             align,
-            explicit_align: 0,
             natural_align: align,
             member_align: align,
-            fields: Vec::new(),
-            anon_bitfields: Vec::new(),
-            anon_members: Vec::new(),
-            is_union,
             is_complete: true,
-            is_vector: false,
-            is_array: false,
-            is_anonymous: false,
-            is_transparent_union: false,
-            designated_init: false,
-            cast_named: false,
-            vla_size_slot: None,
-            is_enum: false,
-            enum_underlying: None,
-            sve: None,
+            ..Self::incomplete_tag(&name, is_union, false)
         }
     }
 
     /// An enum tag placeholder carrying `underlying` for DWARF / debugger lookup.
+    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
     pub(crate) fn enum_tag(name: String, underlying: i64) -> Self {
         let mut sd = Self::incomplete_tag(&name, false, true);
         sd.enum_underlying = Some(underlying);
@@ -631,6 +630,7 @@ pub struct StructField {
 
 impl StructField {
     /// A regular, non-bitfield, non-array member at byte offset `offset`.
+    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
     pub(crate) fn plain(name: String, offset: usize, ty: i64) -> Self {
         StructField {
             name,

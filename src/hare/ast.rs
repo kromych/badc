@@ -391,6 +391,8 @@ pub enum ExprKind {
     Compound {
         label: Option<String>,
         stmts: Vec<Expr>,
+        /// The closing brace.
+        end: Loc,
     },
     Binding {
         kind: BindingKind,

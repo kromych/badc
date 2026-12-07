@@ -54,6 +54,7 @@ impl Default for LowerOptions {
 pub fn lower_to_program(typed: &TypedProgram, target: Target, opts: LowerOptions) -> Program {
     let mut ctx = ModuleIrGen::new(typed, target, opts);
     ctx.layout_faults();
+    ctx.register_typedefs();
     ctx.layout_globals();
     ctx.predeclare_symbols();
     ctx.lower_all_fns();
@@ -390,20 +391,25 @@ impl<'a> ModuleIrGen<'a> {
     ) {
         let g = &self.typed.globals[g_idx];
         let sym_idx = self.symbols.len() as u32;
-        let is_user_global = !g.is_stdlib && !g.name.starts_with("__");
-        let (sym_name, asm_name) = if is_user_global && g.link_name != g.name {
-            (g.name.clone(), Some(g.link_name.clone()))
+        let mut sym = if g.artificial {
+            make_symbol(g.link_name.clone(), Token::Id as i64)
         } else {
-            (g.link_name.clone(), None)
+            let mut sym = make_symbol(g.qualified_name.clone(), Token::Id as i64);
+            sym.asm_name = Some(g.link_name.clone());
+            sym
         };
-        let mut sym = make_symbol(sym_name, Token::Id as i64);
-        sym.asm_name = asm_name;
+        sym.artificial = g.artificial;
         sym.class = Token::Glo as i64;
-        let (g_tag, arr_sz, inner_sz, dims) = self.dwarf.field_type_info(&self.typed.types, g.ty);
-        sym.type_ = g_tag;
-        sym.array_size = arr_sz;
-        sym.inner_array_size = inner_sz;
-        sym.array_dims = dims;
+        let types = &self.typed.types;
+        self.dwarf
+            .object_type(types, g.ty)
+            .apply_to_symbol(&mut sym);
+        sym.binding.decl_spelling.typedef = self.dwarf.spelling_typedef(types, g.ty);
+        sym.binding.decl_file = g.source_file;
+        if let Some(local) = g.local {
+            sym.binding.decl_line = self.source_line(g.source_file, local.decl) as usize;
+            sym.binding.scope_end_line = self.scope_end_line(g.source_file, local.scope_end);
+        }
         sym.val = off;
         sym.data_byte_size = sz as i64;
         sym.data_align = al as i64;
@@ -629,7 +635,7 @@ impl<'a> ModuleIrGen<'a> {
             sym.class = Token::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
-            sym.type_ = self.dwarf.type_tag(&self.typed.types, f.ret);
+            sym.type_ = self.dwarf.object_type(&self.typed.types, f.ret).tag;
             sym.linkage = if f.is_exported || f.is_external_linkage {
                 Linkage::External
             } else {
@@ -688,17 +694,42 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
         for (g_idx, g) in self.typed.globals.iter().enumerate() {
-            if let Some(fid) = g.owner_fn
+            if let Some(local) = g.local
                 && let Some(sym_idx) = self.global_sym_indices[g_idx]
             {
                 let sym = &mut self.symbols[sym_idx as usize];
-                if let Some(&pc) = self.fn_ent_pcs.get(&fid) {
-                    sym.owner_ent_pc = Some(pc as u64);
-                } else {
-                    sym.name = g.link_name.clone();
-                    sym.asm_name = None;
-                }
+                sym.owner_ent_pc = self.fn_ent_pcs.get(&local.owner).map(|&pc| pc as u64);
+                // A static local of a function the program does not lower has
+                // no scope in it.
+                sym.artificial |= sym.owner_ent_pc.is_none();
             }
+        }
+    }
+
+    /// The typedef symbols naming the program's types for the debug info.
+    fn register_typedefs(&mut self) {
+        for (tid, name, ty) in self.dwarf.typedefs_to_declare(&self.typed.types) {
+            let mut sym = make_symbol(name, Token::Id as i64);
+            sym.class = Token::Typedef as i64;
+            ty.apply_to_symbol(&mut sym);
+            self.dwarf.bind_typedef(tid, self.symbols.len() as u32);
+            self.symbols.push(sym);
+        }
+    }
+
+    /// The line of source offset `offset` in file `file`, 0 when the file
+    /// has no line table.
+    fn source_line(&self, file: u32, offset: u32) -> u32 {
+        (self.debug_sources.get(file as usize)).map_or(0, |(_, lm)| lm.line_col(offset).line)
+    }
+
+    /// The line a scope ending at offset `end`, past its last character,
+    /// closes on; 0 for a scope that ends with its function.
+    fn scope_end_line(&self, file: u32, end: u32) -> u32 {
+        if end == 0 {
+            0
+        } else {
+            self.source_line(file, end - 1)
         }
     }
 
@@ -797,11 +828,6 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        let decl_line = self
-            .debug_sources
-            .get(f.source_file as usize)
-            .map(|(_, lm)| lm.line_col(f.span.start).line)
-            .unwrap_or(1);
         let mut fg = stmt::FuncIrGen {
             m: self,
             f,
@@ -823,15 +849,24 @@ impl<'a> ModuleIrGen<'a> {
         let mut func = fg.b.finish();
         func.end_pc = ent_pc + 1;
         func.is_noreturn = f.is_noreturn;
-        self.dwarf.record_fn_variables(
+        // A parameter is in scope throughout the body.
+        let lines = |loc: &crate::c3::hir::LocalInfo| dwarf::LocalLines {
+            decl_line: match loc.is_param {
+                true => 0,
+                false => self.source_line(f.source_file, loc.decl),
+            },
+            scope_end_line: self.scope_end_line(f.source_file, loc.scope_end),
+        };
+        let mut variables = Vec::new();
+        (self.dwarf).record_fn_variables(
             &self.typed.types,
             f,
             ent_pc,
             &recorded_slots,
-            f.source_file,
-            decl_line,
-            &mut self.variables,
+            &lines,
+            &mut variables,
         );
+        self.variables.append(&mut variables);
         self.ssa_funcs.push(func);
     }
 

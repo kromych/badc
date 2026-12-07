@@ -698,6 +698,17 @@ impl Sema {
         }
     }
 
+    /// `name` qualified by the enclosing modules and procedures, as a
+    /// qualified identifier spells it.
+    fn qualify(&self, name: &str) -> String {
+        let mut out = self.prefix_stack.join(".");
+        if !out.is_empty() {
+            out.push('.');
+        }
+        out.push_str(name);
+        out
+    }
+
     fn error(&mut self, kind: ErrorKind, span: Span, msg: impl Into<String>) {
         if self.errors.len() < MAX_SEMA_ERRORS {
             self.errors.push(ParseError::new(kind, span, msg));
@@ -1445,6 +1456,7 @@ impl Sema {
             if let M2TypeKind::Opaque { concrete, .. } = &mut self.types.get_mut(tid).kind {
                 *concrete = Some(resolved);
             }
+            self.types.set_name(resolved, td.name.name.clone());
             let sz = self.types.get(resolved).size;
             let al = self.types.get(resolved).align;
             self.types.get_mut(tid).size = sz;
@@ -1475,6 +1487,7 @@ impl Sema {
         } else {
             let target = self.types.get(resolved).clone();
             *self.types.get_mut(tid) = target;
+            self.types.set_name(tid, td.name.name.clone());
             if let M2TypeKind::Enum { variants, .. } = self.types.get(tid).kind.clone() {
                 for (idx, vname) in variants.iter().enumerate() {
                     if let Some(top) = self.scopes.last_mut() {
@@ -1868,6 +1881,7 @@ impl Sema {
             } else {
                 let gid = self.alloc_global(GlobalVar {
                     name: self.mangle(&spec.name.name),
+                    qualified_name: self.qualify(&spec.name.name),
                     ty,
                     exported,
                     address,

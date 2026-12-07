@@ -301,7 +301,7 @@ int main(void) {
   assert.equal(c3Res.location.line, 5);
   assert.equal(findVar(c3Res.variables.params, "x").value, "37");
   assert.equal(findVar(c3Res.variables.locals, "y").value, "42");
-  assert.equal(findVar(c3Res.variables.globals, "g_bias").value, "5");
+  assert.equal(findVar(c3Res.variables.globals, "main::g_bias").value, "5");
   assert.equal(debugCmd("continue").exit_code, 42);
 
   const m2Res = debugStart({
@@ -316,7 +316,7 @@ int main(void) {
   assert.equal(m2Res.location.line, 7);
   assert.equal(findVar(m2Res.variables.params, "x").value, "10");
   assert.equal(findVar(m2Res.variables.locals, "tmp").value, "12");
-  assert.equal(findVar(m2Res.variables.globals, "Main__r").value, "2");
+  assert.equal(findVar(m2Res.variables.globals, "Main.r").value, "2");
   assert.equal(debugCmd("continue").exit_code, 0);
 
   const hareRes = debugStart({

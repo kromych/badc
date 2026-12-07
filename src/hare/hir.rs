@@ -207,7 +207,11 @@ pub enum SymKind {
         threadlocal: bool,
         defined_here: bool,
         init: Option<ConstVal>,
+        /// For a static local: the function declaring it, and its scope.
         owner_fn: Option<SymId>,
+        scope: Option<LocalScope>,
+        /// An object the compiler introduces, not one the source declares.
+        artificial: bool,
     },
     Const {
         ty: TypeId,
@@ -237,6 +241,19 @@ pub struct LocalVar {
     pub name: String,
     pub ty: TypeId,
     pub is_const: bool,
+    /// Where the binding is in scope; `None` for one the compiler
+    /// introduces.
+    pub scope: Option<LocalScope>,
+}
+
+/// The lines of a binding's scope in source file `file`: from its
+/// declaration to the end of the block declaring it, 0 for the end of the
+/// function.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalScope {
+    pub file: usize,
+    pub decl_line: u32,
+    pub end_line: u32,
 }
 
 #[derive(Debug, Clone)]

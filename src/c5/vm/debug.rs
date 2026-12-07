@@ -10,7 +10,7 @@ use super::link;
 use super::ssa::{self, CallLink, Flow, Frame, LibraryCall, Memory, Program as SsaProgram};
 use super::{host_index, host_index_u64};
 use crate::c5::codegen::{LongDoubleKind, Target};
-use crate::c5::compiler::{EnumDef, StructDef, StructField, types};
+use crate::c5::compiler::{EnumDef, StructDef, StructField, SveElem, SveType, types};
 use crate::c5::error::C5Error;
 use crate::c5::host::Host;
 use crate::c5::ir::{CallOperands, FunctionSsa, Inst, InstSrc, Terminator, ValueId};
@@ -40,6 +40,9 @@ pub(super) struct VmDebugInfo {
 pub(super) struct DebugUnit {
     pub(super) structs: Vec<StructDef>,
     pub(super) enums: Vec<EnumDef>,
+    /// The name and type of each typedef the unit's objects spell, by
+    /// symbol index.
+    pub(super) typedefs: BTreeMap<u32, (String, i64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -59,9 +62,12 @@ pub(super) struct DebugLocal {
     pub(super) decl_file: u32,
     pub(super) scope_end_line: u32,
     pub(super) vla_slots: Option<(i64, i64)>,
+    pub(super) vla_high: bool,
+    pub(super) slot_offset: u32,
     pub(super) array_size: i64,
     pub(super) array_dims: Vec<i64>,
     pub(super) fn_ptr_indirection: i64,
+    pub(super) typedef: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +81,58 @@ pub(super) struct DebugGlobal {
     pub(super) fn_ptr_indirection: i64,
     pub(super) is_thread_local: bool,
     pub(super) owner_ent_pc: Option<u64>,
+    pub(super) decl_file: u32,
+    /// For a static local: its declaration line and the closing line of
+    /// its block, 0 for function scope.
+    pub(super) decl_line: u32,
+    pub(super) scope_end_line: u32,
+    pub(super) typedef: Option<u32>,
+}
+
+/// A parameter, local or static local of a frame, as a name lookup there
+/// would find it.
+enum Binding<'a> {
+    Local(&'a DebugLocal),
+    Static(&'a DebugGlobal),
+}
+
+impl Binding<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Binding::Local(l) => &l.name,
+            Binding::Static(g) => &g.name,
+        }
+    }
+
+    /// `(file, declaration line, block's closing line)`.
+    fn scope(&self) -> (u32, u32, u32) {
+        match self {
+            Binding::Local(l) => (l.decl_file, l.decl_line, l.scope_end_line),
+            Binding::Static(g) => (g.decl_file, g.decl_line, g.scope_end_line),
+        }
+    }
+
+    /// Whether the binding's scope holds `at`: from its declaration to the
+    /// end of its block. A location in another file, which the lines cannot
+    /// place, counts as within.
+    fn in_scope_at(&self, at: Option<(u32, u32)>) -> bool {
+        let (file, decl, end) = self.scope();
+        match at {
+            Some((at_file, line)) if at_file == file => {
+                (decl == 0 || decl <= line) && (end == 0 || line <= end)
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether this binding's scope is nested in `other`'s: it starts
+    /// later, or at the same line in a block that closes sooner.
+    fn inner_to(&self, other: &Binding<'_>) -> bool {
+        let (_, decl, end) = self.scope();
+        let (_, o_decl, o_end) = other.scope();
+        let closes_sooner = end != 0 && (o_end == 0 || end < o_end);
+        decl > o_decl || (decl == o_decl && closes_sooner)
+    }
 }
 
 /// Source file and 1-based line number.
@@ -1551,7 +1609,9 @@ impl<H: Host> VmDebugger<H> {
     }
 
     /// Inspect parameters, locals, and globals for stack frame `frame_index`
-    /// (0 = innermost active frame).
+    /// (0 = innermost active frame). The parameters and locals are the
+    /// bindings in scope at the frame's location; of those sharing a name
+    /// only the innermost is listed, the one the name denotes there.
     pub fn frame_variables(&self, frame_index: usize) -> FrameVariables {
         let mut out = FrameVariables::default();
         let (Ok(funcs), Some(mem)) = (self.ssa_funcs.as_ref(), self.mem.as_ref()) else {
@@ -1559,113 +1619,170 @@ impl<H: Host> VmDebugger<H> {
         };
         let mut budget = MAX_TOTAL_NODES;
         let len = self.active.frames.len();
-        if frame_index < len {
-            let cf = &self.active.frames[len - 1 - frame_index];
+        if frame_index < len
+            && let cf = &self.active.frames[len - 1 - frame_index]
+            && let Some(dfunc) = self.debug.funcs.get(cf.func_idx)
+        {
             let func = &funcs[cf.func_idx];
-            let cur_loc = self.frame_current_loc(cf, frame_index == 0);
-            if let Some(dfunc) = self.debug.funcs.get(cf.func_idx) {
-                let unit_idx = dfunc.unit_idx;
-                for local in &dfunc.locals {
-                    if !local.is_parameter
-                        && let Some((cur_file, cur_line)) = cur_loc
-                        && local.decl_file == cur_file
-                    {
-                        if local.decl_line > 0 && local.decl_line > cur_line {
-                            continue;
-                        }
-                        if local.scope_end_line > 0 && cur_line > local.scope_end_line {
-                            continue;
-                        }
-                    }
-                    let var = if let Some((ptr_slot, size_slot)) = local.vla_slots {
-                        self.decode_vla_local(
-                            cf,
-                            func,
-                            unit_idx,
-                            local,
-                            ptr_slot,
-                            size_slot,
-                            mem,
-                            &mut budget,
-                        )
-                    } else if let Some(a) = cf.slot_addr(func, local.fp_slot) {
-                        self.decode_named_object(
-                            &local.name,
-                            unit_idx,
-                            a,
-                            local.type_tag,
-                            local.array_size,
-                            &local.array_dims,
-                            local.fn_ptr_indirection,
-                            mem,
-                            0,
-                            &mut budget,
-                        )
-                    } else {
-                        DebugVar::leaf(
-                            &local.name,
-                            self.format_var_type(
-                                unit_idx,
-                                local.type_tag,
-                                local.array_size,
-                                &local.array_dims,
-                                local.fn_ptr_indirection,
-                            ),
-                            "<unavailable>",
-                            None,
-                        )
-                    };
-                    if local.is_parameter {
-                        out.params.push(var);
-                    } else {
-                        out.locals.push(var);
-                    }
+            let at = self.frame_current_loc(cf, frame_index == 0);
+            let ent_pc = func.ent_pc as u64;
+            let statics = self
+                .debug
+                .globals
+                .iter()
+                .filter(|g| g.owner_ent_pc == Some(ent_pc));
+            let candidates: Vec<Binding<'_>> = (dfunc.locals.iter().map(Binding::Local))
+                .chain(statics.map(Binding::Static))
+                .filter(|b| b.in_scope_at(at))
+                .collect();
+            for (i, b) in candidates.iter().enumerate() {
+                if candidates
+                    .iter()
+                    .any(|o| o.name() == b.name() && o.inner_to(b))
+                {
+                    continue;
                 }
-                // Function-scope static locals owned by this function.
-                let ent_pc = func.ent_pc as u64;
-                for g in &self.debug.globals {
-                    if g.owner_ent_pc == Some(ent_pc) {
-                        let mut v = self.decode_named_object(
-                            &g.name,
-                            g.unit_idx,
-                            g.addr,
-                            g.type_tag,
-                            g.array_size,
-                            &g.array_dims,
-                            g.fn_ptr_indirection,
-                            mem,
-                            0,
-                            &mut budget,
-                        );
+                // Of two bindings alike in scope, the later listed one.
+                if candidates[i + 1..]
+                    .iter()
+                    .any(|o| o.name() == b.name() && !b.inner_to(o))
+                {
+                    continue;
+                }
+                match b {
+                    Binding::Local(local) => {
+                        let var =
+                            self.decode_local(cf, func, dfunc.unit_idx, local, mem, &mut budget);
+                        let list = if local.is_parameter {
+                            &mut out.params
+                        } else {
+                            &mut out.locals
+                        };
+                        list.push(var);
+                    }
+                    Binding::Static(g) => {
+                        let mut v = self.decode_global(g, mem, &mut budget);
                         v.type_name = format!("static {}", v.type_name);
                         out.locals.push(v);
                     }
                 }
             }
         }
-        // File-scope globals from user units.
+        // File-scope objects declared in the user's files.
         for g in &self.debug.globals {
-            if g.owner_ent_pc.is_some() {
+            if g.owner_ent_pc.is_some() || !self.is_user_file_idx(g.decl_file) {
                 continue;
             }
-            let mut v = self.decode_named_object(
-                &g.name,
-                g.unit_idx,
-                g.addr,
-                g.type_tag,
-                g.array_size,
-                &g.array_dims,
-                g.fn_ptr_indirection,
-                mem,
-                0,
-                &mut budget,
-            );
+            let mut v = self.decode_global(g, mem, &mut budget);
             if g.is_thread_local {
                 v.type_name = format!("_Thread_local {}", v.type_name);
             }
             out.globals.push(v);
         }
         out
+    }
+
+    fn decode_local(
+        &self,
+        cf: &StoredFrame,
+        func: &FunctionSsa,
+        unit_idx: usize,
+        local: &DebugLocal,
+        mem: &Memory,
+        budget: &mut usize,
+    ) -> DebugVar {
+        let mut var = if let Some((ptr_slot, size_slot)) = local.vla_slots {
+            self.decode_vla_local(cf, func, unit_idx, local, ptr_slot, size_slot, mem, budget)
+        } else if let Some(a) = cf
+            .slot_addr(func, local.fp_slot)
+            .map(|a| a.saturating_add(local.slot_offset as usize))
+        {
+            self.decode_named_object(
+                &local.name,
+                unit_idx,
+                a,
+                local.type_tag,
+                local.array_size,
+                &local.array_dims,
+                local.fn_ptr_indirection,
+                mem,
+                0,
+                budget,
+            )
+        } else {
+            DebugVar::leaf(
+                &local.name,
+                self.format_var_type(
+                    unit_idx,
+                    local.type_tag,
+                    local.array_size,
+                    &local.array_dims,
+                    local.fn_ptr_indirection,
+                ),
+                "<unavailable>",
+                None,
+            )
+        };
+        if local.vla_slots.is_none() {
+            self.apply_typedef_name(
+                &mut var,
+                unit_idx,
+                local.typedef,
+                local.type_tag,
+                local.fn_ptr_indirection,
+            );
+        }
+        var
+    }
+
+    fn decode_global(&self, g: &DebugGlobal, mem: &Memory, budget: &mut usize) -> DebugVar {
+        let mut v = self.decode_named_object(
+            &g.name,
+            g.unit_idx,
+            g.addr,
+            g.type_tag,
+            g.array_size,
+            &g.array_dims,
+            g.fn_ptr_indirection,
+            mem,
+            0,
+            budget,
+        );
+        self.apply_typedef_name(
+            &mut v,
+            g.unit_idx,
+            g.typedef,
+            g.type_tag,
+            g.fn_ptr_indirection,
+        );
+        v
+    }
+
+    /// Name `var`'s type by the typedef its declaration spelled, keeping
+    /// the pointer levels and array extent around it.
+    fn apply_typedef_name(
+        &self,
+        var: &mut DebugVar,
+        unit_idx: usize,
+        typedef: Option<u32>,
+        ty: i64,
+        fn_ptr_indirection: i64,
+    ) {
+        let unit = self.debug.units.get(unit_idx);
+        let Some((name, base_ty)) = typedef.and_then(|i| unit?.typedefs.get(&i)) else {
+            return;
+        };
+        if fn_ptr_indirection > 0 {
+            return;
+        }
+        let structs = self.unit_structs(unit_idx);
+        let plain = types::format_type(ty, structs);
+        if let (Some(spelled), Some(rest)) = (
+            types::format_type_over(ty, name, *base_ty),
+            var.type_name.strip_prefix(plain.as_str()),
+        ) {
+            var.type_name = format!("{spelled}{rest}");
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1686,10 +1803,17 @@ impl<H: Host> VmDebugger<H> {
             .slot_addr(func, ptr_slot)
             .and_then(|a| mem.peek_bytes(a, 8))
             .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
-        let byte_size = cf
-            .slot_addr(func, size_slot)
-            .and_then(|a| mem.peek_bytes(a, 8))
-            .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+        // An SVE object's size is the vector length's (an eighth of it for
+        // a predicate), which its declaration does not keep in a slot.
+        let sve = self.sve_type(unit_idx, local.type_tag);
+        let byte_size = match sve {
+            Some(SveType::Vector { .. }) => Some(mem.sve_vl_bytes as u64),
+            Some(SveType::Predicate) => Some(mem.sve_vl_bytes as u64 / 8),
+            None => cf
+                .slot_addr(func, size_slot)
+                .and_then(|a| mem.peek_bytes(a, 8))
+                .map(|b| u64::from_le_bytes(b.try_into().unwrap())),
+        };
         let (Some(raw_ptr), Some(bytes)) = (ptr_addr, byte_size) else {
             return DebugVar::leaf(
                 &local.name,
@@ -1707,6 +1831,25 @@ impl<H: Host> VmDebugger<H> {
             );
         }
         let base = host_index_u64(raw_ptr);
+        if local.vla_high {
+            let elem = types::pointee_ty(local.type_tag);
+            let count = bytes.saturating_add(1).min(u64::from(u32::MAX)) as i64;
+            return self.decode_array(
+                &local.name,
+                unit_idx,
+                base,
+                elem,
+                &[count],
+                0,
+                mem,
+                0,
+                budget,
+            );
+        }
+        if let Some(sve) = sve {
+            let type_name = types::format_type(local.type_tag, self.unit_structs(unit_idx));
+            return decode_sve(&local.name, type_name, sve, base, bytes, mem);
+        }
         let elem_size = self.type_byte_size(unit_idx, local.type_tag);
         if elem_size == 0 {
             return DebugVar::leaf(
@@ -1782,6 +1925,17 @@ impl<H: Host> VmDebugger<H> {
         }
     }
 
+    /// The SVE type `ty` names, if it names one.
+    fn sve_type(&self, unit_idx: usize, ty: i64) -> Option<SveType> {
+        let bare = types::strip_unsigned(ty);
+        if !types::is_struct_ty(bare) || types::struct_ptr_depth(bare) != 0 {
+            return None;
+        }
+        self.unit_structs(unit_idx)
+            .get(types::struct_id_of(bare))?
+            .sve
+    }
+
     fn unit_structs(&self, unit_idx: usize) -> &[StructDef] {
         self.debug
             .units
@@ -1797,34 +1951,7 @@ impl<H: Host> VmDebugger<H> {
     }
 
     fn type_byte_size(&self, unit_idx: usize, ty: i64) -> usize {
-        let structs = self.unit_structs(unit_idx);
-        if types::is_long_double_scalar(ty) {
-            return self.target.long_double().size();
-        }
-        if types::is_ptr32_ty(ty) {
-            return 4;
-        }
-        if types::is_pointer_ty(ty) {
-            return 8;
-        }
-        let bare = types::strip_unsigned(ty);
-        if types::is_struct_ty(bare) {
-            if types::struct_ptr_depth(bare) > 0 {
-                return 8;
-            }
-            return structs.get(types::struct_id_of(bare)).map_or(0, |s| s.size);
-        }
-        if bare == Ty::Bool as i64 || bare == Ty::Char as i64 {
-            1
-        } else if bare == Ty::Short as i64 {
-            2
-        } else if bare == Ty::Int as i64 || bare == Ty::Float as i64 {
-            4
-        } else if bare == Ty::Long as i64 {
-            if self.target.is_windows() { 4 } else { 8 }
-        } else {
-            8
-        }
+        types::value_size(ty, self.unit_structs(unit_idx), self.target)
     }
 
     fn format_var_type(
@@ -2330,7 +2457,8 @@ impl<H: Host> VmDebugger<H> {
             return DebugVar::leaf(name, type_name, "<incomplete>", Some(addr));
         }
         let string_preview = read_slice_string_preview(sd, addr, mem);
-        let total_fields = sd.fields.len();
+        let fields = self.shown_fields(unit_idx, sd, addr, mem);
+        let total_fields = fields.len();
         if depth >= MAX_INLINE_DEPTH || *budget == 0 {
             let value = if let Some(s) = string_preview {
                 s
@@ -2363,7 +2491,7 @@ impl<H: Host> VmDebugger<H> {
         let mut children = Vec::new();
         let mut summary_parts = Vec::new();
 
-        for (idx, field) in sd.fields.iter().take(MAX_DISPLAY_FIELDS).enumerate() {
+        for (idx, field) in fields.into_iter().take(MAX_DISPLAY_FIELDS).enumerate() {
             if *budget == 0 {
                 break;
             }
@@ -2407,6 +2535,36 @@ impl<H: Host> VmDebugger<H> {
         }
     }
 
+    /// The members of the aggregate at `addr` a value has: all of them,
+    /// or of a tagged union the tag and the member it selects.
+    fn shown_fields<'s>(
+        &self,
+        unit_idx: usize,
+        sd: &'s StructDef,
+        addr: usize,
+        mem: &Memory,
+    ) -> Vec<&'s StructField> {
+        let Some(tag) = sd.fields.first().filter(|_| sd.tagged) else {
+            return sd.fields.iter().collect();
+        };
+        let selected = mem
+            .peek_bytes(addr.saturating_add(tag.offset), 4)
+            .map(|b| i64::from(u32::from_le_bytes(b.try_into().unwrap())))
+            .and_then(|value| {
+                let id = types::enum_id_of(tag.ty)?;
+                let ed = self
+                    .unit_enums(unit_idx)
+                    .iter()
+                    .find(|e| e.tag_id == Some(id))?;
+                ed.constants
+                    .iter()
+                    .find(|&&(_, v)| v == value)
+                    .map(|(n, _)| n)
+            });
+        let member = selected.and_then(|n| sd.fields[1..].iter().find(|f| &f.name == n));
+        core::iter::once(tag).chain(member).collect()
+    }
+
     fn decode_struct_field(
         &self,
         unit_idx: usize,
@@ -2420,7 +2578,7 @@ impl<H: Host> VmDebugger<H> {
         if field.bit_width > 0 {
             return self.decode_bitfield(unit_idx, field_addr, field, mem);
         }
-        self.decode_named_object(
+        let mut var = self.decode_named_object(
             &field.name,
             unit_idx,
             field_addr,
@@ -2431,7 +2589,16 @@ impl<H: Host> VmDebugger<H> {
             mem,
             depth,
             budget,
-        )
+        );
+        let typedef = field.decl_spelling.typedef;
+        self.apply_typedef_name(
+            &mut var,
+            unit_idx,
+            typedef,
+            field.ty,
+            field.fn_ptr_indirection,
+        );
+        var
     }
 
     fn decode_bitfield(
@@ -2630,6 +2797,62 @@ fn prepare_and_enter_call<'a>(
     Ok(next)
 }
 
+/// An SVE value of `bytes` bytes at `addr`, lane by lane: a vector's
+/// elements, a predicate's bytes (one bit for each byte of a vector).
+fn decode_sve(
+    name: &str,
+    type_name: String,
+    sve: SveType,
+    addr: usize,
+    bytes: u64,
+    mem: &Memory,
+) -> DebugVar {
+    let (lane, kind) = match sve {
+        SveType::Vector { size, kind } => (1usize << size, Some(kind)),
+        SveType::Predicate => (1, None),
+    };
+    let count = usize::try_from(bytes).unwrap_or(usize::MAX) / lane;
+    let mut children = Vec::new();
+    for i in 0..count.min(MAX_DISPLAY_ELEMS) {
+        let at = addr.saturating_add(i * lane);
+        let value = mem
+            .peek_bytes(at, lane)
+            .map_or_else(|| "<unreadable>".to_string(), |b| format_lane(b, kind));
+        children.push(DebugVar::leaf(format!("[{i}]"), "", value, Some(at)));
+    }
+    let mut parts: Vec<&str> = (children.iter().take(MAX_SUMMARY_ELEMS))
+        .map(|c| c.value.as_str())
+        .collect();
+    if count > parts.len() {
+        parts.push("...");
+    }
+    let value = format!("[{}]", parts.join(", "));
+    if count > children.len() {
+        let more = format!("... ({} more)", count - children.len());
+        children.push(DebugVar::leaf(more, "", "", None));
+    }
+    DebugVar {
+        name: name.to_string(),
+        type_name,
+        value,
+        addr: Some(addr),
+        children,
+        expand: None,
+    }
+}
+
+/// One SVE lane: an element of `kind`, or a predicate byte when `None`.
+/// A 16-bit floating-point lane shows its bits.
+fn format_lane(bytes: &[u8], kind: Option<SveElem>) -> String {
+    match (kind, bytes.len()) {
+        (Some(SveElem::Signed), _) => read_signed_int(bytes).to_string(),
+        (Some(SveElem::Unsigned), _) => read_unsigned_int(bytes).to_string(),
+        (Some(SveElem::Float), 4) => f32::from_le_bytes(bytes.try_into().unwrap()).to_string(),
+        (Some(SveElem::Float), 8) => f64::from_le_bytes(bytes.try_into().unwrap()).to_string(),
+        _ => format!("{:#x}", read_unsigned_int(bytes)),
+    }
+}
+
 fn valid_array_dims(dims: &[i64], array_size: i64) -> bool {
     if dims.len() < 2 || dims.iter().any(|&d| d <= 0 || d > i64::from(u32::MAX)) {
         return false;
@@ -2734,9 +2957,7 @@ fn read_c_string_preview(mem: &Memory, addr: usize) -> Option<String> {
 }
 
 fn read_slice_string_preview(sd: &StructDef, addr: usize, mem: &Memory) -> Option<String> {
-    let is_slice_str = (sd.name == "str" && sd.size == 24 && sd.fields.len() == 3)
-        || (sd.name == "String" && sd.size == 16 && sd.fields.len() == 2);
-    if !is_slice_str {
+    if !sd.string_view {
         return None;
     }
     let ptr_bytes = mem.peek_bytes(addr, 8)?;

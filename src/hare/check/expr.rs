@@ -94,8 +94,11 @@ impl Checker {
                 args,
                 variadic_spread,
             } => self.check_call(loc, callee, args, *variadic_spread),
-            ExprKind::Compound { label, stmts } => {
-                self.check_compound(loc, label.as_deref(), stmts, hint)
+            ExprKind::Compound { label, stmts, end } => {
+                self.scope_ends.push(end.line);
+                let res = self.check_compound(loc, label.as_deref(), stmts, hint);
+                self.scope_ends.pop();
+                res
             }
             ExprKind::Binding {
                 kind,
@@ -1572,7 +1575,7 @@ impl Checker {
                     },
                 }
             } else {
-                let lid = self.alloc_local(String::from("_err"), e, true);
+                let lid = self.alloc_local(String::from("_err"), e, true, None);
                 let mut ret_val = HirExpr {
                     loc,
                     ty: e,
@@ -1599,7 +1602,7 @@ impl Checker {
             });
         }
         for ok in oks {
-            let lid = self.alloc_local(String::from("_ok"), ok, true);
+            let lid = self.alloc_local(String::from("_ok"), ok, true, None);
             let mut val = HirExpr {
                 loc,
                 ty: ok,

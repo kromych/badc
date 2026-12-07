@@ -5759,6 +5759,83 @@ fn a_block_scope_object_of_an_unsized_array_typedef_is_an_array() {
     assert_eq!(Vm::new(program).run().unwrap(), 1, "{src}");
 }
 
+/// C17 6.7p7: an object with no linkage has a complete type by the end of
+/// its declarator, so a block-scope array of unknown size, automatic or
+/// `static`, spelled or through a typedef, needs an initializer.
+#[test]
+fn a_block_scope_array_of_unknown_size_needs_an_initializer() {
+    use crate::Compiler;
+    for body in [
+        "int a[];",
+        "static int a[];",
+        "static _Thread_local int a[];",
+        "int a[][2];",
+        "typedef int T[]; T a;",
+    ] {
+        let src = format!("int f(void) {{ {body} return (int)sizeof a; }}\n");
+        let msg = match Compiler::new(src.clone()).compile() {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("`{body}` compiled"),
+        };
+        assert!(
+            msg.contains("array `a` has no size and no initializer to complete it")
+                && msg.contains("invalid-declaration"),
+            "`{body}`: {msg}"
+        );
+    }
+}
+
+/// A GNU zero-length array with static storage duration at block scope is
+/// an object of its own: `sizeof` is 0, and its address is none of another
+/// object's.
+#[test]
+fn a_static_zero_length_local_array_has_storage_of_its_own() {
+    use super::Vm;
+    use crate::Compiler;
+    let src = "static int before = 1;\n\
+               int main(void) {\n\
+               \tstatic int z[0];\n\
+               \tstatic int w[0];\n\
+               \tstatic _Thread_local int t[0];\n\
+               \tstatic int after = 2;\n\
+               \tchar *zp = (char *)z, *wp = (char *)w, *tp = (char *)t;\n\
+               \treturn sizeof z == 0 && sizeof t == 0 && zp != wp && zp != (char *)&before\n\
+               \t\t&& zp != (char *)&after && wp != (char *)&after && tp != zp\n\
+               \t\t&& before == 1 && after == 2;\n\
+               }\n";
+    let program = Compiler::new(src.to_string()).compile().expect(src);
+    assert_eq!(Vm::new(program).run().unwrap(), 1, "{src}");
+}
+
+/// A declaration of a name an outer zero-length array declares has the
+/// type it declares (C99 6.2.1p4): a parameter, an automatic and a static
+/// `int` hiding `int x[0]` are each an `int` of four bytes, with storage
+/// no neighbor shares.
+#[test]
+fn a_name_hiding_a_zero_length_array_has_its_own_type() {
+    use super::Vm;
+    use crate::Compiler;
+    let src = "int x[0];\n\
+               static int param(int x) { return (int)sizeof(x) + x; }\n\
+               static int automatic(void) {\n\
+               \tint before = 3;\n\
+               \tint x = 7;\n\
+               \tint after = 9;\n\
+               \tx += 1;\n\
+               \treturn sizeof(x) == 4 && x == 8 && before == 3 && after == 9\n\
+               \t\t&& &x != &before && &x != &after;\n\
+               }\n\
+               static int block(void) {\n\
+               \t{ static int x = 42; if (sizeof(x) != 4 || x != 42) return 0; }\n\
+               \treturn sizeof(x) == 0;\n\
+               }\n\
+               int main(void) {\n\
+               \treturn param(5) == 9 && automatic() && block();\n\
+               }\n";
+    let program = Compiler::new(src.to_string()).compile().expect(src);
+    assert_eq!(Vm::new(program).run().unwrap(), 1, "{src}");
+}
+
 /// A GNU zero-length array typedef keeps its zero bound under every
 /// derivation: a pointer to it, a pointer to an array of it, an array of it
 /// and a variable-length array of it all have zero-size elements. A pointer

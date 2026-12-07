@@ -6,14 +6,16 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::link;
-use super::ssa::{self, CallLink, Flow, Frame, LibraryCall, Memory, Program as SsaProgram};
-use super::{host_index, host_index_u64};
+use super::ssa::engine::{
+    self, Entered, Entering, Live, Machine, Monitor, Outcome, ParkedStack, Phase, Stack, StackFrame,
+};
+use super::ssa::{self, Frame, Memory, Program as SsaProgram};
+use super::{Launch, Linked, RunOptions, host_index, host_index_u64};
 use crate::c5::codegen::{LongDoubleKind, Target};
 use crate::c5::compiler::{EnumDef, StructDef, StructField, SveElem, SveType, types};
 use crate::c5::error::C5Error;
 use crate::c5::host::Host;
-use crate::c5::ir::{CallOperands, FunctionSsa, Inst, InstSrc, Terminator, ValueId};
+use crate::c5::ir::{FunctionSsa, Inst, InstSrc, ValueId};
 use crate::c5::program::Program;
 use crate::c5::softfp;
 use crate::c5::token::Ty;
@@ -250,6 +252,7 @@ pub struct FrameVariables {
     pub globals: Vec<DebugVar>,
 }
 
+/// A set of block indices, the first 64 in one word.
 struct BlockVisited {
     low: u64,
     high: Vec<u64>,
@@ -289,151 +292,229 @@ impl BlockVisited {
     }
 }
 
-struct StoredFrame {
-    frame_id: u64,
-    func_idx: usize,
-    regs: Vec<i64>,
-    is_addr: Vec<bool>,
-    arg_is_addr: Vec<bool>,
-    stack_base: usize,
-    record: usize,
-    frame_bytes: usize,
-    locals: usize,
-    realign_base: usize,
-    block_idx: usize,
-    vregs: BTreeMap<ValueId, [u8; 64]>,
-    sregs: BTreeMap<ValueId, Vec<u8>>,
-    sve_args: Vec<Option<Vec<u8>>>,
-    prev_block: Option<u32>,
-    inst_pos: usize,
-    phis_done: bool,
-    pending_call: Option<(ValueId, usize, Option<u32>, i64)>,
+/// A frame of the debugged program.
+type StoredFrame = StackFrame<FrameDebug>;
+
+/// A frame's stepping state.
+struct FrameDebug {
+    /// The frame's identity in [`StackFrameInfo::id`].
+    id: u64,
+    /// The calls between the root and the frame made by a library function
+    /// or by a function without line information; a step does not stop in a
+    /// frame above its own level.
+    level: u32,
+    /// The user source line the frame is on.
     cur_loc: Option<(u32, u32)>,
-    call_loc: Option<(u32, u32)>,
-    visited_blocks: BlockVisited,
-    revisited_block: bool,
+    /// The blocks run since `cur_loc` began: a jump back into one enters the
+    /// line again.
+    visited: BlockVisited,
+    revisited: bool,
 }
 
-impl StoredFrame {
-    fn from_frame(frame_id: u64, frame: Frame<'_>) -> Self {
-        Self {
-            frame_id,
-            func_idx: frame.func_idx,
-            regs: frame.regs,
-            is_addr: frame.is_addr,
-            arg_is_addr: frame.arg_is_addr,
-            stack_base: frame.stack_base,
-            record: frame.record,
-            frame_bytes: frame.frame_bytes,
-            locals: frame.locals,
-            realign_base: frame.realign_base,
-            block_idx: frame.block_idx,
-            vregs: frame.vregs,
-            sregs: frame.sregs,
-            sve_args: frame.sve_args,
-            prev_block: None,
-            inst_pos: 0,
-            phis_done: false,
-            pending_call: None,
-            cur_loc: None,
-            call_loc: None,
-            visited_blocks: BlockVisited::with_entry(),
-            revisited_block: false,
-        }
-    }
-
-    fn take_frame<'a>(&mut self, func: &'a FunctionSsa) -> Frame<'a> {
-        Frame {
-            func,
-            regs: core::mem::take(&mut self.regs),
-            is_addr: core::mem::take(&mut self.is_addr),
-            arg_is_addr: core::mem::take(&mut self.arg_is_addr),
-            stack_base: self.stack_base,
-            record: self.record,
-            func_idx: self.func_idx,
-            frame_bytes: self.frame_bytes,
-            locals: self.locals,
-            realign_base: self.realign_base,
-            block_idx: self.block_idx,
-            vregs: core::mem::take(&mut self.vregs),
-            sregs: core::mem::take(&mut self.sregs),
-            sve_args: core::mem::take(&mut self.sve_args),
-        }
-    }
-
-    fn put_frame(&mut self, frame: Frame<'_>) {
-        self.regs = frame.regs;
-        self.is_addr = frame.is_addr;
-        self.arg_is_addr = frame.arg_is_addr;
-        self.block_idx = frame.block_idx;
-        self.vregs = frame.vregs;
-        self.sregs = frame.sregs;
-        self.sve_args = frame.sve_args;
-    }
-
-    fn slot_addr(&self, func: &FunctionSsa, off: i64) -> Option<usize> {
-        ssa::slot_addr(
-            func,
-            self.stack_base,
-            self.frame_bytes,
-            self.locals,
-            self.realign_base,
-            off,
-        )
-    }
-}
-
-struct StoredCoroState {
-    frames: Vec<StoredFrame>,
-    stack_base: usize,
-    stack_top: usize,
-    stack_limit: usize,
-    is_root: bool,
-}
-
-#[derive(Clone, Debug)]
-enum Phase {
-    NotStarted,
-    Init(usize),
-    Entry,
-    Fini(usize),
-    Exited(i64),
-    Faulted(String),
-}
-
+/// Where a resumed run stops, besides a breakpoint where a line begins. A
+/// step stops as gdb's and lldb's do: step into at the next line that
+/// begins in the step's frame or in a function it calls, step over at the
+/// next line of its frame, step out where the frame returns to; and each
+/// stops where the frame returns to when it returns first.
 #[derive(Clone, Copy, Debug)]
 enum ActiveStep {
+    /// The first boundary in user code: [`StopReason::Entry`].
     StartPaused,
+    /// The next boundary in user code: [`StopReason::Pause`].
+    Land,
     Continue,
-    StepOver {
-        start_depth: usize,
-        root_frame_id: u64,
+    StepInto {
+        frame: u64,
+        stack: u64,
+        level: u32,
     },
-    StepInto,
+    StepOver {
+        frame: u64,
+    },
     StepOut {
-        start_depth: usize,
-        root_frame_id: u64,
-        returned: bool,
+        frame: u64,
+    },
+    /// The step's frame returned: the next boundary in user code on stack
+    /// `stack` at most `depth` frames deep.
+    Finish {
+        stack: u64,
+        depth: usize,
     },
 }
+
+/// The stepping state the engine's monitor reads and updates.
+struct Stepper {
+    breakpoints: BTreeSet<(u32, u32)>,
+    step: Option<ActiveStep>,
+    total_steps: u64,
+    /// The instructions and terminators left in the slice.
+    budget: u64,
+    next_frame_id: u64,
+    /// Why the run stopped; `None` when its slice ran out.
+    stopped: Option<StopReason>,
+    /// The active stack's bottom frame and its depth.
+    stack: u64,
+    depth: usize,
+}
+
+/// The source location of `src` in function `func_idx` when both are user
+/// code.
+fn user_loc(
+    debug: &VmDebugInfo,
+    user_file_mask: &[bool],
+    func_idx: usize,
+    src: InstSrc,
+) -> Option<(u32, u32)> {
+    let user = src.line > 0
+        && debug.funcs.get(func_idx).is_some_and(|f| f.is_user)
+        && user_file_mask.get(src.file as usize).copied() == Some(true);
+    user.then_some((src.file, src.line))
+}
+
+/// The debugger as the engine's monitor.
+struct Watch<'w> {
+    stepper: &'w mut Stepper,
+    debug: &'w VmDebugInfo,
+    user_file_mask: &'w [bool],
+    trace: bool,
+}
+
+impl Watch<'_> {
+    /// Whether the run stops at a boundary of the top frame in `block` at
+    /// `loc`, its user source location; one that does not stop is run.
+    fn stops(&mut self, data: &mut FrameDebug, block: usize, loc: Option<(u32, u32)>) -> bool {
+        let entry = loc.is_some_and(|loc| {
+            let entered = data.cur_loc != Some(loc) || data.revisited;
+            if entered {
+                data.cur_loc = Some(loc);
+                data.visited.reset(block);
+                data.revisited = false;
+            }
+            entered
+        });
+        let st = &mut *self.stepper;
+        let reason = loc.and_then(|loc| match st.step? {
+            ActiveStep::StartPaused => Some(StopReason::Entry),
+            _ if entry && st.breakpoints.contains(&loc) => Some(StopReason::Breakpoint),
+            ActiveStep::Land => Some(StopReason::Pause),
+            ActiveStep::Continue | ActiveStep::StepOut { .. } => None,
+            ActiveStep::StepInto { stack, level, .. } => {
+                (entry && st.stack == stack && data.level <= level).then_some(StopReason::Step)
+            }
+            ActiveStep::StepOver { frame } => {
+                (entry && data.id == frame).then_some(StopReason::Step)
+            }
+            ActiveStep::Finish { stack, depth } => {
+                (st.stack == stack && st.depth <= depth).then_some(StopReason::Step)
+            }
+        });
+        if reason.is_some() || st.budget == 0 {
+            st.stopped = reason;
+            return true;
+        }
+        st.budget -= 1;
+        st.total_steps += 1;
+        false
+    }
+}
+
+impl Monitor for Watch<'_> {
+    type Data = FrameDebug;
+    const OBSERVES: bool = true;
+
+    fn enter(
+        &mut self,
+        _: &SsaProgram<'_>,
+        _: &mut Memory,
+        call: Entering<'_, FrameDebug>,
+    ) -> Result<Entered<FrameDebug>, C5Error> {
+        let id = self.stepper.next_frame_id;
+        self.stepper.next_frame_id += 1;
+        let level = call.caller.map_or(0, |(caller, func_idx)| {
+            let opaque =
+                call.callback || !self.debug.funcs.get(func_idx).is_some_and(|f| f.is_user);
+            caller.level + u32::from(opaque)
+        });
+        Ok(Entered::Frame(FrameDebug {
+            id,
+            level,
+            cur_loc: None,
+            visited: BlockVisited::with_entry(),
+            revisited: false,
+        }))
+    }
+
+    fn left(&mut self, data: &mut FrameDebug, _: i64, callers: &[Live<'_, FrameDebug>]) {
+        let st = &mut *self.stepper;
+        if let Some(
+            ActiveStep::StepInto { frame, .. }
+            | ActiveStep::StepOver { frame }
+            | ActiveStep::StepOut { frame },
+        ) = st.step
+            && frame == data.id
+        {
+            st.step = Some(match callers.first() {
+                Some(bottom) => ActiveStep::Finish {
+                    stack: bottom.data.id,
+                    depth: callers.len(),
+                },
+                None => ActiveStep::Continue,
+            });
+        }
+    }
+
+    fn resume(&mut self, stack: &Stack<'_, FrameDebug>) {
+        self.stepper.stack = stack.bottom().map_or(0, |d| d.id);
+        self.stepper.depth = stack.depth();
+    }
+
+    fn before(
+        &mut self,
+        frame: &Frame<'_>,
+        data: &mut FrameDebug,
+        v: ValueId,
+    ) -> Result<bool, C5Error> {
+        if matches!(frame.func.insts[v as usize], Inst::Phi { .. }) {
+            return Ok(false);
+        }
+        let src = frame
+            .func
+            .inst_src
+            .get(v as usize)
+            .copied()
+            .unwrap_or_default();
+        let loc = user_loc(self.debug, self.user_file_mask, frame.func_idx, src);
+        let stop = self.stops(data, frame.block_idx, loc);
+        if !stop && self.trace {
+            engine::trace(frame, v);
+        }
+        Ok(stop)
+    }
+
+    fn before_exit(&mut self, frame: &Frame<'_>, data: &mut FrameDebug) -> bool {
+        let src = frame.func.blocks[frame.block_idx].term_src;
+        let loc = user_loc(self.debug, self.user_file_mask, frame.func_idx, src);
+        self.stops(data, frame.block_idx, loc)
+    }
+
+    fn goto(&mut self, data: &mut FrameDebug, to: usize) {
+        if !data.visited.insert(to) {
+            data.revisited = true;
+        }
+    }
+}
+
+/// The instructions a pause runs to land on user code.
+const LANDING_STEPS: usize = 100_000;
 
 /// Interactive steppable debugger over the SSA VM.
 pub struct VmDebugger<H: Host> {
-    data: Vec<u8>,
-    stdio: usize,
-    entry_pc: usize,
+    launch: Launch,
+    options: RunOptions,
     host: H,
-    trace: bool,
-    args: Vec<String>,
     binding_names: Vec<String>,
-    track_pointers: bool,
-    sve_vl_bytes: usize,
-    memory_limit: u64,
-    tls_base: usize,
     ssa_funcs: Result<Vec<FunctionSsa>, C5Error>,
     ent_pc_to_idx: BTreeMap<usize, usize>,
-    init_pcs: Vec<usize>,
-    fini_pcs: Vec<usize>,
     target: Target,
     debug: VmDebugInfo,
     user_files: BTreeSet<String>,
@@ -442,18 +523,14 @@ pub struct VmDebugger<H: Host> {
     breakable_by_file: BTreeMap<u32, Vec<u32>>,
     /// Per unified `file_idx`, `(min_line, max_line)` span of each user function.
     fn_line_spans: BTreeMap<u32, Vec<(u32, u32)>>,
-    active_breakpoints: BTreeSet<(u32, u32)>,
     mem: Option<Memory>,
-    argc: i64,
-    argv_addr: i64,
-    active: StoredCoroState,
-    coros: BTreeMap<usize, StoredCoroState>,
+    argv: [i64; 2],
+    active: ParkedStack<FrameDebug>,
+    coros: BTreeMap<usize, ParkedStack<FrameDebug>>,
     phase: Phase,
-    entry_exit_code: i64,
-    active_step: Option<ActiveStep>,
-    skip_stop_once: Option<(u64, usize, usize)>,
-    next_frame_id: u64,
-    total_steps: u64,
+    /// The entry function's result.
+    status: i64,
+    stepper: Stepper,
 }
 
 #[cfg(feature = "std")]
@@ -464,122 +541,91 @@ impl VmDebugger<crate::c5::host::StdHost> {
 }
 
 impl<H: Host> VmDebugger<H> {
+    /// As [`super::Vm::with_host`].
     pub fn with_host(program: Program, host: H) -> Self {
-        #[cfg(feature = "linker")]
-        {
-            let sources = crate::c5::linker::OnDemandSources::new(
-                program.target,
-                crate::c5::compiler::CompileOptions::default(),
-            );
-            Self::linked(program, host, Some(&sources))
-        }
-        #[cfg(not(feature = "linker"))]
-        Self::linked(program, host, None)
+        Self::from_linked(Linked::with_default_sources(program, true), host)
     }
 
+    /// As [`super::Vm::with_sources`].
     #[cfg(feature = "linker")]
     pub fn with_sources(
         program: Program,
         host: H,
         sources: &crate::c5::linker::OnDemandSources,
     ) -> Self {
-        Self::linked(program, host, Some(sources))
+        Self::from_linked(Linked::new(program, Some(sources), true), host)
     }
 
-    fn linked(program: Program, host: H, sources: link::Sources<'_>) -> Self {
-        let target = program.target;
-        let linked = link::VmUnit::lift(program).and_then(|unit| {
-            let units = link::join_on_demand(unit, sources)?;
-            link::link_with_debug(units, true)
-        });
-        let (ssa_funcs, linked) = match linked {
-            Ok(mut l) => (Ok(core::mem::take(&mut l.funcs)), l),
-            Err(e) => (Err(e), link::Linked::default()),
-        };
-        let ent_pc_to_idx = match ssa_funcs.as_ref() {
-            Ok(funcs) => funcs
-                .iter()
-                .enumerate()
-                .map(|(i, f)| (f.ent_pc, i))
-                .collect(),
+    fn from_linked(linked: Linked, host: H) -> Self {
+        let ent_pc_to_idx = match linked.funcs.as_ref() {
+            Ok(funcs) => ssa::entry_index(funcs),
             Err(_) => BTreeMap::new(),
         };
-        let debug = linked.debug.unwrap_or_default();
         let mut dbg = Self {
-            data: linked.data,
-            stdio: linked.stdio,
-            entry_pc: linked.entry_pc,
+            launch: linked.launch,
+            options: RunOptions::default(),
             host,
-            trace: false,
-            args: Vec::new(),
             binding_names: linked.binding_names,
-            track_pointers: false,
-            sve_vl_bytes: ssa::SVE_DEFAULT_VL_BYTES,
-            memory_limit: ssa::MEMORY_LIMIT,
-            tls_base: linked.tls_base,
-            ssa_funcs,
+            ssa_funcs: linked.funcs,
             ent_pc_to_idx,
-            init_pcs: linked.init_pcs,
-            fini_pcs: linked.fini_pcs,
-            target,
-            debug,
+            target: linked.target,
+            debug: linked.debug.unwrap_or_default(),
             user_files: BTreeSet::new(),
             user_file_mask: Vec::new(),
             breakable_by_file: BTreeMap::new(),
             fn_line_spans: BTreeMap::new(),
-            active_breakpoints: BTreeSet::new(),
             mem: None,
-            argc: 0,
-            argv_addr: 0,
-            active: StoredCoroState {
-                frames: Vec::new(),
-                stack_base: 0,
-                stack_top: 0,
-                stack_limit: 0,
-                is_root: true,
-            },
+            argv: [0; 2],
+            active: ParkedStack::root(),
             coros: BTreeMap::new(),
             phase: Phase::NotStarted,
-            entry_exit_code: 0,
-            active_step: None,
-            skip_stop_once: None,
-            next_frame_id: 1,
-            total_steps: 0,
+            status: 0,
+            stepper: Stepper {
+                breakpoints: BTreeSet::new(),
+                step: None,
+                total_steps: 0,
+                budget: 0,
+                next_frame_id: 1,
+                stopped: None,
+                stack: 0,
+                depth: 0,
+            },
         };
         dbg.rebuild_line_index();
         dbg
     }
 
+    /// As [`super::Vm::with_trace`].
     pub fn with_trace(mut self) -> Self {
-        self.trace = true;
+        self.options.trace = true;
         self
     }
 
+    /// As [`super::Vm::with_args`].
     pub fn with_args<I, S>(mut self, args: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.args = args.into_iter().map(Into::into).collect();
+        self.options.set_args(args);
         self
     }
 
+    /// As [`super::Vm::with_pointer_tracking`].
     pub fn with_pointer_tracking(mut self) -> Self {
-        self.track_pointers = true;
+        self.options.track_pointers = true;
         self
     }
 
+    /// As [`super::Vm::with_memory_limit`].
     pub fn with_memory_limit(mut self, bytes: u64) -> Self {
-        self.memory_limit = bytes;
+        self.options.memory_limit = bytes;
         self
     }
 
+    /// As [`super::Vm::with_sve_vector_bits`].
     pub fn with_sve_vector_bits(mut self, bits: usize) -> Self {
-        assert!(
-            bits.is_multiple_of(128) && (128..=2048).contains(&bits),
-            "SVE vector length {bits}"
-        );
-        self.sve_vl_bytes = bits / 8;
+        self.options.set_sve_vector_bits(bits);
         self
     }
 
@@ -603,7 +649,7 @@ impl<H: Host> VmDebugger<H> {
     }
 
     pub fn total_steps(&self) -> u64 {
-        self.total_steps
+        self.stepper.total_steps
     }
 
     pub fn is_finished(&self) -> bool {
@@ -615,14 +661,6 @@ impl<H: Host> VmDebugger<H> {
             .get(file_idx as usize)
             .copied()
             .unwrap_or(false)
-    }
-
-    fn is_user_loc(&self, func_idx: usize, src: InstSrc) -> bool {
-        if src.line == 0 {
-            return false;
-        }
-        let is_user_fn = self.debug.funcs.get(func_idx).is_some_and(|f| f.is_user);
-        is_user_fn && self.is_user_file_idx(src.file)
     }
 
     fn rebuild_line_index(&mut self) {
@@ -717,12 +755,12 @@ impl<H: Host> VmDebugger<H> {
 
     /// Replace the active breakpoint set and return resolution status for each entry.
     pub fn set_breakpoints(&mut self, bps: &[(String, u32)]) -> Vec<ResolvedBreakpoint> {
-        self.active_breakpoints.clear();
+        self.stepper.breakpoints.clear();
         let mut out = Vec::with_capacity(bps.len());
         for (file, req_line) in bps {
             let resolved = self.resolve_breakpoint(file, *req_line);
             if let Some((fidx, line)) = resolved {
-                self.active_breakpoints.insert((fidx, line));
+                self.stepper.breakpoints.insert((fidx, line));
                 out.push(ResolvedBreakpoint {
                     file: file.clone(),
                     requested_line: *req_line,
@@ -774,40 +812,24 @@ impl<H: Host> VmDebugger<H> {
         SourceLoc { file, line: loc.1 }
     }
 
-    fn inst_source_loc(&self, func_idx: usize, v: ValueId) -> Option<(u32, u32)> {
-        let funcs = self.ssa_funcs.as_ref().ok()?;
-        let src = funcs.get(func_idx)?.inst_src.get(v as usize).copied()?;
-        (src.line > 0).then_some((src.file, src.line))
-    }
-
+    /// Where frame `cf` is: the top frame at its next instruction or
+    /// terminator, a caller at its call.
     fn frame_current_loc(&self, cf: &StoredFrame, is_top: bool) -> Option<(u32, u32)> {
-        if is_top {
-            if let Ok(funcs) = self.ssa_funcs.as_ref()
-                && let Some(f) = funcs.get(cf.func_idx)
-                && let Some(b) = f.blocks.get(cf.block_idx)
-            {
-                let block_len = (b.inst_range.end - b.inst_range.start) as usize;
-                if cf.inst_pos < block_len {
-                    let v = b.inst_range.start + cf.inst_pos as u32;
-                    if let Some(loc) = self.inst_source_loc(cf.func_idx, v) {
-                        return Some(loc);
-                    }
-                } else {
-                    if b.term_src.line > 0 {
-                        return Some((b.term_src.file, b.term_src.line));
-                    }
-                    if block_len > 0 {
-                        let v = b.inst_range.end - 1;
-                        if let Some(loc) = self.inst_source_loc(cf.func_idx, v) {
-                            return Some(loc);
-                        }
-                    }
+        let func = self.ssa_funcs.as_ref().ok()?.get(cf.func_idx)?;
+        let at = |v: ValueId| func.inst_src.get(v as usize).filter(|s| s.line > 0);
+        let src = if is_top {
+            func.blocks.get(cf.block_idx).and_then(|b| {
+                let (start, end) = (b.inst_range.start, b.inst_range.end);
+                match start + cf.cursor.pos as u32 {
+                    v if v < end => at(v),
+                    _ if b.term_src.line > 0 => Some(&b.term_src),
+                    _ => (end > start).then(|| at(end - 1)).flatten(),
                 }
-            }
-            cf.cur_loc
+            })
         } else {
-            cf.call_loc.or(cf.cur_loc)
-        }
+            cf.call_site(func).and_then(at)
+        };
+        src.map(|s| (s.file, s.line)).or(cf.data.cur_loc)
     }
 
     fn current_location(&self) -> Option<SourceLoc> {
@@ -816,224 +838,130 @@ impl<H: Host> VmDebugger<H> {
         Some(self.loc_to_source(loc))
     }
 
-    fn active_root_frame_id(&self) -> Option<u64> {
-        self.active.frames.first().map(|f| f.frame_id)
+    fn paused(&self, reason: StopReason) -> DebugStop {
+        DebugStop::Paused {
+            reason,
+            location: self.current_location(),
+            steps: self.stepper.total_steps,
+        }
     }
 
     fn terminal_stop(&self) -> Option<DebugStop> {
         match &self.phase {
             Phase::Exited(code) => Some(DebugStop::Exited {
                 code: *code,
-                steps: self.total_steps,
+                steps: self.stepper.total_steps,
             }),
             Phase::Faulted(err) => Some(DebugStop::Faulted {
                 error: err.clone(),
                 location: self.current_location(),
-                steps: self.total_steps,
+                steps: self.stepper.total_steps,
             }),
             _ => None,
         }
     }
 
+    /// Load the program and enter its first phase. A program that cannot be
+    /// loaded is an error, as [`super::Vm::run`] reports it; a first frame
+    /// that cannot be entered faults the run.
     fn ensure_started(&mut self) -> Result<(), C5Error> {
-        if !matches!(self.phase, Phase::NotStarted) {
+        if self.phase != Phase::NotStarted {
             return Ok(());
         }
         let funcs = self.ssa_funcs.as_ref().map_err(|e| e.clone())?;
         if funcs.is_empty() {
             return Err(C5Error::Runtime("empty program".to_string()));
         }
-        let too_large = funcs.len() >= ssa::CODE_POSITION_FIELD
-            || funcs.iter().any(|f| {
-                f.blocks.len() >= ssa::CODE_POSITION_FIELD
-                    || f.blocks
-                        .iter()
-                        .any(|b| b.inst_range.len() >= ssa::CODE_POSITION_FIELD)
-            });
-        if too_large {
-            return Err(C5Error::Runtime(
-                "vm_ssa: the program has more functions, blocks or instructions in a block \
-                 than a code position encodes"
-                    .to_string(),
-            ));
-        }
-        let (data_with_argv, argc, argv_addr) = ssa::stage_argv(&self.data, &self.args);
-        let mut mem = Memory::try_new_with_limit(
-            &data_with_argv,
-            self.stdio,
-            self.target,
-            self.memory_limit,
-        )?
-        .with_track_pointers(self.track_pointers);
-        mem.sve_vl_bytes = self.sve_vl_bytes;
-        self.argc = argc;
-        self.argv_addr = argv_addr;
-        self.active.stack_base = mem.stack_base;
-        self.active.stack_top = mem.stack_top;
-        self.active.stack_limit = mem.stack_limit;
-        self.active.is_root = true;
-        self.mem = Some(mem);
-
-        if !self.init_pcs.is_empty() {
-            self.phase = Phase::Init(0);
-            let pc = self.init_pcs[0];
-            self.push_root_pc(pc, &[])?;
-        } else {
-            self.enter_main()?;
-        }
-        Ok(())
-    }
-
-    fn push_root_pc(&mut self, pc: usize, args: &[i64]) -> Result<(), C5Error> {
-        let funcs = self.ssa_funcs.as_ref().map_err(|e| e.clone())?;
-        let prog = SsaProgram::with_index(funcs, &self.ent_pc_to_idx, self.target)
+        let prog = SsaProgram::new(funcs, &self.ent_pc_to_idx, self.target)
             .with_bindings(&self.binding_names)
-            .with_tls_base(self.tls_base)
-            .with_trace(self.trace);
-        let idx = prog
-            .lookup(pc)
-            .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: no function at ent_pc {pc}")))?;
-        let mem = self.mem.as_mut().expect("memory initialized");
-        let frame = ssa::enter_frame(&prog, mem, CallLink::entry(idx), args, &[], Vec::new())?;
-        let fid = self.next_frame_id;
-        self.next_frame_id += 1;
-        self.active.frames.push(StoredFrame::from_frame(fid, frame));
+            .with_tls_base(self.launch.tls_base);
+        let (mem, argv) = engine::load(&prog, &self.launch, &self.options, self.target)?;
+        self.mem = Some(mem);
+        self.argv = argv;
+        self.enter_phase(Phase::NotStarted.next(&self.launch, 0));
         Ok(())
     }
 
-    fn enter_main(&mut self) -> Result<(), C5Error> {
-        let funcs = self.ssa_funcs.as_ref().map_err(|e| e.clone())?;
-        let entry = self
-            .ent_pc_to_idx
-            .get(&self.entry_pc)
-            .copied()
-            .ok_or_else(|| {
-                C5Error::Runtime(format!(
-                    "vm_ssa: run_program: no function at ent_pc {}",
-                    self.entry_pc
-                ))
-            })?;
-        let entry_args: [i64; 2] = [self.argc, self.argv_addr];
-        let slice: &[i64] = if funcs[entry].n_params == 0 {
-            &[]
-        } else {
-            &entry_args
+    /// Run `f` on the machine over the debugger's memory and stacks.
+    fn with_machine<R>(
+        &mut self,
+        f: impl FnOnce(&mut Machine<'_, '_, H, FrameDebug>, &mut Watch<'_>) -> R,
+    ) -> R {
+        let funcs = self.ssa_funcs.as_deref().unwrap_or(&[]);
+        let prog = SsaProgram::new(funcs, &self.ent_pc_to_idx, self.target)
+            .with_bindings(&self.binding_names)
+            .with_tls_base(self.launch.tls_base);
+        let mut active = core::mem::replace(&mut self.active, ParkedStack::root()).attach(funcs);
+        let mut coros: BTreeMap<_, _> = (core::mem::take(&mut self.coros).into_iter())
+            .map(|(ctx, stack)| (ctx, stack.attach(funcs)))
+            .collect();
+        let mut machine = Machine {
+            prog: &prog,
+            mem: self.mem.as_mut().expect("a started run has memory"),
+            host: &mut self.host,
+            active: &mut active,
+            coros: &mut coros,
         };
-        self.phase = Phase::Entry;
-        self.push_root_pc(self.entry_pc, slice)
+        let mut watch = Watch {
+            stepper: &mut self.stepper,
+            debug: &self.debug,
+            user_file_mask: &self.user_file_mask,
+            trace: self.options.trace,
+        };
+        let out = f(&mut machine, &mut watch);
+        self.active = active.park();
+        self.coros = (coros.into_iter())
+            .map(|(ctx, stack)| (ctx, stack.park()))
+            .collect();
+        out
+    }
+
+    /// Enter the bottom frame of `phase`; the stop when the run ends there.
+    fn enter_phase(&mut self, phase: Phase) -> Option<DebugStop> {
+        self.phase = phase;
+        let funcs = self.ssa_funcs.as_deref().unwrap_or(&[]);
+        let prog = SsaProgram::new(funcs, &self.ent_pc_to_idx, self.target);
+        let root = (self.phase.root(&prog, &self.launch, &self.argv))
+            .map(|root| root.map(|(func_idx, args)| (func_idx, args.to_vec())));
+        let entered = root.map(|root| {
+            let (func_idx, args) = root?;
+            self.with_machine(|m, w| m.push_root(w, func_idx, &args, Vec::new()))
+        });
+        match entered {
+            Some(Ok(())) => None,
+            Some(Err(e)) => Some(self.handle_runtime_error(e)),
+            None => {
+                self.stepper.step = None;
+                self.terminal_stop()
+            }
+        }
     }
 
     /// Start or continue execution according to `mode`, executing at most
-    /// `max_steps` SSA instructions before yielding.
+    /// `max_steps` SSA instructions before yielding. A session not started
+    /// yet starts paused at its first user line for every mode but
+    /// [`StepMode::Continue`].
     pub fn resume(&mut self, mode: StepMode, max_steps: usize) -> Result<DebugStop, C5Error> {
+        let fresh = self.phase == Phase::NotStarted;
         self.ensure_started()?;
         if let Some(stop) = self.terminal_stop() {
             return Ok(stop);
         }
-        let depth = self.active.frames.len();
-        let root_frame_id = self.active_root_frame_id().unwrap_or(0);
-        let step = match mode {
-            StepMode::StartPaused => ActiveStep::StartPaused,
-            StepMode::Continue => ActiveStep::Continue,
-            StepMode::StepOver => ActiveStep::StepOver {
-                start_depth: depth,
-                root_frame_id,
+        let stack = self.active.frames.first().map_or(0, |f| f.data.id);
+        let top = self.active.frames.last().map(|f| (f.data.id, f.data.level));
+        self.stepper.step = Some(match (mode, top) {
+            (StepMode::Continue, _) => ActiveStep::Continue,
+            (StepMode::StartPaused, _) | (_, None) => ActiveStep::StartPaused,
+            _ if fresh => ActiveStep::StartPaused,
+            (StepMode::StepInto, Some((frame, level))) => ActiveStep::StepInto {
+                frame,
+                stack,
+                level,
             },
-            StepMode::StepInto => ActiveStep::StepInto,
-            StepMode::StepOut => ActiveStep::StepOut {
-                start_depth: depth,
-                root_frame_id,
-                returned: false,
-            },
-        };
-        if !matches!(mode, StepMode::StartPaused)
-            && let Some(top) = self.active.frames.last()
-            && top.cur_loc.is_some()
-        {
-            self.skip_stop_once = Some((top.frame_id, top.block_idx, top.inst_pos));
-        }
-        self.active_step = Some(step);
+            (StepMode::StepOver, Some((frame, _))) => ActiveStep::StepOver { frame },
+            (StepMode::StepOut, Some((frame, _))) => ActiveStep::StepOut { frame },
+        });
         self.resume_slice(max_steps)
-    }
-
-    fn eval_stop_reason(
-        &self,
-        active_step: ActiveStep,
-        loc: (u32, u32),
-        at_line_entry: bool,
-        force_step_out_stop: bool,
-    ) -> Option<StopReason> {
-        let depth = self.active.frames.len();
-        let cur_root = self.active_root_frame_id();
-        if at_line_entry {
-            match active_step {
-                ActiveStep::StartPaused => return Some(StopReason::Entry),
-                _ if self.active_breakpoints.contains(&loc) => {
-                    return Some(StopReason::Breakpoint);
-                }
-                ActiveStep::Continue => return None,
-                ActiveStep::StepInto => return Some(StopReason::Step),
-                ActiveStep::StepOver {
-                    start_depth,
-                    root_frame_id,
-                } if depth <= start_depth && cur_root == Some(root_frame_id) => {
-                    return Some(StopReason::Step);
-                }
-                ActiveStep::StepOut {
-                    start_depth,
-                    root_frame_id,
-                    ..
-                } if depth < start_depth && cur_root == Some(root_frame_id) => {
-                    return Some(StopReason::Step);
-                }
-                ActiveStep::StepOver { .. } | ActiveStep::StepOut { .. } => return None,
-            }
-        }
-        if force_step_out_stop
-            && let ActiveStep::StepOut {
-                start_depth,
-                root_frame_id,
-                returned: true,
-            } = active_step
-            && depth < start_depth
-            && cur_root == Some(root_frame_id)
-        {
-            return Some(StopReason::Step);
-        }
-        None
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn check_stop_at_loc(
-        &mut self,
-        active_step: ActiveStep,
-        fid: u64,
-        bidx: usize,
-        ipos: usize,
-        loc: (u32, u32),
-        allow_line_entry: bool,
-        force_step_out: bool,
-    ) -> Option<DebugStop> {
-        if self.skip_stop_once == Some((fid, bidx, ipos)) {
-            self.skip_stop_once = None;
-            return None;
-        }
-        let cf = self.active.frames.last_mut().expect("non-empty frames");
-        let at_line_entry = if allow_line_entry && (cf.cur_loc != Some(loc) || cf.revisited_block) {
-            cf.cur_loc = Some(loc);
-            cf.visited_blocks.reset(bidx);
-            cf.revisited_block = false;
-            true
-        } else {
-            false
-        };
-        let reason = self.eval_stop_reason(active_step, loc, at_line_entry, force_step_out)?;
-        self.active_step = None;
-        Some(DebugStop::Paused {
-            reason,
-            location: Some(self.loc_to_source(loc)),
-            steps: self.total_steps,
-        })
     }
 
     /// Continue a previously yielded debug operation for up to `max_steps` instructions.
@@ -1041,503 +969,89 @@ impl<H: Host> VmDebugger<H> {
         if let Some(stop) = self.terminal_stop() {
             return Ok(stop);
         }
-        if matches!(self.phase, Phase::NotStarted) {
+        if self.phase == Phase::NotStarted {
             return self.resume(StepMode::StartPaused, max_steps);
         }
-        if self.active_step.is_none() {
-            return Ok(DebugStop::Paused {
-                reason: StopReason::Pause,
-                location: self.current_location(),
-                steps: self.total_steps,
-            });
+        if self.stepper.step.is_none() {
+            return Ok(self.paused(StopReason::Pause));
         }
-
-        let budget = max_steps.max(1);
-        let mut slice_steps: usize = 0;
-        let mut phi_updates: Vec<(u32, i64, bool)> = Vec::new();
-
+        self.stepper.budget = max_steps.max(1) as u64;
         loop {
-            if self.active.frames.is_empty() {
-                match self.advance_root_phase()? {
-                    Some(stop) => {
-                        self.active_step = None;
+            match self.with_machine(|m, w| m.run(w)) {
+                Ok(Outcome::Stopped) => {
+                    let Some(reason) = self.stepper.stopped.take() else {
+                        return Ok(DebugStop::Yielded {
+                            steps: self.stepper.total_steps,
+                        });
+                    };
+                    self.stepper.step = None;
+                    self.enter_reported_line();
+                    return Ok(self.paused(reason));
+                }
+                Ok(Outcome::Returned(r)) => {
+                    if self.phase == Phase::Entry {
+                        self.status = r;
+                    }
+                    let next = self.phase.next(&self.launch, self.status);
+                    if let Some(stop) = self.enter_phase(next) {
                         return Ok(stop);
                     }
-                    None => continue,
                 }
-            }
-            if slice_steps >= budget {
-                return Ok(DebugStop::Yielded {
-                    steps: self.total_steps,
-                });
-            }
-
-            let active_step = self.active_step.expect("active step");
-
-            // Evaluate leading phis once per block entry.
-            let (block_len, term, term_src, func_idx, fid, bidx) = {
-                let funcs = self.ssa_funcs.as_ref().expect("started");
-                let cf = self.active.frames.last_mut().expect("non-empty frames");
-                let func = &funcs[cf.func_idx];
-                let block = &func.blocks[cf.block_idx];
-                let block_range = block.inst_range.clone();
-                if !cf.phis_done {
-                    if let Some(pred) = cf.prev_block {
-                        let mem = self.mem.as_ref().expect("memory initialized");
-                        let mut frame = cf.take_frame(func);
-                        ssa::eval_phis(
-                            &mut frame,
-                            mem,
-                            pred,
-                            block_range.clone(),
-                            &mut phi_updates,
-                        );
-                        cf.put_frame(frame);
-                    }
-                    cf.phis_done = true;
-                }
-                let block_len = (block_range.end - block_range.start) as usize;
-                if cf.inst_pos < block_len {
-                    let v = block_range.start + cf.inst_pos as u32;
-                    if matches!(func.insts[v as usize], Inst::Phi { .. }) {
-                        cf.inst_pos += 1;
-                        continue;
-                    }
-                    let src = func.inst_src.get(v as usize).copied().unwrap_or_default();
-                    let is_call = matches!(
-                        func.insts[v as usize],
-                        Inst::Call { .. } | Inst::CallIndirect { .. }
-                    );
-                    let func_idx = cf.func_idx;
-                    let fid = cf.frame_id;
-                    let bidx = cf.block_idx;
-                    let ipos = cf.inst_pos;
-                    if self.is_user_loc(func_idx, src)
-                        && let Some(stop) = self.check_stop_at_loc(
-                            active_step,
-                            fid,
-                            bidx,
-                            ipos,
-                            (src.file, src.line),
-                            true,
-                            is_call,
-                        )
-                    {
-                        return Ok(stop);
-                    }
-                    // Execute one SSA instruction.
-                    let step_outcome = self.exec_one_inst(v);
-                    slice_steps += 1;
-                    self.total_steps += 1;
-                    if let Err(e) = step_outcome {
-                        return Ok(self.handle_runtime_error(e));
-                    }
-                    continue;
-                }
-                (
-                    block_len,
-                    block.terminator,
-                    block.term_src,
-                    cf.func_idx,
-                    cf.frame_id,
-                    cf.block_idx,
-                )
-            };
-
-            // Check terminator-only lines and mid-line StepOut before returning.
-            let is_return = matches!(term, Terminator::Return(_));
-            let has_own_term_loc = self.is_user_loc(func_idx, term_src);
-            let term_loc = if has_own_term_loc {
-                Some((term_src.file, term_src.line))
-            } else if is_return {
-                self.active
-                    .frames
-                    .last()
-                    .and_then(|cf| cf.cur_loc)
-                    .filter(|&(file, line)| {
-                        self.is_user_loc(
-                            func_idx,
-                            InstSrc {
-                                file,
-                                line,
-                                offset: 0,
-                            },
-                        )
-                    })
-            } else {
-                None
-            };
-            if let Some(loc) = term_loc
-                && let Some(stop) = self.check_stop_at_loc(
-                    active_step,
-                    fid,
-                    bidx,
-                    block_len,
-                    loc,
-                    has_own_term_loc,
-                    is_return,
-                )
-            {
-                return Ok(stop);
-            }
-
-            // End of block: evaluate terminator.
-            let branch_res = {
-                let funcs = self.ssa_funcs.as_ref().expect("started");
-                let cf = self.active.frames.last_mut().expect("non-empty frames");
-                let func = &funcs[cf.func_idx];
-                let mem = self.mem.as_mut().expect("memory initialized");
-                let frame = cf.take_frame(func);
-                let res = ssa::branch(&frame, mem, term);
-                cf.put_frame(frame);
-                res
-            };
-            slice_steps += 1;
-            self.total_steps += 1;
-            match branch_res {
                 Err(e) => return Ok(self.handle_runtime_error(e)),
-                Ok(Flow::Goto(next_b)) => {
-                    let cf = self.active.frames.last_mut().expect("non-empty frames");
-                    if !cf.visited_blocks.insert(next_b) {
-                        cf.revisited_block = true;
-                    }
-                    cf.prev_block = Some(cf.block_idx as u32);
-                    cf.block_idx = next_b;
-                    cf.inst_pos = 0;
-                    cf.phis_done = false;
-                }
-                Ok(Flow::Return(r)) => {
-                    let sb = self.active.frames.last().expect("non-empty").stack_base;
-                    self.mem.as_mut().expect("memory").release_frame(sb);
-                    self.active.frames.pop();
-                    if self.active.frames.is_empty() {
-                        if !self.active.is_root {
-                            return Ok(self.handle_runtime_error(C5Error::Runtime(
-                                "vm_ssa: coroutine returned past its bottom frame".to_string(),
-                            )));
-                        }
-                        if matches!(self.phase, Phase::Entry) {
-                            self.entry_exit_code = r;
-                        }
-                    } else {
-                        let depth_after = self.active.frames.len();
-                        let cur_root = self.active_root_frame_id();
-                        if let Some(ActiveStep::StepOut {
-                            start_depth,
-                            root_frame_id,
-                            returned,
-                        }) = self.active_step.as_mut()
-                            && depth_after < *start_depth
-                            && cur_root == Some(*root_frame_id)
-                        {
-                            *returned = true;
-                        }
-                        let caller = self.active.frames.last_mut().expect("caller");
-                        if let Some((call_v, copies, ret_agg, ret_slot)) =
-                            caller.pending_call.take()
-                        {
-                            let funcs = self.ssa_funcs.as_ref().expect("started");
-                            let func = &funcs[caller.func_idx];
-                            let mem = self.mem.as_mut().expect("memory");
-                            mem.release_frame(copies);
-                            let frame = caller.take_frame(func);
-                            let fin = ssa::finish_agg_return(&frame, mem, ret_agg, ret_slot, r);
-                            caller.put_frame(frame);
-                            match fin {
-                                Ok(val) => caller.regs[call_v as usize] = val,
-                                Err(e) => return Ok(self.handle_runtime_error(e)),
-                            }
-                        }
-                    }
-                }
             }
         }
     }
 
-    /// Pause a yielded run, stepping briefly to land on a user source line if possible.
-    /// Calling `pause_now` while already paused is a no-op.
+    /// The top frame is on the line a stop reports, so the next step leaves
+    /// it rather than stopping on it again.
+    fn enter_reported_line(&mut self) {
+        let loc = (self.active.frames.last()).and_then(|top| self.frame_current_loc(top, true));
+        if let (Some(loc), Some(top)) = (loc, self.active.frames.last_mut())
+            && top.data.cur_loc != Some(loc)
+        {
+            top.data.cur_loc = Some(loc);
+            top.data.visited.reset(top.block_idx);
+            top.data.revisited = false;
+        }
+    }
+
+    /// Pause the run at the next boundary in user code, within
+    /// [`LANDING_STEPS`] instructions, else where it is. A session not
+    /// started yet starts paused as [`StepMode::StartPaused`] starts it; a
+    /// paused one stays where it is.
     pub fn pause_now(&mut self) -> Result<DebugStop, C5Error> {
         if let Some(stop) = self.terminal_stop() {
             return Ok(stop);
         }
-        if matches!(self.phase, Phase::NotStarted) {
-            return self.resume(StepMode::StartPaused, 100_000);
-        }
-        if self.active_step.is_none() {
-            return Ok(DebugStop::Paused {
-                reason: StopReason::Pause,
-                location: self.current_location(),
-                steps: self.total_steps,
-            });
-        }
-        self.active_step = Some(ActiveStep::StepInto);
-        self.skip_stop_once = None;
-        let stop = self.resume_slice(4096)?;
-        match stop {
-            DebugStop::Paused {
-                reason: StopReason::Breakpoint,
-                location,
-                steps,
-            } => Ok(DebugStop::Paused {
-                reason: StopReason::Breakpoint,
-                location,
-                steps,
-            }),
-            DebugStop::Paused {
-                location, steps, ..
-            } => Ok(DebugStop::Paused {
-                reason: StopReason::Pause,
-                location,
-                steps,
-            }),
-            DebugStop::Yielded { steps } => {
-                self.active_step = None;
-                Ok(DebugStop::Paused {
-                    reason: StopReason::Pause,
-                    location: self.current_location(),
-                    steps,
-                })
+        let stop = if self.phase == Phase::NotStarted {
+            self.resume(StepMode::StartPaused, LANDING_STEPS)?
+        } else if self.stepper.step.is_none() {
+            return Ok(self.paused(StopReason::Pause));
+        } else {
+            self.stepper.step = Some(ActiveStep::Land);
+            self.resume_slice(LANDING_STEPS)?
+        };
+        Ok(match stop {
+            DebugStop::Yielded { .. } => {
+                self.stepper.step = None;
+                self.enter_reported_line();
+                self.paused(StopReason::Pause)
             }
-            other => Ok(other),
-        }
+            stop => stop,
+        })
     }
 
-    fn advance_root_phase(&mut self) -> Result<Option<DebugStop>, C5Error> {
-        if let Some(stop) = self.terminal_stop() {
-            return Ok(Some(stop));
-        }
-        match self.phase.clone() {
-            Phase::Init(i) => {
-                let next = i + 1;
-                if next < self.init_pcs.len() {
-                    self.phase = Phase::Init(next);
-                    let pc = self.init_pcs[next];
-                    self.push_root_pc(pc, &[])?;
-                } else {
-                    self.enter_main()?;
-                }
-                Ok(None)
-            }
-            Phase::Entry => {
-                if !self.fini_pcs.is_empty() {
-                    let last = self.fini_pcs.len() - 1;
-                    self.phase = Phase::Fini(last);
-                    let pc = self.fini_pcs[last];
-                    self.push_root_pc(pc, &[])?;
-                    Ok(None)
-                } else {
-                    let code = self.entry_exit_code;
-                    self.phase = Phase::Exited(code);
-                    Ok(Some(DebugStop::Exited {
-                        code,
-                        steps: self.total_steps,
-                    }))
-                }
-            }
-            Phase::Fini(i) => {
-                if i > 0 {
-                    let next = i - 1;
-                    self.phase = Phase::Fini(next);
-                    let pc = self.fini_pcs[next];
-                    self.push_root_pc(pc, &[])?;
-                    Ok(None)
-                } else {
-                    let code = self.entry_exit_code;
-                    self.phase = Phase::Exited(code);
-                    Ok(Some(DebugStop::Exited {
-                        code,
-                        steps: self.total_steps,
-                    }))
-                }
-            }
-            Phase::Exited(_) | Phase::Faulted(_) | Phase::NotStarted => Ok(None),
-        }
-    }
-
+    /// The stop an error ends the run with: the exit an `exit()` makes, or
+    /// a fault that keeps the frames for inspection.
     fn handle_runtime_error(&mut self, e: C5Error) -> DebugStop {
-        self.active_step = None;
+        self.stepper.step = None;
         if let Some(code) = ssa::exit_status_of(&e) {
             self.active.frames.clear();
             self.phase = Phase::Exited(code);
-            return DebugStop::Exited {
-                code,
-                steps: self.total_steps,
-            };
+        } else {
+            self.phase = Phase::Faulted(e.to_string());
         }
-        let msg = e.to_string();
-        self.phase = Phase::Faulted(msg.clone());
-        DebugStop::Faulted {
-            error: msg,
-            location: self.current_location(),
-            steps: self.total_steps,
-        }
-    }
-
-    fn exec_one_inst(&mut self, v: ValueId) -> Result<(), C5Error> {
-        let funcs = self.ssa_funcs.as_ref().expect("started");
-        let prog = SsaProgram::with_index(funcs, &self.ent_pc_to_idx, self.target)
-            .with_bindings(&self.binding_names)
-            .with_tls_base(self.tls_base)
-            .with_trace(self.trace);
-        let mem = self.mem.as_mut().expect("memory");
-        let cf = self.active.frames.last_mut().expect("frame");
-        let func = &funcs[cf.func_idx];
-        let call_src = func
-            .inst_src
-            .get(v as usize)
-            .copied()
-            .filter(|s| s.line > 0)
-            .map(|s| (s.file, s.line));
-
-        #[cfg(feature = "std")]
-        if self.trace {
-            let inst = &func.insts[v as usize];
-            std::eprintln!("{} b{} v{v} {inst:?}", func.name, cf.block_idx);
-        }
-
-        match &func.insts[v as usize] {
-            Inst::Call {
-                target_pc, call, ..
-            } => {
-                let callee = prog.lookup(*target_pc).ok_or_else(|| {
-                    C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}"))
-                })?;
-                let next = prepare_and_enter_call(&prog, mem, cf, callee, v, call, call_src)?;
-                let fid = self.next_frame_id;
-                self.next_frame_id += 1;
-                self.active.frames.push(StoredFrame::from_frame(fid, next));
-                Ok(())
-            }
-            Inst::CallIndirect { target, call, .. } => {
-                let raw = cf.regs[*target as usize];
-                if raw & ssa::IMPORT_ADDR_TAG != 0 {
-                    let name = prog.binding_name(raw & !ssa::IMPORT_ADDR_TAG)?;
-                    let lib_call = LibraryCall {
-                        name,
-                        ret_agg: call.ret_agg,
-                        ret_slot_local: call.ret_slot_local,
-                    };
-                    let frame = cf.take_frame(func);
-                    let res = ssa::call_library(
-                        &prog,
-                        mem,
-                        &mut self.host,
-                        &frame,
-                        v,
-                        lib_call,
-                        &call.args,
-                    );
-                    cf.put_frame(frame);
-                    cf.regs[v as usize] = res?;
-                    cf.inst_pos += 1;
-                    return Ok(());
-                }
-                let callee = ssa::function_at(&prog, raw)?;
-                let next = prepare_and_enter_call(&prog, mem, cf, callee, v, call, call_src)?;
-                let fid = self.next_frame_id;
-                self.next_frame_id += 1;
-                self.active.frames.push(StoredFrame::from_frame(fid, next));
-                Ok(())
-            }
-            Inst::Intrinsic { kind, args }
-                if *kind == crate::c5::op::Intrinsic::CoroInit as i64 =>
-            {
-                if args.len() != 4 {
-                    return Err(C5Error::Runtime(
-                        "vm_ssa: CoroInit expects 4 args".to_string(),
-                    ));
-                }
-                let ctx_ptr = host_index(cf.regs[args[0] as usize]);
-                if ctx_ptr == 0 {
-                    return Err(C5Error::Runtime(
-                        "vm_ssa: CoroInit null context pointer".to_string(),
-                    ));
-                }
-                let entry_raw = cf.regs[args[1] as usize];
-                let work_size = host_index(cf.regs[args[3] as usize]).max(65_536);
-                let callee = ssa::function_at(&prog, entry_raw)?;
-                let (sbase, slimit) = match self.coros.remove(&ctx_ptr) {
-                    Some(old) if old.stack_limit - old.stack_base >= work_size => {
-                        (old.stack_base, old.stack_limit)
-                    }
-                    _ => {
-                        let base = mem.heap_alloc(work_size as u64);
-                        if base == 0 {
-                            return Err(C5Error::Runtime(
-                                "vm_ssa: CoroInit out of heap memory for stack".to_string(),
-                            ));
-                        }
-                        (base, base + work_size)
-                    }
-                };
-                let saved = (mem.stack_base, mem.stack_top, mem.stack_limit);
-                mem.stack_base = sbase;
-                mem.stack_top = sbase;
-                mem.stack_limit = slimit;
-                let init_frame =
-                    ssa::enter_frame(&prog, mem, CallLink::entry(callee), &[], &[], Vec::new());
-                let new_top = mem.stack_top;
-                (mem.stack_base, mem.stack_top, mem.stack_limit) = saved;
-                let init_frame = init_frame?;
-                cf.inst_pos += 1;
-                let fid = self.next_frame_id;
-                self.next_frame_id += 1;
-                self.coros.insert(
-                    ctx_ptr,
-                    StoredCoroState {
-                        frames: vec![StoredFrame::from_frame(fid, init_frame)],
-                        stack_base: sbase,
-                        stack_top: new_top,
-                        stack_limit: slimit,
-                        is_root: false,
-                    },
-                );
-                Ok(())
-            }
-            Inst::Intrinsic { kind, args }
-                if *kind == crate::c5::op::Intrinsic::CoroSwitch as i64 =>
-            {
-                if args.len() != 2 {
-                    return Err(C5Error::Runtime(
-                        "vm_ssa: CoroSwitch expects 2 args".to_string(),
-                    ));
-                }
-                let from_ctx = host_index(cf.regs[args[0] as usize]);
-                let to_ctx = host_index(cf.regs[args[1] as usize]);
-                if from_ctx == 0 || to_ctx == 0 {
-                    return Err(C5Error::Runtime(
-                        "vm_ssa: CoroSwitch null context pointer".to_string(),
-                    ));
-                }
-                if from_ctx != to_ctx {
-                    let next = self.coros.remove(&to_ctx).ok_or_else(|| {
-                        C5Error::Runtime(format!(
-                            "vm_ssa: CoroSwitch target 0x{to_ctx:x} is not an initialized coroutine"
-                        ))
-                    })?;
-                    cf.inst_pos += 1;
-                    self.active.stack_base = mem.stack_base;
-                    self.active.stack_top = mem.stack_top;
-                    self.active.stack_limit = mem.stack_limit;
-                    let prev = core::mem::replace(&mut self.active, next);
-                    self.coros.insert(from_ctx, prev);
-                    mem.stack_base = self.active.stack_base;
-                    mem.stack_top = self.active.stack_top;
-                    mem.stack_limit = self.active.stack_limit;
-                } else {
-                    cf.inst_pos += 1;
-                }
-                Ok(())
-            }
-            _ => {
-                let mut frame = cf.take_frame(func);
-                let res = ssa::run_inst(&prog, mem, &mut self.host, &mut frame, v);
-                cf.put_frame(frame);
-                res?;
-                cf.inst_pos += 1;
-                Ok(())
-            }
-        }
+        self.terminal_stop().expect("the run ended")
     }
 
     fn build_stack_frame_info(
@@ -1567,7 +1081,7 @@ impl<H: Host> VmDebugger<H> {
             func.name.clone()
         };
         StackFrameInfo {
-            id: cf.frame_id,
+            id: cf.data.id,
             index,
             function: name,
             file,
@@ -2762,39 +2276,6 @@ impl<H: Host> VmDebugger<H> {
             },
         }
     }
-}
-
-fn prepare_and_enter_call<'a>(
-    prog: &SsaProgram<'a>,
-    mem: &mut Memory,
-    cf: &mut StoredFrame,
-    callee: usize,
-    v: ValueId,
-    call: &CallOperands,
-    call_src: Option<(u32, u32)>,
-) -> Result<Frame<'a>, C5Error> {
-    let func = &prog.funcs[cf.func_idx];
-    let frame = cf.take_frame(func);
-    let setup = (|| -> Result<(Vec<i64>, usize, CallLink), C5Error> {
-        let mut arg_vals =
-            ssa::collect_call_args(&frame, mem, &call.args, &call.arg_aggs, call.fixed_args)?;
-        let copies = ssa::pass_sve_args(&frame, mem, &call.args, &mut arg_vals)?;
-        let link = frame.link_to(callee, v);
-        Ok((arg_vals, copies, link))
-    })();
-    cf.put_frame(frame);
-    let (arg_vals, copies, link) = setup?;
-    let next = match ssa::enter_frame(prog, mem, link, &arg_vals, &call.arg_aggs, Vec::new()) {
-        Ok(frame) => frame,
-        Err(e) => {
-            mem.release_frame(copies);
-            return Err(e);
-        }
-    };
-    cf.call_loc = call_src.or(cf.cur_loc);
-    cf.inst_pos += 1;
-    cf.pending_call = Some((v, copies, call.ret_agg, call.ret_slot_local));
-    Ok(next)
 }
 
 /// An SVE value of `bytes` bytes at `addr`, lane by lane: a vector's

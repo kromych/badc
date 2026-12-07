@@ -182,9 +182,14 @@ int main(void) {
   assert.equal(res.location.line, 2);
   assert.equal(findVar(res.variables.params, "x").value, "7");
 
+  // Step out stops where the frame returns to, before the result is stored.
   res = debugCmd("step_out");
   assert.equal(res.status, "paused");
   assert.equal(res.location.file, "main.c");
+  assert.equal(res.location.line, 3);
+
+  res = debugCmd("step_over");
+  assert.equal(res.status, "paused");
   assert.equal(res.location.line, 4);
   assert.equal(findVar(res.variables.locals, "v").value, "21");
 

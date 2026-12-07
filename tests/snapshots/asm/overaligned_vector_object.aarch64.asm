@@ -93,13 +93,6 @@ Disassembly of section .text:
                	str	w0, [sp, #0x1c]
                	mov	x0, #0x11               // =17
                	str	w0, [sp, #0x4]
-               	ldrsw	x0, [sp, #0x1c]
-               	add	x0, x0, #0xb
-               	add	x0, x0, #0x11
-               	cmp	w0, #0x29
-               	b.eq	<addr>
-               	mov	x0, #0x6                // =6
-               	b	<addr>
                	mov	x0, #0x0                // =0
                	b	<addr>
                	adrp	x0, <page>

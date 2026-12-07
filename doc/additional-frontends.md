@@ -10,7 +10,8 @@ assembler and linker, `-g` line information, and the five native targets
 
 Each frontend is an opt-in Cargo feature that is part of neither `default` nor
 `full`. Without it, its source files are unrecognized inputs and its options
-unknown. Each also builds as a library under `--no-default-features`
+unknown. A release ships two binaries per target: `badc` (`full`) and `badc-x`
+(`full modula2 hare c3`). Each also builds as a library under `--no-default-features`
 (`no_std + alloc`).
 
 | | Modula-2 | Hare | C3 |
@@ -49,7 +50,9 @@ Each frontend adds options of its own:
 
 * Modula-2: `--m2-dialect=iso|pim|gm2-iso|gm2-pim` selects the dialect,
   `--m2-checks` / `--m2-no-checks` turns the runtime checks on (the default)
-  or off, and `--m2-no-stdlib` drops the bundled library.
+  or off, and `--m2-no-stdlib` drops the bundled library. A failed check
+  reports through the C library, or traps in a `--freestanding`, driver,
+  native or EFI image, which has none.
 * Hare: `badc --hare build`, `run` and `test` resolve a program's modules from
   `-L` directories and build tags (`-T`), as `hare build`, `run` and `test`
   do; `badc --hare` alone is a `harec`-compatible single-module compiler that

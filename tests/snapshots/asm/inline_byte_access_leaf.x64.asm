@@ -67,33 +67,32 @@ Disassembly of section .text:
                	cmpl	$0x40, %eax
                	jb	<addr>
                	movq	0x40(%rsp), %rax
-               	bswapq	%rax
+               	movq	%rax, %rcx
+               	bswapq	%rcx
                	movabsq	$0x5121f2c39465360, %r11 # imm = 0x5121F2C39465360
-               	cmpq	%r11, %rax
+               	cmpq	%r11, %rcx
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x88, %rsp
                	retq
-               	movl	0x40(%rsp), %eax
-               	cmpl	$0x2c1f1205, %eax       # imm = 0x2C1F1205
+               	movl	0x40(%rsp), %ecx
+               	cmpl	$0x2c1f1205, %ecx       # imm = 0x2C1F1205
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x88, %rsp
                	retq
-               	movabsq	$0x807060504030201, %rax # imm = 0x807060504030201
-               	movq	%rax, (%rsp)
-               	movzbq	(%rsp), %rax
-               	cmpl	$0x1, %eax
+               	movabsq	$0x807060504030201, %rdx # imm = 0x807060504030201
+               	movq	%rdx, (%rsp)
+               	movzbq	(%rsp), %rdx
+               	cmpl	$0x1, %edx
                	jne	<addr>
-               	movzbq	0x7(%rsp), %rax
-               	cmpl	$0x8, %eax
+               	movzbq	0x7(%rsp), %rdx
+               	cmpl	$0x8, %edx
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x88, %rsp
                	retq
-               	movq	0x40(%rsp), %rax
                	bswapq	%rax
-               	movl	0x40(%rsp), %ecx
                	addq	%rcx, %rax
                	movabsq	$0x102030405060708, %r11 # imm = 0x102030405060708
                	xorq	%r11, %rax
@@ -232,6 +231,7 @@ Disassembly of section .text:
                	bswapq	%rcx
                	addq	%rdi, %rsi
                	xorq	%rsi, %rax
+               	nopl	(%rax)
                	cmpq	%rax, %rcx
                	jne	<addr>
                	incq	%rdx

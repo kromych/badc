@@ -73,7 +73,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=2
     v67  Imm(0)                                           -> -
     v68  Imm(0)                                           -> -
     v69  Imm(0)                                           -> -
-    terminator Bnz { cond=v64, target=b4, fall=b1 }
+    terminator Bnz { cond=v64, target=b3, fall=b1 }
   block 1  start_pc=0
     v70  Imm(0)                                           -> -
     v71  Imm(4)                                           -> -
@@ -93,14 +93,12 @@ fn ent_pc=3 n_params=0 variadic=false locals=2
     v86  StoreLocal { off=-2, disp=4, value=v85, kind=I32 } -> -
     v87  LocalAddr(-2)                                    -> -
     v88  Imm(4)                                           -> -
-    v89  BinopI { op=add, lhs=v1, rhs_imm=4 }             -> -
-    v90  LoadLocal { off=-2, disp=4, kind=U32 }           -> -
+    v89  BinopI { op=add, lhs=v87, rhs_imm=4 }            -> -
+    v90  Imm(2)                                           -> -
     v91  Imm(0)                                           -> -
     v92  Imm(0)                                           -> -
-    v93  Imm(0)                                           -> - [cmp32]
+    v93  Imm(0)                                           -> -
     v94  Imm(0)                                           -> -
-    terminator Jmp(b3)
-  block 3  start_pc=0
     v95  Imm(12)                                          -> -
     v96  Imm(0)                                           -> -
     v97  Imm(0)                                           -> -
@@ -252,7 +250,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=2
     v243 LifetimeEnd(0)                                   -> -
     v244 LifetimeEnd(-2)                                  -> -
     terminator Return(v242)
-  block 4  start_pc=0
+  block 3  start_pc=0
     v79  Imm(3)                                           -> x0
     v80  LifetimeEnd(0)                                   -> -
     v81  LifetimeEnd(-2)                                  -> -

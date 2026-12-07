@@ -61,6 +61,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      # check_ui.mjs drives the browser through Node's WebSocket (Node 22).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       # build.py shrinks the module with binaryen's `wasm-opt -Oz`.
       - name: build the playground's module
         run: |
@@ -70,6 +74,20 @@ jobs:
       # the output of its C version.
       - name: check the playground's examples
         run: node playground/check_examples.mjs
+      # Each color scheme sets every color and meets its contrast floors.
+      - name: check the playground's color schemes
+        run: node playground/check_themes.mjs
+      # Debug sessions in each language: breakpoints, stepping, the stack,
+      # variables, and malformed requests.
+      - name: check the playground's debugger
+        run: node playground/check_debugger.mjs
+      # The debugger's page in the runner's Chrome: keyboard and focus, the
+      # live region, the stop fallback, touch targets, forced colors.
+      - name: check the playground's debugger page
+        timeout-minutes: 5
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: node playground/check_ui.mjs
       - name: stage the documentation
         run: |
           mkdir -p _src

@@ -682,10 +682,11 @@ impl Compiler {
     /// Whether a non-constant `__builtin_constant_p` operand may defer to
     /// the SSA folds. Deferring lowers the operand so the inliner's
     /// argument substitution can reach it, which is sound only when that
-    /// lowering neither has side effects nor traps: scalar locals and
-    /// parameters qualify, and a load through such a pointer, which lowers
-    /// to its address without the read; calls, volatile and
-    /// address-space-qualified accesses, and division do not.
+    /// lowering neither has side effects nor traps: locals and parameters
+    /// qualify (an array one lowers to its address), the address of such an
+    /// lvalue, and a load through such a pointer, which lowers to its
+    /// address without the read; calls, volatile and address-space-qualified
+    /// accesses, and division do not.
     fn constant_p_operand_defers(&self, id: super::super::ast::ExprId) -> bool {
         use super::super::ast::{Expr, UnOp};
         use super::super::ir::BinOp;
@@ -703,7 +704,7 @@ impl Compiler {
                 ..
             } => {
                 *class == Token::Loc as i64
-                    && *array_size == 0
+                    && *array_size >= 0
                     && !*is_thread_local
                     && !is_volatile_ty(*ty)
                     && segment_of_ty(*ty).is_none()
@@ -718,6 +719,21 @@ impl Compiler {
                 child,
                 ..
             } => self.constant_p_operand_defers(*child),
+            Expr::Unary {
+                op: UnOp::AddrOf,
+                child,
+                ..
+            } => {
+                matches!(
+                    self.ast.expr(*child),
+                    Expr::Ident { .. }
+                        | Expr::Index { .. }
+                        | Expr::Unary {
+                            op: UnOp::Deref,
+                            ..
+                        }
+                ) && self.constant_p_operand_defers(*child)
+            }
             Expr::Unary {
                 op: UnOp::Deref,
                 child,

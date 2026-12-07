@@ -200,10 +200,11 @@ carries what `console_loglevel` admits at the time, and that is not fixed for
 the boot. The stock entries here carry `quiet`, which sets it to
 `CONFIG_CONSOLE_LOGLEVEL_QUIET` -- 3 in the Fedora configuration, and
 `/proc/sys/kernel/printk` reads `3 4 1 7` on 7.1.12 -- so `KERN_WARNING` and
-below do not leave the box. `hwprep.py entry` removes `rhgb quiet` from the
-badc entry, which starts it at `CONFIG_CONSOLE_LOGLEVEL_DEFAULT`, 7; userspace
-can lower it after that. Read `/proc/sys/kernel/printk` on the machine rather
-than assuming the level a boot ran at.
+below do not leave the box. `hwprep.py entry` keeps that on the badc entry
+(see [Console verbosity](#console-verbosity)); `entry --verbose` removes
+`rhgb quiet`, which starts it at `CONFIG_CONSOLE_LOGLEVEL_DEFAULT`, 7, and
+userspace can lower it after that. Read `/proc/sys/kernel/printk` on the
+machine rather than assuming the level a boot ran at.
 
 Prove the path carries before a boot depends on it, because a netconsole that
 does not arrive is indistinguishable from a kernel that produced no output.
@@ -255,11 +256,20 @@ being recorded and to no other.
 The ESP has 2 GB free and EFI variable space is small; clearing records between
 runs keeps the variable store from filling.
 
-### Removing `rhgb quiet`
+### Console verbosity
 
-The stock command line carries `rhgb quiet`, which suppresses exactly the
-messages worth having. Drop both from the badc entry. Leave
-`/etc/default/grub` alone so the stock entries keep their normal behavior.
+The badc entry keeps the stock command line's `rhgb quiet`, so the boot under
+test differs from the stock baseline in the kernel alone. A verbose
+framebuffer console moves device probe timing: on the Apple Silicon machine
+([asahi-testing.md](asahi-testing.md#results)) it produces a warning under
+either kernel that no quiet boot shows.
+
+Under `quiet` netconsole still carries every oops and panic, which switch the
+console to verbose themselves, and the soft and hard lockup reports
+(`KERN_EMERG`, then a panic through the entry's arguments). Hung-task and
+RCU-stall reports are `KERN_ERR` and stay in the kernel log. To chase a hang,
+`hwprep.py entry --verbose` drops `rhgb quiet` for that boot; a later `entry`
+without it, or `rollback`, puts them back.
 
 ## Preparation, in order
 
@@ -327,8 +337,10 @@ the machine.
    `Linux version 7.1.10 ... (badc 0.4.2 (gcc-compatible, GNU C 4.3.0), GNU ld (badc 0.4.2) ...)`
 5. If ssh comes back, run the same checks the qemu lane runs -- `uname -r`,
    `/proc/sys/kernel/tainted`, `systemctl is-system-running`, `lsmod | wc -l`,
-   the root disk driver chain, and `demos/linux/exercise.py` -- so the hardware
+   the root disk driver chain, and the exercise stage -- so the hardware
    result is comparable to the qemu result rather than a separate vocabulary.
+   `packages.py --phases hw --hw-host USER@HOST` runs the probes and the
+   stage's gate steps (`exercise.GATE_STEPS`) against the machine.
 6. If ssh does not come back within a few minutes, wait for the panic reboot
    (30 s) or the watchdog (60 s). When it returns on the stock kernel, read
    `/sys/fs/pstore/`.

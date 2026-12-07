@@ -22,6 +22,50 @@ pub(crate) struct Sections<'a> {
     pub line_str: &'a [u8],
 }
 
+/// The debug info `program` compiles to with `-g` for the ELF target
+/// `target`, read back from the image's sections.
+#[cfg(all(test, feature = "debuginfo"))]
+pub(crate) fn elf_debug_info(
+    program: &crate::c5::program::Program,
+    target: crate::c5::codegen::Target,
+) -> DebugInfo {
+    let options = crate::NativeOptions::new().with_debug_info(true);
+    let image = super::emit_native_with_options(program, target, options).expect("emits");
+    let u16_at = |o: usize| usize::from(u16::from_le_bytes([image[o], image[o + 1]]));
+    let u64_at = |o: usize| u64::from_le_bytes(image[o..o + 8].try_into().unwrap()) as usize;
+    let (shoff, shentsize, shnum) = (u64_at(0x28), u16_at(0x3A), u16_at(0x3C));
+    let header = |i: usize| shoff + i * shentsize;
+    let names = u64_at(header(u16_at(0x3E)) + 0x18);
+    let section = |want: &str| -> &[u8] {
+        for i in 0..shnum {
+            let sh = header(i);
+            let name_at =
+                names + u32::from_le_bytes(image[sh..sh + 4].try_into().unwrap()) as usize;
+            let name = image[name_at..]
+                .split(|&b| b == 0)
+                .next()
+                .unwrap_or_default();
+            if name == want.as_bytes() {
+                let (off, size) = (u64_at(sh + 0x18), u64_at(sh + 0x20));
+                return &image[off..off + size];
+            }
+        }
+        &[]
+    };
+    let sections = Sections {
+        info: section(".debug_info"),
+        abbrev: section(".debug_abbrev"),
+        str: section(".debug_str"),
+        line: section(".debug_line"),
+        line_str: section(".debug_line_str"),
+    };
+    let machine = match target {
+        crate::c5::codegen::Target::LinuxX64 => Machine::X86_64,
+        _ => Machine::Aarch64,
+    };
+    read(&sections, machine)
+}
+
 pub(crate) fn read(s: &Sections, machine: Machine) -> DebugInfo {
     let mut info = DebugInfo::default();
     let mut at = 0usize;

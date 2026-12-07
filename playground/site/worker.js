@@ -1,22 +1,57 @@
-// Web Worker hosting badc compiled to wasm32-unknown-unknown.
+// Module worker hosting badc compiled to wasm32-unknown-unknown.
 // All compilation, SSA interpretation, -S assembly listing, and native binary
 // emission happen inside this worker so long-running programs never freeze the UI
 // and can be aborted cleanly via worker.terminate().
+import {
+  callExport,
+  decodeJson,
+  decodeRunReply,
+  decodeText,
+  encodeDebugCmd,
+  encodeDebugStart,
+  encodeRunRequest,
+  unpackPtrLen,
+} from "./protocol.js";
 
 let wasm = null;
 let currentRequestId = 0;
-
-const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: false });
+let activeDebugSessionId = 0;
+let streamIsDebug = false;
+let debugSliceTimer = null;
+let debugYieldCount = 0;
+let wasmModule = null;
+let wasmImports = null;
+let wasmTrapped = false;
 
 // Throttle streamed stdout/stderr postMessage calls so tight `while (1) printf(...)`
 // loops cannot flood the main thread's event queue and prevent clicking Stop.
 const STREAM_FLUSH_MS = 32;
 const STREAM_FLUSH_BYTES = 4096;
-const pendingStream = { 1: "", 2: "" };
 let lastFlushMs = 0;
+// A run request and a debug session each own their output: one decoder per
+// stream, fed with `stream: true`, since a program may write a multibyte
+// UTF-8 sequence across several writes (one byte per write, even), and a run
+// between two debug slices leaves the session's partial sequences intact.
+function newStreams() {
+  return { pending: { 1: "", 2: "" }, decoders: { 1: new TextDecoder("utf-8"), 2: new TextDecoder("utf-8") } };
+}
+let runStreams = newStreams();
+let debugStreams = newStreams();
 
-function flushStream(force = false) {
+// The bytes a stream ended inside a sequence on decode as U+FFFD.
+function endStreams(streams) {
+  streams.pending[1] += streams.decoders[1].decode();
+  streams.pending[2] += streams.decoders[2].decode();
+}
+
+// A session that ended leaves no later write to complete a split sequence.
+function endDebugStreams() {
+  endStreams(debugStreams);
+  flushStream(true, true);
+}
+
+function flushStream(force = false, debug = streamIsDebug) {
+  const pendingStream = (debug ? debugStreams : runStreams).pending;
   const now = performance.now();
   const len1 = pendingStream[1].length;
   const len2 = pendingStream[2].length;
@@ -25,69 +60,36 @@ function flushStream(force = false) {
     return;
   }
   lastFlushMs = now;
-  if (len1 > 0) {
-    self.postMessage({ type: "stream", id: currentRequestId, fd: 1, text: pendingStream[1] });
-    pendingStream[1] = "";
-  }
-  if (len2 > 0) {
-    self.postMessage({ type: "stream", id: currentRequestId, fd: 2, text: pendingStream[2] });
-    pendingStream[2] = "";
+  for (const fd of [1, 2]) {
+    const text = pendingStream[fd];
+    if (text.length === 0) continue;
+    pendingStream[fd] = "";
+    self.postMessage(
+      debug
+        ? { type: "debug_stream", sessionId: activeDebugSessionId, fd, text }
+        : { type: "stream", id: currentRequestId, fd, text }
+    );
   }
 }
 
 function readString(ptr, len) {
-  const view = new Uint8Array(wasm.memory.buffer, ptr, len);
-  // Copy out of shared WASM memory before decoding (required if memory grows).
-  return decoder.decode(view.slice());
+  // Copy out of the module's memory before decoding: a later call may grow it.
+  return decodeText(new Uint8Array(wasm.memory.buffer, ptr, len).slice());
 }
 
-function unpackPtrLen(packed) {
-  const ptr = Number(packed & 0xffffffffn);
-  const len = Number((packed >> 32n) & 0xffffffffn);
-  return [ptr, len];
+// A trap aborts the instance inside a call, leaving its heap and any state it
+// had borrowed unusable: the session ends and the next request runs in a
+// fresh instance of the same module.
+function noteTrap(err) {
+  if (!(err instanceof WebAssembly.RuntimeError)) return;
+  wasmTrapped = true;
+  cancelDebugSlice();
 }
 
-function encodeRequest(mode, target, flags, source, binaryKind, files = null, activeFile = "") {
-  const parts = [
-    encoder.encode(mode),
-    encoder.encode(target),
-    encoder.encode(flags),
-    encoder.encode(source),
-    encoder.encode(binaryKind || "exe"),
-  ];
-  const hasMulti = Array.isArray(files) && files.length > 0;
-  const activeBytes = hasMulti ? encoder.encode(activeFile || files[0].name || "") : null;
-  const fileParts = hasMulti
-    ? files.map((f) => [encoder.encode(String(f.name || "")), encoder.encode(String(f.content || ""))])
-    : [];
-
-  let total = 0;
-  for (const p of parts) total += 4 + p.length;
-  if (hasMulti) {
-    total += 4 + activeBytes.length + 4;
-    for (const [n, c] of fileParts) total += 4 + n.length + 4 + c.length;
-  }
-
-  const buf = new Uint8Array(total);
-  const view = new DataView(buf.buffer);
-  let off = 0;
-  const writeBytes = (p) => {
-    view.setUint32(off, p.length, true);
-    off += 4;
-    buf.set(p, off);
-    off += p.length;
-  };
-  for (const p of parts) writeBytes(p);
-  if (hasMulti) {
-    writeBytes(activeBytes);
-    view.setUint32(off, fileParts.length, true);
-    off += 4;
-    for (const [n, c] of fileParts) {
-      writeBytes(n);
-      writeBytes(c);
-    }
-  }
-  return buf;
+async function replaceTrappedInstance() {
+  if (!wasmTrapped || !wasmModule) return;
+  wasmTrapped = false;
+  wasm = (await WebAssembly.instantiate(wasmModule, wasmImports)).exports;
 }
 
 async function initWasm(wasmUrl, precompiledModule) {
@@ -97,9 +99,10 @@ async function initWasm(wasmUrl, precompiledModule) {
       host_epoch_secs: () => BigInt(Math.floor(Date.now() / 1000)),
       host_write: (fd, ptr, len) => {
         if (!wasm || len === 0) return;
-        const text = readString(ptr, len);
         const key = fd === 2 ? 2 : 1;
-        pendingStream[key] += text;
+        const bytes = new Uint8Array(wasm.memory.buffer, ptr, len).slice();
+        const streams = streamIsDebug ? debugStreams : runStreams;
+        streams.pending[key] += streams.decoders[key].decode(bytes, { stream: true });
         flushStream(false);
       },
     },
@@ -132,6 +135,8 @@ async function initWasm(wasmUrl, precompiledModule) {
   }
 
   wasm = instance.exports;
+  wasmModule = module;
+  wasmImports = imports;
 
   const [vPtr, vLen] = unpackPtrLen(wasm.wasm_version());
   if (!vPtr || vLen === 0) {
@@ -167,72 +172,156 @@ function runRequest(msg) {
   }
 
   currentRequestId = msg.id;
-  pendingStream[1] = "";
-  pendingStream[2] = "";
+  // A run between two slices of a running debug session leaves it running.
+  const sliceWasScheduled = debugSliceTimer !== null;
+  cancelDebugSlice();
+  streamIsDebug = false;
+  runStreams = newStreams();
   lastFlushMs = performance.now();
 
-  const reqBytes = encodeRequest(
-    msg.mode || "run",
-    msg.target || "linux-x64",
-    msg.flags || "",
-    msg.source || "",
-    msg.binaryKind || "exe",
-    msg.files || null,
-    msg.activeFile || ""
-  );
-
-  const reqPtr = wasm.wasm_alloc(reqBytes.length);
-  if (!reqPtr) {
-    throw new Error("WASM memory allocation failed");
-  }
-  new Uint8Array(wasm.memory.buffer, reqPtr, reqBytes.length).set(reqBytes);
-
-  let packed;
+  let reply;
   try {
-    packed = wasm.wasm_run(reqPtr, reqBytes.length);
+    reply = callExport(wasm, wasm.wasm_run, encodeRunRequest(msg));
   } finally {
-    wasm.wasm_dealloc(reqPtr, reqBytes.length);
+    endStreams(runStreams);
+    flushStream(true);
   }
-
-  flushStream(true);
-
-  const [resPtr, resLen] = unpackPtrLen(packed);
-  if (!resPtr || resLen < 8) {
-    throw new Error("malformed response from WASM module");
-  }
-  let meta = null;
-  let binary = null;
-  try {
-    const view = new DataView(wasm.memory.buffer, resPtr, resLen);
-    const metaLen = view.getUint32(0, true);
-    if (4 + metaLen + 4 > resLen) {
-      throw new Error("corrupt WASM response metadata length");
-    }
-    const metaJson = readString(resPtr + 4, metaLen);
-    meta = JSON.parse(metaJson);
-
-    const binLen = view.getUint32(4 + metaLen, true);
-    if (4 + metaLen + 4 + binLen > resLen) {
-      throw new Error("corrupt WASM response binary length");
-    }
-    if (binLen > 0) {
-      binary = new Uint8Array(
-        wasm.memory.buffer,
-        resPtr + 4 + metaLen + 4,
-        binLen
-      ).slice();
-    }
-  } finally {
-    wasm.wasm_dealloc(resPtr, resLen);
-  }
-
+  const { meta, binary } = decodeRunReply(reply);
   if (binary) {
-    self.postMessage(
-      { type: "result", id: msg.id, meta, binary },
-      [binary.buffer]
-    );
+    self.postMessage({ type: "result", id: msg.id, meta, binary }, [binary.buffer]);
   } else {
     self.postMessage({ type: "result", id: msg.id, meta, binary: null });
+  }
+  if (sliceWasScheduled && activeDebugSessionId !== 0) scheduleNextDebugSlice();
+}
+
+function cancelDebugSlice() {
+  if (debugSliceTimer !== null) {
+    clearTimeout(debugSliceTimer);
+    debugSliceTimer = null;
+  }
+}
+
+function errorData(err) {
+  return { ok: false, status: "error", error: err instanceof Error ? err.message : String(err) };
+}
+
+function postDebugEvent(sessionId, data) {
+  self.postMessage({ type: "debug_event", sessionId, data });
+}
+
+function postDebugReply(msg, data) {
+  self.postMessage({ type: "debug_reply", sessionId: msg.sessionId, op: msg.op, meta: msg.meta || null, data });
+}
+
+function endDebugSession() {
+  endDebugStreams();
+  activeDebugSessionId = 0;
+}
+
+function callWasmJson(fn, request) {
+  streamIsDebug = true;
+  let reply;
+  try {
+    reply = callExport(wasm, fn, request);
+  } finally {
+    flushStream(true);
+  }
+  return decodeJson(reply);
+}
+
+// A session that runs past a slice yields; the next slice runs once the
+// messages queued meanwhile (pause, stop, breakpoint changes) are handled.
+// Every fifth yield is reported, for the step count the page shows.
+function scheduleNextDebugSlice() {
+  cancelDebugSlice();
+  debugSliceTimer = setTimeout(() => {
+    debugSliceTimer = null;
+    const sid = activeDebugSessionId;
+    if (!wasm || !sid) return;
+    try {
+      const data = callWasmJson(wasm.wasm_debug_cmd, encodeDebugCmd({ op: "resume_slice" }));
+      if (!data.ok || data.status === "exited") endDebugSession();
+      if (data.ok && data.status === "yielded") {
+        debugYieldCount++;
+        if (debugYieldCount === 1 || debugYieldCount % 5 === 0) postDebugEvent(sid, data);
+        scheduleNextDebugSlice();
+      } else {
+        postDebugEvent(sid, data);
+      }
+    } catch (err) {
+      noteTrap(err);
+      endDebugSession();
+      postDebugEvent(sid, errorData(err));
+    }
+  }, 0);
+}
+
+// The program is compiled and none of it runs: the page answers `ready` with
+// `begin`, which carries the breakpoints set when the program starts.
+function handleDebugStart(msg) {
+  cancelDebugSlice();
+  if (!wasm) {
+    postDebugEvent(msg.sessionId, { ...errorData("WASM debugger is not initialized yet"), diagnostics: [] });
+    return;
+  }
+  activeDebugSessionId = msg.sessionId;
+  debugYieldCount = 0;
+  debugStreams = newStreams();
+  lastFlushMs = performance.now();
+  try {
+    const data = callWasmJson(wasm.wasm_debug_start, encodeDebugStart(msg));
+    if (!data.ok) endDebugSession();
+    postDebugEvent(msg.sessionId, data);
+  } catch (err) {
+    noteTrap(err);
+    endDebugSession();
+    postDebugEvent(msg.sessionId, { ...errorData(err), diagnostics: [] });
+  }
+}
+
+const REPLY_OPS = new Set(["set_breakpoints", "frame_vars", "expand"]);
+
+function handleDebugCmd(msg) {
+  const isReplyOp = REPLY_OPS.has(msg.op);
+  if (!wasm) {
+    const data = errorData("WASM debugger is not initialized yet");
+    if (isReplyOp) postDebugReply(msg, data);
+    else postDebugEvent(msg.sessionId, data);
+    return;
+  }
+  // A command for an ended session is dropped; its stop is answered, as the
+  // page may wait for that answer.
+  if (msg.sessionId !== activeDebugSessionId) {
+    if (msg.op === "stop") postDebugEvent(msg.sessionId, { ok: true, status: "stopped" });
+    return;
+  }
+  const wasYielding = debugSliceTimer !== null;
+  // A pause that arrives when no slice is scheduled was answered by the stop
+  // that ended the slice.
+  if (msg.op === "pause" && !wasYielding) return;
+  cancelDebugSlice();
+
+  try {
+    const data = callWasmJson(wasm.wasm_debug_cmd, encodeDebugCmd(msg));
+    if (isReplyOp) {
+      postDebugReply(msg, data);
+      if (wasYielding) scheduleNextDebugSlice();
+      return;
+    }
+    if (msg.op === "stop" || !data.ok || data.status === "exited") endDebugSession();
+    debugYieldCount = 0;
+    postDebugEvent(msg.sessionId, data);
+    if (data.ok && data.status === "yielded") scheduleNextDebugSlice();
+  } catch (err) {
+    noteTrap(err);
+    if (!isReplyOp || wasmTrapped) {
+      endDebugSession();
+      postDebugEvent(msg.sessionId, errorData(err));
+    } else {
+      postDebugReply(msg, errorData(err));
+      if (wasYielding) scheduleNextDebugSlice();
+    }
   }
 }
 
@@ -243,14 +332,23 @@ self.onmessage = async (event) => {
       const defaultWasm = new URL("./badc_playground.wasm", self.location.href).href;
       await initWasm(msg.wasmUrl || defaultWasm, msg.module || null);
     } else if (msg.type === "run") {
+      await replaceTrappedInstance();
       runRequest(msg);
+    } else if (msg.type === "debug_start") {
+      await replaceTrappedInstance();
+      handleDebugStart(msg);
+    } else if (msg.type === "debug_cmd") {
+      handleDebugCmd(msg);
     }
   } catch (err) {
-    flushStream(true);
-    self.postMessage({
-      type: "error",
-      id: msg.id || 0,
-      message: err instanceof Error ? err.message : String(err),
-    });
+    noteTrap(err);
+    if (msg.type === "debug_start" || msg.type === "debug_cmd") {
+      if (msg.sessionId === activeDebugSessionId) endDebugSession();
+      postDebugEvent(msg.sessionId, errorData(err));
+      return;
+    }
+    endStreams(runStreams);
+    flushStream(true, false);
+    self.postMessage({ type: "error", id: msg.id || 0, message: errorData(err).error });
   }
 };

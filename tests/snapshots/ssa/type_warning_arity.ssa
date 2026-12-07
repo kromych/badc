@@ -29,8 +29,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v1   Undef                                            -> -
     v2   Imm(0)                                           -> -
     v3   Imm(1)                                           -> -
-    v4   Imm(1)                                           -> -
-    v5   Imm(1)                                           -> -
+    v4   Imm(0)                                           -> -
+    v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
     v7   Imm(1)                                           -> -
     v8   Imm(2)                                           -> -

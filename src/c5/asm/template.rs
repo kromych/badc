@@ -185,6 +185,43 @@ pub(crate) fn expand_size_suffix_refs(
     Ok(Some(out))
 }
 
+/// Print every `%c<N>` / `%P<N>` reference written inside a word, as in the
+/// mnemonic `cmpxchg%c5b`, as operand N's constant: the template is text
+/// the operands print into, so the word reads `cmpxchg16b`. A reference
+/// standing alone is an operand the parser reads. Returns `None` when no
+/// reference was printed.
+pub(crate) fn expand_glued_const_refs(
+    text: &str,
+    const_of: &dyn Fn(u8) -> Option<i64>,
+) -> Option<alloc::string::String> {
+    let mut out = alloc::string::String::with_capacity(text.len());
+    let mut rest = text;
+    let mut printed = false;
+    while let Some(p) = rest.find('%') {
+        out.push_str(&rest[..p]);
+        let glued = (out.bytes().last()).is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_');
+        let after = &rest[p + 1..];
+        if let Some(r) = after.strip_prefix('%') {
+            out.push_str("%%");
+            rest = r;
+            continue;
+        }
+        match split_operand_ref(after) {
+            Some((Some(b'c' | b'P'), idx, tail)) if glued && const_of(idx).is_some() => {
+                out.push_str(&alloc::format!("{}", const_of(idx).unwrap_or_default()));
+                printed = true;
+                rest = tail;
+            }
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    printed.then_some(out)
+}
+
 // Numbering behind the `%=` template escape and the two asm-label
 // uniquifiers. `reset_asm_instance` restarts it at the head of every
 // lowering, so the names an object carries are a function of the program
@@ -376,6 +413,23 @@ mod size_suffix_tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A constant reference written inside a word prints its value there
+    /// (`cmpxchg%c5b` with 16 is `cmpxchg16b`); one standing alone, a
+    /// non-constant operand and the `%%` escape stay for the parser.
+    #[test]
+    fn a_constant_reference_inside_a_word_prints_its_value() {
+        use super::expand_glued_const_refs;
+        let const_of = |idx: u8| (idx == 5).then_some(16);
+        assert_eq!(
+            expand_glued_const_refs("lock cmpxchg%c5b %1\n\tmov %c5(%0), %%rax", &const_of)
+                .as_deref(),
+            Some("lock cmpxchg16b %1\n\tmov %c5(%0), %%rax")
+        );
+        for text in ["cmpxchg%c4b %1", "mov %c5, %0", "x%%c5"] {
+            assert_eq!(expand_glued_const_refs(text, &const_of), None, "{text}");
+        }
     }
 
     #[test]

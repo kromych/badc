@@ -79,10 +79,32 @@ pub fn parse_and_check(
         ns: opts.ns.clone(),
         subunits,
     };
-    let mut hir = check::check_unit(&unit, file_names, opts)?;
+    let names = file_names.clone();
+    let mut hir = check::check_unit(&unit, file_names, opts).map_err(|mut e| {
+        attach_source_lines(&mut e.warnings, &names, sources);
+        e
+    })?;
     hir.full_source_files = full_file_names;
+    attach_source_lines(&mut hir.warnings, &names, sources);
     let td = typedef::emit_typedefs(&hir);
     Ok((hir, td))
+}
+
+/// Give each diagnostic the text of the source line it points at.
+fn attach_source_lines(
+    diagnostics: &mut [crate::diag::Diagnostic],
+    file_names: &[String],
+    sources: &[(&str, &str)],
+) {
+    for w in diagnostics {
+        let Some(loc) = &w.loc else { continue };
+        let file = file_names.iter().position(|f| *f == loc.file);
+        let line = file.and_then(|i| sources.get(i)).and_then(|(_, src)| {
+            let n = (loc.line as usize).checked_sub(1)?;
+            src.lines().nth(n)
+        });
+        w.source_line = line.map(String::from);
+    }
 }
 
 /// Compile one Hare module (one or more `(path, source)` subunits) to a `badc` SSA [`Program`]
@@ -120,6 +142,7 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
             program = lower::lower_unit(&hir, target);
         }
     }
+    program.warnings = core::mem::take(&mut hir.warnings);
     Ok(HareOutput { program, typedefs })
 }
 

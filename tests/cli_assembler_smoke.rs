@@ -4547,6 +4547,7 @@ f:
     movsx eax, bh
     mov ch, dl
     add dh, 3
+    enter 32, 1
     and r8, NOT 15
     mov eax, (3 SHL 4) or 1
     mov ecx, 12 MOD 5
@@ -4611,6 +4612,7 @@ f:
     movsbl %bh, %eax
     movb %dl, %ch
     addb $3, %dh
+    enter $32, $1
     and $~15, %r8
     mov $((3 << 4) | 1), %eax
     mov $(12 % 5), %ecx
@@ -4969,4 +4971,43 @@ fn pe_special_sections_take_their_characteristics() {
         let flags = at(rdata + 36, usize::MAX) as u32;
         assert_eq!(flags & 0xc000_0000, 0x4000_0000, "{target}: {flags:#x}");
     }
+}
+
+/// `.double` lays each operand's IEEE 754 binary64 encoding and `.float` /
+/// `.single` its binary32 encoding, little-endian, in code and data
+/// sections alike.
+#[test]
+fn floating_point_data_directives_lay_their_ieee_encodings() {
+    let d = dir("float-data");
+    let data = "c:\n\t.double 0.01\n\t.data\n\t.float 1.5, -0.0\n\
+                \t.section .rodata\n\t.double -1, inf\n\t.single 0.1\n";
+    for (target, code, text_len) in [
+        ("linux-x64", "\tmovsd c(%rip), %xmm0\n\tret\n", 9),
+        ("linux-aarch64", "\tldr d0, c\n\tret\n", 8),
+    ] {
+        write(&d, "f.s", &format!("\t.text\n\t.globl f\nf:\n{code}{data}"));
+        run_ok(&d, &["-q", "-c", &format!("--target={target}"), "f.s"]);
+        let obj = std::fs::read(d.join("f.o")).unwrap();
+        let text = section_data(&obj, ".text");
+        assert_eq!(
+            text[text_len..],
+            [0x7b, 0x14, 0xae, 0x47, 0xe1, 0x7a, 0x84, 0x3f],
+            "{target}"
+        );
+        assert_eq!(
+            section_data(&obj, ".data"),
+            [0, 0, 0xc0, 0x3f, 0, 0, 0, 0x80],
+            "{target}"
+        );
+        let rodata = section_data(&obj, ".rodata");
+        assert_eq!(rodata[..8], (-1f64).to_le_bytes(), "{target}");
+        assert_eq!(rodata[8..16], f64::INFINITY.to_le_bytes(), "{target}");
+        assert_eq!(rodata[16..], 0.1f32.to_le_bytes(), "{target}");
+    }
+    write(&d, "bad.s", "\t.data\n\t.double sym\n");
+    let (ok, text) = run(&d, &["-q", "-c", "--target=linux-x64", "bad.s"]);
+    assert!(
+        !ok && text.contains("not a floating-point constant"),
+        "{text}"
+    );
 }

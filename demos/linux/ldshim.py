@@ -12,7 +12,10 @@ invocation, not from a list of paths:
   links such as kbuild's RELR probe, which run under badc's built-in
   default script. A badc failure is the shim's failure: its exit status
   and diagnostic go to make, which stops at the defect. Recorded as
-  `badc` or `fail`.
+  `badc` or `fail`, or `refused` when the real linker refuses the same
+  link too: a configuration probe of an option neither linker implements
+  (an older tree's RELR probe passes lld's `--use-android-relr-tags`),
+  whose answer is the reference toolchain's.
 - Version and capability probes (``-v``/``--version`` with no output
   file): badc answers, so what the configuration records about the
   linker is what badc actually implements. ``$(call ld-option,...)``
@@ -45,6 +48,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 
 def output_of(argv: list[str]) -> str | None:
     for i, a in enumerate(argv):
@@ -88,6 +92,29 @@ def warn_log(kind: str, path: str, err: str) -> bool:
         finally:
             os.close(fd)
     return True
+
+
+def reference_refuses(real: str, argv: list[str]) -> bool:
+    """Whether the real linker refuses the link too, writing to a scratch
+    output so the link's own output is not touched."""
+    fd, scratch = tempfile.mkstemp(prefix="ldshim-")
+    os.close(fd)
+    swapped = list(argv)
+    for i, a in enumerate(argv):
+        if a == "-o" and i + 1 < len(argv):
+            swapped[i + 1] = scratch
+        elif a.startswith("--output="):
+            swapped[i] = "--output=" + scratch
+    try:
+        r = subprocess.run([real, *swapped], capture_output=True, timeout=300)
+        return r.returncode != 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        try:
+            os.unlink(scratch)
+        except OSError:
+            pass
 
 
 def fallback_listed(output: str) -> bool:
@@ -144,7 +171,7 @@ def main(argv: list[str]) -> int:
     lines = [ln for ln in err.splitlines() if ln.strip()]
     first = next((ln for ln in lines if "error" in ln or "panicked" in ln),
                  lines[-1] if lines else f"exit {rc}")
-    manifest("fail", out, first)
+    manifest("refused" if reference_refuses(real, argv) else "fail", out, first)
     sys.stderr.write(err if err.endswith("\n") else err + "\n")
     return rc or 1
 

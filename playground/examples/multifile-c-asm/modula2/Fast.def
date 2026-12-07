@@ -1,0 +1,6 @@
+(* The routine fast.S defines, under its C name. *)
+DEFINITION MODULE FOR "C" Fast;
+
+PROCEDURE add_scaled(base, index: LONGINT): LONGINT;
+
+END Fast.

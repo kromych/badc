@@ -517,7 +517,13 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
     let impl_refs: Vec<&CompilationUnit> = (std_impls.iter())
         .chain(loaded.impls.iter().map(|u| &u.unit))
         .collect();
-    match analyze_modules_with_external(&def_refs, &impl_refs, main_unit, &loaded.external) {
+    match analyze_modules_with_external(
+        &def_refs,
+        &impl_refs,
+        main_unit,
+        &loaded.external,
+        cli.target,
+    ) {
         Ok(t) => t,
         Err(errs) => {
             let units: Vec<&LoadedUnit> = (loaded.main.iter())
@@ -541,6 +547,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         dialect: select_dialect(&cli, &part.m2),
         defines: cli.front.defines.clone(),
         undefines: cli.front.undefines.clone(),
+        target: Some(cli.target),
         ..ParseOptions::default()
     };
     let loaded = load_units(&cli, &part.m2, stdin, &parse_opts);
@@ -572,7 +579,11 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         .chain(&loaded.defs)
         .map(|u| (u.unit.span.unit, u.path.clone()))
         .collect();
-    let mut program = lower_to_program_named(&typed, cli.target, !cli.front.m2_no_checks, &names);
+    use badc::Subsystem as S;
+    let hosted =
+        !cli.freestanding && matches!(cli.link.subsystem, None | Some(S::Console | S::Windows));
+    let checks = !cli.front.m2_no_checks;
+    let mut program = lower_to_program_named(&typed, cli.target, checks, hosted, &names);
     let units: Vec<&LoadedUnit> = (loaded.main.iter())
         .chain(loaded.impls.iter())
         .chain(loaded.defs.iter())

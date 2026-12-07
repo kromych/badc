@@ -1,0 +1,16 @@
+(* The C library's erf and monotonic clock, under their C names. *)
+DEFINITION MODULE FOR "C" CLib;
+
+CONST
+  (* Linux's and the Windows C library's number for the clock. *)
+  CLOCK_MONOTONIC = 1;
+
+TYPE
+  Timespec = RECORD
+    sec, nsec: LONGINT
+  END;
+
+PROCEDURE clock_gettime(id: INTEGER; VAR ts: Timespec): INTEGER;
+PROCEDURE erf(x: LONGREAL): LONGREAL;
+
+END CLib.

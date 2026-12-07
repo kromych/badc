@@ -14,13 +14,13 @@ Disassembly of section .text:
                	brk	#0x1
 
 <write_all>:
-               	add	x2, x1, #0x1
-               	str	x2, [x0]
-               	add	x2, x1, #0x2
-               	str	x2, [x0, #0x8]
-               	add	x2, x1, #0x3
-               	str	x2, [x0, #0x10]
-               	add	x1, x1, #0x4
+               	mov	x1, #0xb                // =11
+               	str	x1, [x0]
+               	mov	x1, #0xc                // =12
+               	str	x1, [x0, #0x8]
+               	mov	x1, #0xd                // =13
+               	str	x1, [x0, #0x10]
+               	mov	x1, #0xe                // =14
                	str	x1, [x0, #0x18]
                	ret
 

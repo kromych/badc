@@ -608,7 +608,7 @@ struct AsmSymbols<'a> {
 /// A statement's operands with their assigned registers: what the
 /// template substitution, the operand converter and the capture / load /
 /// store-back sequences read.
-struct AsmOperands<'a> {
+pub(crate) struct AsmOperands<'a> {
     asm: &'a super::super::ir::AsmBlock,
     args: &'a [u32],
     func: &'a FunctionSsa,
@@ -617,7 +617,24 @@ struct AsmOperands<'a> {
     outs: Vec<(usize, Place)>,
 }
 
-impl AsmOperands<'_> {
+impl<'a> AsmOperands<'a> {
+    /// The operands of `asm` at `args` of `func`, in the registers `op_reg`
+    /// assigns, for resolving template operands as the lowering does.
+    pub(crate) fn new(
+        asm: &'a super::super::ir::AsmBlock,
+        args: &'a [u32],
+        func: &'a FunctionSsa,
+        op_reg: Vec<Option<u8>>,
+    ) -> Self {
+        Self {
+            asm,
+            args,
+            func,
+            op_reg,
+            outs: Vec::new(),
+        }
+    }
+
     /// The constant value of an `i`-class operand reference, if any.
     fn const_of(&self, idx: u8) -> Option<i64> {
         crate::c5::asm::asm_operand_const(self.func, *self.args.get(idx as usize)?)
@@ -743,7 +760,7 @@ impl AsmOperands<'_> {
 
     /// Resolve one symbolic operand to a table operand; label references
     /// have no table form and are handled by the branch path.
-    fn conv(
+    pub(crate) fn conv(
         &self,
         o: &super::asm::AsmOpndA64,
     ) -> Result<super::table::Opnd, alloc::string::String> {
@@ -1407,7 +1424,7 @@ fn bind_operands(
     let takes_imm = |op: &super::super::ir::AsmOperand, a: u32| match op.constraint {
         C::Imm => true,
         C::RegOrImm { reg: None, imm } => crate::c5::asm::asm_operand_const(func, a)
-            .is_some_and(|v| crate::Compiler::aarch64_imm_alternative_accepts(imm, v)),
+            .is_some_and(|v| crate::c5::asm::aarch64_imm_alternative_accepts(imm, v)),
         _ => false,
     };
     let mut op_reg: Vec<Option<u8>> = alloc::vec![None; asm.operands.len()];

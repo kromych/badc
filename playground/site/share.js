@@ -7,7 +7,7 @@ import { LANGUAGES } from "./highlight.js";
 import { MAX_PROJECT_FILES, sanitizeFilename, sanitizeProjectName } from "./projects.js";
 import { BINARY_KINDS, TARGET_META, isKindCompatible } from "./starters.js";
 
-export const VALID_MODES = new Set(["run", "asm", "ssa", "pp", "build"]);
+export const VALID_MODES = new Set(["run", "debug", "asm", "ssa", "pp", "build"]);
 export const MAX_SOURCE_BYTES = 32 * 1024;
 const MAX_FLAGS_LEN = 512;
 const MAX_HASH_CHARS = 128 * 1024;

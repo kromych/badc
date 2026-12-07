@@ -1160,6 +1160,7 @@ pub(crate) fn parse_section_item(
         // directive on ELF targets; `.zero` fixes the fill at zero; `.fill`
         // repeats a multi-byte unit.
         ".skip" | ".space" | ".zero" | ".fill" => parse_fill_directive(tok, rest),
+        ".uleb128" | ".sleb128" => parse_leb128_directive(tok == ".sleb128", rest),
         _ if is_string_directive(tok) => parse_string_directive(tok, rest),
         ".globl" | ".global" => {
             let name = parse_asm_symbol(rest.trim())
@@ -1537,6 +1538,44 @@ pub(crate) fn parse_string_directive(
         }
     }
     Ok(AsmSectionItem::Bytes(bytes))
+}
+
+/// `.uleb128` / `.sleb128 value[, value...]`: constant values are encoded
+/// here; a list reading a label is left to the layout.
+fn parse_leb128_directive(
+    signed: bool,
+    rest: &str,
+) -> Result<AsmSectionItem, alloc::string::String> {
+    let values: alloc::vec::Vec<&str> = split_top_commas(rest).into_iter().map(str::trim).collect();
+    if values.iter().any(|v| v.is_empty()) {
+        return Err(alloc::format!("inline asm: bad LEB128 operands `{rest}`"));
+    }
+    if let Some(consts) = values
+        .iter()
+        .map(|v| eval_const_expr(v))
+        .collect::<Option<alloc::vec::Vec<_>>>()
+    {
+        let mut bytes = alloc::vec::Vec::new();
+        for v in consts {
+            super::layout::push_leb128(&mut bytes, signed, v, 0);
+        }
+        return Ok(AsmSectionItem::Bytes(bytes));
+    }
+    let probe = AsmExprCtx {
+        resolve: &|_| Some(AsmExprLeaf::Abs(1)),
+        const_of: &|_| Some(1),
+        lax_div: true,
+    };
+    if let Some(bad) = values.iter().find(|v| eval_asm_value(v, &probe).is_err()) {
+        return Err(alloc::format!("inline asm: bad LEB128 value `{bad}`"));
+    }
+    Ok(AsmSectionItem::Leb128 {
+        signed,
+        values: values
+            .into_iter()
+            .map(alloc::string::String::from)
+            .collect(),
+    })
 }
 
 fn parse_fill_directive(tok: &str, rest: &str) -> Result<AsmSectionItem, alloc::string::String> {

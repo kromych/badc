@@ -554,6 +554,11 @@ pub(crate) struct Symbol {
     /// which has static storage duration wherever it appears (C99 6.4.5p5).
     pub is_string_literal: bool,
 
+    /// A symbol the front end synthesizes that is no source-level object: a
+    /// literal's storage, a predefined identifier's array, a run-time
+    /// support object. Debuggers do not list it; object writers ignore it.
+    pub artificial: bool,
+
     /// The current binding's declaration site and uses.
     pub binding: BindingInfo,
     /// The enclosing scope's binding of the name while a declaration in
@@ -658,6 +663,10 @@ pub(crate) struct BindingInfo {
     /// How the declaration spelled the type; see [`DeclSpelling`].
     /// Debug info only.
     pub decl_spelling: DeclSpelling,
+
+    /// For an object declared in a block: the closing line of the block in
+    /// `decl_file`, where its scope ends. 0 for function or file scope.
+    pub scope_end_line: u32,
 
     /// True once the parser has emitted any reference to this
     /// symbol after its declaration -- a read, a write, an
@@ -938,6 +947,16 @@ impl Symbol {
         self.asm_name.as_deref().unwrap_or(&self.name)
     }
 
+    /// The element count the debug info records, in `array_size`'s encoding:
+    /// a zero-length array (GNU) counts as one of unknown length.
+    pub(crate) fn debug_array_size(&self) -> i64 {
+        if self.is_zero_len_array {
+            -1
+        } else {
+            self.array_size
+        }
+    }
+
     /// Whether a call may return more than once into the caller's frame:
     /// the function is declared `returns_twice`, or its C name or `asm`
     /// label is one `returns_twice_fn_name` lists.
@@ -1106,6 +1125,7 @@ impl crate::c5::layout::DataOffsets for Symbol {
             entity_record: _,
             is_compound_literal: _,
             is_string_literal: _,
+            artificial: _,
             binding: _, // declaration site and uses, not an offset
             outer: _,   // scope-restore record; every scope is unwound before a `Program` exists
             parked_param: _,

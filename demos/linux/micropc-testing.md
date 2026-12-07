@@ -319,8 +319,8 @@ and let any failure fall back:
 
 ```bash
 sudo dnf install -y ./kernel-7.1.10-*.x86_64.rpm    # or rpm -i
-sudo grubby --info=ALL | grep -E '^(index|title)'   # find its index
-sudo grub2-reboot <index>                            # one shot only
+sudo grubby --info=/boot/vmlinuz-7.1.10 | grep '^id='  # its BLS id
+sudo grub2-reboot <id>                               # one shot only
 sudo systemctl reboot
 ```
 

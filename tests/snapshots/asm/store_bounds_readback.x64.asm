@@ -25,12 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<touch_int>:
-               	retq
-
-<touch_box>:
-               	retq
-
 <write_int>:
                	movl	%esi, (%rdi)
                	retq
@@ -55,30 +49,24 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	subq	$0x30, %rsp
+               	subq	$0x20, %rsp
                	pushq	%rbx
-               	leaq	0x20(%rsp), %rdi
-               	callq	<addr>
-               	leaq	0x18(%rsp), %rdi
-               	callq	<addr>
+               	xorl	%ecx, %ecx
                	movl	<rip>, %eax # <addr>
-               	andq	$0x1ff, %rax            # imm = 0x1FF
-               	movl	%eax, 0x18(%rsp)
                	movl	<rip>, %eax # <addr>
                	andq	$0x1ff, %rax            # imm = 0x1FF
                	movsbq	%al, %rax
                	testl	%eax, %eax
-               	setl	%cl
-               	movzbq	%cl, %rcx
+               	setl	%dl
+               	movzbq	%dl, %rdx
                	cmpl	$-0x38, %eax
                	sete	%al
                	movzbq	%al, %rax
                	shlq	%rax
-               	addq	%rcx, %rax
-               	movl	$0x2, %ecx
-               	xorl	%edx, %edx
+               	addq	%rdx, %rax
+               	movl	$0x2, %edx
                	cmpl	$0x3, %eax
-               	cmoveq	%rdx, %rcx
+               	cmovneq	%rdx, %rcx
                	movl	<rip>, %eax # <addr>
                	andq	$0x1ff, %rax            # imm = 0x1FF
                	andq	$0xff, %rax
@@ -123,8 +111,6 @@ Disassembly of section .text:
                	orq	$0x10, %rbx
                	cmpl	$0x3, %eax
                	cmoveq	%rcx, %rbx
-               	leaq	0x18(%rsp), %rdi
-               	callq	<addr>
                	movl	<rip>, %eax # <addr>
                	andq	$0x1ff, %rax            # imm = 0x1FF
                	movl	%eax, 0x18(%rsp)
@@ -144,9 +130,8 @@ Disassembly of section .text:
                	orq	$0x20, %rcx
                	cmpl	$0x3, %eax
                	cmovneq	%rcx, %rbx
-               	leaq	0x18(%rsp), %rdi
-               	movq	%rdi, <rip> # <addr>
-               	callq	<addr>
+               	leaq	0x18(%rsp), %rax
+               	movq	%rax, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
                	andq	$0x1ff, %rax            # imm = 0x1FF
                	movl	%eax, 0x18(%rsp)
@@ -173,5 +158,5 @@ Disassembly of section .text:
                	cmoveq	%rbx, %rcx
                	movq	%rcx, %rax
                	popq	%rbx
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	retq

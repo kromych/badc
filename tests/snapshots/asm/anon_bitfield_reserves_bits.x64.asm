@@ -27,17 +27,17 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x18, %rsp
-               	leaq	(%rsp), %rax
+               	leaq	(%rsp), %rcx
+               	xorl	%eax, %eax
                	movq	$0x1, (%rsp)
-               	movabsq	$0x5566778811223344, %rcx # imm = 0x5566778811223344
-               	movq	%rcx, 0x8(%rsp)
-               	leaq	0x8(%rax), %rcx
-               	subq	%rax, %rcx
-               	cmpq	$0x8, %rcx
+               	movabsq	$0x5566778811223344, %rdx # imm = 0x5566778811223344
+               	movq	%rdx, 0x8(%rsp)
+               	leaq	0x8(%rcx), %rdx
+               	subq	%rcx, %rdx
+               	cmpq	$0x8, %rdx
                	je	<addr>
                	movl	$0x18, %eax
                	addq	$0x18, %rsp
                	retq
-               	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq

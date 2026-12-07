@@ -1063,8 +1063,7 @@ Disassembly of section .text:
                	movq	%rdx, %r14
                	cmovneq	%rcx, %r14
                	leaq	<rip>, %rax # <addr>
-               	movq	%rax, %r10
-               	clflush	(%r10)
+               	clflush	<rip> # <addr>
                	leaq	<rip>, %rax # <addr>
                	addq	$0x3f, %rax
                	movq	%rax, %r10

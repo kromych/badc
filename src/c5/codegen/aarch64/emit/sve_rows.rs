@@ -117,6 +117,15 @@ fn immediate(i: SveImm) -> Opnd {
     }
 }
 
+/// `first` and the pattern operand, which the preferred disassembly leaves
+/// out when it is `ALL`, the default the encoding takes in its absence.
+fn with_pattern(first: Opnd, pattern: Opnd) -> alloc::vec::Vec<Opnd> {
+    match pattern {
+        Opnd::SvePattern(31) => alloc::vec![first],
+        _ => alloc::vec![first, pattern],
+    }
+}
+
 fn word(code: &mut CodeBuf, mnem: &str, ops: &[Opnd]) -> Emit {
     match super::encode::emit_table(code, mnem, ops) {
         Ok(()) => Ok(()),
@@ -240,7 +249,7 @@ pub(super) fn emit_row(
                 num: pd.0,
                 size: Some(size),
             };
-            word(code, "ptrue", &[p, pattern])?;
+            word(code, "ptrue", &with_pattern(p, pattern))?;
             o.pred_done(code, pd);
             Ok(())
         }
@@ -270,7 +279,7 @@ pub(super) fn emit_row(
                 is64: true,
                 sp: false,
             };
-            word(code, row.mnem, &[r, pattern])?;
+            word(code, row.mnem, &with_pattern(r, pattern))?;
             store_spilled_int(code, frame, dst, rd);
             Ok(())
         }
@@ -340,7 +349,8 @@ pub(super) fn emit_row(
                     is64: size == 3,
                     sp: false,
                 };
-                word(code, "dup", &[z(d, size), r])?;
+                // MOV (scalar) is DUP (scalar)'s preferred disassembly.
+                word(code, "mov", &[z(d, size), r])?;
             }
             o.z_done(code, dst, d);
             Ok(())

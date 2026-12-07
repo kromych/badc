@@ -268,6 +268,9 @@ catalog! {
     3034, "varargs", [], Warning, Controllable,
         [DEFAULT], Live,
         "a `va_start` whose second operand is not the last named parameter, or is one declared `register` or of a type the default argument promotions change; a `va_arg` of such a type (C99 7.15.1)";
+    3035, "match-not-exhaustive", [], Warning, Controllable,
+        [DEFAULT], Live,
+        "a Hare `match` with no default case whose cases leave a type of the matching expression unselected (Hare specification 6.7.46.8); such a value reaches the case-not-matched abort";
     4001, "unsupported", [], Error, Hard,
         [], Live,
         "a well-formed construct badc does not implement";
@@ -584,6 +587,7 @@ impl Code {
     pub const POINTER_SIGN: Code = Code::new(3032);
     pub const MODIFIABLE_LVALUE: Code = Code::new(3033);
     pub const VARARGS: Code = Code::new(3034);
+    pub const MATCH_NOT_EXHAUSTIVE: Code = Code::new(3035);
     pub const UNSUPPORTED: Code = Code::new(4001);
     pub const LIMIT: Code = Code::new(4002);
     pub const INLINE: Code = Code::new(4003);

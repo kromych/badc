@@ -43,6 +43,10 @@ pub(crate) mod aarch64;
 #[allow(dead_code)]
 pub(crate) mod abi_classify;
 pub(crate) mod asm_fold;
+#[cfg(feature = "c3")]
+mod asm_writes;
+#[cfg(feature = "c3")]
+pub(crate) use asm_writes::asm_template_writes;
 mod jit;
 pub(crate) mod listing;
 pub(crate) mod magic;

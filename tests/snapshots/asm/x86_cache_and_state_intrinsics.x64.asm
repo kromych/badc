@@ -40,8 +40,7 @@ Disassembly of section .text:
                	cmpl	$0x5, %eax
                	cmovneq	%rcx, %rdi
                	leaq	<rip>, %rdx # <addr>
-               	movq	%rdx, %r10
-               	fxsave	(%r10)
+               	fxsave	<rip> # <addr>
                	xorl	%ecx, %ecx
                	movl	$0x1, %eax
                	shlq	$0x8, %rcx
@@ -78,8 +77,7 @@ Disassembly of section .text:
                	jne	<addr>
                	orq	$0x2, %rdi
                	leaq	<rip>, %rax # <addr>
-               	movq	%rax, %r10
-               	fxrstor	(%r10)
+               	fxrstor	<rip> # <addr>
                	leaq	-0x10(%rbp), %rax
                	stmxcsr	(%rax)
                	movl	-0x10(%rbp), %eax

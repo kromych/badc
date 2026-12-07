@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use super::diag::{ErrorKind, ParseError};
 use super::span::Span;
 use super::token::{Dialect, IntRadix, Pragma, QuoteKind, Token, TokenKind};
+use crate::c5::Target;
 
 const MAX_LEX_ERRORS: usize = 64;
 
@@ -58,6 +59,18 @@ pub fn lex_with_defines_and_undefines(
     defines: &[(String, String)],
     undefines: &[String],
 ) -> LexOutput {
+    lex_for_target(source, dialect, None, defines, undefines)
+}
+
+/// [`lex_with_defines_and_undefines`], with the pragma symbols that name
+/// `target` ([`target_symbols`]) defined before `defines`.
+pub fn lex_for_target(
+    source: &str,
+    dialect: Dialect,
+    target: Option<Target>,
+    defines: &[(String, String)],
+    undefines: &[String],
+) -> LexOutput {
     if source.len() > u32::MAX as usize {
         return LexOutput {
             tokens: alloc::vec![Token::new(TokenKind::Eof, Span::new(0, 0))],
@@ -75,6 +88,9 @@ pub fn lex_with_defines_and_undefines(
     pragma_env.insert(String::from("ISO"), PragmaVal::Bool(dialect.iso()));
     pragma_env.insert(String::from("M2ISO"), PragmaVal::Bool(dialect.iso()));
     pragma_env.insert(String::from("PIM"), PragmaVal::Bool(dialect.pim()));
+    for (name, val) in target.map(target_symbols).into_iter().flatten() {
+        pragma_env.insert(String::from(name), val);
+    }
     for (k, v) in defines {
         let val = if v.is_empty() || v.eq_ignore_ascii_case("TRUE") {
             PragmaVal::Bool(true)
@@ -109,6 +125,30 @@ pub fn lex_with_defines_and_undefines(
         pragmas: lexer.pragmas,
         errors: lexer.errors,
     }
+}
+
+/// The equations XDS sets for the target platform: `TARGET_CPU`,
+/// `TARGET_OS`, `TARGET_FAMILY` (`UNIX`, `WIN32`), `TARGET_BIGENDIAN` and
+/// `ENV_TARGET`, which badc spells as `--target` does.
+fn target_symbols(target: Target) -> [(&'static str, PragmaVal); 5] {
+    let (cpu, os, family) = match target {
+        Target::LinuxX64 => ("X86_64", "LINUX", "UNIX"),
+        Target::LinuxAarch64 => ("AARCH64", "LINUX", "UNIX"),
+        Target::MacOSAarch64 => ("AARCH64", "MACOS", "UNIX"),
+        Target::WindowsX64 => ("X86_64", "WINNT", "WIN32"),
+        Target::WindowsAarch64 => ("AARCH64", "WINNT", "WIN32"),
+    };
+    let text = |s: &str| PragmaVal::Str(String::from(s));
+    [
+        ("TARGET_CPU", text(cpu)),
+        ("TARGET_OS", text(os)),
+        ("TARGET_FAMILY", text(family)),
+        (
+            "TARGET_BIGENDIAN",
+            PragmaVal::Bool(!target.is_little_endian()),
+        ),
+        ("ENV_TARGET", text(target.id_str())),
+    ]
 }
 
 struct Lexer<'a> {

@@ -1,0 +1,1 @@
+{"name": "Multi-file C (main.c + math.h + math.c)", "mode": "run", "flags": "-O -Wall", "order": 30}

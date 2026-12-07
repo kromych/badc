@@ -74,45 +74,43 @@ Disassembly of section .text:
                	b.ne	<addr>
                	sub	x3, x29, #0x40
                	ldur	x0, [x29, #-0x40]
-               	rev	x0, x0
+               	rev	x1, x0
                	mov	x17, #0x5360            // =21344
                	movk	x17, #0x3946, lsl #16
                	movk	x17, #0x1f2c, lsl #32
                	movk	x17, #0x512, lsl #48
-               	cmp	x0, x17
+               	cmp	x1, x17
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	w0, [x29, #-0x40]
+               	ldur	w1, [x29, #-0x40]
                	mov	x17, #0x1205            // =4613
                	movk	x17, #0x2c1f, lsl #16
-               	cmp	w0, w17
+               	cmp	w1, w17
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret
                	sub	x4, x29, #0x80
-               	mov	x0, #0x201              // =513
-               	movk	x0, #0x403, lsl #16
-               	movk	x0, #0x605, lsl #32
-               	movk	x0, #0x807, lsl #48
-               	stur	x0, [x29, #-0x80]
-               	ldurb	w0, [x29, #-0x80]
-               	cmp	w0, #0x1
+               	mov	x2, #0x201              // =513
+               	movk	x2, #0x403, lsl #16
+               	movk	x2, #0x605, lsl #32
+               	movk	x2, #0x807, lsl #48
+               	stur	x2, [x29, #-0x80]
+               	ldurb	w2, [x29, #-0x80]
+               	cmp	w2, #0x1
                	b.ne	<addr>
-               	ldurb	w0, [x29, #-0x79]
-               	cmp	w0, #0x8
+               	ldurb	w2, [x29, #-0x79]
+               	cmp	w2, #0x8
                	b.eq	<addr>
                	mov	x0, #0x4                // =4
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x40]
                	rev	x0, x0
-               	ldur	w1, [x29, #-0x40]
                	add	x0, x0, x1
                	mov	x17, #0x708             // =1800
                	movk	x17, #0x506, lsl #16

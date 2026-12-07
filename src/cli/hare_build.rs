@@ -18,8 +18,9 @@ use badc::hare::parse::Parser;
 use badc::hare::{CheckOptions, parse_and_check};
 use badc::{NativeOptions, OutputKind, Target, emit_native_reporting};
 
-use super::diag::eprint_diagnostic;
-use super::hare::{NO_HARE_DRIVER_ENV, parse_target, parse_target_with_host};
+use super::diag::{eprint_diagnostic, eprint_diagnostics};
+use super::hare::WarningOptions;
+use super::hare::{NO_HARE_DRIVER_ENV, hare_error_text, parse_target, parse_target_with_host};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SubCmd {
@@ -36,6 +37,7 @@ struct BuildCli {
     debug_info: bool,
     verify_ssa: bool,
     strict_const: bool,
+    warnings: WarningOptions,
     verbose: bool,
     tag_mods: Vec<String>,
     defines: Vec<String>,
@@ -94,6 +96,8 @@ fn usage(subcmd: SubCmd) -> &'static str {
                -g / -g0         Emit / disable DWARF debug info\n\
                --verify-ssa     Verify SSA invariants\n\
                --strict-const   Reject mutations to const bindings\n\
+               -W<name>, -Wno-<name>, -Werror=<name>, -w\n\
+                                Control a diagnostic, as for C (badc --list-diagnostics)\n\
                -v               Verbose build log\n\
                -h, --help       Show this help\n"
         }
@@ -122,6 +126,7 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
         debug_info: false,
         verify_ssa: false,
         strict_const: false,
+        warnings: WarningOptions::default(),
         verbose: false,
         tag_mods: Vec::new(),
         defines: Vec::new(),
@@ -199,6 +204,7 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
             s if s.starts_with("-t") && s.len() > 2 => {
                 cli.target = parse_target(&s[2..])?;
             }
+            s if s == "-w" || s.starts_with("-W") => cli.warnings.read(s)?,
             s if s.starts_with('-') => return Err(format!("unknown Hare build option '{s}'")),
             path => {
                 if !saw_root {
@@ -780,6 +786,7 @@ fn compile_hare_module(
     }
     opts.is_test = cfg.is_test;
     opts.strict_const = cli.strict_const;
+    opts.diag = cli.warnings.config.clone();
     opts.module_tds = module_tds.clone();
     opts.read_env_tds = false;
     opts.emit_native_init_funcs = cfg.emit_native_init;
@@ -794,7 +801,15 @@ fn compile_hare_module(
         .extend(cfg.defines.iter().filter(own_ns).cloned());
 
     let (mut hir, typedefs) =
-        parse_and_check(&refs, opts).map_err(|e| e.render_with_sources(&refs))?;
+        parse_and_check(&refs, opts).map_err(|e| hare_error_text(&e, &refs))?;
+    if eprint_diagnostics(&hir.warnings).is_err() {
+        let name = if cfg.mod_name.is_empty() {
+            "the root module"
+        } else {
+            cfg.mod_name
+        };
+        return Err(format!("error: {name} has a diagnostic at the error level"));
+    }
     if cfg.rename_user_main {
         // Rename any user-defined `main` (including explicit `@symbol("main")`)
         // so the test runner's `main` never collides with it.
@@ -900,7 +915,9 @@ fn build_standalone_test_harness(
     opts.read_env_tds = false;
     opts.defines = cli.defines.clone();
     opts.main_sym = String::from("__badc_user_main");
-    let (hir, _) = parse_and_check(&refs, opts).map_err(|e| e.render_with_sources(&refs))?;
+    // The module's own compile reports its diagnostics.
+    opts.diag.inhibit_warnings(true);
+    let (hir, _) = parse_and_check(&refs, opts).map_err(|e| hare_error_text(&e, &refs))?;
 
     let mut test_links: Vec<String> = Vec::new();
     for sym in &hir.symbols {
@@ -1117,6 +1134,9 @@ pub(crate) fn run(subcmd: SubCmd, args: &[String]) -> i32 {
             return 1;
         }
     };
+    if cli.warnings.report().is_err() {
+        return 1;
+    }
     match execute(&cli) {
         Ok(code) => code,
         Err(e) => {

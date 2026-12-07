@@ -60,7 +60,8 @@ exercises.
   [Tcl](./demos/tcl/).
 * _Language frontends_: [Modula-2](./src/m2/README.md) (ISO, PIM, gm2),
   [Hare](./src/hare/README.md) and [C3](./src/c3/README.md), each behind an
-  opt-in feature (`modula2`, `hare`, `c3`); each README says how to enable and
+  opt-in feature (`modula2`, `hare`, `c3`); each release ships `badc-x`, the
+  compiler with all three, beside `badc`. Each README says how to enable and
   run the frontend and what it implements. Their demos
   ([Modula-2](./demos/modula2/), [Hare](./demos/hare/), [C3](./demos/c3/)) build
   and run various real-world codebases and tests.

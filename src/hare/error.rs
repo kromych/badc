@@ -27,6 +27,8 @@ pub struct HareError {
     pub message: String,
     /// Additional diagnostics recovered after the primary error.
     pub extra: Vec<HareError>,
+    /// The warnings the checker reported before it failed.
+    pub warnings: Vec<crate::diag::Diagnostic>,
 }
 
 impl HareError {
@@ -37,6 +39,7 @@ impl HareError {
             file_name: String::new(),
             message: message.into(),
             extra: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 

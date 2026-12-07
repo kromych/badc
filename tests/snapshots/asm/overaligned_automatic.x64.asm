@@ -50,9 +50,6 @@ Disassembly of section .text:
                	movl	$0x16, 0x6c(%rsp)
                	movq	$0x21, 0x40(%rsp)
                	movl	$0x2c, 0x80(%rsp)
-               	movl	0x6c(%rsp), %eax
-               	cmpl	$0x16, %eax
-               	jne	<addr>
                	orq	%rdx, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
@@ -60,8 +57,5 @@ Disassembly of section .text:
                	leave
                	retq
                	xorl	%eax, %eax
-               	leave
-               	retq
-               	movl	$0x2, %eax
                	leave
                	retq

@@ -290,6 +290,38 @@ pub(crate) fn add_ptr_levels(ty: i64, depth: i64) -> i64 {
     ty + depth * Ty::Ptr as i64
 }
 
+/// Size in bytes of a value of non-atomic type `ty` on `target`: 8 for a
+/// pointer (4 for a 32-bit one), the ABI width of a scalar (`long` is 4
+/// under LLP64, a `long double` the target's format), the laid-out size of
+/// an aggregate in `structs`. `float` is IEEE 754 single precision.
+pub(crate) fn value_size(
+    ty: i64,
+    structs: &[super::StructDef],
+    target: super::super::Target,
+) -> usize {
+    if is_long_double_scalar(ty) {
+        return target.long_double().size();
+    }
+    if is_ptr32_ty(ty) {
+        return 4;
+    }
+    let ty = strip_unsigned(ty);
+    if is_struct_ty(ty) {
+        return if struct_ptr_depth(ty) > 0 {
+            8
+        } else {
+            structs.get(struct_id_of(ty)).map_or(0, |s| s.size)
+        };
+    }
+    match ty {
+        t if t == Ty::Bool as i64 || t == Ty::Char as i64 => 1,
+        t if t == Ty::Short as i64 => 2,
+        t if t == Ty::Int as i64 || t == Ty::Float as i64 => 4,
+        t if t == Ty::Long as i64 => target.long_width_bytes(),
+        _ => 8,
+    }
+}
+
 /// The pointer levels a type may have: a level is 2 in a tag's band of
 /// 100, so a 50th would read as another type. C17 5.2.4.1 asks for 12.
 pub(crate) const MAX_PTR_LEVELS: i64 = 49;
@@ -1044,6 +1076,22 @@ fn level_quals(ty: i64, level: i64) -> &'static str {
         | bit(atomic_level_bit(level), 2)]
 }
 
+/// `ty` spelled over the typedef `name` of type `base_ty`: its qualifiers
+/// and the pointer levels `ty` adds to it kept. `None` when `ty` is not
+/// `base_ty` with pointer levels added.
+pub(crate) fn format_type_over(ty: i64, name: &str, base_ty: i64) -> Option<alloc::string::String> {
+    let (depth, base_depth) = (ptr_depth_of(ty), ptr_depth_of(base_ty));
+    let below = ty - (depth - base_depth) * Ty::Ptr as i64;
+    if depth < base_depth || unqualified_object_ty(below) != unqualified_object_ty(base_ty) {
+        return None;
+    }
+    let stars = qualified_stars(ty, (base_depth + 1) as usize..(depth + 1) as usize);
+    Some(alloc::format!(
+        "{}{name}{stars}",
+        level_quals(ty, base_depth)
+    ))
+}
+
 /// The `*` of each pointer level of `ty` in `levels`, each followed by the
 /// `const` and `volatile` that qualify that level.
 fn qualified_stars(ty: i64, levels: core::ops::Range<usize>) -> alloc::string::String {
@@ -1096,7 +1144,7 @@ fn ptr_suffix(ty: i64, depth: usize) -> alloc::string::String {
 /// renderer looks up the struct's source name; the fallback
 /// `struct@N` shows up only when the table isn't reachable
 /// (e.g. unit tests that build types by hand).
-pub(super) fn format_type(ty: i64, structs: &[super::StructDef]) -> alloc::string::String {
+pub(crate) fn format_type(ty: i64, structs: &[super::StructDef]) -> alloc::string::String {
     use alloc::format;
     let unsigned = (ty & UNSIGNED_BIT) != 0;
     let bare = strip_unsigned(ty);
@@ -1114,7 +1162,11 @@ pub(super) fn format_type(ty: i64, structs: &[super::StructDef]) -> alloc::strin
         let Ok(depth) = usize::try_from(ptr_depth_of(ty)) else {
             return format!("{prefix}ty@{bare}");
         };
-        return format!("{base_const}enum {name}{}", ptr_suffix(ty, depth));
+        let kw = match structs.get(id) {
+            Some(s) if s.spelled_name => "",
+            _ => "enum ",
+        };
+        return format!("{base_const}{kw}{name}{}", ptr_suffix(ty, depth));
     }
     if bare >= STRUCT_BASE {
         let id = struct_id_of(bare);
@@ -1152,7 +1204,7 @@ pub(super) fn format_type(ty: i64, structs: &[super::StructDef]) -> alloc::strin
             .unwrap_or_else(|| format!("@{id}"));
         let kw = match structs.get(id) {
             // The 128-bit integer, laid out by the struct machinery.
-            Some(s) if s.name == "__int128" || s.sve.is_some() => "",
+            Some(s) if s.name == "__int128" || s.sve.is_some() || s.spelled_name => "",
             Some(s) => s.keyword(),
             None => "struct",
         };

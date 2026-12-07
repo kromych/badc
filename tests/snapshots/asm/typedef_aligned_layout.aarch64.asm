@@ -85,24 +85,7 @@ Disassembly of section .text:
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldrsw	x0, [sp, #0x10]
-               	add	x0, x0, #0x9
-               	ldrb	w1, [sp, #0x20]
-               	add	x0, x0, x1
-               	ldrb	w1, [sp]
-               	add	x0, x0, x1
-               	ldrb	w1, [sp, #0x30]
-               	add	x0, x0, x1
-               	ldrsw	x1, [sp, #0x40]
-               	add	x0, x0, x1
-               	ldrb	w1, [sp, #0x50]
-               	add	x0, x0, x1
-               	ldurb	w1, [x29, #-0x8]
-               	add	x0, x0, x1
-               	ldursw	x1, [x29, #-0x7]
-               	add	x0, x0, x1
-               	sub	x0, x0, #0x9
-               	sub	x0, x0, #0x24
+               	mov	x0, #0x0                // =0
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret

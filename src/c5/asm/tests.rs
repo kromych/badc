@@ -115,6 +115,43 @@ fn an_exported_constant_assignment_defines_an_absolute_symbol() {
     assert!(len.global);
 }
 
+/// `.set name, . - label` over one section's locations is a constant, so it
+/// defines an absolute symbol of that value, global under `.globl` and
+/// local otherwise, as a constant assignment does.
+#[test]
+fn a_location_difference_assignment_defines_an_absolute_symbol() {
+    let text = ".section .text.x,\"ax\"\nf: .byte 1, 2, 3\n.globl sz\n.set sz, . - f\n\
+                .set lsz, . - f + 1\n";
+    let prepared = prepare_file_asm_text(text, AsmComments::X86)
+        .checked()
+        .unwrap();
+    let blocks = extract_file_scope_asm_sections(&prepared, false).unwrap();
+    let mut sink = AsmSectionSink::default();
+    materialize_asm_sections(
+        &blocks,
+        &AsmOperandResolver::NONE,
+        &|_| None,
+        &|_| None,
+        false,
+        &mut sink,
+    )
+    .unwrap();
+    let s = (sink.sections().iter())
+        .find(|s| s.name == ".text.x")
+        .expect("section built");
+    let label = |n: &str| {
+        s.labels
+            .iter()
+            .find(|l| l.name == n)
+            .expect("symbol defined")
+    };
+    assert_eq!((label("sz").absolute, label("sz").global), (Some(3), true));
+    assert_eq!(
+        (label("lsz").absolute, label("lsz").global),
+        (Some(4), false)
+    );
+}
+
 #[test]
 fn value_is_an_x86_two_byte_element() {
     // `.value` is x86's alone, a `.word` there; on AArch64 it is an unknown
@@ -327,6 +364,47 @@ fn zero_takes_the_fill_operand_skip_takes() {
         sink.section(0).bytes,
         [0xfc, 0xfc, 0xfc, 0xfc, 0, 0, 0, 7, 7]
     );
+}
+
+/// `.uleb128` / `.sleb128` lay each value's LEB128 encoding (DWARF 5, 7.6):
+/// constants as read, and a block length written as a difference of the
+/// labels that follow it once the layout has placed them. A lone label is a
+/// location the directive cannot encode.
+#[test]
+fn leb128_encodes_constants_and_label_differences() {
+    let text = ".pushsection .d,\"a\"\n.uleb128 300, 1\n.sleb128 -4, 63, -65, 64\n\
+                .uleb128 2f-1f\n1: .byte 0x74\n.sleb128 -129\n.byte 6\n2:\n\
+                .uleb128 5f-4f\n4: .byte 1, 2\n5:\n.uleb128 3f-.\n.byte 9\n3:\n.popsection\n";
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let mut sink = AsmSectionSink::default();
+    materialize_asm_sections(
+        &blocks,
+        &AsmOperandResolver::NONE,
+        &|_| None,
+        &|_| None,
+        false,
+        &mut sink,
+    )
+    .unwrap();
+    assert_eq!(
+        sink.section(0).bytes,
+        [
+            0xac, 0x02, 0x01, 0x7c, 0x3f, 0xbf, 0x7f, 0xc0, 0x00, 0x04, 0x74, 0xff, 0x7e, 0x06,
+            0x02, 0x01, 0x02, 0x02, 0x09
+        ]
+    );
+    let lone = ".pushsection .d,\"a\"\n1: .uleb128 1b\n.popsection\n";
+    let AsmExtract { blocks, .. } = extract_asm_sections(lone, false).unwrap().unwrap();
+    let err = materialize_asm_sections(
+        &blocks,
+        &AsmOperandResolver::NONE,
+        &|_| None,
+        &|_| None,
+        false,
+        &mut AsmSectionSink::default(),
+    )
+    .unwrap_err();
+    assert!(format!("{err:?}").contains("LEB128 value `1b`"), "{err:?}");
 }
 
 /// A constant expression is computed in 64 bits and wraps: each value
@@ -2198,6 +2276,19 @@ fn asm_macro_malformed_forms_are_rejected() {
         expanded_text(".inst (0xd5200000 | undefined_sym)\n", 4, &none)
             .unwrap_err()
             .contains(".inst")
+    );
+}
+
+/// A function body's `.double` / `.float` fold to the integer directive of
+/// their IEEE 754 encoding, which every backend lays as data; a macro
+/// body's do as well.
+#[test]
+fn floating_point_data_directives_fold_to_their_encoding() {
+    let none = |_: &str| None;
+    let text = ".double 0.01, -0.0\n.macro k\n.float 1.5\n.endm\nk\n.single 0.1\n";
+    assert_eq!(
+        expanded_text(text, 4, &none).unwrap().as_deref(),
+        Some(".quad 0x3f847ae147ae147b, 0x8000000000000000\n.long 0x3fc00000\n.long 0x3dcccccd\n")
     );
 }
 

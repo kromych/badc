@@ -1,4 +1,4 @@
-use badc::diag::{Config as DiagConfig, Groups, Level, Selector};
+use badc::diag::{Config as DiagConfig, Level, WarningOption};
 use badc::{
     Aarch64Features, AutoVarInit, BinaryFormat, CStd, CodeModel, CompileOptions, ExecForm,
     FpContract, NativeOptions, Sanitize, SanitizerCheck, StackProtector, Target, X86ExtOption,
@@ -110,6 +110,21 @@ impl BinaryKind {
             Self::Freestanding => "freestanding",
             Self::MacosBundle => "macos-bundle",
         }
+    }
+
+    /// Whether the image has the C library: a driver, a native program, an
+    /// EFI image and a freestanding one do not.
+    pub fn hosted(self) -> bool {
+        !matches!(
+            self,
+            Self::WinDriver
+                | Self::WinNative
+                | Self::EfiApp
+                | Self::EfiBoot
+                | Self::EfiRuntime
+                | Self::EfiRom
+                | Self::Freestanding
+        )
     }
 
     pub fn pe_subsystem(self) -> Option<badc::Subsystem> {
@@ -296,77 +311,19 @@ fn parse_define(spec: &str) -> Result<(String, String), String> {
     }
 }
 
+/// The `-W` family as the command-line driver reads it
+/// ([`DiagConfig::apply_option`]), with `-pedantic` and `-pedantic-errors`.
+/// A warning gcc or clang defines and badc does not implement is taken.
 fn apply_warning_flag(diag: &mut DiagConfig, flag: &str) -> Result<(), String> {
-    if flag == "-w" {
-        diag.inhibit_warnings(true);
-        return Ok(());
+    let effect = match flag {
+        "-pedantic" => diag.apply_level("pedantic", flag, Level::Warning),
+        "-pedantic-errors" => diag.apply_error("pedantic", flag, true),
+        _ => diag.apply_option(flag),
+    }?;
+    match effect {
+        WarningOption::Other => Err(format!("unknown option `{flag}`")),
+        WarningOption::Applied | WarningOption::Unimplemented => Ok(()),
     }
-    if flag == "-pedantic" || flag == "-Wpedantic" {
-        diag.enable_group(Groups::PEDANTIC);
-        return Ok(());
-    }
-    if flag == "-pedantic-errors" {
-        diag.enable_group(Groups::PEDANTIC);
-        for code in Selector::Group(Groups::PEDANTIC).codes() {
-            diag.error_for(code, true);
-        }
-        return Ok(());
-    }
-    let Some(rest) = flag.strip_prefix("-W") else {
-        return Err(format!("unknown option `{flag}`"));
-    };
-    if rest == "error" {
-        diag.warnings_as_errors(true);
-        return Ok(());
-    }
-    if rest == "no-error" {
-        diag.warnings_as_errors(false);
-        return Ok(());
-    }
-    if let Some(sel_str) = rest.strip_prefix("error=") {
-        let sel = Selector::parse(sel_str)
-            .ok_or_else(|| format!("unknown diagnostic `{sel_str}` in `{flag}`"))?;
-        for code in sel.codes() {
-            diag.set_level(code, Level::Error);
-            diag.error_for(code, true);
-        }
-        return Ok(());
-    }
-    if let Some(sel_str) = rest.strip_prefix("no-error=") {
-        let sel = Selector::parse(sel_str)
-            .ok_or_else(|| format!("unknown diagnostic `{sel_str}` in `{flag}`"))?;
-        for code in sel.codes() {
-            diag.error_for(code, false);
-        }
-        return Ok(());
-    }
-    if let Some(sel_str) = rest.strip_prefix("no-") {
-        if let Some(sel) = Selector::parse(sel_str) {
-            for code in sel.codes() {
-                diag.set_level(code, Level::Ignore);
-            }
-            return Ok(());
-        }
-        if badc::diag::defined_elsewhere(sel_str) {
-            return Ok(());
-        }
-        return Err(format!("unknown warning option `{flag}`"));
-    }
-    if let Some(sel) = Selector::parse(rest) {
-        match sel {
-            Selector::Group(g) => diag.enable_group(g),
-            _ => {
-                for code in sel.codes() {
-                    diag.set_level(code, Level::Warning);
-                }
-            }
-        }
-        return Ok(());
-    }
-    if badc::diag::defined_elsewhere(rest) {
-        return Ok(());
-    }
-    Err(format!("unknown warning option `{flag}`"))
 }
 
 fn apply_sanitize(san: &mut Sanitize, spec: &str, enable: bool, trap: bool) -> Result<(), String> {

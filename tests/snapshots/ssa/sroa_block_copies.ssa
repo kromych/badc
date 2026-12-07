@@ -392,7 +392,7 @@ fn ent_pc=13 n_params=2 variadic=false locals=4
     v34  Binop { op=add, lhs=v30, rhs=v33 }               -> x0
     v35  LocalAddr(-4)                                    -> -
     v36  BinopI { op=add, lhs=v35, rhs_imm=16 }           -> -
-    v37  Load { addr=v36, disp=0, kind=I64 }              -> -
+    v37  Imm(1)                                           -> -
     v38  Imm(100)                                         -> -
     v39  BinopI { op=add, lhs=v34, rhs_imm=100 }          -> x0
     v40  LifetimeEnd(-4)                                  -> -

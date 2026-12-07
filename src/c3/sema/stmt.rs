@@ -259,6 +259,8 @@ impl Analyzer {
         self.scopes.clear();
         self.unwrapped_opt_locals.clear();
         self.loop_stack.clear();
+        self.scope_ends.clear();
+        self.cur_stmt_start = 0;
         self.scopes.push(BTreeMap::new());
 
         let mut param_ids = Vec::new();
@@ -435,6 +437,8 @@ impl Analyzer {
             name,
             ty,
             is_param,
+            decl: self.cur_stmt_start,
+            scope_end: self.scope_ends.last().copied().unwrap_or(0),
         });
         id
     }
@@ -613,7 +617,32 @@ impl Analyzer {
         }
     }
 
+    /// Check `stmt`; a local it declares is in scope from the statement to
+    /// the end of the innermost enclosing statement that opens a scope.
     pub(crate) fn check_stmt(&mut self, stmt: &Stmt) -> TypedStmt {
+        let opens_scope = matches!(
+            stmt.kind,
+            StmtKind::Block(_)
+                | StmtKind::If { .. }
+                | StmtKind::While { .. }
+                | StmtKind::DoWhile { .. }
+                | StmtKind::For { .. }
+                | StmtKind::Foreach { .. }
+                | StmtKind::Switch { .. }
+        );
+        if opens_scope {
+            self.scope_ends.push(stmt.span.end);
+        }
+        let outer = core::mem::replace(&mut self.cur_stmt_start, stmt.span.start);
+        let checked = self.check_stmt_kind(stmt);
+        self.cur_stmt_start = outer;
+        if opens_scope {
+            self.scope_ends.pop();
+        }
+        checked
+    }
+
+    fn check_stmt_kind(&mut self, stmt: &Stmt) -> TypedStmt {
         let span = stmt.span;
         match &stmt.kind {
             StmtKind::Empty => TypedStmt {
@@ -833,10 +862,7 @@ impl Analyzer {
                 then_stmts,
                 else_stmts,
             } => {
-                let take = self
-                    .eval_const_expr(cond)
-                    .map(|v| const_is_truthy(&v))
-                    .unwrap_or(false);
+                let take = self.ct_if_condition(cond);
                 let chosen = if take { then_stmts } else { else_stmts };
                 let checked = self.check_stmt_list(chosen);
                 TypedStmt {
@@ -1020,6 +1046,7 @@ impl Analyzer {
                 outputs,
                 inputs,
                 clobbers,
+                block,
             } => {
                 if !cfg!(feature = "inline-asm") {
                     self.err(span, "inline assembly requires the `inline-asm` feature");
@@ -1041,9 +1068,16 @@ impl Analyzer {
                         outputs: t_out,
                         inputs: t_in,
                         clobbers: clobbers.clone(),
+                        block: *block,
                     },
                     span,
                 }
+            }
+            StmtKind::AsmBlock(lines) => {
+                let mut p = crate::c3::parser::Parser::new(Vec::new());
+                let lowered = p.lower_c3_asm_block(lines, span, self.target.is_aarch64());
+                self.errors.extend(p.errors);
+                self.check_stmt(&lowered)
             }
         }
     }
@@ -1715,6 +1749,14 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_stdlib: super::is_stdlib_module_name(&self.cur_mod),
+            qualified_name: vd.name.clone(),
+            source_file: self.cur_unit_idx as u32,
+            local: self.cur_fn_id.map(|owner| crate::c3::hir::StaticLocal {
+                owner,
+                decl: self.cur_stmt_start,
+                scope_end: self.scope_ends.last().copied().unwrap_or(0),
+            }),
+            artificial: false,
         });
         self.global_inits.push(Some(const_init));
         self.scopes
@@ -1736,6 +1778,10 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_stdlib: super::is_stdlib_module_name(&self.cur_mod),
+                qualified_name: String::new(),
+                source_file: self.cur_unit_idx as u32,
+                local: None,
+                artificial: true,
             });
             self.global_inits.push(Some(GlobalInit::Zero));
 

@@ -65,6 +65,9 @@ NETCONSOLE_MODULES_LOAD = "/etc/modules-load.d/badc-netconsole.conf"
 # hardlockup_panic is a sysctl name, which the command line does not take.
 LOCKUP_ARGS = ("nmi_watchdog=panic", "softlockup_panic=1")
 
+# The stock arguments that keep the console quiet; `entry --verbose` drops them.
+VERBOSITY_ARGS = ("rhgb", "quiet")
+
 
 def netconsole_interface(spec):
     """The local interface a netconsole specification names, if any.
@@ -102,6 +105,16 @@ def entry_args_of(text):
         if line.startswith("args="):
             return line.split("=", 1)[1].strip().strip('"').split()
     return []
+
+
+def entry_id_of(text):
+    """The id one `grubby --info` record carries: for a BLS entry, the name
+    `grub2-reboot` selects it by. GRUB orders the BLS menu by its own
+    version comparison, so grubby's `index=` need not be GRUB's position."""
+    for line in text.splitlines():
+        if line.startswith("id="):
+            return line.split("=", 1)[1].strip().strip('"')
+    return None
 
 
 def out_fixture(cmd):
@@ -360,9 +373,10 @@ class Prep:
             out[a["version"]] = dict(a, args=args)
         return list(out.values())
 
-    def record_entry(self, version, path, args):
+    def record_entry(self, version, path, args, removed=()):
         """Replace this kernel's entry record, keeping the union of every
-        argument applied to it."""
+        argument applied to it and the arguments it currently lacks because
+        this tool removed them."""
         merged = list(args)
         for rec in self.entry_records():
             if rec["version"] == version:
@@ -372,7 +386,15 @@ class Prep:
             if not (a.get("action") == "entry" and a.get("version") == version)
         ]
         self.record_action(action="entry", version=version, path=path,
-                           args=merged)
+                           args=merged, removed=list(removed))
+
+    def entry_removed(self, version):
+        """The arguments this tool removed from the entry and has not put
+        back."""
+        for rec in self.entry_records():
+            if rec["version"] == version:
+                return list(rec.get("removed", []))
+        return []
 
     def prepared_entries(self):
         """Each prepared kernel as (version, args, live).
@@ -527,7 +549,8 @@ class Prep:
         before = {v for v, _ in self.kernels()}
         default_before = self.default_kernel()
         if pkg.endswith(".rpm"):
-            cmd = ["rpm", "-ivh", "--oldpackage", pkg]
+            # kbuild's packages are unsigned; RPM 6 refuses those by default.
+            cmd = ["rpm", "-ivh", "--oldpackage", "--nosignature", pkg]
         elif pkg.endswith(".deb"):
             cmd = ["dpkg", "-i", pkg]
         else:
@@ -598,9 +621,12 @@ class Prep:
         """Give one kernel entry its own arguments, and no other entry any.
 
         A bounded panic and an oops that implies one turn a fatal fault into a
-        reboot back to stock. Removing `rhgb quiet` makes the boot verbose,
-        which only matters where something can see it, and costs nothing where
-        nothing can.
+        reboot back to stock; both switch the console to verbose themselves.
+        The entry otherwise keeps the stock entries' console verbosity: a
+        verbose framebuffer console moves device probe timing, and a boot
+        compared against a quiet baseline would differ in two things.
+        `--verbose` drops `rhgb quiet` for a diagnostic boot; what it drops is
+        recorded and put back by a later run without it, or by rollback.
         """
         chosen = self.select_kernel(args.kernel)
         if chosen is None:
@@ -617,22 +643,31 @@ class Prep:
             add.append(f"console={args.console}")
         if args.args:
             add.extend(args.args.split())
+        removed = self.entry_removed(v)
+        restore, drop = removed, []
+        if args.verbose:
+            live = self.live_entry_args(path)
+            if live is None:
+                print(f"! the arguments of {v}'s entry cannot be read;")
+                print("! refusing to remove what could not be put back.")
+                return 1
+            restore = []
+            drop = [x for x in VERBOSITY_ARGS if x in live]
+            removed = removed + [x for x in drop if x not in removed]
+        else:
+            removed = []
         print(f"entry {v}")
-        print(f"  args   {' '.join(add)}")
-        print("  remove rhgb quiet")
-        r = self.run(
-            [
-                "grubby",
-                f"--update-kernel={path}",
-                f"--args={' '.join(add)}",
-                "--remove-args=rhgb quiet",
-            ],
-            check=False,
-        )
+        print(f"  args   {' '.join(add + restore)}")
+        cmd = ["grubby", f"--update-kernel={path}",
+               f"--args={' '.join(add + restore)}"]
+        if drop:
+            print(f"  remove {' '.join(drop)}")
+            cmd.append(f"--remove-args={' '.join(drop)}")
+        r = self.run(cmd, check=False)
         if r.returncode != 0:
             print(r.stdout + r.stderr)
             return r.returncode
-        self.record_entry(v, path, add)
+        self.record_entry(v, path, add, removed)
         print()
         return 0 if self.invariant_holds() else 1
 
@@ -947,20 +982,16 @@ class Prep:
         if not cmd:
             print("! no grub-reboot on this machine; select the entry by hand")
             return 1
-        title = self.out(["grubby", f"--info=/boot/vmlinuz-{v}"])
-        index = None
-        for line in (title or "").splitlines():
-            if line.startswith("index="):
-                index = line.split("=", 1)[1].strip()
-        if index is None:
-            print("! cannot determine the entry index")
+        entry = entry_id_of(self.out(["grubby", f"--info=/boot/vmlinuz-{v}"]) or "")
+        if not entry:
+            print("! cannot determine the entry id")
             return 1
-        print(f"selecting {v} (index {index}) for one boot")
-        r = self.run([cmd, index], check=False)
+        print(f"selecting {v} (entry {entry}) for one boot")
+        r = self.run([cmd, entry], check=False)
         if r.returncode != 0:
             print(r.stdout + r.stderr)
             return r.returncode
-        self.record_action(action="boot", version=v, index=index)
+        self.record_action(action="boot", version=v, entry=entry)
         print()
         print("The next boot uses this kernel. Every boot after it is stock,")
         print("whether it succeeds, panics or hangs. Reboot when ready:")
@@ -986,14 +1017,11 @@ class Prep:
                 if rec is None:
                     continue
                 print(f"  entry {rec['version']}: removing its arguments")
-                self.run(
-                    [
-                        "grubby",
-                        f"--update-kernel={rec['path']}",
-                        f"--remove-args={' '.join(rec['args'])}",
-                    ],
-                    check=False,
-                )
+                cmd = ["grubby", f"--update-kernel={rec['path']}",
+                       f"--remove-args={' '.join(rec['args'])}"]
+                if rec.get("removed"):
+                    cmd.append(f"--args={' '.join(rec['removed'])}")
+                self.run(cmd, check=False)
             elif act == "install":
                 if args.keep_kernels:
                     print(f"  kernel {a['version']}: kept (--keep-kernels)")
@@ -1077,6 +1105,8 @@ def _self_test() -> int:
     assert entry_args_of('index=1\nargs="ro panic=30 oops=panic"\n') == \
         ["ro", "panic=30", "oops=panic"]
     assert entry_args_of("index=1\nkernel=/boot/vmlinuz-7.1.10\n") == []
+    assert entry_id_of('index=1\nid="0123abcd-7.3.3-badc"\n') == "0123abcd-7.3.3-badc"
+    assert entry_id_of("index=1\nkernel=/boot/vmlinuz-7.1.10\n") is None
     quiet = contextlib.redirect_stdout(io.StringIO())
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1284,6 +1314,39 @@ def _self_test() -> int:
             assert prep.select_kernel("fc44") is None
         assert "matches 2 installed kernels" in out.getvalue(), out.getvalue()
 
+        # The entry keeps the stock verbosity unless asked; what --verbose
+        # drops is recorded, and a run without it or rollback puts it back.
+        def entry_run(verbose):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = prep.cmd_entry(argparse.Namespace(
+                    kernel="7.1.10", panic=30, netconsole=None, console=None,
+                    args=None, verbose=verbose))
+            return rc, out.getvalue()
+
+        answer(entry, 'index=1\nargs="ro rhgb quiet"\n')
+        _, text = entry_run(False)
+        assert "--remove-args" not in text and "quiet" not in text, text
+        _, text = entry_run(True)
+        assert "--remove-args=rhgb quiet" in text, text
+        assert prep.entry_removed("7.1.10") == ["rhgb", "quiet"]
+        answer(entry, 'index=1\nargs="ro"\n')
+        _, text = entry_run(True)
+        assert "--remove-args" not in text, text
+        assert prep.entry_removed("7.1.10") == ["rhgb", "quiet"]
+        _, text = entry_run(False)
+        assert re.search(r"--args=\S.* rhgb quiet\n", text), text
+        assert prep.entry_removed("7.1.10") == []
+        forget(entry)
+        rc, text = entry_run(True)
+        assert rc == 1 and "cannot be read" in text, text
+        answer(entry, 'index=1\nargs="ro rhgb quiet"\n')
+        entry_run(True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            prep.cmd_rollback(argparse.Namespace(keep_kernels=True))
+        assert "--args=rhgb quiet" in out.getvalue(), out.getvalue()
+
     print("linux hwprep: self-test ok", flush=True)
     return 0
 
@@ -1314,6 +1377,9 @@ def main():
     a.add_argument("--netconsole", help="the netconsole= specification")
     a.add_argument("--console", help="console= where the machine has one")
     a.add_argument("--args", help="further arguments for this entry only")
+    a.add_argument("--verbose", action="store_true",
+                   help="drop rhgb quiet for a diagnostic boot; probe timing "
+                        "then differs from the quiet stock baseline's")
 
     sub.add_parser("check", help="confirm the boot can be recovered")
 

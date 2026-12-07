@@ -44,7 +44,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=2
     v34  Imm(0)                                           -> -
     v35  BinopI { op=add, lhs=v33, rhs_imm=8 }            -> -
     v36  BinopI { op=add, lhs=v33, rhs_imm=11 }           -> -
-    v37  Load { addr=v36, disp=0, kind=I8 }               -> -
+    v37  Imm(120)                                         -> -
     v38  Imm(0)                                           -> -
     v39  Imm(0)                                           -> x0
     v40  LifetimeEnd(-2)                                  -> -

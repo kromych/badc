@@ -2284,3 +2284,97 @@ fn cli_modula2_a_coroutine_body_that_returns_or_raises_is_reported() {
         }
     }
 }
+
+/// A driver, an EFI image and a freestanding image have no C library to
+/// report a failed run-time check through, so the check traps there: a
+/// module with its checks on links into each.
+#[test]
+fn cli_modula2_checks_trap_in_an_image_without_a_c_library() {
+    let dir = TempDir::new("no-c-library");
+    let src = dir.write(
+        "Drv7.mod",
+        "MODULE Drv7;\nVAR n: INTEGER;\n\
+         PROCEDURE [\"C\"] Entry(a, b: LONGCARD): INTEGER;\nBEGIN INC(n); RETURN n END Entry;\n\
+         BEGIN\nEND Drv7.\n",
+    );
+    for (target, kind) in [
+        ("windows-x64", "--subsystem=driver"),
+        ("windows-arm64", "--subsystem=efi_application"),
+        ("windows-x64", "--subsystem=efi_application"),
+        ("linux-x64", "--freestanding"),
+        ("linux-aarch64", "--freestanding"),
+    ] {
+        let out = Command::new(badc_bin())
+            .arg(format!("--target={target}"))
+            .args([kind, "--entry=Entry"])
+            .args([src.to_str().unwrap(), "-o"])
+            .arg(dir.path.join("image"))
+            .output()
+            .expect("run badc");
+        assert!(
+            out.status.success(),
+            "{target} {kind}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// GNU Modula-2's ASM statement, under `--m2-dialect=gm2-iso`, runs in the
+/// interpreter for either target's instruction, chosen by the `TARGET_CPU`
+/// pragma symbol, and natively on the host; ISO Modula-2 reads ASM as an
+/// identifier.
+#[test]
+fn cli_modula2_gm2_asm_statement_runs_interpreted_and_native() {
+    let dir = TempDir::new("gm2-asm");
+    let src = dir.write(
+        "InlineAsm.mod",
+        "MODULE InlineAsm;\nFROM STextIO IMPORT WriteString, WriteLn;\n\
+         FROM SWholeIO IMPORT WriteCard;\n\
+         PROCEDURE AddViaAsm(a, b: LONGCARD): LONGCARD;\nVAR out: LONGCARD;\nBEGIN\n\
+         <* IF TARGET_CPU = \"AARCH64\" THEN *>\n\
+         ASM(\"add %0, %1, %2\" : \"=r\" (out) : \"r\" (a), \"r\" (b));\n\
+         <* ELSE *>\n\
+         ASM(\"addq %2, %0\" : \"=r\" (out) : \"0\" (a), \"r\" (b));\n\
+         <* END *>\n\
+         RETURN out\nEND AddViaAsm;\n\
+         BEGIN\n  WriteString(\"20 + 22 = \");\n\
+         WriteCard(VAL(CARDINAL, AddViaAsm(20, 22)), 1);\n  WriteLn\nEND InlineAsm.\n",
+    );
+    let src = src.to_str().unwrap();
+    let gm2 = "--m2-dialect=gm2-iso";
+    let runs: [&[&str]; 4] = [
+        &["--interp"],
+        &["--interp", "--target=linux-x64"],
+        &["--interp", "--target=linux-aarch64"],
+        &["--jit", "-O"],
+    ];
+    for args in runs {
+        let out = Command::new(badc_bin())
+            .arg(gm2)
+            .args(args)
+            .arg(src)
+            .output()
+            .expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {err}");
+        assert_eq!(stdout_text(&out), "20 + 22 = 42\n", "{args:?}");
+    }
+    let exe = dir.path.join("inline_asm");
+    let out = Command::new(badc_bin())
+        .args([gm2, "-O"])
+        .args([src, "-o", exe.to_str().unwrap()])
+        .output()
+        .expect("run badc");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run the executable");
+    assert_eq!(stdout_text(&run), "20 + 22 = 42\n");
+    let iso = Command::new(badc_bin())
+        .args(["--interp", src])
+        .output()
+        .expect("run badc");
+    assert!(!iso.status.success());
+}

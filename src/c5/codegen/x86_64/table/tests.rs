@@ -1379,12 +1379,24 @@ mod differential {
             .unwrap_or(opw)
     }
 
-    /// A random immediate that the effective operand width can express. An
-    /// out-of-range value is not a catalog gap: the encoder refuses to
-    /// truncate (the assembler silently does), so drawing one only removes the
-    /// case from coverage and inflates the gap tally.
-    fn rnd_imm(eff: u8, raw: u64) -> Opnd {
-        let span: i64 = match eff {
+    /// Bytes an immediate of class `c` holds: its own field for a fixed-width
+    /// class, the effective operand width `eff` for the operand-width ones.
+    /// `enter`'s and `xabort`'s are fixed-width with no register operand to
+    /// set `eff`.
+    fn imm_width(c: ImmC, eff: u8) -> u8 {
+        match c {
+            ImmC::Ib | ImmC::Imms8 => 1,
+            ImmC::Iw => 2,
+            _ => eff,
+        }
+    }
+
+    /// A random immediate that `width` bytes can express. An out-of-range
+    /// value is not a catalog gap: the encoder refuses to truncate (the
+    /// assembler silently does), so drawing one only removes the case from
+    /// coverage and inflates the gap tally.
+    fn rnd_imm(width: u8, raw: u64) -> Opnd {
+        let span: i64 = match width {
             1 => 0x100,
             2 => 0x10000,
             _ => 0x3000,
@@ -1424,14 +1436,14 @@ mod differential {
                 },
                 OpPat::Imm(ImmC::One) => vec![Opnd::Imm(1)],
                 OpPat::Imm(ImmC::Iq) => vec![Opnd::Imm(7), Opnd::Imm(0x1122334455)],
-                // The wide value stays inside the effective width so a
-                // byte-operand form is not asked for an unencodable case.
+                // The wide value stays inside the immediate's width so a
+                // byte-immediate form is not asked for an unencodable case.
                 // 0xff sits in 0x80..=0xff, the only window where a byte field
                 // the operation reads at its own width and one it sign-extends
                 // differ.
-                OpPat::Imm(_) => vec![
+                OpPat::Imm(c) => vec![
                     Opnd::Imm(7),
-                    Opnd::Imm(if eff == 1 { 0x45 } else { 0x2345 }),
+                    Opnd::Imm(if imm_width(c, eff) == 1 { 0x45 } else { 0x2345 }),
                     Opnd::Imm(0xff),
                 ],
             };
@@ -1669,7 +1681,7 @@ mod differential {
                         None => continue 'draw,
                     },
                     OpPat::Imm(ImmC::One) => Opnd::Imm(1),
-                    OpPat::Imm(_) => rnd_imm(eff, next()),
+                    OpPat::Imm(c) => rnd_imm(imm_width(c, eff), next()),
                 };
                 ops.push(o);
             }

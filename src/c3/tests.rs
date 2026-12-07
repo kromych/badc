@@ -4226,3 +4226,135 @@ fn link_attributes_request_the_libraries_of_emitted_declarations() {
         ["lib_a", "lib_b", "lib_section", "lib_data"]
     );
 }
+
+/// The `(gpr, fpr)` masks an `asm { }` block's template takes as clobbers.
+#[cfg(feature = "inline-asm")]
+fn asm_writes(target: crate::c5::codegen::Target, t: &str) -> (u32, u32) {
+    crate::c5::codegen::asm_template_writes(target, t.as_bytes())
+}
+
+/// SYSCALL writes RCX and R11, CPUID the four accumulators, a one-operand
+/// multiply RDX:RAX, a repeated string op RCX beside its pointers (SDM vol. 2).
+#[test]
+#[cfg(feature = "inline-asm")]
+fn asm_block_x86_instructions_write_their_implicit_registers() {
+    let x = crate::c5::codegen::Target::LinuxX64;
+    let gprs = |t| asm_writes(x, t).0;
+    let (ax, cx, dx, bx, si, di) = (1, 1 << 1, 1 << 2, 1 << 3, 1 << 6, 1 << 7);
+    assert_eq!(gprs("movq $39, %%rax\nsyscall"), ax | cx | 1 << 11);
+    assert_eq!(gprs("cpuid"), ax | bx | cx | dx);
+    assert_eq!(gprs("rdtsc"), ax | dx);
+    assert_eq!(gprs("mulq %0"), ax | dx);
+    assert_eq!(gprs("mulb %0"), ax);
+    assert_eq!(gprs("imulq %1, %0"), 0);
+    assert_eq!(gprs("cqto; idivq %1"), ax | dx);
+    assert_eq!(gprs("rep movsb"), si | di | cx);
+    assert_eq!(gprs("rep; stosq"), di | cx);
+    assert_eq!(gprs("lodsb"), si | ax);
+    assert_eq!(gprs("lock cmpxchgq %1, (%0)"), ax);
+    assert_eq!(gprs("1: loop 1b"), cx);
+    // A named register is written or may be; the stack and frame pointers
+    // and operand references are not taken.
+    assert_eq!(gprs("xchgq %%rbx, %%r12"), bx | 1 << 12);
+    assert_eq!(gprs("movq %%rsp, %0\nmovq %%rbp, %1"), 0);
+    assert_eq!(gprs("movsd %1, %0"), 0);
+    assert_eq!(asm_writes(x, "vzeroupper").1, u32::MAX);
+    assert_eq!(asm_writes(x, "movaps %%xmm3, %0").1, 1 << 3);
+}
+
+/// A branch with link writes x30 (Arm ARM C6.2); a named register other than
+/// sp and the frame pointer is taken, an operand reference is not.
+#[test]
+#[cfg(feature = "inline-asm")]
+fn asm_block_aarch64_instructions_write_their_implicit_registers() {
+    let a = crate::c5::codegen::Target::LinuxAarch64;
+    assert_eq!(asm_writes(a, "bl f"), (1 << 30, 0));
+    assert_eq!(asm_writes(a, "mov x8, #93\nsvc #0"), (1 << 8, 0));
+    assert_eq!(asm_writes(a, "add %0, %1, %2"), (0, 0));
+    assert_eq!(asm_writes(a, "ldr %x0, [sp, #8]\nmov x29, sp"), (0, 0));
+    assert_eq!(asm_writes(a, "fmov d2, %d0"), (0, 1 << 2));
+}
+
+/// An `asm { }` block's operand syntax is the target's: on AArch64 the
+/// operands keep their written order, the destination first, and a plain
+/// identifier binds its variable as `$name` does, read-write.
+#[test]
+#[cfg(feature = "inline-asm")]
+fn asm_block_aarch64_operands_bind_in_written_order() {
+    use crate::c5::codegen::Target;
+    use crate::c5::ir::{AsmConstraint, Inst};
+    for target in [Target::LinuxAarch64, Target::MacOSAarch64] {
+        let lower = |body: &str| {
+            let src = alloc::format!(
+                "fn ulong f(ulong a, ulong b) {{ ulong out; asm {{ {body} }} return out; }}"
+            );
+            let opts = CompileOptions::default()
+                .with_target(target)
+                .with_stdlib(false);
+            let prog = compile_source_with_options(&src, &opts).expect("compiles");
+            let asm = (prog.user_ssa_funcs.iter().flat_map(|f| &f.insts))
+                .find_map(|i| match i {
+                    Inst::InlineAsm { asm, .. } => Some(asm.clone()),
+                    _ => None,
+                })
+                .expect("an asm statement");
+            let rw = (asm.operands.iter())
+                .all(|o| o.is_output && o.is_rw && o.constraint == AsmConstraint::Reg);
+            (String::from_utf8(asm.template).unwrap(), rw)
+        };
+        let expected = (String::from("add %0, %1, %2"), true);
+        assert_eq!(lower("add out, a, b;"), expected, "{target:?}");
+        assert_eq!(lower("add $out, $a, $b;"), expected, "{target:?}");
+    }
+    let src = if Target::host().is_aarch64() {
+        "fn ulong f(ulong a, ulong b) { ulong out; asm { add out, a, b; } return out; }\n\
+         fn int main() => (int)f(20, 22);"
+    } else {
+        "fn ulong f(ulong a, ulong b) { ulong out; asm { movq out, a; addq out, b; } return out; }\n\
+         fn int main() => (int)f(20, 22);"
+    };
+    assert_eq!(run_all(src), 42);
+}
+
+/// `std::core::env` carries the target's constants, which `$if` selects
+/// on; a `$if` condition naming no constant is an error, not a false one.
+#[test]
+fn env_constants_follow_the_target_and_ct_if_diagnoses_an_unresolved_path() {
+    use crate::c5::codegen::Target;
+    for (target, os, arch) in [
+        (Target::LinuxX64, "LINUX", "X86_64"),
+        (Target::LinuxAarch64, "LINUX", "AARCH64"),
+        (Target::MacOSAarch64, "MACOS", "AARCH64"),
+        (Target::WindowsX64, "WIN32", "X86_64"),
+    ] {
+        let linux = os == "LINUX";
+        let src = alloc::format!(
+            "module t;\nconst bool D = env::LINUX;\n\
+             fn int main()\n{{\n\
+             $assert(D == {linux} && env::DARWIN == {} && env::WIN32 == {});\n\
+             $assert(env::OS_TYPE == env::OsType.{os});\n\
+             $assert(env::ARCH_TYPE == env::ArchType.{arch} && env::ARCH_64_BIT);\n\
+             $if env::LINUX:\n    return 1;\n$else\n    return 2;\n$endif\n}}\n",
+            os == "MACOS",
+            os == "WIN32",
+        );
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(&src, &opts);
+        assert!(prog.is_ok(), "{target:?}: {:?}", prog.err());
+    }
+    let src = "module t;\nfn int main()\n{\n$if nosuch::THING:\n    return 1;\n\
+               $else\n    return 2;\n$endif\n}\n";
+    let errs = compile_source(src).expect_err("an unresolved `$if` condition");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("unresolved path `nosuch::THING`")),
+        "{errs:?}"
+    );
+    let host = if Target::host().binary_format() == crate::BinaryFormat::Elf {
+        1
+    } else {
+        2
+    };
+    let run = "fn int main()\n{\n$if env::LINUX:\n    return 1;\n$else\n    return 2;\n$endif\n}\n";
+    assert_eq!(run_all(run), host);
+}

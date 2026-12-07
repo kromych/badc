@@ -19,6 +19,14 @@ site is published at <https://badc.dev/playground/>.
 * **Run:** the program runs in badc's interpreter in a Web Worker, with
   `--track-pointers` and `--trace` available and stdout and stderr streamed
   as it runs.
+* **Debug:** an interactive source-level debugger over the SSA interpreter
+  with breakpoints -- set from the gutter, with F9, or with the
+  *Breakpoint* button for the cursor's line -- Continue / Step Over / Step
+  Into / Step Out / Pause, selectable call stack frames, and typed inspection
+  of parameters, locals, globals, structs, bitfields, arrays, strings, and
+  pointers (including post-mortem inspection on runtime faults). The
+  program compiles first and runs with the breakpoints set when it starts;
+  stops, faults and breakpoint changes are announced to screen readers.
 * **Assembly, SSA, `-E`:** the x86-64 or AArch64 listing of the object, with
   each instruction tied to its source line; the SSA after register
   allocation; the preprocessed text.
@@ -31,6 +39,14 @@ site is published at <https://badc.dev/playground/>.
   command-line field takes badc's options and stays in step with them,
   including the frontends' `--m2-dialect=iso|pim|gm2-iso|gm2-pim`,
   `--m2-no-checks` and `--c3-no-checks`.
+* **Settings:** the color scheme -- dark, light, eleven named schemes and
+  two high-contrast ones (WCAG AAA contrast), with *System* following the
+  device's appearance and its increased-contrast preference -- the
+  interface scale, the editor's font and size, and the time limit after
+  which the worker is stopped, kept in `localStorage`. The page follows
+  forced colors, and on a narrow screen the panes stack and the page
+  scrolls. `node playground/check_themes.mjs` checks that each scheme sets
+  every color and meets the contrast floors.
 
 ## Running it locally
 
@@ -52,15 +68,28 @@ clipboard need.
 ## Layout
 
 * `wasm/` -- the crate the page calls: request parsing (`flags.rs`), the
-  compile, link and run paths (`lib.rs`, `link.rs`), and the JSON replies
-  (`json.rs`).
-* `site/` -- the page (`index.html`, `style.css`), the UI (`app.js`), the
-  worker that hosts the module (`worker.js`), the highlighter, the project
-  store, share links, import and export, the starter programs, and the
-  Mach-O and PE signers.
+  compile, link and run paths (`lib.rs`, `link.rs`), the interactive debugger
+  session (`debug.rs`), and the JSON replies (`json.rs`).
+* `site/` -- the page (`index.html`, `style.css`), the UI (`app.js`,
+  `debugger_ui.js`), the module worker that hosts the module (`worker.js`),
+  the requests it sends the module (`protocol.js`), the highlighter, the
+  project store, share links, import and export, the starter programs, and
+  the Mach-O and PE signers.
 
-The pages workflow builds the module and publishes `site/` at
-`/playground/`.
+The pages workflow builds the module, runs the checks, and publishes `site/`
+at `/playground/`.
+
+## Checks
+
+* `node playground/check_examples.mjs` -- every example in every language.
+* `node playground/check_themes.mjs` -- the color schemes and their contrast.
+* `node playground/check_debugger.mjs` -- debug sessions through the module's
+  exports and through `worker.js` in a worker thread.
+* `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
+  headless Chromium-based browser (`$CHROME`, or one installed in the usual
+  place): keyboard operation and focus, the live region, the stop fallback,
+  the editor lock, touch target sizes, forced colors, and the 150% scale.
+  Needs Node 22 or later.
 
 ## Limits
 

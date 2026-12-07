@@ -647,6 +647,15 @@ impl Compiler {
                     format!("object `{name}` has incomplete type"),
                 ));
             }
+            // An array of unknown size is completed by its initializer
+            // (C99 6.7.8p22) and by nothing else.
+            if !is_extern && array_size == -1 && !zero_len && self.lex.tk != Token::Assign {
+                let name = self.symbols[loc_idx].name.clone();
+                return Err(self.compile_err(
+                    Code::INVALID_DECLARATION,
+                    format!("array `{name}` has no size and no initializer to complete it"),
+                ));
+            }
 
             // C99 6.7.5.2p2: an object of variable-length array type has no
             // linkage and automatic storage duration.
@@ -1556,8 +1565,13 @@ impl Compiler {
         // zero-sized object (empty struct, GNU) still reserves one slot:
         // the data-DCE interval model and the named-section carve
         // identify objects by start offset, so no two may share one.
-        let mut bytes = if array_size == -1 {
-            // Deferred-size array: handled below after parsing init.
+        // `static T a[]` reaches here only with an initializer, which sizes
+        // it below; with none it is GNU `static T a[0]`, holding no element
+        // and taking a byte of storage of its own.
+        let zero_len = array_size == -1 && self.lex.tk != Token::Assign;
+        let mut bytes = if zero_len {
+            1
+        } else if array_size == -1 {
             0
         } else {
             self.object_storage_bytes(ty, array_size)
@@ -1577,7 +1591,7 @@ impl Compiler {
         // initializer's staging area, and moved to the TLS block after.
         let is_tls = self.symbols[loc_idx].is_thread_local;
         let staged = is_tls && self.lex.tk == Token::Assign;
-        if array_size != -1 {
+        if array_size != -1 || zero_len {
             let store = if is_tls && !staged {
                 DataStore::ThreadLocal
             } else {
@@ -1606,6 +1620,7 @@ impl Compiler {
                 self.move_to_thread_local_storage(loc_idx, align)?;
             }
         }
+        self.symbols[loc_idx].is_zero_len_array |= zero_len;
         Ok(())
     }
 
@@ -2492,19 +2507,20 @@ impl Compiler {
         fill: Option<u8>,
     ) -> Result<(), C5Error> {
         if self.lex.tk != Token::Assign {
+            debug_assert!(
+                zero_len,
+                "`T x[]` with no initializer is rejected at its declarator"
+            );
             // GNU C zero-length array `T x[0]`: a complete type holding no
             // elements, so `sizeof` is 0. Used by compile-time-assert
             // idioms such as `char ok[-offsetof(type, f)]` and by
             // conditionally-empty buffers whose guards read
             // `sizeof(buf) != 0`. Recorded with the same zero-count
             // encoding `T x[] = {}` uses; a slot is still reserved so
-            // the object has an address of its own.
-            //
-            // TODO: empty brackets with no initializer leave the type
-            // incomplete (C99 6.7.5.2p4); the bound is completed to one
-            // element rather than diagnosed.
-            self.symbols[loc_idx].array_size = if zero_len { 0 } else { 1 };
-            self.symbols[loc_idx].is_zero_len_array = zero_len;
+            // the object has an address of its own. `T x[]` with no
+            // initializer was rejected at its declarator.
+            self.symbols[loc_idx].array_size = 0;
+            self.symbols[loc_idx].is_zero_len_array = true;
             self.symbols[loc_idx].val = self.reserve_slots(self.local_storage_slots(ty, 1));
             self.emit_auto_var_fill(loc_idx, ty, true, fill);
             return Ok(());

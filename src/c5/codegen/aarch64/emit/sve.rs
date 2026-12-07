@@ -61,7 +61,7 @@ fn enc_addvl(d: Reg, n: Reg, imm: i32, pl: bool) -> Insn {
     insn!(
         word,
         if pl { "addpl" } else { "addvl" },
-        [text::xsp(d), text::xsp(n), text::dec(imm.into())]
+        [text::xsp(d), text::xsp(n), text::imm(imm.into())]
     )
 }
 

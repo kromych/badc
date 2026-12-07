@@ -73,6 +73,7 @@ use crate::c5::ir::CallOperands;
 use crate::c5::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind, ValueId,
 };
+use crate::c5::op::Intrinsic;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -437,7 +438,8 @@ fn forwardable_slots(func: &FunctionSsa) -> BTreeSet<i64> {
 
 /// Slots outside `forwardable` that still forward under the stricter
 /// exposed discipline (every pointer write kills): any slot the body
-/// accesses through `LoadLocal` / `StoreLocal` but the alloca slot.
+/// accesses through `LoadLocal` / `StoreLocal` or takes the address of,
+/// but the alloca slot.
 fn exposed_slots(func: &FunctionSsa, forwardable: &BTreeSet<i64>) -> BTreeSet<i64> {
     let reserved: BTreeSet<i64> = func
         .insts
@@ -450,7 +452,9 @@ fn exposed_slots(func: &FunctionSsa, forwardable: &BTreeSet<i64>) -> BTreeSet<i6
     func.insts
         .iter()
         .filter_map(|i| match i {
-            Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } => Some(*off),
+            Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } | Inst::LocalAddr(off) => {
+                Some(*off)
+            }
             _ => None,
         })
         .filter(|off| !forwardable.contains(off) && !reserved.contains(off))
@@ -1245,9 +1249,15 @@ fn overlaps64(a: i64, aw: u8, b: i64, bw: u8) -> bool {
 
 /// The slot byte an access through a slot's `LocalAddr` plus constants names.
 fn slot_bytes(func: &FunctionSsa, addr: ValueId, disp: i32) -> Option<i64> {
+    slot_access(func, addr, disp).map(|(_, at)| at)
+}
+
+/// The slot and the slot byte an access through a slot's `LocalAddr` plus
+/// constants names.
+fn slot_access(func: &FunctionSsa, addr: ValueId, disp: i32) -> Option<(i64, i64)> {
     let (base, at) = super::byteload::resolve_base_offset(func, addr, disp);
     match func.insts.get(base as usize)? {
-        Inst::LocalAddr(off) => off.checked_mul(8)?.checked_add(at),
+        &Inst::LocalAddr(off) => Some((off, off.checked_mul(8)?.checked_add(at)?)),
         _ => None,
     }
 }
@@ -1548,12 +1558,32 @@ struct ConstEntry {
     bits: i64,
 }
 
-/// As [`ConstEntry`], for a frame slot.
+/// As [`ConstEntry`], for frame slot `off` from slot byte `at` on.
 #[derive(Clone, Copy, PartialEq)]
 struct ConstSlotEntry {
     off: i64,
+    at: i64,
     width: u8,
     bits: i64,
+}
+
+/// The constant the tables hold for `width` bytes at `addr + disp`.
+fn known_const(
+    func: &FunctionSsa,
+    table: &[ConstEntry],
+    slot_table: &[ConstSlotEntry],
+    (addr, disp): (ValueId, i32),
+    width: u8,
+) -> Option<i64> {
+    if let Some((_, at)) = slot_access(func, addr, disp) {
+        return (slot_table.iter())
+            .find(|e| e.at == at && e.width == width)
+            .map(|e| e.bits);
+    }
+    let (addr, disp) = super::byteload::resolve_base_offset(func, addr, disp);
+    (table.iter())
+        .find(|e| e.addr == addr && e.disp == disp && e.width == width)
+        .map(|e| e.bits)
 }
 
 /// The constant an integer store writes, if it writes one.
@@ -1601,7 +1631,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
         || !func
             .insts
             .iter()
-            .any(|i| matches!(i, Inst::Store { .. } | Inst::StoreLocal { disp: 0, .. }))
+            .any(|i| matches!(i, Inst::Store { .. } | Inst::StoreLocal { .. }))
     {
         return false;
     }
@@ -1632,31 +1662,29 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 Inst::Load {
                     addr, disp, kind, ..
                 } => {
-                    let (addr, disp) = super::byteload::resolve_base_offset(func, addr, disp);
-                    let w = kind.bytes();
-                    if let Some(e) = table
-                        .iter()
-                        .find(|e| e.addr == addr && e.disp == disp && e.width == w)
-                        && let Some(c) = const_for_load(e.bits, kind)
+                    if let Some(c) =
+                        known_const(func, &table, &slot_table, (addr, disp), kind.bytes())
+                            .and_then(|bits| const_for_load(bits, kind))
                     {
                         folds.push((i, c));
                     }
                 }
-                // Entries hold slots' base bytes only.
-                Inst::LoadLocal { disp, .. } if disp != 0 => {}
                 Inst::LoadLocal {
                     off,
+                    disp,
                     kind,
                     volatile: false,
-                    ..
                 } => {
-                    let w = kind.bytes();
-                    if let Some(e) = slot_table.iter().find(|e| e.off == off && e.width == w)
+                    let (at, w) = (off * 8 + i64::from(disp), kind.bytes());
+                    if let Some(e) = slot_table.iter().find(|e| e.at == at && e.width == w)
                         && let Some(c) = const_for_load(e.bits, kind)
                     {
                         folds.push((i, c));
                     }
                 }
+                // A store through a slot's own address writes that slot's
+                // bytes only; one through any other pointer may write any
+                // exposed slot.
                 Inst::Store {
                     addr,
                     disp,
@@ -1665,17 +1693,34 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     volatile,
                     ..
                 } => {
+                    let slot = slot_access(func, addr, disp);
                     let (addr, disp) = super::byteload::resolve_base_offset(func, addr, disp);
                     let w = kind.object_bytes();
                     table.retain(|e| e.addr == addr && !overlaps64(e.disp, e.width, disp, w));
-                    slot_table.retain(|e| !exposed.contains(&e.off));
-                    if let Some(bits) = stored_const(func, value, kind, volatile) {
-                        table.push(ConstEntry {
-                            addr,
-                            disp,
-                            width: w,
-                            bits,
-                        });
+                    let bits = stored_const(func, value, kind, volatile);
+                    match slot {
+                        Some((off, at)) => {
+                            slot_table.retain(|e| !overlaps64(e.at, e.width, at, w));
+                            if let Some(bits) = bits.filter(|_| exposed.contains(&off)) {
+                                slot_table.push(ConstSlotEntry {
+                                    off,
+                                    at,
+                                    width: w,
+                                    bits,
+                                });
+                            }
+                        }
+                        None => {
+                            slot_table.retain(|e| !exposed.contains(&e.off));
+                            if let Some(bits) = bits {
+                                table.push(ConstEntry {
+                                    addr,
+                                    disp,
+                                    width: w,
+                                    bits,
+                                });
+                            }
+                        }
                     }
                 }
                 Inst::StoreLocal {
@@ -1689,16 +1734,28 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     table.clear();
                     let at = off * 8 + i64::from(disp);
                     let w = kind.object_bytes();
-                    slot_table.retain(|e| !overlaps64(e.off * 8, e.width, at, w));
-                    if disp == 0
-                        && (slots.contains(&off) || exposed.contains(&off))
+                    slot_table.retain(|e| !overlaps64(e.at, e.width, at, w));
+                    if (slots.contains(&off) || exposed.contains(&off))
                         && let Some(bits) = stored_const(func, value, kind, volatile)
                     {
                         slot_table.push(ConstSlotEntry {
                             off,
-                            width: kind.object_bytes(),
+                            at,
+                            width: w,
                             bits,
                         });
+                    }
+                }
+                // `__builtin_constant_p(*p)`, deferred as the address and
+                // the width: a constant the tables hold there answers 1.
+                Inst::Intrinsic { kind, ref args } if Intrinsic::is_deferred_query(kind) => {
+                    if kind == Intrinsic::ConstantP as i64
+                        && let [addr, width] = args[..]
+                        && let Some(&Inst::Imm(width)) = func.insts.get(width as usize)
+                        && let Ok(width) = u8::try_from(width)
+                        && known_const(func, &table, &slot_table, (addr, 0), width).is_some()
+                    {
+                        folds.push((i, 1));
                     }
                 }
                 Inst::SegLoad { .. }

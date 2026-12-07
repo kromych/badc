@@ -103,12 +103,20 @@ Modula-2 CLI options:
   floating-point/complex divide-by-zero (`wholeDivException`, `realDivException`,
   `complexDivException`), integer and floating-point/complex overflow
   (`wholeValueException`, `realValueException`, `complexValueException`), and
-  module priority checks.
+  module priority checks. A failed check no handler takes reports on standard
+  error and exits through the C library; in an image without one
+  (`--freestanding`, `--subsystem=driver`, `native` or an EFI subsystem;
+  `CompileOptions::with_hosted(false)`) it traps (`ud2`, `brk`).
 - `-I <dir>`: search `<dir>` (alongside the input files' directories) to
   auto-discover imported `<Module>.def`/`.DEF`/`.md` and
   `<Module>.mod`/`.MOD`/`.mi`/`.m2` files.
 - `-D <NAME>[=<VAL>]` / `-U <NAME>`: define or undefine conditional pragma
-  symbols evaluated by `<* IF ... THEN *>` directives in ISO mode.
+  symbols evaluated by `<* IF ... THEN *>` directives in ISO mode. Besides
+  `BADC`, `ISO`, `M2ISO` and `PIM`, the pragmas see the equations XDS sets
+  for the target platform: `TARGET_CPU` (`"X86_64"`, `"AARCH64"`),
+  `TARGET_OS` (`"LINUX"`, `"MACOS"`, `"WINNT"`), `TARGET_FAMILY` (`"UNIX"`,
+  `"WIN32"`), `TARGET_BIGENDIAN` and `ENV_TARGET` (the `--target` name), as
+  in `<* IF TARGET_CPU = "AARCH64" THEN *>`.
 
 ## Rust Library Usage
 
@@ -205,7 +213,8 @@ modules (58 public modules) are loaded on demand in ISO mode (so PIM programs
 can import them too). User-supplied modules with the same name override the
 bundled versions. Programs that do not import I/O or heap modules emit zero
 external library dependencies when compiled with `--m2-no-checks` and without
-`HALT` (default runtime checks and `HALT` bind `exit`). `COROUTINES` is also
+`HALT` (default runtime checks and `HALT` bind `exit`, except in an image
+without the C library, where they trap). `COROUTINES` is also
 loaded automatically when a program uses PIM `SYSTEM.{NEWPROCESS, TRANSFER, IOTRANSFER, LISTEN}`.
 
 External calls bind through `badc`'s `CallExt` / `DylibSpec` mechanism
@@ -326,7 +335,13 @@ END User32.
 ### Calling Modula-2 from C (C-Owned `main`)
 
 Exported procedures in a Modula-2 `IMPLEMENTATION MODULE M` are emitted with C
-external linkage under the mangled name `M__Proc`. When a C source supplies
+external linkage under the mangled name `M__Proc`. A procedure whose heading
+carries the XDS language tag `["C"]` (or `["StdCall"]`) is named by its own
+identifier instead, with external linkage, in an implementation or a program
+module: that is how a module defines a symbol a C caller or the platform
+names (`DriverEntry`, `efi_main`, `_start`, a shared library's API). A
+definition and its implementation agree on the tag, and a nested procedure
+cannot carry it. Units with no program module compile as a library. When a C source supplies
 `main()`, Modula-2 library units register their `BEGIN` initializers and
 `FINALLY` finalizers via `Program::init_funcs` (running before `main` and at
 process exit across `--interp`, `--jit`, and native executables):
@@ -394,6 +409,44 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
 - Under `gm2-pim`, a module body's `FINALLY` section. `FINALLY` is read as
   the keyword only where that section can start and stays an identifier
   elsewhere.
+- The assembly statement, with `ASM` and `VOLATILE` reserved as GNU
+  Modula-2 reserves them in every mode; see
+  [Inline Assembly](#inline-assembly).
+
+### Inline Assembly
+
+The statement follows the grammar of the GNU Modula-2 manual ("Interface to
+assembly language" and its EBNF):
+
+```
+AsmStatement := 'ASM' [ 'VOLATILE' ] '(' AsmOperands ')'
+AsmOperands  := string [ ':' AsmList [ ':' AsmList [ ':' TrashList ] ] ]
+AsmList      := [ AsmElement ] { ',' AsmElement }
+AsmElement   := [ '[' Ident ']' ] string '(' Expression ')'
+TrashList    := [ string ] { ',' string }
+```
+
+The lists are the outputs, the inputs and the clobbers of GCC's extended
+asm, and the statement lowers to the inline assembly C's `__asm__` lowers
+to, so the native back ends and the interpreter treat both alike. A template
+with no `:` is a basic asm, passed to the assembler without operand
+substitution. Constraints, the `%[name]` references to named operands and
+the clobber names follow C's rules for the target compiled for: an output,
+and an input whose constraint is memory only, is a variable designator; a
+register or immediate operand is a scalar (an ordinal, a real, a pointer, a
+procedure, a word or a set of at most 64 elements); a range-restricted
+immediate takes a constant in its range. `VOLATILE` is accepted, and as in C
+no asm statement is removed. Modula-2 strings have no escapes, so the
+instructions of a template are separated by `;`.
+
+```modula2
+PROCEDURE Add(a, b: LONGCARD): LONGCARD;
+VAR out: LONGCARD;
+BEGIN
+  ASM("addq %2, %0" : "=r" (out) : "0" (a), "r" (b));
+  RETURN out
+END Add;
+```
 
 ## Implemented Subset
 

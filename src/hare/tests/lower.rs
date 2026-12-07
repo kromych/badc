@@ -1566,6 +1566,46 @@ fn a_complete_nullable_match_lowers_no_abort() {
     );
 }
 
+/// A match case selects a whole member, or within a member that is itself a
+/// tagged union one of its members, on the value and through a pointer; the
+/// first case that selects the value's type runs.
+#[test]
+fn match_cases_select_within_a_nested_tagged_union() {
+    let src = format!(
+        "{MINI_RT}\n{}",
+        r#"
+type foo = void;
+type bar = void;
+type foobar = (foo | bar);
+type nested = (foobar | int);
+
+fn pick(x: nested) int = match (x) {
+case foo => yield 1;
+case let n: int => yield n;
+case foobar => yield 2;
+};
+
+fn pick_ptr(x: *nested) int = match (x) {
+case bar => yield 3;
+case let n: *int => yield *n;
+case foo => yield 4;
+};
+
+export fn test_main() int = {
+    let a: nested = bar;
+    let b: nested = foo;
+    let c: nested = 5;
+    let ok = pick(a) == 2 && pick(b) == 1 && pick(c) == 5
+        && pick_ptr(&a) == 3 && pick_ptr(&b) == 4 && pick_ptr(&c) == 5;
+    return if (ok && _rt_aborts == 0) 77 else -1;
+};
+
+export fn main() void = { _ = test_main(); };
+"#
+    );
+    run_vm_and_jit(&src, 77);
+}
+
 /// The runtime fallback's definitions are the program's own: an optimized
 /// object keeps only those its code still calls. A bounds check `-O` folds
 /// away takes `rt.abort_fixed`, and with it the C library's `abort` and
@@ -1600,4 +1640,66 @@ fn an_optimized_program_keeps_only_the_fallback_it_calls() {
     let calls_libc = |names: &[String]| names.iter().any(|n| n == "abort" || n == "_write");
     assert!(calls_libc(&emit(false)));
     assert!(!calls_libc(&emit(true)), "{:?}", emit(true));
+}
+
+/// `-g` describes a Hare unit's variables: a global under its source name,
+/// each function's parameters and locals with a frame location, a local
+/// declared with an alias by the alias's typedef, and a struct-typed one
+/// by the alias that names the struct.
+#[cfg(feature = "debuginfo")]
+#[test]
+fn debug_info_describes_globals_and_locals_by_declared_type() {
+    use crate::c5::debug_model::{Location, Type};
+    let src = "\
+type myint = int;
+type pt = struct { x: int, y: int };
+let g_count: int = 7;
+fn add(a: int, b: myint) int = {
+\tlet sum: myint = a + b;
+\tlet p = pt { x = sum, y = g_count };
+\treturn p.x + p.y;
+};
+export fn main() void = {
+\tg_count = add(1, 2);
+};
+";
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.emit_native_init_funcs = true;
+    opts.runtime_fallback = true;
+    let prog = compile(&[("main.ha", src)], opts).expect("compile").program;
+    let info = crate::c5::elf_debug_info(&prog, Target::LinuxX64);
+    let unit = &info.units[0];
+    assert!(
+        unit.globals.iter().any(|g| g.name == "g_count"),
+        "{:?}",
+        unit.globals
+    );
+    let add = (unit.functions.iter())
+        .find(|f| f.name.starts_with("add"))
+        .expect("`add`");
+    let vars: Vec<(&str, bool)> = (add.scope.variables.iter())
+        .map(|v| (v.name.as_str(), v.is_parameter))
+        .collect();
+    assert_eq!(
+        vars,
+        [("a", true), ("b", true), ("sum", false), ("p", false)]
+    );
+    let var = |name: &str| add.scope.variables.iter().find(|v| v.name == name).unwrap();
+    for v in &add.scope.variables {
+        assert!(
+            matches!(v.location, Location::RegisterRelative { .. }),
+            "{v:?}"
+        );
+    }
+    let ty = |name: &str| &info.types[var(name).ty.expect("typed")];
+    assert!(
+        matches!(ty("sum"), Type::Typedef { name, .. } if name == "myint"),
+        "{:?}",
+        ty("sum")
+    );
+    assert!(
+        matches!(ty("p"), Type::Aggregate { name: Some(n), .. } if n == "pt"),
+        "{:?}",
+        ty("p")
+    );
 }

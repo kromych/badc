@@ -34,7 +34,8 @@ const MACRO_DEPTH_LIMIT: usize = 64;
 /// `.macro`/`.endm`/`.purgem`
 /// (local macro definition, invocation, removal), `.equ`/`.set` (symbol
 /// assignment), and `.inst` (emit an `inst_width`-byte instruction word).
-/// `.inst` expressions fold to a `.byte` run, macro invocations to their
+/// `.inst` expressions fold to a `.byte` run, `.double` / `.float` constants
+/// to the `.quad` / `.long` of their encoding, macro invocations to their
 /// expanded bodies, and `.equ` symbols resolve in every expression. `None`
 /// when the template uses none of these (the common case).
 ///
@@ -98,6 +99,9 @@ const EXPANDED_DIRECTIVES: &[&str] = &[
     ".inst",
     ".inst.n",
     ".inst.w",
+    ".double",
+    ".float",
+    ".single",
     ".equ",
     ".set",
     ".equiv",
@@ -725,6 +729,30 @@ fn expand_statements(
                         out.push_str(&alloc::format!("0x{b:02x}"));
                     }
                     out.push('\n');
+                }
+            }
+            // IEEE 754 binary64 (`.double`) and binary32 (`.float`, `.single`)
+            // constants, laid as the integer directive of their width.
+            ".double" | ".float" | ".single" => {
+                let double = tok == ".double";
+                let mut words = alloc::vec::Vec::new();
+                for arg in split_top_commas(rest).into_iter().map(str::trim) {
+                    let bits = if double {
+                        arg.parse::<f64>().ok().map(f64::to_bits)
+                    } else {
+                        arg.parse::<f32>().ok().map(|v| u64::from(v.to_bits()))
+                    };
+                    match bits {
+                        Some(b) => words.push(alloc::format!("{b:#x}")),
+                        None if arg.is_empty() => {}
+                        None => st.error(alloc::format!(
+                            "inline asm: `{tok}` operand `{arg}` is not a floating-point constant"
+                        )),
+                    }
+                }
+                if !words.is_empty() {
+                    let int = if double { ".quad" } else { ".long" };
+                    out.push_str(&alloc::format!("{int} {}\n", words.join(", ")));
                 }
             }
             ".unreq" => {

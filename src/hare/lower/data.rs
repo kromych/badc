@@ -14,6 +14,7 @@ use super::super::ast::Variadism;
 use super::super::hir::{ConstVal, HirUnit, SliceBase, SymId, SymKind};
 use super::super::types::{SIZE_UNDEFINED, TyKind, TypeId, TypeStore, align_up};
 use super::abi;
+use super::dwarf::HareDwarfBuilder;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum GlobalLoc {
@@ -30,6 +31,7 @@ pub(crate) struct FuncRefInfo {
 pub(crate) struct DataBuilder<'a> {
     pub unit: &'a HirUnit,
     pub program: Program,
+    pub dwarf: HareDwarfBuilder,
     pub globals: BTreeMap<SymId, GlobalLoc>,
     pub funcs: BTreeMap<SymId, FuncRefInfo>,
     pub fn_by_link: BTreeMap<String, FuncRefInfo>,
@@ -70,9 +72,11 @@ impl<'a> DataBuilder<'a> {
         let n_defined = unit.funcs.len();
         let next_extern_pc = 2 * n_defined + 2;
 
+        let dwarf = HareDwarfBuilder::from_types(&unit.types);
         let mut db = Self {
             unit,
             program,
+            dwarf,
             globals: BTreeMap::new(),
             funcs: BTreeMap::new(),
             fn_by_link: BTreeMap::new(),
@@ -81,6 +85,7 @@ impl<'a> DataBuilder<'a> {
             path_str_cache: BTreeMap::new(),
         };
         db.register_functions();
+        db.register_typedefs();
         db.register_globals();
         db.populate_global_inits();
         db.emit_hare_sections();
@@ -91,6 +96,20 @@ impl<'a> DataBuilder<'a> {
         let idx = self.program.symbols.len() as u32;
         self.program.symbols.push(sym);
         idx
+    }
+
+    /// The typedef symbols naming the unit's types for the debug info.
+    fn register_typedefs(&mut self) {
+        for (tid, name, ty) in self.dwarf.typedefs_to_declare(&self.unit.types) {
+            let mut c5s = C5Symbol {
+                name,
+                class: C5Token::Typedef as i64,
+                ..C5Symbol::default()
+            };
+            ty.apply_to_symbol(&mut c5s);
+            let idx = self.alloc_c5_sym(c5s);
+            self.dwarf.bind_typedef(tid, idx);
+        }
     }
 
     fn register_functions(&mut self) {
@@ -267,7 +286,15 @@ impl<'a> DataBuilder<'a> {
     fn register_defined_global(&mut self, idx: usize, ty: TypeId, threadlocal: bool) {
         let sym = &self.unit.symbols[idx];
         let sym_id = sym.id;
-        let link_name = sym.link_name.clone();
+        let SymKind::Global {
+            owner_fn,
+            scope,
+            artificial,
+            ..
+        } = sym.kind
+        else {
+            return;
+        };
         let exported = sym.exported;
         let raw_sz = self.unit.types.size_of(ty);
         let sz = if raw_sz == SIZE_UNDEFINED || raw_sz == 0 {
@@ -281,8 +308,12 @@ impl<'a> DataBuilder<'a> {
         } else {
             self.alloc_data_bytes(sz, al, false)
         };
-        let c5s = C5Symbol {
-            name: link_name,
+        let owner_ent_pc = owner_fn
+            .and_then(|f| self.funcs.get(&f))
+            .map(|fi| fi.ent_pc as u64);
+        let mut c5s = C5Symbol {
+            name: sym.ident.unparse(),
+            asm_name: Some(sym.link_name.clone()),
             class: C5Token::Glo as i64,
             val: offset as i64,
             defined_here: true,
@@ -295,8 +326,20 @@ impl<'a> DataBuilder<'a> {
             data_align: al as i64,
             is_thread_local: threadlocal,
             storage_is_const: false,
+            owner_ent_pc,
+            // A static local of a function the unit does not lower has no
+            // scope in the program.
+            artificial: artificial || (owner_fn.is_some() && owner_ent_pc.is_none()),
             ..C5Symbol::default()
         };
+        let (ot, typedef) = self.dwarf.object_type(&self.unit.types, ty);
+        ot.apply_to_symbol(&mut c5s);
+        c5s.binding.decl_spelling.typedef = typedef;
+        if let Some(scope) = scope {
+            c5s.binding.decl_file = scope.file as u32;
+            c5s.binding.decl_line = scope.decl_line as usize;
+            c5s.binding.scope_end_line = scope.end_line;
+        }
         let c5_sym = self.alloc_c5_sym(c5s);
         self.globals.insert(
             sym_id,
@@ -362,6 +405,7 @@ impl<'a> DataBuilder<'a> {
             data_align: 8,
             section_name: Some(String::from(section)),
             is_used: true,
+            artificial: true,
             ..C5Symbol::default()
         };
         self.alloc_c5_sym(c5s);
@@ -421,6 +465,7 @@ impl<'a> DataBuilder<'a> {
                     data_align: 8,
                     section_name: Some(String::from(".data.hare_test_array")),
                     is_used: true,
+                    artificial: true,
                     ..C5Symbol::default()
                 };
                 self.alloc_c5_sym(c5s);
@@ -603,7 +648,7 @@ impl<'a> DataBuilder<'a> {
                     c5_sym,
                     threadlocal: false,
                 } => {
-                    let name = self.program.symbols[c5_sym as usize].name.clone();
+                    let name = self.program.symbols[c5_sym as usize].link_name().into();
                     self.emit_extern_data_reloc(slot, name, addend, tls);
                 }
                 GlobalLoc::Extern {

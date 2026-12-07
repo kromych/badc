@@ -1,0 +1,9 @@
+(* A shared library built from two library modules: Api imports Hash, and
+   the procedures tagged ["C"] are exported under their own names. *)
+DEFINITION MODULE Api;
+
+FROM SYSTEM IMPORT ADDRESS;
+
+PROCEDURE ["C"] checksum_tagged(tag: CARDINAL; data: ADDRESS; len: LONGCARD): CARDINAL;
+
+END Api.

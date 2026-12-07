@@ -1,0 +1,1 @@
+{"name": "Use-After-Free (--track-pointers)", "mode": "run", "flags": "--track-pointers -Wall", "order": 33, "expectError": "use-after-free"}

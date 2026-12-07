@@ -299,21 +299,14 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x60
-               	mov	x0, #0xb                // =11
-               	mov	x1, #0x5                // =5
-               	stur	x0, [x29, #-0x30]
-               	stur	x1, [x29, #-0x28]
+               	mov	x2, #0xb                // =11
+               	mov	x3, #0x5                // =5
+               	stur	x2, [x29, #-0x30]
+               	stur	x3, [x29, #-0x28]
                	mov	x0, #0x28               // =40
                	mov	x1, #-0x2               // =-2
                	stur	x0, [x29, #-0x20]
                	stur	x1, [x29, #-0x18]
-               	ldur	x2, [x29, #-0x30]
-               	mov	x17, #0x1388            // =5000
-               	add	x0, x2, x17
-               	mov	x17, #0x1393            // =5011
-               	cmp	x0, x17
-               	b.ne	<addr>
-               	ldur	x3, [x29, #-0x28]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	mov	x4, #0x3                // =3
@@ -687,10 +680,6 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
-               	add	sp, sp, #0x60
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x1                // =1
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret

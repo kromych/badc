@@ -11,14 +11,15 @@ use crate::c5::ir::{
 };
 use crate::c5::op::Intrinsic;
 use crate::c5::preprocessor::{Binding, DylibSpec};
-use crate::c5::program::Program;
+use crate::c5::program::{Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::token::{Token, Ty};
 
+use super::dwarf::M2DwarfBuilder;
 use super::hir::{
     Callee, ExternPrim, OpenArraySource, OpenDimLen, ProcId, StaticLinkSource, TypedArg,
-    TypedBinaryOp, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind, TypedProc, TypedProgram,
-    TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp, UpvalueTarget,
+    TypedAsmArg, TypedBinaryOp, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind, TypedProc,
+    TypedProgram, TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp, UpvalueTarget,
 };
 use super::types::{IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, TypeTable};
 
@@ -80,18 +81,21 @@ pub fn lower_to_program_with_options(
     target: Target,
     runtime_checks: bool,
 ) -> Program {
-    lower_to_program_named(typed, target, runtime_checks, &[])
+    lower_to_program_named(typed, target, runtime_checks, true, &[])
 }
 
 /// [`lower_to_program_with_options`], with each parse unit's file name, by
 /// unit number, for the program's file table and the statements' positions.
+/// Without the C library (`hosted` false) a failed check traps.
 pub fn lower_to_program_named(
     typed: &TypedProgram,
     target: Target,
     runtime_checks: bool,
+    hosted: bool,
     names: &[(u32, String)],
 ) -> Program {
     let mut ctx = ModuleIrGen::new(typed, target, runtime_checks);
+    ctx.hosted = hosted;
     ctx.files = SourceFiles::new(names);
     ctx.layout_globals();
     ctx.layout_runtime_state();
@@ -140,6 +144,8 @@ struct ModuleIrGen<'a> {
     files: SourceFiles,
     target: Target,
     runtime_checks: bool,
+    /// The image has the C library a failed check reports through.
+    hosted: bool,
     data: Vec<u8>,
     data_object_starts: Vec<i64>,
     const_data_ranges: Vec<(i64, i64)>,
@@ -150,6 +156,8 @@ struct ModuleIrGen<'a> {
     global_offsets: Vec<Option<i64>>,
     string_cache: BTreeMap<String, i64>,
     symbols: Vec<Symbol>,
+    dwarf: M2DwarfBuilder,
+    variables: Vec<VariableInfo>,
     capture_layouts: Vec<CaptureLayout>,
     ssa_funcs: Vec<FunctionSsa>,
     extern_bindings: BTreeMap<String, i64>,
@@ -169,6 +177,7 @@ impl<'a> ModuleIrGen<'a> {
             files: SourceFiles::new(&[]),
             target,
             runtime_checks,
+            hosted: true,
             data: alloc::vec![0u8; crate::c5::layout::DATA_GUARD],
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
@@ -178,6 +187,8 @@ impl<'a> ModuleIrGen<'a> {
             global_offsets: alloc::vec![None; typed.globals.len()],
             string_cache: BTreeMap::new(),
             symbols: Vec::new(),
+            dwarf: M2DwarfBuilder::from_types(&typed.types),
+            variables: Vec::new(),
             capture_layouts: Vec::new(),
             ssa_funcs: Vec::new(),
             extern_bindings: BTreeMap::new(),
@@ -382,8 +393,9 @@ impl<'a> ModuleIrGen<'a> {
             let align = (ty.align as usize).max(8);
             let off = self.zero.reserve(align, size);
             self.global_offsets[i] = Some(off);
-            let sym = Symbol {
-                name: g.name.clone(),
+            let mut sym = Symbol {
+                name: g.qualified_name.clone(),
+                asm_name: Some(g.name.clone()),
                 class: Token::Glo as i64,
                 val: off,
                 defined_here: true,
@@ -396,6 +408,8 @@ impl<'a> ModuleIrGen<'a> {
                 },
                 ..Default::default()
             };
+            (self.dwarf.object_type(&self.typed.types, g.ty)).apply_to_symbol(&mut sym);
+            sym.binding.decl_file = self.files.of_unit.get(&g.span.unit).copied().unwrap_or(0);
             self.symbols.push(sym);
         }
     }
@@ -478,6 +492,71 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    /// Where each of `proc`'s parameters and locals lives: its offset in the
+    /// capture frame when a nested procedure captures it, else stack storage
+    /// of its own -- an open array's address and HIGH values, an aggregate's
+    /// object, or a scalar's slot.
+    fn frame_storage(
+        &self,
+        b: &mut SsaBuilder,
+        proc: &TypedProc,
+    ) -> (Vec<ParamStorage>, Vec<LocalStorage>) {
+        let mut param_slots: Vec<ParamStorage> = Vec::with_capacity(proc.params.len());
+        for (i, pv) in proc.params.iter().enumerate() {
+            if pv.captured {
+                let off = self.capture_layouts[proc.id.index()].param_offsets[i]
+                    .expect("captured param offset");
+                param_slots.push(ParamStorage::Captured(off));
+                continue;
+            }
+            let resolved = self.typed.types.resolve_opaque(pv.ty);
+            match self.typed.types.get(resolved).kind {
+                M2TypeKind::OpenArray { dims, .. } => {
+                    let ptr_slot = b.alloc_synthetic_local();
+                    let mut high_slots = Vec::with_capacity(dims as usize);
+                    for _ in 0..dims {
+                        high_slots.push(b.alloc_synthetic_local());
+                    }
+                    param_slots.push(ParamStorage::OpenArray {
+                        ptr_slot,
+                        high_slots,
+                    });
+                }
+                _ if pv.is_var => {
+                    param_slots.push(ParamStorage::Scalar(b.alloc_synthetic_local()));
+                }
+                _ if self.typed.types.is_aggregate(resolved) => {
+                    let t = self.typed.types.get(resolved);
+                    let slot = b.alloc_synthetic_struct(t.size as i64, t.align as i64);
+                    param_slots.push(ParamStorage::Aggregate(slot));
+                }
+                _ => {
+                    param_slots.push(ParamStorage::Scalar(b.alloc_synthetic_local()));
+                }
+            }
+        }
+
+        let mut local_slots: Vec<LocalStorage> = Vec::with_capacity(proc.locals.len());
+        for (i, lv) in proc.locals.iter().enumerate() {
+            if lv.captured {
+                let off = self.capture_layouts[proc.id.index()].local_offsets[i]
+                    .expect("captured local offset");
+                local_slots.push(LocalStorage::Captured(off));
+                continue;
+            }
+            let resolved = self.typed.types.resolve_opaque(lv.ty);
+            if self.typed.types.is_aggregate(resolved) {
+                let t = self.typed.types.get(resolved);
+                let slot = b.alloc_synthetic_struct(t.size as i64, t.align as i64);
+                local_slots.push(LocalStorage::Aggregate(slot));
+            } else {
+                local_slots.push(LocalStorage::Scalar(b.alloc_synthetic_local()));
+            }
+        }
+
+        (param_slots, local_slots)
+    }
+
     fn lower_proc(&mut self, proc: &'a TypedProc) -> FunctionSsa {
         let ent_pc = Self::ent_pc_of(proc.id);
         let main_takes_args = proc.is_main && self.args_state.is_some();
@@ -552,59 +631,24 @@ impl<'a> ModuleIrGen<'a> {
             None
         };
 
-        // Allocate stack slots for non-captured params and locals.
-        let mut param_slots: Vec<ParamStorage> = Vec::with_capacity(proc.params.len());
-        for (i, pv) in proc.params.iter().enumerate() {
-            if pv.captured {
-                let off = self.capture_layouts[proc.id.index()].param_offsets[i]
-                    .expect("captured param offset");
-                param_slots.push(ParamStorage::Captured(off));
-                continue;
-            }
-            let resolved = self.typed.types.resolve_opaque(pv.ty);
-            match self.typed.types.get(resolved).kind {
-                M2TypeKind::OpenArray { dims, .. } => {
-                    let ptr_slot = b.alloc_synthetic_local();
-                    let mut high_slots = Vec::with_capacity(dims as usize);
-                    for _ in 0..dims {
-                        high_slots.push(b.alloc_synthetic_local());
-                    }
-                    param_slots.push(ParamStorage::OpenArray {
-                        ptr_slot,
-                        high_slots,
-                    });
-                }
-                _ if pv.is_var => {
-                    param_slots.push(ParamStorage::Scalar(b.alloc_synthetic_local()));
-                }
-                _ if self.typed.types.is_aggregate(resolved) => {
-                    let t = self.typed.types.get(resolved);
-                    let slot = b.alloc_synthetic_struct(t.size as i64, t.align as i64);
-                    param_slots.push(ParamStorage::Aggregate(slot));
-                }
-                _ => {
-                    param_slots.push(ParamStorage::Scalar(b.alloc_synthetic_local()));
-                }
-            }
-        }
+        let (param_slots, local_slots) = self.frame_storage(&mut b, proc);
 
-        let mut local_slots: Vec<LocalStorage> = Vec::with_capacity(proc.locals.len());
-        for (i, lv) in proc.locals.iter().enumerate() {
-            if lv.captured {
-                let off = self.capture_layouts[proc.id.index()].local_offsets[i]
-                    .expect("captured local offset");
-                local_slots.push(LocalStorage::Captured(off));
-                continue;
-            }
-            let resolved = self.typed.types.resolve_opaque(lv.ty);
-            if self.typed.types.is_aggregate(resolved) {
-                let t = self.typed.types.get(resolved);
-                let slot = b.alloc_synthetic_struct(t.size as i64, t.align as i64);
-                local_slots.push(LocalStorage::Aggregate(slot));
-            } else {
-                local_slots.push(LocalStorage::Scalar(b.alloc_synthetic_local()));
-            }
-        }
+        let proc_file = self
+            .files
+            .of_unit
+            .get(&proc.span.unit)
+            .copied()
+            .unwrap_or(0);
+        self.dwarf.record_proc_variables(
+            &self.typed.types,
+            proc,
+            ent_pc,
+            proc_file,
+            capture_frame_slot,
+            &param_slots,
+            &local_slots,
+            &mut self.variables,
+        );
 
         // Read all incoming ABI parameters into SSA values before any entry copies.
         b.set_split_modulo(true);
@@ -915,18 +959,22 @@ impl<'a> ModuleIrGen<'a> {
             }
             if let Some(uw) = raw_unwind {
                 fgen.b.switch_to(uw);
-                if let Some(es) = exc_state {
-                    let text = fgen.b.imm_data(es.msg);
-                    fgen.emit_stderr_note("uncaught exception: ", text);
-                    let z = fgen.b.imm(0);
-                    let a = fgen.b.imm_data(es.active);
-                    fgen.b.store(a, z, StoreKind::I8);
-                    let h = fgen.b.imm_data(es.handling);
-                    fgen.b.store(h, z, StoreKind::I8);
+                if !fgen.module.hosted {
+                    fgen.emit_trap();
+                } else {
+                    if let Some(es) = exc_state {
+                        let text = fgen.b.imm_data(es.msg);
+                        fgen.emit_stderr_note("uncaught exception: ", text);
+                        let z = fgen.b.imm(0);
+                        let a = fgen.b.imm_data(es.active);
+                        fgen.b.store(a, z, StoreKind::I8);
+                        let h = fgen.b.imm_data(es.handling);
+                        fgen.b.store(h, z, StoreKind::I8);
+                    }
+                    let one = fgen.b.imm(1);
+                    fgen.b.store_local(exit_slot, one, StoreKind::I32);
+                    fgen.b.jmp(fini_block);
                 }
-                let one = fgen.b.imm(1);
-                fgen.b.store_local(exit_slot, one, StoreKind::I32);
-                fgen.b.jmp(fini_block);
             }
             fgen.b.switch_to(fini_block);
             fgen.emit_restore_prot();
@@ -1064,11 +1112,11 @@ impl<'a> ModuleIrGen<'a> {
             dllmain_pc: None,
             source_files: self.files.table,
             source_path: self.files.path,
-            variables: Vec::new(),
-            structs: Vec::new(),
+            variables: self.variables,
+            structs: self.dwarf.structs,
             typedefs: Vec::new(),
             prototypes: Vec::new(),
-            enums: Vec::new(),
+            enums: self.dwarf.enums,
             entry_name,
             entry_pragma: None,
             default_libs: Vec::new(),
@@ -1093,7 +1141,7 @@ impl<'a> ModuleIrGen<'a> {
 }
 
 #[derive(Debug, Clone)]
-enum ParamStorage {
+pub(super) enum ParamStorage {
     Scalar(i64),
     Aggregate(i64),
     OpenArray { ptr_slot: i64, high_slots: Vec<i64> },
@@ -1101,7 +1149,7 @@ enum ParamStorage {
 }
 
 #[derive(Debug, Clone)]
-enum LocalStorage {
+pub(super) enum LocalStorage {
     Scalar(i64),
     Aggregate(i64),
     Captured(u64),
@@ -1287,7 +1335,18 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         put(self, nl, one);
     }
 
+    /// End the program where no C library reports or exits: the target's
+    /// trap instruction (`ud2`, `brk`).
+    fn emit_trap(&mut self) {
+        self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
+        self.b.unreachable();
+    }
+
+    /// `exit(code)` through the C library, or a trap in an image without one.
     fn emit_libc_exit(&mut self, code: ValueId) {
+        if !self.module.hosted {
+            return self.emit_trap();
+        }
         let idx = self.module.ensure_extern_binding(ExternPrim::Exit);
         let call = self
             .b
@@ -1341,6 +1400,8 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 self.b.store(end_addr, nul, StoreKind::I8);
             }
             self.b.jmp(target);
+        } else if !self.module.hosted {
+            self.emit_trap();
         } else {
             let msg_off = self.module.intern_string(msg);
             let text = self.b.imm_data(msg_off);
@@ -1782,6 +1843,16 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             }
             TypedStmtKind::Seq(stmts) => {
                 self.emit_stmts(stmts);
+            }
+            TypedStmtKind::Asm { code, args } => {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(match a {
+                        TypedAsmArg::Address(lv) => self.emit_lvalue_addr(lv),
+                        TypedAsmArg::Value(e) => self.emit_expr(e),
+                    });
+                }
+                self.b.inline_asm(code.0.clone(), vals);
             }
         }
     }

@@ -1577,3 +1577,247 @@ fn gm2_iso_reads_export_qualified_in_a_definition_module() {
     };
     assert!(dm.export.is_some());
 }
+
+/// GNU Modula-2 reserves ASM and VOLATILE; ISO 10514-1 and PIM do not, so
+/// a program of those dialects may name a variable so.
+#[test]
+fn asm_and_volatile_are_reserved_under_gm2_only() {
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let kinds = lex_kinds("ASM VOLATILE", dialect);
+        assert_eq!(kinds, [TokenKind::Asm, TokenKind::Volatile, TokenKind::Eof]);
+    }
+    let src = "MODULE M; VAR ASM, VOLATILE: INTEGER; BEGIN ASM := 1; VOLATILE := ASM END M.";
+    for dialect in [Dialect::Iso, Dialect::Pim] {
+        let kinds = lex_kinds("ASM VOLATILE", dialect);
+        assert_eq!(kinds, [TokenKind::Ident, TokenKind::Ident, TokenKind::Eof]);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        assert!(compile_with_options(src, opts).is_ok(), "{dialect:?}");
+    }
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Iso);
+    assert!(compile_with_options(src, opts).is_err());
+}
+
+/// The ASM statement reads the gm2 manual's grammar: a template alone is a
+/// basic asm, and each `:` opens the outputs, the inputs and the clobbers.
+#[test]
+fn gm2_asm_statement_reads_its_operand_lists() {
+    let gm2 = ParseOptions {
+        dialect: Dialect::Gm2Iso,
+        ..ParseOptions::iso()
+    };
+    let src = r#"MODULE M; VAR x, y: INTEGER; BEGIN
+        ASM("nop");
+        ASM VOLATILE("add %[o], %1" : [o] "+r" (x) : "r" (y + 1) : "cc", "memory");
+        ASM("" : : : "memory")
+    END M."#;
+    let unit = parse_with_options(src, gm2.clone()).expect("parses");
+    let dumped = dump_ast(&unit);
+    assert!(dumped.contains("(asm \"nop\")"), "{dumped}");
+    assert!(
+        dumped.contains(
+            "(asm volatile \"add %[o], %1\" (outputs ([o] \"+r\" x)) (inputs (\"r\" (+ y 1))) \
+             (clobbers \"cc\" \"memory\"))"
+        ),
+        "{dumped}"
+    );
+    assert!(
+        dumped.contains("(asm \"\" (outputs) (inputs) (clobbers \"memory\"))"),
+        "{dumped}"
+    );
+    for bad in [
+        r#"ASM(x)"#,
+        r#"ASM("t" : "=r" x)"#,
+        r#"ASM("t" : =r (x))"#,
+        r#"ASM("t" : : : rax)"#,
+        r#"ASM("t" : : : "a" : "b")"#,
+        r#"ASM VOLATILE "t""#,
+    ] {
+        let src = alloc::format!("MODULE M; VAR x: INTEGER; BEGIN {bad} END M.");
+        assert!(parse_with_options(&src, gm2.clone()).is_err(), "{bad}");
+    }
+}
+
+/// An ASM statement is held to the rules C's asm statement follows, for the
+/// target it is compiled for.
+#[cfg(feature = "inline-asm")]
+#[test]
+fn gm2_asm_statement_errors_follow_cs_operand_rules() {
+    use crate::c5::Target;
+    let decls = "CONST K = 3; TYPE R = RECORD a, b: INTEGER END; \
+                 VAR x, y: LONGCARD; i: INTEGER; r: R;";
+    let check = |target: Target, stmt: &str| -> Result<(), String> {
+        let src = alloc::format!("MODULE M; {decls} BEGIN {stmt} END M.");
+        let opts = CompileOptions::for_target(target).with_dialect(Dialect::Gm2Iso);
+        compile_with_options(&src, opts).map(|_| ()).map_err(|e| {
+            e.iter()
+                .map(|e| e.message.clone())
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+    };
+    let x64 = Target::LinuxX64;
+    let a64 = Target::LinuxAarch64;
+    for (target, stmt, error) in [
+        (x64, r#"ASM("t" : "=Z" (x))"#, "unsupported constraint `=Z`"),
+        (
+            x64,
+            r#"ASM("t" : "=r" (x) : "1" (y))"#,
+            "names no output: the last is 0",
+        ),
+        (
+            x64,
+            r#"ASM("t" : "=r" (x + 1))"#,
+            "an output must be a variable designator",
+        ),
+        (
+            x64,
+            r#"ASM("t" : "=r" ((x)))"#,
+            "an output must be a variable designator",
+        ),
+        (
+            x64,
+            r#"ASM("t" : : "m" (x + 1))"#,
+            "a memory operand must be a variable designator",
+        ),
+        (
+            x64,
+            r#"ASM("t" : "=r" (r))"#,
+            "an array or a record takes a memory constraint",
+        ),
+        (
+            x64,
+            r#"ASM("t" : : "x" (i))"#,
+            "an `x` operand is a 16-byte vector",
+        ),
+        (
+            x64,
+            r#"ASM("t" : : "I" (40))"#,
+            "value 40 out of range for constraint `I`",
+        ),
+        (
+            x64,
+            r#"ASM("t" : : "I" (i))"#,
+            "constraint `I` requires an integer constant",
+        ),
+        (
+            x64,
+            r#"ASM("t" : : : "bogus")"#,
+            "unknown register name `bogus`",
+        ),
+        (
+            x64,
+            r#"ASM("t" : [a] "=r" (x) : [a] "r" (y))"#,
+            "duplicate operand name `a`",
+        ),
+        (
+            x64,
+            r#"ASM("%[b]" : [a] "=r" (x))"#,
+            "`%[b]` names no operand",
+        ),
+        (
+            x64,
+            r#"ASM("t" : "=a" (x), "=a" (y))"#,
+            "two outputs bound to one fixed register",
+        ),
+        (
+            a64,
+            r#"ASM("t" : "=@ccz" (i))"#,
+            "unsupported constraint `=@ccz`",
+        ),
+        (
+            a64,
+            r#"ASM("t" : : : "rax")"#,
+            "unknown register name `rax`",
+        ),
+        (
+            a64,
+            r#"ASM("t" : : "w" (r))"#,
+            "an array or a record takes a memory constraint",
+        ),
+    ] {
+        let got = check(target, stmt).expect_err(stmt);
+        assert!(got.contains(error), "{stmt}: {got}");
+    }
+    assert!(check(x64, r#"ASM("t" : "=r" (K))"#).is_err());
+    for (target, stmt) in [
+        (x64, r#"ASM("t" : "=@ccz" (i) : "I" (K) : "rax")"#),
+        (x64, r#"ASM("t" : : "m" (r), "x" (1.5))"#),
+        (
+            a64,
+            r#"ASM("t" : "+r" (x) : "I" (4095), "w" (2.5) : "x9", "memory")"#,
+        ),
+    ] {
+        check(target, stmt).unwrap_or_else(|e| panic!("{stmt}: {e}"));
+    }
+}
+
+/// The conditional-compilation pragmas see the target through the
+/// equations XDS sets for it; `-D` and `-U` override them, and a parse with
+/// no target names none.
+#[test]
+fn pragmas_name_the_target_through_xds_equations() {
+    use crate::c5::Target;
+    let selected = |options: ParseOptions, cond: &str| -> bool {
+        let src =
+            alloc::format!("MODULE M; <* IF {cond} THEN *> VAR yes: INTEGER; <* END *> END M.");
+        let unit = parse_with_options(&src, options).expect("parses");
+        dump_ast(&unit).contains("yes")
+    };
+    for (target, cpu, os, family, env) in [
+        (Target::LinuxX64, "X86_64", "LINUX", "UNIX", "linux-x64"),
+        (
+            Target::LinuxAarch64,
+            "AARCH64",
+            "LINUX",
+            "UNIX",
+            "linux-aarch64",
+        ),
+        (
+            Target::MacOSAarch64,
+            "AARCH64",
+            "MACOS",
+            "UNIX",
+            "macos-aarch64",
+        ),
+        (
+            Target::WindowsX64,
+            "X86_64",
+            "WINNT",
+            "WIN32",
+            "windows-x64",
+        ),
+        (
+            Target::WindowsAarch64,
+            "AARCH64",
+            "WINNT",
+            "WIN32",
+            "windows-arm64",
+        ),
+    ] {
+        let opts = ParseOptions::iso().with_target(target);
+        let cond = alloc::format!(
+            "(TARGET_CPU = \"{cpu}\") AND (TARGET_OS = \"{os}\") AND \
+             (TARGET_FAMILY = \"{family}\") AND (ENV_TARGET = \"{env}\") AND NOT TARGET_BIGENDIAN"
+        );
+        assert!(selected(opts.clone(), &cond), "{target:?}");
+        let other = if cpu == "X86_64" { "AARCH64" } else { "X86_64" };
+        let redefined = opts.clone().with_define("TARGET_CPU", other);
+        assert!(selected(
+            redefined,
+            &alloc::format!("TARGET_CPU = \"{other}\"")
+        ));
+        let undefined = ParseOptions {
+            undefines: alloc::vec![String::from("TARGET_OS")],
+            ..opts
+        };
+        assert!(!selected(undefined, "DEFINED(TARGET_OS)"), "{target:?}");
+        assert_eq!(
+            CompileOptions::for_target(target).parse.target,
+            Some(target)
+        );
+    }
+    assert!(!selected(
+        ParseOptions::iso(),
+        "DEFINED(TARGET_CPU) OR DEFINED(ENV_TARGET)"
+    ));
+}

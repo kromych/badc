@@ -13,7 +13,9 @@ use crate::Target;
 
 use super::ast::{self, Decl, DeclKind, Ident, ImportMode, Subunit, Unit};
 use super::error::{ErrorKind, HareError, HareResult, Loc};
-use super::hir::{ConstVal, HirFunc, HirUnit, LocalId, LocalVar, ScopeId, SymId, SymKind, Symbol};
+use super::hir::{
+    ConstVal, HirFunc, HirUnit, LocalId, LocalScope, LocalVar, ScopeId, SymId, SymKind, Symbol,
+};
 use super::parse::Parser;
 use super::types::{ArrayKind, TyKind, TypeId, TypeStore};
 
@@ -38,6 +40,8 @@ pub struct CheckOptions {
     /// `append`/`insert`/`delete` on `const` slice headers). Defaults to `false` for
     /// compatibility with existing Hare code that reassigns `const` locals.
     pub strict_const: bool,
+    /// The levels the `-W` options set for the cataloged diagnostics the checker reports.
+    pub diag: crate::diag::Config,
     /// Optional `-M <path>` module path prefix stripped from input file paths in diagnostics
     /// and embedded `rt.abort` / `rt.fixedabort` source paths.
     pub mod_path: Option<String>,
@@ -60,6 +64,7 @@ impl CheckOptions {
             read_env_tds: true,
             emit_native_init_funcs: !matches!(target, Target::LinuxX64 | Target::LinuxAarch64),
             strict_const: false,
+            diag: crate::diag::Config::new(),
             mod_path: None,
             runtime_fallback: false,
         }
@@ -152,8 +157,12 @@ pub struct Checker {
     pub(crate) anon_counter: u32,
     pub(crate) funcs: Vec<HirFunc>,
     pub(crate) main_sym: Option<SymId>,
+    pub(crate) diag: crate::diag::Sink,
 
     // Per-function state
+    pub(crate) cur_fn_sym: Option<SymId>,
+    /// The closing line of each enclosing scope a binding may end with.
+    pub(crate) scope_ends: Vec<u32>,
     pub(crate) cur_ret_ty: TypeId,
     /// The variadism of the function whose body is being checked.
     pub(crate) cur_variadism: ast::Variadism,
@@ -189,6 +198,7 @@ impl Checker {
         }
         let target = opts.target;
         Ok(Self {
+            diag: crate::diag::Sink::new(opts.diag.clone(), Default::default()),
             opts,
             types: TypeStore::new(target),
             symbols: Vec::new(),
@@ -209,6 +219,8 @@ impl Checker {
             anon_counter: 0,
             funcs: Vec::new(),
             main_sym: None,
+            cur_fn_sym: None,
+            scope_ends: Vec::new(),
             cur_ret_ty: TypeId::VOID,
             cur_variadism: ast::Variadism::None,
             cur_locals: Vec::new(),
@@ -234,13 +246,27 @@ impl Checker {
         id
     }
 
-    pub(crate) fn alloc_local(&mut self, name: String, ty: TypeId, is_const: bool) -> LocalId {
+    /// A local declared at `decl`, in scope to the end of the innermost
+    /// enclosing scope; `None` for a binding the compiler introduces.
+    pub(crate) fn alloc_local(
+        &mut self,
+        name: String,
+        ty: TypeId,
+        is_const: bool,
+        decl: Option<super::error::Loc>,
+    ) -> LocalId {
         let id = LocalId(self.cur_locals.len() as u32);
+        let scope = decl.map(|at| LocalScope {
+            file: at.file,
+            decl_line: at.line,
+            end_line: self.scope_ends.last().copied().unwrap_or(0),
+        });
         self.cur_locals.push(LocalVar {
             id,
             name,
             ty,
             is_const,
+            scope,
         });
         id
     }
@@ -285,6 +311,25 @@ impl Checker {
     }
 
     fn check_root(mut self, unit: &Unit) -> HareResult<HirUnit> {
+        if let Err(mut e) = self.check_decls(unit) {
+            e.warnings = self.diag.take();
+            return Err(e);
+        }
+        Ok(HirUnit {
+            ns: self.opts.ns.clone(),
+            emit_native_init_funcs: self.opts.emit_native_init_funcs,
+            full_source_files: self.source_files.clone(),
+            source_files: self.source_files,
+            types: self.types,
+            symbols: self.symbols,
+            funcs: self.funcs,
+            main_sym: self.main_sym,
+            imports: self.imports_used,
+            warnings: self.diag.take(),
+        })
+    }
+
+    fn check_decls(&mut self, unit: &Unit) -> HareResult<()> {
         self.load_subunits_imports(&unit.subunits)?;
         self.resolve_cli_defines()?;
         self.register_top_decls(&unit.subunits)?;
@@ -413,23 +458,13 @@ impl Checker {
             primary.extra = collected;
             return Err(primary);
         }
-
-        Ok(HirUnit {
-            ns: self.opts.ns.clone(),
-            emit_native_init_funcs: self.opts.emit_native_init_funcs,
-            full_source_files: self.source_files.clone(),
-            source_files: self.source_files,
-            types: self.types,
-            symbols: self.symbols,
-            funcs: self.funcs,
-            main_sym: self.main_sym,
-            imports: self.imports_used,
-        })
+        Ok(())
     }
 
     fn reset_fn_state(&mut self) {
         self.cur_locals.clear();
         self.scopes.clear();
+        self.scope_ends.clear();
         self.active_iter_slices.clear();
     }
 
@@ -1028,6 +1063,9 @@ impl Checker {
                 threadlocal: *threadlocal,
                 defined_here,
                 init: init_val,
+                owner_fn: None,
+                scope: None,
+                artificial: false,
             },
         }))
     }

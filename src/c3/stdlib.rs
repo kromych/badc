@@ -831,6 +831,47 @@ extern fn void abort() @noreturn;
 extern fn char* getenv(char* name);
 "#;
 
+// The target's constants, as C3's `std::core::env` states them: the
+// enumerations' ordinals are the `$$OS_TYPE` / `$$ARCH_TYPE` values.
+const STD_CORE_ENV_SRC: &str = r#"
+module std::core::env;
+
+enum OsType
+{
+    UNKNOWN, NONE, ANANAS, CLOUD_ABI, DRAGON_FLY, FREEBSD, FUCHSIA, IOS, KFREEBSD, LINUX,
+    PS3, MACOS, NETBSD, OPENBSD, SOLARIS, WIN32, HAIKU, MINIX, RTEMS, NACL, CNK, AIX, CUDA,
+    NVOPENCL, AMDHSA, PS4, ELFIAMCU, TVOS, WATCHOS, MESA3D, CONTIKI, AMDPAL, HERMITCORE,
+    HURD, WASI, EMSCRIPTEN, ANDROID,
+}
+
+enum ArchType
+{
+    UNKNOWN, ARM, ARMB, AARCH64, AARCH64_BE, AARCH64_32, ARC, AVR, BPFEL, BPFEB, HEXAGON,
+    MIPS, MIPSEL, MIPS64, MIPS64EL, MSP430, PPC, PPC64, PPC64LE, R600, AMDGCN, RISCV32,
+    RISCV64, SPARC, SPARCV9, SPARCEL, SYSTEMZ, TCE, TCELE, THUMB, THUMBEB, X86, X86_64,
+    XCORE, NVPTX, NVPTX64, LE32, LE64, AMDIL, AMDIL64, HSAIL, HSAIL64, SPIR, SPIR64,
+    KALIMBA, SHAVE, LANAI, WASM32, WASM64, RSCRIPT32, RSCRIPT64, XTENSA,
+}
+
+const OsType OS_TYPE = OsType::from_ordinal($$OS_TYPE);
+const ArchType ARCH_TYPE = ArchType::from_ordinal($$ARCH_TYPE);
+const bool LIBC = $feat(LIBC);
+const bool NO_LIBC = $feat(NO_LIBC);
+const bool LINUX = $feat(LINUX);
+const bool DARWIN = $feat(DARWIN);
+const bool WIN32 = $feat(WIN32);
+const bool POSIX = $feat(POSIX);
+const bool X86 = $feat(X86);
+const bool X86_64 = $feat(X86_64);
+const bool AARCH64 = $feat(AARCH64);
+const bool ARCH_32_BIT = $feat(ARCH_32_BIT);
+const bool ARCH_64_BIT = $feat(ARCH_64_BIT);
+const bool BIG_ENDIAN = $feat(BIG_ENDIAN);
+const REGISTER_SIZE = $$REGISTER_SIZE;
+const MAX_VECTOR_SIZE = $$MAX_VECTOR_SIZE;
+const bool TESTING = $feat(TESTING);
+"#;
+
 const STD_LIST_SRC: &str = r#"
 module std::collections::list{Type};
 
@@ -1391,6 +1432,7 @@ const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("std::core::test", STD_CORE_TEST_SRC),
     ("std::core::mem", STD_CORE_MEM_SRC),
     ("std::core::dstring", STD_DSTRING_SRC),
+    ("std::core::env", STD_CORE_ENV_SRC),
     ("std::io", STD_IO_SRC),
     ("std::io::file", STD_IO_FILE_SRC),
     ("std::math", STD_MATH_SRC),
@@ -1735,6 +1777,7 @@ pub fn resolve_stdlib_units(user_units: &[SourceUnit]) -> Vec<SourceUnit> {
             "std::core::test",
             "std::core::mem",
             "std::core::dstring",
+            "std::core::env",
         ] {
             if !provided.contains(core_mod) {
                 queue.push(String::from(core_mod));

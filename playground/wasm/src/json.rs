@@ -63,6 +63,36 @@ impl JsonObj {
         }
     }
 
+    pub fn u64(&mut self, key: &str, v: u64) {
+        self.sep(key);
+        let _ = write!(self.buf, "{v}");
+    }
+
+    pub fn u32(&mut self, key: &str, v: u32) {
+        self.sep(key);
+        let _ = write!(self.buf, "{v}");
+    }
+
+    pub fn opt_u32(&mut self, key: &str, v: Option<u32>) {
+        self.sep(key);
+        match v {
+            Some(n) => {
+                let _ = write!(self.buf, "{n}");
+            }
+            None => self.buf.push_str("null"),
+        }
+    }
+
+    pub fn opt_usize(&mut self, key: &str, v: Option<usize>) {
+        self.sep(key);
+        match v {
+            Some(n) => {
+                let _ = write!(self.buf, "{n}");
+            }
+            None => self.buf.push_str("null"),
+        }
+    }
+
     pub fn usize(&mut self, key: &str, v: usize) {
         self.sep(key);
         let _ = write!(self.buf, "{v}");

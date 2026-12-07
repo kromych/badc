@@ -28,10 +28,12 @@
 //! The same admission test licenses a weaker fact for the parameters no
 //! single constant reaches: the hull of the ranges the arguments carry,
 //! returned for [`super::value_range`] to use as the callee's entry
-//! facts. Each argument's range is read from its own instruction shape
-//! with nothing else in scope, so no parameter range depends on another
-//! function's, and a recursive or mutually recursive call contributes
-//! its argument like any other site -- one pass, no fixed point.
+//! facts. An argument's range is what the caller's definitions bound it
+//! to ([`super::value_range::def_ranges`]), over the caller's own
+//! parameters at the hull their call sites agree on: callers are visited
+//! before their callees, so a forwarded parameter carries its caller's
+//! bound. A function on a call-graph cycle is visited with its parameters
+//! at their types' ranges -- one pass, no fixed point.
 //! TODO: an argument that is a counted loop's induction variable stays
 //! unbounded. Definition ranges do not close it -- the counter's phi
 //! ascends, and widening sends the endpoint that moves to the register
@@ -210,6 +212,63 @@ struct Agreed {
     ranges: Vec<Range>,
 }
 
+/// Every function once, each candidate after all the functions that call
+/// it, paired with whether that held: a candidate on a call-graph cycle
+/// is taken before some caller of its, when nothing else is ready.
+fn caller_first(funcs: &[FunctionSsa], candidates: &BTreeMap<usize, usize>) -> Vec<(usize, bool)> {
+    let index: BTreeMap<usize, usize> = (funcs.iter().enumerate())
+        .filter(|(_, f)| candidates.contains_key(&f.ent_pc))
+        .map(|(i, f)| (f.ent_pc, i))
+        .collect();
+    let callees: Vec<BTreeSet<usize>> = (funcs.iter())
+        .map(|f| {
+            (f.insts.iter())
+                .filter_map(|inst| match inst {
+                    Inst::Call { target_pc, .. } => index.get(target_pc).copied(),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let mut pending = alloc::vec![0usize; funcs.len()];
+    for &c in callees.iter().flatten() {
+        pending[c] += 1;
+    }
+    let mut ready: Vec<usize> = (0..funcs.len())
+        .rev()
+        .filter(|&i| pending[i] == 0)
+        .collect();
+    let mut done = alloc::vec![false; funcs.len()];
+    let mut order = Vec::with_capacity(funcs.len());
+    let mut stalled = 0;
+    loop {
+        let (fi, settled) = match ready.pop() {
+            Some(fi) => (fi, true),
+            None => {
+                while stalled < funcs.len() && done[stalled] {
+                    stalled += 1;
+                }
+                if stalled == funcs.len() {
+                    break;
+                }
+                (stalled, false)
+            }
+        };
+        if done[fi] {
+            continue;
+        }
+        done[fi] = true;
+        order.push((fi, settled));
+        for &c in &callees[fi] {
+            pending[c] -= 1;
+            if pending[c] == 0 && !done[c] {
+                ready.push(c);
+            }
+        }
+    }
+    order
+}
+
 /// Replace every parameter read that every call site agrees on with
 /// the constant it agrees on, and report the range each parameter's
 /// argument stays inside. `escaping` names the functions with a
@@ -265,7 +324,13 @@ pub(crate) fn run(
         })
         .collect();
     let mut called: BTreeSet<usize> = BTreeSet::new();
-    for f in funcs.iter() {
+    for (fi, settled) in caller_first(funcs, &params) {
+        let f = &funcs[fi];
+        let own: Vec<Range> = match agreed.get(&f.ent_pc) {
+            Some(a) if settled && called.contains(&f.ent_pc) => a.ranges.clone(),
+            _ => Vec::new(),
+        };
+        let mut defs: Option<Vec<Range>> = None;
         for inst in &f.insts {
             let Inst::Call {
                 target_pc, call, ..
@@ -299,7 +364,9 @@ pub(crate) fn run(
                 let r = if i < 64 && unbounded >> i & 1 != 0 {
                     UNIVERSE
                 } else {
-                    super::value_range::arg_range(f.insts.as_slice(), arg)
+                    let shape = super::value_range::arg_range(f.insts.as_slice(), arg);
+                    let defs = defs.get_or_insert_with(|| super::value_range::def_ranges(f, &own));
+                    defs.get(arg as usize).map_or(shape, |d| d.meet(shape))
                 };
                 slots.ranges[i] = if first { r } else { slots.ranges[i].hull(r) };
             }

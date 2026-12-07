@@ -1593,7 +1593,7 @@ impl Analyzer {
         }
     }
 
-    fn check_path_expr(
+    pub(super) fn check_path_expr(
         &mut self,
         segments: &[String],
         generic_args: &[GenericArg],

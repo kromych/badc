@@ -12009,6 +12009,123 @@ fn static_link_indexes_data_by_its_address() {
     );
 }
 
+/// A call whose callee writes nothing but its own frame and whose result
+/// nothing reads is not evaluated at `-O`, `noinline` and a section of its
+/// own notwithstanding, so the symbols only its arguments named are not
+/// referenced. A callee that writes a static, a call whose result is
+/// returned, and a weak callee keep their calls.
+#[test]
+fn a_call_to_a_function_with_no_effect_is_not_evaluated() {
+    use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "\
+        extern int only_empty[], only_reads[], only_pure[], kept_write[], kept_used[], kept_weak[];\n\
+        __attribute__((noinline, section(\".init.text\"))) void empty(int *s, int *e) { }\n\
+        __attribute__((noinline)) int reads(int *s) { int t = 0; for (int i = 0; i < 2; i++) t += s[i]; return t; }\n\
+        __attribute__((noinline)) int pure1(int *s) { return s[0] + 1; }\n\
+        static int seen;\n\
+        __attribute__((noinline)) void writes(int *s) { seen = s[0]; }\n\
+        __attribute__((weak, noinline)) void weak_empty(int *s) { }\n\
+        void calls(void) { empty(only_empty, only_empty); reads(only_reads); pure1(only_pure);\n\
+            writes(kept_write); weak_empty(kept_weak); }\n\
+        int used(void) { return pure1(kept_used); }\n";
+    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        let prog = crate::Compiler::with_options(
+            alloc::string::String::from(SRC),
+            target,
+            CompileOptions::default().with_no_entry_point(true),
+        )
+        .compile()
+        .unwrap_or_else(|e| panic!("compile for {target:?}: {e}"));
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize()
+        };
+        let obj = emit_native_with_options(&prog, target, opts)
+            .unwrap_or_else(|e| panic!("emit -O for {target:?}: {e}"));
+        let syms = elf_symbol_shndx(&obj);
+        let named = |n: &str| syms.iter().any(|(s, _)| s == n);
+        for gone in ["only_empty", "only_reads", "only_pure"] {
+            assert!(!named(gone), "{target:?}: `{gone}` is still referenced");
+        }
+        for kept in ["kept_write", "kept_used", "kept_weak"] {
+            assert!(named(kept), "{target:?}: `{kept}` lost its call");
+        }
+    }
+}
+
+/// Under the kernel code model the address of the unit's own object or
+/// literal is its sign-extended 32-bit link-time address, as an external
+/// name's is: `mov reg, imm32` with `R_X86_64_32S`. Code running before its
+/// virtual mapping subtracts one such address from another, which a
+/// RIP-relative address there breaks. A load stays RIP-relative, and so do
+/// the memory operand of `lgdt` naming a static object and a template's own
+/// `leaq %c1(%%rip)`, which asks for the address the code runs at.
+#[test]
+fn kernel_model_takes_the_units_own_addresses_absolute() {
+    use crate::c5::object::elf_reloc_types::{R_X86_64_32S, R_X86_64_PC32};
+    use crate::{CodeModel, NativeOptions};
+    const SRC: &str = "extern char ext[];\n\
+        static int obj[4] = {1, 2, 3, 4};\n\
+        static int inc(int x) { return x + 1; }\n\
+        int load(void) { return obj[1]; }\n\
+        unsigned long diff(unsigned long p) { return (unsigned long)obj - (unsigned long)ext + p; }\n\
+        void *fp(void) { return (void *)inc; }\n\
+        const char *lit(void) { return \"literal\"; }\n\
+        struct desc { unsigned short size; unsigned long address; } __attribute__((packed));\n\
+        static struct desc gd = {7, 0};\n\
+        void ld(void) { __asm__ volatile(\"lgdt %0\" : : \"m\"(gd)); }\n\
+        static long here_obj;\n\
+        void *here(void) { void *p; __asm__(\"leaq %c1(%%rip), %0\" : \"=r\"(p) : \"i\"(&here_obj)); return p; }\n";
+    for code_model in [CodeModel::Kernel, CodeModel::Small] {
+        let opts = NativeOptions {
+            code_model,
+            ..NativeOptions::default()
+        };
+        let bytes = x64_object_at_o(SRC, opts);
+        let text = elf_text(&bytes);
+        let rows = text_rela_by_target(&bytes);
+        let mut abs: alloc::vec::Vec<&str> = (rows.iter())
+            .filter(|r| r.1 == R_X86_64_32S)
+            .map(|r| r.2.as_str())
+            .collect();
+        abs.sort_unstable();
+        abs.dedup();
+        let own = [".data", ".bss", ".rodata", ".text"];
+        if code_model == CodeModel::Kernel {
+            assert_eq!(abs, [".data", ".rodata", "ext"]);
+            for (at, rtype, _, _) in &rows {
+                if *rtype == R_X86_64_32S {
+                    assert_eq!(text[at - 3] & 0xf8, 0x48, "REX.W at {at:#x}");
+                    assert_eq!(text[at - 2], 0xc7, "mov imm32 at {at:#x}");
+                }
+            }
+        } else {
+            assert!(abs.iter().all(|t| !own.contains(t)), "small model: {abs:?}");
+        }
+        assert!(
+            rows.iter().any(|r| r.1 == R_X86_64_PC32 && r.2 == ".data"),
+            "{code_model:?}: the load stays RIP-relative"
+        );
+        // `lgdt disp32(%rip)` is `0f 01 15`.
+        assert!(
+            rows.iter()
+                .any(|&(at, rtype, ref t, _)| rtype == R_X86_64_PC32
+                    && t == ".data"
+                    && text[at - 3..at] == [0x0f, 0x01, 0x15]),
+            "{code_model:?}: `lgdt` of a static object is RIP-relative"
+        );
+        // `leaq disp32(%rip), reg` is `REX.W 8d /r` with modrm.rm 101.
+        assert!(
+            rows.iter()
+                .any(|&(at, rtype, ref t, _)| rtype == R_X86_64_PC32
+                    && t == ".bss"
+                    && text[at - 2] == 0x8d
+                    && text[at - 1] & 0xc7 == 0x05),
+            "{code_model:?}: the template's `leaq %c1(%%rip)` stays RIP-relative"
+        );
+    }
+}
+
 /// aarch64 twin of `switch_table_lands_in_rodata_section_of_object`:
 /// the table belongs in the read-only section, not in `.text`, where a
 /// disassembler decodes it as instructions. The dispatch materializes
@@ -15098,6 +15215,80 @@ fn constant_p_marker_folds_through_an_aggregate_returning_splice() {
         assert!(
             plain.contains("call to `__compiletime_assert_905` declared with attribute error"),
             "{target:?}: without -O the query answers 0 and the call stays, and is diagnosed: {plain}"
+        );
+    }
+}
+
+/// A local reached through its own address -- a one-word array and a
+/// scalar whose address an inline helper takes -- holds the constants
+/// stored into it, so `__builtin_constant_p` of a value read back answers
+/// 1: the `addr != 0` and `*addr` queries select the constant arm of a
+/// bit operation, and a count of the stored bits folds. A word loaded from
+/// a parameter keeps its query open and its call.
+#[test]
+fn constant_p_reads_constants_stored_through_a_local_address() {
+    use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "\
+        extern void not_folded(void) __attribute__((__error__(\"not folded\")));\n\
+        extern void runtime_word(void) __attribute__((__warning__(\"runtime\")));\n\
+        static inline int const_test(int nr, const unsigned long *p) { return (*p >> nr) & 1; }\n\
+        static inline int var_test(int nr, const volatile unsigned long *p) {\n\
+            int r; __asm__ volatile(\"\" : \"=r\"(r) : \"r\"(nr), \"r\"(p) : \"memory\"); return r;\n\
+        }\n\
+        static inline void const_flip(int nr, unsigned long *p) { *p ^= 1UL << nr; }\n\
+        static inline void var_flip(int nr, volatile unsigned long *p) {\n\
+            __asm__ volatile(\"\" : : \"r\"(nr), \"r\"(p) : \"memory\");\n\
+        }\n\
+        #define bitop(op, nr, addr) \\\n\
+            ((__builtin_constant_p(nr) && __builtin_constant_p((unsigned long)(addr) != 0UL) && \\\n\
+              (unsigned long)(addr) != 0UL && __builtin_constant_p(*(const unsigned long *)(addr))) \\\n\
+             ? const_##op(nr, addr) : var_##op(nr, addr))\n\
+        static inline void clear_all(unsigned long *p) { *p &= 0; }\n\
+        static inline void set_range(unsigned long *p, int s, int n) { *p |= ((1UL << n) - 1) << s; }\n\
+        static inline unsigned weight(unsigned long w) {\n\
+            return __builtin_constant_p(w) ? (unsigned)__builtin_popcountl(w) : 99;\n\
+        }\n\
+        int eval(void) {\n\
+            unsigned long map[1];\n\
+            unsigned long word = 0;\n\
+            int res;\n\
+            clear_all(map);\n\
+            if (!bitop(test, 7, map)) set_range(map, 5, 2);\n\
+            res = weight(map[0] & 0xfffff);\n\
+            if (!__builtin_constant_p(res) || res != 2) not_folded();\n\
+            bitop(flip, 31, &word);\n\
+            word >>= 11;\n\
+            res = !bitop(test, 18, &word);\n\
+            if (!__builtin_constant_p(res) || !res) not_folded();\n\
+            return res;\n\
+        }\n\
+        int eval_rt(unsigned long seed) {\n\
+            unsigned long word = seed;\n\
+            int res = !bitop(test, 18, &word);\n\
+            if (!__builtin_constant_p(res)) runtime_word();\n\
+            return res;\n\
+        }\n";
+    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        let prog = crate::Compiler::with_options(
+            alloc::string::String::from(SRC),
+            target,
+            CompileOptions::default().with_no_entry_point(true),
+        )
+        .compile()
+        .unwrap_or_else(|e| panic!("compile for {target:?}: {e}"));
+        let opt = emit_native_with_options(
+            &prog,
+            target,
+            NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..NativeOptions::new().with_optimize()
+            },
+        )
+        .unwrap_or_else(|e| panic!("emit -O for {target:?}: {e}"));
+        let syms = elf_symbol_shndx(&opt);
+        assert!(
+            syms.iter().any(|(n, _)| n == "runtime_word"),
+            "{target:?}: a word loaded from a parameter keeps its query open"
         );
     }
 }

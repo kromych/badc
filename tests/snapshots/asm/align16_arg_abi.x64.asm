@@ -276,15 +276,12 @@ Disassembly of section .text:
 <main>:
                	subq	$0x28, %rsp
                	subq	$0x40, %rsp
-               	movq	$0xb, 0x40(%rsp)
-               	movq	$0x5, 0x48(%rsp)
+               	movl	$0xb, %esi
+               	movl	$0x5, %edx
+               	movq	%rsi, 0x40(%rsp)
+               	movq	%rdx, 0x48(%rsp)
                	movq	$0x28, 0x50(%rsp)
                	movq	$-0x2, 0x58(%rsp)
-               	movq	0x40(%rsp), %rsi
-               	leaq	0x1388(%rsi), %rax
-               	cmpq	$0x1393, %rax           # imm = 0x1393
-               	jne	<addr>
-               	movq	0x48(%rsp), %rdx
                	leaq	<rip>, %rdi # <addr>
                	movl	$0x3, %ecx
                	callq	<addr>
@@ -627,10 +624,6 @@ Disassembly of section .text:
                	addq	$0x28, %rsp
                	retq
                	xorl	%eax, %eax
-               	addq	$0x40, %rsp
-               	addq	$0x28, %rsp
-               	retq
-               	movl	$0x1, %eax
                	addq	$0x40, %rsp
                	addq	$0x28, %rsp
                	retq

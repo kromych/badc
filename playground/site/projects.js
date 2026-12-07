@@ -2,8 +2,10 @@
 // comfortably holding 100+ projects at the 32 KiB per-project source limit).
 // Automatically migrates legacy single-file storage entries (v1..v3).
 
-import { LANGUAGES } from "./highlight.js";
+import { LANGUAGES, langForFilename } from "./highlight.js";
 import { BINARY_KINDS, TARGET_META, getStarter, isKindCompatible } from "./starters.js";
+
+export { langForFilename };
 
 export const PROJECTS_STORAGE_KEY = "badc_playground_projects_v4";
 const LEGACY_STORAGE_KEYS = [
@@ -29,7 +31,7 @@ export function projectTotalBytes(files) {
   return total;
 }
 
-const VALID_PROJECT_MODES = new Set(["run", "asm", "ssa", "pp", "build"]);
+const VALID_PROJECT_MODES = new Set(["run", "debug", "asm", "ssa", "pp", "build"]);
 
 export function sanitizeFilename(raw) {
   if (typeof raw !== "string") return null;
@@ -56,20 +58,6 @@ export function sanitizeProjectName(raw, fallback = "Untitled") {
   return cleaned || fallback;
 }
 
-export function langForFilename(filename, fallback = "c") {
-  if (typeof filename !== "string") return fallback;
-  const lower = filename.toLowerCase();
-  if (lower.endsWith(".c") || lower.endsWith(".h") || lower.endsWith(".hpp") || lower.endsWith(".inc")) {
-    return "c";
-  }
-  if (filename.endsWith(".S") || filename.endsWith(".sx") || lower.endsWith(".s") || lower.endsWith(".asm")) {
-    return "asm";
-  }
-  if (lower.endsWith(".ha")) return "hare";
-  if (lower.endsWith(".mod") || lower.endsWith(".def")) return "modula2";
-  if (lower.endsWith(".c3") || lower.endsWith(".c3i")) return "c3";
-  return Object.hasOwn(LANGUAGES, fallback) ? fallback : "c";
-}
 
 export function isCompilableFilename(filename) {
   if (typeof filename !== "string") return false;
@@ -207,7 +195,7 @@ function loadLegacySingleFile(maxTotalBytes) {
           : "c";
       const filename = lang === "c" ? "main.c" : defaultFilenameForLang(lang);
       return {
-        cliOpen: parsed.cliOpen !== false,
+        cliOpen: parsed.cliOpen === true,
         themePref: parsed.themePref || parsed.theme || null,
         project: makeDefaultProject({
           id: "p_default",
@@ -251,7 +239,7 @@ export function loadProjectStore(maxTotalBytes = 32 * 1024) {
               : projects[0].id;
           return {
             hasSavedData: true,
-            cliOpen: parsed.cliOpen !== false,
+            cliOpen: parsed.cliOpen === true,
             legacyTheme: null,
             activeProjectId,
             projects,
@@ -277,7 +265,7 @@ export function loadProjectStore(maxTotalBytes = 32 * 1024) {
   const fresh = makeDefaultProject({ id: "p_default", name: "Default" });
   return {
     hasSavedData: false,
-    cliOpen: true,
+    cliOpen: false,
     legacyTheme: null,
     activeProjectId: fresh.id,
     projects: [fresh],
@@ -288,7 +276,7 @@ export function saveProjectStore(store) {
   try {
     const payload = JSON.stringify({
       version: 4,
-      cliOpen: store.cliOpen !== false,
+      cliOpen: store.cliOpen === true,
       activeProjectId: store.activeProjectId,
       projects: store.projects.slice(0, MAX_PROJECTS),
     });

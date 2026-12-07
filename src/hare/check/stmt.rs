@@ -10,7 +10,7 @@ use super::super::ast::{
 use super::super::error::HareResult;
 use super::super::hir::{
     ConstVal, FixedAbort, HirBindDest, HirBinding, HirExpr, HirExprKind, HirFunc, HirIterTarget,
-    HirMatchCase, HirSwitchCase, SymId, SymKind, Symbol,
+    HirMatchCase, HirSwitchCase, LocalScope, SymId, SymKind, Symbol,
 };
 use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId};
 use super::{Checker, ControlScopeKind, ScopeItem};
@@ -30,37 +30,48 @@ impl Checker {
             TyKind::Func(s) => s,
             _ => unreachable!(),
         };
-        self.cur_ret_ty = sig.result;
-        self.cur_variadism = sig.variadism;
-        self.reset_fn_state();
-        self.push_scope(ControlScopeKind::Func, None);
+        let prev_fn_sym = self.cur_fn_sym.replace(sym);
+        let res = (|| -> HareResult<HirFunc> {
+            self.cur_ret_ty = sig.result;
+            self.cur_variadism = sig.variadism;
+            self.reset_fn_state();
+            self.push_scope(ControlScopeKind::Func, None);
 
-        let mut params = Vec::with_capacity(sig.params.len());
-        for (i, pinfo) in sig.params.iter().enumerate() {
-            let pname = proto
-                .params
-                .get(i)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| pinfo.name.clone());
-            let lid = self.alloc_local(pname.clone(), pinfo.ty, false);
-            if pname != "_" {
-                self.bind_local_item(pname, ScopeItem::Local(lid));
+            let mut params = Vec::with_capacity(sig.params.len());
+            for (i, pinfo) in sig.params.iter().enumerate() {
+                let pname = proto
+                    .params
+                    .get(i)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| pinfo.name.clone());
+                // A parameter is in scope throughout the body.
+                let decl = super::super::error::Loc {
+                    line: 0,
+                    col: 0,
+                    ..body_ast.loc
+                };
+                let lid = self.alloc_local(pname.clone(), pinfo.ty, false, Some(decl));
+                if pname != "_" {
+                    self.bind_local_item(pname, ScopeItem::Local(lid));
+                }
+                params.push(lid);
             }
-            params.push(lid);
-        }
 
-        let mut body = self.check_expr(body_ast, Some(sig.result))?;
-        if body.ty != TypeId::NEVER {
-            self.coerce_in_place(&mut body, sig.result)?;
-        }
-        self.pop_scope();
-        let locals = core::mem::take(&mut self.cur_locals);
-        Ok(HirFunc {
-            sym,
-            params,
-            locals,
-            body,
-        })
+            let mut body = self.check_expr(body_ast, Some(sig.result))?;
+            if body.ty != TypeId::NEVER {
+                self.coerce_in_place(&mut body, sig.result)?;
+            }
+            self.pop_scope();
+            let locals = core::mem::take(&mut self.cur_locals);
+            Ok(HirFunc {
+                sym,
+                params,
+                locals,
+                body,
+            })
+        })();
+        self.cur_fn_sym = prev_fn_sym;
+        res
     }
 
     pub(crate) fn check_compound(
@@ -139,7 +150,7 @@ impl Checker {
                 match &it.pattern {
                     BindingPattern::Single(None) => {}
                     BindingPattern::Single(Some(name)) => {
-                        self.alloc_static_local(name, ty, is_const, cv);
+                        self.alloc_static_local(name, ty, is_const, cv, it.loc);
                     }
                     BindingPattern::Tuple(names) => {
                         if !names.iter().any(Option::is_some) {
@@ -155,7 +166,7 @@ impl Checker {
                         }
                         for (name_opt, (_, ety, eval)) in names.iter().zip(items) {
                             if let Some(name) = name_opt {
-                                self.alloc_static_local(name, ety, is_const, eval);
+                                self.alloc_static_local(name, ety, is_const, eval, it.loc);
                             }
                         }
                     }
@@ -173,7 +184,14 @@ impl Checker {
         })
     }
 
-    fn alloc_static_local(&mut self, name: &str, ty: TypeId, is_const: bool, init: ConstVal) {
+    fn alloc_static_local(
+        &mut self,
+        name: &str,
+        ty: TypeId,
+        is_const: bool,
+        init: ConstVal,
+        loc: super::super::error::Loc,
+    ) {
         self.anon_counter += 1;
         let link_name = format!(".static.{name}.{}", self.anon_counter);
         let sym = self.alloc_sym(Symbol {
@@ -188,6 +206,13 @@ impl Checker {
                 threadlocal: false,
                 defined_here: true,
                 init: Some(init),
+                owner_fn: self.cur_fn_sym,
+                scope: Some(LocalScope {
+                    file: loc.file,
+                    decl_line: loc.line,
+                    end_line: self.scope_ends.last().copied().unwrap_or(0),
+                }),
+                artificial: false,
             },
         });
         self.bind_local_item(String::from(name), ScopeItem::Sym(sym));
@@ -203,7 +228,7 @@ impl Checker {
         match pat {
             BindingPattern::Single(None) => Ok(HirBindDest::Discard),
             BindingPattern::Single(Some(name)) => {
-                let lid = self.alloc_local(name.clone(), ty, is_const);
+                let lid = self.alloc_local(name.clone(), ty, is_const, Some(loc));
                 self.bind_local_item(name.clone(), ScopeItem::Local(lid));
                 Ok(HirBindDest::Local(lid))
             }
@@ -221,7 +246,7 @@ impl Checker {
                 let mut slots = Vec::with_capacity(names.len());
                 for (name_opt, elem) in names.iter().zip(&elems) {
                     if let Some(name) = name_opt {
-                        let lid = self.alloc_local(name.clone(), elem.ty, is_const);
+                        let lid = self.alloc_local(name.clone(), elem.ty, is_const, Some(loc));
                         self.bind_local_item(name.clone(), ScopeItem::Local(lid));
                         slots.push((elem.offset, Some(lid)));
                     } else {
@@ -476,14 +501,16 @@ impl Checker {
         let is_const = *kind == BindingKind::Const;
 
         self.push_scope(ControlScopeKind::Lexical, None);
+        self.scope_ends.push(end_line(then_br));
         let lid = if let Some(name) = name_opt {
-            let id = self.alloc_local(name.clone(), target_ty, is_const);
+            let id = self.alloc_local(name.clone(), target_ty, is_const, Some(it.loc));
             self.bind_local_item(name.clone(), ScopeItem::Local(id));
             Some(id)
         } else {
             None
         };
         let hthen_res = self.check_expr(then_br, hint);
+        self.scope_ends.pop();
         self.pop_scope();
         let mut hthen = hthen_res?;
 
@@ -549,6 +576,7 @@ impl Checker {
         let else_br = else_br.as_deref();
         let scope_id =
             self.push_scope_with_hint(ControlScopeKind::Loop, label.map(String::from), hint);
+        self.scope_ends.push(end_line(body));
         let mut hbind = None;
         let mut hcond = None;
         let mut hafter = None;
@@ -712,6 +740,7 @@ impl Checker {
         if self.type_contains_error(hbody.ty) {
             return self.err(body.loc, "unhandled error expression in loop body");
         }
+        self.scope_ends.pop();
         let sc = self.pop_scope();
         let helse = match else_br {
             Some(e) => Some(Box::new(self.check_expr(e, hint)?)),
@@ -868,7 +897,10 @@ impl Checker {
     ) -> HareResult<HirExpr> {
         let cscope = self.push_scope_with_hint(ControlScopeKind::Compound, None, hint);
         if let Some((name, ty)) = local_bind {
-            let lid = self.alloc_local(String::from(name), ty, false);
+            let end = stmts.last().map_or(loc.line, end_line);
+            self.scope_ends.push(end);
+            let lid = self.alloc_local(String::from(name), ty, false, Some(loc));
+            self.scope_ends.pop();
             self.bind_local_item(String::from(name), ScopeItem::Local(lid));
         }
         let mut body_stmts = Vec::with_capacity(stmts.len());
@@ -979,6 +1011,20 @@ impl Checker {
             });
         }
         let sc = self.pop_scope();
+        let case_types: Vec<TypeId> = seen_case_tys.into_iter().collect();
+        let code = crate::diag::Code::MATCH_NOT_EXHAUSTIVE;
+        if !has_default
+            && self.diag.may_emit(code)
+            && let Some(missing) = self.match_uncovered(hval.ty, &case_types)
+        {
+            let text = format!(
+                "match expression is not exhaustive: no case for '{}'",
+                self.types.format_type(missing)
+            );
+            let file = self.source_files.get(loc.file).cloned().unwrap_or_default();
+            let at = crate::diag::Loc::new(file, loc.line);
+            self.diag.emit(code, Some(at), text);
+        }
         let mut all_tys = sc.result_types;
         all_tys.extend(case_tys);
         let ty = self.merge_result_types(&all_tys, hint, loc)?;
@@ -991,6 +1037,32 @@ impl Checker {
                 cases: hcases,
             },
         })
+    }
+
+    /// The first type of the matching expression's type `ty` that none of
+    /// `cases` selects: a tagged union member, `null`, or the non-null pointer.
+    fn match_uncovered(&mut self, ty: TypeId, cases: &[TypeId]) -> Option<TypeId> {
+        let TyKind::Pointer { nullable, referent } = self.types.get(self.types.dealias(ty)).kind
+        else {
+            return self.types.tagged_uncovered(ty, cases);
+        };
+        let is_null = |t| self.types.dealias(t) == TypeId::NULL;
+        if nullable && !cases.iter().any(|&c| is_null(c)) {
+            return Some(TypeId::NULL);
+        }
+        let wants: Vec<TypeId> = (cases.iter().filter(|&&c| !is_null(c)))
+            .map(|&c| self.types.pointer_case_referent(c))
+            .collect();
+        let TyKind::Tagged(_) = self.types.get(self.types.dealias(referent)).kind else {
+            return wants
+                .is_empty()
+                .then(|| self.types.mk_pointer(referent, false));
+        };
+        let missing = self.types.tagged_uncovered(referent, &wants)?;
+        if self.types.size_of(missing) == 0 {
+            return Some(missing);
+        }
+        Some(self.types.mk_pointer(missing, false))
     }
 
     pub(crate) fn check_break_or_yield(
@@ -1267,5 +1339,14 @@ impl Checker {
             return self.err(loc, "type is too big");
         }
         Ok(reduced)
+    }
+}
+
+/// The line an expression ends on: a block's closing brace, otherwise the
+/// line it starts on.
+fn end_line(e: &ast::Expr) -> u32 {
+    match &e.kind {
+        ast::ExprKind::Compound { end, .. } => end.line,
+        _ => e.loc.line,
     }
 }

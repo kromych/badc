@@ -10100,6 +10100,64 @@ fn interprocedural_param_range_folds_out_of_line_sign_assert() {
     );
 }
 
+/// The same canary on `p + 1` with an `int` parameter, as `max(size + 1,
+/// len)` reads it. An argument is bounded by what its operands are bounded
+/// by (`2 + c[1]` over an `unsigned char`), and a parameter an out-of-line
+/// function forwards carries the bound its own call sites agree on. A
+/// forward reached with a signed argument and a self-recursive function
+/// keep theirs.
+#[test]
+fn interprocedural_param_range_reads_computed_and_forwarded_arguments() {
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let canary = |err: &str| {
+        alloc::format!(
+            "if (!(__builtin_constant_p((long long)(p + 1) >= 0) && ((long long)(p + 1) >= 0)))\n\
+                 {err}();\n"
+        )
+    };
+    let program = Compiler::new(alloc::format!(
+        "{TEST_PRELUDE}\
+         extern void sign_folded(void);\n\
+         extern void sign_signed(void);\n\
+         extern void sign_cycle(void);\n\
+         extern long work(long);\n\
+         __attribute__((noinline)) static long keeps(int p) {{ {} return work(p); }}\n\
+         __attribute__((noinline)) static long fwd(int p) {{ return keeps(p) + work(0); }}\n\
+         __attribute__((noinline)) static long mixed(int p) {{ {} return work(p); }}\n\
+         __attribute__((noinline)) static long fwd_signed(int p) {{ return mixed(p) + work(1); }}\n\
+         __attribute__((noinline)) static long rec(int p) {{ {} return p ? rec(p - 1) : work(2); }}\n\
+         long c1(const unsigned char *c) {{ return keeps(2 + c[1]) + fwd(1) + fwd(c[0]); }}\n\
+         long c2(int v) {{ return fwd_signed(v) + mixed(3) + rec(4); }}\n\
+         int main(void) {{ return (int)(c1((const unsigned char *)\"ab\") + c2(5)); }}\n",
+        canary("sign_folded"),
+        canary("sign_signed"),
+        canary("sign_cycle"),
+    ))
+    .compile()
+    .expect("compile");
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            optimize: true,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, target, opts).expect("emit -O");
+        let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+        assert!(
+            !has(b"sign_folded"),
+            "{target:?}: every argument reaching `keeps` is in [0, 257]"
+        );
+        assert!(
+            has(b"sign_signed"),
+            "{target:?}: an int argument reaches `mixed` through `fwd_signed`"
+        );
+        assert!(
+            has(b"sign_cycle"),
+            "{target:?}: `rec` reaches itself with `p - 1`"
+        );
+    }
+}
+
 /// `.text N` and `.data N` assemble onto subsection N of the section, laid
 /// out after every lower-numbered one, as `.subsection N` does.
 #[test]
@@ -15203,6 +15261,58 @@ fn weak_extern_data_ref_is_got_pair_aarch64() {
     }
     assert!(relocs.iter().any(|r| r.rtype == 311));
     assert!(relocs.iter().any(|r| r.rtype == 312));
+}
+
+/// A weak definition has a link-time address whichever definition the link
+/// keeps, so a position-dependent or PIE unit takes it with the page pair;
+/// a shared-object unit, where another component may preempt it, through
+/// the GOT. A weak name the unit does not define stays on the GOT.
+#[test]
+fn an_aarch64_weak_definition_binds_through_the_page_pair() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::object::elf_reloc_types::{
+        R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_GOT_PAGE, R_AARCH64_ADR_PREL_PG_HI21,
+        R_AARCH64_LD64_GOT_LO12_NC,
+    };
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let src = "__attribute__((weak)) int wdef;\n__attribute__((weak)) int wini = 3;\n\
+               extern __attribute__((weak)) int wund;\n\
+               int *f(void) { return &wdef; }\nint *g(void) { return &wini; }\n\
+               int *h(void) { return &wund; }\n";
+    let forms = |name: &str, pic: bool, pie: bool| -> alloc::collections::BTreeSet<u32> {
+        let options = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.to_string(), Target::LinuxAarch64, options)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            pic,
+            pie,
+            pic_link: pic,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, Target::LinuxAarch64, opts).expect("emit");
+        let obj = parse_native_elf(&bytes).expect("parse");
+        (obj.text_relocs.iter())
+            .filter(|r| obj.symbols[r.sym_idx].name == name)
+            .map(|r| r.rtype)
+            .collect()
+    };
+    let got = [R_AARCH64_ADR_GOT_PAGE, R_AARCH64_LD64_GOT_LO12_NC].into();
+    let pair = [R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_ADD_ABS_LO12_NC].into();
+    for name in ["wdef", "wini"] {
+        assert_eq!(
+            forms(name, false, false),
+            pair,
+            "{name}, position-dependent"
+        );
+        assert_eq!(forms(name, true, true), pair, "{name}, PIE");
+        assert_eq!(forms(name, true, false), got, "{name}, PIC");
+    }
+    for (pic, pie) in [(false, false), (true, true), (true, false)] {
+        assert_eq!(forms("wund", pic, pie), got, "wund, pic {pic} pie {pie}");
+    }
 }
 
 /// A position-independent aarch64 ELF object reaches a name that may bind

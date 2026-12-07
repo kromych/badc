@@ -4,6 +4,7 @@
 pub mod ast;
 pub mod diag;
 pub mod dump;
+mod dwarf;
 pub mod hir;
 pub mod irgen;
 pub mod lexer;
@@ -25,18 +26,18 @@ use alloc::vec::Vec;
 use crate::c5::{Program, Target};
 
 pub use ast::{
-    AstArena, BinaryOp, BlockBody, CaseBranch, CaseLabel, CompilationUnit, ConstDecl,
-    ConstructorElement, Decl, DeclId, DeclKind, DefinitionModule, Designator, ElsifBranch, Export,
-    Expr, ExprId, ExprKind, FieldList, FormalType, Ident, Import, LocalModule, ModuleBlock,
-    ModuleUnit, ParamSection, ProcBlock, ProcBody, ProcDecl, ProcHeading, ProcTypeParam, QualIdent,
-    Selector, Stmt, StmtId, StmtKind, Type, TypeDecl, TypeId, TypeKind, UnaryOp, UnitKind, VarDecl,
-    VarSpec, Variant,
+    AsmElement, AsmStmt, AsmString, AstArena, BinaryOp, BlockBody, CaseBranch, CaseLabel,
+    CompilationUnit, ConstDecl, ConstructorElement, Decl, DeclId, DeclKind, DefinitionModule,
+    Designator, ElsifBranch, Export, Expr, ExprId, ExprKind, FieldList, FormalType, Ident, Import,
+    LocalModule, ModuleBlock, ModuleUnit, ParamSection, ProcBlock, ProcBody, ProcDecl, ProcHeading,
+    ProcTypeParam, QualIdent, Selector, Stmt, StmtId, StmtKind, Type, TypeDecl, TypeId, TypeKind,
+    UnaryOp, UnitKind, VarDecl, VarSpec, Variant,
 };
 pub use diag::{ErrorKind, ParseError, to_c5_error};
 pub use dump::dump_ast;
 pub use hir::{TypedProc, TypedProgram};
 pub use irgen::{lower_to_program, lower_to_program_named, lower_to_program_with_options};
-pub use lexer::{LexOutput, lex, lex_with_defines, lex_with_defines_and_undefines};
+pub use lexer::{LexOutput, lex, lex_for_target, lex_with_defines, lex_with_defines_and_undefines};
 pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
     parse_with_options,
@@ -52,10 +53,16 @@ pub use types::{IntWidth, M2Type, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealW
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileOptions {
+    /// The target lowered for. [`Self::for_target`] also names it to the
+    /// conditional-compilation pragmas, through [`ParseOptions::target`].
     pub target: Target,
     pub parse: ParseOptions,
     pub use_stdlib: bool,
     pub runtime_checks: bool,
+    /// The image has the C library, through which a failed run-time check
+    /// reports before the program exits. A driver, an EFI or a freestanding
+    /// image has none, and a failed check traps there.
+    pub hosted: bool,
     /// Each parse unit's file name, by unit number
     /// ([`ParseOptions::with_unit`]), for the program's file table.
     pub source_names: Vec<(u32, String)>,
@@ -65,9 +72,10 @@ impl Default for CompileOptions {
     fn default() -> Self {
         Self {
             target: Target::host(),
-            parse: ParseOptions::default(),
+            parse: ParseOptions::iso().with_target(Target::host()),
             use_stdlib: true,
             runtime_checks: true,
+            hosted: true,
             source_names: Vec::new(),
         }
     }
@@ -77,11 +85,18 @@ impl CompileOptions {
     pub const fn for_target(target: Target) -> Self {
         Self {
             target,
-            parse: ParseOptions::iso(),
+            parse: ParseOptions::iso().with_target(target),
             use_stdlib: true,
             runtime_checks: true,
+            hosted: true,
             source_names: Vec::new(),
         }
+    }
+
+    /// See [`Self::hosted`].
+    pub const fn with_hosted(mut self, hosted: bool) -> Self {
+        self.hosted = hosted;
+        self
     }
 
     pub const fn with_dialect(mut self, dialect: Dialect) -> Self {
@@ -137,14 +152,18 @@ pub fn compile_with_options(
     compile_modules(&[], &[], source, options)
 }
 
+/// Compile parsed units into one program. Without a program module the
+/// result is a library: the implementation modules' exported procedures and
+/// their initializers, for a shared object, a bundle, an object file or an
+/// image whose entry point a `["C"]` procedure names.
 pub fn compile_parsed_modules(
     def_units: &[CompilationUnit],
     impl_units: &[CompilationUnit],
-    main_unit: &CompilationUnit,
+    main_unit: Option<&CompilationUnit>,
     options: CompileOptions,
 ) -> Result<Program, Vec<ParseError>> {
     let (std_defs, std_impls) = if options.use_stdlib {
-        resolve_stdlib_modules(def_units, impl_units, main_unit)?
+        resolve_stdlib_modules_opt(def_units, impl_units, main_unit)?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -163,13 +182,16 @@ pub fn compile_parsed_modules(
     for u in impl_units {
         impl_refs.push(u);
     }
-    let typed = analyze_modules(&def_refs, &impl_refs, main_unit)?;
+    let external = alloc::collections::BTreeSet::new();
+    let typed =
+        analyze_modules_with_external(&def_refs, &impl_refs, main_unit, &external, options.target)?;
     let units = def_refs.iter().chain(&impl_refs).copied();
-    let default_libs = link_pragmas(units.chain(core::iter::once(main_unit)))?;
+    let default_libs = link_pragmas(units.chain(main_unit))?;
     let mut program = lower_to_program_named(
         &typed,
         options.target,
         options.runtime_checks,
+        options.hosted,
         &options.source_names,
     );
     program.default_libs = default_libs;
@@ -232,5 +254,5 @@ pub fn compile_modules(
         impl_units.push(parse_with_options(src, options.parse.clone())?);
     }
     let main_unit = parse_with_options(main_source, options.parse.clone())?;
-    compile_parsed_modules(&def_units, &impl_units, &main_unit, options)
+    compile_parsed_modules(&def_units, &impl_units, Some(&main_unit), options)
 }

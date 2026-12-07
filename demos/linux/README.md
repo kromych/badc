@@ -1424,8 +1424,9 @@ The sequence:
    default, which silently removes the fallback the run checked for in
    step 2.
 6. Find the new entry with `grubby --info=ALL`, check that it names a root
-   device, and select it with `grub2-reboot <index>` -- one boot only, not
-   `grub2-set-default`.
+   device, and select it with `grub2-reboot <id>` -- one boot only, not
+   `grub2-set-default`. GRUB orders BLS entries by its own version
+   comparison, so grubby's `index=` can name another entry.
 7. Reset, and watch the console while waiting for ssh.
 8. Run the probes, assert the boot, and run the exercise stage under
    `--exercise`.
@@ -1510,6 +1511,8 @@ A machine with no reachable serial port cannot run the phase, because the
 phase reads its verdict off the console. It can still be booted by hand, and
 [`xps8930-testing.md`](xps8930-testing.md) documents that lane: what a boot
 proves without a console, and what it leaves behind when it fails.
+[`asahi-testing.md`](asahi-testing.md) documents an Apple Silicon machine
+booted the same way, and why its install bypasses `kernel-install`.
 `hwprep.py` prepares either kind of machine and undoes the preparation:
 
 ```sh

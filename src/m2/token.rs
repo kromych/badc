@@ -66,6 +66,7 @@ pub enum TokenKind {
     // Keywords (PIM + ISO/IEC 10514-1)
     And,
     Array,
+    Asm,
     Begin,
     By,
     Case,
@@ -108,6 +109,7 @@ pub enum TokenKind {
     Type,
     Until,
     Var,
+    Volatile,
     While,
     With,
 
@@ -196,6 +198,9 @@ impl TokenKind {
             "PACKEDSET" if dialect.iso() => TokenKind::PackedSet,
             "REM" if dialect.iso() => TokenKind::Rem,
             "RETRY" if dialect.iso() => TokenKind::Retry,
+            // GNU Modula-2 reserves both in its PIM and ISO modes alike.
+            "ASM" if dialect.gm2() => TokenKind::Asm,
+            "VOLATILE" if dialect.gm2() => TokenKind::Volatile,
             _ => return None,
         };
         Some(kind)
@@ -205,6 +210,7 @@ impl TokenKind {
         match self {
             TokenKind::And => "'AND'",
             TokenKind::Array => "'ARRAY'",
+            TokenKind::Asm => "'ASM'",
             TokenKind::Begin => "'BEGIN'",
             TokenKind::By => "'BY'",
             TokenKind::Case => "'CASE'",
@@ -247,6 +253,7 @@ impl TokenKind {
             TokenKind::Type => "'TYPE'",
             TokenKind::Until => "'UNTIL'",
             TokenKind::Var => "'VAR'",
+            TokenKind::Volatile => "'VOLATILE'",
             TokenKind::While => "'WHILE'",
             TokenKind::With => "'WITH'",
             TokenKind::Ident => "identifier",

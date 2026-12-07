@@ -87,13 +87,6 @@ Disassembly of section .text:
                	movl	$0xb, 0x10(%rsp)
                	movl	$0xd, 0x1c(%rsp)
                	movl	$0x11, 0x4(%rsp)
-               	movl	0x1c(%rsp), %eax
-               	addq	$0xb, %rax
-               	addq	$0x11, %rax
-               	cmpl	$0x29, %eax
-               	je	<addr>
-               	movl	$0x6, %eax
-               	jmp	<addr>
                	xorl	%eax, %eax
                	jmp	<addr>
                	leaq	<rip>, %rax # <addr>

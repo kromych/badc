@@ -589,6 +589,31 @@ impl<'a> Dumper<'a> {
             StmtKind::Retry => {
                 let _ = writeln!(self.out, "(retry)");
             }
+            StmtKind::Asm(asm) => {
+                let volatile = if asm.volatile { " volatile" } else { "" };
+                let _ = write!(self.out, "(asm{volatile} {:?}", asm.template.value);
+                if !asm.basic {
+                    for (label, list) in [("outputs", &asm.outputs), ("inputs", &asm.inputs)] {
+                        let _ = write!(self.out, " ({label}");
+                        for el in list {
+                            self.out.push_str(" (");
+                            if let Some(n) = &el.name {
+                                let _ = write!(self.out, "[{}] ", n.name);
+                            }
+                            let _ = write!(self.out, "{:?} ", el.constraint.value);
+                            self.dump_expr(el.expr);
+                            self.out.push(')');
+                        }
+                        self.out.push(')');
+                    }
+                    self.out.push_str(" (clobbers");
+                    for c in &asm.clobbers {
+                        let _ = write!(self.out, " {:?}", c.value);
+                    }
+                    self.out.push(')');
+                }
+                let _ = writeln!(self.out, ")");
+            }
         }
     }
 

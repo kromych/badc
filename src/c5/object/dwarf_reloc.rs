@@ -1157,7 +1157,9 @@ impl RelocInfoUnit<'_> {
                 };
                 write_uleb128(&mut self.body, abbrev);
                 self.strp(&v.name);
-                write_fbreg_location(&mut self.body, frame_offset(build, ent_pc, v.fp_slot));
+                let offset = frame_offset(build, ent_pc, v.fp_slot);
+                let offset = offset.map(|o| o + i64::from(v.slot_offset));
+                write_fbreg_location(&mut self.body, offset);
                 self.body.extend_from_slice(&type_off.to_le_bytes());
                 write_uleb128(&mut self.body, v.decl_file as u64 + 1);
                 write_uleb128(&mut self.body, v.decl_line as u64);
@@ -1810,7 +1812,7 @@ impl<'a> TypeCatalog<'a> {
         if v.is_parameter {
             return base;
         }
-        let dims = array_dims(v.array_size as i64, &v.array_dims);
+        let dims = array_dims(v.array_size, &v.array_dims);
         if dims.is_empty() {
             base
         } else {
@@ -1983,7 +1985,10 @@ fn array_dims(count: i64, dims: &[i64]) -> Vec<i64> {
     // `dims` also carries shapes whose entries are not a plain dimension
     // list (the redundant-paren form prepends a sentinel), so it is used
     // only when it accounts for the recorded element count.
-    if !dims.is_empty() && dims.iter().all(|&d| d > 0) && dims.iter().product::<i64>() == count {
+    if !dims.is_empty()
+        && dims.iter().all(|&d| d > 0)
+        && dims.iter().try_fold(1i64, |acc, &d| acc.checked_mul(d)) == Some(count)
+    {
         return dims.to_vec();
     }
     alloc::vec![count]

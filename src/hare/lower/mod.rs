@@ -2,6 +2,7 @@
 
 pub(crate) mod abi;
 pub(crate) mod data;
+mod dwarf;
 mod expr;
 mod stmt;
 
@@ -31,6 +32,8 @@ pub fn lower_unit(unit: &HirUnit, target: Target) -> Program {
         let f = lower_function(&mut db, hf, target);
         ssa_funcs.push(f);
     }
+    db.program.structs = core::mem::take(&mut db.dwarf.structs);
+    db.program.enums = core::mem::take(&mut db.dwarf.enums);
     db.program.user_ssa_funcs = ssa_funcs;
     db.program
 }
@@ -288,6 +291,13 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
         abi_row,
         is_c_variadic,
         hidden_outptr,
+    );
+    db.dwarf.record_fn_variables(
+        &db.unit.types,
+        hf,
+        finfo.ent_pc,
+        &locals,
+        &mut db.program.variables,
     );
 
     let is_main = db.unit.main_sym == Some(hf.sym);

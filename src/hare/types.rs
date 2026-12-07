@@ -127,6 +127,17 @@ pub enum TyKind {
     Rconst(u32),
 }
 
+/// What a match case, type test or type assertion selects in a tagged union.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagSelect {
+    /// The whole member.
+    Member(TypeId),
+    /// A tagged union whose members are all members of the scrutinee.
+    Subset(Vec<TypeId>),
+    /// Part of a member that is itself a tagged union, selected again within it.
+    Within(TypeId),
+}
+
 #[derive(Debug, Clone)]
 pub struct TyEntry {
     pub kind: TyKind,
@@ -1029,6 +1040,70 @@ impl TypeStore {
             return self.tagged_select_subtype(tagged, def, strip);
         }
         None
+    }
+
+    /// What `target` selects in `tagged`: a direct member, a subset tagged
+    /// union, or else the member it is assignable to, entered when that member
+    /// is a tagged union other than `target`.
+    pub fn tagged_case_select(&self, tagged: TypeId, target: TypeId) -> TagSelect {
+        if let Some(m) = self.tagged_direct_member(tagged, target) {
+            return TagSelect::Member(m);
+        }
+        let td = self.dealias(target);
+        if self.tagged_subset_compat(tagged, target)
+            && let TyKind::Tagged(members) = &self.get(td).kind
+        {
+            return TagSelect::Subset(members.clone());
+        }
+        let m = self
+            .tagged_select_subtype(tagged, target, false)
+            .or_else(|| self.tagged_select_subtype(tagged, target, true))
+            .unwrap_or(target);
+        let md = self.dealias(m);
+        if md != td && matches!(self.get(md).kind, TyKind::Tagged(_)) {
+            TagSelect::Within(m)
+        } else {
+            TagSelect::Member(m)
+        }
+    }
+
+    /// The first type of `tagged` that no type in `cases` selects: a member,
+    /// or one of the members of a member that is itself a tagged union.
+    pub fn tagged_uncovered(&self, tagged: TypeId, cases: &[TypeId]) -> Option<TypeId> {
+        let TyKind::Tagged(members) = &self.get(self.dealias(tagged)).kind else {
+            return None;
+        };
+        for &m in members {
+            let mut within = Vec::new();
+            let mut whole = false;
+            for &c in cases {
+                match self.tagged_case_select(tagged, c) {
+                    TagSelect::Member(s) => whole |= s == m,
+                    TagSelect::Subset(ss) => whole |= ss.contains(&m),
+                    TagSelect::Within(s) if s == m => within.push(c),
+                    TagSelect::Within(_) => {}
+                }
+            }
+            if whole {
+                continue;
+            }
+            if within.is_empty() {
+                return Some(m);
+            }
+            if let Some(u) = self.tagged_uncovered(m, &within) {
+                return Some(u);
+            }
+        }
+        None
+    }
+
+    /// The type a match case on a pointer to a tagged union selects in the
+    /// referent: the referent of a pointer case, or the zero-sized case type.
+    pub fn pointer_case_referent(&self, case: TypeId) -> TypeId {
+        match self.get(self.dealias(case)).kind {
+            TyKind::Pointer { referent, .. } => referent,
+            _ => case,
+        }
     }
 
     pub fn is_assignable(&self, to_orig: TypeId, from_orig: TypeId) -> bool {

@@ -93,6 +93,8 @@ pub struct EnumDef {
     /// enum, a sub-int width for `__attribute__((packed))`). A bare
     /// `enum Tag` reference resolves its size / alignment through this.
     pub underlying_ty: i64,
+    /// Tag registry index in `Program::structs`, when known.
+    pub tag_id: Option<usize>,
 }
 
 impl EnumDef {
@@ -208,6 +210,15 @@ pub struct StructDef {
     /// entry stays incomplete, so the rules of an incomplete type apply
     /// besides those the ACLE lifts.
     pub sve: Option<SveType>,
+    /// A language's string value: a data pointer and a byte length as the
+    /// first two fields. Debuggers preview it as text.
+    pub string_view: bool,
+    /// The name spells the type in its own language, keyword included;
+    /// debuggers show it without a C `struct` / `union` / `enum` keyword.
+    pub spelled_name: bool,
+    /// A tagged union: field 0 is the tag, an enumeration whose constant
+    /// named like a later field is the tag value that selects it.
+    pub tagged: bool,
 }
 
 /// An ACLE SVE type: a scalable vector, or the predicate `svbool_t`.
@@ -297,7 +308,31 @@ impl StructDef {
             is_enum,
             enum_underlying: None,
             sve: None,
+            string_view: false,
+            spelled_name: false,
+            tagged: false,
         }
+    }
+
+    /// A complete aggregate (`struct` or `union`) with no members yet.
+    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
+    pub(crate) fn empty(name: String, size: usize, align: usize, is_union: bool) -> Self {
+        StructDef {
+            size,
+            align,
+            natural_align: align,
+            member_align: align,
+            is_complete: true,
+            ..Self::incomplete_tag(&name, is_union, false)
+        }
+    }
+
+    /// An enum tag placeholder carrying `underlying` for DWARF / debugger lookup.
+    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
+    pub(crate) fn enum_tag(name: String, underlying: i64) -> Self {
+        let mut sd = Self::incomplete_tag(&name, false, true);
+        sd.enum_underlying = Some(underlying);
+        sd
     }
 
     /// The keyword that declared the tag.
@@ -591,6 +626,35 @@ pub struct StructField {
     /// How the member declaration spelled the type; see
     /// [`crate::c5::symbol::DeclSpelling`]. Debug info only.
     pub decl_spelling: crate::c5::symbol::DeclSpelling,
+}
+
+impl StructField {
+    /// A regular, non-bitfield, non-array member at byte offset `offset`.
+    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
+    pub(crate) fn plain(name: String, offset: usize, ty: i64) -> Self {
+        StructField {
+            name,
+            offset,
+            ty,
+            enum_tag: None,
+            array_size: 0,
+            inner_array_size: 0,
+            array_dims: Vec::new(),
+            zero_len: false,
+            bit_offset: 0,
+            bit_width: 0,
+            bit_unit_size: 0,
+            fn_ptr_indirection: 0,
+            fn_ptr_ret_indirection: 0,
+            fn_type: crate::c5::symbol::FnType::default(),
+            anon_union_group: 0,
+            anon_struct_group: 0,
+            explicit_align: 0,
+            type_align: 0,
+            align: 8,
+            decl_spelling: crate::c5::symbol::DeclSpelling::default(),
+        }
+    }
 }
 
 /// What [`Compiler::preprocess_unit`] returns for one unit.

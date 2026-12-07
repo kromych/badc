@@ -14,12 +14,16 @@ use super::diag::{ErrorKind, ParseError};
 use super::hir::{
     ByteHighInfo, Callee, ConstVal, ExternPrim, GlobalId, GlobalVar, LocalId, LocalVar,
     OpenArraySource, OpenDimLen, ParamId, ParamVar, ProcId, StaticLinkSource, TypedArg,
-    TypedBinaryOp, TypedCaseBranch, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind,
-    TypedProc, TypedProgram, TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp, UpvalueTarget,
+    TypedAsmArg, TypedBinaryOp, TypedCaseBranch, TypedExpr, TypedExprKind, TypedLValue,
+    TypedLValueKind, TypedProc, TypedProgram, TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp,
+    UpvalueTarget,
 };
 use super::span::{LineMap, Span};
 use super::stdlib::STDLIB_UNIT;
 use super::token::Dialect;
+use crate::c5::Target;
+
+mod asm;
 use super::types::{
     IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, RecordField, TypeTable,
 };
@@ -224,21 +228,25 @@ enum DefBindingMode {
     ExternM2,
 }
 
+/// [`analyze_modules_with_external`] for the host target.
 pub fn analyze_modules_opt(
     defs: &[&CompilationUnit],
     impls: &[&CompilationUnit],
     main: Option<&CompilationUnit>,
 ) -> Result<TypedProgram, Vec<ParseError>> {
-    analyze_modules_with_external(defs, impls, main, &BTreeSet::new())
+    analyze_modules_with_external(defs, impls, main, &BTreeSet::new(), Target::host())
 }
 
+/// Analyze the units for `target`, whose registers an ASM statement names.
 pub fn analyze_modules_with_external(
     defs: &[&CompilationUnit],
     impls: &[&CompilationUnit],
     main: Option<&CompilationUnit>,
     external_m2_mods: &BTreeSet<String>,
+    target: Target,
 ) -> Result<TypedProgram, Vec<ParseError>> {
     let mut sema = Sema::new();
+    sema.target = target;
     sema.dialect = (main.into_iter().chain(impls.iter().copied()))
         .chain(defs.iter().copied())
         .find(|u| u.span.unit != STDLIB_UNIT)
@@ -378,6 +386,8 @@ struct Sema {
     /// The compilation's dialect: that of the units given, whose rules
     /// apply to the bundled library modules a program imports too.
     dialect: Dialect,
+    /// The target an ASM statement's constraints and clobbers name.
+    target: Target,
 }
 
 impl Sema {
@@ -483,6 +493,7 @@ impl Sema {
             deferred_ptr_targets: Vec::new(),
             layout_done: BTreeSet::new(),
             dialect: Dialect::default(),
+            target: Target::host(),
         }
     }
 
@@ -696,6 +707,17 @@ impl Sema {
             out.push_str(name);
             out
         }
+    }
+
+    /// `name` qualified by the enclosing modules and procedures, as a
+    /// qualified identifier spells it.
+    fn qualify(&self, name: &str) -> String {
+        let mut out = self.prefix_stack.join(".");
+        if !out.is_empty() {
+            out.push('.');
+        }
+        out.push_str(name);
+        out
     }
 
     fn error(&mut self, kind: ErrorKind, span: Span, msg: impl Into<String>) {
@@ -1445,6 +1467,7 @@ impl Sema {
             if let M2TypeKind::Opaque { concrete, .. } = &mut self.types.get_mut(tid).kind {
                 *concrete = Some(resolved);
             }
+            self.types.set_name(resolved, td.name.name.clone());
             let sz = self.types.get(resolved).size;
             let al = self.types.get(resolved).align;
             self.types.get_mut(tid).size = sz;
@@ -1475,6 +1498,7 @@ impl Sema {
         } else {
             let target = self.types.get(resolved).clone();
             *self.types.get_mut(tid) = target;
+            self.types.set_name(tid, td.name.name.clone());
             if let M2TypeKind::Enum { variants, .. } = self.types.get(tid).kind.clone() {
                 for (idx, vname) in variants.iter().enumerate() {
                     if let Some(top) = self.scopes.last_mut() {
@@ -1868,6 +1892,7 @@ impl Sema {
             } else {
                 let gid = self.alloc_global(GlobalVar {
                     name: self.mangle(&spec.name.name),
+                    qualified_name: self.qualify(&spec.name.name),
                     ty,
                     exported,
                     address,
@@ -1906,6 +1931,23 @@ impl Sema {
             }
         }
 
+        // A `["C"]` procedure is named by its identifier, which is what a C
+        // caller or the platform binds to.
+        let symbol = if pd.heading.c_name {
+            pd.heading.name.name.clone()
+        } else {
+            self.mangle(&pd.heading.name.name)
+        };
+        if pd.heading.c_name && !self.proc_stack.is_empty() {
+            self.error(
+                ErrorKind::Semantic,
+                pd.heading.span,
+                format!(
+                    "procedure '{}' carries the \"C\" language tag but is not declared at module level",
+                    pd.heading.name.name
+                ),
+            );
+        }
         let existing = self
             .scopes
             .last()
@@ -1943,6 +1985,16 @@ impl Sema {
                     pd.heading.span,
                     format!(
                         "procedure '{}' signature does not match prior declaration",
+                        pd.heading.name.name
+                    ),
+                );
+            }
+            if self.procs[pid.index()].name != symbol {
+                self.error(
+                    ErrorKind::Semantic,
+                    pd.heading.span,
+                    format!(
+                        "procedure '{}' carries the \"C\" language tag in only one of its declarations",
                         pd.heading.name.name
                     ),
                 );
@@ -1993,14 +2045,14 @@ impl Sema {
         let defined = matches!(pd.body, ProcBody::Defined(_)) && !is_def;
         let pid = self.alloc_proc(TypedProc {
             id: ProcId(0),
-            name: self.mangle(&pd.heading.name.name),
+            name: symbol,
             params,
             return_type: sig.return_type,
             locals: Vec::new(),
             body: Vec::new(),
             except_body: None,
             defined,
-            exported,
+            exported: exported || pd.heading.c_name,
             parent,
             depth,
             needs_static_link: false,
@@ -4561,6 +4613,7 @@ impl Sema {
                     }
                 }
             }
+            StmtKind::Asm(asm) => self.check_asm_stmt(unit, asm, stmt.span)?,
             StmtKind::Retry => {
                 let in_except = self.proc_stack.last().is_some_and(|c| c.in_except);
                 if !in_except {
@@ -9297,6 +9350,14 @@ fn collect_direct_callees_stmts(stmts: &[TypedStmt], out: &mut Vec<ProcId>) {
             }
             TypedStmtKind::Seq(stmts) => {
                 collect_direct_callees_stmts(stmts, out);
+            }
+            TypedStmtKind::Asm { args, .. } => {
+                for a in args {
+                    match a {
+                        TypedAsmArg::Address(lv) => collect_direct_callees_lval(lv, out),
+                        TypedAsmArg::Value(e) => collect_direct_callees_expr(e, out),
+                    }
+                }
             }
             TypedStmtKind::Exit
             | TypedStmtKind::Retry

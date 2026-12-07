@@ -4831,8 +4831,8 @@ fn statements_name_the_file_of_their_unit() {
         parse_with_options(src, opts.parse.clone().with_unit(n)).expect("parses")
     };
     let (defs, impls) = ([unit(def, 2)], [unit(imp, 3)]);
-    let program =
-        compile_parsed_modules(&defs, &impls, &unit(main, 1), opts.clone()).expect("compiles");
+    let program = compile_parsed_modules(&defs, &impls, Some(&unit(main, 1)), opts.clone())
+        .expect("compiles");
     let lines: alloc::collections::BTreeSet<(&str, u32)> = (program.user_ssa_funcs.iter())
         .flat_map(|f| f.inst_src.iter())
         .filter(|s| s.line != 0)
@@ -4865,4 +4865,273 @@ fn link_pragmas_request_libraries() {
         errs.iter().any(|e| e.message.contains("`<* LINK *>`")),
         "{errs:?}"
     );
+}
+
+/// A procedure whose heading carries the XDS `"C"` language tag is named by
+/// its identifier and has external linkage, in a library module and in a
+/// program module; units with no program module compile as a library. The
+/// tag on a nested procedure, or on only one of a procedure's two
+/// declarations, is an error.
+#[test]
+fn a_c_tagged_procedure_is_named_by_its_identifier() {
+    let def = "DEFINITION MODULE Lib;\nPROCEDURE [\"C\"] add_i64(a, b: LONGINT): LONGINT;\n\
+               PROCEDURE Plain(a: LONGINT): LONGINT;\nEND Lib.\n";
+    let imp = "IMPLEMENTATION MODULE Lib;\n\
+               PROCEDURE [\"C\"] add_i64(a, b: LONGINT): LONGINT;\nBEGIN RETURN a + b END add_i64;\n\
+               PROCEDURE Plain(a: LONGINT): LONGINT;\nBEGIN RETURN a END Plain;\nEND Lib.\n";
+    let opts = CompileOptions::default();
+    let unit = |src: &str| parse_with_options(src, opts.parse.clone()).expect("parses");
+    let external = |p: &Program, name: &str| {
+        (p.user_ssa_funcs.iter())
+            .find(|f| f.name == name)
+            .map(|f| !f.is_internal)
+    };
+    let lib = compile_parsed_modules(&[unit(def)], &[unit(imp)], None, opts.clone())
+        .expect("a library compiles");
+    assert_eq!(external(&lib, "add_i64"), Some(true));
+    assert_eq!(external(&lib, "Lib__Plain"), Some(true));
+    let drv = "MODULE Drv;\nPROCEDURE [\"C\"] DriverEntry(): INTEGER;\n\
+               BEGIN RETURN 0 END DriverEntry;\nBEGIN\nEND Drv.\n";
+    let prog = compile_modules(&[], &[], drv, opts.clone()).expect("compiles");
+    assert_eq!(external(&prog, "DriverEntry"), Some(true));
+
+    let nested = "MODULE N;\nPROCEDURE Outer;\n  PROCEDURE [\"C\"] inner; BEGIN END inner;\n\
+                  BEGIN inner END Outer;\nBEGIN Outer END N.\n";
+    let one_side = "IMPLEMENTATION MODULE Lib;\n\
+                    PROCEDURE add_i64(a, b: LONGINT): LONGINT;\nBEGIN RETURN a + b END add_i64;\n\
+                    PROCEDURE Plain(a: LONGINT): LONGINT;\nBEGIN RETURN a END Plain;\nEND Lib.\n";
+    let errs = compile_modules(&[], &[], nested, opts.clone()).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("not declared at module level")),
+        "{errs:?}"
+    );
+    let errs = compile_parsed_modules(&[unit(def)], &[unit(one_side)], None, opts).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("in only one of its declarations")),
+        "{errs:?}"
+    );
+}
+
+/// A failed run-time check reports through the C library -- `write`,
+/// `strlen`, `exit` -- in a hosted image, and traps in an image without
+/// one (a driver, an EFI or a freestanding image).
+#[test]
+fn a_failed_check_traps_in_an_image_without_a_c_library() {
+    use crate::c5::Target;
+    use crate::c5::ir::Inst;
+    use crate::c5::op::Intrinsic;
+    let def = "DEFINITION MODULE Lib7;\nPROCEDURE [\"C\"] Entry(a, b: LONGCARD): INTEGER;\n\
+               END Lib7.\n";
+    let imp = "IMPLEMENTATION MODULE Lib7;\nVAR n: INTEGER;\n\
+               PROCEDURE [\"C\"] Entry(a, b: LONGCARD): INTEGER;\n\
+               BEGIN INC(n); RETURN n END Entry;\nEND Lib7.\n";
+    for target in [Target::LinuxX64, Target::WindowsX64, Target::WindowsAarch64] {
+        for hosted in [true, false] {
+            let opts = CompileOptions::for_target(target).with_hosted(hosted);
+            let unit = |src: &str| parse_with_options(src, opts.parse.clone()).expect("parses");
+            let prog = compile_parsed_modules(&[unit(def)], &[unit(imp)], None, opts.clone())
+                .expect("compiles");
+            let bound: alloc::vec::Vec<&str> = (prog.dylibs.iter())
+                .flat_map(|d| &d.bindings)
+                .map(|b| b.local_name.as_str())
+                .collect();
+            let reports = ["exit", "strlen"].iter().all(|n| bound.contains(n));
+            assert_eq!(reports, hosted, "{target:?} hosted={hosted}: {bound:?}");
+            let traps = (prog.user_ssa_funcs.iter().flat_map(|f| &f.insts)).any(
+                |i| matches!(i, Inst::Intrinsic { kind, .. } if *kind == Intrinsic::Trap as i64),
+            );
+            assert!(traps || hosted, "{target:?}: no trap");
+        }
+    }
+}
+
+/// `-g` describes a Modula-2 program's variables: a global under its
+/// qualified name and its record type's name, each procedure's parameters
+/// and locals, and the variables a nested procedure captures at their
+/// offsets in the capture frame, which their natural alignment gives
+/// (CHAR at 8, BOOLEAN at 9, INTEGER at 12, past the static link).
+#[cfg(feature = "debuginfo")]
+#[test]
+fn debug_info_describes_globals_locals_and_captured_variables() {
+    use crate::c5::debug_model::{Location, Register, Type};
+    let src = "\
+MODULE Main;
+TYPE Pt = RECORD x: INTEGER; y: LONGREAL END;
+VAR g: Pt;
+PROCEDURE Add(a, b: INTEGER): INTEGER;
+VAR sum: INTEGER;
+BEGIN sum := a + b; RETURN sum END Add;
+PROCEDURE Outer(): INTEGER;
+VAR c: CHAR; flag: BOOLEAN; n: INTEGER;
+  PROCEDURE Inner(): INTEGER;
+  BEGIN
+    IF flag THEN RETURN VAL(INTEGER, ORD(c)) + n ELSE RETURN 0 END
+  END Inner;
+BEGIN
+  c := 'A'; flag := TRUE; n := 7;
+  RETURN Inner()
+END Outer;
+BEGIN
+  g.x := Add(1, 2) + Outer()
+END Main.
+";
+    let mut opts = CompileOptions {
+        target: crate::Target::LinuxX64,
+        ..Default::default()
+    };
+    opts.source_names.push((1, "Main.mod".into()));
+    let unit = parse_with_options(src, opts.parse.clone().with_unit(1)).expect("parse");
+    let prog = compile_parsed_modules(&[], &[], Some(&unit), opts).expect("compile");
+    let info = crate::c5::elf_debug_info(&prog, crate::Target::LinuxX64);
+    let unit = &info.units[0];
+    let global = unit
+        .globals
+        .iter()
+        .find(|g| g.name == "Main.g")
+        .expect("Main.g");
+    assert!(
+        matches!(&info.types[global.ty.expect("typed")], Type::Aggregate { name: Some(n), .. } if n == "Pt"),
+        "{:?}",
+        info.types[global.ty.unwrap()]
+    );
+    let func = |name: &str| {
+        (unit.functions.iter())
+            .find(|f| f.name.contains(name))
+            .unwrap_or_else(|| panic!("no `{name}`"))
+    };
+    let names = |f: &crate::c5::debug_model::Function| -> Vec<(String, bool)> {
+        (f.scope.variables.iter())
+            .map(|v| (v.name.clone(), v.is_parameter))
+            .collect()
+    };
+    let expected = |v: &[(&str, bool)]| -> Vec<(String, bool)> {
+        v.iter().map(|&(n, p)| (n.to_string(), p)).collect()
+    };
+    assert_eq!(
+        names(func("Add")),
+        expected(&[("a", true), ("b", true), ("sum", false)])
+    );
+    let outer = func("Outer");
+    let offset = |name: &str| match outer.scope.variables.iter().find(|v| v.name == name) {
+        Some(v) => match v.location {
+            Location::RegisterRelative {
+                base: Register::FramePointer,
+                offset,
+            } => offset,
+            other => panic!("`{name}` at {other:?}"),
+        },
+        None => panic!("no `{name}` in {:?}", outer.scope.variables),
+    };
+    let c = offset("c");
+    assert_eq!((offset("flag") - c, offset("n") - c), (1, 4));
+}
+
+/// A program exercising GNU Modula-2's ASM statement in `x86` or AArch64
+/// form: an output tied to an input by a matching constraint, a named
+/// read-write operand and, with `imm_and_memory`, an immediate and a memory
+/// input. Its exit status is 42.
+#[cfg(feature = "inline-asm")]
+fn asm_operands_program(x86: bool, imm_and_memory: bool) -> alloc::string::String {
+    let (add, twice, bump, load) = if x86 {
+        (
+            r#"ASM("addq %2, %0" : "=r" (out) : "0" (a), "r" (b))"#,
+            r#"ASM VOLATILE("addq %[x], %[x]" : [x] "+r" (v) : : "cc")"#,
+            r#"ASM("addq %2, %0" : "=r" (out) : "0" (a), "i" (2))"#,
+            r#"ASM("movq %1, %0" : "=r" (out) : "m" (g))"#,
+        )
+    } else {
+        (
+            r#"ASM("add %0, %1, %2" : "=r" (out) : "r" (a), "r" (b))"#,
+            r#"ASM VOLATILE("add %[x], %[x], %[x]" : [x] "+r" (v) : : "cc")"#,
+            r#"ASM("add %0, %1, %2" : "=r" (out) : "r" (a), "i" (2))"#,
+            r#"ASM("ldr %0, %1" : "=r" (out) : "m" (g))"#,
+        )
+    };
+    let tail = if imm_and_memory {
+        "HALT(VAL(INTEGER, Add(n, Bump(Load() + 15))))"
+    } else {
+        "HALT(VAL(INTEGER, Add(n, 22)))"
+    };
+    alloc::format!(
+        "MODULE AsmOps;\nVAR g, n: LONGCARD;\n\
+         PROCEDURE Add(a, b: LONGCARD): LONGCARD;\nVAR out: LONGCARD;\n\
+         BEGIN {add}; RETURN out END Add;\n\
+         PROCEDURE Twice(VAR v: LONGCARD);\nBEGIN {twice} END Twice;\n\
+         PROCEDURE Bump(a: LONGCARD): LONGCARD;\nVAR out: LONGCARD;\n\
+         BEGIN {bump}; RETURN out END Bump;\n\
+         PROCEDURE Load(): LONGCARD;\nVAR out: LONGCARD;\n\
+         BEGIN {load}; RETURN out END Load;\n\
+         BEGIN\n  g := 5; n := 10; Twice(n);\n  {tail}\nEND AsmOps.\n"
+    )
+}
+
+/// GNU Modula-2's ASM statement lowers to the inline assembly C's asm
+/// statement lowers to: the interpreter runs either target's template, and
+/// the host's runs natively, an immediate and a memory operand included.
+#[cfg(feature = "inline-asm")]
+#[test]
+fn exec_gm2_asm_statement_binds_its_operands() {
+    use crate::c5::Target;
+    for (target, x86) in [(Target::LinuxX64, true), (Target::LinuxAarch64, false)] {
+        let opts = CompileOptions::for_target(target).with_dialect(Dialect::Gm2Iso);
+        let prog = compile_with_options(&asm_operands_program(x86, false), opts)
+            .unwrap_or_else(|e| panic!("{target:?}: {e:?}"));
+        let status = Vm::new(prog)
+            .run()
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        assert_eq!(status, 42, "{target:?}");
+    }
+    let x86 = cfg!(target_arch = "x86_64");
+    run_all_backends_in(Dialect::Gm2Iso, &asm_operands_program(x86, false), 42);
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Iso);
+    let prog = compile_with_options(&asm_operands_program(x86, true), opts).expect("compiles");
+    assert_eq!(jit_run(&prog, &[]).expect("JIT"), 42);
+}
+
+/// Each target's code holds the ASM statement's instruction with its
+/// operands bound to registers, and the memory operand addressed through
+/// one.
+#[cfg(all(feature = "inline-asm", feature = "listing"))]
+#[test]
+fn gm2_asm_statement_emits_its_instruction_with_bound_operands() {
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_reporting};
+    let x86_reg = |s: &str| s.starts_with("%r") && s.len() <= 4;
+    let a64_reg = |s: &str| s.starts_with('x') && s[1..].parse::<u8>().is_ok();
+    for (target, x86) in [(Target::LinuxX64, true), (Target::LinuxAarch64, false)] {
+        let opts = CompileOptions::for_target(target).with_dialect(Dialect::Gm2Iso);
+        let prog = compile_with_options(&asm_operands_program(x86, true), opts).expect("compiles");
+        let native = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            listing: true,
+            ..NativeOptions::new()
+        };
+        let out = emit_native_reporting(prog, target, native, None).expect("emits");
+        let insns: alloc::vec::Vec<(&str, alloc::vec::Vec<&str>)> = (out.listing.lines())
+            .filter_map(|l| {
+                let (head, ops) = l.split_once('\t')?;
+                Some((head.split_whitespace().last()?, ops.split(", ").collect()))
+            })
+            .collect();
+        let has =
+            |m: &str, f: &dyn Fn(&[&str]) -> bool| insns.iter().any(|(mn, ops)| *mn == m && f(ops));
+        if x86 {
+            assert!(has("addq", &|o| o.len() == 2 && o.iter().all(|r| x86_reg(r))));
+            assert!(has("addq", &|o| o.len() == 2
+                && o[0] == "$0x2"
+                && x86_reg(o[1])));
+            assert!(has("movq", &|o| o.len() == 2
+                && o[0].starts_with("(%r")
+                && x86_reg(o[1])));
+        } else {
+            assert!(has("add", &|o| o.len() == 3 && o.iter().all(|r| a64_reg(r))));
+            assert!(has("add", &|o| o.len() == 3
+                && o[2] == "#0x2"
+                && a64_reg(o[1])));
+            assert!(has("ldr", &|o| o.len() == 2
+                && a64_reg(o[0])
+                && o[1].starts_with("[x")));
+        }
+    }
 }

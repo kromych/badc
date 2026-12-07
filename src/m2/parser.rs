@@ -3,17 +3,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::ast::{
-    AstArena, BinaryOp, BlockBody, CaseBranch, CaseLabel, CompilationUnit, ConstDecl,
-    ConstructorElement, Decl, DeclId, DeclKind, DefinitionModule, Designator, ElsifBranch, Export,
-    Expr, ExprId, ExprKind, FieldList, FormalType, Ident, Import, LocalModule, ModuleBlock,
-    ModuleUnit, ParamSection, ProcBlock, ProcBody, ProcDecl, ProcHeading, ProcTypeParam, QualIdent,
-    Selector, Stmt, StmtId, StmtKind, Type, TypeDecl, TypeId, TypeKind, UnaryOp, UnitKind, VarDecl,
-    VarSpec, Variant,
+    AsmElement, AsmStmt, AsmString, AstArena, BinaryOp, BlockBody, CaseBranch, CaseLabel,
+    CompilationUnit, ConstDecl, ConstructorElement, Decl, DeclId, DeclKind, DefinitionModule,
+    Designator, ElsifBranch, Export, Expr, ExprId, ExprKind, FieldList, FormalType, Ident, Import,
+    LocalModule, ModuleBlock, ModuleUnit, ParamSection, ProcBlock, ProcBody, ProcDecl, ProcHeading,
+    ProcTypeParam, QualIdent, Selector, Stmt, StmtId, StmtKind, Type, TypeDecl, TypeId, TypeKind,
+    UnaryOp, UnitKind, VarDecl, VarSpec, Variant,
 };
 use super::diag::{ErrorKind, ParseError};
-use super::lexer::lex_with_defines_and_undefines;
+use super::lexer::lex_for_target;
 use super::span::{LineMap, Span};
 use super::token::{Dialect, QuoteKind, Token, TokenKind};
+use crate::c5::Target;
 
 const MAX_PARSE_ERRORS: usize = 64;
 pub const DEFAULT_MAX_NESTING_DEPTH: usize = 256;
@@ -26,6 +27,9 @@ pub struct ParseOptions {
     pub undefines: Vec<String>,
     /// The number the unit's spans carry, which names its file.
     pub unit: u32,
+    /// The target the conditional-compilation pragmas name; `None` names
+    /// none.
+    pub target: Option<Target>,
 }
 
 impl Default for ParseOptions {
@@ -42,6 +46,7 @@ impl ParseOptions {
             defines: Vec::new(),
             undefines: Vec::new(),
             unit: 0,
+            target: None,
         }
     }
 
@@ -52,7 +57,14 @@ impl ParseOptions {
             defines: Vec::new(),
             undefines: Vec::new(),
             unit: 0,
+            target: None,
         }
+    }
+
+    /// See [`Self::target`].
+    pub const fn with_target(mut self, target: Target) -> Self {
+        self.target = Some(target);
+        self
     }
 
     pub const fn with_unit(mut self, unit: u32) -> Self {
@@ -111,9 +123,10 @@ pub fn parse_with_options(
 
 pub fn parse_recovering(source: &str, options: ParseOptions) -> ParseOutput {
     let line_map = LineMap::new(source);
-    let mut lexed = lex_with_defines_and_undefines(
+    let mut lexed = lex_for_target(
         source,
         options.dialect,
+        options.target,
         &options.defines,
         &options.undefines,
     );
@@ -830,16 +843,26 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    fn eat_lang_tag(&mut self) -> Option<Span> {
+    /// A bracketed language tag or attribute list (`["C"]`, `[2]`,
+    /// `[EXPORT, OSCall]`): the closing bracket's span, and whether the tag
+    /// names the C convention -- XDS's `"C"` or `"StdCall"`.
+    fn eat_lang_tag(&mut self) -> Option<(Span, bool)> {
         if !self.at(TokenKind::LBracket) {
             return None;
         }
         let mut i = self.pos + 1;
         let mut count = 0usize;
+        let mut c_name = false;
         loop {
-            let tok = self.tokens.get(i)?;
+            let tok = *self.tokens.get(i)?;
             match tok.kind {
-                TokenKind::IntLit { .. } | TokenKind::StringLit(_) | TokenKind::Export => {
+                TokenKind::StringLit(quote) => {
+                    let lang = self.string_content(tok, quote);
+                    c_name |=
+                        lang.eq_ignore_ascii_case("C") || lang.eq_ignore_ascii_case("StdCall");
+                    i += 1;
+                }
+                TokenKind::IntLit { .. } | TokenKind::Export => {
                     i += 1;
                 }
                 TokenKind::Ident => {
@@ -872,7 +895,7 @@ impl<'a> Parser<'a> {
         {
             let span = rb.span;
             self.pos = i + 1;
-            Some(span)
+            Some((span, c_name))
         } else {
             None
         }
@@ -930,7 +953,7 @@ impl<'a> Parser<'a> {
 
     fn parse_proc_heading(&mut self) -> Result<ProcHeading, ()> {
         let start = self.expect(TokenKind::Procedure)?.span;
-        self.eat_lang_tag();
+        let mut c_name = self.eat_lang_tag().is_some_and(|(_, c)| c);
         if self.options.dialect.gm2() {
             self.skip_builtin_mark();
         }
@@ -983,8 +1006,9 @@ impl<'a> Parser<'a> {
                 optional_return = optional;
             }
         }
-        if let Some(attr_end) = self.eat_lang_tag() {
+        if let Some((attr_end, c)) = self.eat_lang_tag() {
             end = attr_end;
+            c_name |= c;
         }
 
         Ok(ProcHeading {
@@ -993,6 +1017,7 @@ impl<'a> Parser<'a> {
             is_variadic,
             return_type,
             optional_return,
+            c_name,
             span: start.merge(end),
         })
     }
@@ -1326,7 +1351,7 @@ impl<'a> Parser<'a> {
                 optional_return = optional;
             }
         }
-        if let Some(attr_end) = self.eat_lang_tag() {
+        if let Some((attr_end, _)) = self.eat_lang_tag() {
             end = attr_end;
         }
 
@@ -1622,6 +1647,7 @@ impl<'a> Parser<'a> {
             TokenKind::Loop => self.parse_loop_stmt(),
             TokenKind::For => self.parse_for_stmt(),
             TokenKind::With => self.parse_with_stmt(),
+            TokenKind::Asm => self.parse_asm_stmt(),
             TokenKind::Exit => {
                 let span = self.advance().span;
                 Ok(self.arena.alloc_stmt(Stmt {
@@ -1930,6 +1956,89 @@ impl<'a> Parser<'a> {
             kind: StmtKind::With { target, body },
             span: start.merge(end),
         }))
+    }
+
+    /// GNU Modula-2's assembly statement (the gm2 manual's EBNF):
+    /// `AsmStatement := 'ASM' ['VOLATILE'] '(' AsmOperands ')'`,
+    /// `AsmOperands := string [':' AsmList [':' AsmList [':' TrashList]]]`,
+    /// `AsmList := [AsmElement] {',' AsmElement}`,
+    /// `AsmElement := ['[' Ident ']'] string '(' Expression ')'` and
+    /// `TrashList := [string] {',' string}`.
+    fn parse_asm_stmt(&mut self) -> Result<StmtId, ()> {
+        let start = self.expect(TokenKind::Asm)?.span;
+        let volatile = self.eat(TokenKind::Volatile).is_some();
+        self.expect(TokenKind::LParen)?;
+        let template = self.expect_asm_string()?;
+        let mut lists: [Vec<AsmElement>; 2] = [Vec::new(), Vec::new()];
+        let mut clobbers = Vec::new();
+        let mut sections = 0;
+        while sections < 3 && self.eat(TokenKind::Colon).is_some() {
+            if sections == 2 {
+                if matches!(self.peek(), TokenKind::StringLit(_)) {
+                    clobbers.push(self.expect_asm_string()?);
+                    while self.eat(TokenKind::Comma).is_some() {
+                        clobbers.push(self.expect_asm_string()?);
+                    }
+                }
+            } else if matches!(self.peek(), TokenKind::StringLit(_) | TokenKind::LBracket) {
+                lists[sections].push(self.parse_asm_element()?);
+                while self.eat(TokenKind::Comma).is_some() {
+                    lists[sections].push(self.parse_asm_element()?);
+                }
+            }
+            sections += 1;
+        }
+        let end = self.expect(TokenKind::RParen)?.span;
+        let [outputs, inputs] = lists;
+        Ok(self.arena.alloc_stmt(Stmt {
+            kind: StmtKind::Asm(AsmStmt {
+                volatile,
+                template,
+                outputs,
+                inputs,
+                clobbers,
+                basic: sections == 0,
+            }),
+            span: start.merge(end),
+        }))
+    }
+
+    fn parse_asm_element(&mut self) -> Result<AsmElement, ()> {
+        let start = self.current().span;
+        let name = if self.eat(TokenKind::LBracket).is_some() {
+            let name = self.expect_ident()?;
+            self.expect(TokenKind::RBracket)?;
+            Some(name)
+        } else {
+            None
+        };
+        let constraint = self.expect_asm_string()?;
+        self.expect(TokenKind::LParen)?;
+        let expr = self.parse_expr()?;
+        let end = self.expect(TokenKind::RParen)?.span;
+        Ok(AsmElement {
+            name,
+            constraint,
+            expr,
+            span: start.merge(end),
+        })
+    }
+
+    fn expect_asm_string(&mut self) -> Result<AsmString, ()> {
+        let tok = self.current();
+        let TokenKind::StringLit(quote) = tok.kind else {
+            self.error(
+                ErrorKind::Syntax,
+                tok.span,
+                format!("expected string literal, found {}", tok.kind.describe()),
+            );
+            return Err(());
+        };
+        self.advance();
+        Ok(AsmString {
+            value: self.string_content(tok, quote),
+            span: tok.span,
+        })
     }
 
     fn can_start_expr(&self) -> bool {

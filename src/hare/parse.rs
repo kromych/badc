@@ -1759,16 +1759,17 @@ impl<'a> Parser<'a> {
             return self.err(loc, "cannot have empty block");
         }
         let mut stmts = Vec::new();
-        loop {
+        let end = loop {
             stmts.push(self.parse_statement()?);
             self.want(&TokenKind::Semicolon, "';'")?;
+            let end = self.peek()?.loc;
             if self.eat(&TokenKind::Rbrace)? {
-                break;
+                break end;
             }
-        }
+        };
         Ok(Expr {
             loc,
-            kind: ExprKind::Compound { label, stmts },
+            kind: ExprKind::Compound { label, stmts, end },
         })
     }
 

@@ -6,8 +6,43 @@ use std::path::{Path, PathBuf};
 use badc::hare::{CheckOptions, compile, parse_and_check};
 use badc::{NativeOptions, OutputKind, Target, Vm, emit_native_reporting, jit_run_with_options};
 
-use super::diag::eprint_diagnostic;
+use super::diag::{eprint_diagnostic, eprint_diagnostics, report_unimplemented_warnings};
 use super::hare_build;
+
+/// The exit status of a module that fails its check, as `harec` exits.
+const CHECK_FAILED: i32 = 4;
+
+/// A Hare driver's `-W` family options, read with the C driver's grammar.
+#[derive(Default)]
+pub(crate) struct WarningOptions {
+    pub(crate) config: badc::diag::Config,
+    unimplemented: Vec<String>,
+}
+
+impl WarningOptions {
+    /// Read `arg`, `-w` or a `-W` option.
+    pub(crate) fn read(&mut self, arg: &str) -> Result<(), String> {
+        if self.config.apply_option(arg)? == badc::diag::WarningOption::Unimplemented {
+            self.unimplemented.push(arg.to_string());
+        }
+        Ok(())
+    }
+
+    /// Print what the options themselves report, and whether none of it
+    /// is an error.
+    pub(crate) fn report(&self) -> Result<(), ()> {
+        let mut sink = badc::diag::Sink::new(self.config.clone(), Default::default());
+        report_unimplemented_warnings(&mut sink, &self.unimplemented);
+        eprint_diagnostics(sink.diagnostics())
+    }
+}
+
+/// Print the warnings reported before `e`, and return `e` rendered against
+/// `sources`.
+pub(crate) fn hare_error_text(e: &badc::hare::HareError, sources: &[(&str, &str)]) -> String {
+    let _ = eprint_diagnostics(&e.warnings);
+    e.render_with_sources(sources)
+}
 
 /// Internal environment variable set when the Hare driver re-invokes `badc`
 /// to assemble `.s` files or link objects so a `harec`-named executable does
@@ -107,6 +142,7 @@ struct HareCli {
     verify_ssa: bool,
     dump_ssa: bool,
     strict_const: bool,
+    warnings: WarningOptions,
     inputs: Vec<PathBuf>,
     prog_args: Vec<String>,
 }
@@ -172,6 +208,8 @@ fn usage() -> &'static str {
        --verify-ssa     Verify SSA invariants before and after optimization\n\
        --dump-ssa       Print lowered SSA IR to stderr\n\
        --strict-const   Reject mutations to const bindings and const slices\n\
+       -W<name>, -Wno-<name>, -Werror=<name>, -w\n\
+                        Control a diagnostic, as for C (badc --list-diagnostics)\n\
        -fsyntax-only    Parse and type-check only\n\
        -h, --help       Show this help\n"
 }
@@ -192,6 +230,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
         verify_ssa: false,
         dump_ssa: false,
         strict_const: false,
+        warnings: WarningOptions::default(),
         inputs: Vec::new(),
         prog_args: Vec::new(),
     };
@@ -270,6 +309,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
                 cli.mod_path = Some(String::from(&s[2..]));
             }
             "-" => cli.inputs.push(PathBuf::from("-")),
+            s if s == "-w" || s.starts_with("-W") => cli.warnings.read(s)?,
             s if s.starts_with('-') => return Err(format!("unknown Hare option '{s}'")),
             path => cli.inputs.push(PathBuf::from(path)),
         }
@@ -404,6 +444,9 @@ pub(crate) fn run(args: &[String]) -> i32 {
             return 1;
         }
     };
+    if cli.warnings.report().is_err() {
+        return 1;
+    }
     if matches!(cli.mode, HareMode::Jit) && cli.target != Target::host() {
         eprint_diagnostic(format!(
             "badc: hare: error: cannot JIT target '{}' on host '{}'",
@@ -432,6 +475,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     opts.main_sym = cli.main_sym.clone();
     opts.mod_path = cli.mod_path.clone();
     opts.strict_const = cli.strict_const;
+    opts.diag = cli.warnings.config.clone();
     if matches!(
         cli.mode,
         HareMode::Vm | HareMode::Jit | HareMode::Executable
@@ -446,17 +490,21 @@ pub(crate) fn run(args: &[String]) -> i32 {
     );
 
     if matches!(cli.mode, HareMode::CheckOnly) {
-        return match parse_and_check(&refs, opts) {
-            Ok((_, td)) => match write_typedefs(cli.typedef_out.as_deref(), &td) {
-                Ok(()) => 0,
-                Err(e) => {
-                    eprint_diagnostic(format!("badc: hare: error: {e}"));
-                    1
-                }
-            },
+        let (hir, td) = match parse_and_check(&refs, opts) {
+            Ok(checked) => checked,
             Err(e) => {
-                eprint_diagnostic(format!("badc: hare: {}", e.render_with_sources(&refs)));
-                e.exit_code()
+                eprint_diagnostic(format!("badc: hare: {}", hare_error_text(&e, &refs)));
+                return e.exit_code();
+            }
+        };
+        if eprint_diagnostics(&hir.warnings).is_err() {
+            return CHECK_FAILED;
+        }
+        return match write_typedefs(cli.typedef_out.as_deref(), &td) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprint_diagnostic(format!("badc: hare: error: {e}"));
+                1
             }
         };
     }
@@ -464,10 +512,13 @@ pub(crate) fn run(args: &[String]) -> i32 {
     let out = match compile(&refs, opts) {
         Ok(o) => o,
         Err(e) => {
-            eprint_diagnostic(format!("badc: hare: {}", e.render_with_sources(&refs)));
+            eprint_diagnostic(format!("badc: hare: {}", hare_error_text(&e, &refs)));
             return e.exit_code();
         }
     };
+    if eprint_diagnostics(&out.program.warnings).is_err() {
+        return CHECK_FAILED;
+    }
     if let Err(e) = write_typedefs(cli.typedef_out.as_deref(), &out.typedefs) {
         eprint_diagnostic(format!("badc: hare: error: {e}"));
         return 1;

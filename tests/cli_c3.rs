@@ -1543,3 +1543,89 @@ fn c3_cli_json_paths_symlinks_and_printf() {
         "expected libmy_lib.a (target name, not root output)"
     );
 }
+
+/// An `asm { }` block clobbers the registers its instructions write without
+/// naming them: SYSCALL loads RCX with the return address and R11 with
+/// RFLAGS (SDM vol. 2), so no value computed before it is read from either.
+#[test]
+fn c3_asm_block_syscall_clobbers_rcx_and_r11() {
+    let dir = TempDir::new("badc-cli-c3-asm-syscall");
+    let src = dir.join("clob.c3");
+    std::fs::write(
+        &src,
+        r#"module clob;
+fn long f(long a, long b, long c, long d, long e)
+{
+    long x = a * 3; long y = b * 5; long z = c * 7; long w = d * 11; long v = e * 13;
+    asm { movq $rax, 39; syscall; }
+    return x + y + z + w + v;
+}
+fn int main() { return (int)f(1, 2, 3, 4, 5); }
+"#,
+    )
+    .unwrap();
+    let asm = dir.join("clob.s");
+    let out = badc()
+        .args(["--target", "linux-x64", "-O", "-S"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&asm)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(&asm).unwrap();
+    let body = text
+        .split("__c3_clob_f:")
+        .nth(1)
+        .and_then(|f| f.split("syscall").nth(1))
+        .and_then(|tail| tail.split("ret").next())
+        .unwrap_or_else(|| panic!("no syscall in f:\n{text}"));
+    for reg in ["%rcx", "%ecx", "%r11"] {
+        assert!(!body.contains(reg), "{reg} read after the syscall:\n{text}");
+    }
+}
+
+/// `@export` publishes a symbol to other units; a freestanding executable
+/// with nothing to bind stays static, its export or not.
+#[test]
+fn c3_freestanding_export_leaves_the_image_static() {
+    let dir = TempDir::new("badc-cli-c3-freestanding-export");
+    let src = dir.join("fs.c3");
+    std::fs::write(
+        &src,
+        "module fs;\n\
+         fn void sys_exit(long code) { asm { movq $rax, 60; movq $rdi, code; syscall; } }\n\
+         fn void start() @export(\"_start\") { sys_exit(7); }\n",
+    )
+    .unwrap();
+    let image = dir.join("fs");
+    let out = badc()
+        .args(["--target", "linux-x64", "--freestanding", "--entry=_start"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let elf = std::fs::read(&image).unwrap();
+    let u64at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap()) as usize;
+    let u16at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap()) as usize;
+    let p_types: Vec<u32> = (0..u16at(56))
+        .map(|i| u32::from_le_bytes(elf[u64at(32) + i * 56..][..4].try_into().unwrap()))
+        .collect();
+    const PT_DYNAMIC: u32 = 2;
+    const PT_INTERP: u32 = 3;
+    assert_eq!(u16at(16), 2, "ET_EXEC");
+    assert!(
+        !p_types.contains(&PT_INTERP) && !p_types.contains(&PT_DYNAMIC),
+        "{p_types:x?}"
+    );
+}

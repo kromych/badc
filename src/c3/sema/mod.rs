@@ -91,6 +91,10 @@ pub(crate) struct GlobalInfo {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_stdlib: bool,
+    pub qualified_name: String,
+    pub source_file: u32,
+    pub local: Option<crate::c3::hir::StaticLocal>,
+    pub artificial: bool,
 }
 
 pub(crate) fn is_stdlib_module_name(m: &str) -> bool {
@@ -421,6 +425,11 @@ pub(crate) struct Analyzer {
     pub(crate) cur_fn_ret: TypeId,
     pub(crate) cur_fn_ensures: Vec<ContractClause>,
     pub(crate) cur_locals: Vec<LocalInfo>,
+    /// Source offset of the statement being checked.
+    pub(crate) cur_stmt_start: u32,
+    /// Source offset of the end of each enclosing statement that opens a
+    /// scope.
+    pub(crate) scope_ends: Vec<u32>,
     pub(crate) scopes: Vec<BTreeMap<String, ScopeBinding>>,
     /// Compile-time constant values for function/block-local `const` declarations.
     pub(crate) local_const_vals: BTreeMap<LocalId, ConstVal>,
@@ -706,6 +715,8 @@ impl Analyzer {
             cur_fn_ret: TypeId::VOID,
             cur_fn_ensures: Vec::new(),
             cur_locals: Vec::new(),
+            cur_stmt_start: 0,
+            scope_ends: Vec::new(),
             scopes: Vec::new(),
             local_const_vals: BTreeMap::new(),
             unwrapped_opt_locals: BTreeMap::new(),
@@ -880,6 +891,31 @@ impl Analyzer {
             }
         }
         true
+    }
+
+    /// The value of a `$if` condition. A path it is built from that names
+    /// nothing is an error, as it is outside a `$if`, and takes the `$else`
+    /// branch.
+    pub(crate) fn ct_if_condition(&mut self, cond: &super::ast::Expr) -> bool {
+        use super::ast::ExprKind;
+        if let Some(v) = self.eval_const_expr(cond) {
+            return const_is_truthy(&v);
+        }
+        let mut operands = alloc::vec![cond];
+        while let Some(e) = operands.pop() {
+            match &e.kind {
+                ExprKind::Unary { expr, .. } => operands.push(expr),
+                ExprKind::Binary { lhs, rhs, .. } => operands.extend([&**lhs, &**rhs]),
+                ExprKind::Path {
+                    segments,
+                    generic_args,
+                } => {
+                    let _ = self.check_path_expr(segments, generic_args, e.span);
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Evaluate `@if(...)` attributes returning `Some(true)` if all hold, `Some(false)` if any
@@ -1087,6 +1123,10 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_stdlib: is_stdlib_module_name(&self.cur_mod),
+            qualified_name: String::new(),
+            source_file: self.cur_unit_idx as u32,
+            local: None,
+            artificial: true,
         });
         self.global_inits.push(Some(init));
         gid
@@ -3148,6 +3188,10 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_stdlib: is_stdlib_module_name(&mname),
+                qualified_name: format!("{mname}::{}", c.name),
+                source_file: uidx as u32,
+                local: None,
+                artificial: false,
             });
             self.global_inits.push(None);
             let is_local = self
@@ -3677,6 +3721,10 @@ impl Analyzer {
                         is_exported: is_exported && !ext_only,
                         is_external_linkage: !ext_only && is_tu_public && !is_extern,
                         is_stdlib: is_stdlib_module_name(mname),
+                        qualified_name: format!("{mname}::{}", gv.name),
+                        source_file: self.cur_unit_idx as u32,
+                        local: None,
+                        artificial: false,
                     });
                     let gtags: Vec<Attribute> = gv_attrs
                         .iter()
@@ -4166,10 +4214,13 @@ impl Analyzer {
             }
             match d {
                 TopDecl::CtIf(ct) => {
-                    let take_then = self
-                        .eval_const_expr(&ct.cond)
-                        .map(|v| const_is_truthy(&v))
-                        .unwrap_or(false);
+                    // The final pass diagnoses a condition with no value; an
+                    // earlier one may run before the names it reads exist.
+                    let take_then = if defer_pass2_if {
+                        (self.eval_const_expr(&ct.cond)).is_some_and(|v| const_is_truthy(&v))
+                    } else {
+                        self.ct_if_condition(&ct.cond)
+                    };
                     let branch = if take_then {
                         &ct.then_decls
                     } else {
@@ -4983,6 +5034,10 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_stdlib: is_stdlib_module_name(&self.cur_mod),
+                qualified_name: String::new(),
+                source_file: self.cur_unit_idx as u32,
+                local: None,
+                artificial: true,
             });
             self.global_inits.push(Some(GlobalInit::Zero));
             let gref = TypedExpr {
@@ -5113,6 +5168,10 @@ impl Analyzer {
                 is_exported: g.is_exported,
                 is_external_linkage: g.is_external_linkage,
                 is_stdlib: g.is_stdlib,
+                qualified_name: g.qualified_name,
+                source_file: g.source_file,
+                local: g.local,
+                artificial: g.artificial,
                 init,
             })
             .collect();

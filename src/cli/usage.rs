@@ -279,7 +279,8 @@ Compile knobs:
                            program must define. A Linux image is
                            placed at its link address, and is a static
                            executable unless it binds a shared-library
-                           symbol.
+                           symbol. It has no C library: a name only
+                           the C library defines is undefined.
 
   --target=<spec>, -target <spec>
                            Pick the binary format (one of

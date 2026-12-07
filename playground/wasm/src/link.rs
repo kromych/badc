@@ -101,11 +101,13 @@ fn frontend_error(code: Code, file: &str, line: u32, text: &str) -> Diagnostic {
     Diagnostic::new(code, Level::Error, Some(Loc::new(file, line)), text)
 }
 
-fn compile_modula2(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<Program, C5Error> {
     use badc::m2::{self, LineMap, ParseError};
     let mut opts = m2::CompileOptions::default().with_dialect(unit.frontend.m2_dialect);
     opts.target = target;
+    opts.parse.target = Some(target);
     opts.runtime_checks = unit.frontend.m2_checks;
+    opts.hosted = hosted;
     // Parse units are numbered from 1, in the group's order.
     opts.source_names = (unit.group.iter().enumerate())
         .map(|(k, (name, _))| (k as u32 + 1, name.clone()))
@@ -136,27 +138,25 @@ fn compile_modula2(unit: &ProjectFile, target: Target) -> Result<Program, C5Erro
     if !errors.is_empty() {
         return Err(report(errors));
     }
-    let main = match mains.len() {
-        1 => mains.remove(0),
-        n => {
-            let what = if n == 0 {
-                "no program module"
-            } else {
-                "more than one program module"
-            };
-            let text = format!("{what} (`MODULE name;`) among the Modula-2 files");
-            return Err(C5Error::Compile(vec![frontend_error(
-                Code::SYNTAX,
-                &unit.name,
-                1,
-                &text,
-            )]));
-        }
-    };
-    m2::compile_parsed_modules(&defs, &impls, &main, opts).map_err(report)
+    // Without a program module the files are a library; the binary kind
+    // decides whether that links.
+    if mains.len() > 1 {
+        let text = "more than one program module (`MODULE name;`) among the Modula-2 files";
+        return Err(C5Error::Compile(vec![frontend_error(
+            Code::SYNTAX,
+            &unit.name,
+            1,
+            text,
+        )]));
+    }
+    m2::compile_parsed_modules(&defs, &impls, mains.first(), opts).map_err(report)
 }
 
-fn compile_hare(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+fn compile_hare(
+    unit: &ProjectFile,
+    target: Target,
+    diag: &badc::diag::Config,
+) -> Result<Program, C5Error> {
     use badc::hare::{self, ErrorKind, HareError};
     let sources: Vec<(&str, &str)> = (unit.group.iter())
         .map(|(n, s)| (n.as_str(), s.as_str()))
@@ -165,6 +165,7 @@ fn compile_hare(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> 
     let mut opts = hare::CheckOptions::new(target);
     opts.emit_native_init_funcs = true;
     opts.runtime_fallback = true;
+    opts.diag = diag.clone();
     let diag = |e: &HareError| {
         let code = match e.kind {
             ErrorKind::Lex => Code::INVALID_TOKEN,
@@ -177,7 +178,9 @@ fn compile_hare(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> 
     match hare::compile(&sources, opts) {
         Ok(out) => Ok(out.program),
         Err(e) => Err(C5Error::Compile(
-            std::iter::once(&e).chain(&e.extra).map(diag).collect(),
+            (e.warnings.iter().cloned())
+                .chain(std::iter::once(&e).chain(&e.extra).map(diag))
+                .collect(),
         )),
     }
 }
@@ -254,10 +257,12 @@ pub struct LinkedBuild {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Compile one unit; `hosted` says whether the image has the C library.
 pub fn compile_unit(
     file: &ProjectFile,
     target: Target,
     base_copts: &CompileOptions,
+    hosted: bool,
 ) -> Result<Program, C5Error> {
     let mut copts = base_copts.clone().with_source_label(file.name.clone());
     match file.kind {
@@ -274,8 +279,8 @@ pub fn compile_unit(
             copts = copts.with_asm_source(true);
             Compiler::assemble(&preprocessed, target, copts)
         }
-        UnitKind::Modula2 => compile_modula2(file, target),
-        UnitKind::Hare => compile_hare(file, target),
+        UnitKind::Modula2 => compile_modula2(file, target, hosted),
+        UnitKind::Hare => compile_hare(file, target, &copts.diag),
         UnitKind::C3 => compile_c3(file, target),
         UnitKind::HeaderOrData => Err(C5Error::Runtime(format!(
             "`{}` is not a compilable translation unit",
@@ -390,14 +395,16 @@ pub fn build_multi_unit(
         if binary_kind.is_shared() || export_all {
             copts = copts.with_export_all_functions(true);
         }
-        let program = compile_unit(unit, target, &copts).map_err(|e| {
+        let program = compile_unit(unit, target, &copts, binary_kind.hosted()).map_err(|e| {
             let msg = e.to_string();
             all_diags.extend(e.diagnostics().iter().cloned());
             (msg, all_diags.clone())
         })?;
         all_diags.extend(program.warnings.iter().cloned());
+        // A unit names the entry by `#pragma entrypoint` alone; the binary
+        // kind picks the default, so a defined `main` does not outrank it.
         if unit_entry.is_none() {
-            unit_entry = program.entry_name.clone();
+            unit_entry = program.entry_pragma.clone();
         }
         if unit_subsystem.is_none() {
             unit_subsystem = program.subsystem;

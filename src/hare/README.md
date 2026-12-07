@@ -63,6 +63,8 @@ Driver options (`build` / `run` / `test`):
 - `-g` / `-g0`: emit or disable DWARF debug info.
 - `--verify-ssa`: verify SSA invariants before and after optimization.
 - `--strict-const`: reject mutations to `const` bindings and `const` slices.
+- `-W<name>`, `-Wno-<name>`, `-Werror=<name>`, `-Werror`, `-w`: set the level
+  of a cataloged diagnostic, as for C ([`doc/diagnostics.md`](../../doc/diagnostics.md)).
 - `-v`: print resolved modules, build tags, and link steps.
 
 ### Single-Module (`harec`-Compatible) Mode
@@ -98,7 +100,7 @@ Single-module options:
 - `-c`, `-S`, `-fsyntax-only`, `--jit`, `--interp` / `--vm`: select output or
   execution mode.
 - `-a <arch>`, `--target=<t>`, `-o <path>`, `-O`/`-O0`, `-g`/`-g0`,
-  `--verify-ssa`, `--dump-ssa`, `--strict-const`.
+  `--verify-ssa`, `--dump-ssa`, `--strict-const`, and the `-W` options above.
 - Uses `harec`-compatible diagnostic exit codes (`2` lex, `3` parse, `4`
   type-check).
 
@@ -177,6 +179,13 @@ The results below are from `demos/hare/smoke.py` on macOS arm64 and from
 
 ## Limitations and Notes
 
+- **Non-exhaustive `match`**: a `match` with no default case whose cases leave
+  a type of the matching expression unselected (specification 6.7.46.8) is
+  reported as `match-not-exhaustive` (B3035), a warning; the value reaches the
+  case-not-matched abort at run time, as with `harec`, which does not check it.
+  `-Werror=match-not-exhaustive` makes it an error. The 0.26.3 standard
+  library and `cmd/` tools leave a type to the abort in 37 matches; build them
+  with `-Wno-match-not-exhaustive` to silence those.
 - **Language target**: `badc::hare` tracks Hare 0.26.3 (`harec` 0.26.3). Older
   codebases written for Hare 0.24/0.25 that use removed syntax (`@offset`,
   `let @symbol(...)`) or omit `nomem` error handling require upstream updates to

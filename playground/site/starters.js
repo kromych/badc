@@ -1,4 +1,5 @@
 import { EXAMPLE_SOURCES } from "./examples.js";
+import { langForFilename } from "./highlight.js";
 
 // Starter templates for every (binaryKind, platform) combination plus curated examples.
 // Used on first visit (and whenever the editor still holds an unmodified starter)
@@ -520,11 +521,12 @@ fn int main() {
 `,
 };
 
+// An example names a `target` only when it is bound to that target's OS; the
+// page opens the others on linux-x64.
 export const EXAMPLES = [
   {
     id: "hello-fib",
     name: "Hello & Fibonacci",
-    target: "linux-x64",
     mode: "run",
     binaryKind: "exe",
     flags: "-O -Wall",
@@ -547,317 +549,8 @@ export const EXAMPLES = [
   // Each language's version of these is under playground/examples/.
   ...EXAMPLE_SOURCES,
   {
-    id: "multifile-c",
-    name: "Multi-file C (main.c + math.h + math.c)",
-    target: "linux-x64",
-    mode: "run",
-    binaryKind: "exe",
-    flags: "-O -Wall",
-    files: [
-      {
-        name: "main.c",
-        content: `/* Multi-file C project: runs in the SSA interpreter AND links natively! */
-#include <stdio.h>
-#include "math_utils.h"
-
-int main(void) {
-    printf("gcd(84, 30)   = %lld\\n", (long long)gcd_i64(84, 30));
-    printf("pow(2, 16)    = %lld\\n", (long long)ipow_i64(2, 16));
-    printf("calls so far  = %d\\n", g_math_calls);
-    return 0;
-}
-`,
-      },
-      {
-        name: "math_utils.h",
-        content: `#pragma once
-#include <stdint.h>
-
-extern int g_math_calls;
-
-int64_t gcd_i64(int64_t a, int64_t b);
-int64_t ipow_i64(int64_t base, int exp);
-`,
-      },
-      {
-        name: "math_utils.c",
-        content: `#include "math_utils.h"
-
-int g_math_calls = 0;
-
-int64_t gcd_i64(int64_t a, int64_t b) {
-    g_math_calls++;
-    if (a < 0) a = -a;
-    if (b < 0) b = -b;
-    while (b != 0) {
-        int64_t t = a % b;
-        a = b;
-        b = t;
-    }
-    return a;
-}
-
-int64_t ipow_i64(int64_t base, int exp) {
-    g_math_calls++;
-    int64_t res = 1;
-    while (exp > 0) {
-        if (exp & 1) res *= base;
-        base *= base;
-        exp >>= 1;
-    }
-    return res;
-}
-`,
-      },
-    ],
-  },
-  {
-    id: "multifile-c-asm",
-    name: "C + Assembly Linked (main.c + fast.S)",
-    target: "linux-x64",
-    mode: "build",
-    binaryKind: "exe",
-    flags: "-O -Wall",
-    files: [
-      {
-        name: "main.c",
-        content: `/* Links C with cross-platform assembly (fast.S) into one native binary!
- * Switch Platform (Linux / macOS / Windows, x86-64 / AArch64) and build. */
-#include <stdint.h>
-#include <stdio.h>
-
-extern int64_t add_scaled(int64_t base, int64_t index);
-
-int main(void) {
-    for (int64_t i = 0; i < 5; i++) {
-        printf("add_scaled(100, %lld) = %lld\\n", (long long)i, (long long)add_scaled(100, i));
-    }
-    return 0;
-}
-`,
-      },
-      {
-        name: "fast.S",
-        content: `/* Preprocessed assembly (.S): builds for Linux, macOS, and Windows (x86-64 & AArch64)! */
-#if defined(__APPLE__)
-#  define SYM(x) _##x
-#else
-#  define SYM(x) x
-#endif
-
-.text
-.globl SYM(add_scaled)
-SYM(add_scaled):
-#if defined(__x86_64__)
-#  if defined(_WIN32)
-    /* Windows x64 ABI: rcx = base, rdx = index */
-    leaq (%rcx, %rdx, 4), %rax
-#  else
-    /* System V x86-64 ABI: rdi = base, rsi = index */
-    leaq (%rdi, %rsi, 4), %rax
-#  endif
-    ret
-#elif defined(__aarch64__)
-    /* AAPCS64 / ARM64: x0 = base, x1 = index */
-    add x0, x0, x1, lsl #2
-    ret
-#endif
-`,
-      },
-    ],
-  },
-  {
-    id: "multifile-shared",
-    name: "Multi-file Shared Library (api.h + api.c + hash.c)",
-    target: "linux-x64",
-    mode: "build",
-    binaryKind: "shared",
-    flags: "-O -Wall",
-    files: [
-      {
-        name: "api.h",
-        content: `#pragma once
-#include <stddef.h>
-#include <stdint.h>
-
-uint32_t fnv1a_32(const uint8_t *data, size_t len);
-uint32_t checksum_tagged(uint32_t tag, const uint8_t *data, size_t len);
-`,
-      },
-      {
-        name: "api.c",
-        content: `#include "api.h"
-
-uint32_t checksum_tagged(uint32_t tag, const uint8_t *data, size_t len) {
-    return (tag * 2654435761u) ^ fnv1a_32(data, len);
-}
-`,
-      },
-      {
-        name: "hash.c",
-        content: `#include "api.h"
-
-uint32_t fnv1a_32(const uint8_t *data, size_t len) {
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < len; i++) {
-        h ^= data[i];
-        h *= 16777619u;
-    }
-    return h;
-}
-`,
-      },
-    ],
-  },
-  {
-    id: "track-pointers",
-    name: "Use-After-Free (--track-pointers)",
-    target: "linux-x64",
-    // The run stops at the access after free, which is what it shows.
-    expectError: "use-after-free",
-    mode: "run",
-    binaryKind: "exe",
-    flags: "--track-pointers -Wall",
-    source: `#include <stdio.h>
-#include <stdlib.h>
-
-int main(void) {
-    int *buf = (int *)malloc(4 * sizeof(int));
-    if (!buf) return 1;
-    buf[0] = 42;
-    printf("before free: buf[0] = %d\\n", buf[0]);
-    free(buf);
-
-    /* With --track-pointers, the SSA interpreter stops here: */
-    printf("after free:  buf[0] = %d\\n", buf[0]);
-    return 0;
-}
-`,
-  },
-  {
-    id: "math-clock",
-    name: "Math & Clock (<math.h>)",
-    target: "linux-x64",
-    mode: "run",
-    binaryKind: "exe",
-    flags: "-O -Wall",
-    source: `#include <math.h>
-#include <stdio.h>
-#include <time.h>
-
-static double now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
-}
-
-int main(void) {
-    double t0 = now_ms();
-    double sum = 0.0;
-    for (int i = 1; i <= 200; i++) {
-        double x = (double)i * 0.01;
-        sum += sin(x) * cos(x) + exp(-x) + sqrt(x);
-    }
-    double t1 = now_ms();
-    printf("sum = %.9f (erf(1.0) = %.9f)\\n", sum, erf(1.0));
-    printf("elapsed: %.2f ms\\n", t1 - t0);
-    return 0;
-}
-`,
-  },
-  {
-    id: "qsort",
-    name: "qsort & Heap Allocation",
-    target: "linux-x64",
-    mode: "run",
-    binaryKind: "exe",
-    flags: "-O -Wall",
-    source: `#include <stdio.h>
-#include <stdlib.h>
-
-static int cmp_int(const void *a, const void *b) {
-    int x = *(const int *)a;
-    int y = *(const int *)b;
-    return (x > y) - (x < y);
-}
-
-int main(void) {
-    enum { N = 16 };
-    int *a = (int *)malloc(N * sizeof(int));
-    unsigned seed = 2026;
-    for (int i = 0; i < N; i++) {
-        seed = seed * 1103515245u + 12345u;
-        a[i] = (int)((seed >> 16) % 100);
-    }
-    qsort(a, N, sizeof(int), cmp_int);
-    for (int i = 0; i < N; i++) {
-        printf("%s%d", i ? " " : "", a[i]);
-    }
-    printf("\\n");
-    free(a);
-    return 0;
-}
-`,
-  },
-  {
-    id: "inline-asm",
-    name: "Inline Assembly (x86-64 / AArch64)",
-    target: "linux-x64",
-    mode: "run",
-    binaryKind: "exe",
-    flags: "-O -Wall",
-    source: `#include <stdint.h>
-#include <stdio.h>
-
-static uint64_t add_via_asm(uint64_t a, uint64_t b) {
-    uint64_t out;
-#if defined(__x86_64__)
-    __asm__("addq %2, %0" : "=r"(out) : "0"(a), "r"(b));
-#elif defined(__aarch64__)
-    __asm__("add %0, %1, %2" : "=r"(out) : "r"(a), "r"(b));
-#else
-    out = a + b;
-#endif
-    return out;
-}
-
-int main(void) {
-    printf("20 + 22 = %llu\\n", (unsigned long long)add_via_asm(20, 22));
-    return 0;
-}
-`,
-  },
-  {
-    id: "shared-lib",
-    name: "Shared Library (.so / .dylib / .dll)",
-    target: "linux-x64",
-    mode: "build",
-    binaryKind: "shared",
-    flags: "-O -Wall",
-    source: getStarter("shared", "linux-x64"),
-  },
-  {
-    id: "freestanding-elf",
-    name: "Freestanding ELF (_start)",
-    target: "linux-x64",
-    mode: "build",
-    binaryKind: "freestanding",
-    flags: "-O -Wall",
-    source: getStarter("freestanding", "linux-x64"),
-  },
-  {
-    id: "macos-bundle",
-    name: "macOS Loadable Bundle (.bundle)",
-    target: "macos-aarch64",
-    mode: "build",
-    binaryKind: "macos-bundle",
-    flags: "-O -Wall",
-    source: getStarter("macos-bundle", "macos-aarch64"),
-  },
-  {
     id: "modula2-modules",
     name: "Modula-2 Modules (Main.mod + Stack.def + Stack.mod)",
-    target: "linux-x64",
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -934,7 +627,6 @@ END Stack.
   {
     id: "hare-tagged-unions",
     name: "Hare Tagged Unions & Errors",
-    target: "linux-x64",
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -997,7 +689,6 @@ export fn main() void = {
   {
     id: "c3-optionals",
     name: "C3 Optionals, Faults & Generic List",
-    target: "linux-x64",
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -1059,14 +750,15 @@ for (const src of Object.values(LANGUAGE_STARTERS)) {
   KNOWN_STARTER_SOURCES.add(src);
 }
 
-/// The example's version in `lang` for `target`: its language, files, mode
-/// and binary kind, or null when the example has none. An example without
-/// variants is C only.
+/// The example's version in `lang` for `target`: its language, files, mode,
+/// binary kind and flags, or null when the example has none. An example without
+/// variants comes only in the language its first file's name implies.
 export function exampleVariant(ex, lang, target) {
+  const files = ex.files || [{ name: "main.c", content: ex.source }];
   const v = ex.variants
     ? ex.variants[lang]
-    : lang === "c"
-      ? { files: ex.files || [{ name: "main.c", content: ex.source }] }
+    : lang === langForFilename(files[0].name)
+      ? { files }
       : null;
   const variant = typeof v === "function" ? v(target) : v;
   if (!variant) return null;
@@ -1075,6 +767,7 @@ export function exampleVariant(ex, lang, target) {
     files: variant.files,
     mode: variant.mode || ex.mode,
     binaryKind: variant.binaryKind || ex.binaryKind || "exe",
+    flags: variant.flags ?? ex.flags,
   };
 }
 

@@ -1190,3 +1190,116 @@ fn cli_hare_run_reports_a_signal_as_the_shell_does() {
     assert!(err.contains("Abort: "), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A match whose cases leave a type of its value unselected is reported as
+/// `match-not-exhaustive`: a warning by default, an error under
+/// `-Werror=match-not-exhaustive`, nothing under `-Wno-match-not-exhaustive`,
+/// in single-module mode, whether it checks or compiles, and in
+/// `badc --hare build`.
+#[test]
+fn cli_hare_reports_a_non_exhaustive_match() {
+    let dir = temp_dir("match_not_exhaustive");
+    let app = dir.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let main = app.join("main.ha");
+    std::fs::write(
+        &main,
+        "fn f(p: nullable *int) int = {\n\
+         \tmatch (p) {\n\
+         \tcase null => return 0;\n\
+         \t};\n\
+         \treturn 1;\n\
+         };\n\
+         export fn main() void = {\n\
+         \tlet x = 5;\n\
+         \tassert(f(&x) == 1);\n\
+         };\n",
+    )
+    .unwrap();
+    let run = |args: &[&str], input: &Path| {
+        Command::new(badc_bin())
+            .args(args)
+            .arg(input)
+            .output()
+            .expect("run badc --hare")
+    };
+    let text = "match expression is not exhaustive: no case for '*int' [B3035] \
+                [-Wmatch-not-exhaustive]";
+    let obj = dir.join("main.o");
+    let exe = dir.join("app.out");
+    let (obj, exe) = (obj.to_str().unwrap(), exe.to_str().unwrap());
+    let modes: [(&[&str], &Path); 3] = [
+        (&["--hare", "-fsyntax-only"], &main),
+        (&["--hare", "-c", "-o", obj], &main),
+        (&["--hare", "build", "-o", exe], &app),
+    ];
+    for (mode, input) in modes {
+        let warned = run(mode, input);
+        let err = String::from_utf8_lossy(&warned.stderr);
+        assert!(warned.status.success(), "{mode:?}: {err}");
+        assert!(
+            err.contains(&format!("main.ha:2: warning: {text}")),
+            "{mode:?}: {err}"
+        );
+
+        let raised = run(
+            &[mode, &["-Werror=match-not-exhaustive"][..]].concat(),
+            input,
+        );
+        let err = String::from_utf8_lossy(&raised.stderr);
+        assert!(!raised.status.success(), "{mode:?}: {err}");
+        assert!(
+            err.contains(&format!("main.ha:2: error: {text}")),
+            "{mode:?}: {err}"
+        );
+
+        let silenced = run(&[mode, &["-Wno-match-not-exhaustive"][..]].concat(), input);
+        let err = String::from_utf8_lossy(&silenced.stderr);
+        assert!(silenced.status.success(), "{mode:?}: {err}");
+        assert!(!err.contains("match expression"), "{mode:?}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A module that draws a warning and then fails a check reports both.
+#[test]
+fn cli_hare_reports_the_warnings_of_a_module_that_fails() {
+    let dir = temp_dir("warning_then_error");
+    let app = dir.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let main = app.join("main.ha");
+    std::fs::write(
+        &main,
+        "fn f(p: nullable *int) int = {\n\
+         \tmatch (p) {\n\
+         \tcase null => return 0;\n\
+         \t};\n\
+         \treturn 1;\n\
+         };\n\
+         export fn main() void = { let x: int = \"s\"; };\n",
+    )
+    .unwrap();
+    let obj = dir.join("main.o");
+    let exe = dir.join("app.out");
+    let (obj, exe) = (obj.to_str().unwrap(), exe.to_str().unwrap());
+    let modes: [(&[&str], &Path); 3] = [
+        (&["--hare", "-fsyntax-only"], &main),
+        (&["--hare", "-c", "-o", obj], &main),
+        (&["--hare", "build", "-o", exe], &app),
+    ];
+    for (mode, input) in modes {
+        let out = Command::new(badc_bin())
+            .args(mode)
+            .arg(input)
+            .output()
+            .expect("run badc --hare");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{mode:?}: {err}");
+        let warning = err.find("main.ha:2: warning: match expression is not exhaustive");
+        let error = err.find("main.ha:7:40: error: type 'str' is not assignable to 'int'");
+        assert!(
+            warning.zip(error).is_some_and(|(w, e)| w < e),
+            "{mode:?}: {err}"
+        );
+    }
+}

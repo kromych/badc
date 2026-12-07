@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#161922" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-S2vLOikyjr4zv2x88D0LZTJNjty5NfsMVhrsW6vvzF4='; style-src 'self' 'unsafe-inline'; worker-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
   <title>badc playground</title>
   <script>
@@ -17,7 +18,7 @@
   <div class="app">
     <header class="topbar">
       <div class="brand">
-        <span class="logo">badc</span>
+        <a class="logo" href="https://badc.dev" target="_blank" rel="noopener noreferrer" title="badc.dev">badc</a>
         <span class="subtitle">playground</span>
         <a id="version-badge" class="badge badge-muted badge-link" target="_blank" rel="noopener noreferrer">loading wasm&hellip;</a>
         <label class="select-wrap" title="Load a sample program">
@@ -32,6 +33,11 @@
           <span id="run-btn-label">Run</span>
         </button>
 
+        <button id="debug-btn" class="btn btn-secondary btn-debug" disabled title="Start interactive debugger (breakpoints, single-step, stack, variables)">
+          <span class="btn-icon dbg-dot-icon">&#9679;</span>
+          <span>Debug</span>
+        </button>
+
         <button id="stop-btn" class="btn btn-danger hidden" title="Terminate the running Web Worker">
           &#9632; Stop
         </button>
@@ -44,16 +50,11 @@
           &#128279; Share
         </button>
 
-        <button id="cli-toggle-btn" class="btn btn-ghost" aria-expanded="true" title="Show or hide raw CLI options bar">
+        <button id="cli-toggle-btn" class="btn btn-ghost" aria-expanded="false" title="Show or hide raw CLI options bar">
           CLI <span id="cli-count" class="cli-count hidden"></span>
         </button>
 
-        <div class="theme-switch" role="radiogroup" aria-label="Color theme">
-          <button type="button" class="theme-opt" data-theme-pref="system" role="radio" aria-checked="true" title="Follow system appearance">Auto</button>
-          <button type="button" class="theme-opt" data-theme-pref="dark" role="radio" aria-checked="false" title="Dark theme">Dark</button>
-          <button type="button" class="theme-opt" data-theme-pref="light" role="radio" aria-checked="false" title="Light theme">Light</button>
-        </div>
-
+        <button id="settings-btn" type="button" class="btn btn-ghost btn-settings" aria-haspopup="dialog" aria-label="Settings" title="Settings: color scheme, scale, editor font, run time limit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" fill-rule="evenodd" d="M19.83 9.58 L22.29 9.91 L22.29 14.09 L19.83 14.42 L19.25 15.83 L20.75 17.80 L17.80 20.75 L15.83 19.25 L14.42 19.83 L14.09 22.29 L9.91 22.29 L9.58 19.83 L8.17 19.25 L6.20 20.75 L3.25 17.80 L4.75 15.83 L4.17 14.42 L1.71 14.09 L1.71 9.91 L4.17 9.58 L4.75 8.17 L3.25 6.20 L6.20 3.25 L8.17 4.75 L9.58 4.17 L9.91 1.71 L14.09 1.71 L14.42 4.17 L15.83 4.75 L17.80 3.25 L20.75 6.20 L19.25 8.17 Z M15.20 12.00 A3.2 3.2 0 1 0 8.80 12.00 A3.2 3.2 0 1 0 15.20 12.00 Z"/></svg></button>
         <button id="help-btn" class="btn btn-ghost" title="Shortcuts, CLI flags, and code signing guide">Help</button>
         <button id="about-btn" class="btn btn-ghost" title="About badc playground">About</button>
       </div>
@@ -116,6 +117,7 @@
           <span class="select-label">Output</span>
           <select id="output-select">
             <option value="run">Run (SSA Interpreter)</option>
+            <option value="debug">Debug (SSA Debugger)</option>
             <option value="asm">Assembly (-S)</option>
             <option value="ssa">SSA IR (--dump-ssa)</option>
             <option value="pp">Preprocess (-E)</option>
@@ -193,7 +195,7 @@
       <span class="sign-note">Keys stay in browser RAM only (never uploaded or stored)</span>
     </section>
 
-    <section id="flagsbar" class="flagsbar" aria-label="Command line options">
+    <section id="flagsbar" class="flagsbar hidden" aria-label="Command line options">
       <div class="flags-input-wrap">
         <span class="flags-prompt">badc</span>
         <input
@@ -254,9 +256,16 @@
             <button id="new-file-cancel" type="button" class="btn btn-sm btn-ghost" aria-label="Cancel">&times;</button>
           </div>
           <button id="add-file-btn" type="button" class="btn btn-sm btn-ghost file-add-btn" title="Add a file (.c, .h, .s, .S) to compile or #include">+ File</button>
+          <button id="bp-toggle-btn" type="button" class="btn btn-sm btn-ghost" aria-pressed="false" aria-keyshortcuts="F9" title="Toggle a breakpoint on the cursor's line (F9)"><span class="btn-icon dbg-dot-icon" aria-hidden="true">&#9679;</span> Breakpoint</button>
         </div>
-        <div class="editor-wrap">
-          <div id="line-numbers" class="line-numbers" aria-hidden="true"></div>
+        <div id="editor-readonly-bar" class="editor-readonly-bar hidden" role="status">
+          <span>Editor is read-only while debugging</span>
+          <button id="editor-stop-debug-btn" type="button" class="btn btn-xs btn-secondary">Stop &amp; Edit</button>
+        </div>
+        <div class="editor-wrap" id="editor-wrap">
+          <div class="line-numbers-viewport">
+            <div id="line-numbers" class="line-numbers" aria-hidden="true"></div>
+          </div>
           <div class="editor-stack">
             <div class="code-highlight-viewport" aria-hidden="true">
               <div id="editor-line-bands" class="editor-line-bands"></div>
@@ -282,6 +291,7 @@
         <div class="pane-header pane-header-tabs">
           <div class="tabs" role="tablist">
             <button type="button" class="tab active" role="tab" data-mode="run" aria-selected="true">Run</button>
+            <button type="button" class="tab" role="tab" data-mode="debug" aria-selected="false">Debug</button>
             <button type="button" class="tab" role="tab" data-mode="asm" aria-selected="false">Asm</button>
             <button type="button" class="tab" role="tab" data-mode="ssa" aria-selected="false">SSA</button>
             <button type="button" class="tab" role="tab" data-mode="pp" aria-selected="false">-E</button>
@@ -339,6 +349,102 @@
             </div>
             <div id="run-empty" class="empty-state">
               Click <strong>Run</strong> (or press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Enter</kbd>) to execute in the in-browser SSA interpreter, or use the <strong>Output</strong> dropdown for Assembly, SSA IR, or native Binary builds.
+            </div>
+          </div>
+
+          <div id="debug-view" class="output-view debug-view hidden">
+            <div id="dbg-toolbar" class="dbg-toolbar" role="toolbar" aria-label="Debugger controls" tabindex="-1">
+              <div class="dbg-btn-group">
+                <button id="dbg-continue-btn" type="button" class="btn btn-sm btn-primary" disabled title="Start or continue execution (F5)">
+                  <span id="dbg-continue-icon" class="btn-icon">&#9654;</span>
+                  <span id="dbg-continue-label">Start</span>
+                </button>
+                <button id="dbg-pause-btn" type="button" class="btn btn-sm btn-secondary hidden" title="Pause running program">
+                  &#10074;&#10074; Pause
+                </button>
+                <button id="dbg-step-over-btn" type="button" class="btn btn-sm btn-secondary" disabled title="Step Over (F10)">
+                  &#8631; Over
+                </button>
+                <button id="dbg-step-into-btn" type="button" class="btn btn-sm btn-secondary" disabled title="Step Into (F11)">
+                  &#8595; Into
+                </button>
+                <button id="dbg-step-out-btn" type="button" class="btn btn-sm btn-secondary" disabled title="Step Out (Shift+F11)">
+                  &#8593; Out
+                </button>
+                <button id="dbg-restart-btn" type="button" class="btn btn-sm btn-secondary" disabled title="Restart debug session">
+                  &#8635; Restart
+                </button>
+                <button id="dbg-stop-btn" type="button" class="btn btn-sm btn-secondary dbg-stop-btn" disabled title="Stop debug session (Shift+F5)">
+                  &#9632; Stop
+                </button>
+              </div>
+              <div class="dbg-status-meta">
+                <span id="dbg-loc-text" class="dbg-loc-text">Click a line number to set a breakpoint</span>
+              </div>
+            </div>
+
+            <div id="dbg-shared-gate" class="shared-run-gate hidden" role="region" aria-label="Shared code debug confirmation">
+              <div class="shared-run-gate-text">
+                <strong>Shared code paused before debugging</strong>
+                <span>This snippet came from a share link and was not executed automatically. Review the code first, start the sandboxed debugger, or inspect <strong>Asm</strong> / <strong>SSA</strong> passively.</span>
+              </div>
+              <div class="shared-run-gate-actions">
+                <button id="dbg-shared-start-btn" type="button" class="btn btn-primary btn-sm">&#9654; Start Debug</button>
+                <button id="dbg-shared-asm-btn" type="button" class="btn btn-secondary btn-sm">Inspect Asm</button>
+              </div>
+            </div>
+            <div id="dbg-note" class="info-banner hidden"></div>
+            <div id="dbg-stale-banner" class="info-banner dbg-stale-banner hidden">
+              Flags changed since this debug session started. Click <strong>Restart</strong> to recompile.
+            </div>
+            <div id="dbg-error" class="error-banner hidden"></div>
+
+            <div class="dbg-panels">
+              <section class="dbg-card" aria-label="Variables">
+                <div class="dbg-card-head">
+                  <span class="dbg-card-title">Variables</span>
+                  <span id="dbg-vars-frame" class="dbg-card-meta"></span>
+                </div>
+                <div id="dbg-vars-body" class="dbg-card-body" tabindex="-1">
+                  <div class="dbg-empty">Start debugging to inspect parameters, locals, and globals.</div>
+                </div>
+              </section>
+
+              <section class="dbg-card" aria-label="Call Stack">
+                <div class="dbg-card-head">
+                  <span class="dbg-card-title">Call Stack</span>
+                  <span id="dbg-stack-count" class="dbg-card-meta"></span>
+                </div>
+                <div id="dbg-stack-list" class="dbg-card-body" tabindex="-1">
+                  <div class="dbg-empty">No active frames.</div>
+                </div>
+              </section>
+
+              <section class="dbg-card" aria-label="Breakpoints">
+                <div class="dbg-card-head">
+                  <span class="dbg-card-title">Breakpoints</span>
+                  <span id="dbg-bp-count" class="dbg-card-meta"></span>
+                  <button id="dbg-bp-clear-btn" type="button" class="btn btn-ghost btn-xs hidden" title="Remove all breakpoints">Clear</button>
+                </div>
+                <div id="dbg-bp-list" class="dbg-card-body" tabindex="-1">
+                  <div class="dbg-empty">Click a line number in the editor gutter, or press <kbd>F9</kbd> or <strong>Breakpoint</strong> for the cursor's line, to toggle a breakpoint.</div>
+                </div>
+              </section>
+
+              <section class="dbg-card" aria-label="Program Output">
+                <div class="dbg-card-head">
+                  <span class="dbg-card-title">Output</span>
+                  <span id="dbg-steps-meta" class="dbg-card-meta"></span>
+                </div>
+                <div class="dbg-card-body dbg-out-body">
+                  <pre id="dbg-stdout-pre" class="output-pre dbg-out-pre"></pre>
+                  <div id="dbg-stderr-section" class="stderr-section hidden">
+                    <div class="section-label">stderr</div>
+                    <pre id="dbg-stderr-pre" class="output-pre stderr-pre dbg-out-pre"></pre>
+                  </div>
+                  <div id="dbg-out-empty" class="dbg-empty">(no output yet)</div>
+                </div>
+              </section>
             </div>
           </div>
 
@@ -415,7 +521,23 @@
         </div>
       </section>
     </main>
+    <div id="dbg-announce" class="sr-only" role="status"></div>
   </div>
+
+  <!-- Confirm End Debug Session Dialog -->
+  <dialog id="dbg-confirm-dialog" class="modal modal-sm" aria-labelledby="dbg-confirm-title">
+    <div class="modal-head">
+      <h2 id="dbg-confirm-title">End active debug session?</h2>
+      <button type="button" class="btn btn-sm btn-ghost modal-close" data-close-dialog aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p id="dbg-confirm-msg" class="modal-note"></p>
+    </div>
+    <div class="modal-foot">
+      <button id="dbg-confirm-cancel" type="button" class="btn btn-ghost" data-close-dialog>Keep Debugging</button>
+      <button id="dbg-confirm-ok" type="button" class="btn btn-danger">End Session</button>
+    </div>
+  </dialog>
 
   <!-- Import Existing Signing Key Dialog -->
   <dialog id="sign-key-dialog" class="modal" aria-labelledby="sign-key-title">
@@ -466,7 +588,9 @@
     <div class="modal-body modal-prose">
       <h3>Shortcuts</h3>
       <ul>
-        <li><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Enter</kbd> &mdash; Run, compile, or build &amp; download for the active Output mode.</li>
+        <li><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Enter</kbd> &mdash; Run, debug, compile, or build &amp; download for the active Output mode.</li>
+        <li><kbd>F9</kbd> &mdash; Toggle a breakpoint on the cursor's line in the editor, as the <strong>Breakpoint</strong> button beside the file tabs does (or click a line number in the gutter).</li>
+        <li><kbd>F5</kbd> / <kbd>F10</kbd> / <kbd>F11</kbd> / <kbd>Shift</kbd>+<kbd>F11</kbd> / <kbd>Shift</kbd>+<kbd>F5</kbd> &mdash; Continue, Step Over, Step Into, Step Out, and Stop while debugging.</li>
         <li><kbd>Tab</kbd> &mdash; Insert 4 spaces in the source editor.</li>
         <li><kbd>Esc</kbd> &mdash; Close open dialogs.</li>
       </ul>
@@ -474,11 +598,13 @@
       <h3>Controls &amp; Output Modes</h3>
       <ul>
         <li><strong>Platform:</strong> Selects target OS, ABI, bundled headers, and machine code (<code>linux-x64</code>, <code>linux-aarch64</code>, <code>macos-aarch64</code>, <code>windows-x64</code>, <code>windows-arm64</code>).</li>
-        <li><strong>Output:</strong> Switch between <em>Run (SSA Interpreter)</em>, <em>Assembly (-S)</em>, <em>SSA IR (--dump-ssa)</em>, <em>Preprocess (-E)</em>, and <em>Download Binary</em>.</li>
+        <li><strong>Output:</strong> Switch between <em>Run (SSA Interpreter)</em>, <em>Debug (SSA Debugger)</em>, <em>Assembly (-S)</em>, <em>SSA IR (--dump-ssa)</em>, <em>Preprocess (-E)</em>, and <em>Download Binary</em>.</li>
+        <li><strong>Debugger:</strong> Click any line number in the gutter to set breakpoints across files. Starting <em>Debug</em> runs to the first breakpoint (or pauses at the entry of <code>main</code> when no breakpoints are set). Inspect call stack frames, parameters, locals, globals, structs, bitfields, arrays, C-strings, and dereferenceable pointers, or inspect live stack and variables after a runtime fault.</li>
         <li><strong>Binary:</strong> Choose Executable, Shared Library (<code>.so</code>/<code>.dylib</code>/<code>.dll</code>), Relocatable Object (<code>.o</code>), Windows GUI (<code>.exe</code>), Kernel Driver (<code>.sys</code>), NT Native (<code>.exe</code>), UEFI (<code>.efi</code>/<code>.rom</code>), Freestanding ELF, or macOS Bundle (<code>.bundle</code>).</li>
         <li><strong>Starters &amp; Projects:</strong> On first visit (or while holding an unmodified starter), switching Platform or Binary loads a matching compiling starter. Use the <strong>Project</strong> bar to create, rename, switch, or delete named multi-file projects persisted in <code>localStorage</code> (~5 MiB per origin), export a project via <strong>JSON &darr;</strong> (<code>Shift+click</code> to back up all projects) or <strong>ZIP &darr;</strong>, and restore via <strong>Import</strong> (<code>.json</code> or <code>.zip</code>).</li>
         <li><strong>Multi-file Compilation &amp; Linking:</strong> Click <strong>+ File</strong> to add <code>.c</code>, <code>.h</code>, <code>.s</code>, or preprocessed <code>.S</code> files (double-click a tab to rename). <code>#include "local.h"</code> resolves project headers automatically; multi-file C projects execute directly in the SSA interpreter (<strong>Run</strong>), and mixed C + Assembly projects compile and link into native ELF / Mach-O / PE32+ binaries (or merged <code>.o</code> via relocatable link).</li>
         <li><strong>Languages:</strong> A file's extension picks its compiler: C (<code>.c</code>), assembly (<code>.s</code>, <code>.S</code>, <code>.asm</code>), and badc's frontends for Modula-2 (<code>.mod</code>, <code>.def</code>, <code>.m2</code>, <code>.mi</code>), Hare (<code>.ha</code>) and C3 (<code>.c3</code>, <code>.c3i</code>). A language's files compile together into one program, which runs, lists, and links like a C unit. Hare's standard library is not bundled: Hare programs call the C library through <code>@symbol</code> declarations.</li>
+        <li><strong>Settings</strong> (&#9881;&#xFE0E;): the color scheme (<em>System</em> follows the device's light or dark appearance and its increased-contrast setting), the interface scale, the editor's font and size, and the time limit for a compile or a run; they are kept in this browser.</li>
         <li><strong>Source &harr; Assembly Line Tracking:</strong> In <em>Assembly (-S)</em> mode, compiled instructions are color-linked to their originating C lines across files (hover or click either pane to highlight/jump; toggle with <strong>Lines</strong>). Tracking clears immediately when you edit a file until the next compile.</li>
       </ul>
 
@@ -508,10 +634,113 @@
       <p>
         Click <strong>Share</strong> to encode your code and settings into a compressed URL hash (<code>#v1z=...</code>).
         Shared links in <em>Run</em> mode pause before executing so you can review untrusted code first (or inspect <em>Asm</em>/<em>SSA</em> passively).
-        Source code is capped at <strong>32 KiB (32768 UTF-8 bytes)</strong>, and SSA interpreter runs enforce a <strong>10 s</strong> worker timeout (use <strong>Stop</strong> to abort immediately).
+        Source code is capped at <strong>32 KiB (32768 UTF-8 bytes)</strong>, and the worker is stopped after the time limit set in <strong>Settings</strong> (<strong>10 s</strong> unless changed; use <strong>Stop</strong> to abort immediately).
       </p>
     </div>
     <div class="modal-foot">
+      <button type="button" class="btn btn-primary" data-close-dialog>Close</button>
+    </div>
+  </dialog>
+
+  <!-- Settings Dialog -->
+  <dialog id="settings-dialog" class="modal" aria-labelledby="settings-title">
+    <div class="modal-head">
+      <h2 id="settings-title">Settings</h2>
+      <button type="button" class="btn btn-sm btn-ghost modal-close" data-close-dialog aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <fieldset class="settings-group">
+        <legend>Appearance</legend>
+        <div class="settings-field">
+          <label for="set-theme">Color scheme</label>
+          <select id="set-theme" class="settings-control" aria-describedby="set-theme-hint" autofocus>
+            <option value="system">System</option>
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <optgroup label="Schemes">
+              <option value="dracula">Dracula</option>
+              <option value="github-dark">GitHub Dark</option>
+              <option value="github-light">GitHub Light</option>
+              <option value="gruvbox-dark">Gruvbox Dark</option>
+              <option value="gruvbox-light">Gruvbox Light</option>
+              <option value="monokai">Monokai</option>
+              <option value="nord">Nord</option>
+              <option value="one-dark">One Dark</option>
+              <option value="solarized-dark">Solarized Dark</option>
+              <option value="solarized-light">Solarized Light</option>
+              <option value="tokyo-night">Tokyo Night</option>
+            </optgroup>
+            <optgroup label="High contrast">
+              <option value="high-contrast-dark">High contrast dark</option>
+              <option value="high-contrast-light">High contrast light</option>
+            </optgroup>
+          </select>
+          <p id="set-theme-hint" class="settings-hint">System follows the device's light or dark appearance, and its increased-contrast setting picks a high-contrast scheme.</p>
+        </div>
+        <div class="settings-field">
+          <label for="set-ui-scale">Interface scale</label>
+          <select id="set-ui-scale" class="settings-control">
+            <option value="0.9">90%</option>
+            <option value="1">100%</option>
+            <option value="1.15">115%</option>
+            <option value="1.3">130%</option>
+            <option value="1.5">150%</option>
+          </select>
+        </div>
+      </fieldset>
+      <fieldset class="settings-group">
+        <legend>Editor</legend>
+        <div class="settings-field">
+          <label for="set-editor-font">Font</label>
+          <select id="set-editor-font" class="settings-control" aria-describedby="set-editor-font-hint">
+            <option value="system">System default</option>
+            <optgroup label="macOS">
+              <option value="sf-mono" data-stack='"SF Mono", SFMono-Regular, ui-monospace, Menlo, monospace'>SF Mono</option>
+              <option value="menlo" data-stack="Menlo, Monaco, ui-monospace, monospace">Menlo</option>
+            </optgroup>
+            <optgroup label="Windows">
+              <option value="cascadia-mono" data-stack='"Cascadia Mono", "Cascadia Code", Consolas, monospace'>Cascadia Mono</option>
+              <option value="consolas" data-stack='Consolas, "Lucida Console", "Courier New", monospace'>Consolas</option>
+            </optgroup>
+            <optgroup label="Linux">
+              <option value="dejavu-sans-mono" data-stack='"DejaVu Sans Mono", "Bitstream Vera Sans Mono", "Liberation Mono", monospace'>DejaVu Sans Mono</option>
+              <option value="liberation-mono" data-stack='"Liberation Mono", Cousine, "DejaVu Sans Mono", monospace'>Liberation Mono</option>
+              <option value="noto-sans-mono" data-stack='"Noto Sans Mono", "Droid Sans Mono", "DejaVu Sans Mono", monospace'>Noto Sans Mono</option>
+            </optgroup>
+            <optgroup label="Generic">
+              <option value="ui-monospace" data-stack="ui-monospace, monospace">ui-monospace</option>
+              <option value="monospace" data-stack="monospace">monospace</option>
+            </optgroup>
+          </select>
+          <p id="set-editor-font-hint" class="settings-hint">A font this device lacks falls back to the next one in its list, and finally to the browser's monospace font.</p>
+        </div>
+        <div class="settings-field">
+          <label for="set-editor-size">Font size</label>
+          <select id="set-editor-size" class="settings-control">
+            <option value="11">11 px</option>
+            <option value="12">12 px</option>
+            <option value="13">13 px</option>
+            <option value="14">14 px</option>
+            <option value="15">15 px</option>
+            <option value="16">16 px</option>
+            <option value="18">18 px</option>
+            <option value="20">20 px</option>
+            <option value="22">22 px</option>
+            <option value="24">24 px</option>
+          </select>
+        </div>
+      </fieldset>
+      <fieldset class="settings-group">
+        <legend>Run</legend>
+        <div class="settings-field">
+          <label for="set-run-timeout">Time limit (seconds)</label>
+          <input id="set-run-timeout" class="settings-control" type="number" min="1" max="120" step="1" inputmode="numeric" aria-describedby="set-run-timeout-hint" />
+          <p id="set-run-timeout-hint" class="settings-hint">The worker compiling or running a program is stopped after this many seconds, from 1 to 120.</p>
+        </div>
+      </fieldset>
+    </div>
+    <div class="modal-foot modal-foot-split">
+      <button id="settings-reset" type="button" class="btn btn-secondary">Reset to defaults</button>
       <button type="button" class="btn btn-primary" data-close-dialog>Close</button>
     </div>
   </dialog>

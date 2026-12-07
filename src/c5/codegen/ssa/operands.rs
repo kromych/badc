@@ -163,6 +163,28 @@ pub(crate) fn operands_read(func: &FunctionSsa, use_counts: &[u32]) -> Vec<bool>
         .collect()
 }
 
+/// [`operand_reads`] less the reads of pure values nothing reads, which the
+/// emit skips: their operands lose those uses, transitively.
+pub(crate) fn live_reads(func: &FunctionSsa) -> Vec<u32> {
+    let mut counts = operand_reads(func);
+    let mut dead: Vec<usize> = (0..counts.len())
+        .filter(|&i| counts[i] == 0 && func.is_pure(&func.insts[i]))
+        .collect();
+    while let Some(i) = dead.pop() {
+        for_each_operand(&func.insts[i], |v| {
+            if let Some(c) = counts.get_mut(v as usize)
+                && *c > 0
+            {
+                *c -= 1;
+                if *c == 0 && func.is_pure(&func.insts[v as usize]) {
+                    dead.push(v as usize);
+                }
+            }
+        });
+    }
+    counts
+}
+
 /// How many times each value is read by an instruction's operands and
 /// the blocks' terminators, over the walk [`for_each_operand`] defines.
 pub(crate) fn operand_reads(func: &FunctionSsa) -> Vec<u32> {

@@ -142,10 +142,7 @@ Disassembly of section .text:
                	movslq	%edi, %rbx
                	leaq	0x30(%rsp), %rcx
                	imulq	$0x55555556, %rbx, %rax # imm = 0x55555556
-               	sarq	$0x20, %rax
-               	movq	%rax, %rdx
-               	shrq	$0x3f, %rdx
-               	addq	%rdx, %rax
+               	shrq	$0x20, %rax
                	leaq	(%rax,%rax,2), %rdx
                	movq	%rbx, %rax
                	subq	%rdx, %rax
@@ -155,6 +152,7 @@ Disassembly of section .text:
                	movq	%rbx, %rdi
                	callq	<addr>
                	movq	%rbx, %rdi
+               	nop
                	callq	<addr>
                	testl	%ebx, %ebx
                	jle	<addr>
@@ -208,6 +206,7 @@ Disassembly of section .text:
                	movq	%rcx, %rdi
                	callq	<addr>
                	movq	0x28(%rsp), %rcx
+               	nopl	(%rax)
                	testl	%ecx, %ecx
                	jle	<addr>
                	leaq	-0x1(%rcx), %rdi
@@ -242,10 +241,7 @@ Disassembly of section .text:
                	movq	(%rax), %rax
                	leaq	0x30(%rsp), %rcx
                	imulq	$0x55555556, %rbx, %rax # imm = 0x55555556
-               	sarq	$0x20, %rax
-               	movq	%rax, %rdx
-               	shrq	$0x3f, %rdx
-               	addq	%rdx, %rax
+               	shrq	$0x20, %rax
                	leaq	(%rax,%rax,2), %rdx
                	movq	%rbx, %rax
                	subq	%rdx, %rax
@@ -255,7 +251,6 @@ Disassembly of section .text:
                	popq	%rbx
                	popq	%r12
                	popq	%r13
-               	nop
                	addq	$0x80, %rsp
                	retq
 

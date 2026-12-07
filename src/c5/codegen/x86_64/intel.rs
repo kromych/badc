@@ -181,11 +181,16 @@ fn instruction(stmt: &str, consts: &BTreeSet<&str>) -> Result<String, String> {
         }
         _ => {}
     }
+    // AT&T reverses the operand list, except where every operand is an
+    // immediate (`enter`'s frame size and nesting level keep their order).
     let mut att = Vec::new();
-    for (op, decor) in ops.iter().zip(&decors).rev() {
+    for (op, decor) in ops.iter().zip(&decors) {
         let mut s = render(op, branch);
         s.push_str(decor);
         att.push(s);
+    }
+    if !ops.iter().all(|o| matches!(o, Op::Imm(_))) {
+        att.reverse();
     }
     words.push(mnem);
     let mut line = words.join(" ");

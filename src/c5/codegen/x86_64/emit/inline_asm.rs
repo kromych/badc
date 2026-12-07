@@ -1826,6 +1826,8 @@ fn prepare_template(
         Err(m) => return fail(m),
     };
     let text = sized.as_deref().unwrap_or(text);
+    let glued = crate::c5::asm::expand_glued_const_refs(text, &|idx| stmt.const_of(idx));
+    let text = glued.as_deref().unwrap_or(text);
     // The register assignment serves the code stream and, ahead of it, the
     // macro pass and a replacement instruction referencing a template
     // operand (`popcntl %1, %0`).
@@ -2938,7 +2940,14 @@ impl AsmPass<'_> {
                     },
                     _ => return Some(fail("inline asm: `lea` destination must be a register")),
                 };
-                let src = match self.scratch.late_src(self.stmt, idx as usize) {
+                // An operand given a register holds its value -- a memory
+                // operand's, its address -- there once the transfers ran;
+                // the argument's own place may have been reused by them.
+                let src = match self.tpl.op_reg[idx as usize] {
+                    Some(r) => Ok(ArgSrc::Gpr(r)),
+                    None => self.scratch.late_src(self.stmt, idx as usize),
+                };
+                let src = match src {
                     Ok(src) => src,
                     Err(e) => return Some(Err(e)),
                 };
@@ -3810,12 +3819,14 @@ impl AsmPass<'_> {
                         import_slot: false,
                     });
                 }
+                // The field itself: a template's RIP-relative operand stays
+                // RIP-relative under every code model.
                 AsmRipSym::Local { data_offset } => {
                     out.cx.data_fixups.push(DataFixup {
-                        instr_offset,
+                        instr_offset: instr_offset + 3,
                         data_offset: data_offset as u64,
                         addend: disp - trailing,
-                        part: AddrPart::Whole,
+                        part: AddrPart::Disp32,
                     });
                 }
                 AsmRipSym::Text { ent_pc } if disp == 0 && trailing == 0 => {

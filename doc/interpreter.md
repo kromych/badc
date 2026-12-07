@@ -4,7 +4,9 @@ Both modes run a program without writing an image, and both exit with the
 program's status. `--jit` compiles for the host in memory and calls `main`.
 `--interp` compiles for the target and runs the SSA IR in badc's interpreter,
 which checks how the program uses pointers. Every argument after the input
-goes to the program; `--` ends badc's arguments. `--jit` defines
+goes to the program, except that under `--jit` the object, archive, and shared
+library files right after it are inputs linked with it; `--` ends badc's
+arguments. `--jit` defines
 `__BADC_JIT__` and `--interp` `__BADC_INTERP__`, both to 1.
 
 ```sh
@@ -36,8 +38,9 @@ for any target.
 
 The interpreter keeps the program's data, a 256 KiB stack, and the heap in one
 byte-addressed memory. Code is outside that memory: a function pointer is a
-tagged value, not an address. Loading or storing through a function pointer
-is an error, and so is calling through an integer that is not one:
+tagged value, not an address. Loading or storing through a null pointer or a
+function pointer is an error, and so is calling through an integer that is
+not one:
 
 ```c
 int (*fp)(void) = (int (*)(void))42;
@@ -74,8 +77,9 @@ The interpreter has its own C library. It provides `malloc`, `calloc`,
 `realloc`, `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `printf`,
 `fprintf`, `fputs`, `puts`, `fputc`, `putc`, `putchar`, `fwrite`, `fflush`,
 `fileno`, `stdin`, `stdout`, `stderr`, `tmpfile`, `open`, `read`, `write`,
-`pread`, `pwrite`, `lseek`, Linux's `copy_file_range`, `close`,
-`getenv`, `setenv`, `_putenv_s`, `exit`, and the `dlopen` family. Calls that
+`pread`, `pwrite`, `lseek`, Linux's `copy_file_range`, `close`, msvcrt's
+`_fileno`, `_read`, `_write`, `_lseek`, and `_lseeki64`, `getenv`, `setenv`,
+`_putenv_s`, `exit`, and the `dlopen` family. Calls that
 badc compiles to instructions, such as `sqrt`, `fabs`, `floor`, and `labs`,
 also work.
 
@@ -161,9 +165,16 @@ Among the calls not implemented are `remove`, `rename`, `mktime`,
 
 ### Other limits
 
-* Inline asm runs for x86-64 and AArch64 instructions on general registers.
-  Memory operands, `asm goto`, vector registers, condition-flag outputs, and
-  system registers are refused at the `asm` statement, except that the
+* Inline asm runs for x86-64 and AArch64 instructions on general registers,
+  and AArch64's `fmov` on the scalar floating-point registers. A memory
+  operand (`m`) is its object: on x86-64 its register holds the object's
+  value, read before the template runs and, for an output the template
+  names, stored after it; on AArch64 the register holds the object's
+  address, through which the loads and stores of one general register run.
+  An address the template spells itself on x86-64, `asm goto`, vector
+  registers, condition-flag outputs, the AArch64 instructions that read or
+  write the flags, and system registers are refused at the `asm` statement,
+  except that the
   fences, `stmxcsr`, `ldmxcsr`, `fnstcw`, `fldcw`, and `fxsave` run and a
   cache write-back or prefetch does nothing. A control word that unmasks an
   exception, sets DAZ or FZ, changes the x87 precision, or rounds apart from

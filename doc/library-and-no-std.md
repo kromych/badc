@@ -23,8 +23,19 @@ with `CompileOptions`. From a `Program`:
   dropping thread, as `dlclose` does. A program without `main` is compiled
   with `CompileOptions::with_no_entry_point(true)`;
 * `Vm::new(program).run()` runs it in the interpreter, and
-  `with_pointer_tracking`, `with_trace`, `with_args`, and
-  `with_sve_vector_bits` (128 bits by default) configure the run.
+  `with_pointer_tracking`, `with_trace`, `with_args`,
+  `with_sve_vector_bits` (128 bits by default), and `with_memory_limit` (4
+  GiB by default; an allocation past it returns a null pointer) configure the
+  run;
+* `VmDebugger::new(program)` runs it in the interpreter under control:
+  breakpoints on statement lines, stepping over, into, and out of calls, a
+  step budget per resume, the call stack, and each frame's parameters,
+  locals, and globals.
+
+`CompileOptions::with_static_storage_limit` refuses a definition that takes
+the unit's static storage past a byte count, and
+`CompileOptions::with_macro_expansion_limit` replaces the 2^24 tokens a
+line's macro expansion may hold.
 
 `NativeOptions::new().with_optimize()` runs the SSA optimizer during
 `emit_native_with_options` or `jit_run_with_options`, in a build with the

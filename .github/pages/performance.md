@@ -7,10 +7,12 @@ The page shows the controls, a block per machine and the charts, and no prose:
 what the text below said is kept here, where it is read with the code.
 
 Each fixture under `tests/perf/` is compiled once by every compiler
-`tests/perf/run.py` finds on the machine and run three times; on a Linux
-machine whose cores differ in capacity, every run is pinned to one fastest CPU,
-which the record names as `pinned_cpu`. A run-time bar is
-the median of the three times the program reports; a compile-time bar is the
+`tests/perf/run.py` finds on the machine, after one untimed compile per
+compiler, and run three times, and up to nine while the runs spread by more
+than 3%. The runs stay on one CPU, which the record names as `pinned_cpu`: on
+Linux a fastest one where the cores differ in capacity, else the last one
+where a governor ramps the clock, and on Windows the last one. A run-time bar
+is the median of the times the program reports; a compile-time bar is the
 one compile; a size bar is the binary's size. Shorter is
 better in each chart. A bar carries its measured value and its multiple of
 `badc -O` in the same chart, the column `tests/perf/run.py` prints as

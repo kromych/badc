@@ -7,7 +7,7 @@ needed to build it.
 
 | path | what it does |
 |---|---|
-| `gen_isa.py` | generates the x86-64 encoder table `src/c5/codegen/x86_64/isa_x86_table.rs` from asmjit's `isa_x86.json` |
+| `gen_isa.py` | generates the x86-64 encoder tables from asmjit's `isa_x86.json`: the general-purpose and system forms in `src/c5/codegen/x86_64/isa_x86_table.rs`, the SSE, AVX and opmask forms in `isa_x86_simd_table.rs` (`--simd-out`), and the AVX-512 forms in `isa_x86_evex_table.rs` (`--evex-out`) |
 | `gen_isa_a64.py` | generates the AArch64 encoder table `src/c5/codegen/aarch64/isa_a64_table.rs` from asmjit's `isa_aarch64.json` |
 | `gen_sysreg_a64.py` | generates the AArch64 system-register and system-operation tables by disassembling every selector with a reference assembler |
 | `scaling_probe.py` | measures how compile time grows with input size, one generated input shape at a time |

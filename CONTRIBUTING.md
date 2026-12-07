@@ -72,6 +72,15 @@ python3 scripts/cargo_test.py --release --features full
 python3 scripts/snapshots.py --check
 ```
 
+The Modula-2, Hare and C3 frontends are features outside `full`, which CI's
+`frontends` job builds and tests on Linux, macOS and Windows:
+
+```sh
+cargo clippy --all-targets --features "full modula2 hare c3" -- -D warnings
+python3 scripts/cargo_test.py --release --features "full modula2 hare c3" --lib -- m2:: hare:: c3::
+python3 scripts/cargo_test.py --release --features "full modula2 hare c3" --test cli_modula2 --test cli_hare_smoke --test cli_c3
+```
+
 A change to one platform's code (the Windows C library, a backend, an object
 format) is run natively on that platform: Windows changes on x64 and, if you
 can, on arm64. Write down what you could not run.

@@ -270,11 +270,14 @@ x86-64 and AArch64 instruction encodings with the system assembler's.
 
 ## Benchmarks
 
-`tests/perf/` holds twenty-one benchmark programs, each of which prints its
+`tests/perf/` holds twenty-five benchmark programs, each of which prints its
 own run time. `tests/perf/run.py` builds each with every compiler it finds,
-runs each binary three times -- on Linux pinned to one CPU of the highest
-`cpu_capacity` when the cores differ -- and prints a Markdown table per
-program: the median run time, the binary size, and the ratio to `badc -O`.
+after one untimed compile per compiler, and runs each binary three times,
+and up to nine while the runs spread by more than 3%. The runs stay on one
+CPU: on Linux one of the highest `cpu_capacity` when the cores differ, else
+the last one where a governor ramps the clock, and on Windows the last one.
+It prints a Markdown table per program: the median run time, the binary
+size, and the ratio to `badc -O`.
 Every optimized leg, `badc -O` included, passes `-DNDEBUG`.
 
 ```sh
@@ -313,14 +316,15 @@ build comparisons from the Linux runners.
 
 | job | runners | what it runs |
 |---|---|---|
-| `fmt + clippy` | Linux x86-64 | rustfmt, clippy with and without `full`, the scripts' self-tests, the ASCII-only check |
+| `fmt + clippy` | Linux x86-64 | rustfmt, clippy with and without `full`, the documentation links (`cargo doc`), the scripts' self-tests, the ASCII-only check |
 | `build badc` | all five, and `ubuntu-24.04` | the release binary that later jobs use |
 | `test` | all five | the test suites in a debug build, the `--no-default-features` build, and most demo smokes |
-| `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16 |
-| `feature combos` | Linux x86-64 | builds with the default features, with `--no-default-features --lib`, and with `--all-features` |
+| `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16, and on x86-64 N = 4 with the x86-64 scratch pair first in the bank and every allocation checked |
+| `feature combos` | Linux x86-64 | `scripts/feature_combos.py`: the default features, none, each feature alone, the examples, and all features; `cargo package --all-features`; the playground's crate for `wasm32-unknown-unknown` |
+| `frontends` | Linux x86-64, macOS, Windows x64 | with `--features "full modula2 hare c3"`: clippy and `cargo doc` (Linux), the frontends' unit and CLI tests, the Modula-2 suites, the Hare toolchain (Linux), and the C3 compiler and C3's suites (Linux and macOS) |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
 | `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks and the compile-throughput check |
-| demo suites | per demo | Tcl, OpenSSL (C and assembly), libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
+| demo suites | per demo | Tcl, OpenSSL (C and assembly), SymCrypt, System Informer, libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
 | `ovmf` | Linux x86-64 and ARM64 | OVMF and AAVMF firmware built with badc |
 | `qemu` | Linux x86-64 and ARM64, at `-O0` and `-O` | QEMU built and linked by badc, booting Linux through that firmware |
 | `kernel` | Linux x86-64 and ARM64 | a Linux `defconfig` kernel compiled and linked by badc and booted on the badc-built QEMU; see [the kernel page](linux-kernel.md) |
@@ -347,8 +351,9 @@ into `.git/hooks/`:
 * `pre-push` rejects non-ASCII bytes in source files, then runs
   `cargo fmt --check`, clippy with `-D warnings` with and without
   `--features full` and for each other Rust target installed,
-  `cargo build --no-default-features --lib`, and
-  `cargo check --all-features --lib`.
+  `cargo doc --no-deps --features full --document-private-items` with
+  warnings denied, `cargo build --no-default-features --lib`, and
+  `cargo clippy --all-features --all-targets -- -D warnings`.
 * `post-commit` regenerates `tests/snapshots/` and prints what changed, to
   be folded into the commit.
 
@@ -373,9 +378,12 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 | step | Linux | Windows | macOS |
 |---|---|---|---|
 | `cargo clippy --all-targets --features full -- -D warnings` | yes | | |
-| `scripts/harness_self_tests.py`, as CI's `fmt + clippy` | yes | | |
+| `cargo doc --no-deps --features full --document-private-items` with `-D warnings`, `scripts/harness_self_tests.py`, as CI's `fmt + clippy` | yes | | |
+| `scripts/feature_combos.py`, as CI's `feature combos` | yes | | |
 | release build, then `scripts/cargo_test.py` in release and in debug | yes | yes | yes |
-| the library tests in release with `BADC_MAX_GPR=2 BADC_MAX_FPR=2` and `--features "codegen_test full"`, as CI's `pressure` jobs | yes | | |
+| the frontends' badc, unit tests, and CLI tests with `--features "full modula2 hare c3"`, as CI's `frontends` | yes | yes | yes |
+| `scripts/shape_fuzz.py --count 20` | yes | | yes |
+| the library tests in release with `--features "codegen_test full"` under `BADC_MAX_GPR=2 BADC_MAX_FPR=2`, and under N = 4 with the x86-64 scratch pair first and every allocation checked, as CI's `pressure` jobs | yes | | |
 | the gating demos, run concurrently by `scripts/run_demos.py` | yes | yes | yes |
 | `scripts/compile_throughput.py --check` | yes | | yes |
 | `scripts/snapshot_drift.py`, as CI's `snapshots clean`; needs `llvm-objdump` | yes | | |
@@ -383,10 +391,12 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per
-architecture alternating between runs (`OPENSSL_ASSIGNMENTS`), Tcl, edk2, QEMU at `-O0` and at `-O`, BearSSL,
-SQLite, Lua, miniz, Monocypher, stb, TweetNaCl, QuickJS, raylib, curl,
-libmill, libdill, coroutines, nasm, bzip2, kissfft, gui_hello, nt_loader,
-the demo kernel, TinyCC, chibicc, uemacs, and picocom; each runs on the
+architecture alternating between runs (`OPENSSL_ASSIGNMENTS`), the
+Modula-2, Hare, and C3 frontends' suites, Tcl, edk2, SymCrypt, QEMU at `-O0`
+and at `-O`, BearSSL, SQLite, Lua, miniz, Monocypher, stb, TweetNaCl,
+QuickJS, raylib, curl, libmill, libdill, coroutines, nasm, bzip2, kissfft,
+gui_hello, nt_loader, System Informer, the demo kernel, TinyCC, chibicc,
+uemacs, and picocom; each runs on the
 systems it supports. A machine without `qemu-system-<arch>` compiles and links
 the kernel without booting it, and says so in its summary.
 

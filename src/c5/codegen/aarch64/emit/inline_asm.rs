@@ -1424,7 +1424,7 @@ fn bind_operands(
     let takes_imm = |op: &super::super::ir::AsmOperand, a: u32| match op.constraint {
         C::Imm => true,
         C::RegOrImm { reg: None, imm } => crate::c5::asm::asm_operand_const(func, a)
-            .is_some_and(|v| crate::Compiler::aarch64_imm_alternative_accepts(imm, v)),
+            .is_some_and(|v| crate::c5::asm::aarch64_imm_alternative_accepts(imm, v)),
         _ => false,
     };
     let mut op_reg: Vec<Option<u8>> = alloc::vec![None; asm.operands.len()];

@@ -404,6 +404,44 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
 - Under `gm2-pim`, a module body's `FINALLY` section. `FINALLY` is read as
   the keyword only where that section can start and stays an identifier
   elsewhere.
+- The assembly statement, with `ASM` and `VOLATILE` reserved as GNU
+  Modula-2 reserves them in every mode; see
+  [Inline Assembly](#inline-assembly).
+
+### Inline Assembly
+
+The statement follows the grammar of the GNU Modula-2 manual ("Interface to
+assembly language" and its EBNF):
+
+```
+AsmStatement := 'ASM' [ 'VOLATILE' ] '(' AsmOperands ')'
+AsmOperands  := string [ ':' AsmList [ ':' AsmList [ ':' TrashList ] ] ]
+AsmList      := [ AsmElement ] { ',' AsmElement }
+AsmElement   := [ '[' Ident ']' ] string '(' Expression ')'
+TrashList    := [ string ] { ',' string }
+```
+
+The lists are the outputs, the inputs and the clobbers of GCC's extended
+asm, and the statement lowers to the inline assembly C's `__asm__` lowers
+to, so the native back ends and the interpreter treat both alike. A template
+with no `:` is a basic asm, passed to the assembler without operand
+substitution. Constraints, the `%[name]` references to named operands and
+the clobber names follow C's rules for the target compiled for: an output,
+and an input whose constraint is memory only, is a variable designator; a
+register or immediate operand is a scalar (an ordinal, a real, a pointer, a
+procedure, a word or a set of at most 64 elements); a range-restricted
+immediate takes a constant in its range. `VOLATILE` is accepted, and as in C
+no asm statement is removed. Modula-2 strings have no escapes, so the
+instructions of a template are separated by `;`.
+
+```modula2
+PROCEDURE Add(a, b: LONGCARD): LONGCARD;
+VAR out: LONGCARD;
+BEGIN
+  ASM("addq %2, %0" : "=r" (out) : "0" (a), "r" (b));
+  RETURN out
+END Add;
+```
 
 ## Implemented Subset
 

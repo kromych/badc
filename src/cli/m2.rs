@@ -517,7 +517,13 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
     let impl_refs: Vec<&CompilationUnit> = (std_impls.iter())
         .chain(loaded.impls.iter().map(|u| &u.unit))
         .collect();
-    match analyze_modules_with_external(&def_refs, &impl_refs, main_unit, &loaded.external) {
+    match analyze_modules_with_external(
+        &def_refs,
+        &impl_refs,
+        main_unit,
+        &loaded.external,
+        cli.target,
+    ) {
         Ok(t) => t,
         Err(errs) => {
             let units: Vec<&LoadedUnit> = (loaded.main.iter())

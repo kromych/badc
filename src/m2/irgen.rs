@@ -18,8 +18,8 @@ use crate::c5::token::{Token, Ty};
 use super::dwarf::M2DwarfBuilder;
 use super::hir::{
     Callee, ExternPrim, OpenArraySource, OpenDimLen, ProcId, StaticLinkSource, TypedArg,
-    TypedBinaryOp, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind, TypedProc, TypedProgram,
-    TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp, UpvalueTarget,
+    TypedAsmArg, TypedBinaryOp, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind, TypedProc,
+    TypedProgram, TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp, UpvalueTarget,
 };
 use super::types::{IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, TypeTable};
 
@@ -1830,6 +1830,16 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             }
             TypedStmtKind::Seq(stmts) => {
                 self.emit_stmts(stmts);
+            }
+            TypedStmtKind::Asm { code, args } => {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(match a {
+                        TypedAsmArg::Address(lv) => self.emit_lvalue_addr(lv),
+                        TypedAsmArg::Value(e) => self.emit_expr(e),
+                    });
+                }
+                self.b.inline_asm(code.0.clone(), vals);
             }
         }
     }

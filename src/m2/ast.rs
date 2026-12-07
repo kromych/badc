@@ -396,6 +396,34 @@ pub enum StmtKind {
     Exit,
     Return(Option<ExprId>),
     Retry,
+    Asm(AsmStmt),
+}
+
+/// GNU Modula-2's `ASM [VOLATILE] "(" template [":" outputs [":" inputs
+/// [":" clobbers]]] ")"`; `basic` when no `:` follows the template.
+#[derive(Debug, Clone)]
+pub struct AsmStmt {
+    pub volatile: bool,
+    pub template: AsmString,
+    pub outputs: Vec<AsmElement>,
+    pub inputs: Vec<AsmElement>,
+    pub clobbers: Vec<AsmString>,
+    pub basic: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AsmString {
+    pub value: String,
+    pub span: Span,
+}
+
+/// An operand: `["[" name "]"] "constraint" "(" Expression ")"`.
+#[derive(Debug, Clone)]
+pub struct AsmElement {
+    pub name: Option<Ident>,
+    pub constraint: AsmString,
+    pub expr: ExprId,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

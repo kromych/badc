@@ -203,6 +203,24 @@ pub enum TypedStmtKind {
         len: TypedExpr,
     },
     Seq(Vec<TypedStmt>),
+    /// GNU Modula-2's ASM statement; `args` is parallel to the operands.
+    Asm {
+        code: AsmCode,
+        args: Vec<TypedAsmArg>,
+    },
+}
+
+/// An ASM statement's template, classified operands and clobbers, as
+/// `Inst::InlineAsm` takes them.
+#[derive(Debug, Clone)]
+pub struct AsmCode(pub(crate) Box<crate::c5::ir::AsmBlock>);
+
+/// An ASM operand: the address of an output or a memory operand, the value
+/// of any other input.
+#[derive(Debug, Clone)]
+pub enum TypedAsmArg {
+    Address(TypedLValue),
+    Value(TypedExpr),
 }
 
 #[derive(Debug, Clone)]

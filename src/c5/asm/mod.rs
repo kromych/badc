@@ -9,6 +9,7 @@
 //! surface, so callers name `crate::c5::asm::<item>` throughout.
 
 mod align;
+mod constraint;
 mod directive;
 mod expr;
 mod layout;
@@ -24,6 +25,7 @@ mod text;
 mod tests;
 
 pub(crate) use align::*;
+pub(crate) use constraint::*;
 pub(crate) use directive::*;
 pub(crate) use expr::*;
 pub(crate) use macros::*;

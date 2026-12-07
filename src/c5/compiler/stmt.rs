@@ -24,6 +24,7 @@
 use alloc::format;
 use alloc::vec::Vec;
 
+use super::super::asm;
 use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Tok, Token, Ty};
@@ -1884,10 +1885,7 @@ impl Compiler {
         let mut operand_names: alloc::vec::Vec<Option<alloc::string::String>> =
             alloc::vec::Vec::new();
         let mut operand_exprs: alloc::vec::Vec<super::super::ast::ExprId> = alloc::vec::Vec::new();
-        let mut clobber_regs: u32 = 0;
-        let mut clobber_fp_regs: u32 = 0;
-        let mut clobber_memory = false;
-        let mut clobbers_sp = false;
+        let mut clobbers = asm::AsmClobbers::default();
         let mut sp_outputs: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
         let sp = if self.target.is_aarch64() { 31 } else { 4 };
         let basic = self.lex.tk == ')';
@@ -1986,57 +1984,21 @@ impl Compiler {
             self.truncate_data(cstart);
             let cstr = core::str::from_utf8(&cbytes).unwrap_or("");
             if section >= 3 {
-                // A register after one `%` or `#`, or `cc` / `memory` after
-                // one `%`; `cc` needs nothing, no flags outlive the statement.
-                let (sigil, name) = match cstr.as_bytes().first() {
-                    Some(&c @ (b'%' | b'#')) => (Some(c), &cstr[1..]),
-                    _ => (None, cstr),
-                };
-                if name == "memory" && sigil != Some(b'#') {
-                    clobber_memory = true;
-                } else if name != "cc" || sigil == Some(b'#') {
-                    match super::super::codegen::clobber_registers(self.target, name) {
-                        Some((gpr, fpr)) => {
-                            clobbers_sp |= gpr & (1 << sp) != 0;
-                            clobber_regs |= gpr;
-                            clobber_fp_regs |= fpr;
-                        }
-                        None => {
-                            self.truncate_data(data_base);
-                            return Err(self.compile_err(
-                                Code::ASM_SYNTAX,
-                                alloc::format!(
-                                    "inline asm: unknown register name `{cstr}` in the clobber list"
-                                ),
-                            ));
-                        }
-                    }
+                if let Err(text) = clobbers.add(self.target, cstr) {
+                    self.truncate_data(data_base);
+                    return Err(self.compile_err(Code::ASM_SYNTAX, text));
                 }
                 continue;
             }
             let is_output = section == 1;
             let is_x86 = !self.target.is_aarch64();
-            let (constraint, is_rw) =
-                match Self::parse_asm_constraint(cstr, is_output, n_outputs, is_x86) {
-                    Some(c) => c,
-                    None => {
-                        self.truncate_data(data_base);
-                        let text = match matching_index(cstr) {
-                            Some(_) if !is_output => match n_outputs.checked_sub(1) {
-                                Some(last) => alloc::format!(
-                                    "inline asm: matching constraint `{cstr}` names no output: \
-                                     the last is {last}"
-                                ),
-                                None => alloc::format!(
-                                    "inline asm: matching constraint `{cstr}` in a statement \
-                                     with no outputs"
-                                ),
-                            },
-                            _ => alloc::format!("inline asm: unsupported constraint `{cstr}`"),
-                        };
-                        return Err(self.compile_err(Code::UNSUPPORTED, text));
-                    }
-                };
+            let Some((constraint, is_rw)) =
+                asm::parse_asm_constraint(cstr, is_output, n_outputs, is_x86)
+            else {
+                self.truncate_data(data_base);
+                let text = asm::asm_constraint_error(cstr, is_output, n_outputs);
+                return Err(self.compile_err(Code::UNSUPPORTED, text));
+            };
             if self.lex.tk != '(' {
                 self.truncate_data(data_base);
                 return Err(self.compile_err(
@@ -2051,21 +2013,7 @@ impl Compiler {
             // from `__builtin_frame_address(0)` afterwards.
             let bound_reg = self.asm_operand_bound_register()?;
             let decayed_array = self.parse_asm_operand_expr()?;
-            // A matching input takes the class of the output it names.
-            let class = match constraint {
-                AsmConstraint::Match(n) => operands
-                    .get(n as usize)
-                    .map_or(constraint, |o: &AsmOperand| o.constraint),
-                c => c,
-            };
-            // A SIMD (`w`/`x`) operand records its full size so the emitter
-            // can tell a 16-byte vector from a scalar double; other operands
-            // live in 8-byte registers and cap there.
-            let width = if matches!(class, AsmConstraint::Fp) {
-                self.size_of_type(self.ty).min(16) as u8
-            } else {
-                self.size_of_type(self.ty).min(8) as u8
-            };
+            let class = asm::asm_constraint_class(&operands, constraint);
             // A `__seg_gs` / `__seg_fs`-qualified operand object is reached
             // through a segment override. Read the segment off the operand's
             // element type now, before the address-of below retypes `self.ty`
@@ -2076,66 +2024,21 @@ impl Compiler {
                 _ => AsmSeg::None,
             };
             let volatile_object = super::types::is_volatile_object_ty(self.ty);
-            // A value wider than a general register needs a register pair,
-            // which no constraint here models; a single register would carry
-            // only part of the value. Memory, SIMD, and immediate operands
-            // have defined handling for wider values and stay accepted.
-            let op_size = self.size_of_type(self.ty);
-            if op_size > 8
-                && !matches!(
-                    class,
-                    AsmConstraint::Mem
-                        | AsmConstraint::MemBase
-                        | AsmConstraint::Fp
-                        | AsmConstraint::Imm
-                )
-            {
-                self.truncate_data(data_base);
-                return Err(self.compile_err(
-                    Code::ASM_SYNTAX,
-                    alloc::format!(
-                        "inline asm: {op_size}-byte operand for constraint `{cstr}` exceeds a \
-                     general register; use a memory operand or split the value"
-                    ),
-                ));
-            }
-            // An x86 `x` operand is a 16-byte vector, moved whole, or a
-            // `float` / `double` in the low lane, as the SysV ABI passes one;
-            // a matching input takes the class of the output it names.
-            // An AArch64 `w` operand is a scalar of up to 8 bytes, floating
-            // or integer, or an 8- or 16-byte vector.
-            let scalar_fp = matches!(class, AsmConstraint::Fp)
-                && !self.target.is_aarch64()
-                && super::types::is_floating_scalar(self.ty);
-            let scalar = super::types::is_floating_scalar(self.ty)
-                || super::types::is_integer_scalar_ty(self.ty)
-                || super::types::is_pointer_ty(self.ty);
-            if matches!(class, AsmConstraint::Fp)
-                && self.target.is_aarch64()
-                && !(scalar && op_size <= 8
-                    || super::types::is_vector_ty(&self.structs, self.ty)
-                        && matches!(op_size, 8 | 16))
-            {
-                self.truncate_data(data_base);
-                return Err(self.compile_err(
-                    Code::UNSUPPORTED,
-                    alloc::format!(
-                        "inline asm: a `{cstr}` operand is a scalar of up to 8 bytes or an 8- or \
-                         16-byte vector"
-                    ),
-                ));
-            }
-            if matches!(class, AsmConstraint::Fp)
-                && !self.target.is_aarch64()
-                && self.size_of_type(self.ty) != 16
-                && !scalar_fp
-            {
-                self.truncate_data(data_base);
-                return Err(self.compile_err(
-                    Code::UNSUPPORTED,
-                    "inline asm: an `x` operand is a 16-byte vector, a `float` or a `double`",
-                ));
-            }
+            let op_ty = asm::AsmOperandType {
+                size: self.size_of_type(self.ty) as u64,
+                floating: super::types::is_floating_scalar(self.ty),
+                scalar: super::types::is_floating_scalar(self.ty)
+                    || super::types::is_integer_scalar_ty(self.ty)
+                    || super::types::is_pointer_ty(self.ty),
+                vector: super::types::is_vector_ty(&self.structs, self.ty),
+            };
+            let (width, scalar_fp) = match asm::asm_operand_width(self.target, cstr, class, op_ty) {
+                Ok(w) => w,
+                Err((code, text)) => {
+                    self.truncate_data(data_base);
+                    return Err(self.compile_err(code, text));
+                }
+            };
             // A `register T v asm("reg")` variable used as a plain
             // register operand pins the operand to its named register --
             // the GNU-documented purpose of a local register variable.
@@ -2194,49 +2097,10 @@ impl Compiler {
                         .compile_err(Code::ASM_SYNTAX, "inline asm: operand expression expected"));
                 }
             };
-            // A range-restricted immediate constraint admits only an integer
-            // constant within its range. The
-            // constraint resolved to a pure immediate, so there is no
-            // register alternative to fall back on: a non-constant or
-            // out-of-range operand cannot be satisfied. The letters and their
-            // ranges are target-specific.
-            if matches!(constraint, AsmConstraint::Imm) {
-                let ibody = cstr.trim_start_matches(['=', '+', '&', '%']);
-                let letter = if is_x86 {
-                    Self::x86_imm_constraint_letter(ibody)
-                } else {
-                    Self::aarch64_imm_constraint_letter(ibody)
-                };
-                if let Some(letter) = letter {
-                    let v = self.expr_const_int(e);
-                    let accepts = |v| {
-                        if is_x86 {
-                            Self::x86_imm_constraint_accepts(letter, v)
-                        } else {
-                            Self::aarch64_imm_constraint_accepts(letter, v)
-                        }
-                    };
-                    if !v.is_some_and(accepts) {
-                        let range = if is_x86 {
-                            Self::x86_imm_constraint_range_text(letter)
-                        } else {
-                            Self::aarch64_imm_constraint_range_text(letter)
-                        };
-                        return Err(self.compile_err(
-                            Code::ASM_SYNTAX,
-                            match v {
-                                Some(v) => alloc::format!(
-                                    "inline asm: value {v} out of range for constraint \
-                                 `{letter}` (expected {range})"
-                                ),
-                                None => alloc::format!(
-                                    "inline asm: constraint `{letter}` requires an \
-                                 integer constant (expected {range})"
-                                ),
-                            },
-                        ));
-                    }
-                }
+            if matches!(constraint, AsmConstraint::Imm)
+                && let Err(text) = asm::check_asm_immediate(cstr, is_x86, self.expr_const_int(e))
+            {
+                return Err(self.compile_err(Code::ASM_SYNTAX, text));
             }
             // The AArch64 emitter reads an 8-byte `w` input as a value, as it
             // reads a double; an 8-byte vector passes its bits so.
@@ -2255,17 +2119,8 @@ impl Compiler {
             };
             operand_exprs.push(e);
             operand_names.push(op_name);
-            let early_clobber = cstr
-                .chars()
-                .take_while(|c| matches!(c, '=' | '+' | '&' | '%'))
-                .any(|c| c == '&');
-            // AArch64 `x` and `y` take v0-v15 and v0-v7; `w` beside them any.
-            let fp_limit = match constraint {
-                AsmConstraint::Fp if self.target.is_aarch64() && !cstr.contains('w') => {
-                    if cstr.contains('x') { 16 } else { 8 }
-                }
-                _ => 0,
-            };
+            let early_clobber = asm::asm_early_clobber(cstr);
+            let fp_limit = asm::asm_fp_limit(self.target, constraint, cstr);
             operands.push(AsmOperand {
                 constraint,
                 is_output: stores_back,
@@ -2299,18 +2154,12 @@ impl Compiler {
         // `ImmData`; truncating here would leave that reference dangling. Only
         // the error paths roll the data back.
 
-        self.check_fixed_outputs(&operands)?;
-        // Every register operand is preserved across the statement.
-        for (op, _) in operands.iter().zip(operand_exprs.iter()) {
-            // A `Bound` operand is deliberately excluded: preserving the
-            // register the asm was asked to see and affect would defeat
-            // the binding.
-            if let AsmConstraint::Fixed(r) | AsmConstraint::RegOrImm { reg: Some(r), .. } =
-                op.constraint
-            {
-                clobber_regs |= 1 << r;
-            }
+        if let Err(text) = asm::check_fixed_outputs(&operands) {
+            return Err(self.compile_err(Code::ASM_SYNTAX, text));
         }
+        let clobbers_sp = clobbers.regs & (1 << sp) != 0;
+        // Every register operand is preserved across the statement.
+        let clobber_regs = clobbers.regs | asm::fixed_operand_registers(&operands);
         let template = self.canonical_asm_template(
             template,
             &operand_names,
@@ -2321,8 +2170,8 @@ impl Compiler {
             template,
             operands,
             clobber_regs,
-            clobber_fp_regs,
-            clobber_memory,
+            clobber_fp_regs: clobbers.fp_regs,
+            clobber_memory: clobbers.memory,
             basic,
         };
         // A declared stack-pointer change is a warning, not an error.
@@ -2362,38 +2211,6 @@ impl Compiler {
         Ok(())
     }
 
-    /// Two outputs bound to one fixed register leave two values in it, which
-    /// is refused; an input and an output may share one as a tied pair.
-    fn check_fixed_outputs(
-        &self,
-        operands: &[super::super::ir::AsmOperand],
-    ) -> Result<(), C5Error> {
-        use super::super::ir::AsmConstraint;
-        // Operands pinned to one fixed register may share it: an input
-        // and an output form a tied pair (the register carries the input
-        // value in and the output value out, like a matching constraint).
-        // Two outputs cannot both leave a value in one register.
-        let fixed_reg = |op: &super::super::ir::AsmOperand| match op.constraint {
-            AsmConstraint::Fixed(r) | AsmConstraint::RegOrImm { reg: Some(r), .. } => Some(r),
-            _ => None,
-        };
-        for (i, a) in operands.iter().enumerate() {
-            let Some(r) = fixed_reg(a).filter(|_| a.is_output) else {
-                continue;
-            };
-            if operands[..i]
-                .iter()
-                .any(|b| b.is_output && fixed_reg(b) == Some(r))
-            {
-                return Err(self.compile_err(
-                    Code::ASM_SYNTAX,
-                    "inline asm: two outputs bound to one fixed register",
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// The asm template with its operand and label references in positional
     /// form. `goto` holds an `asm goto`'s label names and whether it has
     /// none.
@@ -2408,7 +2225,7 @@ impl Compiler {
         // to their positional `%N` / `%<modifier>N` forms while the names
         // are at hand, so the per-arch template parsers see one spelling.
         let template = if operand_names.iter().any(Option::is_some) {
-            match Self::rewrite_named_operand_refs(&template, operand_names) {
+            match asm::rewrite_named_operand_refs(&template, operand_names) {
                 Ok(t) => t,
                 Err(m) => return Err(self.compile_err(Code::ASM_SYNTAX, m)),
             }
@@ -2558,79 +2375,6 @@ impl Compiler {
         Ok(())
     }
 
-    /// Canonicalize named operand references: `%[name]` and
-    /// `%<modifier>[name]` (one modifier letter, e.g. `%c[x]` / `%w[x]`)
-    /// become `%N` / `%<modifier>N` with `N` the operand's position.
-    /// `%l[label]` is the `asm goto` label reference and is left for
-    /// [`Self::rewrite_goto_label_refs`]. Unknown names are rejected here,
-    /// where the source position is known.
-    fn rewrite_named_operand_refs(
-        template: &[u8],
-        names: &[Option<alloc::string::String>],
-    ) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
-        let mut out: alloc::vec::Vec<u8> = alloc::vec::Vec::with_capacity(template.len());
-        let mut i = 0usize;
-        while i < template.len() {
-            if template[i] != b'%' {
-                out.push(template[i]);
-                i += 1;
-                continue;
-            }
-            if template.get(i + 1) == Some(&b'%') {
-                out.extend_from_slice(&template[i..i + 2]);
-                i += 2;
-                continue;
-            }
-            // `%[name]` or `%<modifier>[name]`; `%l[` is a goto label.
-            let (modifier, bstart) = match template.get(i + 1) {
-                Some(&b'[') => (None, i + 2),
-                Some(&m)
-                    if m.is_ascii_alphabetic()
-                        && m != b'l'
-                        && template.get(i + 2) == Some(&b'[') =>
-                {
-                    (Some(m), i + 3)
-                }
-                _ => {
-                    out.push(template[i]);
-                    i += 1;
-                    continue;
-                }
-            };
-            let Some(len) = template[bstart..].iter().position(|&c| c == b']') else {
-                return Err(alloc::string::String::from(
-                    "inline asm: unterminated `%[` operand reference",
-                ));
-            };
-            let name = core::str::from_utf8(&template[bstart..bstart + len]).unwrap_or("");
-            let Some(n) = names.iter().position(|o| o.as_deref() == Some(name)) else {
-                return Err(alloc::format!("inline asm: `%[{name}]` names no operand"));
-            };
-            out.push(b'%');
-            if let Some(m) = modifier {
-                out.push(m);
-            }
-            out.extend_from_slice(alloc::format!("{n}").as_bytes());
-            i = bstart + len + 1;
-        }
-        Ok(out)
-    }
-
-    /// Classify an asm operand constraint string into an
-    /// [`ir::AsmConstraint`](crate::c5::ir::AsmConstraint) and whether it is a read-write (`+`)
-    /// output. `is_output` selects the output vs input grammar;
-    /// `n_outputs` is the count of outputs already parsed, so a digit
-    /// (matching) constraint resolves to an earlier output. `is_x86`
-    /// selects the target-specific letters: the flag-output form on
-    /// x86_64, `Q` on AArch64. Returns `None` for a constraint the
-    /// codegen does not model.
-    ///
-    /// A constraint naming several alternatives (`rm`, `=qm`, `ri`) is
-    /// satisfied by the register alternative whenever the constraint
-    /// admits one, in both input and output position: a register
-    /// operand is always a legal choice for such a constraint and needs
-    /// no addressing-mode analysis to place. Only a constraint with no
-    /// register alternative at all (`m`, `=m`) takes the memory path.
     /// The architectural register an asm operand binds to when the
     /// operand is exactly one identifier naming a storage-less
     /// `register T v asm("reg")` variable -- the stack or frame
@@ -2681,278 +2425,6 @@ impl Compiler {
             _ => return Ok(None),
         };
         Ok(super::super::codegen::x86_64::asm::reg_by_name(name).map(|(r, _)| r))
-    }
-
-    /// The x86 range-restricted immediate constraint letters (GCC "Machine
-    /// Constraints", i386 family). Each admits only an integer constant in
-    /// the stated range; `text` is the range as it appears in a diagnostic.
-    /// `L` admits a three-value set rather than an interval, so it carries
-    /// no bounds and is tested against [`Self::X86_IMM_L_VALUES`]. The band
-    /// `I`..`P` is reserved for machine-dependent immediates; x86 leaves
-    /// `P` undefined, so it stays unrecognized here.
-    const X86_IMM_CONSTRAINTS: &'static [(char, i64, i64, &'static str)] = &[
-        // 32-bit shift counts.
-        ('I', 0, 31, "0..31"),
-        // 64-bit shift counts.
-        ('J', 0, 63, "0..63"),
-        // A signed 8-bit value.
-        ('K', -128, 127, "-128..127"),
-        // `lea` scale-factor shift counts.
-        ('M', 0, 3, "0..3"),
-        // An unsigned 8-bit value (`in` / `out` port numbers).
-        ('N', 0, 255, "0..255"),
-        // 128-bit shift counts.
-        ('O', 0, 127, "0..127"),
-    ];
-
-    /// The values the x86 `L` constraint admits: the and-masks that turn
-    /// a masking `and` into a zero-extending move.
-    const X86_IMM_L_VALUES: [i64; 3] = [0xFF, 0xFFFF, 0xFFFF_FFFF];
-
-    /// The x86 range-restricted immediate letter `body` selects, if any.
-    /// Only meaningful once the constraint has resolved to a pure
-    /// immediate: a register or memory alternative alongside the letter
-    /// (`"Ir"`) lets the operand be loaded, which lifts the restriction.
-    fn x86_imm_constraint_letter(body: &str) -> Option<char> {
-        body.chars()
-            .find(|&c| c == 'L' || Self::X86_IMM_CONSTRAINTS.iter().any(|&(l, ..)| l == c))
-    }
-
-    /// True when the constant `v` takes the immediate arm `letter` of an
-    /// x86 register-or-immediate constraint: `i` / `n` admit any constant,
-    /// a range letter its range.
-    pub(crate) fn x86_imm_alternative_accepts(letter: char, v: i64) -> bool {
-        matches!(letter, 'i' | 'n') || Self::x86_imm_constraint_accepts(letter, v)
-    }
-
-    /// True when `v` satisfies the x86 immediate constraint `letter`.
-    pub(crate) fn x86_imm_constraint_accepts(letter: char, v: i64) -> bool {
-        if letter == 'L' {
-            return Self::X86_IMM_L_VALUES.contains(&v);
-        }
-        Self::X86_IMM_CONSTRAINTS
-            .iter()
-            .find(|&&(l, ..)| l == letter)
-            .is_some_and(|&(_, lo, hi, _)| (lo..=hi).contains(&v))
-    }
-
-    /// The admissible values of the x86 immediate constraint `letter`,
-    /// spelled for a diagnostic.
-    fn x86_imm_constraint_range_text(letter: char) -> &'static str {
-        if letter == 'L' {
-            return "0xff, 0xffff or 0xffffffff";
-        }
-        Self::X86_IMM_CONSTRAINTS
-            .iter()
-            .find(|&&(l, ..)| l == letter)
-            .map_or("", |&(.., text)| text)
-    }
-
-    /// The AArch64 range-restricted immediate letter `body` selects, if any
-    /// (I, J, K, L, M, N). Only meaningful once the
-    /// constraint has resolved to a pure immediate: a register or memory
-    /// alternative alongside the letter (`"rI"`) lets the operand be loaded,
-    /// which lifts the restriction. A multi-letter `U` / `D` / `v` class
-    /// (`UsM`, `vsN`, `DL`) embeds these letters without being an immediate,
-    /// so such bodies are excluded.
-    fn aarch64_imm_constraint_letter(body: &str) -> Option<char> {
-        if body.contains(['U', 'D', 'v']) {
-            return None;
-        }
-        body.chars()
-            .find(|c| matches!(c, 'I' | 'J' | 'K' | 'L' | 'M' | 'N'))
-    }
-
-    /// A 12-bit unsigned `add` / `sub` operand: the value fits the low 12
-    /// bits, or the next 12 bits with a left shift of 12.
-    fn aarch64_uimm12_shift(x: u64) -> bool {
-        (x & !0xFFF) == 0 || (x & !0xFF_F000) == 0
-    }
-
-    /// A single-`movz` immediate: one non-zero 16-bit lane, the lane count
-    /// being 2 for a 32-bit and 4 for a 64-bit move.
-    fn aarch64_movz_imm(x: u64, is64: bool) -> bool {
-        let lanes: u32 = if is64 { 4 } else { 2 };
-        (0..lanes).any(|i| (x & !(0xFFFFu64 << (16 * i))) == 0)
-    }
-
-    /// A single-instruction `mov` immediate: `movz`, `movn` (the complement
-    /// as a `movz`), or a logical bitmask (`orr` with the zero register).
-    fn aarch64_mov_imm(x: u64, is64: bool) -> bool {
-        let mask = if is64 { u64::MAX } else { 0xFFFF_FFFF };
-        Self::aarch64_movz_imm(x, is64)
-            || Self::aarch64_movz_imm(!x & mask, is64)
-            || super::super::codegen::aarch64::encode::encode_logical_imm(x, is64).is_some()
-    }
-
-    /// The AArch64 counterpart of [`Self::x86_imm_alternative_accepts`].
-    pub(crate) fn aarch64_imm_alternative_accepts(letter: char, v: i64) -> bool {
-        matches!(letter, 'i' | 'n') || Self::aarch64_imm_constraint_accepts(letter, v)
-    }
-
-    /// True when `v` satisfies the AArch64 immediate constraint `letter`
-    /// (GCC machine constraints; validated against gcc 16 and clang 22).
-    pub(crate) fn aarch64_imm_constraint_accepts(letter: char, v: i64) -> bool {
-        use super::super::codegen::aarch64::encode::encode_logical_imm;
-        let u = v as u64;
-        match letter {
-            'I' => Self::aarch64_uimm12_shift(u),
-            'J' => Self::aarch64_uimm12_shift(u.wrapping_neg()),
-            'K' => encode_logical_imm(u & 0xFFFF_FFFF, false).is_some(),
-            'L' => encode_logical_imm(u, true).is_some(),
-            'M' => Self::aarch64_mov_imm(u & 0xFFFF_FFFF, false),
-            'N' => Self::aarch64_mov_imm(u, true),
-            _ => false,
-        }
-    }
-
-    /// The admissible values of the AArch64 immediate constraint `letter`,
-    /// spelled for a diagnostic.
-    fn aarch64_imm_constraint_range_text(letter: char) -> &'static str {
-        match letter {
-            'I' => "a 12-bit unsigned value, optionally shifted left by 12 (add/sub)",
-            'J' => "the negation of an `I` value (sub)",
-            'K' => "a 32-bit logical-instruction bitmask",
-            'L' => "a 64-bit logical-instruction bitmask",
-            'M' => "a 32-bit move immediate",
-            'N' => "a 64-bit move immediate",
-            _ => "",
-        }
-    }
-
-    pub(crate) fn parse_asm_constraint(
-        cstr: &str,
-        is_output: bool,
-        n_outputs: usize,
-        is_x86: bool,
-    ) -> Option<(super::super::ir::AsmConstraint, bool)> {
-        use super::super::ir::AsmConstraint;
-        let is_rw = cstr.starts_with('+');
-        let body = cstr.trim_start_matches(['=', '+', '&', '%']);
-        // Flag output (`=@cc<cond>`): the block's condition flags are the
-        // operand. Outputs only, and x86_64 only -- the condition names and
-        // the `setcc` materialization are that target's.
-        if let Some(cond) = body.strip_prefix("@cc") {
-            // Write-only: the flags are produced by the template, so there is
-            // no prior value to load, and `+` has no meaning here.
-            if !is_output || !is_x86 || is_rw {
-                return None;
-            }
-            let cc = super::super::codegen::x86_64::asm::flag_cond_code(cond)?;
-            return Some((AsmConstraint::Flags(cc), is_rw));
-        }
-        // No other `@` form is modeled; without this the letters after it
-        // would be read as ordinary class letters.
-        if body.contains('@') {
-            return None;
-        }
-        // AArch64 `Q`: a base-register-only memory operand. `Qo` / `Qm`
-        // broaden it with the offsettable / any-memory classes; the operand's
-        // address is captured into the base register and rendered `[xN]` for
-        // every form, so all map alike. The x86 `Q` (the legacy high-byte
-        // register class) is not modeled.
-        if !is_x86 && body.contains('Q') && body.bytes().all(|c| matches!(c, b'Q' | b'o' | b'm')) {
-            return Some((AsmConstraint::MemBase, is_rw));
-        }
-        // `p`: an address operand. The operand expression is a valid address
-        // taken by value into a general register, so unlike `m` it accepts any
-        // pointer-valued rvalue and forces no addressing mode. The `%a`
-        // modifier renders that register as an address reference. Matched
-        // exactly: the aarch64 `U`-prefixed memory classes spell their own
-        // multi-letter names and must keep reaching the `m` path below.
-        if body == "p" {
-            return Some((AsmConstraint::Reg, is_rw));
-        }
-        // x86 `A`. On i386 this names the `edx:eax` pair; on x86-64 it is the
-        // `a` or `d` register (a value wider than a register has no pair form
-        // here and is rejected at the operand). It allocates `rax`, which
-        // `Fixed(0)` spells.
-        if is_x86 && body == "A" {
-            return Some((AsmConstraint::Fixed(0), is_rw));
-        }
-        // A matching constraint ties an input to an earlier output.
-        if let Some(idx) = matching_index(body) {
-            return (idx < n_outputs)
-                .then(|| u8::try_from(idx).ok())
-                .flatten()
-                .map(|idx| (AsmConstraint::Match(idx), is_rw));
-        }
-        // Fixed-register class letters.
-        let fixed = |c: char| -> Option<u8> {
-            Some(match c {
-                'a' => 0,
-                'b' => 3,
-                'c' => 1,
-                'd' => 2,
-                'S' => 6,
-                'D' => 7,
-                _ => return None,
-            })
-        };
-        // `i` / `n` (and the immediate arm of `g`) take any integer
-        // constant; the range-restricted letters additionally bound its
-        // value, which the operand site checks once the constant is in
-        // hand. The letters are target-specific: x86 and aarch64 each give
-        // `I`..`N` their own ranges.
-        let imm_letter = if body.contains(['i', 'n', 'g']) {
-            Some('i')
-        } else if is_x86 {
-            Self::x86_imm_constraint_letter(body)
-        } else {
-            Self::aarch64_imm_constraint_letter(body)
-        };
-        let has_imm = imm_letter.is_some();
-        // A memory-only constraint (`m`, `=m`, `+m`): the operand is accessed
-        // through a memory reference. `g` / `rm` also permit memory but prefer
-        // a register, which the register path below handles.
-        if body.contains('m')
-            && !body.contains(['r', 'q', 'g'])
-            && !has_imm
-            && !body
-                .chars()
-                .any(|c| matches!(c, 'a' | 'b' | 'c' | 'd' | 'S' | 'D'))
-        {
-            return Some((AsmConstraint::Mem, is_rw));
-        }
-        // A general-register alternative subsumes any specific-register or
-        // FP letter alongside it: `"rax"` is the multi-alternative r|a|x,
-        // not a register name, and any GP register may satisfy it.
-        let has_general = body.contains(['r', 'q', 'g']);
-        let has_reg = has_general || body.contains('m');
-        // A specific-register letter (possibly combined with `i` as in
-        // `ci`: the value takes that register, or an immediate). Only an
-        // input can be an immediate.
-        if !has_general && let Some(reg) = body.chars().find_map(fixed) {
-            if let Some(imm) = imm_letter.filter(|_| !is_output) {
-                return Some((
-                    AsmConstraint::RegOrImm {
-                        reg: Some(reg),
-                        imm,
-                    },
-                    is_rw,
-                ));
-            }
-            return Some((AsmConstraint::Fixed(reg), is_rw));
-        }
-        // A SIMD/FP-register value: AArch64 `w`, `x` (v0-v15) or `y` (v0-v7),
-        // or x86 `x` (an XMM register). None collides with the register,
-        // immediate and memory classes handled above; the backend emitter
-        // reads the constraint to pick the v-register or xmm file.
-        if !has_general
-            && (body.contains('w') || body.contains('x') || (!is_x86 && body.contains('y')))
-        {
-            return Some((AsmConstraint::Fp, is_rw));
-        }
-        if has_reg {
-            if let Some(imm) = imm_letter.filter(|_| has_general && !is_output) {
-                return Some((AsmConstraint::RegOrImm { reg: None, imm }, is_rw));
-            }
-            return Some((AsmConstraint::Reg, is_rw));
-        }
-        if has_imm && !is_output {
-            return Some((AsmConstraint::Imm, is_rw));
-        }
-        None
     }
 
     /// Check the token at `pos` in an asm operand list; return the next position.
@@ -4091,15 +3563,4 @@ enum AsmListPos {
     SectionStart,
     AfterOperand,
     AfterComma,
-}
-
-/// The output a matching constraint names: the decimal number its digits
-/// spell, all of them.
-fn matching_index(body: &str) -> Option<usize> {
-    let start = body.find(|c: char| c.is_ascii_digit())?;
-    let digits = &body[start..];
-    let end = digits
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(digits.len());
-    Some(digits[..end].parse().unwrap_or(usize::MAX))
 }

@@ -14,12 +14,16 @@ use super::diag::{ErrorKind, ParseError};
 use super::hir::{
     ByteHighInfo, Callee, ConstVal, ExternPrim, GlobalId, GlobalVar, LocalId, LocalVar,
     OpenArraySource, OpenDimLen, ParamId, ParamVar, ProcId, StaticLinkSource, TypedArg,
-    TypedBinaryOp, TypedCaseBranch, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind,
-    TypedProc, TypedProgram, TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp, UpvalueTarget,
+    TypedAsmArg, TypedBinaryOp, TypedCaseBranch, TypedExpr, TypedExprKind, TypedLValue,
+    TypedLValueKind, TypedProc, TypedProgram, TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp,
+    UpvalueTarget,
 };
 use super::span::{LineMap, Span};
 use super::stdlib::STDLIB_UNIT;
 use super::token::Dialect;
+use crate::c5::Target;
+
+mod asm;
 use super::types::{
     IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, RecordField, TypeTable,
 };
@@ -224,21 +228,25 @@ enum DefBindingMode {
     ExternM2,
 }
 
+/// [`analyze_modules_with_external`] for the host target.
 pub fn analyze_modules_opt(
     defs: &[&CompilationUnit],
     impls: &[&CompilationUnit],
     main: Option<&CompilationUnit>,
 ) -> Result<TypedProgram, Vec<ParseError>> {
-    analyze_modules_with_external(defs, impls, main, &BTreeSet::new())
+    analyze_modules_with_external(defs, impls, main, &BTreeSet::new(), Target::host())
 }
 
+/// Analyze the units for `target`, whose registers an ASM statement names.
 pub fn analyze_modules_with_external(
     defs: &[&CompilationUnit],
     impls: &[&CompilationUnit],
     main: Option<&CompilationUnit>,
     external_m2_mods: &BTreeSet<String>,
+    target: Target,
 ) -> Result<TypedProgram, Vec<ParseError>> {
     let mut sema = Sema::new();
+    sema.target = target;
     sema.dialect = (main.into_iter().chain(impls.iter().copied()))
         .chain(defs.iter().copied())
         .find(|u| u.span.unit != STDLIB_UNIT)
@@ -378,6 +386,8 @@ struct Sema {
     /// The compilation's dialect: that of the units given, whose rules
     /// apply to the bundled library modules a program imports too.
     dialect: Dialect,
+    /// The target an ASM statement's constraints and clobbers name.
+    target: Target,
 }
 
 impl Sema {
@@ -483,6 +493,7 @@ impl Sema {
             deferred_ptr_targets: Vec::new(),
             layout_done: BTreeSet::new(),
             dialect: Dialect::default(),
+            target: Target::host(),
         }
     }
 
@@ -4602,6 +4613,7 @@ impl Sema {
                     }
                 }
             }
+            StmtKind::Asm(asm) => self.check_asm_stmt(unit, asm, stmt.span)?,
             StmtKind::Retry => {
                 let in_except = self.proc_stack.last().is_some_and(|c| c.in_except);
                 if !in_except {
@@ -9338,6 +9350,14 @@ fn collect_direct_callees_stmts(stmts: &[TypedStmt], out: &mut Vec<ProcId>) {
             }
             TypedStmtKind::Seq(stmts) => {
                 collect_direct_callees_stmts(stmts, out);
+            }
+            TypedStmtKind::Asm { args, .. } => {
+                for a in args {
+                    match a {
+                        TypedAsmArg::Address(lv) => collect_direct_callees_lval(lv, out),
+                        TypedAsmArg::Value(e) => collect_direct_callees_expr(e, out),
+                    }
+                }
             }
             TypedStmtKind::Exit
             | TypedStmtKind::Retry

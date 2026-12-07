@@ -26,12 +26,12 @@ use alloc::vec::Vec;
 use crate::c5::{Program, Target};
 
 pub use ast::{
-    AstArena, BinaryOp, BlockBody, CaseBranch, CaseLabel, CompilationUnit, ConstDecl,
-    ConstructorElement, Decl, DeclId, DeclKind, DefinitionModule, Designator, ElsifBranch, Export,
-    Expr, ExprId, ExprKind, FieldList, FormalType, Ident, Import, LocalModule, ModuleBlock,
-    ModuleUnit, ParamSection, ProcBlock, ProcBody, ProcDecl, ProcHeading, ProcTypeParam, QualIdent,
-    Selector, Stmt, StmtId, StmtKind, Type, TypeDecl, TypeId, TypeKind, UnaryOp, UnitKind, VarDecl,
-    VarSpec, Variant,
+    AsmElement, AsmStmt, AsmString, AstArena, BinaryOp, BlockBody, CaseBranch, CaseLabel,
+    CompilationUnit, ConstDecl, ConstructorElement, Decl, DeclId, DeclKind, DefinitionModule,
+    Designator, ElsifBranch, Export, Expr, ExprId, ExprKind, FieldList, FormalType, Ident, Import,
+    LocalModule, ModuleBlock, ModuleUnit, ParamSection, ProcBlock, ProcBody, ProcDecl, ProcHeading,
+    ProcTypeParam, QualIdent, Selector, Stmt, StmtId, StmtKind, Type, TypeDecl, TypeId, TypeKind,
+    UnaryOp, UnitKind, VarDecl, VarSpec, Variant,
 };
 pub use diag::{ErrorKind, ParseError, to_c5_error};
 pub use dump::dump_ast;
@@ -180,7 +180,9 @@ pub fn compile_parsed_modules(
     for u in impl_units {
         impl_refs.push(u);
     }
-    let typed = analyze_modules_opt(&def_refs, &impl_refs, main_unit)?;
+    let external = alloc::collections::BTreeSet::new();
+    let typed =
+        analyze_modules_with_external(&def_refs, &impl_refs, main_unit, &external, options.target)?;
     let units = def_refs.iter().chain(&impl_refs).copied();
     let default_libs = link_pragmas(units.chain(main_unit))?;
     let mut program = lower_to_program_named(

@@ -5027,3 +5027,111 @@ END Main.
     let c = offset("c");
     assert_eq!((offset("flag") - c, offset("n") - c), (1, 4));
 }
+
+/// A program exercising GNU Modula-2's ASM statement in `x86` or AArch64
+/// form: an output tied to an input by a matching constraint, a named
+/// read-write operand and, with `imm_and_memory`, an immediate and a memory
+/// input. Its exit status is 42.
+#[cfg(feature = "inline-asm")]
+fn asm_operands_program(x86: bool, imm_and_memory: bool) -> alloc::string::String {
+    let (add, twice, bump, load) = if x86 {
+        (
+            r#"ASM("addq %2, %0" : "=r" (out) : "0" (a), "r" (b))"#,
+            r#"ASM VOLATILE("addq %[x], %[x]" : [x] "+r" (v) : : "cc")"#,
+            r#"ASM("addq %2, %0" : "=r" (out) : "0" (a), "i" (2))"#,
+            r#"ASM("movq %1, %0" : "=r" (out) : "m" (g))"#,
+        )
+    } else {
+        (
+            r#"ASM("add %0, %1, %2" : "=r" (out) : "r" (a), "r" (b))"#,
+            r#"ASM VOLATILE("add %[x], %[x], %[x]" : [x] "+r" (v) : : "cc")"#,
+            r#"ASM("add %0, %1, %2" : "=r" (out) : "r" (a), "i" (2))"#,
+            r#"ASM("ldr %0, %1" : "=r" (out) : "m" (g))"#,
+        )
+    };
+    let tail = if imm_and_memory {
+        "HALT(VAL(INTEGER, Add(n, Bump(Load() + 15))))"
+    } else {
+        "HALT(VAL(INTEGER, Add(n, 22)))"
+    };
+    alloc::format!(
+        "MODULE AsmOps;\nVAR g, n: LONGCARD;\n\
+         PROCEDURE Add(a, b: LONGCARD): LONGCARD;\nVAR out: LONGCARD;\n\
+         BEGIN {add}; RETURN out END Add;\n\
+         PROCEDURE Twice(VAR v: LONGCARD);\nBEGIN {twice} END Twice;\n\
+         PROCEDURE Bump(a: LONGCARD): LONGCARD;\nVAR out: LONGCARD;\n\
+         BEGIN {bump}; RETURN out END Bump;\n\
+         PROCEDURE Load(): LONGCARD;\nVAR out: LONGCARD;\n\
+         BEGIN {load}; RETURN out END Load;\n\
+         BEGIN\n  g := 5; n := 10; Twice(n);\n  {tail}\nEND AsmOps.\n"
+    )
+}
+
+/// GNU Modula-2's ASM statement lowers to the inline assembly C's asm
+/// statement lowers to: the interpreter runs either target's template, and
+/// the host's runs natively, an immediate and a memory operand included.
+#[cfg(feature = "inline-asm")]
+#[test]
+fn exec_gm2_asm_statement_binds_its_operands() {
+    use crate::c5::Target;
+    for (target, x86) in [(Target::LinuxX64, true), (Target::LinuxAarch64, false)] {
+        let opts = CompileOptions::for_target(target).with_dialect(Dialect::Gm2Iso);
+        let prog = compile_with_options(&asm_operands_program(x86, false), opts)
+            .unwrap_or_else(|e| panic!("{target:?}: {e:?}"));
+        let status = Vm::new(prog)
+            .run()
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        assert_eq!(status, 42, "{target:?}");
+    }
+    let x86 = cfg!(target_arch = "x86_64");
+    run_all_backends_in(Dialect::Gm2Iso, &asm_operands_program(x86, false), 42);
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Iso);
+    let prog = compile_with_options(&asm_operands_program(x86, true), opts).expect("compiles");
+    assert_eq!(jit_run(&prog, &[]).expect("JIT"), 42);
+}
+
+/// Each target's code holds the ASM statement's instruction with its
+/// operands bound to registers, and the memory operand addressed through
+/// one.
+#[cfg(all(feature = "inline-asm", feature = "listing"))]
+#[test]
+fn gm2_asm_statement_emits_its_instruction_with_bound_operands() {
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_reporting};
+    let x86_reg = |s: &str| s.starts_with("%r") && s.len() <= 4;
+    let a64_reg = |s: &str| s.starts_with('x') && s[1..].parse::<u8>().is_ok();
+    for (target, x86) in [(Target::LinuxX64, true), (Target::LinuxAarch64, false)] {
+        let opts = CompileOptions::for_target(target).with_dialect(Dialect::Gm2Iso);
+        let prog = compile_with_options(&asm_operands_program(x86, true), opts).expect("compiles");
+        let native = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            listing: true,
+            ..NativeOptions::new()
+        };
+        let out = emit_native_reporting(prog, target, native, None).expect("emits");
+        let insns: alloc::vec::Vec<(&str, alloc::vec::Vec<&str>)> = (out.listing.lines())
+            .filter_map(|l| {
+                let (head, ops) = l.split_once('\t')?;
+                Some((head.split_whitespace().last()?, ops.split(", ").collect()))
+            })
+            .collect();
+        let has =
+            |m: &str, f: &dyn Fn(&[&str]) -> bool| insns.iter().any(|(mn, ops)| *mn == m && f(ops));
+        if x86 {
+            assert!(has("addq", &|o| o.len() == 2 && o.iter().all(|r| x86_reg(r))));
+            assert!(has("addq", &|o| o.len() == 2
+                && o[0] == "$0x2"
+                && x86_reg(o[1])));
+            assert!(has("movq", &|o| o.len() == 2
+                && o[0].starts_with("(%r")
+                && x86_reg(o[1])));
+        } else {
+            assert!(has("add", &|o| o.len() == 3 && o.iter().all(|r| a64_reg(r))));
+            assert!(has("add", &|o| o.len() == 3
+                && o[2] == "#0x2"
+                && a64_reg(o[1])));
+            assert!(has("ldr", &|o| o.len() == 2
+                && a64_reg(o[0])
+                && o[1].starts_with("[x")));
+        }
+    }
+}

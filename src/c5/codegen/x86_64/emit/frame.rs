@@ -772,7 +772,7 @@ pub(super) fn bound_shape(
             C::Imm => {}
             C::RegOrImm { reg: None, imm }
                 if asm_operand_const_at(func, args, i)
-                    .is_some_and(|v| crate::Compiler::x86_imm_alternative_accepts(imm, v)) => {}
+                    .is_some_and(|v| crate::c5::asm::x86_imm_alternative_accepts(imm, v)) => {}
             C::Reg | C::RegOrImm { reg: None, .. } if op.width <= 8 => shape.gp_in += 1,
             C::Fp if op.value && op.width == 16 && !op.static_arg => shape.fp_in += 1,
             _ => return None,
@@ -915,7 +915,7 @@ pub(super) fn plan_bound_operands(
     let imm = |i: usize| match asm.operands[i].constraint {
         C::Imm => true,
         C::RegOrImm { reg: None, imm } => asm_operand_const_at(func, args, i)
-            .is_some_and(|v| crate::Compiler::x86_imm_alternative_accepts(imm, v)),
+            .is_some_and(|v| crate::c5::asm::x86_imm_alternative_accepts(imm, v)),
         _ => false,
     };
     let inputs: alloc::vec::Vec<usize> = (0..n)

@@ -2254,7 +2254,7 @@ pub(crate) fn assign_operand_regs(
     // A register-or-immediate operand is the immediate when its value is a
     // constant the immediate class admits, and takes no register then.
     let takes_imm = |i: usize, imm: char| {
-        const_of(i).is_some_and(|v| crate::Compiler::aarch64_imm_alternative_accepts(imm, v))
+        const_of(i).is_some_and(|v| crate::c5::asm::aarch64_imm_alternative_accepts(imm, v))
     };
     // Fixed constraints (register-asm variables) own their register;
     // assign them before the clobber marks, whose bits include the

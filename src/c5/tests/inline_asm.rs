@@ -102,13 +102,13 @@ fn a_basic_asm_template_is_not_substituted() {
 }
 
 fn out(cstr: &str) -> Option<(AsmConstraint, bool)> {
-    crate::Compiler::parse_asm_constraint(cstr, true, 0, true)
+    crate::c5::asm::parse_asm_constraint(cstr, true, 0, true)
 }
 
 /// Classify an input constraint for an x86_64 target. One output is
 /// already parsed, so `"0"` resolves.
 fn inp(cstr: &str) -> Option<(AsmConstraint, bool)> {
-    crate::Compiler::parse_asm_constraint(cstr, false, 1, true)
+    crate::c5::asm::parse_asm_constraint(cstr, false, 1, true)
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn memory_only_constraint_stays_memory() {
 /// to output 10 of 11, and an index past the last output is diagnosed.
 #[test]
 fn a_matching_constraint_is_its_whole_number() {
-    let input = |c: &str| crate::Compiler::parse_asm_constraint(c, false, 11, true);
+    let input = |c: &str| crate::c5::asm::parse_asm_constraint(c, false, 11, true);
     assert_eq!(input("10"), Some((AsmConstraint::Match(10), false)));
     assert_eq!(input("1"), Some((AsmConstraint::Match(1), false)));
     assert_eq!(input("11"), None);
@@ -415,7 +415,7 @@ fn flag_output_is_rejected_where_it_has_no_meaning() {
     // AArch64 spells its conditions differently and has no `setcc`
     // materialization here, so the form is not accepted for it.
     assert_eq!(
-        crate::Compiler::parse_asm_constraint("=@ccc", true, 0, false),
+        crate::c5::asm::parse_asm_constraint("=@ccc", true, 0, false),
         None
     );
 }
@@ -576,7 +576,7 @@ fn address_constraint_takes_a_register() {
     // either target; unlike `m` it forces no addressing mode.
     for is_x86 in [true, false] {
         assert_eq!(
-            crate::Compiler::parse_asm_constraint("p", false, 0, is_x86).map(|(k, _)| k),
+            crate::c5::asm::parse_asm_constraint("p", false, 0, is_x86).map(|(k, _)| k),
             Some(AsmConstraint::Reg),
             "is_x86={is_x86}"
         );
@@ -584,7 +584,7 @@ fn address_constraint_takes_a_register() {
     // The aarch64 `U`-prefixed memory classes spell their own multi-letter
     // names and keep reaching the memory path.
     assert_eq!(
-        crate::Compiler::parse_asm_constraint("Ump", false, 0, false).map(|(k, _)| k),
+        crate::c5::asm::parse_asm_constraint("Ump", false, 0, false).map(|(k, _)| k),
         Some(AsmConstraint::Mem),
     );
 }
@@ -597,7 +597,7 @@ fn aarch64_q_memory_constraint_covers_the_offsettable_forms() {
     // classify as the base-register memory operand.
     for c in ["Q", "Qo", "Qm", "=Q", "+Qo"] {
         assert_eq!(
-            crate::Compiler::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k),
+            crate::c5::asm::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k),
             Some(AsmConstraint::MemBase),
             "`{c}` on aarch64"
         );
@@ -605,7 +605,7 @@ fn aarch64_q_memory_constraint_covers_the_offsettable_forms() {
     // The x86 `Q` is the legacy high-byte register class, not memory; the
     // `Qo` spelling has no x86 meaning and stays unrecognized.
     assert_eq!(
-        crate::Compiler::parse_asm_constraint("Qo", false, 0, true).map(|(k, _)| k),
+        crate::c5::asm::parse_asm_constraint("Qo", false, 0, true).map(|(k, _)| k),
         None,
     );
 }
@@ -975,13 +975,13 @@ fn x86_range_immediate_constraints_are_immediates() {
     // is not modeled on aarch64, so it stays unrecognized there.
     for c in ["I", "J", "K", "L", "M", "N"] {
         assert_eq!(
-            crate::Compiler::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k),
+            crate::c5::asm::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k),
             Some(AsmConstraint::Imm),
             "`{c}` should be an aarch64 immediate"
         );
     }
     assert_eq!(
-        crate::Compiler::parse_asm_constraint("O", false, 0, false).map(|(k, _)| k),
+        crate::c5::asm::parse_asm_constraint("O", false, 0, false).map(|(k, _)| k),
         None,
         "`O` is not modeled on aarch64"
     );
@@ -1015,13 +1015,13 @@ fn x86_immediate_constraint_ranges() {
     for &(letter, accept, reject) in cases {
         for &v in accept {
             assert!(
-                crate::Compiler::x86_imm_constraint_accepts(letter, v),
+                crate::c5::asm::x86_imm_constraint_accepts(letter, v),
                 "`{letter}` should accept {v}"
             );
         }
         for &v in reject {
             assert!(
-                !crate::Compiler::x86_imm_constraint_accepts(letter, v),
+                !crate::c5::asm::x86_imm_constraint_accepts(letter, v),
                 "`{letter}` should reject {v}"
             );
         }
@@ -1407,7 +1407,7 @@ fn x86_register_or_immediate_operand_folds_an_inlined_constant() {
 
 #[test]
 fn aarch64_immediate_constraints_classify_and_combine() {
-    let a64 = |c: &str| crate::Compiler::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k);
+    let a64 = |c: &str| crate::c5::asm::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k);
     // Bare I..N are pure immediates; the value restriction is applied at the
     // operand, where the constant is known.
     for c in ["I", "J", "K", "L", "M", "N"] {
@@ -1487,13 +1487,13 @@ fn aarch64_immediate_constraint_ranges() {
     for &(letter, accept, reject) in cases {
         for &v in accept {
             assert!(
-                crate::Compiler::aarch64_imm_constraint_accepts(letter, v),
+                crate::c5::asm::aarch64_imm_constraint_accepts(letter, v),
                 "`{letter}` should accept {v:#x}"
             );
         }
         for &v in reject {
             assert!(
-                !crate::Compiler::aarch64_imm_constraint_accepts(letter, v),
+                !crate::c5::asm::aarch64_imm_constraint_accepts(letter, v),
                 "`{letter}` should reject {v:#x}"
             );
         }

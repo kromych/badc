@@ -1,1 +1,1 @@
-{"name": "Inline Assembly (x86-64 / AArch64)", "mode": "run", "flags": "-O -Wall", "order": 36}
+{"name": "Inline Assembly (x86-64 / AArch64)", "mode": "run", "flags": "-O -Wall --m2-dialect=gm2-iso", "order": 36}

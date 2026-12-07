@@ -838,7 +838,7 @@ pub(crate) fn asm_binds_directly(
             C::RegOrImm { reg: None, imm }
                 if arg
                     .and_then(|a| crate::c5::asm::asm_operand_const(func, a))
-                    .is_some_and(|v| crate::Compiler::aarch64_imm_alternative_accepts(imm, v)) => {}
+                    .is_some_and(|v| crate::c5::asm::aarch64_imm_alternative_accepts(imm, v)) => {}
             C::Mem | C::MemBase if !addressed => return false,
             C::Reg | C::RegOrImm { reg: None, .. } | C::Mem | C::MemBase => {
                 gp_in += usize::from(!naked || formed);

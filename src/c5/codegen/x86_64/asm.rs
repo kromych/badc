@@ -822,7 +822,7 @@ pub(crate) fn assign_operand_regs(
     let mut assigned: Vec<Option<u8>> = alloc::vec![None; operands.len()];
     let mut used = [false; 16];
     let takes_imm = |i: usize, imm: char| {
-        const_of(i).is_some_and(|v| crate::Compiler::x86_imm_alternative_accepts(imm, v))
+        const_of(i).is_some_and(|v| crate::c5::asm::x86_imm_alternative_accepts(imm, v))
     };
     // Fixed / bound / register-or-immediate operands take their named
     // register.

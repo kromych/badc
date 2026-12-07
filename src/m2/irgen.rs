@@ -11,10 +11,11 @@ use crate::c5::ir::{
 };
 use crate::c5::op::Intrinsic;
 use crate::c5::preprocessor::{Binding, DylibSpec};
-use crate::c5::program::Program;
+use crate::c5::program::{Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::token::{Token, Ty};
 
+use super::dwarf::M2DwarfBuilder;
 use super::hir::{
     Callee, ExternPrim, OpenArraySource, OpenDimLen, ProcId, StaticLinkSource, TypedArg,
     TypedBinaryOp, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind, TypedProc, TypedProgram,
@@ -155,6 +156,8 @@ struct ModuleIrGen<'a> {
     global_offsets: Vec<Option<i64>>,
     string_cache: BTreeMap<String, i64>,
     symbols: Vec<Symbol>,
+    dwarf: M2DwarfBuilder,
+    variables: Vec<VariableInfo>,
     capture_layouts: Vec<CaptureLayout>,
     ssa_funcs: Vec<FunctionSsa>,
     extern_bindings: BTreeMap<String, i64>,
@@ -184,6 +187,8 @@ impl<'a> ModuleIrGen<'a> {
             global_offsets: alloc::vec![None; typed.globals.len()],
             string_cache: BTreeMap::new(),
             symbols: Vec::new(),
+            dwarf: M2DwarfBuilder::from_types(&typed.types),
+            variables: Vec::new(),
             capture_layouts: Vec::new(),
             ssa_funcs: Vec::new(),
             extern_bindings: BTreeMap::new(),
@@ -388,9 +393,16 @@ impl<'a> ModuleIrGen<'a> {
             let align = (ty.align as usize).max(8);
             let off = self.zero.reserve(align, size);
             self.global_offsets[i] = Some(off);
+            let (type_tag, array_size, inner_array_size, array_dims, fn_ptr_indirection) =
+                self.dwarf.field_type_info(&self.typed.types, g.ty);
             let sym = Symbol {
                 name: g.name.clone(),
                 class: Token::Glo as i64,
+                type_: type_tag,
+                array_size,
+                inner_array_size,
+                array_dims,
+                fn_ptr_indirection,
                 val: off,
                 defined_here: true,
                 data_byte_size: size as i64,
@@ -433,7 +445,7 @@ impl<'a> ModuleIrGen<'a> {
                         (t.size.max(1), t.align.max(1))
                     }
                 };
-                cur = cur.next_multiple_of(al);
+                cur = cur.next_multiple_of(al.max(8));
                 param_offsets[i] = Some(cur);
                 cur += sz;
             }
@@ -446,7 +458,7 @@ impl<'a> ModuleIrGen<'a> {
                 let t = self.typed.types.get(resolved);
                 let sz = t.size.max(1);
                 let al = t.align.max(1);
-                cur = cur.next_multiple_of(al);
+                cur = cur.next_multiple_of(al.max(8));
                 local_offsets[i] = Some(cur);
                 cur += sz;
             }
@@ -611,6 +623,23 @@ impl<'a> ModuleIrGen<'a> {
                 local_slots.push(LocalStorage::Scalar(b.alloc_synthetic_local()));
             }
         }
+
+        let proc_file = self
+            .files
+            .of_unit
+            .get(&proc.span.unit)
+            .copied()
+            .unwrap_or(0);
+        self.dwarf.record_proc_variables(
+            &self.typed.types,
+            proc,
+            ent_pc,
+            proc_file,
+            capture_frame_slot,
+            &param_slots,
+            &local_slots,
+            &mut self.variables,
+        );
 
         // Read all incoming ABI parameters into SSA values before any entry copies.
         b.set_split_modulo(true);
@@ -1074,11 +1103,11 @@ impl<'a> ModuleIrGen<'a> {
             dllmain_pc: None,
             source_files: self.files.table,
             source_path: self.files.path,
-            variables: Vec::new(),
-            structs: Vec::new(),
+            variables: self.variables,
+            structs: self.dwarf.structs,
             typedefs: Vec::new(),
             prototypes: Vec::new(),
-            enums: Vec::new(),
+            enums: self.dwarf.enums,
             entry_name,
             entry_pragma: None,
             default_libs: Vec::new(),
@@ -1103,7 +1132,7 @@ impl<'a> ModuleIrGen<'a> {
 }
 
 #[derive(Debug, Clone)]
-enum ParamStorage {
+pub(super) enum ParamStorage {
     Scalar(i64),
     Aggregate(i64),
     OpenArray { ptr_slot: i64, high_slots: Vec<i64> },
@@ -1111,7 +1140,7 @@ enum ParamStorage {
 }
 
 #[derive(Debug, Clone)]
-enum LocalStorage {
+pub(super) enum LocalStorage {
     Scalar(i64),
     Aggregate(i64),
     Captured(u64),

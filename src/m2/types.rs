@@ -347,6 +347,14 @@ impl TypeTable {
         }
     }
 
+    pub fn len(&self) -> usize {
+        self.types.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.types.is_empty()
+    }
+
     pub fn add(&mut self, kind: M2TypeKind, size: u64, align: u64) -> M2TypeId {
         let id = M2TypeId(self.types.len() as u32);
         self.types.push(M2Type { kind, size, align });

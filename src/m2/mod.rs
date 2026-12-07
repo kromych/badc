@@ -4,6 +4,7 @@
 pub mod ast;
 pub mod diag;
 pub mod dump;
+mod dwarf;
 pub mod hir;
 pub mod irgen;
 pub mod lexer;

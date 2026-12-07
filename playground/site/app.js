@@ -3280,7 +3280,7 @@ function loadExample(id, autoRun = true, lang = activeLang) {
     project: proj,
     files: nextFiles.map((f) => ({ name: f.name, content: f.content })),
   };
-  els.flagsInput.value = ex.flags;
+  els.flagsInput.value = variant.flags;
   els.exampleSelect.value = ex.id;
   lastExampleValue = ex.id;
   els.targetSelect.value = target;

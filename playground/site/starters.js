@@ -752,8 +752,8 @@ for (const src of Object.values(LANGUAGE_STARTERS)) {
   KNOWN_STARTER_SOURCES.add(src);
 }
 
-/// The example's version in `lang` for `target`: its language, files, mode
-/// and binary kind, or null when the example has none. An example without
+/// The example's version in `lang` for `target`: its language, files, mode,
+/// binary kind and flags, or null when the example has none. An example without
 /// variants comes only in the language its first file's name implies.
 export function exampleVariant(ex, lang, target) {
   const files = ex.files || [{ name: "main.c", content: ex.source }];
@@ -769,6 +769,7 @@ export function exampleVariant(ex, lang, target) {
     files: variant.files,
     mode: variant.mode || ex.mode,
     binaryKind: variant.binaryKind || ex.binaryKind || "exe",
+    flags: variant.flags ?? ex.flags,
   };
 }
 

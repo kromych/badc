@@ -52,7 +52,7 @@ for (const ex of EXAMPLES) {
     // the others for the example's own.
     const targets = lang === "asm" ? TARGETS.filter((t) => isKindCompatible(v.binaryKind, t)) : [target];
     for (const t of targets) {
-      const r = run(v.mode, t, ex.flags, v.binaryKind, exampleVariant(ex, lang, t).files);
+      const r = run(v.mode, t, v.flags, v.binaryKind, exampleVariant(ex, lang, t).files);
       const ok = ex.expectError
         ? (r.meta.error || "").includes(ex.expectError)
         : r.meta.ok && (v.mode !== "run" || r.meta.exit_code === 0);

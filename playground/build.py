@@ -67,10 +67,15 @@ def lead_first(lang: str, files: list[dict]) -> list[dict]:
 def bundle_examples() -> None:
     """Write `site/examples.js`: each example's name, mode and flags from its
     `example.json`, and the files of each language it comes in. Assembly does
-    not run in the interpreter, so a run example's assembly is built."""
+    not run in the interpreter, so a run example's assembly is built. A
+    language named in `flagsByLang` takes those flags instead of `flags`."""
     out = []
     for d in sorted(p for p in EXAMPLES.iterdir() if p.is_dir()):
         meta = json.loads((d / "example.json").read_text())
+        flags_by_lang = meta.pop("flagsByLang", {})
+        unknown = set(flags_by_lang) - {lang for lang in LANGS if (d / lang).is_dir()}
+        if unknown:
+            sys.exit(f"{d.name}: flagsByLang names no version in {sorted(unknown)}")
         variants = {}
         for lang in LANGS:
             if not (d / lang).is_dir():
@@ -78,6 +83,8 @@ def bundle_examples() -> None:
             files = [{"name": f.name, "content": f.read_text()}
                      for f in sorted((d / lang).iterdir()) if f.is_file()]
             variant = {"files": lead_first(lang, files)}
+            if lang in flags_by_lang:
+                variant["flags"] = flags_by_lang[lang]
             if lang == "asm" and meta["mode"] == "run":
                 variant["mode"] = "build"
             variants[lang] = variant

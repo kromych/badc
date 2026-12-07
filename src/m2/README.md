@@ -92,7 +92,9 @@ Modula-2 CLI options:
 - `.mod`/`.MOD`/`.m2`/`.mi`, `.def`/`.DEF`/`.md`: Modula-2 program,
   implementation, and definition/foreign modules.
 - `-x modula2 | m2 | modula2-iso | modula2-pim | m2-pim`: force Modula-2 input
-  (including `-` for stdin) and optionally select the dialect.
+  (including `-` for stdin) in ISO (`modula2`, `m2`, `modula2-iso`) or PIM
+  (`modula2-pim`, `m2-pim`); the dialect `-x` names takes precedence over
+  `--m2-dialect`.
 - `--m2-dialect=iso|pim`: select ISO/IEC 10514-1 (default) or PIM3/PIM4.
 - `--m2-dialect=gm2-iso|gm2-pim`: either dialect with the GNU Modula-2
   extensions listed under [Dialects](#dialects).
@@ -111,9 +113,9 @@ Modula-2 CLI options:
   auto-discover imported `<Module>.def`/`.DEF`/`.md` and
   `<Module>.mod`/`.MOD`/`.mi`/`.m2` files.
 - `-D <NAME>[=<VAL>]` / `-U <NAME>`: define or undefine conditional pragma
-  symbols evaluated by `<* IF ... THEN *>` directives in ISO mode. Besides
-  `BADC`, `ISO`, `M2ISO` and `PIM`, the pragmas see the equations XDS sets
-  for the target platform: `TARGET_CPU` (`"X86_64"`, `"AARCH64"`),
+  symbols evaluated by `<* IF ... THEN *>` directives in either dialect.
+  Besides `BADC`, `ISO`, `M2ISO` and `PIM`, the pragmas see the equations XDS
+  sets for the target platform: `TARGET_CPU` (`"X86_64"`, `"AARCH64"`),
   `TARGET_OS` (`"LINUX"`, `"MACOS"`, `"WINNT"`), `TARGET_FAMILY` (`"UNIX"`,
   `"WIN32"`), `TARGET_BIGENDIAN` and `ENV_TARGET` (the `--target` name), as
   in `<* IF TARGET_CPU = "AARCH64" THEN *>`.
@@ -181,22 +183,21 @@ let program = compile_modules(
 )?;
 ```
 
-For library-only Modula-2 compilation without a program `MODULE`, call
-`resolve_stdlib_modules_opt(&defs, &impls, None)` and
-`analyze_modules_opt(&def_refs, &impl_refs, None)` followed by
-`lower_to_program_with_options`. Library units emit no `main` and register their
-`BEGIN` initializers and `FINALLY` finalizers in `Program::init_funcs`.
+For library-only Modula-2 compilation without a program `MODULE`, parse the
+units and call `compile_parsed_modules(&def_units, &impl_units, None, options)`.
+Library units emit no `main` and register their `BEGIN` initializers and
+`FINALLY` finalizers in `Program::init_funcs`.
 
 ### Individual Frontend Stages and Diagnostics
 
 Each stage is also exposed under `badc::m2`:
 
-- `lex(source, dialect)` / `lex_with_defines(source, dialect, defines)` / `lex_with_defines_and_undefines(source, dialect, defines, undefines)` -> `LexOutput` (`tokens`, `pragmas`, `errors`)
+- `lex(source, dialect)` / `lex_with_defines(source, dialect, defines)` / `lex_with_defines_and_undefines(source, dialect, defines, undefines)` / `lex_for_target(source, dialect, target, defines, undefines)` (with the target's pragma equations) -> `LexOutput` (`tokens`, `pragmas`, `errors`)
 - `parse(source)` / `parse_with_options(source, ParseOptions)` -> `Result<CompilationUnit, Vec<ParseError>>`; `parse_recovering(source, options)` -> `ParseOutput` (`unit`, `errors`, `line_map`)
 - `dump_ast(&unit)` -> deterministic S-expression dump of the AST
 - `resolve_stdlib_modules(defs, impls, main)` / `resolve_stdlib_modules_opt(defs, impls, main)` -> bundled stdlib modules referenced transitively
 - `analyze_unit(&unit)` / `analyze_modules(defs, impls, main)` / `analyze_modules_opt(defs, impls, main)` -> `TypedProgram`
-- `lower_to_program(&typed, target)` / `lower_to_program_with_options(&typed, target, runtime_checks)` -> `badc::Program`
+- `lower_to_program(&typed, target)` / `lower_to_program_with_options(&typed, target, runtime_checks)` / `lower_to_program_named(&typed, target, runtime_checks, hosted, &source_names)` -> `badc::Program`
 
 Frontend errors are returned as `Vec<ParseError>` with `ErrorKind` (`Lex`,
 `Syntax`, `Dialect`, `Limit`, `Name`, `Type`, `Semantic`). Convert them into
@@ -213,9 +214,11 @@ modules (58 public modules) are loaded on demand in ISO mode (so PIM programs
 can import them too). User-supplied modules with the same name override the
 bundled versions. Programs that do not import I/O or heap modules emit zero
 external library dependencies when compiled with `--m2-no-checks` and without
-`HALT` (default runtime checks and `HALT` bind `exit`, except in an image
-without the C library, where they trap). `COROUTINES` is also
-loaded automatically when a program uses PIM `SYSTEM.{NEWPROCESS, TRANSFER, IOTRANSFER, LISTEN}`.
+`HALT`. The default runtime checks bind `write` (`_write` on Windows) and
+`strlen`, through which a failed check reports, and a failed check or `HALT`
+outside the program body binds `exit`; an image without the C library traps
+instead. `COROUTINES` is also loaded automatically when a program uses PIM
+`SYSTEM.{NEWPROCESS, TRANSFER, IOTRANSFER, LISTEN}`.
 
 External calls bind through `badc`'s `CallExt` / `DylibSpec` mechanism
 (`libSystem.B.dylib` on macOS, `libc.so.6` on Linux, `msvcrt.dll` on Windows,
@@ -319,10 +322,10 @@ PROCEDURE snprintf(VAR buf: ARRAY OF CHAR; n: size_t; fmt-: ARRAY OF CHAR; SEQ x
 END CBridge.
 ```
 
-In ISO mode, `<* LINK "name" {, "name"} *>` in any compiled module requests
-the libraries its procedures come from, as `-l<name>` does (a default library,
-`doc/native-compilation.md`); ISO 10514-1 leaves a pragma's meaning to the
-implementation. One in a skipped `<* IF *>` group does not count:
+In either dialect, `<* LINK "name" {, "name"} *>` in any compiled module
+requests the libraries its procedures come from, as `-l<name>` does (a default
+library, `doc/native-compilation.md`); ISO 10514-1 leaves a pragma's meaning to
+the implementation. One in a skipped `<* IF *>` group does not count:
 
 ```modula2
 DEFINITION MODULE FOR "C" User32;
@@ -341,10 +344,10 @@ identifier instead, with external linkage, in an implementation or a program
 module: that is how a module defines a symbol a C caller or the platform
 names (`DriverEntry`, `efi_main`, `_start`, a shared library's API). A
 definition and its implementation agree on the tag, and a nested procedure
-cannot carry it. Units with no program module compile as a library. When a C source supplies
-`main()`, Modula-2 library units register their `BEGIN` initializers and
-`FINALLY` finalizers via `Program::init_funcs` (running before `main` and at
-process exit across `--interp`, `--jit`, and native executables):
+cannot carry it. Units with no program module compile as a library. When a C
+source supplies `main()`, Modula-2 library units register their `BEGIN`
+initializers and `FINALLY` finalizers via `Program::init_funcs` (running before
+`main` and at process exit across `--interp`, `--jit`, and native executables):
 
 ```c
 extern int M2Lib__Accum(int x);
@@ -388,11 +391,12 @@ badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 |---|---|---|
 | Extra keywords (`EXCEPT`, `FINALLY`, `FORWARD`, `PACKEDSET`, `REM`, `RETRY`) | Reserved keywords | Ordinary identifiers |
 | Underscores in identifiers | Allowed | Allowed, as GNU Modula-2 reads them |
-| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>` | Rejected |
+| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>` | Evaluated as in ISO, as GNU Modula-2 evaluates them |
 | Alternative tokens `(: :)`, `(! !)`, `!`, `@` | Accepted (`[ ]`, `{ }`, `\|`, `^`) | Rejected (`&`, `~`, `<>` accepted in both) |
 | Multi-dimensional open arrays (`ARRAY OF ARRAY OF T`) | Accepted | Rejected |
 | Constructor repetition (`n BY expr`) | Accepted | Rejected |
 | `EXPORT` list in `DEFINITION MODULE` | Rejected | Accepted (PIM2 compatibility) |
+| Untagged variant without `:` (`CASE T OF`) | Rejected (`CASE : T OF`) | Accepted |
 | `ADDRESS` operands of `+`, `-`, `*`, `DIV`, `MOD`, `<`, `<=`, `>`, `>=` | Rejected (`SYSTEM.ADDADR`, `SUBADR`, `DIFADR` instead) | `ADDRESS`, `INTEGER`, `CARDINAL` or whole-number constant operands; the result is an `ADDRESS`, and `DIV`, `MOD` and the relations are unsigned |
 
 `Dialect::Gm2Iso` and `Dialect::Gm2Pim` (`--m2-dialect=gm2-iso|gm2-pim`) are
@@ -655,11 +659,12 @@ Composite and user-defined types:
 - Predeclared procedures: `INC`, `DEC`, `INCL`, `EXCL`, `HALT`, `NEW`,
   `DISPOSE`.
 - Predeclared functions: `ABS`, `CAP`, `CHR`, `CMPLX`, `FLOAT`, `HIGH` (open
-  arrays, fixed arrays, and `CONST` arrays), `IM`, `INT`, `LENGTH`, `LFLOAT`,
-  `MAX`, `MIN` (ordinal types, set types, and variables), `ODD`, `ORD`, `RE`,
-  `SIZE` (types, variables, and open arrays), `TRUNC`, `VAL`. A string
-  constant passed for an `ARRAY OF CHAR` parameter carries a terminating
-  `0C`, as in GNU Modula-2, so `HIGH` of an n-character string constant is n.
+  arrays, fixed arrays, and `CONST` arrays), `IM`, `INT`, `LEN` (XDS),
+  `LENGTH`, `LFLOAT`, `MAX`, `MIN` (ordinal types, set types, and variables),
+  `ODD`, `ORD`, `RE`, `SIZE` (types, variables, and open arrays), `TRUNC`,
+  `VAL`. A string constant passed for an `ARRAY OF CHAR` parameter carries a
+  terminating `0C`, as in GNU Modula-2, so `HIGH` of an n-character string
+  constant is n.
 - `SYSTEM` pseudo-module:
   - Constants: `BITSPERLOC`, `LOCSPERWORD`, `LOCSPERBYTE`.
   - Types: `ADDRESS`, `WORD`, `WORD32`, `WORD64`, `BYTE`, `LOC`, `PROCESS`,
@@ -694,6 +699,8 @@ Composite and user-defined types:
   Linux and macOS, while Windows PE executables link `badc::embedded_runtime()`
   for `__c5_entry`; `OutputKind::Relocatable` works standalone on all five
   targets.
+- Under `-g`, the debug information describes the module globals and each
+  procedure's parameters and locals.
 
 ## Other Modula-2 Sources
 

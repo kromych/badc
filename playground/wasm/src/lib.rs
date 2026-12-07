@@ -1,3 +1,4 @@
+mod debug;
 mod flags;
 mod json;
 mod link;
@@ -20,9 +21,9 @@ const MAX_SOURCE_BYTES: usize = 32 * 1024;
 /// The module's memory is the tab's: a program's static storage, a line's
 /// macro expansion and the interpreter's memory are bounded, so a program
 /// past them is refused, or its allocation fails, rather than exhausting it.
-const STATIC_STORAGE_LIMIT: usize = 64 << 20;
-const MACRO_EXPANSION_LIMIT: usize = 1 << 20;
-const VM_MEMORY_LIMIT: u64 = 512 << 20;
+pub(crate) const STATIC_STORAGE_LIMIT: usize = 64 << 20;
+pub(crate) const MACRO_EXPANSION_LIMIT: usize = 1 << 20;
+pub(crate) const VM_MEMORY_LIMIT: u64 = 512 << 20;
 /// Maximum number of files in a single playground project.
 const MAX_PROJECT_FILES: usize = 32;
 /// Maximum captured stdout/stderr bytes per run so runaway prints cannot OOM the tab.
@@ -34,7 +35,7 @@ const MAX_TMPFILE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum environment variables stored by `setenv()` per run.
 const MAX_ENV_VARS: usize = 256;
 /// Linear WASM stack size configured in `.cargo/config.toml`.
-const WASM_STACK_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const WASM_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
@@ -57,11 +58,11 @@ unsafe fn host_epoch_secs() -> i64 {
 #[cfg(not(target_arch = "wasm32"))]
 unsafe fn host_write(_fd: i32, _ptr: *const u8, _len: usize) {}
 
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     unsafe { host_now_ms() }
 }
 
-fn epoch_secs() -> i64 {
+pub(crate) fn epoch_secs() -> i64 {
     unsafe { host_epoch_secs() }
 }
 
@@ -70,7 +71,7 @@ struct MemFile {
     pos: usize,
 }
 
-struct BrowserHost {
+pub(crate) struct BrowserHost {
     stdout_len: usize,
     stderr_len: usize,
     stdout_truncated: bool,
@@ -82,7 +83,7 @@ struct BrowserHost {
 }
 
 impl BrowserHost {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             stdout_len: 0,
             stderr_len: 0,
@@ -252,7 +253,7 @@ impl Host for BrowserHost {
     }
 }
 
-fn render_diagnostics_json(diags: &[Diagnostic]) -> String {
+pub(crate) fn render_diagnostics_json(diags: &[Diagnostic]) -> String {
     let mut out = String::from("[");
     for (i, d) in diags.iter().enumerate() {
         if i > 0 {
@@ -283,7 +284,7 @@ fn render_diagnostics_json(diags: &[Diagnostic]) -> String {
     out
 }
 
-fn render_error_diag_json(message: &str) -> String {
+pub(crate) fn render_error_diag_json(message: &str) -> String {
     let mut obj = JsonObj::new();
     obj.str("severity", "error");
     obj.str("code", "");
@@ -358,6 +359,13 @@ fn binary_format_label(target: Target, kind: BinaryKind, no_pie: bool) -> String
     }
 }
 
+pub(crate) fn pack_bytes(bytes: Vec<u8>) -> u64 {
+    let boxed = bytes.into_boxed_slice();
+    let len = boxed.len();
+    let ptr = Box::into_raw(boxed) as *mut u8 as usize;
+    (ptr as u64) | ((len as u64) << 32)
+}
+
 fn pack_response(meta_json: &str, binary: &[u8]) -> u64 {
     let meta = meta_json.as_bytes();
     let total = 4 + meta.len() + 4 + binary.len();
@@ -366,13 +374,10 @@ fn pack_response(meta_json: &str, binary: &[u8]) -> u64 {
     buf.extend_from_slice(meta);
     buf.extend_from_slice(&(binary.len() as u32).to_le_bytes());
     buf.extend_from_slice(binary);
-    let boxed = buf.into_boxed_slice();
-    let len = boxed.len();
-    let ptr = Box::into_raw(boxed) as *mut u8 as usize;
-    (ptr as u64) | ((len as u64) << 32)
+    pack_bytes(buf)
 }
 
-fn read_lp_str<'a>(input: &'a [u8], pos: &mut usize) -> Option<&'a str> {
+pub(crate) fn read_lp_str<'a>(input: &'a [u8], pos: &mut usize) -> Option<&'a str> {
     let len_end = pos.checked_add(4)?;
     if len_end > input.len() {
         return None;
@@ -388,7 +393,7 @@ fn read_lp_str<'a>(input: &'a [u8], pos: &mut usize) -> Option<&'a str> {
     Some(s)
 }
 
-fn read_u32_le(input: &[u8], pos: &mut usize) -> Option<u32> {
+pub(crate) fn read_u32_le(input: &[u8], pos: &mut usize) -> Option<u32> {
     let end = pos.checked_add(4)?;
     if end > input.len() {
         return None;
@@ -398,7 +403,7 @@ fn read_u32_le(input: &[u8], pos: &mut usize) -> Option<u32> {
     Some(v)
 }
 
-fn sanitize_project_path(raw: &str) -> Result<String, String> {
+pub(crate) fn sanitize_project_path(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
         return Err(format!("invalid filename `{raw}`"));
@@ -612,6 +617,167 @@ fn error_response(mode: &str, target: &str, message: &str, diags: Option<&[Diagn
     res.finish(&[])
 }
 
+pub(crate) struct PreparedProject {
+    pub(crate) files: Vec<ProjectFile>,
+    pub(crate) virtual_files: BTreeMap<String, Vec<u8>>,
+}
+
+pub(crate) fn prepare_project_files(
+    raw_files: Vec<(String, String)>,
+    single_asm_override: Option<bool>,
+) -> Result<PreparedProject, String> {
+    let mut project_files: Vec<ProjectFile> = Vec::with_capacity(raw_files.len());
+    let mut virtual_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut seen_names: BTreeSet<String> = BTreeSet::new();
+    let mut total_bytes: usize = 0;
+
+    for (raw_name, content) in raw_files {
+        let clean_name = sanitize_project_path(&raw_name)?;
+        if !seen_names.insert(clean_name.clone()) {
+            return Err(format!("duplicate project filename `{clean_name}`"));
+        }
+        total_bytes = total_bytes.saturating_add(content.len());
+        let kind = classify_file(&clean_name, single_asm_override);
+        virtual_files.insert(clean_name.clone(), content.as_bytes().to_vec());
+        project_files.push(ProjectFile {
+            name: clean_name,
+            content,
+            kind,
+            group: Vec::new(),
+            frontend: Default::default(),
+        });
+    }
+
+    if total_bytes > MAX_SOURCE_BYTES {
+        return Err(format!(
+            "source exceeds the {MAX_SOURCE_BYTES}-byte (32 KiB) playground limit ({total_bytes} bytes)"
+        ));
+    }
+    Ok(PreparedProject {
+        files: project_files,
+        virtual_files,
+    })
+}
+
+pub(crate) fn read_raw_files(req: &[u8], pos: &mut usize) -> Result<Vec<(String, String)>, String> {
+    let Some(file_count) = read_u32_le(req, pos) else {
+        return Err("malformed multi-file playground request".into());
+    };
+    if file_count as usize > MAX_PROJECT_FILES {
+        return Err(format!(
+            "project exceeds maximum of {MAX_PROJECT_FILES} files"
+        ));
+    }
+    let mut raw_files = Vec::with_capacity(file_count as usize);
+    for _ in 0..file_count {
+        let (Some(name), Some(content)) = (read_lp_str(req, pos), read_lp_str(req, pos)) else {
+            return Err("truncated multi-file payload".into());
+        };
+        raw_files.push((name.to_string(), content.to_string()));
+    }
+    Ok(raw_files)
+}
+
+pub(crate) struct CompiledInterp {
+    pub(crate) primary: Program,
+    pub(crate) extra: Vec<Program>,
+    pub(crate) run_copts: badc::CompileOptions,
+    pub(crate) argv: Vec<String>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) compile_ms: f64,
+}
+
+pub(crate) fn compile_interp_project(
+    units: &[&ProjectFile],
+    target: Target,
+    copts: badc::CompileOptions,
+    prog_args: Vec<String>,
+    asm_err: &str,
+) -> Result<CompiledInterp, (String, Vec<Diagnostic>)> {
+    if units.is_empty() {
+        return Err((
+            "badc: error: no compilable source files (.c, .mod, .ha, .c3) in project".into(),
+            Vec::new(),
+        ));
+    }
+    if units
+        .iter()
+        .any(|u| matches!(u.kind, UnitKind::Asm | UnitKind::AsmWithCpp))
+    {
+        return Err((asm_err.into(), Vec::new()));
+    }
+
+    let mut run_copts = copts.with_no_entry_point(true);
+    let mut defines = vec![("__BADC_INTERP__".to_string(), "1".to_string())];
+    defines.extend(run_copts.defines.iter().cloned());
+    run_copts = run_copts.with_defines(defines);
+
+    let t0 = now_ms();
+    let mut programs: Vec<Program> = Vec::with_capacity(units.len());
+    let mut all_diags: Vec<Diagnostic> = Vec::new();
+    let mut entry_idx: Option<usize> = None;
+
+    for unit in units {
+        match compile_unit(unit, target, &run_copts, true) {
+            Ok(p) => {
+                all_diags.extend(p.warnings.iter().cloned());
+                if p.entry_name.is_some() {
+                    if entry_idx.is_some() {
+                        return Err((
+                            "badc: error: multiple source files define an entry function (`main`)"
+                                .into(),
+                            all_diags,
+                        ));
+                    }
+                    entry_idx = Some(programs.len());
+                }
+                programs.push(p);
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                all_diags.extend(e.diagnostics().iter().cloned());
+                return Err((msg, all_diags));
+            }
+        }
+    }
+    if all_diags.iter().any(|d| d.level == Level::Error) {
+        return Err(("badc: error: warnings treated as errors".into(), all_diags));
+    }
+    let Some(main_pos) = entry_idx else {
+        return Err((
+            "badc: error: main() not defined in any project source file".into(),
+            all_diags,
+        ));
+    };
+    let total_static: u64 = programs.iter().fold(0u64, |acc, p| {
+        acc.saturating_add(p.image_len() as u64)
+            .saturating_add(p.tls_len() as u64)
+    });
+    if total_static > STATIC_STORAGE_LIMIT as u64 {
+        return Err((
+            format!(
+                "badc: error: program static storage ({total_static} bytes) exceeds the {STATIC_STORAGE_LIMIT}-byte playground limit"
+            ),
+            all_diags,
+        ));
+    }
+    if main_pos != 0 {
+        programs.swap(0, main_pos);
+    }
+    let compile_ms = (now_ms() - t0).max(0.0);
+    let mut argv = vec!["playground".to_string()];
+    argv.extend(prog_args);
+    let primary = programs.remove(0);
+    Ok(CompiledInterp {
+        primary,
+        extra: programs,
+        run_copts,
+        argv,
+        diagnostics: all_diags,
+        compile_ms,
+    })
+}
+
 fn handle_request(req: &[u8]) -> u64 {
     fit_expr_depth_to_stack(WASM_STACK_BYTES);
 
@@ -636,35 +802,12 @@ fn handle_request(req: &[u8]) -> u64 {
     let mut raw_files: Vec<(String, String)> = Vec::new();
     if pos < req.len() {
         active_file_raw = read_lp_str(req, &mut pos);
-        let Some(file_count) = read_u32_le(req, &mut pos) else {
-            return error_response(
-                req_mode.as_str(),
-                default_target.id_str(),
-                "malformed multi-file playground request",
-                None,
-            );
+        raw_files = match read_raw_files(req, &mut pos) {
+            Ok(files) => files,
+            Err(msg) => {
+                return error_response(req_mode.as_str(), default_target.id_str(), &msg, None);
+            }
         };
-        if file_count as usize > MAX_PROJECT_FILES {
-            return error_response(
-                req_mode.as_str(),
-                default_target.id_str(),
-                &format!("project exceeds maximum of {MAX_PROJECT_FILES} files"),
-                None,
-            );
-        }
-        for _ in 0..file_count {
-            let (Some(name), Some(content)) =
-                (read_lp_str(req, &mut pos), read_lp_str(req, &mut pos))
-            else {
-                return error_response(
-                    req_mode.as_str(),
-                    default_target.id_str(),
-                    "truncated multi-file payload",
-                    None,
-                );
-            };
-            raw_files.push((name.to_string(), content.to_string()));
-        }
     }
 
     let now_epoch = epoch_secs();
@@ -697,9 +840,14 @@ fn handle_request(req: &[u8]) -> u64 {
         return res.finish(&[]);
     }
 
+    // Passive modes (Asm/SSA/-E) must never silently execute guest code via `--interp`.
     let mode = match req_mode {
         RequestMode::Build => RequestMode::Build,
-        _ => parsed.mode_override.unwrap_or(req_mode),
+        RequestMode::Run => parsed.mode_override.unwrap_or(req_mode),
+        _ => match parsed.mode_override {
+            Some(RequestMode::Run) => req_mode,
+            other => other.unwrap_or(req_mode),
+        },
     };
     let target = parsed.target;
     let binary_kind = parsed.binary_kind_override.unwrap_or(req_binary_kind);
@@ -731,69 +879,21 @@ fn handle_request(req: &[u8]) -> u64 {
         None
     };
 
-    let mut project_files: Vec<ProjectFile> = Vec::new();
-    let mut virtual_files: BTreeMap<String, String> = BTreeMap::new();
-    let mut seen_names: BTreeSet<String> = BTreeSet::new();
-    let mut total_bytes: usize = 0;
-
     if raw_files.is_empty() {
-        total_bytes = source.len();
         let default_name = if copts.asm_source {
             "playground.s"
         } else {
             "playground.c"
         };
-        let kind = classify_file(default_name, single_asm_override);
-        virtual_files.insert(default_name.to_string(), source.to_string());
-        project_files.push(ProjectFile {
-            name: default_name.to_string(),
-            content: source.to_string(),
-            kind,
-            group: Vec::new(),
-            frontend: Default::default(),
-        });
-    } else {
-        for (raw_name, content) in raw_files {
-            let clean_name = match sanitize_project_path(&raw_name) {
-                Ok(n) => n,
-                Err(msg) => return error_response(mode.as_str(), target.id_str(), &msg, None),
-            };
-            if !seen_names.insert(clean_name.clone()) {
-                return error_response(
-                    mode.as_str(),
-                    target.id_str(),
-                    &format!("duplicate project filename `{clean_name}`"),
-                    None,
-                );
-            }
-            total_bytes = total_bytes.saturating_add(content.len());
-            let kind = classify_file(&clean_name, single_asm_override);
-            virtual_files.insert(clean_name.clone(), content.clone());
-            project_files.push(ProjectFile {
-                name: clean_name,
-                content,
-                kind,
-                group: Vec::new(),
-                frontend: Default::default(),
-            });
-        }
+        raw_files.push((default_name.to_string(), source.to_string()));
     }
 
-    if total_bytes > MAX_SOURCE_BYTES {
-        return error_response(
-            mode.as_str(),
-            target.id_str(),
-            &format!(
-                "source exceeds the {MAX_SOURCE_BYTES}-byte (32 KiB) playground limit ({total_bytes} bytes)"
-            ),
-            None,
-        );
-    }
-
-    let files = virtual_files
-        .into_iter()
-        .map(|(name, text)| (name, text.into_bytes()));
-    copts = copts.with_files(files.collect());
+    let prepared = match prepare_project_files(raw_files, single_asm_override) {
+        Ok(res) => res,
+        Err(msg) => return error_response(mode.as_str(), target.id_str(), &msg, None),
+    };
+    let project_files = prepared.files;
+    copts = copts.with_files(prepared.virtual_files);
 
     let active_file_name = active_file_raw
         .and_then(|raw| sanitize_project_path(raw).ok())
@@ -858,18 +958,6 @@ fn handle_request(req: &[u8]) -> u64 {
         );
     }
 
-    let has_asm_unit = units
-        .iter()
-        .any(|u| matches!(u.kind, UnitKind::Asm | UnitKind::AsmWithCpp));
-    if mode == RequestMode::Run && has_asm_unit {
-        return error_response(
-            "run",
-            target.id_str(),
-            "badc: error: assembly source (.s/.S) cannot run in the C SSA interpreter; switch Output to Download Binary to assemble and link a native binary",
-            None,
-        );
-    }
-
     let unit_names: Vec<&str> = units.iter().map(|u| u.name.as_str()).collect();
     let linked_units_json = if units.len() > 1 {
         render_string_array_json(&unit_names)
@@ -881,67 +969,23 @@ fn handle_request(req: &[u8]) -> u64 {
 
     match mode {
         RequestMode::Run => {
-            let mut run_copts = copts.with_no_entry_point(true);
-            let mut defines = vec![("__BADC_INTERP__".to_string(), "1".to_string())];
-            defines.extend(run_copts.defines.iter().cloned());
-            run_copts = run_copts.with_defines(defines);
-
-            let mut programs: Vec<Program> = Vec::with_capacity(units.len());
-            let mut all_diags: Vec<Diagnostic> = Vec::new();
-            let mut entry_idx: Option<usize> = None;
-
-            for unit in &units {
-                match compile_unit(unit, target, &run_copts, true) {
-                    Ok(p) => {
-                        all_diags.extend(p.warnings.iter().cloned());
-                        if p.entry_name.is_some() {
-                            if entry_idx.is_some() {
-                                return error_response(
-                                    "run",
-                                    target.id_str(),
-                                    "badc: error: multiple source files define an entry function (`main`)",
-                                    Some(&all_diags),
-                                );
-                            }
-                            entry_idx = Some(programs.len());
-                        }
-                        programs.push(p);
-                    }
-                    Err(e) => {
-                        let msg = e.to_string();
-                        all_diags.extend(e.diagnostics().iter().cloned());
-                        return error_response("run", target.id_str(), &msg, Some(&all_diags));
-                    }
+            let compiled = match compile_interp_project(
+                &units,
+                target,
+                copts,
+                parsed.prog_args,
+                "badc: error: assembly source (.s/.S) cannot run in the C SSA interpreter; switch Output to Download Binary to assemble and link a native binary",
+            ) {
+                Ok(c) => c,
+                Err((msg, diags)) => {
+                    return error_response("run", target.id_str(), &msg, Some(&diags));
                 }
-            }
-            if all_diags.iter().any(|d| d.level == Level::Error) {
-                return error_response(
-                    "run",
-                    target.id_str(),
-                    "badc: error: warnings treated as errors",
-                    Some(&all_diags),
-                );
-            }
-            let Some(main_pos) = entry_idx else {
-                return error_response(
-                    "run",
-                    target.id_str(),
-                    "badc: error: main() not defined in any project source file",
-                    Some(&all_diags),
-                );
             };
-            if main_pos != 0 {
-                programs.swap(0, main_pos);
-            }
-
-            let compile_ms = (now_ms() - t_compile_start).max(0.0);
-            let mut argv = vec!["playground".to_string()];
-            argv.extend(parsed.prog_args);
             let host = BrowserHost::new();
-            let primary = programs.remove(0);
-            let sources = badc::OnDemandSources::new(target, run_copts).with_programs(programs);
-            let mut vm = Vm::with_sources(primary, host, &sources)
-                .with_args(argv)
+            let sources = badc::OnDemandSources::new(target, compiled.run_copts)
+                .with_programs(compiled.extra);
+            let mut vm = Vm::with_sources(compiled.primary, host, &sources)
+                .with_args(compiled.argv)
                 .with_memory_limit(VM_MEMORY_LIMIT);
             if parsed.track_pointers {
                 vm = vm.with_pointer_tracking();
@@ -954,11 +998,11 @@ fn handle_request(req: &[u8]) -> u64 {
             let run_ms = (now_ms() - t_run_start).max(0.0);
 
             let mut res = ResponseMeta::ok("run", target.id_str());
-            res.compile_ms = compile_ms;
+            res.compile_ms = compiled.compile_ms;
             res.run_ms = run_ms;
             res.binary_kind = binary_kind.as_str();
             res.linked_units_json = linked_units_json;
-            res.diagnostics_json = render_diagnostics_json(&all_diags);
+            res.diagnostics_json = render_diagnostics_json(&compiled.diagnostics);
             match run_res {
                 Ok(code) => {
                     res.exit_code = Some(code);
@@ -1172,10 +1216,7 @@ pub unsafe extern "C" fn wasm_dealloc(ptr: *mut u8, len: usize) {
 pub extern "C" fn wasm_version() -> u64 {
     let mut s = String::new();
     push_json_str(&mut s, badc::VERSION_LINE);
-    let boxed = s.into_bytes().into_boxed_slice();
-    let len = boxed.len();
-    let ptr = Box::into_raw(boxed) as *mut u8 as usize;
-    (ptr as u64) | ((len as u64) << 32)
+    pack_bytes(s.into_bytes())
 }
 
 /// Execute a length-prefixed playground request and return a packed `(ptr | (len << 32))` response.
@@ -1189,4 +1230,30 @@ pub unsafe extern "C" fn wasm_run(req_ptr: *const u8, req_len: usize) -> u64 {
     }
     let req = unsafe { core::slice::from_raw_parts(req_ptr, req_len) };
     handle_request(req)
+}
+
+/// Start a playground debug session and return a packed `(ptr | (len << 32))` JSON response.
+///
+/// # Safety
+/// If `req_ptr` is non-null, it must be valid for reads of `req_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_debug_start(req_ptr: *const u8, req_len: usize) -> u64 {
+    if req_ptr.is_null() {
+        return debug::handle_debug_start(&[]);
+    }
+    let req = unsafe { core::slice::from_raw_parts(req_ptr, req_len) };
+    debug::handle_debug_start(req)
+}
+
+/// Execute a command against the active playground debug session and return a packed JSON response.
+///
+/// # Safety
+/// If `cmd_ptr` is non-null, it must be valid for reads of `cmd_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_debug_cmd(cmd_ptr: *const u8, cmd_len: usize) -> u64 {
+    if cmd_ptr.is_null() {
+        return debug::handle_debug_cmd(&[]);
+    }
+    let cmd = unsafe { core::slice::from_raw_parts(cmd_ptr, cmd_len) };
+    debug::handle_debug_cmd(cmd)
 }

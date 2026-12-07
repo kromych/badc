@@ -854,12 +854,8 @@ body {
   font-size: 1rem;
   letter-spacing: -0.02em;
   color: var(--text);
-  text-decoration: none;
-}
-
-.logo:hover,
-.logo:focus-visible {
   text-decoration: underline;
+  text-underline-offset: 0.15em;
 }
 
 .subtitle {

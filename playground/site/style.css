@@ -1807,19 +1807,27 @@ select optgroup {
   background: var(--bg-input);
 }
 
-.line-numbers {
+/* The gutter's viewport clips the line numbers, which move with the editor's
+   scroll by transform, as the highlight layer does: a scrollbar in the editor
+   then shifts no line out of step. */
+.line-numbers-viewport {
   width: calc(var(--code-font) * 3.7 + 0.875rem);
-  padding: var(--code-pad) 0.375rem var(--code-pad) 0.25rem;
   background: var(--bg-panel);
   border-right: 1px solid var(--border);
+  overflow: hidden;
+  user-select: none;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.line-numbers {
+  padding: var(--code-pad) 0.375rem var(--code-pad) 0.25rem;
   color: var(--text-faint);
   font-family: var(--code-family);
   font-size: var(--code-font);
   line-height: var(--code-line);
   text-align: right;
-  overflow: hidden;
-  user-select: none;
-  flex-shrink: 0;
+  will-change: transform;
 }
 
 .ln {

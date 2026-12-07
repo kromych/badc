@@ -1713,7 +1713,7 @@ function updateCodeHighlight() {
 function syncEditorScroll() {
   const top = els.codeEditor.scrollTop;
   const left = els.codeEditor.scrollLeft;
-  els.lineNumbers.scrollTop = top;
+  els.lineNumbers.style.transform = `translate3d(0, ${-top}px, 0)`;
   els.editorLineBands.style.transform = `translate3d(0, ${-top}px, 0)`;
   els.codeHighlight.style.transform = `translate3d(${-left}px, ${-top}px, 0)`;
 }
@@ -2653,7 +2653,7 @@ function updateLineNumbers() {
   }
   for (const [ln, sev] of diagByLine) key += `|${ln}:${sev}`;
   if (key === lastLineNumberKey) {
-    els.lineNumbers.scrollTop = els.codeEditor.scrollTop;
+    syncEditorScroll();
     return;
   }
   lastLineNumberKey = key;
@@ -2678,7 +2678,7 @@ function updateLineNumbers() {
   els.lineNumbers.innerHTML = html;
   const activeLn = els.lineNumbers.querySelector(".ln.active-track");
   if (activeLn) activeTrackedElems.push(activeLn);
-  els.lineNumbers.scrollTop = els.codeEditor.scrollTop;
+  syncEditorScroll();
 }
 
 function parseSubsystemToken(val) {
@@ -4445,6 +4445,10 @@ els.codeEditor.addEventListener("cut", (e) => {
 });
 
 els.codeEditor.addEventListener("scroll", syncEditorScroll);
+// A resize that shows or hides a scrollbar moves the editor's content.
+if (typeof ResizeObserver === "function") {
+  new ResizeObserver(syncEditorScroll).observe(els.codeEditor);
+}
 
 els.codeEditor.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {

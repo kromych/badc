@@ -76,8 +76,20 @@ clipboard need.
   project store, share links, import and export, the starter programs, and
   the Mach-O and PE signers.
 
-The pages workflow builds the module and publishes `site/` at
-`/playground/`.
+The pages workflow builds the module, runs the checks, and publishes `site/`
+at `/playground/`.
+
+## Checks
+
+* `node playground/check_examples.mjs` -- every example in every language.
+* `node playground/check_themes.mjs` -- the color schemes and their contrast.
+* `node playground/check_debugger.mjs` -- debug sessions through the module's
+  exports and through `worker.js` in a worker thread.
+* `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
+  headless Chromium-based browser (`$CHROME`, or one installed in the usual
+  place): keyboard operation and focus, the live region, the stop fallback,
+  the editor lock, touch target sizes, forced colors, and the 150% scale.
+  Needs Node 22 or later.
 
 ## Limits
 

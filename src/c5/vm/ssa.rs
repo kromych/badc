@@ -4343,10 +4343,25 @@ fn run_inline_asm(
             "inline asm: `=@cc` flag outputs are not supported under --interp",
         )));
     }
-    // Model register file; operand `%N` reads / writes its assigned slot.
+    // Model register file; operand `%N` reads / writes its assigned slot. A
+    // memory operand's slot holds the object's value, read before the
+    // template runs and, for an output, stored after it, when the template
+    // names the operand.
     let mut xregs = [0i64; 16];
-    // Seed input registers, and the current value of a `+` (read-write)
-    // output loaded from its destination address.
+    let mut named = alloc::vec![false; asm.operands.len()];
+    for o in insns.iter().flat_map(|i| &i.operands) {
+        if let AsmOpnd::Ref { idx, .. } | AsmOpnd::HighRef(idx) | AsmOpnd::RefConst { idx, .. } = *o
+            && let Some(n) = named.get_mut(idx as usize)
+        {
+            *n = true;
+        }
+    }
+    let in_memory = |i: usize| {
+        matches!(
+            asm.operands[i].constraint,
+            crate::c5::ir::AsmConstraint::Mem
+        )
+    };
     for (i, op) in asm.operands.iter().enumerate() {
         let Some(r) = op_reg[i] else { continue };
         // A bound operand is the stack or frame pointer itself: seed the
@@ -4361,7 +4376,13 @@ fn run_inline_asm(
             } as i64;
             continue;
         }
-        if !op.is_output || (op.is_rw && op.value) {
+        if in_memory(i) && !named[i] {
+            continue;
+        }
+        if in_memory(i) && !op.is_output {
+            let addr = host_index(frame.regs[args[i] as usize]);
+            xregs[r as usize] = load_from_memory(mem, addr, width_load_kind(op.width))?;
+        } else if !op.is_output || (op.is_rw && op.value) {
             xregs[r as usize] = frame.regs[args[i] as usize];
         } else if op.is_rw {
             let addr = host_index(frame.regs[args[i] as usize]);
@@ -4469,7 +4490,7 @@ fn run_inline_asm(
                 )));
             }
             // `stmxcsr` / `ldmxcsr` of a memory operand, whose register in the
-            // model holds the stored value or, for an input, the address.
+            // model holds the object's value.
             Mnemonic::Simd(mnem @ (SMnem::Ldmxcsr | SMnem::Stmxcsr)) => {
                 let AsmOpnd::Ref { idx, .. } = ops[0] else {
                     return Err(C5Error::Runtime(alloc::string::String::from(
@@ -4482,8 +4503,8 @@ fn run_inline_asm(
                 if mnem == SMnem::Stmxcsr {
                     xregs[r as usize] = mem.fp.mxcsr() as i64;
                 } else {
-                    let v = load_from_memory(mem, host_index(xregs[r as usize]), LoadKind::U32)?;
-                    if let Err(what) = mem.fp.set_mxcsr(v as u32) {
+                    let v = xregs[r as usize] as u32;
+                    if let Err(what) = mem.fp.set_mxcsr(v) {
                         return Err(C5Error::Runtime(alloc::format!(
                             "inline asm: MXCSR {v:#x} {what}, which the interpreter does not model"
                         )));
@@ -4661,6 +4682,7 @@ fn run_inline_asm(
     for (i, op) in asm.operands.iter().enumerate() {
         if op.is_output
             && !matches!(op.constraint, crate::c5::ir::AsmConstraint::Bound(_))
+            && !(in_memory(i) && !named[i])
             && let Some(r) = op_reg[i]
         {
             if op.value {

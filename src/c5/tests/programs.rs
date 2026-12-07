@@ -486,8 +486,9 @@ fn get_cpuid_leaf_checks() {
 
 /// The interpreter runs an inline asm template in the assembler syntax of
 /// the target the program was compiled for: AArch64 integer instructions on
-/// the general registers and `fmov` on the scalar FP ones, x86-64's on its
-/// register model. Each fixture
+/// the general registers, its loads and stores of one register and `fmov` on
+/// the scalar FP ones, x86-64's on its register model, with memory and
+/// immediate operands as the native lowering substitutes them. Each fixture
 /// computes under both targets the value its native build returns.
 #[test]
 fn the_interpreter_runs_inline_asm_in_the_targets_syntax() {
@@ -503,6 +504,7 @@ fn the_interpreter_runs_inline_asm_in_the_targets_syntax() {
         ("inline_asm_clobber_probe.c", 42),
         ("inline_asm_constraint_alternatives.c", 42),
         ("inline_asm_hint.c", 0),
+        ("inline_asm_memory_and_immediate_operands.c", 0),
         ("inline_asm_named_operands.c", 42),
         ("inline_asm_reg_var.c", 42),
         ("inline_asm_reg_var_inout.c", 42),
@@ -525,7 +527,7 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
             "cmp %1, #0\n\tcset %w0, eq",
             "`cmp`, which uses the condition flags,",
         ),
-        ("ldr %0, [%1]", "`ldr`"),
+        ("ldxr %0, [%1]", "`ldxr`"),
         ("mrs %0, midr_el1", "`mrs`"),
         ("mov %0, sp", "the stack pointer"),
         ("dup v0.16b, %w1\n\tmov %0, %1", "`dup`"),
@@ -545,10 +547,6 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
         ),
         ("b 1f\n1:\tmov %0, %1", "`b`"),
         ("fmov v0.4s, #1.0\n\tmov %0, %1", "this `fmov` form"),
-        (
-            "fmov d0, %1\n\tfmov %w0, d0",
-            "`fmov` between registers of different widths",
-        ),
     ] {
         let src = format!(
             "int main(void) {{ unsigned long x = 1, y; \
@@ -563,6 +561,39 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
                 "inline asm: {what} is not supported under --interp"
             )),
             "{src}: {err}"
+        );
+    }
+}
+
+/// An AArch64 template the native lowering refuses, the interpreter refuses
+/// with the same diagnostic: an immediate the instruction cannot encode, an
+/// immediate in a register-only slot, registers of different widths.
+#[test]
+fn the_interpreter_refuses_an_aarch64_template_as_the_native_lowering_does() {
+    use crate::{Compiler, NativeOptions, Target};
+    for template in [
+        "orr %0, %1, %2",
+        "orr %0, %1, %c2",
+        "mul %0, %1, %2",
+        "fmov d0, %1\\n\\tfmov %w0, d0",
+    ] {
+        let src = format!(
+            "int main(void) {{ long y; \
+             __asm__(\"{template}\" : \"=r\"(y) : \"r\"(100L), \"i\"(5)); return (int)y; }}"
+        );
+        let program = Compiler::with_options(src.clone(), Target::LinuxAarch64, Default::default())
+            .compile()
+            .expect(&src);
+        let opts = NativeOptions::default();
+        let native =
+            crate::c5::object::emit_native_single_tu_for_test(&program, Target::LinuxAarch64, opts)
+                .expect_err(&src)
+                .to_string();
+        let err = super::Vm::new(program).run().expect_err(&src).to_string();
+        let why = &err[err.find("inline asm:").expect(&err)..];
+        assert!(
+            native.contains(why),
+            "{src}: native `{native}`, interpreter `{err}`"
         );
     }
 }

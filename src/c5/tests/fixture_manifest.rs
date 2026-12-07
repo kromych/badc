@@ -1926,6 +1926,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_a64_sve_state.c", 0),
     no_status("sve_parameters_by_value.c", SVE_LENGTH),
     row("inline_asm_a64_chained_replacements.c", 0),
+    row("inline_asm_memory_and_immediate_operands.c", 0),
     // Plain `char` is a type distinct from `signed char` and `unsigned
     // char` (C99 6.2.5p15) at the target's signedness.
     row("plain_char_distinct_type.c", 0),

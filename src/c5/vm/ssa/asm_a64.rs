@@ -1,13 +1,17 @@
 //! AArch64 inline asm under the interpreter: the integer instructions on the
 //! general registers, over the operand registers the native lowering assigns,
-//! and `fmov` on the scalar SIMD / FP registers. Memory, branches, condition
-//! flags, the vector instructions and system registers are refused rather
-//! than mis-modeled.
+//! the loads and stores of one general register, and `fmov` on the scalar
+//! SIMD / FP registers. Each instruction is first encoded as the native
+//! lowering encodes it, so the interpreter refuses what that refuses, with
+//! its diagnostic. Branches, condition flags, the vector instructions and
+//! system registers are refused rather than mis-modeled.
 
 use alloc::format;
 
-use crate::c5::codegen::aarch64::asm::{AsmOpndA64, assign_operand_regs, parse_template};
+use crate::c5::codegen::aarch64::asm::{AsmOpndA64, MemBase, assign_operand_regs, parse_template};
+use crate::c5::codegen::aarch64::emit::AsmOperands;
 use crate::c5::codegen::aarch64::encode::vfp_expand_imm;
+use crate::c5::codegen::aarch64::table;
 use crate::c5::error::C5Error;
 use crate::c5::ir::{AsmBlock, AsmConstraint, ValueId};
 
@@ -91,6 +95,26 @@ struct Model<'a, 'f> {
 }
 
 impl Model<'_, '_> {
+    /// Whether operand `idx` is a memory operand (`m`, `Q`), whose register
+    /// holds the object's address.
+    fn is_mem(&self, idx: u8) -> bool {
+        let op = self.asm.operands.get(idx as usize);
+        matches!(
+            op.map(|o| o.constraint),
+            Some(AsmConstraint::Mem | AsmConstraint::MemBase)
+        )
+    }
+
+    /// Whether `o` is an immediate: written, or an operand with no register,
+    /// whose constant the lowering prints in its place.
+    fn is_imm(&self, o: Option<&AsmOpndA64>) -> bool {
+        match o {
+            Some(AsmOpndA64::Imm(_) | AsmOpndA64::RefConst(_)) => true,
+            Some(&AsmOpndA64::Ref { idx, .. }) => self.op_reg.get(idx as usize) == Some(&None),
+            _ => false,
+        }
+    }
+
     /// A general-register operand: its slot and whether it is the X view.
     fn gpr(&self, o: Option<&AsmOpndA64>) -> Result<(usize, bool), C5Error> {
         match o {
@@ -114,11 +138,65 @@ impl Model<'_, '_> {
     fn imm(&self, o: Option<&AsmOpndA64>) -> Result<u64, C5Error> {
         match o {
             Some(&AsmOpndA64::Imm(v)) => Ok(v as u64),
-            Some(&AsmOpndA64::RefConst(idx)) => {
+            Some(&(AsmOpndA64::RefConst(idx) | AsmOpndA64::Ref { idx, .. })) if self.is_imm(o) => {
                 Ok(self.frame.regs[self.args[idx as usize] as usize] as u64)
             }
             _ => Err(refused("this immediate")),
         }
+    }
+
+    /// The register a memory base names, and its value.
+    fn base(&self, g: &Regs, base: MemBase) -> Result<(usize, u64), C5Error> {
+        let r = match base {
+            MemBase::Reg(31) => return Err(refused("the stack pointer")),
+            MemBase::Reg(n) => n as usize,
+            MemBase::Ref(idx) => self.gpr(Some(&AsmOpndA64::Ref { idx, is64: None }))?.0,
+        };
+        Ok((r, g.x[r]))
+    }
+
+    /// The address the memory operand at `ops` names, and the base register
+    /// a pre- or post-indexed form writes back with its new value.
+    fn address(
+        &self,
+        g: &Regs,
+        ops: &[AsmOpndA64],
+    ) -> Result<(u64, Option<(usize, u64)>), C5Error> {
+        Ok(match ops {
+            [AsmOpndA64::Ref { idx, .. }] if self.is_mem(*idx) => {
+                (self.base(g, MemBase::Ref(*idx))?.1, None)
+            }
+            [AsmOpndA64::Mem { base, off, pre }] => {
+                let (r, b) = self.base(g, *base)?;
+                let at = b.wrapping_add(*off as u64);
+                (at, pre.then_some((r, at)))
+            }
+            [
+                AsmOpndA64::Mem {
+                    base,
+                    off: 0,
+                    pre: false,
+                },
+                post,
+            ] if self.is_imm(Some(post)) => {
+                let (r, b) = self.base(g, *base)?;
+                (b, Some((r, b.wrapping_add(self.imm(Some(post))?))))
+            }
+            [
+                AsmOpndA64::MemReg {
+                    base,
+                    index,
+                    option,
+                    shift,
+                },
+            ] => {
+                let (_, b) = self.base(g, *base)?;
+                let (_, i) = self.base(g, *index)?;
+                let i = extend(*option, i) << shift.unwrap_or(0);
+                (b.wrapping_add(i), None)
+            }
+            _ => return Err(refused("this memory operand")),
+        })
     }
 
     /// The flexible second operand at `ops[i..]`: an immediate with an
@@ -127,7 +205,7 @@ impl Model<'_, '_> {
     fn operand2(&self, g: &Regs, ops: &[AsmOpndA64], i: usize, is64: bool) -> Result<u64, C5Error> {
         let bits = if is64 { 64 } else { 32 };
         let (v, reg) = match ops.get(i) {
-            Some(AsmOpndA64::Imm(_) | AsmOpndA64::RefConst(_)) => (self.imm(ops.get(i))?, false),
+            o if self.is_imm(o) => (self.imm(o)?, false),
             o => {
                 let (r, x) = self.gpr(o)?;
                 (g.read(r, x), true)
@@ -256,10 +334,14 @@ pub(super) fn run(
         x: [0; 32],
         v: [0; 32],
     };
+    // A memory operand's register holds the object's address, an output's
+    // as well: the template reads and writes the object through it.
+    let in_memory = |c| matches!(c, AsmConstraint::Mem | AsmConstraint::MemBase);
     for (i, op) in asm.operands.iter().enumerate() {
         let Some(r) = op_reg[i] else { continue };
         let r = r as usize;
         if matches!(op.constraint, AsmConstraint::Bound(_))
+            || in_memory(op.constraint)
             || !op.is_output
             || (op.is_rw && op.value)
         {
@@ -269,6 +351,7 @@ pub(super) fn run(
             g.x[r] = load_from_memory(mem, addr, width_load_kind(op.width))? as u64;
         }
     }
+    let native = AsmOperands::new(asm, args, frame.func, op_reg.clone());
     let model = Model {
         asm,
         op_reg: &op_reg,
@@ -298,13 +381,15 @@ pub(super) fn run(
             continue;
         }
         check_words(&mut words)?;
-        step(&model, &mut g, m, &insn.operands)?;
+        encodes(&native, m, &insn.operands)?;
+        step(&model, mem, &mut g, m, &insn.operands)?;
     }
     check_words(&mut words)?;
     let values = frame.func.asm_output_values(site);
     for (i, op) in asm.operands.iter().enumerate() {
         if op.is_output
             && !matches!(op.constraint, AsmConstraint::Bound(_))
+            && !in_memory(op.constraint)
             && let Some(r) = op_reg[i]
         {
             let v = g.x[r as usize] as i64;
@@ -320,6 +405,84 @@ pub(super) fn run(
             let addr = super::host_index(frame.regs[args[i] as usize]);
             store_to_memory(mem, addr, v, width_store_kind(op.width))?;
         }
+    }
+    Ok(())
+}
+
+/// Encode the instruction as the native lowering does, for its refusal;
+/// the forms it resolves outside the instruction table (branches, symbols,
+/// label expressions, literal pools) are left to the model.
+fn encodes(native: &AsmOperands<'_>, m: &str, ops: &[AsmOpndA64]) -> Result<(), C5Error> {
+    use AsmOpndA64::{GotoLabel, Here, ImmExpr, Label, LitPool, MemExpr, MemSymLo12, Sym};
+    let outside = |o: &AsmOpndA64| {
+        matches!(
+            o,
+            Label { .. }
+                | Here(_)
+                | GotoLabel(_)
+                | Sym { .. }
+                | MemSymLo12 { .. }
+                | ImmExpr(_)
+                | MemExpr { .. }
+                | LitPool(_)
+        )
+    };
+    if ops.iter().any(outside) {
+        return Ok(());
+    }
+    let ops = ops.iter().map(|o| native.conv(o));
+    let ops: Result<alloc::vec::Vec<_>, _> = ops.collect();
+    ops.and_then(|ops| table::encode(m, &ops))
+        .map(|_| ())
+        .map_err(C5Error::Runtime)
+}
+
+/// A load or store of one general register: whether it stores, the bytes
+/// it moves (0 for the register's width), and whether a load sign-extends.
+fn access(m: &str) -> Option<(bool, usize, bool)> {
+    Some(match m {
+        "ldr" | "ldur" | "ldar" => (false, 0, false),
+        "ldrb" | "ldurb" | "ldarb" => (false, 1, false),
+        "ldrh" | "ldurh" | "ldarh" => (false, 2, false),
+        "ldrsb" | "ldursb" => (false, 1, true),
+        "ldrsh" | "ldursh" => (false, 2, true),
+        "ldrsw" | "ldursw" => (false, 4, true),
+        "str" | "stur" | "stlr" => (true, 0, false),
+        "strb" | "sturb" | "stlrb" => (true, 1, false),
+        "strh" | "sturh" | "stlrh" => (true, 2, false),
+        _ => return None,
+    })
+}
+
+/// A load or store of register `ops[0]` through the memory operand after it.
+fn load_store(
+    model: &Model<'_, '_>,
+    mem: &mut Memory,
+    g: &mut Regs,
+    (store, bytes, signed): (bool, usize, bool),
+    ops: &[AsmOpndA64],
+) -> Result<(), C5Error> {
+    let (t, is64) = model.gpr(ops.first())?;
+    let (at, writeback) = model.address(g, &ops[1..])?;
+    let at = super::host_index_u64(at);
+    let bytes = if bytes != 0 {
+        bytes
+    } else if is64 {
+        8
+    } else {
+        4
+    };
+    if store {
+        mem.write_checked(at, &g.read(t, is64).to_le_bytes()[..bytes])?;
+    } else {
+        let mut raw = [0u8; 8];
+        raw[..bytes].copy_from_slice(&mem.read_checked(at, bytes)?);
+        let v = u64::from_le_bytes(raw);
+        let v = if signed { sext(v, bytes as u32 * 8) } else { v };
+        g.write(t, is64, truncate(v, is64));
+    }
+    if let Some((r, v)) = writeback {
+        g.write(r, true, v);
     }
     Ok(())
 }
@@ -392,13 +555,22 @@ fn fmov(model: &Model<'_, '_>, g: &mut Regs, ops: &[AsmOpndA64]) -> Result<(), C
     Ok(())
 }
 
-/// Execute one instruction on the register file.
-fn step(model: &Model<'_, '_>, g: &mut Regs, m: &str, ops: &[AsmOpndA64]) -> Result<(), C5Error> {
+/// Execute one instruction on the register file and the memory.
+fn step(
+    model: &Model<'_, '_>,
+    mem: &mut Memory,
+    g: &mut Regs,
+    m: &str,
+    ops: &[AsmOpndA64],
+) -> Result<(), C5Error> {
     if NO_OPS.contains(&m) {
         return Ok(());
     }
     if m == "fmov" {
         return fmov(model, g, ops);
+    }
+    if let Some(kind) = access(m) {
+        return load_store(model, mem, g, kind, ops);
     }
     if FLAG_OPS.contains(&m) {
         return Err(refused(&format!("`{m}`, which uses the condition flags,")));
@@ -413,10 +585,8 @@ fn step(model: &Model<'_, '_>, g: &mut Regs, m: &str, ops: &[AsmOpndA64]) -> Res
     };
     let imm = |i: usize| -> Result<u32, C5Error> { Ok(model.imm(ops.get(i))? as u32) };
     let v = match m {
-        "mov" => match ops.get(1) {
-            Some(AsmOpndA64::Imm(_) | AsmOpndA64::RefConst(_)) => model.imm(ops.get(1))?,
-            _ => src(1)?,
-        },
+        "mov" if model.is_imm(ops.get(1)) => model.imm(ops.get(1))?,
+        "mov" => src(1)?,
         "movz" | "movn" | "movk" => {
             let s = match ops.get(2) {
                 Some(&AsmOpndA64::Lsl(s)) => s % 64,
@@ -448,7 +618,7 @@ fn step(model: &Model<'_, '_>, g: &mut Regs, m: &str, ops: &[AsmOpndA64]) -> Res
                 _ => 3,
             };
             let n = match ops.get(2) {
-                Some(AsmOpndA64::Imm(_) | AsmOpndA64::RefConst(_)) => model.imm(ops.get(2))?,
+                o if model.is_imm(o) => model.imm(o)?,
                 _ => src(2)?,
             };
             shift(kind, src(1)?, (n % 64) as u32, bits)

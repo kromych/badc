@@ -49,13 +49,20 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    Win64 by-reference copies), 128-bit integer arithmetic, division and casts
    (`int128.rs`), SIMD vector ops & swizzles (`vec.rs`), optional/fault
    propagation and conditional `defer` unwinding, bitfields, `tlocal` TLS
-   segments, `@init`/`@finalizer` and `--c3-test` runner synthesis, inline
-   `asm`, `$$builtin` intrinsics, DWARF `.debug_line` source locations (`-g`),
-   libc/libm `DylibSpec` bindings, and calls between C and C3 under the C ABI.
-5. **Bundled on-demand stdlib (`stdlib.rs`)**: `std::io`, `std::io::file`,
-   `std::core::mem`, `std::core::dstring` (`DString`), `std::math`,
-   `std::sort`, `std::os`, `std::collections::list` (`List{T}`), and
-   `std::collections::map` (`HashMap{K, V}`).
+   segments, `@init`/`@finalizer` and `--c3-test` runner synthesis, `asm`
+   blocks (operands destination first on every target, each variable a block
+   names bound read-write, and the registers its instructions write
+   clobbered), `$$builtin` intrinsics, DWARF debug information (`-g`: line
+   tables, and globals, parameters, and locals with their types), libc/libm
+   `DylibSpec` bindings, and calls between C and C3 under the C ABI.
+5. **Bundled on-demand stdlib (`stdlib.rs`)**: the core modules
+   `std::core::builtin`, `std::core::types`, `std::core::test`,
+   `std::core::mem`, `std::core::dstring` (`DString`), and `std::core::env`
+   (the target's `OS_TYPE`, `ARCH_TYPE`, and feature constants), loaded unless
+   the sources supply `std::core::builtin`; and, when imported, `std::io`,
+   `std::io::file`, `std::math`, `std::sort`, `std::os`, `std::atomic`,
+   `std::collections::list` (`List{T}`), `std::collections::map`
+   (`HashMap{K, V}`), `libc`, `std::libc`, and `compiler_rt`.
 
 ## CLI usage
 
@@ -85,7 +92,9 @@ Additional flags:
 - `--compiler-rt-module=<name>`: the compiler runtime module, as c3c's option
   of that name.
 - `--c3-checks` / `--c3-no-checks`: enable or disable runtime `assert` and
-  fixed-array bounds checks (on by default).
+  fixed-array bounds checks, and, with a standard library that defines
+  `std::core::builtin::panic` (`--c3-stdlib`), C3's safe-mode checks (on by
+  default).
 - `--c3-test`: synthesize a `main` test runner executing all `@test` functions.
 - `-I <dir>`: add directories searched for imported `.c3` / `.c3i` modules.
 

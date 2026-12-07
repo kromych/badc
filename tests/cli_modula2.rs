@@ -2320,8 +2320,9 @@ fn cli_modula2_checks_trap_in_an_image_without_a_c_library() {
 }
 
 /// GNU Modula-2's ASM statement, under `--m2-dialect=gm2-iso`, runs in the
-/// interpreter for either target's instruction and natively on the host;
-/// ISO Modula-2 reads ASM as an identifier.
+/// interpreter for either target's instruction, chosen by the `TARGET_CPU`
+/// pragma symbol, and natively on the host; ISO Modula-2 reads ASM as an
+/// identifier.
 #[test]
 fn cli_modula2_gm2_asm_statement_runs_interpreted_and_native() {
     let dir = TempDir::new("gm2-asm");
@@ -2330,7 +2331,7 @@ fn cli_modula2_gm2_asm_statement_runs_interpreted_and_native() {
         "MODULE InlineAsm;\nFROM STextIO IMPORT WriteString, WriteLn;\n\
          FROM SWholeIO IMPORT WriteCard;\n\
          PROCEDURE AddViaAsm(a, b: LONGCARD): LONGCARD;\nVAR out: LONGCARD;\nBEGIN\n\
-         <* IF AARCH64 THEN *>\n\
+         <* IF TARGET_CPU = \"AARCH64\" THEN *>\n\
          ASM(\"add %0, %1, %2\" : \"=r\" (out) : \"r\" (a), \"r\" (b));\n\
          <* ELSE *>\n\
          ASM(\"addq %2, %0\" : \"=r\" (out) : \"0\" (a), \"r\" (b));\n\
@@ -2340,25 +2341,17 @@ fn cli_modula2_gm2_asm_statement_runs_interpreted_and_native() {
          WriteCard(VAL(CARDINAL, AddViaAsm(20, 22)), 1);\n  WriteLn\nEND InlineAsm.\n",
     );
     let src = src.to_str().unwrap();
-    let host = if cfg!(target_arch = "aarch64") {
-        &["-DAARCH64"][..]
-    } else {
-        &[][..]
-    };
     let gm2 = "--m2-dialect=gm2-iso";
     let runs: [&[&str]; 4] = [
         &["--interp"],
         &["--interp", "--target=linux-x64"],
-        &["--interp", "--target=linux-aarch64", "-DAARCH64"],
+        &["--interp", "--target=linux-aarch64"],
         &["--jit", "-O"],
     ];
     for args in runs {
-        let target_given = args.iter().any(|a| a.starts_with("--target="));
-        let host_args = if target_given { &[][..] } else { host };
         let out = Command::new(badc_bin())
             .arg(gm2)
             .args(args)
-            .args(host_args)
             .arg(src)
             .output()
             .expect("run badc");
@@ -2369,7 +2362,6 @@ fn cli_modula2_gm2_asm_statement_runs_interpreted_and_native() {
     let exe = dir.path.join("inline_asm");
     let out = Command::new(badc_bin())
         .args([gm2, "-O"])
-        .args(host)
         .args([src, "-o", exe.to_str().unwrap()])
         .output()
         .expect("run badc");

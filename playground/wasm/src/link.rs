@@ -105,6 +105,7 @@ fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<P
     use badc::m2::{self, LineMap, ParseError};
     let mut opts = m2::CompileOptions::default().with_dialect(unit.frontend.m2_dialect);
     opts.target = target;
+    opts.parse.target = Some(target);
     opts.runtime_checks = unit.frontend.m2_checks;
     opts.hosted = hosted;
     // Parse units are numbered from 1, in the group's order.

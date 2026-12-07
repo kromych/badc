@@ -37,7 +37,7 @@ pub use diag::{ErrorKind, ParseError, to_c5_error};
 pub use dump::dump_ast;
 pub use hir::{TypedProc, TypedProgram};
 pub use irgen::{lower_to_program, lower_to_program_named, lower_to_program_with_options};
-pub use lexer::{LexOutput, lex, lex_with_defines, lex_with_defines_and_undefines};
+pub use lexer::{LexOutput, lex, lex_for_target, lex_with_defines, lex_with_defines_and_undefines};
 pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
     parse_with_options,
@@ -53,6 +53,8 @@ pub use types::{IntWidth, M2Type, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealW
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileOptions {
+    /// The target lowered for. [`Self::for_target`] also names it to the
+    /// conditional-compilation pragmas, through [`ParseOptions::target`].
     pub target: Target,
     pub parse: ParseOptions,
     pub use_stdlib: bool,
@@ -70,7 +72,7 @@ impl Default for CompileOptions {
     fn default() -> Self {
         Self {
             target: Target::host(),
-            parse: ParseOptions::default(),
+            parse: ParseOptions::iso().with_target(Target::host()),
             use_stdlib: true,
             runtime_checks: true,
             hosted: true,
@@ -83,7 +85,7 @@ impl CompileOptions {
     pub const fn for_target(target: Target) -> Self {
         Self {
             target,
-            parse: ParseOptions::iso(),
+            parse: ParseOptions::iso().with_target(target),
             use_stdlib: true,
             runtime_checks: true,
             hosted: true,

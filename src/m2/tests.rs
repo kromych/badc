@@ -1750,3 +1750,74 @@ fn gm2_asm_statement_errors_follow_cs_operand_rules() {
         check(target, stmt).unwrap_or_else(|e| panic!("{stmt}: {e}"));
     }
 }
+
+/// The conditional-compilation pragmas see the target through the
+/// equations XDS sets for it; `-D` and `-U` override them, and a parse with
+/// no target names none.
+#[test]
+fn pragmas_name_the_target_through_xds_equations() {
+    use crate::c5::Target;
+    let selected = |options: ParseOptions, cond: &str| -> bool {
+        let src =
+            alloc::format!("MODULE M; <* IF {cond} THEN *> VAR yes: INTEGER; <* END *> END M.");
+        let unit = parse_with_options(&src, options).expect("parses");
+        dump_ast(&unit).contains("yes")
+    };
+    for (target, cpu, os, family, env) in [
+        (Target::LinuxX64, "X86_64", "LINUX", "UNIX", "linux-x64"),
+        (
+            Target::LinuxAarch64,
+            "AARCH64",
+            "LINUX",
+            "UNIX",
+            "linux-aarch64",
+        ),
+        (
+            Target::MacOSAarch64,
+            "AARCH64",
+            "MACOS",
+            "UNIX",
+            "macos-aarch64",
+        ),
+        (
+            Target::WindowsX64,
+            "X86_64",
+            "WINNT",
+            "WIN32",
+            "windows-x64",
+        ),
+        (
+            Target::WindowsAarch64,
+            "AARCH64",
+            "WINNT",
+            "WIN32",
+            "windows-arm64",
+        ),
+    ] {
+        let opts = ParseOptions::iso().with_target(target);
+        let cond = alloc::format!(
+            "(TARGET_CPU = \"{cpu}\") AND (TARGET_OS = \"{os}\") AND \
+             (TARGET_FAMILY = \"{family}\") AND (ENV_TARGET = \"{env}\") AND NOT TARGET_BIGENDIAN"
+        );
+        assert!(selected(opts.clone(), &cond), "{target:?}");
+        let other = if cpu == "X86_64" { "AARCH64" } else { "X86_64" };
+        let redefined = opts.clone().with_define("TARGET_CPU", other);
+        assert!(selected(
+            redefined,
+            &alloc::format!("TARGET_CPU = \"{other}\"")
+        ));
+        let undefined = ParseOptions {
+            undefines: alloc::vec![String::from("TARGET_OS")],
+            ..opts
+        };
+        assert!(!selected(undefined, "DEFINED(TARGET_OS)"), "{target:?}");
+        assert_eq!(
+            CompileOptions::for_target(target).parse.target,
+            Some(target)
+        );
+    }
+    assert!(!selected(
+        ParseOptions::iso(),
+        "DEFINED(TARGET_CPU) OR DEFINED(ENV_TARGET)"
+    ));
+}

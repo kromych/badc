@@ -111,7 +111,12 @@ Modula-2 CLI options:
   auto-discover imported `<Module>.def`/`.DEF`/`.md` and
   `<Module>.mod`/`.MOD`/`.mi`/`.m2` files.
 - `-D <NAME>[=<VAL>]` / `-U <NAME>`: define or undefine conditional pragma
-  symbols evaluated by `<* IF ... THEN *>` directives in ISO mode.
+  symbols evaluated by `<* IF ... THEN *>` directives in ISO mode. Besides
+  `BADC`, `ISO`, `M2ISO` and `PIM`, the pragmas see the equations XDS sets
+  for the target platform: `TARGET_CPU` (`"X86_64"`, `"AARCH64"`),
+  `TARGET_OS` (`"LINUX"`, `"MACOS"`, `"WINNT"`), `TARGET_FAMILY` (`"UNIX"`,
+  `"WIN32"`), `TARGET_BIGENDIAN` and `ENV_TARGET` (the `--target` name), as
+  in `<* IF TARGET_CPU = "AARCH64" THEN *>`.
 
 ## Rust Library Usage
 

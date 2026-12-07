@@ -547,6 +547,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         dialect: select_dialect(&cli, &part.m2),
         defines: cli.front.defines.clone(),
         undefines: cli.front.undefines.clone(),
+        target: Some(cli.target),
         ..ParseOptions::default()
     };
     let loaded = load_units(&cli, &part.m2, stdin, &parse_opts);

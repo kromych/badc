@@ -11,9 +11,10 @@ use super::ast::{
     UnaryOp, UnitKind, VarDecl, VarSpec, Variant,
 };
 use super::diag::{ErrorKind, ParseError};
-use super::lexer::lex_with_defines_and_undefines;
+use super::lexer::lex_for_target;
 use super::span::{LineMap, Span};
 use super::token::{Dialect, QuoteKind, Token, TokenKind};
+use crate::c5::Target;
 
 const MAX_PARSE_ERRORS: usize = 64;
 pub const DEFAULT_MAX_NESTING_DEPTH: usize = 256;
@@ -26,6 +27,9 @@ pub struct ParseOptions {
     pub undefines: Vec<String>,
     /// The number the unit's spans carry, which names its file.
     pub unit: u32,
+    /// The target the conditional-compilation pragmas name; `None` names
+    /// none.
+    pub target: Option<Target>,
 }
 
 impl Default for ParseOptions {
@@ -42,6 +46,7 @@ impl ParseOptions {
             defines: Vec::new(),
             undefines: Vec::new(),
             unit: 0,
+            target: None,
         }
     }
 
@@ -52,7 +57,14 @@ impl ParseOptions {
             defines: Vec::new(),
             undefines: Vec::new(),
             unit: 0,
+            target: None,
         }
+    }
+
+    /// See [`Self::target`].
+    pub const fn with_target(mut self, target: Target) -> Self {
+        self.target = Some(target);
+        self
     }
 
     pub const fn with_unit(mut self, unit: u32) -> Self {
@@ -111,9 +123,10 @@ pub fn parse_with_options(
 
 pub fn parse_recovering(source: &str, options: ParseOptions) -> ParseOutput {
     let line_map = LineMap::new(source);
-    let mut lexed = lex_with_defines_and_undefines(
+    let mut lexed = lex_for_target(
         source,
         options.dialect,
+        options.target,
         &options.defines,
         &options.undefines,
     );

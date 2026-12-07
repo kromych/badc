@@ -16,10 +16,15 @@ builds need. `badc --help` describes the rest.
 
 ## Install
 
-Each [release](https://github.com/kromych/badc/releases/latest) has an
-archive for Linux x86-64, Linux ARM64, macOS ARM64, Windows x64, and Windows
-ARM64. The archive holds the `badc` binary, `README.md`, and `LICENSE`. The
-headers and the C runtime are built into the binary.
+Each [release](https://github.com/kromych/badc/releases/latest) has two
+archives for each of Linux x86-64, Linux ARM64, macOS ARM64, Windows x64, and
+Windows ARM64, named by the tag and the Rust target triple:
+`badc-<tag>-<triple>` (`badc-v0.5.2-x86_64-unknown-linux-gnu.tar.gz`) holds
+the `badc` binary, and `badc-x-<tag>-<triple>` holds `badc-x`, the same
+compiler with the
+[Modula-2, Hare and C3 frontends](additional-frontends.md). Each also holds
+`README.md` and `LICENSE`. The headers and the C runtime are built into the
+binary.
 
 With Rust installed, build from a clone or from crates.io:
 
@@ -30,7 +35,8 @@ cargo install badc --features full       # from crates.io
 
 The `badc` binary requires the `full` feature. The default feature set builds
 only the library: the compiler, the optimizer, the interpreter, and the JIT,
-without the object writers and the linker.
+without the object writers and the linker. `--features "full modula2 hare c3"`
+builds the compiler `badc-x` ships.
 
 ## First run
 
@@ -136,7 +142,9 @@ that run the program.
 | `--track-pointers`, `--trace` | interpreter options; `--interp` only |
 
 Options may come before or after the inputs. Under `--jit` and `--interp`,
-every argument after the source goes to the program, as for `tcc -run`:
+every argument after the source goes to the program, as for `tcc -run`,
+except that `--jit` links the object, archive, and shared library files right
+after the source:
 `badc --jit prog.c -v` passes `-v` to `prog.c`, and a script whose first line
 is `#!/usr/bin/env -S badc --interp` receives its own options. `--` ends
 badc's arguments: `badc --jit -- prog.c -v` does the same.

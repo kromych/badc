@@ -3,7 +3,7 @@
 // the C version's, unless its languages print their own (`sameOutput`), with
 // the part that differs between runs (`varies`, a regular expression) masked,
 // and one that shows an error must stop with it (`expectError`); an assembly
-// version is built for each target.
+// version is built for each target of the example's OS.
 //   node playground/check_examples.mjs [example-id...]
 // Needs site/badc_playground.wasm and site/examples.js (build.py).
 import { readFile } from "node:fs/promises";
@@ -48,9 +48,12 @@ for (const ex of EXAMPLES) {
   let expect = null;
   for (const lang of exampleLanguages(ex)) {
     const v = exampleVariant(ex, lang, target);
-    // An assembly version is built for every target its binary kind fits;
-    // the others for the example's own.
-    const targets = lang === "asm" ? TARGETS.filter((t) => isKindCompatible(v.binaryKind, t)) : [target];
+    // An assembly version is built for every target its binary kind fits,
+    // of the example's OS when it names a target; the others for the
+    // example's own.
+    const os = ex.target && TARGET_META[ex.target].family;
+    const fits = (t) => isKindCompatible(v.binaryKind, t) && (!os || TARGET_META[t].family === os);
+    const targets = lang === "asm" ? TARGETS.filter(fits) : [target];
     for (const t of targets) {
       const r = run(v.mode, t, v.flags, v.binaryKind, exampleVariant(ex, lang, t).files);
       const ok = ex.expectError

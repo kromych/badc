@@ -521,11 +521,12 @@ fn int main() {
 `,
 };
 
+// An example names a `target` only when it is bound to that target's OS; the
+// page opens the others on linux-x64.
 export const EXAMPLES = [
   {
     id: "hello-fib",
     name: "Hello & Fibonacci",
-    target: "linux-x64",
     mode: "run",
     binaryKind: "exe",
     flags: "-O -Wall",
@@ -550,7 +551,6 @@ export const EXAMPLES = [
   {
     id: "modula2-modules",
     name: "Modula-2 Modules (Main.mod + Stack.def + Stack.mod)",
-    target: "linux-x64",
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -627,7 +627,6 @@ END Stack.
   {
     id: "hare-tagged-unions",
     name: "Hare Tagged Unions & Errors",
-    target: "linux-x64",
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -690,7 +689,6 @@ export fn main() void = {
   {
     id: "c3-optionals",
     name: "C3 Optionals, Faults & Generic List",
-    target: "linux-x64",
     mode: "run",
     binaryKind: "exe",
     flags: "-O",

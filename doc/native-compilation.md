@@ -35,13 +35,14 @@ code-generation options for kernel and firmware builds.
 
 | `--target=`     | also accepted                                                   | image  | data model |
 |-----------------|-----------------------------------------------------------------|--------|------------|
-| `macos-aarch64` | `aarch64-apple-darwin`                                          | Mach-O | LP64       |
+| `macos-aarch64` | `aarch64-apple-darwin`, `arm64-apple-darwin`, and clang's versioned Darwin triples (`aarch64-apple-macosx14.0`, `arm64-apple-macos15`, `aarch64-apple-darwin24.1`) | Mach-O | LP64       |
 | `linux-aarch64` | `aarch64-unknown-linux-gnu`                                     | ELF    | LP64       |
 | `linux-x64`     | `linux-x86-64`, `x86_64-unknown-linux-gnu`                      | ELF    | LP64       |
 | `windows-x64`   | `windows-x86-64`, `x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc` | PE32+  | LLP64      |
 | `windows-arm64` | `windows-aarch64`, `aarch64-pc-windows-gnullvm`, `aarch64-pc-windows-msvc` | PE32+  | LLP64      |
 
-The default is the host. On `linux-x64`, `-m16` and `-m32` assemble an
+The default is the host. `-target <spec>` and `--target <spec>` are the same
+as `--target=<spec>`. On `linux-x64`, `-m16` and `-m32` assemble an
 assembly unit into an ELF32 i386 object. badc generates no i386 code, so a C
 source under either flag is refused unless the command is `-E`.
 
@@ -87,9 +88,10 @@ that lacks one is not a target.
 `-mno-sse` and `-mgeneral-regs-only` take the floating-point and vector
 registers out of the set ([Hardening and code-model
 knobs](#hardening-and-code-model-knobs)). Nothing else narrows it: the driver
-refuses an x86 `-march=` CPU without x86-64-v3, and `-mno-<ext>` for an
-extension of x86-64-v3 the code generator emits, except a vector extension
-under `-mno-sse`. `-mtune=` takes a CPU name and changes nothing; an unknown
+does not apply an x86 `-march=` CPU without x86-64-v3 and reports it as
+`unsupported-option` (B7007), an error `-Wno-error=unsupported-option` lowers
+to a warning, and refuses `-mno-<ext>` for an extension of x86-64-v3 the code
+generator emits, except a vector extension under `-mno-sse`. `-mtune=` takes a CPU name and changes nothing; an unknown
 name is refused. A call of an `<arm_sve.h>` intrinsic emits SVE instructions,
 which the AArch64 baseline lacks.
 
@@ -391,9 +393,11 @@ the main executable, which no load command names.
   `__try` / `__except` / `__finally` are in
   [`std-conformance.md`](std-conformance.md).
 - Mach-O: a `__TEXT,__unwind_info` compact unwind table.
-- ELF: badc's code has no `.eh_frame`. With `-g`, its CFI is in
-  `.debug_frame`. An input's `.eh_frame` is kept, and the `ld` persona's
-  `--eh-frame-hdr` indexes it.
+- ELF: a Linux object carries `.eh_frame`, an FDE for each function, as
+  gcc's default `-fasynchronous-unwind-tables` gives it;
+  `-fno-asynchronous-unwind-tables` leaves it out unless `-funwind-tables`
+  is given. A `-g` image also carries the CFI in `.debug_frame`. An input's
+  `.eh_frame` is kept, and the `ld` persona's `--eh-frame-hdr` indexes it.
 
 ## Language and predefined macros
 
@@ -630,7 +634,7 @@ target.
 
 `--jit` compiles for the host with the same encoder and relocations as an
 image, maps the code executable in the badc process, and calls `main`. No
-file is written and no process is started:
+process is started, and no file is written unless the run links other inputs:
 
 ```sh
 badc --jit tests/fixtures/c/c4.c tests/fixtures/c/c4_selfhost_hello.c   # c4 compiles and runs the second file
@@ -647,6 +651,13 @@ badc --jit tests/fixtures/c/c4.c tests/fixtures/c/c4_selfhost_hello.c   # c4 com
 Library calls go through a writable table of one slot per import, patched
 before the code runs. POSIX hosts fill it with `dlopen(NULL, RTLD_NOW)` and
 `dlsym`; Windows with `LoadLibraryA` per declared DLL and `GetProcAddress`.
+
+Object, archive, and shared library files named right after the source are
+inputs, and the program's arguments start after them. Such a run links the
+source and the inputs into a temporary shared library of the host, loads it
+with `dlopen` or `LoadLibraryW`, and calls its `main`; on Mach-O and PE an
+entry linked with it runs the `.init_array` and registers the `.fini_array`,
+which the host loader does not run.
 
 ## Optimizations
 

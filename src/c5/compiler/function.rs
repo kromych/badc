@@ -669,6 +669,7 @@ impl Compiler {
             self.symbols[param_idx].binding.maybe_unused = param_maybe_unused;
             self.symbols[param_idx].binding.register_storage = register;
             self.symbols[param_idx].array_size = 0;
+            self.symbols[param_idx].is_zero_len_array = false;
             self.set_decl_site(param_idx);
             // Unconditional write: a regular scalar/pointer
             // parameter must not inherit a stale fn-ptr lineage

@@ -91,6 +91,7 @@ pub(crate) struct GlobalInfo {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_stdlib: bool,
+    pub owner_fn: Option<FnId>,
 }
 
 pub(crate) fn is_stdlib_module_name(m: &str) -> bool {
@@ -1112,6 +1113,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_stdlib: is_stdlib_module_name(&self.cur_mod),
+            owner_fn: None,
         });
         self.global_inits.push(Some(init));
         gid
@@ -3173,6 +3175,7 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_stdlib: is_stdlib_module_name(&mname),
+                owner_fn: None,
             });
             self.global_inits.push(None);
             let is_local = self
@@ -3702,6 +3705,7 @@ impl Analyzer {
                         is_exported: is_exported && !ext_only,
                         is_external_linkage: !ext_only && is_tu_public && !is_extern,
                         is_stdlib: is_stdlib_module_name(mname),
+                        owner_fn: None,
                     });
                     let gtags: Vec<Attribute> = gv_attrs
                         .iter()
@@ -5011,6 +5015,7 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_stdlib: is_stdlib_module_name(&self.cur_mod),
+                owner_fn: None,
             });
             self.global_inits.push(Some(GlobalInit::Zero));
             let gref = TypedExpr {
@@ -5141,6 +5146,7 @@ impl Analyzer {
                 is_exported: g.is_exported,
                 is_external_linkage: g.is_external_linkage,
                 is_stdlib: g.is_stdlib,
+                owner_fn: g.owner_fn,
                 init,
             })
             .collect();

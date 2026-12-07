@@ -887,6 +887,7 @@ impl Compiler {
         s.is_constexpr = false;
         s.constexpr_image_offset = None;
         s.entity_record = None;
+        s.is_zero_len_array = false;
         outer
     }
 

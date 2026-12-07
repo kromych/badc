@@ -93,6 +93,8 @@ pub struct EnumDef {
     /// enum, a sub-int width for `__attribute__((packed))`). A bare
     /// `enum Tag` reference resolves its size / alignment through this.
     pub underlying_ty: i64,
+    /// Tag registry index in `Program::structs`, when known.
+    pub tag_id: Option<usize>,
 }
 
 impl EnumDef {
@@ -298,6 +300,40 @@ impl StructDef {
             enum_underlying: None,
             sve: None,
         }
+    }
+
+    /// A complete aggregate (`struct` or `union`) with no members yet.
+    pub(crate) fn empty(name: String, size: usize, align: usize, is_union: bool) -> Self {
+        StructDef {
+            name,
+            size,
+            align,
+            explicit_align: 0,
+            natural_align: align,
+            member_align: align,
+            fields: Vec::new(),
+            anon_bitfields: Vec::new(),
+            anon_members: Vec::new(),
+            is_union,
+            is_complete: true,
+            is_vector: false,
+            is_array: false,
+            is_anonymous: false,
+            is_transparent_union: false,
+            designated_init: false,
+            cast_named: false,
+            vla_size_slot: None,
+            is_enum: false,
+            enum_underlying: None,
+            sve: None,
+        }
+    }
+
+    /// An enum tag placeholder carrying `underlying` for DWARF / debugger lookup.
+    pub(crate) fn enum_tag(name: String, underlying: i64) -> Self {
+        let mut sd = Self::incomplete_tag(&name, false, true);
+        sd.enum_underlying = Some(underlying);
+        sd
     }
 
     /// The keyword that declared the tag.
@@ -591,6 +627,34 @@ pub struct StructField {
     /// How the member declaration spelled the type; see
     /// [`crate::c5::symbol::DeclSpelling`]. Debug info only.
     pub decl_spelling: crate::c5::symbol::DeclSpelling,
+}
+
+impl StructField {
+    /// A regular, non-bitfield, non-array member at byte offset `offset`.
+    pub(crate) fn plain(name: String, offset: usize, ty: i64) -> Self {
+        StructField {
+            name,
+            offset,
+            ty,
+            enum_tag: None,
+            array_size: 0,
+            inner_array_size: 0,
+            array_dims: Vec::new(),
+            zero_len: false,
+            bit_offset: 0,
+            bit_width: 0,
+            bit_unit_size: 0,
+            fn_ptr_indirection: 0,
+            fn_ptr_ret_indirection: 0,
+            fn_type: crate::c5::symbol::FnType::default(),
+            anon_union_group: 0,
+            anon_struct_group: 0,
+            explicit_align: 0,
+            type_align: 0,
+            align: 8,
+            decl_spelling: crate::c5::symbol::DeclSpelling::default(),
+        }
+    }
 }
 
 /// What [`Compiler::preprocess_unit`] returns for one unit.

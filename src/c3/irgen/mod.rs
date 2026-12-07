@@ -390,7 +390,14 @@ impl<'a> ModuleIrGen<'a> {
     ) {
         let g = &self.typed.globals[g_idx];
         let sym_idx = self.symbols.len() as u32;
-        let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);
+        let is_user_global = !g.is_stdlib && !g.name.starts_with("__");
+        let (sym_name, asm_name) = if is_user_global && g.link_name != g.name {
+            (g.name.clone(), Some(g.link_name.clone()))
+        } else {
+            (g.link_name.clone(), None)
+        };
+        let mut sym = make_symbol(sym_name, Token::Id as i64);
+        sym.asm_name = asm_name;
         sym.class = Token::Glo as i64;
         let (g_tag, arr_sz, inner_sz, dims) = self.dwarf.field_type_info(&self.typed.types, g.ty);
         sym.type_ = g_tag;
@@ -678,6 +685,19 @@ impl<'a> ModuleIrGen<'a> {
                 self.extern_fn_pcs.insert(ef.id, placeholder_pc);
                 self.extern_function_imports
                     .push((placeholder_pc, ef.link_name.clone()));
+            }
+        }
+        for (g_idx, g) in self.typed.globals.iter().enumerate() {
+            if let Some(fid) = g.owner_fn
+                && let Some(sym_idx) = self.global_sym_indices[g_idx]
+            {
+                let sym = &mut self.symbols[sym_idx as usize];
+                if let Some(&pc) = self.fn_ent_pcs.get(&fid) {
+                    sym.owner_ent_pc = Some(pc as u64);
+                } else {
+                    sym.name = g.link_name.clone();
+                    sym.asm_name = None;
+                }
             }
         }
     }

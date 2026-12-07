@@ -188,6 +188,7 @@ impl Compiler {
                     name: tag_name.unwrap_or_default(),
                     constants: captured,
                     underlying_ty: underlying,
+                    tag_id: Some(id),
                 });
             }
             // Once the list ends, every constant of an enumeration with a

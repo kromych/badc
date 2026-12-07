@@ -1577,24 +1577,25 @@ impl Compiler {
         // initializer's staging area, and moved to the TLS block after.
         let is_tls = self.symbols[loc_idx].is_thread_local;
         let staged = is_tls && self.lex.tk == Token::Assign;
-        if array_size != -1 {
+        if array_size != -1 || self.lex.tk != Token::Assign {
+            let alloc_bytes = bytes.max(1);
             let store = if is_tls && !staged {
                 DataStore::ThreadLocal
             } else {
                 DataStore::Static
             };
-            let align = self.static_local_placement_align(loc_idx, ty, bytes);
-            self.check_static_storage(bytes)?;
+            let align = self.static_local_placement_align(loc_idx, ty, alloc_bytes);
+            self.check_static_storage(alloc_bytes)?;
             let off = match (is_tls, staged || self.lex.tk == Token::Assign) {
-                (true, false) => self.reserve_thread_local_zero_bytes(align, bytes as usize),
+                (true, false) => self.reserve_thread_local_zero_bytes(align, alloc_bytes as usize),
                 (false, _) if self.takes_zero_region(loc_idx, ty) => {
-                    self.reserve_zero_bytes(align, bytes as usize)
+                    self.reserve_zero_bytes(align, alloc_bytes as usize)
                 }
-                _ => self.reserve_data_bytes(store, align, bytes as usize),
+                _ => self.reserve_data_bytes(store, align, alloc_bytes as usize),
             };
             self.symbols[loc_idx].val = off;
             if !is_tls || staged {
-                self.symbols[loc_idx].reserved_data_bytes = bytes;
+                self.symbols[loc_idx].reserved_data_bytes = alloc_bytes;
             }
         }
         if self.lex.tk == Token::Assign {
@@ -1605,6 +1606,9 @@ impl Compiler {
                 let align = self.static_local_placement_align(loc_idx, ty, bytes);
                 self.move_to_thread_local_storage(loc_idx, align)?;
             }
+        }
+        if array_size == -1 && self.symbols[loc_idx].array_size == 0 {
+            self.symbols[loc_idx].is_zero_len_array = true;
         }
         Ok(())
     }

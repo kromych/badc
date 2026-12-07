@@ -111,6 +111,7 @@ pub struct TypedGlobal {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_stdlib: bool,
+    pub owner_fn: Option<FnId>,
     pub init: Option<GlobalInit>,
 }
 

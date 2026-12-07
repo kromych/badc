@@ -138,6 +138,9 @@ pub(crate) enum LoweredFrame {
 pub(super) fn variables_by_function(program: &Program) -> BTreeMap<u64, Vec<usize>> {
     let mut by: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for (k, v) in program.variables.iter().enumerate() {
+        if v.vla_slots.is_some() {
+            continue;
+        }
         by.entry(v.function_bc_pc).or_default().push(k);
     }
     by

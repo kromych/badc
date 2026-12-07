@@ -848,6 +848,11 @@ pub struct VariableInfo {
     /// How the declaration spelled the type; see
     /// [`crate::c5::symbol::DeclSpelling`]. Debug info only.
     pub decl_spelling: crate::c5::symbol::DeclSpelling,
+    /// Closing line of the lexical block owning this local in `decl_file`,
+    /// or `0` for function-scope bindings.
+    pub scope_end_line: u32,
+    /// `(ptr_slot, size_slot)` for a variable-length array local.
+    pub vla_slots: Option<(i64, i64)>,
 }
 
 // ---- Data-offset surface ----

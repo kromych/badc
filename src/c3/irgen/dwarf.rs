@@ -5,10 +5,13 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::compiler::types::{STRUCT_BASE, STRUCT_STRIDE, UNSIGNED_BIT, VOID_BIT};
+use crate::c5::compiler::types::{
+    STRUCT_BASE, STRUCT_STRIDE, UNSIGNED_BIT, VOID_BIT, add_ptr_levels_clamped, enum_ty,
+    pack_array_dims, pack_local_array,
+};
 use crate::c5::compiler::{EnumDef, StructDef, StructField};
 use crate::c5::program::{TypedefLayout, VariableInfo};
-use crate::c5::symbol::{DeclSpelling, FnType};
+use crate::c5::symbol::DeclSpelling;
 use crate::c5::token::Ty;
 
 use crate::c3::hir::TypedFn;
@@ -20,6 +23,7 @@ pub(crate) struct DwarfBuilder {
     pub(crate) enums: Vec<EnumDef>,
     pub(crate) typedefs: Vec<TypedefLayout>,
     type_to_struct_id: BTreeMap<TypeId, usize>,
+    type_to_enum_id: BTreeMap<TypeId, usize>,
 }
 
 impl DwarfBuilder {
@@ -29,6 +33,7 @@ impl DwarfBuilder {
             enums: Vec::new(),
             typedefs: Vec::new(),
             type_to_struct_id: BTreeMap::new(),
+            type_to_enum_id: BTreeMap::new(),
         };
         // Pass 1: reserve struct ids for all aggregate types and emit enums.
         for idx in 0..types.len() {
@@ -39,16 +44,18 @@ impl DwarfBuilder {
                     let al = types.align_of(tid).clamp(1, 8) as usize;
                     let sid = me.structs.len();
                     me.type_to_struct_id.insert(tid, sid);
-                    me.structs
-                        .push(empty_struct_def(s.name.clone(), sz, al, s.is_union, true));
+                    let mut sd = StructDef::empty(s.name.clone(), sz, al, s.is_union);
+                    sd.cast_named = true;
+                    me.structs.push(sd);
                 }
                 TypeKind::Bitstruct(b) => {
                     let sz = types.size_of(tid).max(1) as usize;
                     let al = types.align_of(tid).clamp(1, 8) as usize;
                     let sid = me.structs.len();
                     me.type_to_struct_id.insert(tid, sid);
-                    me.structs
-                        .push(empty_struct_def(b.name.clone(), sz, al, false, true));
+                    let mut sd = StructDef::empty(b.name.clone(), sz, al, false);
+                    sd.cast_named = true;
+                    me.structs.push(sd);
                 }
                 TypeKind::Slice(_) => {
                     let sid = me.structs.len();
@@ -58,19 +65,20 @@ impl DwarfBuilder {
                     } else {
                         types.type_name(tid)
                     };
-                    me.structs.push(empty_struct_def(name, 16, 8, false, false));
+                    me.structs.push(StructDef::empty(name, 16, 8, false));
                 }
                 TypeKind::Any => {
                     let sid = me.structs.len();
                     me.type_to_struct_id.insert(tid, sid);
                     me.structs
-                        .push(empty_struct_def(String::from("any"), 16, 8, false, false));
+                        .push(StructDef::empty(String::from("any"), 16, 8, false));
                 }
                 TypeKind::Interface(il) => {
                     let sid = me.structs.len();
                     me.type_to_struct_id.insert(tid, sid);
-                    me.structs
-                        .push(empty_struct_def(il.name.clone(), 16, 8, false, true));
+                    let mut sd = StructDef::empty(il.name.clone(), 16, 8, false);
+                    sd.cast_named = true;
+                    me.structs.push(sd);
                 }
                 TypeKind::Optional(_) if types.is_aggregate(tid) => {
                     let sz = types.size_of(tid).max(8) as usize;
@@ -78,7 +86,7 @@ impl DwarfBuilder {
                     let sid = me.structs.len();
                     me.type_to_struct_id.insert(tid, sid);
                     me.structs
-                        .push(empty_struct_def(types.type_name(tid), sz, al, false, false));
+                        .push(StructDef::empty(types.type_name(tid), sz, al, false));
                 }
                 TypeKind::Enum(el) => {
                     let constants = el
@@ -86,10 +94,16 @@ impl DwarfBuilder {
                         .iter()
                         .map(|v| (v.name.clone(), v.value as i64))
                         .collect();
+                    let underlying = scalar_tag_for(types, el.backing);
+                    let sid = me.structs.len();
+                    me.structs
+                        .push(StructDef::enum_tag(el.name.clone(), underlying));
+                    me.type_to_enum_id.insert(tid, sid);
                     me.enums.push(EnumDef {
                         name: el.name.clone(),
                         constants,
-                        underlying_ty: scalar_tag_for(types, el.backing),
+                        underlying_ty: underlying,
+                        tag_id: Some(sid),
                     });
                 }
                 _ => {}
@@ -142,7 +156,7 @@ impl DwarfBuilder {
                     } else {
                         (0, 0, 0)
                     };
-                    let mut sf = plain_field(f.name.clone(), f.offset as usize, fty);
+                    let mut sf = StructField::plain(f.name.clone(), f.offset as usize, fty);
                     sf.array_size = arr_sz;
                     sf.inner_array_size = inner_sz;
                     sf.array_dims = dims;
@@ -159,7 +173,8 @@ impl DwarfBuilder {
                     b.fields
                         .iter()
                         .map(|(fname, fty, lo, width)| {
-                            let mut sf = plain_field(fname.clone(), 0, self.type_tag(types, *fty));
+                            let mut sf =
+                                StructField::plain(fname.clone(), 0, self.type_tag(types, *fty));
                             sf.bit_offset = *lo;
                             sf.bit_width = *width;
                             sf.bit_unit_size = bsz.max(1) as u8;
@@ -168,8 +183,11 @@ impl DwarfBuilder {
                         })
                         .collect()
                 } else {
-                    let mut sf =
-                        plain_field(String::from("bits"), 0, (Ty::Char as i64) | UNSIGNED_BIT);
+                    let mut sf = StructField::plain(
+                        String::from("bits"),
+                        0,
+                        (Ty::Char as i64) | UNSIGNED_BIT,
+                    );
                     sf.array_size = bsz as i64;
                     sf.align = 1;
                     alloc::vec![sf]
@@ -178,15 +196,19 @@ impl DwarfBuilder {
             TypeKind::Slice(elem) => {
                 let elem_ptr = self.ptr_tag(types, *elem, 1);
                 alloc::vec![
-                    plain_field(String::from("ptr"), 0, elem_ptr),
-                    plain_field(String::from("len"), 8, (Ty::LongLong as i64) | UNSIGNED_BIT,),
+                    StructField::plain(String::from("ptr"), 0, elem_ptr),
+                    StructField::plain(
+                        String::from("len"),
+                        8,
+                        (Ty::LongLong as i64) | UNSIGNED_BIT
+                    ),
                 ]
             }
             TypeKind::Any | TypeKind::Interface(_) => {
                 let void_ptr = ((Ty::Char as i64) | VOID_BIT) + Ty::Ptr as i64;
                 alloc::vec![
-                    plain_field(String::from("ptr"), 0, void_ptr),
-                    plain_field(
+                    StructField::plain(String::from("ptr"), 0, void_ptr),
+                    StructField::plain(
                         String::from("type"),
                         8,
                         (Ty::LongLong as i64) | UNSIGNED_BIT,
@@ -197,14 +219,14 @@ impl DwarfBuilder {
                 let mut out = Vec::new();
                 if *inner != TypeId::VOID {
                     let (fty, arr_sz, inner_sz, dims) = self.field_type_info(types, *inner);
-                    let mut sf = plain_field(String::from("value"), 0, fty);
+                    let mut sf = StructField::plain(String::from("value"), 0, fty);
                     sf.array_size = arr_sz;
                     sf.inner_array_size = inner_sz;
                     sf.array_dims = dims;
                     out.push(sf);
                 }
                 let foff = types.optional_fault_offset(tid) as usize;
-                out.push(plain_field(
+                out.push(StructField::plain(
                     String::from("fault"),
                     foff,
                     (Ty::LongLong as i64) | UNSIGNED_BIT,
@@ -227,6 +249,9 @@ impl DwarfBuilder {
         if let Some(&sid) = self.type_to_struct_id.get(&base) {
             return STRUCT_BASE + (sid as i64) * STRUCT_STRIDE;
         }
+        if let Some(&eid) = self.type_to_enum_id.get(&base) {
+            return enum_ty(scalar_tag_for(types, base), eid);
+        }
         match &types.get(base).kind {
             TypeKind::Ptr(inner) => self.ptr_tag_rec(types, *inner, 1, rec + 1),
             TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } => {
@@ -242,28 +267,26 @@ impl DwarfBuilder {
     }
 
     fn ptr_tag_rec(&self, types: &TypeTable, mut cur: TypeId, mut depth: i64, rec: u32) -> i64 {
+        const VOID_PTR: i64 = ((Ty::Char as i64) | VOID_BIT) + Ty::Ptr as i64;
+        if rec >= 32 {
+            return VOID_PTR;
+        }
         let mut steps = 0u32;
         while steps < 64 {
-            steps += 1;
             cur = types.unwrap_distinct(cur);
             if let TypeKind::Ptr(next) = types.get(cur).kind {
                 cur = next;
                 depth += 1;
+                steps += 1;
             } else {
                 break;
             }
         }
-        let d = depth.min(40);
-        let leaf = if let Some(&sid) = self.type_to_struct_id.get(&cur) {
-            STRUCT_BASE + (sid as i64) * STRUCT_STRIDE
-        } else if let TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } =
-            types.get(cur).kind
-        {
-            self.type_tag_rec(types, elem, rec + 1)
-        } else {
-            scalar_tag_for(types, cur)
-        };
-        leaf + d * (Ty::Ptr as i64)
+        if steps >= 64 {
+            return VOID_PTR;
+        }
+        let leaf = self.type_tag_rec(types, cur, rec + 1);
+        add_ptr_levels_clamped(leaf, depth)
     }
 
     pub(crate) fn field_type_info(
@@ -279,19 +302,12 @@ impl DwarfBuilder {
                 types.get(cur).kind
         {
             steps += 1;
-            dims.push(len as i64);
+            dims.push(i64::try_from(len).unwrap_or(0));
             cur = types.unwrap_distinct(elem);
         }
         let elem_tag = self.type_tag(types, cur);
-        if dims.is_empty() {
-            (elem_tag, 0, 0, Vec::new())
-        } else if dims.len() == 1 {
-            (elem_tag, dims[0], 0, Vec::new())
-        } else {
-            let total: i64 = dims.iter().copied().fold(1i64, i64::saturating_mul);
-            let inner = *dims.last().unwrap_or(&0);
-            (elem_tag, total, inner, dims)
-        }
+        let (total, inner, dims) = pack_array_dims(dims);
+        (elem_tag, total, inner, dims)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -332,7 +348,7 @@ impl DwarfBuilder {
                     }
                     TypeKind::Array { .. } | TypeKind::Vector { .. } => {
                         let (etag, total, _, dims) = self.field_type_info(types, base);
-                        let capped = total.clamp(0, i64::from(u32::MAX)) as u32;
+                        let (capped, dims) = pack_local_array(total, dims);
                         (etag, capped, dims, 0, Vec::new(), false)
                     }
                     _ => (
@@ -359,6 +375,8 @@ impl DwarfBuilder {
                 prototyped: true,
                 array_dims,
                 decl_spelling: DeclSpelling::default(),
+                scope_end_line: 0,
+                vla_slots: None,
             });
         }
     }
@@ -384,62 +402,5 @@ fn scalar_tag_for(types: &TypeTable, tid: TypeId) -> i64 {
         TypeKind::Fault | TypeKind::Typeid => (Ty::LongLong as i64) | UNSIGNED_BIT,
         TypeKind::Optional(_) => (Ty::LongLong as i64) | UNSIGNED_BIT,
         _ => Ty::LongLong as i64,
-    }
-}
-
-fn empty_struct_def(
-    name: String,
-    size: usize,
-    align: usize,
-    is_union: bool,
-    cast_named: bool,
-) -> StructDef {
-    StructDef {
-        name,
-        size,
-        align,
-        explicit_align: 0,
-        natural_align: align,
-        member_align: align,
-        fields: Vec::new(),
-        anon_bitfields: Vec::new(),
-        anon_members: Vec::new(),
-        is_union,
-        is_complete: true,
-        is_vector: false,
-        is_array: false,
-        is_anonymous: false,
-        is_transparent_union: false,
-        designated_init: false,
-        cast_named,
-        vla_size_slot: None,
-        is_enum: false,
-        enum_underlying: None,
-        sve: None,
-    }
-}
-
-fn plain_field(name: String, offset: usize, ty: i64) -> StructField {
-    StructField {
-        name,
-        offset,
-        ty,
-        enum_tag: None,
-        array_size: 0,
-        inner_array_size: 0,
-        array_dims: Vec::new(),
-        zero_len: false,
-        bit_offset: 0,
-        bit_width: 0,
-        bit_unit_size: 0,
-        fn_ptr_indirection: 0,
-        fn_ptr_ret_indirection: 0,
-        fn_type: FnType::default(),
-        anon_union_group: 0,
-        anon_struct_group: 0,
-        explicit_align: 0,
-        type_align: 0,
-        align: 8,
-        decl_spelling: DeclSpelling::default(),
     }
 }

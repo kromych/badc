@@ -1983,7 +1983,10 @@ fn array_dims(count: i64, dims: &[i64]) -> Vec<i64> {
     // `dims` also carries shapes whose entries are not a plain dimension
     // list (the redundant-paren form prepends a sentinel), so it is used
     // only when it accounts for the recorded element count.
-    if !dims.is_empty() && dims.iter().all(|&d| d > 0) && dims.iter().product::<i64>() == count {
+    if !dims.is_empty()
+        && dims.iter().all(|&d| d > 0)
+        && dims.iter().try_fold(1i64, |acc, &d| acc.checked_mul(d)) == Some(count)
+    {
         return dims.to_vec();
     }
     alloc::vec![count]

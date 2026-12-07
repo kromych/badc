@@ -32,6 +32,8 @@
 //! plenty of room for deeply-nested pointer levels without colliding
 //! with the next struct id.
 
+use alloc::vec::Vec;
+
 use super::super::ir::LoadKind;
 use super::super::token::{Tok, Token, Ty};
 pub(super) use crate::c5::layout::round_up;
@@ -288,6 +290,50 @@ pub(crate) fn strip_ptr_levels(ty: i64) -> i64 {
 /// `ty` with `depth` pointer levels added.
 pub(crate) fn add_ptr_levels(ty: i64, depth: i64) -> i64 {
     ty + depth * Ty::Ptr as i64
+}
+
+/// Add `depth` pointer levels to `leaf`, clamping total depth to
+/// [`MAX_PTR_LEVELS`] so cyclic or deeply nested types never escape their band.
+pub(crate) fn add_ptr_levels_clamped(leaf: i64, depth: i64) -> i64 {
+    let room = (MAX_PTR_LEVELS - ptr_depth_of(leaf)).max(0);
+    leaf + depth.clamp(0, room) * (Ty::Ptr as i64)
+}
+
+/// Fold outermost-first array dimensions into `(array_size, inner_array_size, array_dims)`.
+/// Non-empty arrays with any non-positive bound or a product exceeding `u32::MAX`
+/// return `(-1, 0, [])` (the unsized / zero-length array sentinel) instead of
+/// collapsing to scalar `0`.
+pub(crate) fn pack_array_dims(dims: Vec<i64>) -> (i64, i64, Vec<i64>) {
+    if dims.is_empty() {
+        return (0, 0, Vec::new());
+    }
+    if dims.iter().any(|&d| d <= 0) {
+        return (-1, 0, Vec::new());
+    }
+    let Some(total) = dims
+        .iter()
+        .try_fold(1i64, |acc, &d| acc.checked_mul(d))
+        .filter(|&n| n <= i64::from(u32::MAX))
+    else {
+        return (-1, 0, Vec::new());
+    };
+    if dims.len() == 1 {
+        (total, 0, Vec::new())
+    } else {
+        let inner = *dims.last().unwrap_or(&0);
+        (total, inner, dims)
+    }
+}
+
+/// Convert `(total, dims)` from [`pack_array_dims`] into `VariableInfo`'s
+/// `(array_size: u32, array_dims)` pair, encoding unsized/zero-length arrays
+/// (`total < 0`) as `(0, [0])` so the debugger never decodes them as scalars.
+pub(crate) fn pack_local_array(total: i64, dims: Vec<i64>) -> (u32, Vec<i64>) {
+    if total < 0 {
+        (0, alloc::vec![0])
+    } else {
+        (total.clamp(0, i64::from(u32::MAX)) as u32, dims)
+    }
 }
 
 /// The pointer levels a type may have: a level is 2 in a tag's band of
@@ -1096,7 +1142,7 @@ fn ptr_suffix(ty: i64, depth: usize) -> alloc::string::String {
 /// renderer looks up the struct's source name; the fallback
 /// `struct@N` shows up only when the table isn't reachable
 /// (e.g. unit tests that build types by hand).
-pub(super) fn format_type(ty: i64, structs: &[super::StructDef]) -> alloc::string::String {
+pub(crate) fn format_type(ty: i64, structs: &[super::StructDef]) -> alloc::string::String {
     use alloc::format;
     let unsigned = (ty & UNSIGNED_BIT) != 0;
     let bare = strip_unsigned(ty);

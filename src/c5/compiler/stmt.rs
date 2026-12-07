@@ -170,35 +170,65 @@ impl Compiler {
     /// variable list nor `FinishedFunction::multi_cell_slots` -- and an
     /// aggregate missing from the latter has its interior cells
     /// unreserved for slot coalescing. `function_bc_pc` is filled in at
-    /// function close (see `run_compile.rs`). Slots 0 and 1 are the
-    /// saved-frame area, not user names.
-    pub(super) fn capture_block_locals(&mut self, scope: &[BlockShadow]) {
+    /// function close (see `run_compile.rs`).
+    pub(super) fn capture_block_locals(&mut self, scope: &[BlockShadow], end: Option<(u32, u32)>) {
         for b in scope {
             let sym = &self.symbols[b.idx];
-            if sym.class == Token::Loc as i64
-                && sym.val != 0
-                && sym.val != 1
-                && !sym.name.is_empty()
-            {
-                self.pending_block_locals
-                    .push(crate::c5::program::VariableInfo {
-                        function_bc_pc: 0,
-                        name: sym.name.clone(),
-                        type_tag: sym.type_,
-                        fp_slot: sym.val,
-                        is_parameter: false,
-                        decl_line: sym.binding.decl_line as u32,
-                        array_size: sym.array_size.max(0) as u32,
-                        decl_file: sym.binding.decl_file,
-                        fn_ptr_indirection: sym.fn_ptr_indirection,
-                        params: sym.params().to_vec(),
-                        is_variadic: sym.is_variadic(),
-                        prototyped: sym.prototyped(),
-                        array_dims: sym.array_dims.clone(),
-                        decl_spelling: sym.binding.decl_spelling,
-                    });
+            let decl_line = sym.binding.decl_line as u32;
+            let scope_end_line = match end {
+                Some((end_file, end_line))
+                    if sym.binding.decl_file == end_file && end_line >= decl_line =>
+                {
+                    end_line
+                }
+                _ => 0,
+            };
+            if let Some(info) = Self::local_var_info(sym, 0, false, scope_end_line) {
+                self.pending_block_locals.push(info);
             }
         }
+    }
+
+    /// Build a `VariableInfo` for a local/parameter symbol; slots 0 and 1 are
+    /// the saved-frame area, not user names.
+    pub(super) fn local_var_info(
+        sym: &crate::c5::symbol::Symbol,
+        function_bc_pc: u64,
+        is_parameter: bool,
+        scope_end_line: u32,
+    ) -> Option<crate::c5::program::VariableInfo> {
+        if sym.class != Token::Loc as i64
+            || (!sym.is_vla && (sym.val == 0 || sym.val == 1))
+            || sym.name.is_empty()
+        {
+            return None;
+        }
+        // C99 6.7.5.3p7: a parameter declared as `T name[N]` decays to a pointer
+        // and carries no array-type DIE.
+        let (array_size, array_dims) = if is_parameter {
+            (0u32, Vec::new())
+        } else {
+            let (total, dims) = sym.debug_array_bounds();
+            super::types::pack_local_array(total, dims)
+        };
+        Some(crate::c5::program::VariableInfo {
+            function_bc_pc,
+            name: sym.name.clone(),
+            type_tag: sym.type_,
+            fp_slot: if sym.is_vla { 0 } else { sym.val },
+            is_parameter,
+            decl_line: sym.binding.decl_line as u32,
+            array_size,
+            decl_file: sym.binding.decl_file,
+            fn_ptr_indirection: sym.fn_ptr_indirection,
+            params: sym.params().to_vec(),
+            is_variadic: sym.is_variadic(),
+            prototyped: sym.prototyped(),
+            array_dims,
+            decl_spelling: sym.binding.decl_spelling,
+            scope_end_line,
+            vla_slots: sym.is_vla.then_some((sym.vla_ptr_slot, sym.vla_size_slot)),
+        })
     }
 
     /// The frame slots of the automatic objects a closing block owns,
@@ -486,8 +516,18 @@ impl Compiler {
         // the binding's scope ends with the for statement
         // (C99 6.8.5.3 / 6.8p3). Restore in reverse order to
         // unwind multiple shadows in declaration order.
+        let for_end_line = self.ast.stmt_src[body_before..]
+            .iter()
+            .filter(|p| p.file == for_pos.file)
+            .map(|p| p.line)
+            .max()
+            .unwrap_or(for_pos.line)
+            .max(for_pos.line);
         self.emit_scope_dead_stores(&for_init_symbols);
-        self.capture_block_locals(&for_init_symbols);
+        self.capture_block_locals(
+            &for_init_symbols,
+            Some((u32::from(for_pos.file), for_end_line)),
+        );
         for b in for_init_symbols.into_iter().rev() {
             self.restore_block_shadow(b);
         }
@@ -1367,6 +1407,7 @@ impl Compiler {
         // Compound's items, which point at the canonical top-
         // level ids).
         let block_id = self.ast_wrap_block_items(&top_level_ids);
+        let close_pos = self.ast_src_pos();
         self.lex.fp_contract = fp_contract;
         self.lex.fenv_access = fenv_access;
         self.next()?;
@@ -1412,7 +1453,10 @@ impl Compiler {
         }
 
         self.emit_scope_dead_stores(&block_symbols);
-        self.capture_block_locals(&block_symbols);
+        self.capture_block_locals(
+            &block_symbols,
+            Some((u32::from(close_pos.file), close_pos.line)),
+        );
 
         // Restore shadowed bindings on block exit. A block-scope `extern`
         // that shadowed a bound name reverts to the saved class/type/val

@@ -1844,6 +1844,8 @@ impl Compiler {
         self.array_temps.clear();
         self.vector_temps.clear();
         self.func_over_aligned.clear();
+        self.pending_block_locals.clear();
+        self.pending_block_static_syms.clear();
         self.labels.clear();
         self.jumps = super::jumps::Jumps::default();
         self.unresolved_gotos.clear();
@@ -2233,42 +2235,10 @@ impl Compiler {
             )
             .collect();
         for i in capture_order {
-            let sym = &self.symbols[i];
-            if sym.class == Token::Loc as i64
-                && sym.val != 0
-                && sym.val != 1
-                && !sym.name.is_empty()
+            if let Some(info) =
+                Self::local_var_info(&self.symbols[i], ent_pc as u64, param_set.contains(&i), 0)
             {
-                let is_parameter = param_set.contains(&i);
-                // C99 6.7.5.3p7: a parameter declared as
-                // `T name[N]` decays to a pointer and
-                // doesn't carry an array-type DIE; keep
-                // `array_size` at zero for parameters.
-                let array_size = if is_parameter {
-                    0
-                } else {
-                    sym.array_size.max(0) as u32
-                };
-                self.variables.push(crate::c5::program::VariableInfo {
-                    function_bc_pc: ent_pc as u64,
-                    name: sym.name.clone(),
-                    type_tag: sym.type_,
-                    fp_slot: sym.val,
-                    is_parameter,
-                    decl_line: sym.binding.decl_line as u32,
-                    array_size,
-                    decl_file: sym.binding.decl_file,
-                    fn_ptr_indirection: sym.fn_ptr_indirection,
-                    params: sym.params().to_vec(),
-                    is_variadic: sym.is_variadic(),
-                    prototyped: sym.prototyped(),
-                    array_dims: if is_parameter {
-                        Vec::new()
-                    } else {
-                        sym.array_dims.clone()
-                    },
-                    decl_spelling: sym.binding.decl_spelling,
-                });
+                self.variables.push(info);
             }
         }
         // Block-scoped locals unbound at their block's exit, which the walk

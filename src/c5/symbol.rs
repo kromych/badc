@@ -938,6 +938,20 @@ impl Symbol {
         self.asm_name.as_deref().unwrap_or(&self.name)
     }
 
+    /// Debugger/DWARF array bounds `(array_size, array_dims)`, mapping
+    /// zero-length or `> u32::MAX` bounds to the unsized sentinel `(-1, [])`.
+    pub(crate) fn debug_array_bounds(&self) -> (i64, Vec<i64>) {
+        if self.is_zero_len_array
+            || self.array_size < 0
+            || self.array_size > i64::from(u32::MAX)
+            || self.array_dims.iter().any(|&d| d > i64::from(u32::MAX))
+        {
+            (-1, Vec::new())
+        } else {
+            (self.array_size, self.array_dims.clone())
+        }
+    }
+
     /// Whether a call may return more than once into the caller's frame:
     /// the function is declared `returns_twice`, or its C name or `asm`
     /// label is one `returns_twice_fn_name` lists.

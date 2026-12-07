@@ -1720,6 +1720,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_stdlib: super::is_stdlib_module_name(&self.cur_mod),
+            owner_fn: self.cur_fn_id,
         });
         self.global_inits.push(Some(const_init));
         self.scopes
@@ -1741,6 +1742,7 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_stdlib: super::is_stdlib_module_name(&self.cur_mod),
+                owner_fn: None,
             });
             self.global_inits.push(Some(GlobalInit::Zero));
 

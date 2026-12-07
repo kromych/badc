@@ -195,7 +195,9 @@ function renderVarNodes(vars, opts) {
       const expAttr = canLazyExpand
         ? ` data-expand="${escapeHtml(JSON.stringify(v.expand))}"`
         : "";
-      html += `<button type="button" class="dbg-var-toggle" data-var-path="${escapeHtml(path)}"${expAttr} aria-expanded="${isOpen ? "true" : "false"}">${isOpen ? "&#9662;" : "&#9656;"}</button>`;
+      // A disclosure button is named by what it shows; `aria-expanded`
+      // carries its state (WAI-ARIA APG, Disclosure pattern).
+      html += `<button type="button" class="dbg-var-toggle" data-var-path="${escapeHtml(path)}" data-focus-key="var:${escapeHtml(path)}"${expAttr} aria-label="${escapeHtml(v.name)}" aria-expanded="${isOpen ? "true" : "false"}">${isOpen ? "&#9662;" : "&#9656;"}</button>`;
     } else {
       html += `<span class="dbg-var-spacer"></span>`;
     }
@@ -207,6 +209,7 @@ function renderVarNodes(vars, opts) {
       html += `<span class="dbg-var-eq">=</span>`;
       html += `<span class="dbg-var-val${valCls ? ` ${valCls}` : ""}">${escapeHtml(v.value)}</span>`;
     }
+    if (changed) html += `<span class="sr-only"> (changed)</span>`;
     html += `</div>`;
 
     if (isOpen) {
@@ -241,7 +244,7 @@ export function renderVariablesHtml(variables, { frameId, prevValues, openPaths,
   for (const sec of nonEmpty) {
     const isOpen = scopeOpen[sec.key] !== false;
     html += `<details class="dbg-scope-group" data-scope="${sec.key}"${isOpen ? " open" : ""}>`;
-    html += `<summary class="dbg-scope-head"><span class="dbg-scope-chev">&#9656;</span><span>${sec.label}</span><span class="dbg-scope-count">${sec.items.length}</span></summary>`;
+    html += `<summary class="dbg-scope-head" data-focus-key="scope:${sec.key}"><span class="dbg-scope-chev" aria-hidden="true">&#9656;</span><span>${sec.label}</span><span class="dbg-scope-count">${sec.items.length}</span></summary>`;
     html += renderVarNodes(sec.items, {
       scope: sec.key,
       frameId,
@@ -271,7 +274,7 @@ export function renderStackHtml(frames, selectedFrameIdx) {
     const active = f.index === selectedFrameIdx;
     const dim = !f.is_user;
     const loc = f.file && f.line > 0 ? `${f.file}:${f.line}` : f.file || "<runtime>";
-    html += `<button type="button" class="dbg-stack-row${active ? " active" : ""}${dim ? " dim" : ""}" data-frame-idx="${f.index}">`;
+    html += `<button type="button" class="dbg-stack-row${active ? " active" : ""}${dim ? " dim" : ""}" data-frame-idx="${f.index}" data-focus-key="frame:${f.index}"${active ? ` aria-current="true"` : ""}>`;
     html += `<span class="dbg-stack-idx">#${f.index}</span>`;
     html += `<span class="dbg-stack-fn">${escapeHtml(f.function)}()</span>`;
     html += `<span class="dbg-stack-loc">${escapeHtml(loc)}</span>`;
@@ -296,7 +299,7 @@ export function renderBreakpointsHtml(breakpointsMap, resolvedMap, sessionActive
   if (entries.length === 0) {
     return {
       count: 0,
-      html: `<div class="dbg-empty">Click any line number in the editor gutter (or press <kbd>F9</kbd>) to toggle a breakpoint.</div>`,
+      html: `<div class="dbg-empty">Click a line number in the editor gutter, or press <kbd>F9</kbd> or <strong>Breakpoint</strong> for the cursor's line, to toggle a breakpoint.</div>`,
     };
   }
   let html = "";
@@ -311,12 +314,13 @@ export function renderBreakpointsHtml(breakpointsMap, resolvedMap, sessionActive
       note = " (unverified)";
     }
     html += `<div class="dbg-bp-row">`;
-    html += `<button type="button" class="dbg-bp-jump" data-bp-file="${escapeHtml(file)}" data-bp-line="${line}">`;
-    html += `<span class="dbg-bp-dot${unverified ? " unverified" : ""}"></span>`;
+    const where = escapeHtml(`${file}:${line}`);
+    html += `<button type="button" class="dbg-bp-jump" data-bp-file="${escapeHtml(file)}" data-bp-line="${line}" data-focus-key="bp:${where}">`;
+    html += `<span class="dbg-bp-dot${unverified ? " unverified" : ""}" aria-hidden="true"></span>`;
     html += `<span>${escapeHtml(file)}:${line}</span>`;
     if (note) html += `<span class="dbg-bp-note">${note}</span>`;
     html += `</button>`;
-    html += `<button type="button" class="dbg-bp-rm" data-bp-rm-file="${escapeHtml(file)}" data-bp-rm-line="${line}" title="Remove breakpoint" aria-label="Remove breakpoint">&times;</button>`;
+    html += `<button type="button" class="dbg-bp-rm" data-bp-rm-file="${escapeHtml(file)}" data-bp-rm-line="${line}" data-focus-key="bp-rm:${where}" title="Remove breakpoint" aria-label="Remove breakpoint ${where}">&times;</button>`;
     html += `</div>`;
   }
   return { count: entries.length, html };

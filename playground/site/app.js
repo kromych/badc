@@ -160,6 +160,7 @@ const els = {
   newFileOk: document.getElementById("new-file-ok"),
   newFileCancel: document.getElementById("new-file-cancel"),
   addFileBtn: document.getElementById("add-file-btn"),
+  bpToggleBtn: document.getElementById("bp-toggle-btn"),
   editorReadonlyBar: document.getElementById("editor-readonly-bar"),
   editorStopDebugBtn: document.getElementById("editor-stop-debug-btn"),
   editorWrap: document.getElementById("editor-wrap"),
@@ -195,6 +196,7 @@ const els = {
   stderrPre: document.getElementById("stderr-pre"),
   runEmpty: document.getElementById("run-empty"),
   debugView: document.getElementById("debug-view"),
+  dbgToolbar: document.getElementById("dbg-toolbar"),
   dbgContinueBtn: document.getElementById("dbg-continue-btn"),
   dbgContinueIcon: document.getElementById("dbg-continue-icon"),
   dbgContinueLabel: document.getElementById("dbg-continue-label"),
@@ -210,6 +212,7 @@ const els = {
   dbgSharedAsmBtn: document.getElementById("dbg-shared-asm-btn"),
   dbgNote: document.getElementById("dbg-note"),
   dbgStaleBanner: document.getElementById("dbg-stale-banner"),
+  dbgAnnounce: document.getElementById("dbg-announce"),
   dbgError: document.getElementById("dbg-error"),
   dbgVarsFrame: document.getElementById("dbg-vars-frame"),
   dbgVarsBody: document.getElementById("dbg-vars-body"),
@@ -305,10 +308,15 @@ let lastBinary = null; // { name, format, kind, bytes, target, hexPreview }
 const breakpoints = new Map(); // filename -> Set<number>
 let nextDebugSessionId = 1;
 let debugStreamRaf = 0;
-let debugStopTimeout = null;
+// A stop posted to a running session is answered once the worker ends its
+// slice. A worker that does not answer within STOP_ACK_MS is replaced; the
+// request made in the meantime runs after the answer or on the replacement.
+const STOP_ACK_MS = 800;
+let stopAck = null; // { sessionId, timer, next: { mode, opts } | null }
 const debugState = {
   status: "idle", // "idle" | "starting" | "running" | "paused" | "exited" | "faulted"
   sessionId: 0,
+  startAction: null, // the action asked for, or null to follow the breakpoints
   stepSeq: 0,
   pauseRequested: false,
   reason: "",
@@ -1042,8 +1050,10 @@ function scheduleStreamDom() {
 function terminateWorker() {
   clearTimeout(runTimeout);
   runTimeout = null;
-  clearTimeout(debugStopTimeout);
-  debugStopTimeout = null;
+  if (stopAck) {
+    clearTimeout(stopAck.timer);
+    stopAck = null;
+  }
   if (streamRaf) {
     cancelAnimationFrame(streamRaf);
     streamRaf = 0;
@@ -1127,7 +1137,7 @@ function spawnWorker({ autoRun = false, queuedRequest = null } = {}) {
   pendingAfterReady = queuedRequest || (autoRun ? { boot: true } : null);
 
   const gen = ++workerGen;
-  const w = new Worker(WORKER_URL);
+  const w = new Worker(WORKER_URL, { type: "module" });
   worker = w;
   w.onmessage = (event) => {
     if (gen !== workerGen) return;
@@ -1757,13 +1767,6 @@ function collectBreakpointsList() {
   return sortedBreakpointsList(breakpoints);
 }
 
-function hasAnyBreakpoints() {
-  for (const lines of breakpoints.values()) {
-    if (lines.size > 0) return true;
-  }
-  return false;
-}
-
 function scrollEditorToLine(lineNo) {
   const lines = countLines(els.codeEditor.value);
   const clamped = Math.max(1, Math.min(lineNo, lines));
@@ -1873,10 +1876,6 @@ function syncDebugEditorLock() {
   els.codeEditor.setAttribute("aria-readonly", String(active));
   els.editorWrap.classList.toggle("is-readonly", active);
   els.editorReadonlyBar.classList.toggle("hidden", !active);
-  els.addFileBtn.disabled = active || currentProject().files.length >= MAX_PROJECT_FILES;
-  els.addFileBtn.title = active
-    ? "Stop debugging to add files"
-    : "Add a file (.c, .h, .s, .S) to compile or #include";
   els.debugBtn.classList.toggle("is-active-session", active);
   els.debugBtn.title = active
     ? "Return to active debug session"
@@ -1891,7 +1890,34 @@ function syncDebugEditorLock() {
   }
 }
 
+// A control that is disabled or hidden under the keyboard focus loses it
+// (HTML, focus fixup rule). The focus moves to the control that takes its
+// place, else to the toolbar, and returns to the control once it is usable.
+let toolbarFocusReturn = null;
+
+function debugControlStandIn(btn) {
+  if (btn === els.dbgContinueBtn) return els.dbgPauseBtn;
+  if (btn === els.dbgPauseBtn || btn === els.dbgStopBtn) return els.dbgContinueBtn;
+  return null;
+}
+
+function keepToolbarFocus(had) {
+  const usable = (b) => Boolean(b) && !b.disabled && !b.classList.contains("hidden");
+  let want = null;
+  if (had !== els.dbgToolbar && els.dbgToolbar.contains(had) && !usable(had)) want = had;
+  else if (had === els.dbgToolbar) want = toolbarFocusReturn;
+  if (!want) {
+    toolbarFocusReturn = null;
+    return;
+  }
+  const standIn = debugControlStandIn(want);
+  const target = usable(want) ? want : usable(standIn) ? standIn : null;
+  toolbarFocusReturn = target ? null : want;
+  (target || els.dbgToolbar).focus({ preventScroll: true });
+}
+
 function updateDebugControls() {
+  const hadFocus = document.activeElement;
   const st = debugState.status;
   const ready = wasmReady && inflightId === 0;
   const paused = st === "paused";
@@ -1914,7 +1940,41 @@ function updateDebugControls() {
     updateRunButtonLabel();
     els.runBtn.disabled = !wasmReady || inflightId !== 0 || running;
   }
+  keepToolbarFocus(hadFocus);
   syncDebugEditorLock();
+}
+
+// A rebuilt panel keeps the keyboard focus on the control with the same
+// `data-focus-key`, or else on the control now at its position, or on the
+// panel, so focus does not return to the document (WCAG 2.4.3).
+const panelHtml = new WeakMap();
+
+function setPanelHtml(container, html) {
+  if (panelHtml.get(container) === html) return;
+  panelHtml.set(container, html);
+  const focused = document.activeElement;
+  const key = container.contains(focused) ? focused.dataset.focusKey : undefined;
+  const at = key === undefined ? -1 : [...container.querySelectorAll("[data-focus-key]")].indexOf(focused);
+  container.innerHTML = html;
+  if (key === undefined) return;
+  const after = [...container.querySelectorAll("[data-focus-key]")];
+  const target = after.find((el) => el.dataset.focusKey === key) || after[Math.min(at, after.length - 1)];
+  (target || container).focus({ preventScroll: true });
+}
+
+// One polite status message per stop, fault, exit, or breakpoint change. A
+// message equal to the last one differs by a trailing no-break space, so it
+// is a change to the live region and is read again.
+let announceAlt = false;
+
+function announce(text) {
+  announceAlt = !announceAlt;
+  els.dbgAnnounce.textContent = announceAlt ? text : `${text}\u00a0`;
+}
+
+function debugStopLocation() {
+  const loc = debugState.location;
+  return loc ? `${loc.file}:${loc.line}` : "";
 }
 
 function renderDebugUI() {
@@ -1927,12 +1987,11 @@ function renderDebugUI() {
   } else if (st === "running") {
     locText = debugState.steps > 0 ? `running (${debugState.steps.toLocaleString()} steps)\u2026` : "running\u2026";
   } else if (st === "paused") {
-    const loc = debugState.location ? `${debugState.location.file}:${debugState.location.line}` : "";
     const fn = debugState.frames[0]?.function ? `${debugState.frames[0].function}()` : "";
     const reason = debugState.reason ? ` \u00b7 ${debugState.reason}` : "";
-    locText = [fn, loc].filter(Boolean).join(" at ") + reason;
+    locText = [fn, debugStopLocation()].filter(Boolean).join(" at ") + reason;
   } else if (st === "faulted") {
-    const loc = debugState.location ? `${debugState.location.file}:${debugState.location.line}` : "";
+    const loc = debugStopLocation();
     locText = loc ? `fault at ${loc}` : "runtime fault";
   } else if (st === "exited") {
     locText = `exited with code ${debugState.exitCode ?? 0}`;
@@ -1964,28 +2023,28 @@ function renderDebugUI() {
     els.dbgVarsFrame.textContent = "";
   }
   const frameId = selFrame ? selFrame.id : 0;
-  els.dbgVarsBody.innerHTML = renderVariablesHtml(
-    st === "paused" || st === "faulted" ? debugState.variables : null,
-    {
+  setPanelHtml(
+    els.dbgVarsBody,
+    renderVariablesHtml(st === "paused" || st === "faulted" ? debugState.variables : null, {
       frameId,
       prevValues: debugState.prevValues,
       openPaths: debugState.openPaths,
       expandedNodes: debugState.expandedNodes,
       loadingPaths: debugState.loadingPaths,
       scopeOpen: debugState.scopeOpen,
-    }
+    })
   );
 
   // Call Stack card
   const stackFrames = st === "paused" || st === "faulted" ? debugState.frames : [];
   els.dbgStackCount.textContent = stackFrames.length > 0 ? `${stackFrames.length}` : "";
-  els.dbgStackList.innerHTML = renderStackHtml(stackFrames, debugState.selectedFrameIdx);
+  setPanelHtml(els.dbgStackList, renderStackHtml(stackFrames, debugState.selectedFrameIdx));
 
   // Breakpoints card
   const bpRendered = renderBreakpointsHtml(breakpoints, debugState.resolvedBps, isDebugActive());
   els.dbgBpCount.textContent = bpRendered.count > 0 ? `${bpRendered.count}` : "";
   els.dbgBpClearBtn.classList.toggle("hidden", bpRendered.count === 0);
-  els.dbgBpList.innerHTML = bpRendered.html;
+  setPanelHtml(els.dbgBpList, bpRendered.html);
 
   // Output card
   els.dbgStepsMeta.textContent = debugState.steps > 0 ? `${debugState.steps.toLocaleString()} steps` : "";
@@ -1996,10 +2055,9 @@ function renderDebugUI() {
 }
 
 function clearDebugSessionFields(status, sessionId) {
-  clearTimeout(debugStopTimeout);
-  debugStopTimeout = null;
   debugState.status = status;
   debugState.sessionId = sessionId;
+  debugState.startAction = null;
   debugState.stepSeq++;
   debugState.pauseRequested = false;
   debugState.reason = "";
@@ -2019,20 +2077,44 @@ function clearDebugSessionFields(status, sessionId) {
   debugState.stale = false;
 }
 
+function postDebugCmd(op, fields = {}) {
+  worker.postMessage({ type: "debug_cmd", sessionId: debugState.sessionId, op, ...fields });
+}
+
+function awaitStopAck(sessionId) {
+  const timer = setTimeout(() => {
+    const next = stopAck.next;
+    stopAck = null;
+    spawnWorker({ queuedRequest: next });
+  }, STOP_ACK_MS);
+  stopAck = { sessionId, timer, next: null };
+}
+
+function settleStopAck(sessionId) {
+  if (!stopAck || stopAck.sessionId !== sessionId) return;
+  clearTimeout(stopAck.timer);
+  const next = stopAck.next;
+  stopAck = null;
+  if (next) execute(next.mode, next.opts);
+}
+
 function resetDebugState({ keepBreakpoints = true, notifyWorker = false } = {}) {
   if (notifyWorker && worker && wasmReady && debugState.sessionId !== 0) {
-    worker.postMessage({
-      type: "debug_cmd",
-      id: nextReqId++,
-      sessionId: debugState.sessionId,
-      op: "stop",
-    });
+    postDebugCmd("stop");
+    if (isDebugRunning() && !stopAck) awaitStopAck(debugState.sessionId);
   }
   if (!keepBreakpoints) {
     breakpoints.clear();
     debugState.openPaths.clear();
   }
   clearDebugSessionFields("idle", 0);
+  renderDebugUI();
+}
+
+// Flags edited during a session apply from the next session on.
+function markDebugStale() {
+  if (!isDebugActive() || debugState.stale) return;
+  debugState.stale = true;
   renderDebugUI();
 }
 
@@ -2051,15 +2133,10 @@ function reexpandOpenDebugVars() {
   renderDebugUI();
 }
 
+// While the program compiles, `begin` is yet to carry the breakpoints.
 function syncLiveBreakpoints() {
-  if (!worker || !wasmReady || !isDebugActive()) return;
-  worker.postMessage({
-    type: "debug_cmd",
-    id: nextReqId++,
-    sessionId: debugState.sessionId,
-    op: "set_breakpoints",
-    breakpoints: collectBreakpointsList(),
-  });
+  if (!worker || !wasmReady || !isDebugActive() || debugState.status === "starting") return;
+  postDebugCmd("set_breakpoints", { breakpoints: collectBreakpointsList() });
 }
 
 // The debugger's request format carries at most this many breakpoints.
@@ -2076,24 +2153,44 @@ function toggleBreakpoint(file, line) {
     set.delete(line);
     if (set.size === 0) breakpoints.delete(file);
     debugState.resolvedBps.delete(bpKey(file, line));
+    announce(`Breakpoint removed from ${file}:${line}`);
   } else {
     let total = 0;
     for (const lines of breakpoints.values()) total += lines.size;
     if (total >= MAX_BREAKPOINTS) {
       if (set.size === 0) breakpoints.delete(file);
       flashNotice(`At most ${MAX_BREAKPOINTS} breakpoints`, true);
+      announce(`At most ${MAX_BREAKPOINTS} breakpoints`);
       return;
     }
     set.add(line);
+    announce(`Breakpoint set at ${file}:${line}`);
   }
   renderDebugUI();
   syncLiveBreakpoints();
 }
 
+function editorCaretLine() {
+  return countLines(els.codeEditor.value.slice(0, els.codeEditor.selectionStart || 0));
+}
+
+function toggleBreakpointAtCaret() {
+  toggleBreakpoint(currentFile().name, editorCaretLine());
+}
+
+// The toggle button is pressed when the caret's line has a breakpoint.
+function syncBreakpointToggle() {
+  const lines = breakpoints.get(currentFile().name);
+  els.bpToggleBtn.setAttribute("aria-pressed", String(Boolean(lines && lines.has(editorCaretLine()))));
+}
+
 function clearAllBreakpoints() {
+  const hadFocus = document.activeElement === els.dbgBpClearBtn;
   breakpoints.clear();
   debugState.resolvedBps.clear();
+  announce("All breakpoints removed");
   renderDebugUI();
+  if (hadFocus) els.dbgBpList.focus({ preventScroll: true });
   syncLiveBreakpoints();
 }
 
@@ -2127,10 +2224,14 @@ function startDebugSession({ startAction = null } = {}) {
     pendingAfterReady = { mode: "debug", opts: { startAction } };
     return;
   }
+  if (stopAck) {
+    stopAck.next = { mode: "debug", opts: { startAction } };
+    return;
+  }
 
   const sid = nextDebugSessionId++;
-  const action = startAction || (hasAnyBreakpoints() ? "continue" : "pause");
   clearDebugSessionFields("starting", sid);
+  debugState.startAction = startAction;
 
   setStatus("muted", "debugging\u2026");
   els.timingText.textContent = "";
@@ -2138,15 +2239,25 @@ function startDebugSession({ startAction = null } = {}) {
 
   worker.postMessage({
     type: "debug_start",
-    id: nextReqId++,
     sessionId: sid,
     target: els.targetSelect.value,
     flags: effectiveFlags(),
-    startAction: action,
-    activeFile: proj.activeFile,
     files: proj.files.map((f) => ({ name: f.name, content: f.content })),
-    breakpoints: collectBreakpointsList(),
   });
+}
+
+// The program runs from here, with the breakpoints as they are now, so those
+// edited while it compiled apply from its first instruction.
+function beginDebugSession() {
+  if (debugState.status !== "starting") return;
+  const bps = collectBreakpointsList();
+  debugState.status = "running";
+  postDebugCmd("begin", {
+    startAction: debugState.startAction || (bps.length > 0 ? "continue" : "pause"),
+    breakpoints: bps,
+  });
+  setStatus("muted", "running\u2026");
+  renderDebugUI();
 }
 
 function sendDebugStep(op) {
@@ -2170,42 +2281,20 @@ function sendDebugStep(op) {
   debugState.status = "running";
   setStatus("muted", "running\u2026");
   renderDebugUI();
-
-  worker.postMessage({
-    type: "debug_cmd",
-    id: nextReqId++,
-    sessionId: debugState.sessionId,
-    op,
-  });
+  postDebugCmd(op);
 }
 
 function pauseDebugSession() {
   if (!worker || !wasmReady || debugState.status !== "running" || debugState.pauseRequested) return;
   debugState.pauseRequested = true;
   updateDebugControls();
-  worker.postMessage({
-    type: "debug_cmd",
-    id: nextReqId++,
-    sessionId: debugState.sessionId,
-    op: "pause",
-  });
+  postDebugCmd("pause");
 }
 
 function stopDebugSession() {
-  const wasBusy = isDebugRunning();
-  const prevSid = debugState.sessionId;
   resetDebugState({ keepBreakpoints: true, notifyWorker: true });
   if (activeMode === "debug") {
     setStatus("muted", "stopped");
-  }
-  if (wasBusy && prevSid !== 0) {
-    // Fallback if worker is blocked inside a synchronous libc/qsort call.
-    debugStopTimeout = setTimeout(() => {
-      debugStopTimeout = null;
-      if (debugState.sessionId === 0 && inflightId === 0) {
-        spawnWorker({ autoRun: false });
-      }
-    }, 800);
   }
 }
 
@@ -2222,14 +2311,7 @@ function selectDebugFrame(frameIdx) {
     navigateToDebugLocation({ file: frame.file, line: frame.line });
   }
   renderDebugUI();
-  worker.postMessage({
-    type: "debug_cmd",
-    id: nextReqId++,
-    sessionId: debugState.sessionId,
-    op: "frame_vars",
-    frameIndex: frameIdx,
-    meta: { seq },
-  });
+  postDebugCmd("frame_vars", { frameIndex: frameIdx, meta: { seq } });
 }
 
 function requestExpandDebugVar(path, expandRef, shouldRender = true) {
@@ -2238,33 +2320,25 @@ function requestExpandDebugVar(path, expandRef, shouldRender = true) {
   }
   debugState.loadingPaths.add(path);
   if (shouldRender) renderDebugUI();
-  worker.postMessage({
-    type: "debug_cmd",
-    id: nextReqId++,
-    sessionId: debugState.sessionId,
-    op: "expand",
-    expand: expandRef,
-    meta: { path, seq: debugState.stepSeq },
-  });
+  postDebugCmd("expand", { expand: expandRef, meta: { path, seq: debugState.stepSeq } });
+}
+
+function applyResolvedBreakpoints(list) {
+  debugState.resolvedBps.clear();
+  for (const bp of list) {
+    debugState.resolvedBps.set(bpKey(bp.file, bp.requested_line), bp);
+  }
 }
 
 function handleDebugEvent(msg) {
   const d = msg.data || {};
-  if (d.status === "stopped" || d.status === "exited" || !d.ok) {
-    clearTimeout(debugStopTimeout);
-    debugStopTimeout = null;
-  }
-  if (msg.sessionId && msg.sessionId !== debugState.sessionId) return;
+  if (d.status === "stopped" || d.status === "exited" || !d.ok) settleStopAck(msg.sessionId);
+  if (msg.sessionId !== debugState.sessionId) return;
   if (Array.isArray(d.diagnostics)) {
     lastDiagnostics = d.diagnostics;
     renderDiagnostics(lastDiagnostics);
   }
-  if (Array.isArray(d.breakpoints)) {
-    debugState.resolvedBps.clear();
-    for (const bp of d.breakpoints) {
-      debugState.resolvedBps.set(bpKey(bp.file, bp.requested_line), bp);
-    }
-  }
+  if (Array.isArray(d.breakpoints)) applyResolvedBreakpoints(d.breakpoints);
   if (typeof d.compile_ms === "number" && d.compile_ms > 0) {
     els.timingText.textContent = `compile ${d.compile_ms.toFixed(1)} ms`;
   }
@@ -2278,7 +2352,13 @@ function handleDebugEvent(msg) {
     debugState.pauseRequested = false;
     debugState.error = d.error || "Debug session failed";
     setStatus("err", "error");
+    announce(`Debug session failed: ${debugState.error}`);
     renderDebugUI();
+    return;
+  }
+
+  if (d.status === "ready") {
+    beginDebugSession();
     return;
   }
 
@@ -2301,6 +2381,13 @@ function handleDebugEvent(msg) {
     debugState.variables = d.variables || null;
     debugState.error = faulted ? d.error || "Runtime fault" : "";
     setStatus(faulted ? "err" : "warn", faulted ? "fault" : `paused (${debugState.reason})`);
+    const loc = debugStopLocation();
+    const fn = debugState.frames[0]?.function;
+    announce(
+      faulted
+        ? `Fault${loc ? ` at ${loc}` : ""}: ${debugState.error}`
+        : `Paused, ${debugState.reason}${fn ? `, in ${fn}()` : ""}${loc ? ` at ${loc}` : ""}`
+    );
     navigateToDebugLocation(debugState.location);
     renderDebugUI();
     reexpandOpenDebugVars();
@@ -2320,18 +2407,13 @@ function handleDebugEvent(msg) {
     debugState.error = "";
     debugState.sessionId = 0;
     setStatus(debugState.exitCode === 0 ? "ok" : "warn", `exit ${debugState.exitCode}`);
+    announce(`Exited with code ${debugState.exitCode}`);
     renderDebugUI();
-    return;
-  }
-
-  if (d.status === "stopped") {
-    resetDebugState({ keepBreakpoints: true, notifyWorker: false });
-    setStatus("muted", "stopped");
   }
 }
 
 function handleDebugReply(msg) {
-  if (msg.sessionId && msg.sessionId !== debugState.sessionId) return;
+  if (msg.sessionId !== debugState.sessionId) return;
   if (msg.meta && typeof msg.meta.seq === "number" && msg.meta.seq !== debugState.stepSeq) {
     return;
   }
@@ -2352,10 +2434,7 @@ function handleDebugReply(msg) {
     return;
   }
   if (msg.op === "set_breakpoints" && Array.isArray(d.breakpoints)) {
-    debugState.resolvedBps.clear();
-    for (const bp of d.breakpoints) {
-      debugState.resolvedBps.set(bpKey(bp.file, bp.requested_line), bp);
-    }
+    applyResolvedBreakpoints(d.breakpoints);
     renderDebugUI();
   } else if (msg.op === "frame_vars") {
     if (d.frame_index === debugState.selectedFrameIdx) {
@@ -2368,8 +2447,6 @@ function handleDebugReply(msg) {
 }
 
 function execute(mode, opts = {}) {
-  clearTimeout(debugStopTimeout);
-  debugStopTimeout = null;
   if (mode === "debug") {
     startDebugSession({ startAction: opts.startAction || null });
     return;
@@ -2408,6 +2485,10 @@ function execute(mode, opts = {}) {
   }
   if (!wasmReady) {
     pendingAfterReady = { mode, opts };
+    return;
+  }
+  if (stopAck) {
+    stopAck.next = { mode, opts };
     return;
   }
 
@@ -2535,6 +2616,7 @@ function countLines(str) {
 }
 
 function updateLineNumbers() {
+  syncBreakpointToggle();
   const count = countLines(els.codeEditor.value);
   const activeFileName = currentProject().activeFile;
   const mappedLines = isLineTrackingVisible() ? trackedMap().srcByFile.get(activeFileName) : null;
@@ -2889,6 +2971,9 @@ function renderFileTabs() {
     els.fileTabs.appendChild(tab);
   }
   els.addFileBtn.disabled = dbgActive || proj.files.length >= MAX_PROJECT_FILES;
+  els.addFileBtn.title = dbgActive
+    ? "Stop debugging to add files"
+    : "Add a file (.c, .h, .s, .S) to compile or #include";
 }
 
 function startInlineFileRename(tabEl, oldName) {
@@ -3248,10 +3333,7 @@ async function toggleFlag(flag) {
   els.flagsInput.value = [...head, ...tail].join(" ");
   syncControlsFromFlags();
   saveState();
-  if (isDebugActive() && !willRestart) {
-    debugState.stale = true;
-    els.dbgStaleBanner.classList.remove("hidden");
-  }
+  if (!willRestart) markDebugStale();
   if (willExecute) {
     execute(activeMode, { download: false });
   }
@@ -3608,10 +3690,7 @@ els.optSelect.addEventListener("change", () => {
   els.flagsInput.value = [...cleaned, ...tail].join(" ");
   syncControlsFromFlags();
   saveState();
-  if (isDebugActive() && !debugState.stale) {
-    debugState.stale = true;
-    els.dbgStaleBanner.classList.remove("hidden");
-  }
+  markDebugStale();
   if (activeMode === "debug") {
     renderDebugUI();
   }
@@ -4037,6 +4116,7 @@ els.dbgStepOutBtn.addEventListener("click", () => sendDebugStep("step_out"));
 els.dbgRestartBtn.addEventListener("click", () => startDebugSession());
 els.dbgStopBtn.addEventListener("click", stopDebugSession);
 els.dbgBpClearBtn.addEventListener("click", clearAllBreakpoints);
+els.bpToggleBtn.addEventListener("click", toggleBreakpointAtCaret);
 
 els.dbgVarsBody.addEventListener("click", (e) => {
   const toggleBtn = e.target.closest(".dbg-var-toggle[data-var-path]");
@@ -4177,10 +4257,7 @@ for (const query of [systemLightQuery, moreContrastQuery]) {
 els.flagsInput.addEventListener("input", () => {
   markUserChange();
   syncControlsFromFlags();
-  if (isDebugActive() && !debugState.stale) {
-    debugState.stale = true;
-    els.dbgStaleBanner.classList.remove("hidden");
-  }
+  markDebugStale();
   scheduleSaveState();
   scheduleAutoCompile();
 });
@@ -4256,11 +4333,15 @@ els.lineNumbers.addEventListener("mouseover", (e) => {
   setActiveTrackedKey(srcLineKey(currentFile().name, Number(ln.dataset.line)));
 });
 els.lineNumbers.addEventListener("mouseleave", () => setActiveTrackedKey(null));
+// On a touch screen a tap on a line number toggles its breakpoint, as the dot
+// is smaller than a finger; tapping the code selects the line to track.
+const coarsePointer = window.matchMedia?.("(pointer: coarse)");
+
 els.lineNumbers.addEventListener("click", (e) => {
   const ln = e.target.closest(".ln[data-line]");
   if (!ln) return;
   const line = Number(ln.dataset.line);
-  const hitDot = Boolean(e.target.closest(".ln-bp"));
+  const hitDot = Boolean(e.target.closest(".ln-bp")) || Boolean(coarsePointer?.matches);
   if (isLineTrackingVisible() && !hitDot && !e.shiftKey) {
     setActiveTrackedKey(srcLineKey(currentFile().name, line), { scrollAsm: true });
     return;
@@ -4275,8 +4356,12 @@ function trackEditorCursorLine(scrollAsm = false) {
   setActiveTrackedKey(srcLineKey(currentFile().name, line), { scrollAsm });
 }
 
-els.codeEditor.addEventListener("click", () => trackEditorCursorLine(true));
+els.codeEditor.addEventListener("click", () => {
+  trackEditorCursorLine(true);
+  syncBreakpointToggle();
+});
 els.codeEditor.addEventListener("keyup", (e) => {
+  syncBreakpointToggle();
   if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End" || e.key === "PageUp" || e.key === "PageDown") {
     trackEditorCursorLine(true);
   }
@@ -4413,9 +4498,7 @@ window.addEventListener("keydown", (e) => {
     tag === "INPUT" || tag === "SELECT" || (tag === "TEXTAREA" && e.target !== els.codeEditor);
   if (e.key === "F9" && !inFormControl) {
     e.preventDefault();
-    const pos = els.codeEditor.selectionStart || 0;
-    const line = countLines(els.codeEditor.value.slice(0, pos));
-    toggleBreakpoint(currentFile().name, line);
+    toggleBreakpointAtCaret();
     return;
   }
   // Only capture F5/F10/F11 when a debug session is active so F5 keeps normal browser reload when idle.

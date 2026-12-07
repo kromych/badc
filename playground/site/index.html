@@ -256,13 +256,14 @@
             <button id="new-file-cancel" type="button" class="btn btn-sm btn-ghost" aria-label="Cancel">&times;</button>
           </div>
           <button id="add-file-btn" type="button" class="btn btn-sm btn-ghost file-add-btn" title="Add a file (.c, .h, .s, .S) to compile or #include">+ File</button>
+          <button id="bp-toggle-btn" type="button" class="btn btn-sm btn-ghost" aria-pressed="false" aria-keyshortcuts="F9" title="Toggle a breakpoint on the cursor's line (F9)"><span class="btn-icon dbg-dot-icon" aria-hidden="true">&#9679;</span> Breakpoint</button>
         </div>
         <div id="editor-readonly-bar" class="editor-readonly-bar hidden" role="status">
           <span>Editor is read-only while debugging</span>
           <button id="editor-stop-debug-btn" type="button" class="btn btn-xs btn-secondary">Stop &amp; Edit</button>
         </div>
         <div class="editor-wrap" id="editor-wrap">
-          <div id="line-numbers" class="line-numbers" role="region" aria-label="Line numbers and breakpoints"></div>
+          <div id="line-numbers" class="line-numbers" aria-hidden="true"></div>
           <div class="editor-stack">
             <div class="code-highlight-viewport" aria-hidden="true">
               <div id="editor-line-bands" class="editor-line-bands"></div>
@@ -350,7 +351,7 @@
           </div>
 
           <div id="debug-view" class="output-view debug-view hidden">
-            <div class="dbg-toolbar" role="toolbar" aria-label="Debugger controls">
+            <div id="dbg-toolbar" class="dbg-toolbar" role="toolbar" aria-label="Debugger controls" tabindex="-1">
               <div class="dbg-btn-group">
                 <button id="dbg-continue-btn" type="button" class="btn btn-sm btn-primary" disabled title="Start or continue execution (F5)">
                   <span id="dbg-continue-icon" class="btn-icon">&#9654;</span>
@@ -402,7 +403,7 @@
                   <span class="dbg-card-title">Variables</span>
                   <span id="dbg-vars-frame" class="dbg-card-meta"></span>
                 </div>
-                <div id="dbg-vars-body" class="dbg-card-body">
+                <div id="dbg-vars-body" class="dbg-card-body" tabindex="-1">
                   <div class="dbg-empty">Start debugging to inspect parameters, locals, and globals.</div>
                 </div>
               </section>
@@ -412,7 +413,7 @@
                   <span class="dbg-card-title">Call Stack</span>
                   <span id="dbg-stack-count" class="dbg-card-meta"></span>
                 </div>
-                <div id="dbg-stack-list" class="dbg-card-body">
+                <div id="dbg-stack-list" class="dbg-card-body" tabindex="-1">
                   <div class="dbg-empty">No active frames.</div>
                 </div>
               </section>
@@ -423,8 +424,8 @@
                   <span id="dbg-bp-count" class="dbg-card-meta"></span>
                   <button id="dbg-bp-clear-btn" type="button" class="btn btn-ghost btn-xs hidden" title="Remove all breakpoints">Clear</button>
                 </div>
-                <div id="dbg-bp-list" class="dbg-card-body">
-                  <div class="dbg-empty">Click any line number in the editor gutter (or press <kbd>F9</kbd>) to toggle a breakpoint.</div>
+                <div id="dbg-bp-list" class="dbg-card-body" tabindex="-1">
+                  <div class="dbg-empty">Click a line number in the editor gutter, or press <kbd>F9</kbd> or <strong>Breakpoint</strong> for the cursor's line, to toggle a breakpoint.</div>
                 </div>
               </section>
 
@@ -518,6 +519,7 @@
         </div>
       </section>
     </main>
+    <div id="dbg-announce" class="sr-only" role="status"></div>
   </div>
 
   <!-- Confirm End Debug Session Dialog -->
@@ -585,7 +587,7 @@
       <h3>Shortcuts</h3>
       <ul>
         <li><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Enter</kbd> &mdash; Run, debug, compile, or build &amp; download for the active Output mode.</li>
-        <li><kbd>F9</kbd> &mdash; Toggle a breakpoint on the current editor line (or click any line number in the gutter).</li>
+        <li><kbd>F9</kbd> &mdash; Toggle a breakpoint on the cursor's line in the editor, as the <strong>Breakpoint</strong> button beside the file tabs does (or click a line number in the gutter).</li>
         <li><kbd>F5</kbd> / <kbd>F10</kbd> / <kbd>F11</kbd> / <kbd>Shift</kbd>+<kbd>F11</kbd> / <kbd>Shift</kbd>+<kbd>F5</kbd> &mdash; Continue, Step Over, Step Into, Step Out, and Stop while debugging.</li>
         <li><kbd>Tab</kbd> &mdash; Insert 4 spaces in the source editor.</li>
         <li><kbd>Esc</kbd> &mdash; Close open dialogs.</li>

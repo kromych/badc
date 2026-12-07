@@ -20,10 +20,13 @@ site is published at <https://badc.dev/playground/>.
   `--track-pointers` and `--trace` available and stdout and stderr streamed
   as it runs.
 * **Debug:** an interactive source-level debugger over the SSA interpreter
-  with gutter breakpoints, Continue / Step Over / Step Into / Step Out / Pause,
-  clickable call stack frames, and typed inspection of parameters, locals,
-  globals, structs, bitfields, arrays, strings, and pointers (including
-  post-mortem inspection on runtime faults).
+  with breakpoints -- set from the gutter, with F9, or with the
+  *Breakpoint* button for the cursor's line -- Continue / Step Over / Step
+  Into / Step Out / Pause, selectable call stack frames, and typed inspection
+  of parameters, locals, globals, structs, bitfields, arrays, strings, and
+  pointers (including post-mortem inspection on runtime faults). The
+  program compiles first and runs with the breakpoints set when it starts;
+  stops, faults and breakpoint changes are announced to screen readers.
 * **Assembly, SSA, `-E`:** the x86-64 or AArch64 listing of the object, with
   each instruction tied to its source line; the SSA after register
   allocation; the preprocessed text.
@@ -68,9 +71,10 @@ clipboard need.
   compile, link and run paths (`lib.rs`, `link.rs`), the interactive debugger
   session (`debug.rs`), and the JSON replies (`json.rs`).
 * `site/` -- the page (`index.html`, `style.css`), the UI (`app.js`,
-  `debugger_ui.js`), the worker that hosts the module (`worker.js`), the
-  highlighter, the project store, share links, import and export, the starter
-  programs, and the Mach-O and PE signers.
+  `debugger_ui.js`), the module worker that hosts the module (`worker.js`),
+  the requests it sends the module (`protocol.js`), the highlighter, the
+  project store, share links, import and export, the starter programs, and
+  the Mach-O and PE signers.
 
 The pages workflow builds the module and publishes `site/` at
 `/playground/`.

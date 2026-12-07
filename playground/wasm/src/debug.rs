@@ -19,8 +19,14 @@ use crate::{
 /// SSA instructions executed per slice before yielding back to the worker loop.
 const SLICE_STEPS: usize = 250_000;
 
+/// A compiled program under the debugger; it runs from the `begin` command on.
+struct Session {
+    dbg: VmDebugger<BrowserHost>,
+    begun: bool,
+}
+
 thread_local! {
-    static ACTIVE_DEBUGGER: RefCell<Option<VmDebugger<BrowserHost>>> = const { RefCell::new(None) };
+    static ACTIVE_SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
 }
 
 fn pack_json(json: String) -> u64 {
@@ -152,7 +158,7 @@ fn reason_str(reason: StopReason) -> &'static str {
 fn render_stop_response(
     dbg: &VmDebugger<BrowserHost>,
     stop: &DebugStop,
-    extra: Option<(f64, &[ResolvedBreakpoint], &[Diagnostic])>,
+    breakpoints: Option<&[ResolvedBreakpoint]>,
 ) -> String {
     let mut obj = JsonObj::new();
     obj.bool("ok", true);
@@ -212,10 +218,8 @@ fn render_stop_response(
             );
         }
     }
-    if let Some((compile_ms, bps, diags)) = extra {
-        obj.f64("compile_ms", compile_ms);
+    if let Some(bps) = breakpoints {
         obj.raw("breakpoints", &render_breakpoints_json(bps));
-        obj.raw("diagnostics", &render_diagnostics_json(diags));
     }
     obj.finish()
 }
@@ -235,30 +239,21 @@ fn read_breakpoints(req: &[u8], pos: &mut usize) -> Option<Vec<(String, u32)>> {
     Some(bps)
 }
 
+/// Compiles a program for the debugger: target and flags as strings, then the
+/// files. None of the program runs until `begin`, which carries the
+/// breakpoints, so the page sets them as they are when the program starts.
 pub fn handle_debug_start(req: &[u8]) -> u64 {
     fit_expr_depth_to_stack(WASM_STACK_BYTES);
-    ACTIVE_DEBUGGER.with(|slot| *slot.borrow_mut() = None);
+    ACTIVE_SESSION.with(|slot| *slot.borrow_mut() = None);
 
     let mut pos = 0;
-    let (Some(target_s), Some(flags_s), Some(start_action), Some(_active_file_raw)) = (
-        read_lp_str(req, &mut pos),
-        read_lp_str(req, &mut pos),
-        read_lp_str(req, &mut pos),
-        read_lp_str(req, &mut pos),
-    ) else {
+    let (Some(target_s), Some(flags_s)) = (read_lp_str(req, &mut pos), read_lp_str(req, &mut pos))
+    else {
         return debug_error_json("malformed debug start request", None);
     };
     let raw_files = match read_raw_files(req, &mut pos) {
         Ok(files) => files,
         Err(msg) => return debug_error_json(&msg, None),
-    };
-    let bps = if pos < req.len() {
-        match read_breakpoints(req, &mut pos) {
-            Some(b) => b,
-            None => return debug_error_json("malformed breakpoints payload", None),
-        }
-    } else {
-        Vec::new()
     };
 
     let default_target = Target::parse(Some(target_s)).unwrap_or(Target::LinuxX64);
@@ -319,28 +314,21 @@ pub fn handle_debug_start(req: &[u8]) -> u64 {
         dbg = dbg.with_trace();
     }
 
-    let resolved_bps = dbg.set_breakpoints(&bps);
-    let initial_mode = if start_action == "continue" {
-        StepMode::Continue
-    } else {
-        StepMode::StartPaused
-    };
-    let stop = match dbg.resume(initial_mode, SLICE_STEPS) {
-        Ok(s) => s,
-        Err(e) => return debug_error_json(&e.to_string(), Some(&compiled.diagnostics)),
-    };
-
-    let json = render_stop_response(
-        &dbg,
-        &stop,
-        Some((compiled.compile_ms, &resolved_bps, &compiled.diagnostics)),
+    ACTIVE_SESSION.with(|slot| *slot.borrow_mut() = Some(Session { dbg, begun: false }));
+    let mut obj = JsonObj::new();
+    obj.bool("ok", true);
+    obj.str("status", "ready");
+    obj.f64("compile_ms", compiled.compile_ms);
+    obj.raw(
+        "diagnostics",
+        &render_diagnostics_json(&compiled.diagnostics),
     );
-    if !matches!(stop, DebugStop::Exited { .. }) {
-        ACTIVE_DEBUGGER.with(|slot| *slot.borrow_mut() = Some(dbg));
-    }
-    pack_json(json)
+    pack_json(obj.finish())
 }
 
+/// Runs a command against the compiled program: its name as a string, then
+/// its operands. `begin` (start action, breakpoints) starts the program once;
+/// the run commands are valid after it.
 pub fn handle_debug_cmd(req: &[u8]) -> u64 {
     fit_expr_depth_to_stack(WASM_STACK_BYTES);
     let mut pos = 0;
@@ -348,21 +336,48 @@ pub fn handle_debug_cmd(req: &[u8]) -> u64 {
         return debug_error_json("malformed debug command", None);
     };
     if op == "stop" {
-        ACTIVE_DEBUGGER.with(|slot| *slot.borrow_mut() = None);
+        ACTIVE_SESSION.with(|slot| *slot.borrow_mut() = None);
         let mut obj = JsonObj::new();
         obj.bool("ok", true);
         obj.str("status", "stopped");
         return pack_json(obj.finish());
     }
 
-    ACTIVE_DEBUGGER.with(|slot| {
+    ACTIVE_SESSION.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let Some(dbg) = guard.as_mut() else {
+        let Some(session) = guard.as_mut() else {
             return debug_error_json("no active debug session", None);
         };
+        let dbg = &mut session.dbg;
         match op {
-            "continue" | "step_over" | "step_into" | "step_out" | "resume_slice" | "pause" => {
+            "begin" | "continue" | "step_over" | "step_into" | "step_out" | "resume_slice"
+            | "pause" => {
+                if session.begun == (op == "begin") {
+                    let msg = if session.begun {
+                        "the debug session has already begun"
+                    } else {
+                        "the debug session has not begun"
+                    };
+                    return debug_error_json(msg, None);
+                }
+                let mut resolved = None;
                 let res = match op {
+                    "begin" => {
+                        let Some(start_action) = read_lp_str(req, &mut pos) else {
+                            return debug_error_json("malformed begin payload", None);
+                        };
+                        let Some(bps) = read_breakpoints(req, &mut pos) else {
+                            return debug_error_json("malformed breakpoints payload", None);
+                        };
+                        session.begun = true;
+                        resolved = Some(dbg.set_breakpoints(&bps));
+                        let mode = if start_action == "continue" {
+                            StepMode::Continue
+                        } else {
+                            StepMode::StartPaused
+                        };
+                        dbg.resume(mode, SLICE_STEPS)
+                    }
                     "continue" => dbg.resume(StepMode::Continue, SLICE_STEPS),
                     "step_over" => dbg.resume(StepMode::StepOver, SLICE_STEPS),
                     "step_into" => dbg.resume(StepMode::StepInto, SLICE_STEPS),
@@ -373,7 +388,7 @@ pub fn handle_debug_cmd(req: &[u8]) -> u64 {
                 };
                 match res {
                     Ok(stop) => {
-                        let json = render_stop_response(dbg, &stop, None);
+                        let json = render_stop_response(dbg, &stop, resolved.as_deref());
                         if matches!(stop, DebugStop::Exited { .. }) {
                             *guard = None;
                         }

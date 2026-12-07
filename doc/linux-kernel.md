@@ -110,7 +110,8 @@ left to GNU ld:
   `arch/x86/realmode/rm/realmode.elf`, `vdso32`);
 - kbuild's scriptless probes.
 
-badc's `--version` prints `GNU ld (badc <version>) 2.33.1`.
+The linker's `--version` (`badc --ld --version`) prints
+`GNU ld (badc <version>) 2.33.1`.
 `scripts/ld-version.sh` reads that as a BFD linker at binutils 2.33.1, the
 level at which `arch/arm64/Kconfig` enables `ARM64_PTR_AUTH_KERNEL`. It is no
 higher, so nothing gated on a newer linker is claimed.
@@ -285,8 +286,9 @@ empty `.got`, so badc's `GOTPCRELX` relocations must relax. The boot exercises
 the metadata sections the kernel's asm emits (`__jump_table`,
 `.altinstructions`, `__ex_table`, `.smp_locks`).
 
-Kernel objects also constrain code generation, and the shim forwards the flags
-that express it:
+Kernel objects also constrain code generation. The shim passes each unit's
+command line to badc as kbuild wrote it, and badc applies the flags that
+express it:
 
 - `-mno-sse`, when it is the last of `-mno-sse`, `-msse`, and `-msse2`, as
   gcc reads them, and `-mgeneral-regs-only`: a kernel object must keep off the
@@ -313,9 +315,11 @@ that express it:
   whose frame threatens the kernel stack is reported at the unit that defines
   it.
 
-A flag badc does not implement is reported as `not applied` on each unit that
-carries it; on the pinned `defconfig` that is `-fasynchronous-unwind-tables`.
-A flag the shim has not classified fails the unit.
+An option badc takes without applying it is reported on each unit that
+carries it, as `unsupported-option` (B7007) or `ignored-optimization-argument`
+(B7013). The shim appends `-Wno-error=` for both, so the unit builds without
+what the option asks and the report reaches the build's warning log. An
+option badc does not implement fails the unit.
 
 ## Where the numbers come from
 

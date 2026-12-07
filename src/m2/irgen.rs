@@ -492,6 +492,71 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    /// Where each of `proc`'s parameters and locals lives: its offset in the
+    /// capture frame when a nested procedure captures it, else stack storage
+    /// of its own -- an open array's address and HIGH values, an aggregate's
+    /// object, or a scalar's slot.
+    fn frame_storage(
+        &self,
+        b: &mut SsaBuilder,
+        proc: &TypedProc,
+    ) -> (Vec<ParamStorage>, Vec<LocalStorage>) {
+        let mut param_slots: Vec<ParamStorage> = Vec::with_capacity(proc.params.len());
+        for (i, pv) in proc.params.iter().enumerate() {
+            if pv.captured {
+                let off = self.capture_layouts[proc.id.index()].param_offsets[i]
+                    .expect("captured param offset");
+                param_slots.push(ParamStorage::Captured(off));
+                continue;
+            }
+            let resolved = self.typed.types.resolve_opaque(pv.ty);
+            match self.typed.types.get(resolved).kind {
+                M2TypeKind::OpenArray { dims, .. } => {
+                    let ptr_slot = b.alloc_synthetic_local();
+                    let mut high_slots = Vec::with_capacity(dims as usize);
+                    for _ in 0..dims {
+                        high_slots.push(b.alloc_synthetic_local());
+                    }
+                    param_slots.push(ParamStorage::OpenArray {
+                        ptr_slot,
+                        high_slots,
+                    });
+                }
+                _ if pv.is_var => {
+                    param_slots.push(ParamStorage::Scalar(b.alloc_synthetic_local()));
+                }
+                _ if self.typed.types.is_aggregate(resolved) => {
+                    let t = self.typed.types.get(resolved);
+                    let slot = b.alloc_synthetic_struct(t.size as i64, t.align as i64);
+                    param_slots.push(ParamStorage::Aggregate(slot));
+                }
+                _ => {
+                    param_slots.push(ParamStorage::Scalar(b.alloc_synthetic_local()));
+                }
+            }
+        }
+
+        let mut local_slots: Vec<LocalStorage> = Vec::with_capacity(proc.locals.len());
+        for (i, lv) in proc.locals.iter().enumerate() {
+            if lv.captured {
+                let off = self.capture_layouts[proc.id.index()].local_offsets[i]
+                    .expect("captured local offset");
+                local_slots.push(LocalStorage::Captured(off));
+                continue;
+            }
+            let resolved = self.typed.types.resolve_opaque(lv.ty);
+            if self.typed.types.is_aggregate(resolved) {
+                let t = self.typed.types.get(resolved);
+                let slot = b.alloc_synthetic_struct(t.size as i64, t.align as i64);
+                local_slots.push(LocalStorage::Aggregate(slot));
+            } else {
+                local_slots.push(LocalStorage::Scalar(b.alloc_synthetic_local()));
+            }
+        }
+
+        (param_slots, local_slots)
+    }
+
     fn lower_proc(&mut self, proc: &'a TypedProc) -> FunctionSsa {
         let ent_pc = Self::ent_pc_of(proc.id);
         let main_takes_args = proc.is_main && self.args_state.is_some();
@@ -566,59 +631,7 @@ impl<'a> ModuleIrGen<'a> {
             None
         };
 
-        // Allocate stack slots for non-captured params and locals.
-        let mut param_slots: Vec<ParamStorage> = Vec::with_capacity(proc.params.len());
-        for (i, pv) in proc.params.iter().enumerate() {
-            if pv.captured {
-                let off = self.capture_layouts[proc.id.index()].param_offsets[i]
-                    .expect("captured param offset");
-                param_slots.push(ParamStorage::Captured(off));
-                continue;
-            }
-            let resolved = self.typed.types.resolve_opaque(pv.ty);
-            match self.typed.types.get(resolved).kind {
-                M2TypeKind::OpenArray { dims, .. } => {
-                    let ptr_slot = b.alloc_synthetic_local();
-                    let mut high_slots = Vec::with_capacity(dims as usize);
-                    for _ in 0..dims {
-                        high_slots.push(b.alloc_synthetic_local());
-                    }
-                    param_slots.push(ParamStorage::OpenArray {
-                        ptr_slot,
-                        high_slots,
-                    });
-                }
-                _ if pv.is_var => {
-                    param_slots.push(ParamStorage::Scalar(b.alloc_synthetic_local()));
-                }
-                _ if self.typed.types.is_aggregate(resolved) => {
-                    let t = self.typed.types.get(resolved);
-                    let slot = b.alloc_synthetic_struct(t.size as i64, t.align as i64);
-                    param_slots.push(ParamStorage::Aggregate(slot));
-                }
-                _ => {
-                    param_slots.push(ParamStorage::Scalar(b.alloc_synthetic_local()));
-                }
-            }
-        }
-
-        let mut local_slots: Vec<LocalStorage> = Vec::with_capacity(proc.locals.len());
-        for (i, lv) in proc.locals.iter().enumerate() {
-            if lv.captured {
-                let off = self.capture_layouts[proc.id.index()].local_offsets[i]
-                    .expect("captured local offset");
-                local_slots.push(LocalStorage::Captured(off));
-                continue;
-            }
-            let resolved = self.typed.types.resolve_opaque(lv.ty);
-            if self.typed.types.is_aggregate(resolved) {
-                let t = self.typed.types.get(resolved);
-                let slot = b.alloc_synthetic_struct(t.size as i64, t.align as i64);
-                local_slots.push(LocalStorage::Aggregate(slot));
-            } else {
-                local_slots.push(LocalStorage::Scalar(b.alloc_synthetic_local()));
-            }
-        }
+        let (param_slots, local_slots) = self.frame_storage(&mut b, proc);
 
         let proc_file = self
             .files

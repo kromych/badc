@@ -568,6 +568,7 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
 /// An AArch64 template the native lowering refuses, the interpreter refuses
 /// with the same diagnostic: an immediate the instruction cannot encode, an
 /// immediate in a register-only slot, registers of different widths.
+#[cfg(feature = "native-emit")]
 #[test]
 fn the_interpreter_refuses_an_aarch64_template_as_the_native_lowering_does() {
     use crate::{Compiler, NativeOptions, Target};

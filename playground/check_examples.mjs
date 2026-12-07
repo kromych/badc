@@ -108,5 +108,15 @@ for (const ex of EXAMPLES) {
   if (!ok) failed++;
   console.log(`utf-8 across writes: ${ok ? "ok" : `FAILED: ${JSON.stringify(r.stdout)}`}`);
 }
+// A Hare module that draws a warning and fails a check reports both.
+{
+  const src = "fn f(p: nullable *int) int = {\n\tmatch (p) {\n\tcase null => return 0;\n\t};\n\treturn 1;\n};\n" +
+    'export fn main() void = { let x: int = "s"; };\n';
+  const r = run("run", "linux-x64", "-O", "exe", [{ name: "main.ha", content: src }]);
+  const d = (r.meta.diagnostics || []).map((x) => `${x.severity} ${x.name} ${x.line}`);
+  const ok = !r.meta.ok && d[0] === "warning match-not-exhaustive 2" && d.some((x) => x.startsWith("error ") && x.endsWith(" 7"));
+  if (!ok) failed++;
+  console.log(`hare warning before an error: ${ok ? "ok" : `FAILED: ${JSON.stringify(d)}`}`);
+}
 console.log(failed ? `${failed} failed` : "every example ran");
 process.exit(failed ? 1 : 0);

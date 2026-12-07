@@ -37,6 +37,13 @@ impl WarningOptions {
     }
 }
 
+/// Print the warnings reported before `e`, and return `e` rendered against
+/// `sources`.
+pub(crate) fn hare_error_text(e: &badc::hare::HareError, sources: &[(&str, &str)]) -> String {
+    let _ = eprint_diagnostics(&e.warnings);
+    e.render_with_sources(sources)
+}
+
 /// Internal environment variable set when the Hare driver re-invokes `badc`
 /// to assemble `.s` files or link objects so a `harec`-named executable does
 /// not re-enter the Hare driver.
@@ -486,7 +493,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
         let (hir, td) = match parse_and_check(&refs, opts) {
             Ok(checked) => checked,
             Err(e) => {
-                eprint_diagnostic(format!("badc: hare: {}", e.render_with_sources(&refs)));
+                eprint_diagnostic(format!("badc: hare: {}", hare_error_text(&e, &refs)));
                 return e.exit_code();
             }
         };
@@ -505,7 +512,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     let out = match compile(&refs, opts) {
         Ok(o) => o,
         Err(e) => {
-            eprint_diagnostic(format!("badc: hare: {}", e.render_with_sources(&refs)));
+            eprint_diagnostic(format!("badc: hare: {}", hare_error_text(&e, &refs)));
             return e.exit_code();
         }
     };

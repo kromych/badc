@@ -177,7 +177,9 @@ fn compile_hare(
     match hare::compile(&sources, opts) {
         Ok(out) => Ok(out.program),
         Err(e) => Err(C5Error::Compile(
-            std::iter::once(&e).chain(&e.extra).map(diag).collect(),
+            (e.warnings.iter().cloned())
+                .chain(std::iter::once(&e).chain(&e.extra).map(diag))
+                .collect(),
         )),
     }
 }

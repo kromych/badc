@@ -290,6 +290,25 @@ impl Checker {
     }
 
     fn check_root(mut self, unit: &Unit) -> HareResult<HirUnit> {
+        if let Err(mut e) = self.check_decls(unit) {
+            e.warnings = self.diag.take();
+            return Err(e);
+        }
+        Ok(HirUnit {
+            ns: self.opts.ns.clone(),
+            emit_native_init_funcs: self.opts.emit_native_init_funcs,
+            full_source_files: self.source_files.clone(),
+            source_files: self.source_files,
+            types: self.types,
+            symbols: self.symbols,
+            funcs: self.funcs,
+            main_sym: self.main_sym,
+            imports: self.imports_used,
+            warnings: self.diag.take(),
+        })
+    }
+
+    fn check_decls(&mut self, unit: &Unit) -> HareResult<()> {
         self.load_subunits_imports(&unit.subunits)?;
         self.resolve_cli_defines()?;
         self.register_top_decls(&unit.subunits)?;
@@ -418,19 +437,7 @@ impl Checker {
             primary.extra = collected;
             return Err(primary);
         }
-
-        Ok(HirUnit {
-            ns: self.opts.ns.clone(),
-            emit_native_init_funcs: self.opts.emit_native_init_funcs,
-            full_source_files: self.source_files.clone(),
-            source_files: self.source_files,
-            types: self.types,
-            symbols: self.symbols,
-            funcs: self.funcs,
-            main_sym: self.main_sym,
-            imports: self.imports_used,
-            warnings: self.diag.take(),
-        })
+        Ok(())
     }
 
     fn reset_fn_state(&mut self) {

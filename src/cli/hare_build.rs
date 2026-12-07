@@ -20,7 +20,7 @@ use badc::{NativeOptions, OutputKind, Target, emit_native_reporting};
 
 use super::diag::{eprint_diagnostic, eprint_diagnostics};
 use super::hare::WarningOptions;
-use super::hare::{NO_HARE_DRIVER_ENV, parse_target, parse_target_with_host};
+use super::hare::{NO_HARE_DRIVER_ENV, hare_error_text, parse_target, parse_target_with_host};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SubCmd {
@@ -801,7 +801,7 @@ fn compile_hare_module(
         .extend(cfg.defines.iter().filter(own_ns).cloned());
 
     let (mut hir, typedefs) =
-        parse_and_check(&refs, opts).map_err(|e| e.render_with_sources(&refs))?;
+        parse_and_check(&refs, opts).map_err(|e| hare_error_text(&e, &refs))?;
     if eprint_diagnostics(&hir.warnings).is_err() {
         let name = if cfg.mod_name.is_empty() {
             "the root module"
@@ -917,7 +917,7 @@ fn build_standalone_test_harness(
     opts.main_sym = String::from("__badc_user_main");
     // The module's own compile reports its diagnostics.
     opts.diag.inhibit_warnings(true);
-    let (hir, _) = parse_and_check(&refs, opts).map_err(|e| e.render_with_sources(&refs))?;
+    let (hir, _) = parse_and_check(&refs, opts).map_err(|e| hare_error_text(&e, &refs))?;
 
     let mut test_links: Vec<String> = Vec::new();
     for sym in &hir.symbols {

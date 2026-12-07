@@ -963,3 +963,27 @@ fn a_match_that_leaves_a_type_unselected_is_reported() {
         assert!(got.is_empty(), "{body}: {got:?}");
     }
 }
+
+#[test]
+fn a_failed_check_keeps_the_warnings_reported_before_it() {
+    use crate::diag::Code;
+    let warned = "fn f(p: nullable *int) int = {\n\tmatch (p) {\n\tcase null => return 0;\n\t};\n\treturn 1;\n};\n";
+    let wrong = "export fn main() void = { let x: int = \"s\"; };\n";
+    for (src, warning_line, error_line) in [
+        (format!("{warned}{wrong}"), 2, 7),
+        (format!("{wrong}{warned}"), 3, 1),
+    ] {
+        let Err(e) = parse_and_check(&[("m.ha", &src)], CheckOptions::new(Target::LinuxX64)) else {
+            panic!("the initializer is a type error: {src}");
+        };
+        assert_eq!(e.loc.line, error_line, "{e}");
+        let w = &e.warnings;
+        assert!(
+            w.len() == 1
+                && w[0].code == Code::MATCH_NOT_EXHAUSTIVE
+                && (w[0].loc.as_ref()).is_some_and(|l| l.file == "m.ha" && l.line == warning_line)
+                && w[0].source_line.as_deref() == Some("\tmatch (p) {"),
+            "{src}: {w:?}"
+        );
+    }
+}

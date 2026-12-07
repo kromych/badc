@@ -158,6 +158,7 @@ pub struct Checker {
     pub(crate) diag: crate::diag::Sink,
 
     // Per-function state
+    pub(crate) cur_fn_sym: Option<SymId>,
     pub(crate) cur_ret_ty: TypeId,
     /// The variadism of the function whose body is being checked.
     pub(crate) cur_variadism: ast::Variadism,
@@ -214,6 +215,7 @@ impl Checker {
             anon_counter: 0,
             funcs: Vec::new(),
             main_sym: None,
+            cur_fn_sym: None,
             cur_ret_ty: TypeId::VOID,
             cur_variadism: ast::Variadism::None,
             cur_locals: Vec::new(),
@@ -1041,6 +1043,7 @@ impl Checker {
                 threadlocal: *threadlocal,
                 defined_here,
                 init: init_val,
+                owner_fn: None,
             },
         }))
     }

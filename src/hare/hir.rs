@@ -207,6 +207,7 @@ pub enum SymKind {
         threadlocal: bool,
         defined_here: bool,
         init: Option<ConstVal>,
+        owner_fn: Option<SymId>,
     },
     Const {
         ty: TypeId,

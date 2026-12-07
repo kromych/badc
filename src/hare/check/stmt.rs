@@ -30,37 +30,42 @@ impl Checker {
             TyKind::Func(s) => s,
             _ => unreachable!(),
         };
-        self.cur_ret_ty = sig.result;
-        self.cur_variadism = sig.variadism;
-        self.reset_fn_state();
-        self.push_scope(ControlScopeKind::Func, None);
+        let prev_fn_sym = self.cur_fn_sym.replace(sym);
+        let res = (|| -> HareResult<HirFunc> {
+            self.cur_ret_ty = sig.result;
+            self.cur_variadism = sig.variadism;
+            self.reset_fn_state();
+            self.push_scope(ControlScopeKind::Func, None);
 
-        let mut params = Vec::with_capacity(sig.params.len());
-        for (i, pinfo) in sig.params.iter().enumerate() {
-            let pname = proto
-                .params
-                .get(i)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| pinfo.name.clone());
-            let lid = self.alloc_local(pname.clone(), pinfo.ty, false);
-            if pname != "_" {
-                self.bind_local_item(pname, ScopeItem::Local(lid));
+            let mut params = Vec::with_capacity(sig.params.len());
+            for (i, pinfo) in sig.params.iter().enumerate() {
+                let pname = proto
+                    .params
+                    .get(i)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| pinfo.name.clone());
+                let lid = self.alloc_local(pname.clone(), pinfo.ty, false);
+                if pname != "_" {
+                    self.bind_local_item(pname, ScopeItem::Local(lid));
+                }
+                params.push(lid);
             }
-            params.push(lid);
-        }
 
-        let mut body = self.check_expr(body_ast, Some(sig.result))?;
-        if body.ty != TypeId::NEVER {
-            self.coerce_in_place(&mut body, sig.result)?;
-        }
-        self.pop_scope();
-        let locals = core::mem::take(&mut self.cur_locals);
-        Ok(HirFunc {
-            sym,
-            params,
-            locals,
-            body,
-        })
+            let mut body = self.check_expr(body_ast, Some(sig.result))?;
+            if body.ty != TypeId::NEVER {
+                self.coerce_in_place(&mut body, sig.result)?;
+            }
+            self.pop_scope();
+            let locals = core::mem::take(&mut self.cur_locals);
+            Ok(HirFunc {
+                sym,
+                params,
+                locals,
+                body,
+            })
+        })();
+        self.cur_fn_sym = prev_fn_sym;
+        res
     }
 
     pub(crate) fn check_compound(
@@ -188,6 +193,7 @@ impl Checker {
                 threadlocal: false,
                 defined_here: true,
                 init: Some(init),
+                owner_fn: self.cur_fn_sym,
             },
         });
         self.bind_local_item(String::from(name), ScopeItem::Sym(sym));

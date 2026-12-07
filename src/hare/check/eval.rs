@@ -224,6 +224,7 @@ impl Checker {
                         threadlocal: false,
                         defined_here: true,
                         init: Some(cv),
+                        owner_fn: None,
                     },
                 });
                 Ok(ConstVal::Addr { sym, offset: 0 })

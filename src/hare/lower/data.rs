@@ -14,6 +14,7 @@ use super::super::ast::Variadism;
 use super::super::hir::{ConstVal, HirUnit, SliceBase, SymId, SymKind};
 use super::super::types::{SIZE_UNDEFINED, TyKind, TypeId, TypeStore, align_up};
 use super::abi;
+use super::dwarf::HareDwarfBuilder;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum GlobalLoc {
@@ -30,6 +31,7 @@ pub(crate) struct FuncRefInfo {
 pub(crate) struct DataBuilder<'a> {
     pub unit: &'a HirUnit,
     pub program: Program,
+    pub dwarf: HareDwarfBuilder,
     pub globals: BTreeMap<SymId, GlobalLoc>,
     pub funcs: BTreeMap<SymId, FuncRefInfo>,
     pub fn_by_link: BTreeMap<String, FuncRefInfo>,
@@ -70,9 +72,11 @@ impl<'a> DataBuilder<'a> {
         let n_defined = unit.funcs.len();
         let next_extern_pc = 2 * n_defined + 2;
 
+        let dwarf = HareDwarfBuilder::from_types(&unit.types);
         let mut db = Self {
             unit,
             program,
+            dwarf,
             globals: BTreeMap::new(),
             funcs: BTreeMap::new(),
             fn_by_link: BTreeMap::new(),
@@ -214,11 +218,15 @@ impl<'a> DataBuilder<'a> {
                 threadlocal,
                 defined_here,
                 ref init,
+                owner_fn,
                 ..
             } = sym.kind
             else {
                 continue;
             };
+            if owner_fn.is_some_and(|f| !self.funcs.contains_key(&f)) {
+                continue;
+            }
             if !defined_here {
                 let c5s = C5Symbol {
                     name: sym.link_name.clone(),
@@ -247,7 +255,7 @@ impl<'a> DataBuilder<'a> {
                 zero_tls.push(idx);
                 continue;
             }
-            self.register_defined_global(idx, ty, threadlocal);
+            self.register_defined_global(idx, ty, threadlocal, owner_fn);
         }
         if !self.program.tls_data.is_empty() {
             let pad_align = self.program.tls_align.max(8);
@@ -257,17 +265,29 @@ impl<'a> DataBuilder<'a> {
         }
         for idx in zero_tls {
             let sym = &self.unit.symbols[idx];
-            let SymKind::Global { ty, .. } = sym.kind else {
+            let SymKind::Global { ty, owner_fn, .. } = sym.kind else {
                 continue;
             };
-            self.register_defined_global(idx, ty, true);
+            self.register_defined_global(idx, ty, true, owner_fn);
         }
     }
 
-    fn register_defined_global(&mut self, idx: usize, ty: TypeId, threadlocal: bool) {
+    fn register_defined_global(
+        &mut self,
+        idx: usize,
+        ty: TypeId,
+        threadlocal: bool,
+        owner_fn: Option<SymId>,
+    ) {
         let sym = &self.unit.symbols[idx];
         let sym_id = sym.id;
+        let display_name = sym.ident.unparse();
         let link_name = sym.link_name.clone();
+        let (sym_name, asm_name) = if !display_name.is_empty() && display_name != link_name {
+            (display_name, Some(link_name))
+        } else {
+            (link_name, None)
+        };
         let exported = sym.exported;
         let raw_sz = self.unit.types.size_of(ty);
         let sz = if raw_sz == SIZE_UNDEFINED || raw_sz == 0 {
@@ -281,9 +301,20 @@ impl<'a> DataBuilder<'a> {
         } else {
             self.alloc_data_bytes(sz, al, false)
         };
+        let (type_tag, array_size, inner_array_size, array_dims, fn_ptr_indirection) =
+            self.dwarf.field_type_info(&self.unit.types, ty);
+        let owner_ent_pc = owner_fn
+            .and_then(|f| self.funcs.get(&f))
+            .map(|fi| fi.ent_pc as u64);
         let c5s = C5Symbol {
-            name: link_name,
+            name: sym_name,
+            asm_name,
             class: C5Token::Glo as i64,
+            type_: type_tag,
+            array_size,
+            inner_array_size,
+            array_dims,
+            fn_ptr_indirection,
             val: offset as i64,
             defined_here: true,
             linkage: if exported {
@@ -295,6 +326,7 @@ impl<'a> DataBuilder<'a> {
             data_align: al as i64,
             is_thread_local: threadlocal,
             storage_is_const: false,
+            owner_ent_pc,
             ..C5Symbol::default()
         };
         let c5_sym = self.alloc_c5_sym(c5s);
@@ -603,7 +635,7 @@ impl<'a> DataBuilder<'a> {
                     c5_sym,
                     threadlocal: false,
                 } => {
-                    let name = self.program.symbols[c5_sym as usize].name.clone();
+                    let name = self.program.symbols[c5_sym as usize].link_name().into();
                     self.emit_extern_data_reloc(slot, name, addend, tls);
                 }
                 GlobalLoc::Extern {

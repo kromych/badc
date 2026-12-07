@@ -39,14 +39,14 @@ mod system;
 /// the data image with the same tag so a value loaded from data
 /// compares equal to one materialized from an `Inst::ImmCode`.
 pub(super) const CODE_ADDR_TAG: i64 = 0x4000_0000_0000_0000;
-const CODE_ADDR_MASK: i64 = 0x4000_0000_0000_0000;
+pub(super) const CODE_ADDR_MASK: i64 = 0x4000_0000_0000_0000;
 
 /// Set, besides `CODE_ADDR_TAG`, on a position inside a function's code,
 /// so that no label or return address equals a function pointer.
-const CODE_POSITION_TAG: i64 = 0x1000_0000_0000_0000;
+pub(super) const CODE_POSITION_TAG: i64 = 0x1000_0000_0000_0000;
 
 /// Each field of a code position holds fewer than this many values.
-const CODE_POSITION_FIELD: usize = 1 << 20;
+pub(super) const CODE_POSITION_FIELD: usize = 1 << 20;
 
 /// A position inside a function's code: the function's index in
 /// `Program::funcs` above bit 40, the block above bit 20 and the
@@ -108,12 +108,12 @@ pub(crate) const SVE_DEFAULT_VL_BYTES: usize = 16;
 /// allocation functions return a null pointer (C99 7.20.3).
 pub(crate) const MEMORY_LIMIT: u64 = 4 << 30;
 
-struct Memory {
+pub(super) struct Memory {
     bytes: Vec<u8>,
     /// The bytes the guest memory may span.
     limit: u64,
     /// The SVE vector length in bytes the run models, fixed for the run.
-    sve_vl_bytes: usize,
+    pub(super) sve_vl_bytes: usize,
     /// The SVE values of the call being entered, by argument position, and
     /// the SVE value the last return left, as `z0` / `p0` carry them.
     sve_args: Vec<Option<Vec<u8>>>,
@@ -123,7 +123,7 @@ struct Memory {
     /// `alloc_frame` on call entry; reset to the saved base on
     /// return. Each frame's locals + params occupy
     /// `(locals + n_params) * 8` bytes starting at this offset.
-    stack_top: usize,
+    pub(super) stack_top: usize,
     /// First byte of the heap region, `data_end + STACK_BYTES` rounded up
     /// to [`Memory::MAX_ALIGN`].
     /// Fixed at construction; `malloc` allocations start here
@@ -135,10 +135,10 @@ struct Memory {
     /// First byte of the stack region (= `data_end`). Stack
     /// addresses are exempt from the allocations check since
     /// frames come and go on every call.
-    stack_base: usize,
+    pub(super) stack_base: usize,
     /// Exclusive upper bound of the active stack region (initialized to
     /// `heap_base`; swapped per coroutine when `CoroSwitch` is active).
-    stack_limit: usize,
+    pub(super) stack_limit: usize,
     /// Per-allocation registry; populated for every `malloc`
     /// regardless of `track_pointers` so the lists stay
     /// consistent across feature toggles.
@@ -248,20 +248,46 @@ impl AccessKind {
 impl Memory {
     /// `data` holds the stdio block's [`STDIO_BYTES`] at `stdio`.
     fn new(data: &[u8], stdio: usize, target: crate::c5::codegen::Target) -> Self {
+        Self::try_new_with_limit(data, stdio, target, MEMORY_LIMIT)
+            .expect("vm_ssa: initial memory allocation failed")
+    }
+
+    /// Checked memory allocation enforcing `limit` before reserving bytes.
+    pub(super) fn try_new_with_limit(
+        data: &[u8],
+        stdio: usize,
+        target: crate::c5::codegen::Target,
+        limit: u64,
+    ) -> Result<Self, C5Error> {
         // Reserve a fixed 256 KiB stack region + 256 KiB heap.
         // C99 doesn't pin either limit; this sizing fits every
         // cargo fixture today.
         const STACK_BYTES: usize = 256 * 1024;
         const HEAP_BYTES: usize = 256 * 1024;
         let data_end = data.len();
-        let heap_base = (data_end + STACK_BYTES).next_multiple_of(Self::MAX_ALIGN);
-        let total = heap_base + HEAP_BYTES;
-        let mut bytes = Vec::with_capacity(total);
-        bytes.extend_from_slice(data);
-        bytes.resize(total, 0);
+        let heap_base = data_end
+            .checked_add(STACK_BYTES)
+            .and_then(|n| n.checked_next_multiple_of(Self::MAX_ALIGN))
+            .ok_or_else(|| {
+                C5Error::Runtime("vm_ssa: program static storage overflows address space".into())
+            })?;
+        let total = heap_base.checked_add(HEAP_BYTES).ok_or_else(|| {
+            C5Error::Runtime("vm_ssa: program initial memory overflows address space".into())
+        })?;
+        if (total as u64) > limit {
+            return Err(C5Error::Runtime(format!(
+                "vm_ssa: initial memory ({total} bytes) exceeds memory limit ({limit} bytes)"
+            )));
+        }
+        let mut bytes = crate::c5::zeroed_bytes(total).ok_or_else(|| {
+            C5Error::Runtime(format!(
+                "vm_ssa: unable to allocate {total} bytes of VM memory"
+            ))
+        })?;
+        bytes[..data_end].copy_from_slice(data);
         let mut mem = Self {
             bytes,
-            limit: MEMORY_LIMIT,
+            limit,
             sve_vl_bytes: SVE_DEFAULT_VL_BYTES,
             sve_args: Vec::new(),
             sve_ret: Vec::new(),
@@ -303,7 +329,7 @@ impl Memory {
                 .insert(host_index_u64(file), stream::Stream::new(i as i64));
         }
         mem.stdio = base;
-        mem
+        Ok(mem)
     }
 
     /// Memory over `data` with a stdio block appended.
@@ -336,7 +362,7 @@ impl Memory {
         self.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
 
-    fn with_track_pointers(mut self, on: bool) -> Self {
+    pub(super) fn with_track_pointers(mut self, on: bool) -> Self {
         self.track_pointers = on;
         self
     }
@@ -495,7 +521,7 @@ impl Memory {
     /// memory cannot grow to hold them. A zero-size request takes
     /// [`Self::MAX_ALIGN`] bytes, so each pointer returned is distinct
     /// (C99 7.20.3p1).
-    fn heap_alloc(&mut self, n: u64) -> usize {
+    pub(super) fn heap_alloc(&mut self, n: u64) -> usize {
         let Some(size) = (n.max(1))
             .checked_next_multiple_of(Self::MAX_ALIGN as u64)
             .filter(|&size| size <= self.limit)
@@ -605,8 +631,20 @@ impl Memory {
         Ok(base)
     }
 
-    fn release_frame(&mut self, base: usize) {
+    pub(super) fn release_frame(&mut self, base: usize) {
         self.stack_top = base;
+    }
+
+    /// Non-trapping memory read for debugger inspection.
+    pub(super) fn peek_bytes(&self, addr: usize, n: usize) -> Option<&[u8]> {
+        if n == 0 {
+            return Some(&[]);
+        }
+        if addr < crate::c5::layout::DATA_GUARD {
+            return None;
+        }
+        let range = self.span(addr, n)?;
+        Some(&self.bytes[range])
     }
 
     /// An access of `n` bytes at `addr` that touches the null pointer's bytes,
@@ -715,11 +753,11 @@ impl Memory {
 /// `Vec<FunctionSsa>`; `Inst::Call` resolves a callee by
 /// `target_pc` through `ent_pc_to_idx`; `Inst::CallExt`
 /// resolves a libc binding by index into `binding_names`.
-struct Program<'a> {
-    funcs: &'a [FunctionSsa],
+pub(super) struct Program<'a> {
+    pub(super) funcs: &'a [FunctionSsa],
     /// `ent_pc` -> index into `funcs`. Built once at program
     /// entry; `Inst::Call` does a constant-time lookup.
-    ent_pc_to_idx: alloc::collections::BTreeMap<usize, usize>,
+    ent_pc_to_idx: alloc::borrow::Cow<'a, alloc::collections::BTreeMap<usize, usize>>,
     /// Flat list of `local_name`s in `#pragma binding(...)`
     /// declaration order -- the same enumeration the parser
     /// used when assigning `Inst::CallExt::binding_idx`. The
@@ -756,7 +794,25 @@ impl<'a> Program<'a> {
             .collect();
         Self {
             funcs,
-            ent_pc_to_idx,
+            ent_pc_to_idx: alloc::borrow::Cow::Owned(ent_pc_to_idx),
+            binding_names: &[],
+            tls_base: 0,
+            aarch64: target.is_aarch64(),
+            trace: false,
+            ctfe: false,
+            ctfe_memo_eligible: Vec::new(),
+            ctfe_foreign: Vec::new(),
+        }
+    }
+
+    pub(super) fn with_index(
+        funcs: &'a [FunctionSsa],
+        ent_pc_to_idx: &'a alloc::collections::BTreeMap<usize, usize>,
+        target: crate::c5::codegen::Target,
+    ) -> Self {
+        Self {
+            funcs,
+            ent_pc_to_idx: alloc::borrow::Cow::Borrowed(ent_pc_to_idx),
             binding_names: &[],
             tls_base: 0,
             aarch64: target.is_aarch64(),
@@ -833,26 +889,26 @@ impl<'a> Program<'a> {
         self.ctfe_memo_eligible = eligible;
     }
 
-    fn with_bindings(mut self, names: &'a [alloc::string::String]) -> Self {
+    pub(super) fn with_bindings(mut self, names: &'a [alloc::string::String]) -> Self {
         self.binding_names = names;
         self
     }
 
-    fn with_tls_base(mut self, tls_base: usize) -> Self {
+    pub(super) fn with_tls_base(mut self, tls_base: usize) -> Self {
         self.tls_base = tls_base;
         self
     }
 
-    fn with_trace(mut self, on: bool) -> Self {
+    pub(super) fn with_trace(mut self, on: bool) -> Self {
         self.trace = on;
         self
     }
 
-    fn lookup(&self, ent_pc: usize) -> Option<usize> {
+    pub(super) fn lookup(&self, ent_pc: usize) -> Option<usize> {
         self.ent_pc_to_idx.get(&ent_pc).copied()
     }
 
-    fn binding_name(&self, idx: i64) -> Result<&'a str, C5Error> {
+    pub(super) fn binding_name(&self, idx: i64) -> Result<&'a str, C5Error> {
         let i = usize::try_from(idx)
             .ok()
             .filter(|i| *i < self.binding_names.len())
@@ -870,52 +926,52 @@ impl<'a> Program<'a> {
 /// Per-call frame the SSA interpreter walks. Holds the value-ID
 /// register file, the basic-block cursor, and the byte range
 /// inside `Memory::bytes` that backs this frame's locals + params.
-struct Frame<'a> {
-    func: &'a FunctionSsa,
+pub(super) struct Frame<'a> {
+    pub(super) func: &'a FunctionSsa,
     /// Indexed by `ValueId`. `i64::MIN` sentinel means "not yet
     /// written" -- harmless because the SSA tier never reads a
     /// value before its def emits.
-    regs: Vec<i64>,
+    pub(super) regs: Vec<i64>,
     /// CTFE mode: per-SSA-value address provenance (`true` if the value
     /// originates from a data/code/stack/TLS address or pointer argument).
-    is_addr: Vec<bool>,
+    pub(super) is_addr: Vec<bool>,
     /// CTFE mode: per-parameter address provenance passed into this frame.
-    arg_is_addr: Vec<bool>,
+    pub(super) arg_is_addr: Vec<bool>,
     /// Byte offset into `Memory::bytes` where this frame's
     /// locals + params start. Slot `-N` lives at
     /// `stack_base + (N - 1) * 8`; param `i + 2` lives at
     /// `stack_base + (locals + i) * 8`.
-    stack_base: usize,
+    pub(super) stack_base: usize,
     /// Byte offset of this frame's record, just above its slots: the
     /// caller's record offset in its first eight bytes and the return
     /// address (a code position) in the next eight, both 0 for the entry
     /// frame. `Intrinsic::FrameAddress` answers with it, so a chained
     /// load walks callers the way it does on a native frame pointer, and
     /// `Intrinsic::ReturnAddress` reads the slot beside the link.
-    record: usize,
+    pub(super) record: usize,
     /// Index of `func` in `Program::funcs`: the function field of every
     /// code position this frame materializes.
-    func_idx: usize,
+    pub(super) func_idx: usize,
     /// Total bytes the frame allocated; saved here so
     /// `release_frame` lines up with the alloc_frame returned by
     /// `Memory::alloc_frame`.
-    frame_bytes: usize,
+    pub(super) frame_bytes: usize,
     /// Number of declared locals (slot offsets `-1..=-locals`).
-    locals: usize,
+    pub(super) locals: usize,
     /// Base offset of the frame's realigned region (over-aligned automatic
     /// objects, C11 6.7.5), or 0 when the function has none. Each entry in
     /// `func.over_aligned` places its object at `realign_base + region_off`.
-    realign_base: usize,
-    block_idx: usize,
+    pub(super) realign_base: usize,
+    pub(super) block_idx: usize,
     /// The 128-, 256- and 512-bit values (`V128` / `V256` / `V512` loads,
     /// `Inst::VecBinop`), by `ValueId`, in the low bytes; their `regs`
     /// entries stay 0.
-    vregs: alloc::collections::BTreeMap<ValueId, [u8; 64]>,
+    pub(super) vregs: alloc::collections::BTreeMap<ValueId, [u8; 64]>,
     /// The SVE vector and predicate values, by `ValueId`: the run's vector
     /// length of bytes, or an eighth of it.
-    sregs: alloc::collections::BTreeMap<ValueId, Vec<u8>>,
+    pub(super) sregs: alloc::collections::BTreeMap<ValueId, Vec<u8>>,
     /// The SVE arguments the frame was entered with, by position.
-    sve_args: Vec<Option<Vec<u8>>>,
+    pub(super) sve_args: Vec<Option<Vec<u8>>>,
 }
 
 impl Frame<'_> {
@@ -935,7 +991,7 @@ impl Frame<'_> {
     }
 
     /// The link a call at instruction `call` of this frame hands `callee`.
-    fn link_to(&self, callee: usize, call: ValueId) -> CallLink {
+    pub(super) fn link_to(&self, callee: usize, call: ValueId) -> CallLink {
         let block = &self.func.blocks[self.block_idx];
         let offset = (call - block.inst_range.start + 1) as usize;
         CallLink {
@@ -955,24 +1011,50 @@ impl Frame<'_> {
     /// (`base + (N-1)*8`) inverted the order so a multi-slot
     /// array's footprint overlapped the next-declared local.
     fn slot_addr(&self, off: i64) -> Option<usize> {
-        if off < 0 {
-            // An over-aligned automatic object's storage is in the frame's
-            // realigned region, not the fp-relative slot (C11 6.7.5).
-            if self.realign_base != 0
-                && let Some(m) = self.func.over_aligned.iter().find(|m| m.slot == off)
-            {
-                return Some(self.realign_base + host_index(m.off));
-            }
-            let slot_n = host_index(-off);
-            (slot_n >= 1 && slot_n <= self.locals)
-                .then_some(self.stack_base + (self.locals - slot_n) * 8)
-        } else if off >= 2 {
-            let i = host_index(off - 2);
-            let frame_slots = self.frame_bytes / 8;
-            (self.locals + i < frame_slots).then_some(self.stack_base + (self.locals + i) * 8)
-        } else {
-            None
+        slot_addr(
+            self.func,
+            self.stack_base,
+            self.frame_bytes,
+            self.locals,
+            self.realign_base,
+            off,
+        )
+    }
+}
+
+pub(super) fn slot_addr(
+    func: &FunctionSsa,
+    stack_base: usize,
+    frame_bytes: usize,
+    locals: usize,
+    realign_base: usize,
+    off: i64,
+) -> Option<usize> {
+    if off < 0 {
+        // An over-aligned automatic object's storage is in the frame's
+        // realigned region, not the fp-relative slot (C11 6.7.5).
+        if realign_base != 0
+            && let Some(m) = func.over_aligned.iter().find(|m| m.slot == off)
+        {
+            return realign_base.checked_add(host_index(m.off));
         }
+        let slot_n = host_index(off.checked_neg()?);
+        if slot_n < 1 || slot_n > locals {
+            return None;
+        }
+        let byte_off = (locals - slot_n).checked_mul(8)?;
+        stack_base.checked_add(byte_off)
+    } else if off >= 2 {
+        let i = host_index(off - 2);
+        let frame_slots = frame_bytes / 8;
+        let idx = locals.checked_add(i)?;
+        if idx >= frame_slots {
+            return None;
+        }
+        let byte_off = idx.checked_mul(8)?;
+        stack_base.checked_add(byte_off)
+    } else {
+        None
     }
 }
 
@@ -1080,9 +1162,9 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
         .with_tls_base(tls_base)
         .with_trace(trace);
     let (data_with_argv, argc, argv_addr) = stage_argv(data, args);
-    let mut mem = Memory::new(&data_with_argv, stdio, target).with_track_pointers(track_pointers);
+    let mut mem = Memory::try_new_with_limit(&data_with_argv, stdio, target, memory_limit)?
+        .with_track_pointers(track_pointers);
     mem.sve_vl_bytes = sve_vl_bytes;
-    mem.limit = memory_limit;
     let uses_coro = funcs.iter().any(|f| {
         f.insts.iter().any(|i| {
             matches!(
@@ -1591,7 +1673,7 @@ fn exit_signal(status: i64) -> C5Error {
     C5Error::Runtime(format!("{EXIT_SIGNAL_PREFIX}{status}"))
 }
 
-fn exit_status_of(e: &C5Error) -> Option<i64> {
+pub(super) fn exit_status_of(e: &C5Error) -> Option<i64> {
     match e {
         C5Error::Runtime(msg) => msg.strip_prefix(EXIT_SIGNAL_PREFIX)?.parse().ok(),
         _ => None,
@@ -1602,7 +1684,7 @@ fn exit_status_of(e: &C5Error) -> Option<i64> {
 /// of the data segment and return (data_with_argv, argc, argv_addr).
 /// argc and argv_addr are both 0 when `args` is empty; a `main`
 /// declared without parameters ignores them either way.
-fn stage_argv(data: &[u8], args: &[alloc::string::String]) -> (Vec<u8>, i64, i64) {
+pub(super) fn stage_argv(data: &[u8], args: &[alloc::string::String]) -> (Vec<u8>, i64, i64) {
     let mut out = data.to_vec();
     if args.is_empty() {
         return (out, 0, 0);
@@ -1671,14 +1753,14 @@ impl Host for NullHost {
 /// callee returns to. Both words are 0 for a frame the program entry
 /// runs.
 #[derive(Clone, Copy)]
-struct CallLink {
+pub(super) struct CallLink {
     func_idx: usize,
     caller_record: usize,
     return_address: i64,
 }
 
 impl CallLink {
-    fn entry(func_idx: usize) -> Self {
+    pub(super) fn entry(func_idx: usize) -> Self {
         Self {
             func_idx,
             caller_record: 0,
@@ -1819,7 +1901,7 @@ fn run_func<H: Host>(
 
 /// Enter a call of `link`'s function: allocate its frame and record,
 /// and place `args` in its parameter slots (see [`run_func`]).
-fn enter_frame<'a>(
+pub(super) fn enter_frame<'a>(
     prog: &Program<'a>,
     mem: &mut Memory,
     link: CallLink,
@@ -1901,14 +1983,14 @@ fn enter_frame<'a>(
 }
 
 /// Where control goes when a block ends.
-enum Flow {
+pub(super) enum Flow {
     Return(i64),
     Goto(usize),
 }
 
 /// Assign the leading phis of the block `range` spans, entered from block
 /// `pred`, all at once.
-fn eval_phis(
+pub(super) fn eval_phis(
     frame: &mut Frame<'_>,
     mem: &Memory,
     pred: u32,
@@ -1945,7 +2027,11 @@ fn eval_phis(
 }
 
 /// The exit of the current block through `term`.
-fn branch(frame: &Frame<'_>, mem: &mut Memory, term: Terminator) -> Result<Flow, C5Error> {
+pub(super) fn branch(
+    frame: &Frame<'_>,
+    mem: &mut Memory,
+    term: Terminator,
+) -> Result<Flow, C5Error> {
     Ok(match term {
         Terminator::Return(rv) => {
             if mem.ctfe_readonly_data {
@@ -2311,7 +2397,7 @@ fn run_coro_entry_inner<'a, H: Host>(
 /// bytes intact); copy the aggregate into the caller's result temp at
 /// `ret_slot` and yield the temp's address. A scalar return passes
 /// `ret` through unchanged.
-fn finish_agg_return(
+pub(super) fn finish_agg_return(
     frame: &Frame<'_>,
     mem: &mut Memory,
     ret_agg: Option<u32>,
@@ -2334,16 +2420,16 @@ fn finish_agg_return(
 /// A call of the interpreter's C library function `name`. A result the
 /// caller takes as an object (`ret_agg`), a `long double` wider than
 /// `double`, is returned as the object's address.
-struct LibraryCall<'a> {
-    name: &'a str,
-    ret_agg: Option<u32>,
-    ret_slot_local: i64,
+pub(super) struct LibraryCall<'a> {
+    pub(super) name: &'a str,
+    pub(super) ret_agg: Option<u32>,
+    pub(super) ret_slot_local: i64,
 }
 
 /// Run `call` with the values of `args`, made at instruction `v` of
 /// `frame`. The sorting and searching functions call the program's
 /// comparison function back from there.
-fn call_library<H: Host>(
+pub(super) fn call_library<H: Host>(
     prog: &Program<'_>,
     mem: &mut Memory,
     host: &mut H,
@@ -2372,7 +2458,7 @@ fn call_library<H: Host>(
 /// `Inst::ImmCode` tags it with `CODE_ADDR_TAG`, a static initializer's
 /// slot with the `CODE_BASE` bias. A label or a return address is no
 /// function.
-fn function_at(prog: &Program<'_>, raw: i64) -> Result<usize, C5Error> {
+pub(super) fn function_at(prog: &Program<'_>, raw: i64) -> Result<usize, C5Error> {
     let position = CODE_ADDR_TAG | CODE_POSITION_TAG;
     let target_pc = if raw & position == position {
         return Err(C5Error::Runtime(format!(
@@ -2425,7 +2511,7 @@ fn function_prefix(prog: &Program<'_>, raw: i64) -> i64 {
 /// the value its register carries, and the address of a copy, the integer
 /// argument a callee whose registers ran out reads (AAPCS64 6.8.2). The
 /// stack top the copies take, to release after the call.
-fn pass_sve_args(
+pub(super) fn pass_sve_args(
     frame: &Frame<'_>,
     mem: &mut Memory,
     args: &[ValueId],
@@ -2448,7 +2534,7 @@ fn pass_sve_args(
     Ok(top)
 }
 
-fn collect_call_args(
+pub(super) fn collect_call_args(
     frame: &Frame<'_>,
     mem: &Memory,
     args: &[ValueId],
@@ -2836,7 +2922,7 @@ fn run_memory_inst(
     }
 }
 
-fn run_inst<H: Host>(
+pub(super) fn run_inst<H: Host>(
     prog: &Program<'_>,
     mem: &mut Memory,
     host: &mut H,

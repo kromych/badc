@@ -30,10 +30,17 @@ pub(super) struct VmUnit {
     weak: BTreeSet<String>,
     /// Each extern function's placeholder `ent_pc`, weak ones included.
     imports: BTreeMap<usize, String>,
+    /// True for the primary program and eagerly linked user units; false for
+    /// on-demand runtime / C-library members.
+    is_user: bool,
 }
 
 impl VmUnit {
-    pub(super) fn lift(mut program: Program) -> Result<Self, C5Error> {
+    pub(super) fn lift(program: Program) -> Result<Self, C5Error> {
+        Self::lift_as(program, true)
+    }
+
+    pub(super) fn lift_as(mut program: Program, is_user: bool) -> Result<Self, C5Error> {
         use crate::c5::codegen::ssa::shadow;
         // A weak function nothing defines is the null address, as a link
         // resolves it; only a call to it, when made, fails.
@@ -80,6 +87,7 @@ impl VmUnit {
             binding_names,
             weak,
             imports,
+            is_user,
         })
     }
 
@@ -226,7 +234,7 @@ fn pull_members(
     }
     let members = sources.members()?;
     crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |i| {
-        let unit = VmUnit::lift(members[i].program.clone())?;
+        let unit = VmUnit::lift_as(members[i].program.clone(), members[i].eager)?;
         let refs = unit.undefined().into_iter().collect();
         units.push(unit);
         Ok(refs)
@@ -246,6 +254,7 @@ pub(super) struct Linked {
     pub(super) entry_pc: usize,
     pub(super) init_pcs: Vec<usize>,
     pub(super) fini_pcs: Vec<usize>,
+    pub(super) debug: Option<super::debug::VmDebugInfo>,
 }
 
 /// Where each unit starts in the joined program.
@@ -287,24 +296,48 @@ fn unreachable_object(unit: &VmUnit, name: &str) -> C5Error {
 /// Join `units`, the program first; a reference nothing defines is refused
 /// unless the name is weak, then the null address.
 pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
+    link_with_debug(units, false)
+}
+
+/// [`link`], optionally preserving per-unit source file tables, local
+/// variable records, globals, and type definitions for [`super::VmDebugger`].
+pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result<Linked, C5Error> {
+    let static_limit_err = |bytes: u64| {
+        C5Error::hard(
+            crate::c5::diag::Code::LIMIT,
+            alloc::format!(
+                "the program's static storage is {bytes} bytes, more than this run can hold"
+            ),
+        )
+    };
     let mut bases = Vec::with_capacity(units.len());
     let (mut pc, mut data, mut tls, mut binding) = (0usize, 0u64, 0u64, 0i64);
-    let mut tls_align = 16;
+    let mut tls_align = 16usize;
     for u in &units {
         let align = u.program.data_align.max(16) as u64;
         let unit_tls_align = crate::c5::layout::tls_image_align(u.program.tls_align);
         tls_align = tls_align.max(unit_tls_align);
-        data = data.next_multiple_of(align);
-        tls = tls.next_multiple_of(unit_tls_align as u64);
+        data = data
+            .checked_next_multiple_of(align)
+            .ok_or_else(|| static_limit_err(u64::MAX))?;
+        tls = tls
+            .checked_next_multiple_of(unit_tls_align as u64)
+            .ok_or_else(|| static_limit_err(u64::MAX))?;
         bases.push(Bases {
             pc,
             data,
             tls,
             binding,
         });
-        pc += u.pc_extent();
-        data += u.program.image_len() as u64;
-        tls += u.program.tls_len() as u64;
+        pc = pc
+            .checked_add(u.pc_extent())
+            .ok_or_else(|| static_limit_err(u64::MAX))?;
+        data = data
+            .checked_add(u.program.image_len() as u64)
+            .ok_or_else(|| static_limit_err(u64::MAX))?;
+        tls = tls
+            .checked_add(u.program.tls_len() as u64)
+            .ok_or_else(|| static_limit_err(u64::MAX))?;
         binding += u.binding_names.len() as i64;
     }
     let mut table = Table::new();
@@ -327,16 +360,16 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
             Def::Tls(off) => (off + b.tls) as i64,
         }
     };
-    let tls_block = super::host_index_u64(data).next_multiple_of(tls_align);
-    let image_len = tls_block + super::host_index_u64(tls);
-    let mut image = crate::c5::zeroed_bytes(image_len).ok_or_else(|| {
-        C5Error::hard(
-            crate::c5::diag::Code::LIMIT,
-            alloc::format!(
-                "the program's static storage is {image_len} bytes, more than this run can hold"
-            ),
-        )
-    })?;
+    let tls_block_u64 = data
+        .checked_next_multiple_of(tls_align as u64)
+        .ok_or_else(|| static_limit_err(data))?;
+    let image_len_u64 = tls_block_u64
+        .checked_add(tls)
+        .ok_or_else(|| static_limit_err(u64::MAX))?;
+    let tls_block = usize::try_from(tls_block_u64).map_err(|_| static_limit_err(image_len_u64))?;
+    let image_len = usize::try_from(image_len_u64).map_err(|_| static_limit_err(image_len_u64))?;
+    let mut image =
+        crate::c5::zeroed_bytes(image_len).ok_or_else(|| static_limit_err(image_len_u64))?;
     let stdio = ssa::reserve_stdio(&mut image);
     let mut out = Linked {
         funcs: Vec::new(),
@@ -347,7 +380,11 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
         entry_pc: units.first().map_or(0, |u| u.program.entry_pc),
         init_pcs: Vec::new(),
         fini_pcs: Vec::new(),
+        debug: None,
     };
+    let mut debug_info = collect_debug.then(super::debug::VmDebugInfo::default);
+    let mut file_indices: BTreeMap<String, u32> = BTreeMap::new();
+    let mut seen_ext_globals: BTreeSet<String> = BTreeSet::new();
     let mut inits: Vec<(Option<u32>, bool, usize)> = Vec::new();
     for (k, mut u) in units.into_iter().enumerate() {
         let b = &bases[k];
@@ -538,6 +575,167 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
         for f in &program.init_funcs {
             inits.push((f.priority, f.is_destructor, f.ent_pc + b.pc));
         }
+        if let Some(dbg) = debug_info.as_mut() {
+            let n_files = u.program.source_files.len().max(1);
+            let mut file_map: Vec<u32> = Vec::with_capacity(n_files);
+            for i in 0..n_files {
+                let raw = u.program.source_file_name(i);
+                let name = if !raw.is_empty() {
+                    raw
+                } else {
+                    u.program.source_path.as_str()
+                };
+                let idx = if let Some(&existing) = file_indices.get(name) {
+                    existing
+                } else {
+                    let next = dbg.source_files.len() as u32;
+                    dbg.source_files.push(name.to_string());
+                    file_indices.insert(name.to_string(), next);
+                    next
+                };
+                file_map.push(idx);
+            }
+            let default_file = file_map[0];
+            for f in &mut funcs {
+                for src in &mut f.inst_src {
+                    if src.line > 0 {
+                        src.file = file_map
+                            .get(src.file as usize)
+                            .copied()
+                            .unwrap_or(default_file);
+                    }
+                }
+                for block in &mut f.blocks {
+                    if block.term_src.line > 0 {
+                        block.term_src.file = file_map
+                            .get(block.term_src.file as usize)
+                            .copied()
+                            .unwrap_or(default_file);
+                    }
+                }
+            }
+            let mut vars_by_pc: BTreeMap<u64, Vec<super::debug::DebugLocal>> = BTreeMap::new();
+            for v in core::mem::take(&mut u.program.variables) {
+                let decl_file = file_map
+                    .get(v.decl_file as usize)
+                    .copied()
+                    .unwrap_or(default_file);
+                let (array_size, array_dims) =
+                    if v.array_size == 0 && v.array_dims.first() == Some(&0) {
+                        (-1i64, Vec::new())
+                    } else {
+                        (i64::from(v.array_size), v.array_dims)
+                    };
+                vars_by_pc
+                    .entry(v.function_bc_pc + b.pc as u64)
+                    .or_default()
+                    .push(super::debug::DebugLocal {
+                        name: v.name,
+                        type_tag: v.type_tag,
+                        fp_slot: v.fp_slot,
+                        is_parameter: v.is_parameter,
+                        decl_line: v.decl_line,
+                        decl_file,
+                        scope_end_line: v.scope_end_line,
+                        vla_slots: v.vla_slots,
+                        array_size,
+                        array_dims,
+                        fn_ptr_indirection: v.fn_ptr_indirection,
+                    });
+            }
+            for f in &funcs {
+                let locals = vars_by_pc.remove(&(f.ent_pc as u64)).unwrap_or_default();
+                dbg.funcs.push(super::debug::DebugFuncInfo {
+                    unit_idx: k,
+                    is_user: u.is_user,
+                    locals,
+                });
+            }
+            if u.is_user {
+                let mut seen_unit_globals: BTreeSet<(Option<u64>, String)> = BTreeSet::new();
+                for sym in &u.program.symbols {
+                    if sym.class != Token::Glo as i64
+                        || !sym.defined_here
+                        || sym.name.is_empty()
+                        || sym.is_alias
+                        || sym.is_compound_literal
+                        || !matches!(sym.linkage, Linkage::External | Linkage::Internal)
+                    {
+                        continue;
+                    }
+                    if sym.name.starts_with('.')
+                        || sym.name.starts_with("__compound")
+                        || sym.name.starts_with("__func__.")
+                        || sym.name.starts_with("__FUNCTION__.")
+                        || sym.name.starts_with("__PRETTY_FUNCTION__.")
+                        || sym.name.starts_with("__badc_")
+                        || sym.name.starts_with("__c3_")
+                        || sym.name.starts_with("__guard_")
+                        || sym.name.starts_with("__hare_")
+                        || sym.name.starts_with("__M2")
+                    {
+                        continue;
+                    }
+                    let owner_ent_pc = sym.owner_ent_pc.map(|pc| pc + b.pc as u64);
+                    let link_name = sym.link_name().to_string();
+                    let addr = if sym.linkage == Linkage::External && owner_ent_pc.is_none() {
+                        match table.get(&link_name) {
+                            Some(&(winner_k, def, _)) if winner_k == k => {
+                                if !seen_ext_globals.insert(link_name) {
+                                    continue;
+                                }
+                                match def {
+                                    Def::Tls(off) => {
+                                        tls_block + super::host_index_u64(bases[winner_k].tls + off)
+                                    }
+                                    Def::Data(off) => {
+                                        super::host_index_u64(bases[winner_k].data + off)
+                                    }
+                                    Def::Code(_) => continue,
+                                }
+                            }
+                            _ => continue,
+                        }
+                    } else {
+                        if !seen_unit_globals.insert((owner_ent_pc, link_name)) {
+                            continue;
+                        }
+                        if sym.is_thread_local {
+                            tls_block + super::host_index_u64(b.tls + sym.val.max(0) as u64)
+                        } else {
+                            super::host_index_u64(b.data + sym.val.max(0) as u64)
+                        }
+                    };
+                    let display_name = if owner_ent_pc.is_some() {
+                        sym.name
+                            .rsplit_once('.')
+                            .filter(|(_, suffix)| {
+                                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                            })
+                            .map_or(sym.name.as_str(), |(base, _)| base)
+                            .to_string()
+                    } else {
+                        sym.name.clone()
+                    };
+                    let (array_size, array_dims) = sym.debug_array_bounds();
+                    dbg.globals.push(super::debug::DebugGlobal {
+                        name: display_name,
+                        unit_idx: k,
+                        addr,
+                        type_tag: sym.type_,
+                        array_size,
+                        array_dims,
+                        fn_ptr_indirection: sym.fn_ptr_indirection,
+                        is_thread_local: sym.is_thread_local,
+                        owner_ent_pc,
+                    });
+                }
+            }
+            dbg.units.push(super::debug::DebugUnit {
+                structs: core::mem::take(&mut u.program.structs),
+                enums: core::mem::take(&mut u.program.enums),
+            });
+        }
         out.binding_names.append(&mut u.binding_names);
         out.funcs.append(&mut funcs);
     }
@@ -563,5 +761,6 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
         }
     }
     out.data = image;
+    out.debug = debug_info;
     Ok(out)
 }

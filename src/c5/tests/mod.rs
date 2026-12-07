@@ -93,6 +93,7 @@ mod stack_guard;
 mod static_init;
 mod types;
 mod vla;
+mod vm_debugger;
 #[cfg(feature = "linker")]
 mod x64_frame;
 mod x86_simd;

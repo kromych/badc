@@ -6,10 +6,16 @@ use super::host::Host;
 use super::ir::FunctionSsa;
 use super::program::Program;
 
+mod debug;
 pub(crate) mod eval;
 mod fenv;
 mod link;
 mod ssa;
+
+pub use debug::{
+    DebugStop, DebugVar, ExpandRef, FrameVariables, ResolvedBreakpoint, SourceLoc, StackFrameInfo,
+    StepMode, StopReason, VmDebugger,
+};
 
 /// A guest value -- an address, a size, a count -- as a host index: its 64
 /// bits where the host's `usize` holds them, `usize::MAX` otherwise. A value

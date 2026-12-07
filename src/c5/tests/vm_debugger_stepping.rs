@@ -880,7 +880,7 @@ int main(void) {
 #[test]
 fn a_translation_time_evaluation_past_the_memory_limit_is_skipped() {
     let src = "\
-static char big[1L << 32];
+static char big[1LL << 32];
 __attribute__((noinline)) static int sq(int x) { return x * x; }
 int main(void) { big[0] = 1; return sq(7) + big[0]; }
 ";

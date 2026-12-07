@@ -31,7 +31,7 @@ export function projectTotalBytes(files) {
   return total;
 }
 
-const VALID_PROJECT_MODES = new Set(["run", "asm", "ssa", "pp", "build"]);
+const VALID_PROJECT_MODES = new Set(["run", "debug", "asm", "ssa", "pp", "build"]);
 
 export function sanitizeFilename(raw) {
   if (typeof raw !== "string") return null;

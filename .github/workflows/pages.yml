@@ -73,6 +73,10 @@ jobs:
       # Each color scheme sets every color and meets its contrast floors.
       - name: check the playground's color schemes
         run: node playground/check_themes.mjs
+      # Debug sessions in each language: breakpoints, stepping, the stack,
+      # variables, and malformed requests.
+      - name: check the playground's debugger
+        run: node playground/check_debugger.mjs
       - name: stage the documentation
         run: |
           mkdir -p _src

@@ -1,3 +1,13 @@
+import {
+  adjustBreakpointsForEdit,
+  bpKey,
+  collectPendingExpands,
+  renderBreakpointsHtml,
+  renderStackHtml,
+  renderVariablesHtml,
+  snapshotVarValues,
+  sortedBreakpointsList,
+} from "./debugger_ui.js";
 import { LANGUAGES, highlightCode } from "./highlight.js";
 import {
   MAX_FILENAME_LEN,
@@ -100,6 +110,7 @@ const els = {
   runBtn: document.getElementById("run-btn"),
   runBtnIcon: document.getElementById("run-btn-icon"),
   runBtnLabel: document.getElementById("run-btn-label"),
+  debugBtn: document.getElementById("debug-btn"),
   stopBtn: document.getElementById("stop-btn"),
   downloadBtn: document.getElementById("download-btn"),
   shareBtn: document.getElementById("share-btn"),
@@ -120,6 +131,10 @@ const els = {
   aboutDialog: document.getElementById("about-dialog"),
   aboutVersion: document.getElementById("about-version"),
   signKeyDialog: document.getElementById("sign-key-dialog"),
+  dbgConfirmDialog: document.getElementById("dbg-confirm-dialog"),
+  dbgConfirmMsg: document.getElementById("dbg-confirm-msg"),
+  dbgConfirmCancel: document.getElementById("dbg-confirm-cancel"),
+  dbgConfirmOk: document.getElementById("dbg-confirm-ok"),
   importCertText: document.getElementById("import-cert-text"),
   importKeyText: document.getElementById("import-key-text"),
   importCertFile: document.getElementById("import-cert-file"),
@@ -145,6 +160,9 @@ const els = {
   newFileOk: document.getElementById("new-file-ok"),
   newFileCancel: document.getElementById("new-file-cancel"),
   addFileBtn: document.getElementById("add-file-btn"),
+  editorReadonlyBar: document.getElementById("editor-readonly-bar"),
+  editorStopDebugBtn: document.getElementById("editor-stop-debug-btn"),
+  editorWrap: document.getElementById("editor-wrap"),
   lineNumbers: document.getElementById("line-numbers"),
   editorLineBands: document.getElementById("editor-line-bands"),
   codeHighlight: document.getElementById("code-highlight"),
@@ -176,6 +194,35 @@ const els = {
   stderrSection: document.getElementById("stderr-section"),
   stderrPre: document.getElementById("stderr-pre"),
   runEmpty: document.getElementById("run-empty"),
+  debugView: document.getElementById("debug-view"),
+  dbgContinueBtn: document.getElementById("dbg-continue-btn"),
+  dbgContinueIcon: document.getElementById("dbg-continue-icon"),
+  dbgContinueLabel: document.getElementById("dbg-continue-label"),
+  dbgPauseBtn: document.getElementById("dbg-pause-btn"),
+  dbgStepOverBtn: document.getElementById("dbg-step-over-btn"),
+  dbgStepIntoBtn: document.getElementById("dbg-step-into-btn"),
+  dbgStepOutBtn: document.getElementById("dbg-step-out-btn"),
+  dbgRestartBtn: document.getElementById("dbg-restart-btn"),
+  dbgStopBtn: document.getElementById("dbg-stop-btn"),
+  dbgLocText: document.getElementById("dbg-loc-text"),
+  dbgSharedGate: document.getElementById("dbg-shared-gate"),
+  dbgSharedStartBtn: document.getElementById("dbg-shared-start-btn"),
+  dbgSharedAsmBtn: document.getElementById("dbg-shared-asm-btn"),
+  dbgNote: document.getElementById("dbg-note"),
+  dbgStaleBanner: document.getElementById("dbg-stale-banner"),
+  dbgError: document.getElementById("dbg-error"),
+  dbgVarsFrame: document.getElementById("dbg-vars-frame"),
+  dbgVarsBody: document.getElementById("dbg-vars-body"),
+  dbgStackCount: document.getElementById("dbg-stack-count"),
+  dbgStackList: document.getElementById("dbg-stack-list"),
+  dbgBpCount: document.getElementById("dbg-bp-count"),
+  dbgBpClearBtn: document.getElementById("dbg-bp-clear-btn"),
+  dbgBpList: document.getElementById("dbg-bp-list"),
+  dbgStepsMeta: document.getElementById("dbg-steps-meta"),
+  dbgStdoutPre: document.getElementById("dbg-stdout-pre"),
+  dbgStderrSection: document.getElementById("dbg-stderr-section"),
+  dbgStderrPre: document.getElementById("dbg-stderr-pre"),
+  dbgOutEmpty: document.getElementById("dbg-out-empty"),
   asmView: document.getElementById("asm-view"),
   asmPre: document.getElementById("asm-pre"),
   ssaView: document.getElementById("ssa-view"),
@@ -253,6 +300,35 @@ let lastStderr = "";
 let lastDiagnostics = [];
 let lastLineNumberKey = "";
 let lastBinary = null; // { name, format, kind, bytes, target, hexPreview }
+
+// Interactive SSA debugger state
+const breakpoints = new Map(); // filename -> Set<number>
+let nextDebugSessionId = 1;
+let debugStreamRaf = 0;
+let debugStopTimeout = null;
+const debugState = {
+  status: "idle", // "idle" | "starting" | "running" | "paused" | "exited" | "faulted"
+  sessionId: 0,
+  stepSeq: 0,
+  pauseRequested: false,
+  reason: "",
+  location: null, // { file, line }
+  frames: [],
+  selectedFrameIdx: 0,
+  variables: null,
+  prevValues: new Map(),
+  resolvedBps: new Map(), // "file:line" -> ResolvedBreakpoint
+  openPaths: new Set(),
+  expandedNodes: new Map(),
+  loadingPaths: new Set(),
+  scopeOpen: { params: true, locals: true, globals: true },
+  stdout: "",
+  stderr: "",
+  error: "",
+  exitCode: null,
+  steps: 0,
+  stale: false,
+};
 
 function truncateUtf8(str, maxBytes) {
   if (utf8ByteLength(str) <= maxBytes) return str;
@@ -377,24 +453,51 @@ function setActiveTrackedKey(key, { scrollAsm = false, force = false } = {}) {
 function renderEditorLineBands() {
   els.editorLineBands.innerHTML = "";
   bandElemByLine = new Map();
-  if (!isLineTrackingVisible()) return;
   const fileName = currentFile().name;
-  const perFile = trackedMap().srcByFile.get(fileName);
-  if (!perFile || perFile.size === 0) return;
   const maxLines = countLines(els.codeEditor.value);
   const metrics = editorMetrics();
   let html = "";
-  for (const [line, band] of perFile) {
-    if (line < 1 || line > maxLines) continue;
-    const top = (line - 1) * metrics.line + metrics.top;
-    const active = activeTrackedKey === srcLineKey(fileName, line) ? " active-track" : "";
-    html += `<div class="editor-band band-${band}${active}" data-line="${line}" style="top:${top}px"></div>`;
+  if (isLineTrackingVisible()) {
+    const perFile = trackedMap().srcByFile.get(fileName);
+    if (perFile && perFile.size > 0) {
+      for (const [line, band] of perFile) {
+        if (line < 1 || line > maxLines) continue;
+        const top = (line - 1) * metrics.line + metrics.top;
+        const active = activeTrackedKey === srcLineKey(fileName, line) ? " active-track" : "";
+        html += `<div class="editor-band band-${band}${active}" data-line="${line}" style="top:${top}px"></div>`;
+      }
+    }
   }
+
+  // Execution and selected caller frame highlights while paused or faulted.
+  if (debugState.status === "paused" || debugState.status === "faulted") {
+    const topLoc = debugState.location;
+    if (topLoc && topLoc.file === fileName && topLoc.line >= 1 && topLoc.line <= maxLines) {
+      const top = (topLoc.line - 1) * metrics.line + metrics.top;
+      html += `<div class="editor-band dbg-current-band" style="top:${top}px"></div>`;
+    }
+    if (debugState.selectedFrameIdx > 0) {
+      const selFrame = selectedDebugFrame();
+      if (
+        selFrame &&
+        selFrame.file === fileName &&
+        selFrame.line >= 1 &&
+        selFrame.line <= maxLines &&
+        (!topLoc || topLoc.file !== fileName || topLoc.line !== selFrame.line)
+      ) {
+        const top = (selFrame.line - 1) * metrics.line + metrics.top;
+        html += `<div class="editor-band dbg-caller-band" style="top:${top}px"></div>`;
+      }
+    }
+  }
+
   els.editorLineBands.innerHTML = html;
   for (const el of els.editorLineBands.children) {
-    const ln = Number(el.dataset.line);
-    bandElemByLine.set(ln, el);
-    if (el.classList.contains("active-track")) activeTrackedElems.push(el);
+    if (el.dataset.line) {
+      const ln = Number(el.dataset.line);
+      bandElemByLine.set(ln, el);
+      if (el.classList.contains("active-track")) activeTrackedElems.push(el);
+    }
   }
   syncEditorScroll();
 }
@@ -410,7 +513,11 @@ function invalidateAsmLineMap() {
   ssaElemsByKey = new Map();
   if (hadSsa) renderSsa();
   bandElemByLine = new Map();
-  els.editorLineBands.innerHTML = "";
+  if (debugState.status === "paused" || debugState.status === "faulted") {
+    renderEditorLineBands();
+  } else {
+    els.editorLineBands.innerHTML = "";
+  }
   for (const el of els.asmPre.querySelectorAll(".asm-line.asm-mapped, .asm-line.active-track")) {
     el.className = "asm-line";
     delete el.dataset.srcFile;
@@ -761,7 +868,13 @@ async function copyWithFeedback(btn, text, defaultLabel, onError = null) {
 }
 
 function rebuildIfActive() {
-  if (wasmReady && isCompilableLang() && activeMode === "build") {
+  if (
+    wasmReady &&
+    isCompilableLang() &&
+    activeMode === "build" &&
+    !isDebugRunning() &&
+    !(isDebugActive() && inflightId !== 0)
+  ) {
     execute("build", { download: false });
   }
 }
@@ -788,13 +901,17 @@ function setStatus(kind, text) {
 
 function setBusy(busy) {
   els.runBtn.disabled = !wasmReady || busy;
+  els.debugBtn.disabled = !wasmReady || busy;
   els.downloadBtn.disabled = !wasmReady || busy;
   els.sharedRunBtn.disabled = !wasmReady || busy;
+  els.dbgSharedStartBtn.disabled = !wasmReady || busy;
   els.stopBtn.classList.toggle("hidden", !busy);
+  updateDebugControls();
 }
 
 function hideSharedRunGate() {
   els.sharedRunGate.classList.add("hidden");
+  els.dbgSharedGate.classList.add("hidden");
 }
 
 function clearRunOutput() {
@@ -811,6 +928,12 @@ function showSharedRunGate() {
   clearRunOutput();
   els.runEmpty.classList.add("hidden");
   els.sharedRunGate.classList.remove("hidden");
+  els.timingText.textContent = "";
+  setStatus("warn", "shared \u00b7 review");
+}
+
+function showSharedDebugGate() {
+  els.dbgSharedGate.classList.remove("hidden");
   els.timingText.textContent = "";
   setStatus("warn", "shared \u00b7 review");
 }
@@ -919,13 +1042,20 @@ function scheduleStreamDom() {
 function terminateWorker() {
   clearTimeout(runTimeout);
   runTimeout = null;
+  clearTimeout(debugStopTimeout);
+  debugStopTimeout = null;
   if (streamRaf) {
     cancelAnimationFrame(streamRaf);
     streamRaf = 0;
   }
+  if (debugStreamRaf) {
+    cancelAnimationFrame(debugStreamRaf);
+    debugStreamRaf = 0;
+  }
   buildRenderSeq++;
   inflightId = 0;
   pendingDownload = false;
+  resetDebugState({ keepBreakpoints: true, notifyWorker: false });
   if (worker) {
     worker.onmessage = null;
     worker.onerror = null;
@@ -940,6 +1070,9 @@ function showAbortMessage(statusKind, statusText, message) {
     els.runError.textContent = message;
     els.runError.classList.remove("hidden");
     els.runEmpty.classList.add("hidden");
+  } else if (activeMode === "debug") {
+    debugState.error = message;
+    renderDebugUI();
   } else if (activeMode === "build") {
     els.buildError.textContent = message;
     els.buildError.classList.remove("hidden");
@@ -1002,8 +1135,9 @@ function spawnWorker({ autoRun = false, queuedRequest = null } = {}) {
   };
   w.onerror = (err) => {
     if (gen !== workerGen) return;
-    showAbortMessage("err", "worker trap", `WebAssembly trap: ${err.message || "execution aborted"}`);
+    const msg = `WebAssembly trap: ${err.message || "execution aborted"}`;
     spawnWorker({ autoRun: false });
+    showAbortMessage("err", "worker trap", msg);
   };
 
   try {
@@ -1034,8 +1168,9 @@ function handleWorkerMessage(event) {
     if (next) {
       if (next.boot) {
         if (isCompilableLang()) {
-          if (loadedFromShare && activeMode === "run") {
-            showSharedRunGate();
+          if (loadedFromShare && (activeMode === "run" || activeMode === "debug")) {
+            if (activeMode === "run") showSharedRunGate();
+            else showSharedDebugGate();
           } else {
             execute(activeMode, { download: false });
           }
@@ -1044,6 +1179,24 @@ function handleWorkerMessage(event) {
         execute(next.mode, next.opts);
       }
     }
+    return;
+  }
+
+  if (msg.type === "debug_stream") {
+    if (msg.sessionId !== debugState.sessionId) return;
+    if (msg.fd === 1) debugState.stdout += msg.text;
+    else if (msg.fd === 2) debugState.stderr += msg.text;
+    scheduleDebugStreamDom();
+    return;
+  }
+
+  if (msg.type === "debug_event") {
+    handleDebugEvent(msg);
+    return;
+  }
+
+  if (msg.type === "debug_reply") {
+    handleDebugReply(msg);
     return;
   }
 
@@ -1587,7 +1740,644 @@ function triggerDownload(bin) {
   downloadBlob(bin.name, bin.bytes, "application/octet-stream");
 }
 
+function isDebugActive() {
+  return (
+    debugState.status === "starting" ||
+    debugState.status === "running" ||
+    debugState.status === "paused" ||
+    debugState.status === "faulted"
+  );
+}
+
+function isDebugRunning() {
+  return debugState.status === "running" || debugState.status === "starting";
+}
+
+function collectBreakpointsList() {
+  return sortedBreakpointsList(breakpoints);
+}
+
+function hasAnyBreakpoints() {
+  for (const lines of breakpoints.values()) {
+    if (lines.size > 0) return true;
+  }
+  return false;
+}
+
+function scrollEditorToLine(lineNo) {
+  const lines = countLines(els.codeEditor.value);
+  const clamped = Math.max(1, Math.min(lineNo, lines));
+  const { line } = editorMetrics();
+  const lineTop = (clamped - 1) * line;
+  const viewTop = els.codeEditor.scrollTop;
+  const viewH = els.codeEditor.clientHeight || 300;
+  if (lineTop < viewTop + line || lineTop > viewTop + viewH - 3 * line) {
+    els.codeEditor.scrollTop = Math.max(0, lineTop - Math.floor(viewH / 3));
+    syncEditorScroll();
+  }
+}
+
+function navigateToDebugLocation(loc) {
+  if (!loc || !loc.file || !loc.line) return;
+  const proj = currentProject();
+  if (proj.files.some((f) => f.name === loc.file)) {
+    if (proj.activeFile !== loc.file) {
+      switchToFile(loc.file, false);
+    }
+    scrollEditorToLine(loc.line);
+  }
+}
+
+function flushDebugStreamDom() {
+  debugStreamRaf = 0;
+  els.dbgStdoutPre.textContent = debugState.stdout;
+  els.dbgStderrPre.textContent = debugState.stderr;
+  els.dbgStderrSection.classList.toggle("hidden", !debugState.stderr);
+  els.dbgOutEmpty.classList.toggle("hidden", Boolean(debugState.stdout || debugState.stderr));
+}
+
+function scheduleDebugStreamDom() {
+  if (debugStreamRaf) return;
+  debugStreamRaf = requestAnimationFrame(flushDebugStreamDom);
+}
+
+function selectedDebugFrame() {
+  return debugState.frames.find((f) => f.index === debugState.selectedFrameIdx) || null;
+}
+
+function updateRunButtonLabel() {
+  const labelMap = {
+    run: ["\u25b6", "Run"],
+    debug: ["\u25b6", "Debug"],
+    asm: ["\u25b6", "Compile Asm"],
+    ssa: ["\u25b6", "Dump SSA"],
+    pp: ["\u25b6", "Preprocess"],
+    build: ["\u21e9", "Build & Download"],
+  };
+  let [icon, label] = labelMap[activeMode] || labelMap.run;
+  if (activeMode === "debug") {
+    if (debugState.status === "paused") {
+      icon = "\u25b6";
+      label = "Continue";
+    } else if (debugState.status === "faulted") {
+      icon = "\u21bb";
+      label = "Restart";
+    }
+  }
+  els.runBtnIcon.textContent = icon;
+  els.runBtnLabel.textContent = label;
+}
+
+let lastDebugActive = false;
+let lastReadonlyNoticeAt = 0;
+let lastExampleValue = "";
+let lastTargetValue = "linux-x64";
+let lastBinaryValue = "exe";
+
+function notifyReadonlyEditor() {
+  const now = Date.now();
+  if (now - lastReadonlyNoticeAt < 2500) return;
+  lastReadonlyNoticeAt = now;
+  flashNotice("Editor is read-only while debugging -- click Stop & Edit to modify code");
+}
+
+function confirmEndDebugSession(message, okLabel = "End Session") {
+  if (!isDebugActive()) return Promise.resolve(true);
+  if (els.dbgConfirmDialog.open) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (confirmed) => {
+      if (settled) return;
+      settled = true;
+      els.dbgConfirmOk.removeEventListener("click", onOk);
+      els.dbgConfirmDialog.removeEventListener("close", onClose);
+      resolve(confirmed);
+    };
+    const onOk = () => {
+      finish(true);
+      if (els.dbgConfirmDialog.open) els.dbgConfirmDialog.close();
+    };
+    const onClose = () => finish(false);
+    els.dbgConfirmMsg.textContent = message;
+    els.dbgConfirmOk.textContent = okLabel;
+    els.dbgConfirmOk.addEventListener("click", onOk);
+    els.dbgConfirmDialog.addEventListener("close", onClose);
+    els.dbgConfirmDialog.showModal();
+    els.dbgConfirmCancel.focus();
+  });
+}
+
+function syncDebugEditorLock() {
+  const active = isDebugActive();
+  els.codeEditor.readOnly = active;
+  els.codeEditor.setAttribute("aria-readonly", String(active));
+  els.editorWrap.classList.toggle("is-readonly", active);
+  els.editorReadonlyBar.classList.toggle("hidden", !active);
+  els.addFileBtn.disabled = active || currentProject().files.length >= MAX_PROJECT_FILES;
+  els.addFileBtn.title = active
+    ? "Stop debugging to add files"
+    : "Add a file (.c, .h, .s, .S) to compile or #include";
+  els.debugBtn.classList.toggle("is-active-session", active);
+  els.debugBtn.title = active
+    ? "Return to active debug session"
+    : "Start interactive SSA debugger (F5)";
+  if (active !== lastDebugActive) {
+    lastDebugActive = active;
+    if (active) {
+      closeNewFileForm();
+      closeProjectNameForm();
+    }
+    renderFileTabs();
+  }
+}
+
+function updateDebugControls() {
+  const st = debugState.status;
+  const ready = wasmReady && inflightId === 0;
+  const paused = st === "paused";
+  const running = isDebugRunning();
+  const active = isDebugActive();
+
+  els.dbgContinueBtn.disabled = !ready || running || st === "faulted";
+  els.dbgContinueBtn.classList.toggle("hidden", running);
+  els.dbgPauseBtn.classList.toggle("hidden", !running);
+  els.dbgPauseBtn.disabled = st !== "running" || debugState.pauseRequested;
+  els.dbgContinueLabel.textContent = paused ? "Continue" : "Start";
+  els.dbgContinueIcon.textContent = "\u25b6";
+
+  els.dbgStepOverBtn.disabled = !ready || running || st === "faulted";
+  els.dbgStepIntoBtn.disabled = !ready || running || st === "faulted";
+  els.dbgStepOutBtn.disabled = !ready || !paused;
+  els.dbgRestartBtn.disabled = !ready || !active;
+  els.dbgStopBtn.disabled = !active;
+  if (activeMode === "debug") {
+    updateRunButtonLabel();
+    els.runBtn.disabled = !wasmReady || inflightId !== 0 || running;
+  }
+  syncDebugEditorLock();
+}
+
+function renderDebugUI() {
+  updateDebugControls();
+
+  const st = debugState.status;
+  let locText = "Click a line number to set a breakpoint";
+  if (st === "starting") {
+    locText = "compiling\u2026";
+  } else if (st === "running") {
+    locText = debugState.steps > 0 ? `running (${debugState.steps.toLocaleString()} steps)\u2026` : "running\u2026";
+  } else if (st === "paused") {
+    const loc = debugState.location ? `${debugState.location.file}:${debugState.location.line}` : "";
+    const fn = debugState.frames[0]?.function ? `${debugState.frames[0].function}()` : "";
+    const reason = debugState.reason ? ` \u00b7 ${debugState.reason}` : "";
+    locText = [fn, loc].filter(Boolean).join(" at ") + reason;
+  } else if (st === "faulted") {
+    const loc = debugState.location ? `${debugState.location.file}:${debugState.location.line}` : "";
+    locText = loc ? `fault at ${loc}` : "runtime fault";
+  } else if (st === "exited") {
+    locText = `exited with code ${debugState.exitCode ?? 0}`;
+  }
+  els.dbgLocText.textContent = locText;
+
+  if (els.optSelect.value === "O") {
+    els.dbgNote.textContent =
+      "Note: Debug runs badc's unoptimized SSA interpreter so source lines and variables stay exact. -O applies to Assembly, SSA IR, and Download Binary.";
+    els.dbgNote.classList.remove("hidden");
+  } else {
+    els.dbgNote.classList.add("hidden");
+  }
+
+  els.dbgStaleBanner.classList.toggle("hidden", !(debugState.stale && isDebugActive()));
+  if (debugState.error) {
+    els.dbgError.textContent = debugState.error;
+    els.dbgError.classList.remove("hidden");
+  } else {
+    els.dbgError.classList.add("hidden");
+  }
+
+  // Variables card
+  const selFrame = selectedDebugFrame();
+  if (selFrame && (st === "paused" || st === "faulted")) {
+    const floc = selFrame.file && selFrame.line > 0 ? ` (${selFrame.file}:${selFrame.line})` : "";
+    els.dbgVarsFrame.textContent = `#${selFrame.index} ${selFrame.function}()${floc}`;
+  } else {
+    els.dbgVarsFrame.textContent = "";
+  }
+  const frameId = selFrame ? selFrame.id : 0;
+  els.dbgVarsBody.innerHTML = renderVariablesHtml(
+    st === "paused" || st === "faulted" ? debugState.variables : null,
+    {
+      frameId,
+      prevValues: debugState.prevValues,
+      openPaths: debugState.openPaths,
+      expandedNodes: debugState.expandedNodes,
+      loadingPaths: debugState.loadingPaths,
+      scopeOpen: debugState.scopeOpen,
+    }
+  );
+
+  // Call Stack card
+  const stackFrames = st === "paused" || st === "faulted" ? debugState.frames : [];
+  els.dbgStackCount.textContent = stackFrames.length > 0 ? `${stackFrames.length}` : "";
+  els.dbgStackList.innerHTML = renderStackHtml(stackFrames, debugState.selectedFrameIdx);
+
+  // Breakpoints card
+  const bpRendered = renderBreakpointsHtml(breakpoints, debugState.resolvedBps, isDebugActive());
+  els.dbgBpCount.textContent = bpRendered.count > 0 ? `${bpRendered.count}` : "";
+  els.dbgBpClearBtn.classList.toggle("hidden", bpRendered.count === 0);
+  els.dbgBpList.innerHTML = bpRendered.html;
+
+  // Output card
+  els.dbgStepsMeta.textContent = debugState.steps > 0 ? `${debugState.steps.toLocaleString()} steps` : "";
+  flushDebugStreamDom();
+
+  renderEditorLineBands();
+  updateLineNumbers();
+}
+
+function clearDebugSessionFields(status, sessionId) {
+  clearTimeout(debugStopTimeout);
+  debugStopTimeout = null;
+  debugState.status = status;
+  debugState.sessionId = sessionId;
+  debugState.stepSeq++;
+  debugState.pauseRequested = false;
+  debugState.reason = "";
+  debugState.location = null;
+  debugState.frames = [];
+  debugState.selectedFrameIdx = 0;
+  debugState.variables = null;
+  debugState.prevValues = new Map();
+  debugState.resolvedBps = new Map();
+  debugState.expandedNodes = new Map();
+  debugState.loadingPaths = new Set();
+  debugState.stdout = "";
+  debugState.stderr = "";
+  debugState.error = "";
+  debugState.exitCode = null;
+  debugState.steps = 0;
+  debugState.stale = false;
+}
+
+function resetDebugState({ keepBreakpoints = true, notifyWorker = false } = {}) {
+  if (notifyWorker && worker && wasmReady && debugState.sessionId !== 0) {
+    worker.postMessage({
+      type: "debug_cmd",
+      id: nextReqId++,
+      sessionId: debugState.sessionId,
+      op: "stop",
+    });
+  }
+  if (!keepBreakpoints) {
+    breakpoints.clear();
+    debugState.openPaths.clear();
+  }
+  clearDebugSessionFields("idle", 0);
+  renderDebugUI();
+}
+
+function reexpandOpenDebugVars() {
+  if (debugState.status !== "paused" && debugState.status !== "faulted") return;
+  const pending = collectPendingExpands(
+    debugState.variables,
+    debugState.openPaths,
+    debugState.expandedNodes,
+    debugState.loadingPaths
+  );
+  if (pending.length === 0) return;
+  for (const item of pending) {
+    requestExpandDebugVar(item.path, item.expand, false);
+  }
+  renderDebugUI();
+}
+
+function syncLiveBreakpoints() {
+  if (!worker || !wasmReady || !isDebugActive()) return;
+  worker.postMessage({
+    type: "debug_cmd",
+    id: nextReqId++,
+    sessionId: debugState.sessionId,
+    op: "set_breakpoints",
+    breakpoints: collectBreakpointsList(),
+  });
+}
+
+// The debugger's request format carries at most this many breakpoints.
+const MAX_BREAKPOINTS = 512;
+
+function toggleBreakpoint(file, line) {
+  if (!file || !Number.isInteger(line) || line < 1) return;
+  let set = breakpoints.get(file);
+  if (!set) {
+    set = new Set();
+    breakpoints.set(file, set);
+  }
+  if (set.has(line)) {
+    set.delete(line);
+    if (set.size === 0) breakpoints.delete(file);
+    debugState.resolvedBps.delete(bpKey(file, line));
+  } else {
+    let total = 0;
+    for (const lines of breakpoints.values()) total += lines.size;
+    if (total >= MAX_BREAKPOINTS) {
+      if (set.size === 0) breakpoints.delete(file);
+      flashNotice(`At most ${MAX_BREAKPOINTS} breakpoints`, true);
+      return;
+    }
+    set.add(line);
+  }
+  renderDebugUI();
+  syncLiveBreakpoints();
+}
+
+function clearAllBreakpoints() {
+  breakpoints.clear();
+  debugState.resolvedBps.clear();
+  renderDebugUI();
+  syncLiveBreakpoints();
+}
+
+function startDebugSession({ startAction = null } = {}) {
+  // Entering the mode shows the gate for shared code; starting the session
+  // is the consent it asks for.
+  if (activeMode !== "debug") {
+    selectMode("debug", false, true);
+  }
+  hideSharedRunGate();
+  const proj = currentProject();
+  currentFile().content = els.codeEditor.value;
+
+  if (!isCompilableLang()) {
+    debugState.error = "Current project has no compilable source files for the SSA debugger.";
+    setStatus("warn", "cannot debug");
+    renderDebugUI();
+    return;
+  }
+  const totalBytes = projectTotalBytes(proj.files);
+  if (totalBytes > MAX_SOURCE_BYTES) {
+    setStatus("err", "too large");
+    flashNotice(`Project source is ${totalBytes} B (limit: ${MAX_SOURCE_BYTES} B)`, true);
+    return;
+  }
+  if (inflightId !== 0) {
+    spawnWorker({ queuedRequest: { mode: "debug", opts: { startAction } } });
+    return;
+  }
+  if (!wasmReady) {
+    pendingAfterReady = { mode: "debug", opts: { startAction } };
+    return;
+  }
+
+  const sid = nextDebugSessionId++;
+  const action = startAction || (hasAnyBreakpoints() ? "continue" : "pause");
+  clearDebugSessionFields("starting", sid);
+
+  setStatus("muted", "debugging\u2026");
+  els.timingText.textContent = "";
+  renderDebugUI();
+
+  worker.postMessage({
+    type: "debug_start",
+    id: nextReqId++,
+    sessionId: sid,
+    target: els.targetSelect.value,
+    flags: effectiveFlags(),
+    startAction: action,
+    activeFile: proj.activeFile,
+    files: proj.files.map((f) => ({ name: f.name, content: f.content })),
+    breakpoints: collectBreakpointsList(),
+  });
+}
+
+function sendDebugStep(op) {
+  if (!wasmReady || inflightId !== 0) return;
+  if (debugState.status === "idle" || debugState.status === "exited") {
+    const startAction = op === "step_over" || op === "step_into" ? "pause" : null;
+    startDebugSession({ startAction });
+    return;
+  }
+  if (debugState.status !== "paused") return;
+  const selFrame = selectedDebugFrame();
+  debugState.prevValues = snapshotVarValues(
+    selFrame ? selFrame.id : 0,
+    debugState.variables,
+    debugState.expandedNodes
+  );
+  debugState.stepSeq++;
+  debugState.pauseRequested = false;
+  debugState.expandedNodes.clear();
+  debugState.loadingPaths.clear();
+  debugState.status = "running";
+  setStatus("muted", "running\u2026");
+  renderDebugUI();
+
+  worker.postMessage({
+    type: "debug_cmd",
+    id: nextReqId++,
+    sessionId: debugState.sessionId,
+    op,
+  });
+}
+
+function pauseDebugSession() {
+  if (!worker || !wasmReady || debugState.status !== "running" || debugState.pauseRequested) return;
+  debugState.pauseRequested = true;
+  updateDebugControls();
+  worker.postMessage({
+    type: "debug_cmd",
+    id: nextReqId++,
+    sessionId: debugState.sessionId,
+    op: "pause",
+  });
+}
+
+function stopDebugSession() {
+  const wasBusy = isDebugRunning();
+  const prevSid = debugState.sessionId;
+  resetDebugState({ keepBreakpoints: true, notifyWorker: true });
+  if (activeMode === "debug") {
+    setStatus("muted", "stopped");
+  }
+  if (wasBusy && prevSid !== 0) {
+    // Fallback if worker is blocked inside a synchronous libc/qsort call.
+    debugStopTimeout = setTimeout(() => {
+      debugStopTimeout = null;
+      if (debugState.sessionId === 0 && inflightId === 0) {
+        spawnWorker({ autoRun: false });
+      }
+    }, 800);
+  }
+}
+
+function selectDebugFrame(frameIdx) {
+  if (debugState.status !== "paused" && debugState.status !== "faulted") return;
+  const frame = debugState.frames.find((f) => f.index === frameIdx);
+  if (!frame) return;
+  debugState.selectedFrameIdx = frameIdx;
+  debugState.stepSeq++;
+  const seq = debugState.stepSeq;
+  debugState.expandedNodes.clear();
+  debugState.loadingPaths.clear();
+  if (frame.file && frame.line > 0) {
+    navigateToDebugLocation({ file: frame.file, line: frame.line });
+  }
+  renderDebugUI();
+  worker.postMessage({
+    type: "debug_cmd",
+    id: nextReqId++,
+    sessionId: debugState.sessionId,
+    op: "frame_vars",
+    frameIndex: frameIdx,
+    meta: { seq },
+  });
+}
+
+function requestExpandDebugVar(path, expandRef, shouldRender = true) {
+  if (!worker || !wasmReady || (debugState.status !== "paused" && debugState.status !== "faulted")) {
+    return;
+  }
+  debugState.loadingPaths.add(path);
+  if (shouldRender) renderDebugUI();
+  worker.postMessage({
+    type: "debug_cmd",
+    id: nextReqId++,
+    sessionId: debugState.sessionId,
+    op: "expand",
+    expand: expandRef,
+    meta: { path, seq: debugState.stepSeq },
+  });
+}
+
+function handleDebugEvent(msg) {
+  const d = msg.data || {};
+  if (d.status === "stopped" || d.status === "exited" || !d.ok) {
+    clearTimeout(debugStopTimeout);
+    debugStopTimeout = null;
+  }
+  if (msg.sessionId && msg.sessionId !== debugState.sessionId) return;
+  if (Array.isArray(d.diagnostics)) {
+    lastDiagnostics = d.diagnostics;
+    renderDiagnostics(lastDiagnostics);
+  }
+  if (Array.isArray(d.breakpoints)) {
+    debugState.resolvedBps.clear();
+    for (const bp of d.breakpoints) {
+      debugState.resolvedBps.set(bpKey(bp.file, bp.requested_line), bp);
+    }
+  }
+  if (typeof d.compile_ms === "number" && d.compile_ms > 0) {
+    els.timingText.textContent = `compile ${d.compile_ms.toFixed(1)} ms`;
+  }
+  if (typeof d.steps === "number") {
+    debugState.steps = d.steps;
+  }
+
+  if (!d.ok) {
+    debugState.status = "idle";
+    debugState.sessionId = 0;
+    debugState.pauseRequested = false;
+    debugState.error = d.error || "Debug session failed";
+    setStatus("err", "error");
+    renderDebugUI();
+    return;
+  }
+
+  if (d.status === "yielded") {
+    debugState.status = "running";
+    setStatus("muted", "running\u2026");
+    renderDebugUI();
+    return;
+  }
+
+  if (d.status === "paused" || d.status === "faulted") {
+    const faulted = d.status === "faulted";
+    debugState.status = d.status;
+    debugState.pauseRequested = false;
+    debugState.stepSeq++;
+    debugState.reason = faulted ? "fault" : d.reason || "step";
+    debugState.location = d.location || null;
+    debugState.frames = Array.isArray(d.frames) ? d.frames : [];
+    debugState.selectedFrameIdx = 0;
+    debugState.variables = d.variables || null;
+    debugState.error = faulted ? d.error || "Runtime fault" : "";
+    setStatus(faulted ? "err" : "warn", faulted ? "fault" : `paused (${debugState.reason})`);
+    navigateToDebugLocation(debugState.location);
+    renderDebugUI();
+    reexpandOpenDebugVars();
+    return;
+  }
+
+  if (d.status === "exited") {
+    debugState.status = "exited";
+    debugState.pauseRequested = false;
+    debugState.stepSeq++;
+    debugState.reason = "";
+    debugState.location = null;
+    debugState.frames = [];
+    debugState.selectedFrameIdx = 0;
+    debugState.variables = null;
+    debugState.exitCode = d.exit_code ?? 0;
+    debugState.error = "";
+    debugState.sessionId = 0;
+    setStatus(debugState.exitCode === 0 ? "ok" : "warn", `exit ${debugState.exitCode}`);
+    renderDebugUI();
+    return;
+  }
+
+  if (d.status === "stopped") {
+    resetDebugState({ keepBreakpoints: true, notifyWorker: false });
+    setStatus("muted", "stopped");
+  }
+}
+
+function handleDebugReply(msg) {
+  if (msg.sessionId && msg.sessionId !== debugState.sessionId) return;
+  if (msg.meta && typeof msg.meta.seq === "number" && msg.meta.seq !== debugState.stepSeq) {
+    return;
+  }
+  const d = msg.data || {};
+  if (msg.op === "expand" && msg.meta?.path) {
+    debugState.loadingPaths.delete(msg.meta.path);
+    if (!d.ok) {
+      renderDebugUI();
+      return;
+    }
+    debugState.expandedNodes.set(msg.meta.path, Array.isArray(d.children) ? d.children : []);
+    renderDebugUI();
+    reexpandOpenDebugVars();
+    return;
+  }
+  if (!d.ok) {
+    if (msg.op === "set_breakpoints") flashNotice(`Breakpoints not applied: ${d.error || "error"}`, true);
+    return;
+  }
+  if (msg.op === "set_breakpoints" && Array.isArray(d.breakpoints)) {
+    debugState.resolvedBps.clear();
+    for (const bp of d.breakpoints) {
+      debugState.resolvedBps.set(bpKey(bp.file, bp.requested_line), bp);
+    }
+    renderDebugUI();
+  } else if (msg.op === "frame_vars") {
+    if (d.frame_index === debugState.selectedFrameIdx) {
+      debugState.variables = d.variables || null;
+      debugState.prevValues = new Map();
+      renderDebugUI();
+      reexpandOpenDebugVars();
+    }
+  }
+}
+
 function execute(mode, opts = {}) {
+  clearTimeout(debugStopTimeout);
+  debugStopTimeout = null;
+  if (mode === "debug") {
+    startDebugSession({ startAction: opts.startAction || null });
+    return;
+  }
+  // Keep a paused/faulted debug session intact when inspecting passive tabs (Asm/SSA/-E/Binary).
+  if (isDebugActive() && (mode === "run" || isDebugRunning())) {
+    resetDebugState({ keepBreakpoints: true, notifyWorker: true });
+  }
   buildRenderSeq++;
   hideSharedRunGate();
   const proj = currentProject();
@@ -1673,6 +2463,7 @@ function selectMode(mode, triggerRun = true, persist = true) {
     tab.setAttribute("aria-selected", String(isAct));
   }
   els.runView.classList.toggle("hidden", activeMode !== "run");
+  els.debugView.classList.toggle("hidden", activeMode !== "debug");
   els.asmView.classList.toggle("hidden", activeMode !== "asm");
   els.ssaView.classList.toggle("hidden", activeMode !== "ssa");
   els.ppView.classList.toggle("hidden", activeMode !== "pp");
@@ -1680,36 +2471,45 @@ function selectMode(mode, triggerRun = true, persist = true) {
   els.asmHexWrap.classList.toggle("hidden", activeMode !== "asm");
   els.asmNopWrap.classList.toggle("hidden", activeMode !== "asm");
   els.asmColorWrap.classList.toggle("hidden", activeMode !== "asm" && activeMode !== "ssa");
-  if (activeMode !== "run") {
+  if (activeMode !== "run" && activeMode !== "debug") {
     hideSharedRunGate();
   }
   if (activeMode !== "asm" && activeMode !== "ssa") {
-    els.editorLineBands.innerHTML = "";
     activeTrackedKey = null;
-    lastLineNumberKey = "";
-    updateLineNumbers();
-  } else {
-    renderEditorLineBands();
-    lastLineNumberKey = "";
-    updateLineNumbers();
   }
   if (activeMode === "build") els.binaryBanner.classList.add("hidden");
   els.downloadBtn.classList.toggle("hidden", activeMode === "build");
+  els.debugBtn.classList.toggle("hidden", activeMode === "debug");
 
-  const labelMap = {
-    run: ["\u25b6", "Run"],
-    asm: ["\u25b6", "Compile Asm"],
-    ssa: ["\u25b6", "Dump SSA"],
-    pp: ["\u25b6", "Preprocess"],
-    build: ["\u21e9", "Build & Download"],
-  };
-  const [icon, label] = labelMap[activeMode];
-  els.runBtnIcon.textContent = icon;
-  els.runBtnLabel.textContent = label;
+  updateRunButtonLabel();
+  if (activeMode !== "debug") {
+    els.runBtn.disabled = !wasmReady || inflightId !== 0;
+    renderEditorLineBands();
+    updateLineNumbers();
+  }
+
+  if (activeMode === "debug") {
+    renderDebugUI();
+    if (debugState.status === "paused") {
+      setStatus("warn", `paused (${debugState.reason})`);
+    } else if (debugState.status === "faulted") {
+      setStatus("err", "fault");
+    } else if (debugState.status === "exited") {
+      setStatus(debugState.exitCode === 0 ? "ok" : "warn", `exit ${debugState.exitCode}`);
+    } else if (loadedFromShare && isCompilableLang() && !isDebugActive()) {
+      showSharedDebugGate();
+    }
+  }
 
   if (persist) saveState();
   if (triggerRun && wasmReady && isCompilableLang()) {
-    execute(activeMode, { download: false });
+    if (activeMode === "debug") {
+      if (!isDebugActive() && !loadedFromShare) {
+        startDebugSession();
+      }
+    } else {
+      execute(activeMode, { download: false });
+    }
   }
 }
 
@@ -1738,26 +2538,60 @@ function updateLineNumbers() {
   const count = countLines(els.codeEditor.value);
   const activeFileName = currentProject().activeFile;
   const mappedLines = isLineTrackingVisible() ? trackedMap().srcByFile.get(activeFileName) : null;
+  const fileBps = breakpoints.get(activeFileName) || null;
+  const dbgActive = isDebugActive();
+  const curDbgLine =
+    (debugState.status === "paused" || debugState.status === "faulted") &&
+    debugState.location &&
+    debugState.location.file === activeFileName
+      ? debugState.location.line
+      : 0;
+  const callerFrame =
+    (debugState.status === "paused" || debugState.status === "faulted") &&
+    debugState.selectedFrameIdx > 0
+      ? selectedDebugFrame()
+      : null;
+  const callerDbgLine =
+    callerFrame && callerFrame.file === activeFileName && callerFrame.line !== curDbgLine
+      ? callerFrame.line
+      : 0;
+  const lineTracking = isLineTrackingVisible();
   const diagByLine = new Map();
   for (const d of lastDiagnostics) {
     if (!Number.isInteger(d.line) || d.line <= 0) continue;
     if (!diagMatchesActiveFile(d)) continue;
     if (diagByLine.get(d.line) !== "error") diagByLine.set(d.line, d.severity);
   }
-  let key = `${activeFileName}|${count}|${mappedLines ? mappedLines.size : 0}`;
+  let key = `${activeFileName}|${count}|${mappedLines ? mappedLines.size : 0}|${curDbgLine}|${callerDbgLine}|${dbgActive ? 1 : 0}|${lineTracking ? 1 : 0}|${activeTrackedKey || ""}`;
+  if (fileBps) {
+    for (const ln of fileBps) {
+      const res = dbgActive ? debugState.resolvedBps.get(bpKey(activeFileName, ln)) : null;
+      key += `|bp:${ln}:${res ? (res.verified ? 1 : 0) : 2}`;
+    }
+  }
   for (const [ln, sev] of diagByLine) key += `|${ln}:${sev}`;
   if (key === lastLineNumberKey) {
     els.lineNumbers.scrollTop = els.codeEditor.scrollTop;
     return;
   }
   lastLineNumberKey = key;
+  const lnTitle = lineTracking
+    ? "Click dot or Shift+click to toggle breakpoint; click number to highlight line"
+    : "Click to toggle breakpoint";
   let html = "";
   for (let i = 1; i <= count; i++) {
     const sev = diagByLine.get(i);
     let cls = sev === "error" ? "ln diag-err" : sev === "warning" ? "ln diag-warn" : "ln";
     if (mappedLines && mappedLines.has(i)) cls += " src-mapped";
     if (activeTrackedKey === srcLineKey(activeFileName, i)) cls += " active-track";
-    html += `<div class="${cls}" data-line="${i}">${i}</div>`;
+    if (fileBps && fileBps.has(i)) {
+      cls += " has-bp";
+      const res = dbgActive ? debugState.resolvedBps.get(bpKey(activeFileName, i)) : null;
+      if (res && !res.verified) cls += " bp-unverified";
+    }
+    if (i === curDbgLine) cls += " dbg-current";
+    else if (i === callerDbgLine) cls += " dbg-caller";
+    html += `<div class="${cls}" data-line="${i}" title="${lnTitle}"><span class="ln-bp"></span>${i}</div>`;
   }
   els.lineNumbers.innerHTML = html;
   const activeLn = els.lineNumbers.querySelector(".ln.active-track");
@@ -1833,6 +2667,8 @@ function syncControlsFromFlags() {
     }
   }
   els.optSelect.value = opt;
+  lastTargetValue = els.targetSelect.value;
+  lastBinaryValue = els.binarySelect.value;
   updateBinaryDropdownLabels();
   updateCliCountBadge();
 }
@@ -1930,6 +2766,7 @@ function adoptSharedPreviewAsProject(preferredName = "Shared Snippet") {
 function markUserChange() {
   els.shareBar.classList.add("hidden");
   els.exampleSelect.value = "";
+  lastExampleValue = "";
   if (loadedFromShare) {
     adoptSharedPreviewAsProject(sharedPreviewProject?.name || "Shared Snippet");
   } else {
@@ -1995,7 +2832,8 @@ function renderProjectSelect() {
 function renderFileTabs() {
   const proj = currentProject();
   els.fileTabs.innerHTML = "";
-  const canClose = proj.files.length > 1;
+  const dbgActive = isDebugActive();
+  const canClose = proj.files.length > 1 && !dbgActive;
 
   for (const file of proj.files) {
     const isActive = file.name === proj.activeFile;
@@ -2004,7 +2842,9 @@ function renderFileTabs() {
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", String(isActive));
     tab.tabIndex = 0;
-    tab.title = `${file.name} \u2014 double-click to rename`;
+    tab.title = dbgActive
+      ? `${file.name} -- stop debugging to rename`
+      : `${file.name} \u2014 double-click to rename`;
 
     const nameSpan = document.createElement("span");
     nameSpan.className = "file-tab-name";
@@ -2025,6 +2865,10 @@ function renderFileTabs() {
     });
     nameSpan.addEventListener("dblclick", (e) => {
       e.stopPropagation();
+      if (isDebugActive()) {
+        notifyReadonlyEditor();
+        return;
+      }
       startInlineFileRename(tab, file.name);
     });
 
@@ -2044,10 +2888,14 @@ function renderFileTabs() {
 
     els.fileTabs.appendChild(tab);
   }
-  els.addFileBtn.disabled = proj.files.length >= MAX_PROJECT_FILES;
+  els.addFileBtn.disabled = dbgActive || proj.files.length >= MAX_PROJECT_FILES;
 }
 
 function startInlineFileRename(tabEl, oldName) {
+  if (isDebugActive()) {
+    notifyReadonlyEditor();
+    return;
+  }
   closeNewFileForm();
   const nameSpan = tabEl.querySelector(".file-tab-name");
   if (!nameSpan || tabEl.querySelector(".file-tab-rename")) return;
@@ -2094,6 +2942,14 @@ function startInlineFileRename(tabEl, oldName) {
       return;
     }
     entry.name = clean;
+    if (breakpoints.has(oldName)) {
+      const moved = breakpoints.get(oldName);
+      breakpoints.delete(oldName);
+      breakpoints.set(clean, moved);
+    }
+    for (const k of Array.from(debugState.resolvedBps.keys())) {
+      if (k.startsWith(`${oldName}:`)) debugState.resolvedBps.delete(k);
+    }
     if (curProj.activeFile === oldName) {
       curProj.activeFile = clean;
       setLang(langForFilename(clean, activeLang));
@@ -2102,12 +2958,12 @@ function startInlineFileRename(tabEl, oldName) {
     invalidateAsmLineMap();
     lastDiagnostics = [];
     renderDiagnostics([]);
-    updateLineNumbers();
+    renderDebugUI();
     renderFileTabs();
     renderProjectSelect();
     updateSizeMeter();
     saveState();
-    if (wasmReady && isCompilableLang() && activeMode !== "run") {
+    if (wasmReady && isCompilableLang() && activeMode !== "run" && activeMode !== "debug") {
       execute(activeMode, { download: false });
     }
   };
@@ -2142,7 +2998,13 @@ function switchToFile(filename, persist = true) {
   updateCodeHighlight();
   renderFileTabs();
   if (persist) saveState();
-  if (activeMode === "pp" && wasmReady && isCompilableLang()) {
+  if (
+    activeMode === "pp" &&
+    wasmReady &&
+    isCompilableLang() &&
+    !isDebugRunning() &&
+    !(isDebugActive() && inflightId !== 0)
+  ) {
     execute("pp", { download: false });
   }
 }
@@ -2166,6 +3028,10 @@ function defaultContentForNewFile(name, existingFiles) {
 }
 
 function addFileToProject(rawName) {
+  if (isDebugActive()) {
+    notifyReadonlyEditor();
+    return false;
+  }
   const clean = sanitizeFilename(rawName);
   if (!clean) {
     flashNotice("Invalid filename (use letters, digits, ., _, -, /; no '..')", true);
@@ -2204,6 +3070,10 @@ function addFileToProject(rawName) {
 }
 
 function removeFileFromProject(filename) {
+  if (isDebugActive()) {
+    notifyReadonlyEditor();
+    return;
+  }
   const checkProj = currentProject();
   if (checkProj.files.length <= 1) return;
   markUserChange();
@@ -2212,6 +3082,7 @@ function removeFileFromProject(filename) {
   const idx = proj.files.findIndex((f) => f.name === filename);
   if (idx < 0) return;
   proj.files.splice(idx, 1);
+  breakpoints.delete(filename);
   if (proj.activeFile === filename) {
     const nextFile = proj.files[Math.max(0, idx - 1)];
     proj.activeFile = nextFile.name;
@@ -2219,17 +3090,19 @@ function removeFileFromProject(filename) {
     els.codeEditor.value = nextFile.content;
     els.codeEditor.scrollTop = 0;
     els.codeEditor.scrollLeft = 0;
+  } else if (!noticeTimer) {
+    els.editorNotice.textContent = defaultEditorNotice();
   }
   invalidateAsmLineMap();
   lastDiagnostics = [];
   renderDiagnostics([]);
   updateSizeMeter();
-  updateLineNumbers();
+  renderDebugUI();
   updateCodeHighlight();
   renderFileTabs();
   renderProjectSelect();
   saveState();
-  if (wasmReady && isCompilableLang() && activeMode !== "run") {
+  if (wasmReady && isCompilableLang() && activeMode !== "run" && activeMode !== "debug") {
     execute(activeMode, { download: false });
   }
 }
@@ -2238,7 +3111,9 @@ function loadProjectIntoUI(proj, { triggerRun = false, persist = false } = {}) {
   closeProjectNameForm();
   closeNewFileForm();
   hideSharedRunGate();
+  resetDebugState({ keepBreakpoints: false, notifyWorker: true });
   els.exampleSelect.value = "";
+  lastExampleValue = "";
   const active = proj.files.find((f) => f.name === proj.activeFile) || proj.files[0];
   proj.activeFile = active.name;
   const lang = langForFilename(active.name, proj.lang || "c");
@@ -2256,25 +3131,28 @@ function loadProjectIntoUI(proj, { triggerRun = false, persist = false } = {}) {
   syncControlsFromFlags();
   renderProjectSelect();
   renderFileTabs();
-  const bootMode = projectHasAsmUnits() && proj.mode === "run" ? "build" : proj.mode || "run";
+  const bootMode =
+    projectHasAsmUnits() && (proj.mode === "run" || proj.mode === "debug")
+      ? "build"
+      : proj.mode || "run";
   selectMode(bootMode, triggerRun, persist);
 }
 
 function maybeSwapStarterForSelection() {
   const proj = currentProject();
-  if (proj.files.length !== 1 || !isStarterSource(els.codeEditor.value)) return false;
-  if (activeLang === "asm") {
-    setEditorSource(getAsmStarter(els.targetSelect.value));
-    return true;
-  }
-  if (activeLang !== "c") return false;
+  if (proj.files.length !== 1 || !isStarterSource(els.codeEditor.value)) return;
+  if (activeLang !== "asm" && activeLang !== "c") return;
   const nextKind = els.binarySelect.value;
   const nextTarget = els.targetSelect.value;
-  setEditorSource(getStarter(nextKind, nextTarget));
-  if (nextKind !== "exe" && activeMode === "run") {
+  const nextSrc =
+    activeLang === "asm" ? getAsmStarter(nextTarget) : getStarter(nextKind, nextTarget);
+  breakpoints.clear();
+  debugState.resolvedBps.clear();
+  setEditorSource(nextSrc);
+  renderDebugUI();
+  if (activeLang === "c" && nextKind !== "exe" && (activeMode === "run" || activeMode === "debug")) {
     selectMode("build", false, false);
   }
-  return true;
 }
 
 function initExamples() {
@@ -2306,6 +3184,7 @@ function loadExample(id, autoRun = true, lang = activeLang) {
   }
   closeProjectNameForm();
   closeNewFileForm();
+  resetDebugState({ keepBreakpoints: false, notifyWorker: true });
   markUserChange();
   const proj = currentProject();
   const nextFiles = variant.files.map((f) => ({ name: f.name, content: f.content }));
@@ -2318,6 +3197,7 @@ function loadExample(id, autoRun = true, lang = activeLang) {
   };
   els.flagsInput.value = ex.flags;
   els.exampleSelect.value = ex.id;
+  lastExampleValue = ex.id;
   els.targetSelect.value = target;
   els.binarySelect.value = variant.binaryKind;
   setLang(variant.lang);
@@ -2340,7 +3220,26 @@ function unchangedExample() {
   return same ? EXAMPLES.find((e) => e.id === loadedExample.id) || null : null;
 }
 
-function toggleFlag(flag) {
+async function toggleFlag(flag) {
+  const willExecute =
+    wasmReady &&
+    isCompilableLang() &&
+    ((activeMode !== "run" && activeMode !== "debug") ||
+      flag === "--track-pointers" ||
+      flag === "--trace");
+  const willRestart =
+    isDebugActive() &&
+    ((activeMode === "debug" && (flag === "--track-pointers" || flag === "--trace")) ||
+      (willExecute && (activeMode === "run" || isDebugRunning() || inflightId !== 0)));
+  if (willRestart) {
+    const ok = await confirmEndDebugSession(
+      activeMode === "debug"
+        ? `Toggling ${flag} will restart your active debug session.`
+        : `Toggling ${flag} will end your active debug session.`,
+      activeMode === "debug" ? "Restart Debug" : "End & Toggle"
+    );
+    if (!ok) return;
+  }
   markUserChange();
   const { head, tail } = splitFlagTokens();
   const idx = head.indexOf(flag);
@@ -2349,16 +3248,27 @@ function toggleFlag(flag) {
   els.flagsInput.value = [...head, ...tail].join(" ");
   syncControlsFromFlags();
   saveState();
-  if (wasmReady && isCompilableLang() && (activeMode !== "run" || flag === "--track-pointers" || flag === "--trace")) {
+  if (isDebugActive() && !willRestart) {
+    debugState.stale = true;
+    els.dbgStaleBanner.classList.remove("hidden");
+  }
+  if (willExecute) {
     execute(activeMode, { download: false });
   }
 }
 
 function scheduleAutoCompile() {
-  if (activeMode === "run" || !isCompilableLang()) return;
+  if (
+    activeMode === "run" ||
+    activeMode === "debug" ||
+    isDebugRunning() ||
+    !isCompilableLang()
+  ) {
+    return;
+  }
   clearTimeout(autoTimer);
   autoTimer = setTimeout(() => {
-    if (wasmReady && inflightId === 0) {
+    if (wasmReady && inflightId === 0 && !isDebugRunning()) {
       execute(activeMode, { download: false });
     }
   }, 280);
@@ -2428,11 +3338,12 @@ async function applyShareFromHash(triggerRun) {
     flags: s.flags,
     lang: s.lang,
   });
-  const shouldAutoRun = triggerRun && s.mode !== "run";
+  const shouldAutoRun = triggerRun && s.mode !== "run" && s.mode !== "debug";
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: shouldAutoRun, persist: false });
-  const pausedRun = activeMode === "run" && isCompilableLang();
+  const pausedRun = (activeMode === "run" || activeMode === "debug") && isCompilableLang();
   if (pausedRun) {
-    showSharedRunGate();
+    if (activeMode === "debug") showSharedDebugGate();
+    else showSharedRunGate();
   }
   els.shareUrlInput.value = window.location.href;
   const pausedNote = pausedRun ? " (auto-run paused)" : "";
@@ -2489,6 +3400,7 @@ wireDialog(els.helpDialog);
 wireDialog(els.aboutDialog);
 wireDialog(els.signKeyDialog);
 wireDialog(els.settingsDialog);
+wireDialog(els.dbgConfirmDialog);
 
 els.signKeyDialog.addEventListener("close", () => {
   // Never retain raw private key PEM text in the DOM after dialog closes.
@@ -2578,13 +3490,65 @@ els.importKeySubmit.addEventListener("click", async () => {
   }
 });
 
+const MODE_LABELS = {
+  run: "Run",
+  debug: "Debug",
+  asm: "Assembly (-S)",
+  ssa: "SSA IR",
+  pp: "Preprocess (-E)",
+  build: "Binary",
+};
+
+async function requestModeSwitch(nextMode) {
+  if (nextMode === activeMode) return;
+  const willEndDebug =
+    isDebugActive() &&
+    nextMode !== "debug" &&
+    (nextMode === "run" || isDebugRunning() || inflightId !== 0);
+  if (willEndDebug) {
+    els.outputSelect.value = activeMode;
+    const label = MODE_LABELS[nextMode] || nextMode;
+    const ok = await confirmEndDebugSession(
+      `Switching to ${label} will end your active debug session.`,
+      "End & Switch"
+    );
+    if (!ok) return;
+  }
+  if (loadedFromShare && sharedPreviewProject) {
+    sharedPreviewProject.mode = nextMode;
+    selectMode(nextMode, true, false);
+    return;
+  }
+  selectMode(nextMode, true);
+}
+
 // Event wiring
-els.exampleSelect.addEventListener("change", () => {
-  if (!els.exampleSelect.value) return;
-  loadExample(els.exampleSelect.value, true);
+els.exampleSelect.addEventListener("change", async () => {
+  const nextEx = els.exampleSelect.value;
+  if (!nextEx) return;
+  if (isDebugActive()) {
+    els.exampleSelect.value = lastExampleValue;
+    const ok = await confirmEndDebugSession(
+      "Loading an example will end your active debug session and replace the current project.",
+      "End & Load"
+    );
+    if (!ok) return;
+  }
+  loadExample(nextEx, true);
 });
 
-els.targetSelect.addEventListener("change", () => {
+els.targetSelect.addEventListener("change", async () => {
+  const nextTarget = els.targetSelect.value;
+  if (isDebugActive()) {
+    els.targetSelect.value = lastTargetValue;
+    const ok = await confirmEndDebugSession(
+      `Switching platform to ${nextTarget} will end your active debug session.`,
+      "End & Switch"
+    );
+    if (!ok) return;
+    els.targetSelect.value = nextTarget;
+    resetDebugState({ keepBreakpoints: true, notifyWorker: true });
+  }
   markUserChange();
   stripTargetFlagsFromInput();
   const target = els.targetSelect.value;
@@ -2601,15 +3565,21 @@ els.targetSelect.addEventListener("change", () => {
 });
 
 els.outputSelect.addEventListener("change", () => {
-  if (loadedFromShare && sharedPreviewProject) {
-    sharedPreviewProject.mode = els.outputSelect.value;
-    selectMode(els.outputSelect.value, true, false);
-    return;
-  }
-  selectMode(els.outputSelect.value, true);
+  requestModeSwitch(els.outputSelect.value);
 });
 
-els.binarySelect.addEventListener("change", () => {
+els.binarySelect.addEventListener("change", async () => {
+  const nextKind = els.binarySelect.value;
+  if (isDebugActive()) {
+    els.binarySelect.value = lastBinaryValue;
+    const ok = await confirmEndDebugSession(
+      "Changing binary type will end your active debug session.",
+      "End & Change"
+    );
+    if (!ok) return;
+    els.binarySelect.value = nextKind;
+    resetDebugState({ keepBreakpoints: true, notifyWorker: true });
+  }
   markUserChange();
   stripBinaryKindFlagsFromInput();
   const kind = els.binarySelect.value;
@@ -2638,7 +3608,21 @@ els.optSelect.addEventListener("change", () => {
   els.flagsInput.value = [...cleaned, ...tail].join(" ");
   syncControlsFromFlags();
   saveState();
-  if (wasmReady && isCompilableLang() && activeMode !== "run") {
+  if (isDebugActive() && !debugState.stale) {
+    debugState.stale = true;
+    els.dbgStaleBanner.classList.remove("hidden");
+  }
+  if (activeMode === "debug") {
+    renderDebugUI();
+  }
+  if (
+    wasmReady &&
+    isCompilableLang() &&
+    activeMode !== "run" &&
+    activeMode !== "debug" &&
+    !isDebugRunning() &&
+    !(isDebugActive() && inflightId !== 0)
+  ) {
     execute(activeMode, { download: false });
   }
 });
@@ -2664,13 +3648,20 @@ function closeProjectNameForm() {
   els.projectDeleteBtn.classList.remove("hidden");
 }
 
-function submitProjectNameForm() {
+async function submitProjectNameForm() {
   const mode = projectFormMode;
   if (!mode) return;
   const cleanName = sanitizeProjectName(els.projectNameInput.value, "");
   if (!cleanName) {
     flashNotice("Enter a non-empty project name", true);
     return;
+  }
+  if (mode === "new" && isDebugActive()) {
+    const ok = await confirmEndDebugSession(
+      "Creating a new project will end your active debug session.",
+      "End & Create"
+    );
+    if (!ok) return;
   }
   closeProjectNameForm();
   if (mode === "rename") {
@@ -2705,9 +3696,18 @@ function submitProjectNameForm() {
   }
 }
 
-els.projectSelect.addEventListener("change", () => {
+els.projectSelect.addEventListener("change", async () => {
   const selectedId = els.projectSelect.value;
   if (selectedId === "__shared__") return;
+  const prevId = loadedFromShare ? "__shared__" : projectStore.activeProjectId;
+  if (isDebugActive()) {
+    els.projectSelect.value = prevId;
+    const ok = await confirmEndDebugSession(
+      "Switching projects will end your active debug session.",
+      "End & Switch"
+    );
+    if (!ok) return;
+  }
   if (!loadedFromShare) saveState();
   leaveSharePreview();
   const next = projectStore.projects.find((p) => p.id === selectedId);
@@ -2716,7 +3716,9 @@ els.projectSelect.addEventListener("change", () => {
   loadProjectIntoUI(next, { triggerRun: wasmReady, persist: true });
 });
 
-els.projectNewBtn.addEventListener("click", () => openProjectNameForm("new"));
+els.projectNewBtn.addEventListener("click", () => {
+  openProjectNameForm("new");
+});
 els.projectRenameBtn.addEventListener("click", () => {
   if (!loadedFromShare) openProjectNameForm("rename");
 });
@@ -2732,8 +3734,15 @@ els.projectNameInput.addEventListener("keydown", (e) => {
   }
 });
 
-els.projectDeleteBtn.addEventListener("click", () => {
+els.projectDeleteBtn.addEventListener("click", async () => {
   if (loadedFromShare || projectStore.projects.length <= 1) return;
+  if (isDebugActive()) {
+    const ok = await confirmEndDebugSession(
+      "Deleting this project will end your active debug session.",
+      "End & Delete"
+    );
+    if (!ok) return;
+  }
   const doomed = currentProject();
   projectStore.projects = projectStore.projects.filter((p) => p.id !== doomed.id);
   projectStore.activeProjectId = projectStore.projects[0].id;
@@ -2779,6 +3788,13 @@ els.projectImportInput.addEventListener("change", async () => {
     flashNotice(`Import failed: ${res.error}`, true);
     return;
   }
+  if (isDebugActive()) {
+    const ok = await confirmEndDebugSession(
+      "Importing a project will end your active debug session.",
+      "End & Import"
+    );
+    if (!ok) return;
+  }
   if (!loadedFromShare) saveState();
   leaveSharePreview();
 
@@ -2795,12 +3811,15 @@ els.projectImportInput.addEventListener("change", async () => {
   }
   const first = added[0];
   projectStore.activeProjectId = first.id;
-  // Passively compile Asm/SSA/PP/Build, but wait for explicit click before running imported code.
-  const autoCompile = wasmReady && first.mode !== "run";
+  // Passively compile Asm/SSA/PP/Build, but wait for explicit click before running/debugging imported code.
+  const autoCompile = wasmReady && first.mode !== "run" && first.mode !== "debug";
   loadProjectIntoUI(first, { triggerRun: autoCompile, persist: true });
   if (activeMode === "run") {
     clearRunOutput();
     els.runEmpty.classList.remove("hidden");
+    els.timingText.textContent = "";
+    setStatus("muted", "imported");
+  } else if (activeMode === "debug") {
     els.timingText.textContent = "";
     setStatus("muted", "imported");
   }
@@ -2819,7 +3838,13 @@ els.sharedRunBtn.addEventListener("click", () => {
   else pendingAfterReady = { mode: "run", opts: { download: false } };
 });
 
-els.sharedInspectAsmBtn.addEventListener("click", () => {
+els.dbgSharedStartBtn.addEventListener("click", () => {
+  hideSharedRunGate();
+  if (wasmReady) startDebugSession();
+  else pendingAfterReady = { mode: "debug", opts: {} };
+});
+
+const inspectSharedAsm = () => {
   hideSharedRunGate();
   if (loadedFromShare && sharedPreviewProject) {
     sharedPreviewProject.mode = "asm";
@@ -2827,7 +3852,9 @@ els.sharedInspectAsmBtn.addEventListener("click", () => {
   } else {
     selectMode("asm", true);
   }
-});
+};
+els.sharedInspectAsmBtn.addEventListener("click", inspectSharedAsm);
+els.dbgSharedAsmBtn.addEventListener("click", inspectSharedAsm);
 
 els.shareSaveProjectBtn.addEventListener("click", () => {
   if (!loadedFromShare) return;
@@ -2838,6 +3865,10 @@ els.shareSaveProjectBtn.addEventListener("click", () => {
 });
 
 function openNewFileForm() {
+  if (isDebugActive()) {
+    notifyReadonlyEditor();
+    return;
+  }
   const proj = currentProject();
   els.newFileInput.value = nextAvailableFilename(proj.files, "helper.c");
   els.newFileForm.classList.remove("hidden");
@@ -2867,30 +3898,40 @@ els.newFileInput.addEventListener("keydown", (e) => {
 });
 
 for (const radio of els.langRadios) {
-  radio.addEventListener("change", () => {
+  radio.addEventListener("change", async () => {
     if (!radio.checked) return;
+    const nextLang = radio.value;
     // An unchanged example switches to its version in the new language, and
     // stays in its language when it has none: relabeling its source would
     // detach the example, and a later switch would not find it again.
     const ex = unchangedExample();
     const target = els.targetSelect.value;
-    if (ex && exampleVariant(ex, radio.value, target)) {
-      loadExample(ex.id, true, radio.value);
-      saveState();
-      return;
-    }
-    if (ex) {
+    if (ex && !exampleVariant(ex, nextLang, target)) {
       setLang(activeLang);
       const has = exampleLanguages(ex).filter((l) => exampleVariant(ex, l, target));
-      flashNotice(`${ex.name} has no ${LANGUAGES[radio.value].label} version; ` +
+      flashNotice(`${ex.name} has no ${LANGUAGES[nextLang].label} version; ` +
         `it comes in ${has.map((l) => LANGUAGES[l].label).join(", ")}`);
+      return;
+    }
+    if (isDebugActive()) {
+      setLang(activeLang);
+      const nextLabel = LANGUAGES[nextLang]?.label || nextLang;
+      const ok = await confirmEndDebugSession(
+        `Switching language to ${nextLabel} will end your active debug session.`,
+        "End & Switch"
+      );
+      if (!ok) return;
+    }
+    if (ex && exampleVariant(ex, nextLang, target)) {
+      loadExample(ex.id, true, nextLang);
+      saveState();
       return;
     }
     markUserChange();
     const proj = currentProject();
     const singleFile = proj.files.length === 1;
     const prevWasStarter = singleFile && isStarterSource(els.codeEditor.value);
-    setLang(radio.value);
+    setLang(nextLang);
     if (prevWasStarter) {
       const nextName =
         activeLang === "c" ? "main.c" : defaultFilenameForLang(activeLang);
@@ -2900,12 +3941,16 @@ for (const radio of els.langRadios) {
           : activeLang === "asm"
             ? getAsmStarter(els.targetSelect.value)
             : LANGUAGE_STARTERS[activeLang];
+      resetDebugState({ keepBreakpoints: false, notifyWorker: true });
       proj.files[0].name = nextName;
       proj.activeFile = nextName;
       els.editorFilename.textContent = nextName;
       setEditorSource(nextSrc, true);
       renderFileTabs();
     } else {
+      if (isDebugActive()) {
+        resetDebugState({ keepBreakpoints: true, notifyWorker: true });
+      }
       if (singleFile && langForFilename(proj.files[0].name, "") !== activeLang) {
         const targetExt = defaultFilenameForLang(activeLang).replace(/^[^.]*/, "");
         const curName = proj.files[0].name;
@@ -2915,11 +3960,18 @@ for (const radio of els.langRadios) {
           ? curName.replace(/\.[^./]+$/, targetExt)
           : `${curName}${targetExt}`;
         const cleanNext = sanitizeFilename(nextName);
-        if (cleanNext) {
+        if (cleanNext && cleanNext !== curName) {
+          if (breakpoints.has(curName)) {
+            const moved = breakpoints.get(curName);
+            breakpoints.delete(curName);
+            breakpoints.set(cleanNext, moved);
+          }
+          debugState.resolvedBps.clear();
           proj.files[0].name = cleanNext;
           proj.activeFile = cleanNext;
           els.editorFilename.textContent = cleanNext;
           renderFileTabs();
+          renderDebugUI();
         }
       }
       updateCodeHighlight();
@@ -2930,7 +3982,7 @@ for (const radio of els.langRadios) {
         els.binarySelect.value = "obj";
         syncControlsFromFlags();
       }
-      if (activeMode === "run" || activeMode === "asm") {
+      if (activeMode === "run" || activeMode === "debug" || activeMode === "asm") {
         selectMode("build", true);
         return;
       }
@@ -2942,20 +3994,133 @@ for (const radio of els.langRadios) {
   });
 }
 
-els.runBtn.addEventListener("click", () => {
+async function runPrimaryAction() {
+  if (activeMode === "debug") {
+    if (debugState.status === "paused") {
+      sendDebugStep("continue");
+    } else if (!isDebugRunning()) {
+      startDebugSession();
+    }
+    return;
+  }
+  if (isDebugActive() && (activeMode === "run" || isDebugRunning() || inflightId !== 0)) {
+    const label = MODE_LABELS[activeMode] || activeMode;
+    const ok = await confirmEndDebugSession(
+      `Running ${label} now will end your active debug session.`,
+      "End & Run"
+    );
+    if (!ok) return;
+  }
   execute(activeMode, { download: activeMode === "build" });
+}
+
+els.runBtn.addEventListener("click", runPrimaryAction);
+
+els.debugBtn.addEventListener("click", () => {
+  if (isDebugActive()) {
+    selectMode("debug", false, true);
+    return;
+  }
+  startDebugSession();
 });
 
-els.stopBtn.addEventListener("click", () => {
+els.editorStopDebugBtn.addEventListener("click", () => {
+  stopDebugSession();
+  els.codeEditor.focus();
+});
+
+els.dbgContinueBtn.addEventListener("click", () => sendDebugStep("continue"));
+els.dbgPauseBtn.addEventListener("click", pauseDebugSession);
+els.dbgStepOverBtn.addEventListener("click", () => sendDebugStep("step_over"));
+els.dbgStepIntoBtn.addEventListener("click", () => sendDebugStep("step_into"));
+els.dbgStepOutBtn.addEventListener("click", () => sendDebugStep("step_out"));
+els.dbgRestartBtn.addEventListener("click", () => startDebugSession());
+els.dbgStopBtn.addEventListener("click", stopDebugSession);
+els.dbgBpClearBtn.addEventListener("click", clearAllBreakpoints);
+
+els.dbgVarsBody.addEventListener("click", (e) => {
+  const toggleBtn = e.target.closest(".dbg-var-toggle[data-var-path]");
+  if (!toggleBtn) return;
+  const path = toggleBtn.dataset.varPath;
+  if (!path) return;
+  if (debugState.openPaths.has(path)) {
+    debugState.openPaths.delete(path);
+    renderDebugUI();
+    return;
+  }
+  debugState.openPaths.add(path);
+  if (toggleBtn.dataset.expand && !debugState.expandedNodes.has(path)) {
+    try {
+      const ref = JSON.parse(toggleBtn.dataset.expand);
+      requestExpandDebugVar(path, ref);
+      return;
+    } catch {
+      // Ignore malformed expand attribute.
+    }
+  }
+  renderDebugUI();
+});
+
+els.dbgVarsBody.addEventListener(
+  "toggle",
+  (e) => {
+    const details = e.target;
+    if (details instanceof HTMLDetailsElement && details.dataset.scope) {
+      debugState.scopeOpen[details.dataset.scope] = details.open;
+    }
+  },
+  true
+);
+
+els.dbgStackList.addEventListener("click", (e) => {
+  const row = e.target.closest(".dbg-stack-row[data-frame-idx]");
+  if (!row) return;
+  selectDebugFrame(Number(row.dataset.frameIdx));
+});
+
+els.dbgBpList.addEventListener("click", (e) => {
+  const rm = e.target.closest(".dbg-bp-rm[data-bp-rm-file]");
+  if (rm) {
+    toggleBreakpoint(rm.dataset.bpRmFile, Number(rm.dataset.bpRmLine));
+    return;
+  }
+  const jump = e.target.closest(".dbg-bp-jump[data-bp-file]");
+  if (!jump) return;
+  const file = jump.dataset.bpFile;
+  const line = Number(jump.dataset.bpLine);
+  const proj = currentProject();
+  if (proj.files.some((f) => f.name === file)) {
+    if (proj.activeFile !== file) switchToFile(file, false);
+    jumpToLine(line);
+  }
+});
+
+els.stopBtn.addEventListener("click", async () => {
+  if (isDebugActive()) {
+    const ok = await confirmEndDebugSession(
+      "Stopping the worker will also end your active debug session.",
+      "Stop Worker"
+    );
+    if (!ok) return;
+  }
   if (streamRaf) {
     cancelAnimationFrame(streamRaf);
     flushStreamDom();
   }
-  showAbortMessage("warn", "stopped", "Execution terminated by user.");
   spawnWorker({ autoRun: false });
+  showAbortMessage("warn", "stopped", "Execution terminated by user.");
 });
 
-els.downloadBtn.addEventListener("click", () => execute("build", { download: true }));
+els.downloadBtn.addEventListener("click", async () => {
+  if (isDebugRunning() || (isDebugActive() && inflightId !== 0)) {
+    const ok = await confirmEndDebugSession(
+      "Building a binary now will end your active debug session.",
+      "End & Build"
+    );
+    if (!ok) return;
+  }
+  execute("build", { download: true });
+});
 els.buildCardDownload.addEventListener("click", () => {
   if (lastBinary) triggerDownload(lastBinary);
 });
@@ -3012,13 +4177,29 @@ for (const query of [systemLightQuery, moreContrastQuery]) {
 els.flagsInput.addEventListener("input", () => {
   markUserChange();
   syncControlsFromFlags();
+  if (isDebugActive() && !debugState.stale) {
+    debugState.stale = true;
+    els.dbgStaleBanner.classList.remove("hidden");
+  }
   scheduleSaveState();
   scheduleAutoCompile();
 });
 
-els.flagsInput.addEventListener("keydown", (e) => {
+els.flagsInput.addEventListener("keydown", async (e) => {
   if (e.key === "Enter") {
     e.preventDefault();
+    const willEnd =
+      isDebugActive() &&
+      (activeMode === "debug" || activeMode === "run" || isDebugRunning() || inflightId !== 0);
+    if (willEnd) {
+      const ok = await confirmEndDebugSession(
+        activeMode === "debug"
+          ? "Applying CLI flags will restart your active debug session."
+          : "Re-running with updated CLI flags will end your active debug session.",
+        activeMode === "debug" ? "Restart Debug" : "End & Apply"
+      );
+      if (!ok) return;
+    }
     execute(activeMode, { download: activeMode === "build" });
   }
 });
@@ -3029,12 +4210,7 @@ for (const chip of els.chips) {
 
 for (const tab of els.tabs) {
   tab.addEventListener("click", () => {
-    if (loadedFromShare && sharedPreviewProject) {
-      sharedPreviewProject.mode = tab.dataset.mode;
-      selectMode(tab.dataset.mode, true, false);
-      return;
-    }
-    selectMode(tab.dataset.mode, true);
+    requestModeSwitch(tab.dataset.mode);
   });
 }
 
@@ -3081,10 +4257,15 @@ els.lineNumbers.addEventListener("mouseover", (e) => {
 });
 els.lineNumbers.addEventListener("mouseleave", () => setActiveTrackedKey(null));
 els.lineNumbers.addEventListener("click", (e) => {
-  if (!isLineTrackingVisible()) return;
   const ln = e.target.closest(".ln[data-line]");
   if (!ln) return;
-  setActiveTrackedKey(srcLineKey(currentFile().name, Number(ln.dataset.line)), { scrollAsm: true });
+  const line = Number(ln.dataset.line);
+  const hitDot = Boolean(e.target.closest(".ln-bp"));
+  if (isLineTrackingVisible() && !hitDot && !e.shiftKey) {
+    setActiveTrackedKey(srcLineKey(currentFile().name, line), { scrollAsm: true });
+    return;
+  }
+  toggleBreakpoint(currentFile().name, line);
 });
 
 function trackEditorCursorLine(scrollAsm = false) {
@@ -3122,16 +4303,24 @@ els.copyBtn.addEventListener("click", () => {
         ? lastSsaText
         : activeMode === "pp"
           ? lastPpText
-          : activeMode === "build" && lastBinary
-            ? `${lastBinary.name} (${lastBinary.format}, ${lastBinary.bytes.length} B)\n\n${lastBinary.hexPreview}`
-            : lastStdout + (lastStderr ? `\n--- stderr ---\n${lastStderr}` : "");
+          : activeMode === "debug"
+            ? debugState.stdout + (debugState.stderr ? `\n--- stderr ---\n${debugState.stderr}` : "")
+            : activeMode === "build" && lastBinary
+              ? `${lastBinary.name} (${lastBinary.format}, ${lastBinary.bytes.length} B)\n\n${lastBinary.hexPreview}`
+              : lastStdout + (lastStderr ? `\n--- stderr ---\n${lastStderr}` : "");
   copyWithFeedback(els.copyBtn, text, "Copy");
 });
 
 els.codeEditor.addEventListener("input", () => {
+  if (els.codeEditor.readOnly) {
+    els.codeEditor.value = currentFile().content;
+    notifyReadonlyEditor();
+    return;
+  }
   invalidateAsmLineMap();
   const preProj = currentProject();
   const preFile = currentFile();
+  const prevText = preFile.content;
   const maxForThisFile = Math.max(0, MAX_SOURCE_BYTES - otherFilesBytes(preProj, preFile.name));
   const val = els.codeEditor.value;
   if (utf8ByteLength(val) > maxForThisFile) {
@@ -3142,7 +4331,13 @@ els.codeEditor.addEventListener("input", () => {
     flashNotice(`Truncated to fit ${MAX_SOURCE_BYTES} B (32 KiB total project limit)`, true);
   }
   markUserChange();
-  currentFile().content = els.codeEditor.value;
+  const nextText = els.codeEditor.value;
+  const fileBps = breakpoints.get(preFile.name);
+  if (fileBps && adjustBreakpointsForEdit(fileBps, prevText, nextText, els.codeEditor.selectionEnd)) {
+    if (fileBps.size === 0) breakpoints.delete(preFile.name);
+    if (activeMode === "debug") renderDebugUI();
+  }
+  currentFile().content = nextText;
   updateSizeMeter();
   updateLineNumbers();
   updateCodeHighlight();
@@ -3150,12 +4345,42 @@ els.codeEditor.addEventListener("input", () => {
   scheduleAutoCompile();
 });
 
+els.codeEditor.addEventListener("paste", (e) => {
+  if (els.codeEditor.readOnly) {
+    e.preventDefault();
+    notifyReadonlyEditor();
+  }
+});
+
+els.codeEditor.addEventListener("cut", (e) => {
+  if (els.codeEditor.readOnly) {
+    e.preventDefault();
+    notifyReadonlyEditor();
+  }
+});
+
 els.codeEditor.addEventListener("scroll", syncEditorScroll);
 
 els.codeEditor.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
     e.preventDefault();
-    execute(activeMode, { download: activeMode === "build" });
+    runPrimaryAction();
+    return;
+  }
+  if (els.codeEditor.readOnly) {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      notifyReadonlyEditor();
+      return;
+    }
+    const isEditKey =
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete" || e.key === "Enter");
+    if (isEditKey) {
+      notifyReadonlyEditor();
+    }
     return;
   }
   if (e.key === "Tab") {
@@ -3178,6 +4403,41 @@ els.codeEditor.addEventListener("keydown", (e) => {
   }
 });
 
+window.addEventListener("keydown", (e) => {
+  // A modal dialog owns the keyboard; shortcuts would act on the page behind it.
+  if (document.querySelector("dialog[open]")) {
+    return;
+  }
+  const tag = e.target?.tagName;
+  const inFormControl =
+    tag === "INPUT" || tag === "SELECT" || (tag === "TEXTAREA" && e.target !== els.codeEditor);
+  if (e.key === "F9" && !inFormControl) {
+    e.preventDefault();
+    const pos = els.codeEditor.selectionStart || 0;
+    const line = countLines(els.codeEditor.value.slice(0, pos));
+    toggleBreakpoint(currentFile().name, line);
+    return;
+  }
+  // Only capture F5/F10/F11 when a debug session is active so F5 keeps normal browser reload when idle.
+  if (!isDebugActive() || inFormControl) return;
+  if (e.key === "F5" && e.shiftKey) {
+    e.preventDefault();
+    stopDebugSession();
+  } else if (e.key === "F5") {
+    e.preventDefault();
+    sendDebugStep("continue");
+  } else if (e.key === "F10") {
+    e.preventDefault();
+    sendDebugStep("step_over");
+  } else if (e.key === "F11" && e.shiftKey) {
+    e.preventDefault();
+    sendDebugStep("step_out");
+  } else if (e.key === "F11") {
+    e.preventDefault();
+    sendDebugStep("step_into");
+  }
+});
+
 window.addEventListener("pagehide", () => {
   if (saveTimer) saveState();
 });
@@ -3185,8 +4445,15 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden" && saveTimer) saveState();
 });
 
-window.addEventListener("hashchange", () => {
+window.addEventListener("hashchange", async () => {
   if (hasShareHash(window.location.hash)) {
+    if (isDebugActive()) {
+      const ok = await confirmEndDebugSession(
+        "Opening this shared link will end your active debug session and replace the current project.",
+        "End & Open"
+      );
+      if (!ok) return;
+    }
     applyShareFromHash(wasmReady);
   }
 });

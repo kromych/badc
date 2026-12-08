@@ -810,7 +810,8 @@ mod jit_impl {
     /// the host process. Intercepting the binding at JIT
     /// bind_imports time means every JIT'd `atexit` /
     /// `__cxa_atexit` / exit call lands on our thunks instead. A program
-    /// that owns the process ([`Loaded::exec`]) binds the C library's own.
+    /// that owns the process ([`JitProcess::exec`](super::JitProcess::exec))
+    /// binds the C library's own.
     fn atexit_thunk_addr(name: &str, owned: bool) -> u64 {
         if owned {
             return 0;

@@ -86,65 +86,7 @@ impl Reg {
     }
 }
 
-// ------------------------------------------------------------------
-// Encoder primitives.
-//
-// `rex` builds the optional REX prefix; encoders only emit it when
-// needed (W=1 for 64-bit operations, R/B/X for R8..R15 register
-// access). `modrm` and `sib` are bit-packing helpers; the comments
-// give the field layout per the Intel SDM.
-// ------------------------------------------------------------------
-
-/// REX prefix byte (`0100WRXB`).
-///
-/// * `w`: 1 = 64-bit operand size.
-/// * `r`: extends `ModR/M.reg` by 1 bit (so registers R8..R15 fit in
-///   the 3-bit reg field).
-/// * `x`: extends `SIB.index` by 1 bit.
-/// * `b`: extends `ModR/M.rm` or `SIB.base` (or the embedded register
-///   in opcodes like `MOV r64, imm64` whose `r/m` is implied).
-fn rex(w: bool, r: bool, x: bool, b: bool) -> u8 {
-    let mut v = 0x40;
-    if w {
-        v |= 0x08;
-    }
-    if r {
-        v |= 0x04;
-    }
-    if x {
-        v |= 0x02;
-    }
-    if b {
-        v |= 0x01;
-    }
-    v
-}
-
-/// ModR/M byte: `mod` (2 bits) | `reg` (3 bits) | `r/m` (3 bits).
-///
-/// `mod` selects the addressing form:
-///   * `00` -- indirect, no displacement (special: `r/m=101` -> RIP-
-///     relative; `r/m=100` -> SIB byte)
-///   * `01` -- indirect with 8-bit signed displacement
-///   * `10` -- indirect with 32-bit signed displacement
-///   * `11` -- register-direct (no memory)
-fn modrm(mod_: u8, reg: u8, rm: u8) -> u8 {
-    debug_assert!(mod_ < 4, "modrm: mod {mod_} > 3");
-    (mod_ << 6) | ((reg & 7) << 3) | (rm & 7)
-}
-
-/// SIB byte: `scale` (2 bits) | `index` (3 bits) | `base` (3 bits).
-///
-/// Used when `ModR/M.r/m == 100` to fold a scaled index, base, and
-/// displacement into one effective address.
-fn sib(scale: u8, index: u8, base: u8) -> u8 {
-    debug_assert!(scale < 4, "sib: scale {scale} > 3");
-    (scale << 6) | ((index & 7) << 3) | (base & 7)
-}
-
-/// Append a single byte to the code buffer. Wrapper exists for
-/// symmetry with [`emit_bytes`]; both funnel through `Vec::push`.
-/// A 64-bit register as a table-encoder operand.
+/// A register as a table-encoder operand.
 fn rw(r: Reg, width: u8) -> super::table::Opnd {
     super::table::Opnd::Reg { num: r.0, width }
 }
@@ -422,11 +364,6 @@ fn emit_bytes(code: &mut Vec<u8>, bs: &[u8]) {
     code.extend_from_slice(bs);
 }
 
-/// Append a little-endian i32.
-fn emit_i32(code: &mut Vec<u8>, v: i32) {
-    code.extend_from_slice(&v.to_le_bytes());
-}
-
 // ------------------------------------------------------------------
 // Instruction encoders.
 //
@@ -510,9 +447,7 @@ pub(crate) fn emit_pop_r(code: &mut CodeBuf, r: Reg) {
 
 /// `NOP`: `90`.
 pub(crate) fn emit_nop(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_byte(code, 0x90);
-    code.describe(at, || String::from("nop"));
+    super::table::encode_into(code, Mnem::Nop, None, &[]);
 }
 
 /// The `len`-byte no-op of [`crate::c5::asm::X86_NOPS`].
@@ -557,9 +492,7 @@ pub(crate) fn emit_mfence(code: &mut CodeBuf) {
 
 /// `RET`. The near-return form, no operand.
 pub(crate) fn emit_ret(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_byte(code, 0xC3);
-    code.describe(at, || String::from("retq"));
+    super::table::encode_into(code, Mnem::Ret, None, &[]);
 }
 
 /// `MOV r64, [base + disp]` -- 64-bit memory load.
@@ -712,11 +645,20 @@ pub(crate) const LEA_RIP32_LEN: usize = 7;
 /// `CALL rel32`. The 5-byte direct-call form. `rel32` is a signed
 /// 32-bit displacement from the byte *after* the instruction.
 pub(crate) fn emit_call_rel32(code: &mut CodeBuf, rel32: i32) {
+    emit_rel(code, Mnem::Call, false, rel32);
+}
+
+/// The direct branch `m` (`jmp`, `jcc`, `call`, `xbegin`) with displacement
+/// `rel`, in its rel8 form when `short`, else its rel32 one.
+pub(crate) fn emit_rel(code: &mut CodeBuf, m: Mnem, short: bool, rel: i32) {
     let at = code.len();
-    emit_byte(code, 0xE8);
-    emit_i32(code, rel32);
+    let op = super::table::rel_opcode(m, short).expect("a direct-branch form");
+    let (field, width) = (op.as_slice().len() as u8, if short { 1 } else { 4 });
+    code.extend_from_slice(op.as_slice());
+    code.extend_from_slice(&rel.to_le_bytes()[..usize::from(width)]);
     code.describe(at, || {
-        t::Text::with("callq ", t::Operand::PcRel { field: 1, width: 4 }, "")
+        let name = t::att_mnemonic(m, None, &[super::table::Opnd::Imm(0)]);
+        t::Text::with(&format!("{name} "), t::Operand::PcRel { field, width }, "")
     });
 }
 
@@ -743,9 +685,7 @@ pub(crate) fn emit_sub_rsp_probed(code: &mut CodeBuf, imm: u32) {
 
 /// `leave`: `mov rsp, rbp; pop rbp`.
 pub(crate) fn emit_leave(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_byte(code, 0xC9);
-    code.describe(at, || String::from("leave"));
+    super::table::encode_into(code, Mnem::Leave, None, &[]);
 }
 
 /// `ADD rsp, imm`, in the shortest form as [`emit_sub_rsp`].
@@ -1132,10 +1072,8 @@ pub(crate) fn emit_movapd_xmm_xmm(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// to seed the SysV variadic-ABI XMM-register count in AL just
 /// before a `printf`-style call.
 pub(crate) fn emit_mov_al_imm8(code: &mut CodeBuf, imm: u8) {
-    let at = code.len();
-    emit_byte(code, 0xB0);
-    emit_byte(code, imm);
-    code.describe(at, || format!("movb {}, %al", t::imm(imm.into())));
+    let ops = [rw(Reg::RAX, 1), super::table::Opnd::Imm(imm.into())];
+    super::table::encode_into(code, Mnem::Mov, Some(1), &ops);
 }
 
 /// `TEST AL, AL` -- set ZF from the low byte of rax. The System V
@@ -1143,11 +1081,7 @@ pub(crate) fn emit_mov_al_imm8(code: &mut CodeBuf, imm: u8) {
 /// callee's prologue tests it to skip the XMM save when the caller
 /// passed no floating-point arguments (`al == 0`).
 pub(crate) fn emit_test_al_al(code: &mut CodeBuf) {
-    let at = code.len();
-    // 84 /r -- TEST r/m8, r8 with both operands AL.
-    emit_byte(code, 0x84);
-    emit_byte(code, modrm(0b11, Reg::RAX.lo(), Reg::RAX.lo()));
-    code.describe(at, || String::from("testb %al, %al"));
+    emit_rr(code, Mnem::Test, 1, Reg::RAX, Reg::RAX);
 }
 
 /// The spellings of a scalar FP operation: SSE and VEX, single and double
@@ -1783,26 +1717,28 @@ impl Cc {
         })
     }
 
-    /// The `setcc` and `cmovcc` mnemonics of the condition.
-    pub(crate) fn mnem(self) -> (Mnem, Mnem) {
-        match self {
-            Cc::O => (Mnem::Seto, Mnem::Cmovo),
-            Cc::No => (Mnem::Setno, Mnem::Cmovno),
-            Cc::B => (Mnem::Setb, Mnem::Cmovb),
-            Cc::Ae => (Mnem::Setae, Mnem::Cmovae),
-            Cc::E => (Mnem::Sete, Mnem::Cmove),
-            Cc::Ne => (Mnem::Setne, Mnem::Cmovne),
-            Cc::Be => (Mnem::Setbe, Mnem::Cmovbe),
-            Cc::A => (Mnem::Seta, Mnem::Cmova),
-            Cc::S => (Mnem::Sets, Mnem::Cmovs),
-            Cc::Ns => (Mnem::Setns, Mnem::Cmovns),
-            Cc::P => (Mnem::Setp, Mnem::Cmovp),
-            Cc::Np => (Mnem::Setnp, Mnem::Cmovnp),
-            Cc::L => (Mnem::Setl, Mnem::Cmovl),
-            Cc::Ge => (Mnem::Setge, Mnem::Cmovge),
-            Cc::Le => (Mnem::Setle, Mnem::Cmovle),
-            Cc::G => (Mnem::Setg, Mnem::Cmovg),
-        }
+    /// The `setcc`, `cmovcc` and `jcc` mnemonics of the condition.
+    pub(crate) fn mnem(self) -> [Mnem; 3] {
+        use Mnem::*;
+        const BY_NIBBLE: [[Mnem; 3]; 16] = [
+            [Seto, Cmovo, Jo],
+            [Setno, Cmovno, Jno],
+            [Setb, Cmovb, Jb],
+            [Setae, Cmovae, Jae],
+            [Sete, Cmove, Je],
+            [Setne, Cmovne, Jne],
+            [Setbe, Cmovbe, Jbe],
+            [Seta, Cmova, Ja],
+            [Sets, Cmovs, Js],
+            [Setns, Cmovns, Jns],
+            [Setp, Cmovp, Jp],
+            [Setnp, Cmovnp, Jnp],
+            [Setl, Cmovl, Jl],
+            [Setge, Cmovge, Jge],
+            [Setle, Cmovle, Jle],
+            [Setg, Cmovg, Jg],
+        ];
+        BY_NIBBLE[self as usize]
     }
 }
 
@@ -1811,12 +1747,12 @@ impl Cc {
 /// expected to pre-zero the register (the emit path uses
 /// `xor r, r`).
 pub(crate) fn emit_setcc_r8(code: &mut CodeBuf, cc: Cc, dst: Reg) {
-    super::table::encode_into(code, cc.mnem().0, None, &[rw(dst, 1)]);
+    super::table::encode_into(code, cc.mnem()[0], None, &[rw(dst, 1)]);
 }
 
 /// `CMOVcc r64, r64`: `dst = src` when `cc` holds.
 pub(crate) fn emit_cmovcc_rr(code: &mut CodeBuf, cc: Cc, dst: Reg, src: Reg) {
-    emit_rr(code, cc.mnem().1, 8, dst, src);
+    emit_rr(code, cc.mnem()[1], 8, dst, src);
 }
 
 /// `MOVZX r64, byte ptr [base + disp]` -- load a byte zero-extended
@@ -1845,68 +1781,29 @@ pub(crate) fn emit_movzx_r_r8(code: &mut CodeBuf, dst: Reg, src: Reg) {
 //      rel32` is 6.
 
 /// `JMP rel32` -- unconditional branch, 5 bytes.
-pub(crate) fn emit_jmp_rel32(code: &mut crate::c5::codegen::ssa::code_buf::CodeBuf, rel32: i32) {
-    let at = code.len();
+pub(crate) fn emit_jmp_rel32(code: &mut CodeBuf, rel32: i32) {
     code.note_branch();
-    emit_byte(code, 0xE9);
-    emit_i32(code, rel32);
-    code.describe(at, || {
-        t::Text::with("jmp ", t::Operand::PcRel { field: 1, width: 4 }, "")
-    });
+    emit_rel(code, Mnem::Jmp, false, rel32);
 }
 
 /// `Jcc rel32` -- conditional branch, 6 bytes.
-pub(crate) fn emit_jcc_rel32(
-    code: &mut crate::c5::codegen::ssa::code_buf::CodeBuf,
-    cc: Cc,
-    rel32: i32,
-) {
-    let at = code.len();
+pub(crate) fn emit_jcc_rel32(code: &mut CodeBuf, cc: Cc, rel32: i32) {
     code.note_branch();
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x80 | (cc as u8));
-    emit_i32(code, rel32);
-    code.describe(at, || {
-        t::Text::with(
-            &format!("j{} ", t::cc(cc)),
-            t::Operand::PcRel { field: 2, width: 4 },
-            "",
-        )
-    });
+    emit_rel(code, cc.mnem()[2], false, rel32);
 }
 
 /// `Jmp rel8` -- short unconditional branch, 2 bytes. The target must
 /// be within -128..127 of the byte after the rel8 field; the caller
 /// (branch relaxation) guarantees the range.
-pub(crate) fn emit_jmp_rel8(code: &mut crate::c5::codegen::ssa::code_buf::CodeBuf, rel8: i8) {
-    let at = code.len();
+pub(crate) fn emit_jmp_rel8(code: &mut CodeBuf, rel8: i8) {
     code.note_branch();
-    emit_byte(code, 0xEB);
-    emit_byte(code, rel8 as u8);
-    code.describe(at, || {
-        t::Text::with("jmp ", t::Operand::PcRel { field: 1, width: 1 }, "")
-    });
+    emit_rel(code, Mnem::Jmp, true, rel8.into());
 }
 
-/// `Jcc rel8` -- short conditional branch, 2 bytes. The opcode is
-/// `0x70 | cc`, the one-byte-displacement form of the `0x0F 0x80 | cc`
-/// rel32 encoding.
-pub(crate) fn emit_jcc_rel8(
-    code: &mut crate::c5::codegen::ssa::code_buf::CodeBuf,
-    cc: Cc,
-    rel8: i8,
-) {
-    let at = code.len();
+/// `Jcc rel8` -- short conditional branch, 2 bytes.
+pub(crate) fn emit_jcc_rel8(code: &mut CodeBuf, cc: Cc, rel8: i8) {
     code.note_branch();
-    emit_byte(code, 0x70 | (cc as u8));
-    emit_byte(code, rel8 as u8);
-    code.describe(at, || {
-        t::Text::with(
-            &format!("j{} ", t::cc(cc)),
-            t::Operand::PcRel { field: 1, width: 1 },
-            "",
-        )
-    });
+    emit_rel(code, cc.mnem()[2], true, rel8.into());
 }
 
 /// `CALL r64`: an indirect call through a register.
@@ -1931,9 +1828,7 @@ pub(crate) fn emit_endbr64(code: &mut CodeBuf) {
 /// `-mharden-sls=`, so the bytes that follow are not an architectural
 /// successor the processor can speculate into.
 pub(crate) fn emit_int3(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_byte(code, 0xCC);
-    code.describe(at, || String::from("int3"));
+    super::table::encode_into(code, Mnem::Int3, None, &[]);
 }
 
 /// Symbol the return thunk carries under `-mfunction-return=thunk-extern`.
@@ -1972,17 +1867,11 @@ pub(crate) fn indirect_thunk_symbol(target: Reg) -> &'static str {
 /// for GOT calls on Linux x86_64; the writer patches `disp32` so
 /// the load points at the right `.got` slot.
 pub(crate) fn emit_call_qword_rip32(code: &mut CodeBuf, disp32: i32) {
-    let at = code.len();
-    emit_byte(code, 0xFF);
-    emit_byte(code, modrm(0b00, 2, 0b101));
-    emit_i32(code, disp32);
-    code.describe(at, || {
-        t::Text::with(
-            "callq *",
-            t::Operand::PcRel { field: 2, width: 4 },
-            "(%rip)",
-        )
-    });
+    let mem = super::table::Opnd::RipRel {
+        disp: disp32,
+        width: 8,
+    };
+    super::table::encode_into_disp32(code, Mnem::Call, None, &[mem]);
 }
 
 /// Byte length of [`emit_call_qword_rip32`]. Used by the writer to
@@ -2001,26 +1890,12 @@ pub(crate) const CALL_QWORD_RIP32_LEN: usize = 6;
 /// to the resolved IAT / GOT slot RVA, identical to how
 /// `emit_call_qword_rip32`'s site is patched.
 pub(crate) fn emit_jmp_qword_rip32(code: &mut CodeBuf, disp32: i32) {
-    let at = code.len();
-    emit_byte(code, 0xFF);
-    emit_byte(code, modrm(0b00, 4, 0b101));
-    emit_i32(code, disp32);
-    code.describe(at, || {
-        t::Text::with("jmpq *", t::Operand::PcRel { field: 2, width: 4 }, "(%rip)")
-    });
+    let mem = super::table::Opnd::RipRel {
+        disp: disp32,
+        width: 8,
+    };
+    super::table::encode_into_disp32(code, Mnem::Jmp, None, &[mem]);
 }
-
-// ------------------------------------------------------------------
-// ModR/M + SIB + displacement encoding for memory operands.
-//
-// Three special cases drive most of the complexity:
-//   * `r/m == 100` (rsp / r12) always means "SIB byte follows", so
-//     [rsp+disp] requires a SIB even with disp == 0.
-//   * `r/m == 101` (rbp / r13) at mod=00 means "RIP-relative", so
-//     [rbp+0] / [r13+0] must use mod=01 with disp8=0.
-//   * Otherwise mod is picked by displacement magnitude: 0 for
-//     mod=00, fits-in-i8 for mod=01, full 32-bit for mod=10.
-// ------------------------------------------------------------------
 
 /// `MOVSXD r64, r32` -- sign-extend a 32-bit register to 64 bits.
 /// Reg-to-reg form of [`emit_movsxd_r_mem`].
@@ -2136,61 +2011,23 @@ pub(crate) fn emit_lea_r_sib(code: &mut CodeBuf, dst: Reg, base: Reg, index: Reg
     );
 }
 
-/// `FLD tbyte [base+disp]` (DB /5) -- push the x87 80-bit extended
-/// value onto the x87 register stack.
-pub(crate) fn emit_fld_m80(code: &mut CodeBuf, base: Reg, disp: i32) {
+/// The x87 or MXCSR instruction `name` (`fldt`, `fstpl`, `fnstcw`,
+/// `stmxcsr`, ...) on `disp(base)`, in the form the assembler gives it.
+pub(crate) fn emit_fp_mem(code: &mut CodeBuf, name: &'static str, base: Reg, disp: i32) {
     let at = code.len();
-    if base.high() {
-        emit_byte(code, rex(false, false, false, true));
+    let mem = [vm(base, disp)];
+    match name {
+        "stmxcsr" => super::simd::encode_into(code, SMnem::Stmxcsr, &mem),
+        "ldmxcsr" => super::simd::encode_into(code, SMnem::Ldmxcsr, &mem),
+        _ => {
+            let (op, width) = super::x87::lookup(name).expect("an x87 mnemonic");
+            let mut bytes = Vec::new();
+            super::asm::encode_x87(&mut bytes, super::table::Mode::Bits64, 8, op, width, &mem)
+                .unwrap_or_else(|e| panic!("native emit: {e}"));
+            code.extend_from_slice(&bytes);
+        }
     }
-    emit_byte(code, 0xDB);
-    emit_modrm_mem(code, Reg(5), base, disp);
-    code.describe(at, || format!("fldt {}", t::mem_at(base.0, disp)));
-}
-
-/// `FSTP tbyte [base+disp]` (DB /7) -- pop st(0) into an 80-bit
-/// extended object, writing 10 bytes.
-pub(crate) fn emit_fstp_m80(code: &mut CodeBuf, base: Reg, disp: i32) {
-    let at = code.len();
-    if base.high() {
-        emit_byte(code, rex(false, false, false, true));
-    }
-    emit_byte(code, 0xDB);
-    emit_modrm_mem(code, Reg(7), base, disp);
-    code.describe(at, || format!("fstpt {}", t::mem_at(base.0, disp)));
-}
-
-/// `FLD qword [base+disp]` (DD /0) -- push a binary64 value, widened
-/// exactly to the x87 extended format.
-pub(crate) fn emit_fld_m64(code: &mut CodeBuf, base: Reg, disp: i32) {
-    let at = code.len();
-    if base.high() {
-        emit_byte(code, rex(false, false, false, true));
-    }
-    emit_byte(code, 0xDD);
-    emit_modrm_mem(code, Reg(0), base, disp);
-    code.describe(at, || format!("fldl {}", t::mem_at(base.0, disp)));
-}
-
-/// A control-state store or load `[base + disp]` with no register
-/// operand: `stmxcsr` (0F AE /3), `ldmxcsr` (0F AE /2), `fnstcw` (D9 /7)
-/// and `fldcw` (D9 /5).
-pub(crate) fn emit_fp_control(code: &mut CodeBuf, mnem: &'static str, base: Reg, disp: i32) {
-    let (opcode, ext): (&[u8], u8) = match mnem {
-        "stmxcsr" => (&[0x0F, 0xAE], 3),
-        "ldmxcsr" => (&[0x0F, 0xAE], 2),
-        "fnstcw" => (&[0xD9], 7),
-        _ => (&[0xD9], 5),
-    };
-    let at = code.len();
-    if base.high() {
-        emit_byte(code, rex(false, false, false, true));
-    }
-    for &b in opcode {
-        emit_byte(code, b);
-    }
-    emit_modrm_mem(code, Reg(ext), base, disp);
-    code.describe(at, || format!("{mnem} {}", t::mem_at(base.0, disp)));
+    code.describe(at, || format!("{name} {}", t::mem_at(base.0, disp)));
 }
 
 /// `movq %gs:disp, r` or, with `store`, `movq r, %gs:disp`.
@@ -2205,44 +2042,6 @@ pub(crate) fn emit_mov_gs(code: &mut CodeBuf, store: bool, r: Reg, disp: i32) {
         [rw(r, 8), mem]
     };
     super::table::encode_into(code, Mnem::Mov, Some(8), &ops);
-}
-
-/// `FSTP qword [base+disp]` (DD /3) -- pop st(0) rounded to binary64
-/// (round to nearest, ties to even; the conversion ignores the x87
-/// precision-control field).
-pub(crate) fn emit_fstp_m64(code: &mut CodeBuf, base: Reg, disp: i32) {
-    let at = code.len();
-    if base.high() {
-        emit_byte(code, rex(false, false, false, true));
-    }
-    emit_byte(code, 0xDD);
-    emit_modrm_mem(code, Reg(3), base, disp);
-    code.describe(at, || format!("fstpl {}", t::mem_at(base.0, disp)));
-}
-
-/// The ModRM, SIB and displacement of `[base + disp]`: the shortest
-/// displacement that holds `disp`, and a SIB byte only for an rsp / r12
-/// base.
-fn emit_modrm_mem(code: &mut Vec<u8>, reg: Reg, base: Reg, disp: i32) {
-    let needs_sib = base.lo() == 4; // rsp or r12
-    let bp_form = base.lo() == 5; // rbp or r13 -- mod=00 is RIP-rel, must use mod=01
-    let (mod_, want_disp8, want_disp32) = if disp == 0 && !bp_form {
-        (0b00, false, false)
-    } else if (-128..=127).contains(&disp) {
-        (0b01, true, false)
-    } else {
-        (0b10, false, true)
-    };
-    emit_byte(code, modrm(mod_, reg.lo(), base.lo()));
-    if needs_sib {
-        // scale=0, index=100 (none), base=base.lo()
-        emit_byte(code, sib(0, 4, base.lo()));
-    }
-    if want_disp8 {
-        emit_byte(code, disp as i8 as u8);
-    } else if want_disp32 {
-        emit_i32(code, disp);
-    }
 }
 
 // ------------------------------------------------------------------
@@ -2940,21 +2739,6 @@ mod tests {
     }
 
     #[test]
-    fn rex_w_only() {
-        assert_eq!(rex(true, false, false, false), 0x48);
-        assert_eq!(rex(false, false, false, false), 0x40);
-        assert_eq!(rex(true, true, true, true), 0x4F);
-    }
-
-    #[test]
-    fn modrm_register_form() {
-        // mod=11 reg=rax(0) rm=rdi(7) -> 11_000_111 = 0xC7
-        assert_eq!(modrm(0b11, 0, 7), 0xC7);
-        // mod=11 reg=rdi(7) rm=rax(0) -> 11_111_000 = 0xF8
-        assert_eq!(modrm(0b11, 7, 0), 0xF8);
-    }
-
-    #[test]
     fn mov_rdi_rax() {
         // mov rdi, rax  ->  48 89 C7
         assert_eq!(
@@ -3435,6 +3219,64 @@ mod tests {
         assert_eq!(
             assemble(|c| emit_lea_r_rip32(c, Reg::R8, 0x10)),
             [0x4C, 0x8D, 0x05, 0x10, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn x87_mxcsr_branch_and_bare_forms_take_the_assemblers_encoding() {
+        let fp = |name, base, disp| assemble(|c| emit_fp_mem(c, name, base, disp));
+        assert_eq!(fp("fldt", Reg::RCX, 16), [0xDB, 0x69, 0x10]);
+        assert_eq!(fp("fstpt", Reg::R13, 0), [0x41, 0xDB, 0x7D, 0x00]);
+        assert_eq!(fp("fldl", Reg::RSP, 8), [0xDD, 0x44, 0x24, 0x08]);
+        assert_eq!(fp("fstpl", Reg::RSP, 0), [0xDD, 0x1C, 0x24]);
+        assert_eq!(fp("fnstcw", Reg::RAX, 244), [0xD9, 0xB8, 0xF4, 0, 0, 0]);
+        assert_eq!(fp("fldcw", Reg::RDX, 244), [0xD9, 0xAA, 0xF4, 0, 0, 0]);
+        assert_eq!(
+            fp("stmxcsr", Reg::R12, 240),
+            [0x41, 0x0F, 0xAE, 0x9C, 0x24, 0xF0, 0, 0, 0]
+        );
+        assert_eq!(
+            fp("ldmxcsr", Reg::RDX, 240),
+            [0x0F, 0xAE, 0x92, 0xF0, 0, 0, 0]
+        );
+        assert_eq!(assemble(|c| emit_jcc_rel8(c, Cc::L, -2)), [0x7C, 0xFE]);
+        assert_eq!(
+            assemble(|c| emit_jcc_rel32(c, Cc::A, 0x100)),
+            [0x0F, 0x87, 0, 1, 0, 0]
+        );
+        assert_eq!(assemble(|c| emit_jmp_rel8(c, 5)), [0xEB, 0x05]);
+        assert_eq!(
+            assemble(|c| emit_jmp_rel32(c, -5)),
+            [0xE9, 0xFB, 0xFF, 0xFF, 0xFF]
+        );
+        assert_eq!(
+            assemble(|c| emit_call_rel32(c, 0x10)),
+            [0xE8, 0x10, 0, 0, 0]
+        );
+        assert_eq!(
+            assemble(|c| emit_call_qword_rip32(c, 8)),
+            [0xFF, 0x15, 8, 0, 0, 0]
+        );
+        assert_eq!(
+            assemble(|c| emit_jmp_qword_rip32(c, 8)),
+            [0xFF, 0x25, 8, 0, 0, 0]
+        );
+        assert_eq!(assemble(emit_test_al_al), [0x84, 0xC0]);
+        assert_eq!(assemble(|c| emit_mov_al_imm8(c, 3)), [0xB0, 0x03]);
+        let bare = [
+            emit_ret, emit_leave, emit_int3, emit_nop, emit_cqo, emit_cdq,
+        ];
+        let bytes: Vec<Vec<u8>> = bare.iter().map(|f| assemble(f)).collect();
+        assert_eq!(
+            bytes,
+            [
+                &[0xC3][..],
+                &[0xC9],
+                &[0xCC],
+                &[0x90],
+                &[0x48, 0x99],
+                &[0x99]
+            ]
         );
     }
 

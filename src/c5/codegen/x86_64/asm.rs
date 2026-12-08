@@ -3230,6 +3230,53 @@ pub(crate) fn encode_in(
     Ok(())
 }
 
+/// Encode x87 `op` at `width` on `ops`, in AT&T order.
+pub(crate) fn encode_x87(
+    code: &mut Vec<u8>,
+    mode: super::table::Mode,
+    addr: u8,
+    op: &super::x87::X87,
+    width: Option<u8>,
+    ops: &[Concrete],
+) -> Result<(), String> {
+    use super::x87::{Encoding, Operand};
+    let mut operands = Vec::with_capacity(ops.len());
+    for o in ops {
+        operands.push(match *o {
+            Concrete::Reg { reg, .. } if (ST_BASE..ST_BASE + 8).contains(&reg) => {
+                Operand::St(reg - ST_BASE)
+            }
+            Concrete::Reg {
+                reg: 0,
+                size: AsmRegSize::Word,
+            } => Operand::Ax,
+            _ if MemRm::of(o).is_some() => Operand::Memory,
+            _ => {
+                return Err(format!(
+                    "inline asm: `{}` does not take these operands",
+                    op.name
+                ));
+            }
+        });
+    }
+    match super::x87::encode(op, width, &operands)? {
+        Encoding::Bytes(bytes) => code.extend_from_slice(&bytes),
+        Encoding::Memory(opcode, reg) => {
+            let mr = ops.iter().find_map(MemRm::of).expect("a memory operand");
+            // A `wait` ahead of the opcode is an instruction of its
+            // own; REX belongs to the opcode.
+            let (wait, opcode) = opcode.split_at(opcode.len() - 1);
+            code.extend_from_slice(wait);
+            if mr.rex_x() || mr.rex_b() {
+                code.push(rex(false, false, mr.rex_x(), mr.rex_b()));
+            }
+            code.push(opcode[0]);
+            mr.emit(code, mode, addr, reg)?;
+        }
+    }
+    Ok(())
+}
+
 /// The forms the catalog does not carry: the double-precision shifts, the
 /// port I/O and privileged prefix forms, the MMX and control / debug / segment
 /// register moves, and the interrupt / stack ops.
@@ -3280,44 +3327,7 @@ fn encode_bespoke(
         Mnemonic::Crc32 => Err(String::from(
             "inline asm: `crc32` not routed through the catalog",
         )),
-        Mnemonic::X87 { op, width } => {
-            use super::x87::{Encoding, Operand};
-            let mut operands = Vec::with_capacity(ops.len());
-            for o in ops {
-                operands.push(match *o {
-                    Concrete::Reg { reg, .. } if (ST_BASE..ST_BASE + 8).contains(&reg) => {
-                        Operand::St(reg - ST_BASE)
-                    }
-                    Concrete::Reg {
-                        reg: 0,
-                        size: AsmRegSize::Word,
-                    } => Operand::Ax,
-                    _ if MemRm::of(o).is_some() => Operand::Memory,
-                    _ => {
-                        return Err(format!(
-                            "inline asm: `{}` does not take these operands",
-                            op.name
-                        ));
-                    }
-                });
-            }
-            match super::x87::encode(op, width, &operands)? {
-                Encoding::Bytes(bytes) => code.extend_from_slice(&bytes),
-                Encoding::Memory(opcode, reg) => {
-                    let mr = ops.iter().find_map(MemRm::of).expect("a memory operand");
-                    // A `wait` ahead of the opcode is an instruction of its
-                    // own; REX belongs to the opcode.
-                    let (wait, opcode) = opcode.split_at(opcode.len() - 1);
-                    code.extend_from_slice(wait);
-                    if mr.rex_x() || mr.rex_b() {
-                        code.push(rex(false, false, mr.rex_x(), mr.rex_b()));
-                    }
-                    code.push(opcode[0]);
-                    mr.emit(code, mode, addr, reg)?;
-                }
-            }
-            Ok(())
-        }
+        Mnemonic::X87 { op, width } => encode_x87(code, mode, addr, op, width, ops),
         Mnemonic::StringOp { opcode, opw, quad } => {
             // The size letter fixes the operand width; unsuffixed, the
             // accumulator operand does, else `l`.

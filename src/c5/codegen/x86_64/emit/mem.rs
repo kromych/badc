@@ -384,9 +384,9 @@ fn emit_load_fp_mem(
         if let Some(p) = seg {
             emit_seg(code, p);
         }
-        super::encode::emit_fld_m80(code, base, disp);
+        super::encode::emit_fp_mem(code, "fldt", base, disp);
         let round_trip = x87_round_trip(code, frame);
-        super::encode::emit_fstp_m64(code, Reg::RSP, round_trip);
+        super::encode::emit_fp_mem(code, "fstpl", Reg::RSP, round_trip);
         emit_movsd_xmm_mem(code, dd, Reg::RSP, round_trip);
         x87_round_trip_end(code, frame);
         fp_spill_dst_to_slot(code, dst, dd, frame);
@@ -480,12 +480,12 @@ fn emit_store_fp_mem(
         // The round trip rides the red zone.
         let round_trip = x87_round_trip(code, frame);
         emit_movsd_mem_xmm(code, Reg::RSP, round_trip, dn);
-        super::encode::emit_fld_m64(code, Reg::RSP, round_trip);
+        super::encode::emit_fp_mem(code, "fldl", Reg::RSP, round_trip);
         x87_round_trip_end(code, frame);
         if let Some(p) = seg {
             emit_seg(code, p);
         }
-        super::encode::emit_fstp_m80(code, base, disp);
+        super::encode::emit_fp_mem(code, "fstpt", base, disp);
         mirror_fp_dst(code, dst, dn, frame);
         return Ok(());
     }

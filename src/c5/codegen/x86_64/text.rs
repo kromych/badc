@@ -5,7 +5,6 @@
 use alloc::format;
 use alloc::string::String;
 
-use super::encode::Cc;
 use super::table::{Mnem, Opnd};
 pub(crate) use crate::c5::codegen::listing::{Operand, Text};
 
@@ -74,28 +73,6 @@ pub(crate) fn suffix(width: u8) -> char {
         4 => 'l',
         2 => 'w',
         _ => 'b',
-    }
-}
-
-/// The condition-code part of a `jcc` / `setcc` / `cmovcc` mnemonic.
-pub(crate) fn cc(cc: Cc) -> &'static str {
-    match cc {
-        Cc::O => "o",
-        Cc::No => "no",
-        Cc::B => "b",
-        Cc::Ae => "ae",
-        Cc::E => "e",
-        Cc::Ne => "ne",
-        Cc::Be => "be",
-        Cc::A => "a",
-        Cc::S => "s",
-        Cc::Ns => "ns",
-        Cc::P => "p",
-        Cc::Np => "np",
-        Cc::L => "l",
-        Cc::Ge => "ge",
-        Cc::Le => "le",
-        Cc::G => "g",
     }
 }
 
@@ -351,17 +328,16 @@ fn opnd(o: Opnd, slot: Option<Slot>) -> (String, Option<String>) {
     }
 }
 
-/// The text of catalog instruction `mnem` with Intel-order operands `ops`,
-/// `width` its operation width, and `slot` the field the operand slot names.
-pub(crate) fn catalog(mnem: Mnem, width: Option<u8>, ops: &[Opnd], slot: Option<Slot>) -> Text {
-    let name = mnem.name();
+/// The AT&T mnemonic of catalog instruction `mnem` with Intel-order operands
+/// `ops` and operation width `width`: its size suffix where AT&T takes one.
+pub(crate) fn att_mnemonic(mnem: Mnem, width: Option<u8>, ops: &[Opnd]) -> String {
     let reg_width = |o: &Opnd| match *o {
         Opnd::Reg { width, .. } => Some(width),
         Opnd::HighByteReg(_) => Some(1),
         _ => None,
     };
     let opw = width.or_else(|| ops.iter().find_map(reg_width));
-    let canon = canonical(name);
+    let canon = canonical(mnem.name());
     let name = canon.as_str();
     let mut mnemonic = String::from(name);
     match name {
@@ -389,6 +365,15 @@ pub(crate) fn catalog(mnem: Mnem, width: Option<u8>, ops: &[Opnd], slot: Option<
             }
         }
     }
+    mnemonic
+}
+
+/// The text of catalog instruction `mnem` with Intel-order operands `ops`,
+/// `width` its operation width, and `slot` the field the operand slot names.
+pub(crate) fn catalog(mnem: Mnem, width: Option<u8>, ops: &[Opnd], slot: Option<Slot>) -> Text {
+    let mnemonic = att_mnemonic(mnem, width, ops);
+    let canon = canonical(mnem.name());
+    let name = canon.as_str();
     // A shift or rotate by one is the `D1` form, whose count is implied.
     let shift_by_one = matches!(
         name,

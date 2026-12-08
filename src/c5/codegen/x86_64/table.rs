@@ -125,6 +125,18 @@ pub(crate) enum Map {
     Op0F3A,
 }
 
+impl Map {
+    /// The escape bytes that select the map ahead of the opcode.
+    fn escape(self) -> &'static [u8] {
+        match self {
+            Map::Legacy => &[],
+            Map::Op0F => &[0x0F],
+            Map::Op0F38 => &[0x0F, 0x38],
+            Map::Op0F3A => &[0x0F, 0x3A],
+        }
+    }
+}
+
 /// REX.W policy for a form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RexW {
@@ -366,6 +378,18 @@ fn eff_w(w: W, rexw: RexW, mode: Mode) -> W {
 /// The operand width of a [`RexW::ModeWidth`] form in `mode`.
 fn mode_width(mode: Mode) -> u8 {
     if mode == Mode::Bits64 { 8 } else { 4 }
+}
+
+/// The map escape and opcode of `m`'s direct-branch form (`jmp`, `jcc`,
+/// `call`, `xbegin`) with an 8-bit displacement when `short`, else the
+/// mode-width one; a size prefix is the caller's. `None` when `m` has no
+/// such form.
+pub(crate) fn rel_opcode(m: Mnem, short: bool) -> Option<InsnBuf> {
+    let f = forms_of(m).find(|f| matches!(f.ops, [OpPat::Rel(sz)] if (*sz == 1) == short))?;
+    let mut b = InsnBuf::new();
+    b.extend_from_slice(f.map.escape());
+    b.extend_from_slice(f.opcode);
+    Some(b)
 }
 
 /// The catalog's and the supplement's forms of `mnem`.
@@ -1879,13 +1903,7 @@ fn encode_form(
         code.push(rex(w, reg_hi, index_hi, rm_hi));
     }
 
-    // Opcode map + opcode bytes.
-    match f.map {
-        Map::Legacy => {}
-        Map::Op0F => code.push(0x0F),
-        Map::Op0F38 => code.extend_from_slice(&[0x0F, 0x38]),
-        Map::Op0F3A => code.extend_from_slice(&[0x0F, 0x3A]),
-    }
+    code.extend_from_slice(f.map.escape());
     let (last, head) = f.opcode.split_last().expect("form opcode non-empty");
     code.extend_from_slice(head);
     if f.plus_r {

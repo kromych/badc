@@ -552,7 +552,7 @@ fn store_agg_return(
         // temp at storage its neighbors share.
         let width = desc.size.saturating_sub(off).min(8);
         if class == super::abi_classify::RegClass::X87 {
-            super::encode::emit_fstp_m80(code, base, disp);
+            super::encode::emit_fp_mem(code, "fstpt", base, disp);
         } else if class == super::abi_classify::RegClass::Integer {
             let r = int_ret[int_i];
             int_i += 1;

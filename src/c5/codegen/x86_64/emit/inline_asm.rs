@@ -821,18 +821,12 @@ impl SectionInsn<'_> {
         let Some(target) = target else {
             return Ok(None);
         };
+        use super::table::Mnem;
         let mut item = match cc {
-            Some(cc) => self.rel_branch(
-                &[0x0F, 0x80 | (cc as u8)],
-                AsmRelocKind::JumpRel,
-                Some(0x70 | (cc as u8)),
-                target,
-            ),
-            None if is_call => self.rel_branch(&[0xE8], AsmRelocKind::Data, None, target),
-            None if is_xbegin => {
-                self.rel_branch(&[0xC7, 0xF8], AsmRelocKind::JumpRel, None, target)
-            }
-            None => self.rel_branch(&[0xE9], AsmRelocKind::JumpRel, Some(0xEB), target),
+            Some(cc) => self.rel_branch(cc.mnem()[2], AsmRelocKind::JumpRel, target),
+            None if is_call => self.rel_branch(Mnem::Call, AsmRelocKind::Data, target),
+            None if is_xbegin => self.rel_branch(Mnem::Xbegin, AsmRelocKind::JumpRel, target),
+            None => self.rel_branch(Mnem::Jmp, AsmRelocKind::JumpRel, target),
         };
         if let crate::c5::asm::AsmSectionItem::CodeBytes { relocs, short, .. } = &mut item
             && plt
@@ -853,14 +847,13 @@ impl SectionInsn<'_> {
         Ok(Some(item))
     }
 
-    /// A direct branch in the mode-width rel form with a relocation to
-    /// `target`; `short_op` is the rel8 opcode the section relaxation may
-    /// substitute, when the form has one.
+    /// The direct branch `m` in its mode-width rel form with a relocation to
+    /// `target`, and its rel8 form, when it has one, for the section
+    /// relaxation to substitute.
     fn rel_branch(
         &self,
-        opcode: &[u8],
+        m: super::table::Mnem,
         kind: crate::c5::asm::AsmRelocKind,
-        short_op: Option<u8>,
         target: crate::c5::asm::AsmSectionTarget,
     ) -> crate::c5::asm::AsmSectionItem {
         use crate::c5::asm::{AsmSectionItem, AsmSectionReloc};
@@ -869,7 +862,8 @@ impl SectionInsn<'_> {
         if prefixed {
             bytes.push(0x66);
         }
-        bytes.extend_from_slice(opcode);
+        let opcode = super::table::rel_opcode(m, false).expect("a direct-branch form");
+        bytes.extend_from_slice(opcode.as_slice());
         let offset = bytes.len() as u32;
         bytes.resize(bytes.len() + rel as usize, 0);
         let reloc = AsmSectionReloc {
@@ -883,9 +877,9 @@ impl SectionInsn<'_> {
             target,
             addend: -(rel as i64),
         };
-        let short = short_op
+        let short = super::table::rel_opcode(m, true)
             .filter(|_| !prefixed && !self.insn.disp32)
-            .map(|op| short_branch_form(op, &reloc.target));
+            .map(|op| short_branch_form(op.as_slice()[0], &reloc.target));
         AsmSectionItem::CodeBytes {
             bytes,
             relocs: alloc::vec![reloc],
@@ -3132,7 +3126,9 @@ impl AsmPass<'_> {
             // shorter form, and so is `xbegin` naming its abort handler.
             if matches!(insn.mnemonic, Mnemonic::Table("call" | "callq" | "xbegin")) {
                 match insn.mnemonic {
-                    Mnemonic::Table("xbegin") => push_rel32_form(code, &[0xC7, 0xF8], "xbegin "),
+                    Mnemonic::Table("xbegin") => {
+                        super::encode::emit_rel(code, super::table::Mnem::Xbegin, false, 0)
+                    }
                     _ => push_rel32(code, true),
                 }
                 match self.weak_target_name(num) {
@@ -4335,27 +4331,18 @@ struct GotoExits {
     exit_start: usize,
 }
 
-/// A `jmp` / `jcc` in the rel32 form with a zero displacement.
-/// A template's `call` (E8) or `jmp` (E9) with a zero rel32 a fixup or a
-/// relocation fills; the template's own branches are not the lowering's.
+/// A template's `call` or `jmp` with a zero rel32 a fixup or a relocation
+/// fills; the template's own branches are not the lowering's.
 fn push_rel32(code: &mut CodeBuf, is_call: bool) {
-    match is_call {
-        true => push_rel32_form(code, &[0xE8], "callq "),
-        false => push_rel32_form(code, &[0xE9], "jmp "),
-    }
+    let m = if is_call {
+        super::table::Mnem::Call
+    } else {
+        super::table::Mnem::Jmp
+    };
+    super::encode::emit_rel(code, m, false, 0);
 }
 
-/// `opcode` and a zero rel32 a fixup or a relocation fills.
-fn push_rel32_form(code: &mut CodeBuf, opcode: &[u8], name: &'static str) {
-    let at = code.len();
-    code.extend_from_slice(opcode);
-    code.extend_from_slice(&[0u8; 4]);
-    let field = opcode.len() as u8;
-    code.describe(at, || {
-        t::Text::with(name, t::Operand::PcRel { field, width: 4 }, "")
-    });
-}
-
+/// A `jmp` / `jcc` in the rel32 form with a zero displacement.
 fn emit_rel32_branch(code: &mut CodeBuf, cc: Option<Cc>) {
     match cc {
         Some(cc) => super::encode::emit_jcc_rel32(code, cc, 0),

@@ -3389,8 +3389,8 @@ fn emit_coro_init(
     }
     // A new context starts with the creator's floating-point control state,
     // and on Win64 with its workspace as the stack the TEB describes.
-    super::encode::emit_fp_control(code, "stmxcsr", t1, 240);
-    super::encode::emit_fp_control(code, "fnstcw", t1, 244);
+    super::encode::emit_fp_mem(code, "stmxcsr", t1, 240);
+    super::encode::emit_fp_mem(code, "fnstcw", t1, 244);
     if abi.teb_stack_bounds() {
         let Some(work_r) = materialize_int(code, place_of(alloc, args[2]), S0, frame) else {
             return fail("CoroInit: workspace not int reg / spill");
@@ -3464,8 +3464,8 @@ fn emit_coro_switch(
     for &(r, off) in &gprs {
         emit_mov_mem_r(code, t0, off, r);
     }
-    super::encode::emit_fp_control(code, "stmxcsr", t0, 240);
-    super::encode::emit_fp_control(code, "fnstcw", t0, 244);
+    super::encode::emit_fp_mem(code, "stmxcsr", t0, 240);
+    super::encode::emit_fp_mem(code, "fnstcw", t0, 244);
     if is_win64 {
         emit_mov_mem_r(code, t0, 64, Reg::RDI);
         emit_mov_mem_r(code, t0, 72, Reg::RSI);
@@ -3488,8 +3488,8 @@ fn emit_coro_switch(
     for &(r, off) in &gprs {
         emit_mov_r_mem(code, r, t1, off);
     }
-    super::encode::emit_fp_control(code, "ldmxcsr", t1, 240);
-    super::encode::emit_fp_control(code, "fldcw", t1, 244);
+    super::encode::emit_fp_mem(code, "ldmxcsr", t1, 240);
+    super::encode::emit_fp_mem(code, "fldcw", t1, 244);
     if is_win64 {
         emit_mov_r_mem(code, Reg::RDI, t1, 64);
         emit_mov_r_mem(code, Reg::RSI, t1, 72);

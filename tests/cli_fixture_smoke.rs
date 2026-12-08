@@ -2140,12 +2140,10 @@ fn jit_keeps_literals_and_const_objects_read_only() {
 #[test]
 fn jit_runs_main_on_the_initial_thread() {
     let badc = env!("CARGO_BIN_EXE_badc");
-    let mut fixtures = vec![
-        "pthread_once_keys.c",
-        "pthread_lifecycle.c",
-        "pthread_rwlock_spin_barrier_and_attributes.c",
-    ];
+    let mut fixtures = vec!["pthread_once_keys.c", "pthread_lifecycle.c"];
+    // Windows has no `pthread_rwlock_t` and no `vfork`.
     if !cfg!(windows) {
+        fixtures.push("pthread_rwlock_spin_barrier_and_attributes.c");
         fixtures.push("vfork_shared_stack_slot_reuse.c");
     }
     for name in fixtures {

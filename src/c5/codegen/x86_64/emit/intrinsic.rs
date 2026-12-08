@@ -831,19 +831,6 @@ pub(super) fn emit_intrinsic(
         // Vol.3 8.2.3), so the weaker thread fences and the signal fence
         // need no instruction; the intrinsic is the compiler barrier.
         I::AtomicAcquireFence | I::AtomicReleaseFence | I::AtomicSignalFence => Ok(()),
-        I::X87StoreControlWord
-        | I::X87LoadControlWord
-        | I::X86FxSave
-        | I::X86FxRestore
-        | I::X86Sgdt
-        | I::X86Sidt
-        | I::X86Sldt
-        | I::X86Str
-        | I::X86Lgdt
-        | I::X86Lidt
-        | I::X86Lldt
-        | I::X86Clflush => emit_mem_operand_insn(code, intrinsic, args, alloc, frame),
-        I::Divq128 => emit_divq128(code, args, alloc, frame),
         I::Sqrt
         | I::Sqrtf
         | I::Fabs
@@ -944,7 +931,6 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         I::Alloca | I::AllocaSave | I::AllocaRestore | I::CoroInit | I::CoroSwitch => true,
         // A pool register is borrowed around a push / pop.
         I::VaCopy => abi.sysv_host_variadic(),
-        I::Divq128 => true,
         I::VaArg
         | I::VaEnd
         | I::Trap
@@ -953,18 +939,6 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::AtomicAcquireFence
         | I::AtomicReleaseFence
         | I::AtomicSignalFence
-        | I::X87StoreControlWord
-        | I::X87LoadControlWord
-        | I::X86FxSave
-        | I::X86FxRestore
-        | I::X86Sgdt
-        | I::X86Sidt
-        | I::X86Sldt
-        | I::X86Str
-        | I::X86Lgdt
-        | I::X86Lidt
-        | I::X86Lldt
-        | I::X86Clflush
         | I::Sqrt
         | I::Sqrtf
         | I::Fabs
@@ -1296,152 +1270,6 @@ fn emit_alloca_restore(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, fra
         return fail("AllocaRestore: arg not int reg / spill / fp");
     };
     emit_mov_rr(code, Reg::RSP, v);
-    Ok(())
-}
-
-/// The single-memory-operand x87 / system forms: the operand address is
-/// forced into scratch 0, addressed `[s0]`. Opcode and ModRM.reg per form:
-///   fnstcw/fldcw = D9 /7,/5 ; fxsave/fxrstor = 0F AE /0,/1 ;
-///   sgdt/sidt = 0F 01 /0,/1 ; lgdt/lidt = 0F 01 /2,/3 ;
-///   sldt/str  = 0F 00 /0,/1 ; lldt = 0F 00 /2 ; clflush = 0F AE /7.
-fn emit_mem_operand_insn(
-    code: &mut CodeBuf,
-    intrinsic: crate::c5::op::Intrinsic,
-    args: &[u32],
-    alloc: &Allocation,
-    frame: Frame,
-) -> Emit {
-    let s0 = scratch(code, S0);
-    if args.len() != 1 {
-        return fail("single-memory-operand intrinsic expects 1 arg");
-    }
-    let place = arg_place(
-        alloc,
-        args,
-        0,
-        "single-memory-operand intrinsic: arg place missing",
-    )?;
-    let Some(addr) = materialize_int(code, place, S0, frame) else {
-        return fail("single-memory-operand intrinsic: arg not an int register");
-    };
-    if addr.0 != s0.0 {
-        super::encode::emit_mov_rr(code, s0, addr);
-    }
-    let Some((name, size)) = mem_operand_form(intrinsic as i64) else {
-        return fail("single-memory-operand intrinsic: not a memory-operand form");
-    };
-    let mem = super::asm::Concrete::Mem {
-        base: s0.0,
-        index: None,
-        scale: 1,
-        disp: 0,
-        size,
-    };
-    let m = super::asm::mnemonic_by_name(name).unwrap_or(super::asm::Mnemonic::Table(name));
-    encode_named(code, name, false, m, &[mem]).or_else(fail)
-}
-
-/// The mnemonic and operand size of a single-memory-operand form; the
-/// descriptor-table selectors are words in memory.
-pub(super) fn mem_operand_form(kind: i64) -> Option<(&'static str, crate::c5::ir::AsmRegSize)> {
-    use crate::c5::ir::AsmRegSize::{Quad, Word};
-    use crate::c5::op::Intrinsic as I;
-    Some(match I::from_i64(kind)? {
-        I::X87StoreControlWord => ("fnstcw", Quad),
-        I::X87LoadControlWord => ("fldcw", Quad),
-        I::X86FxSave => ("fxsave", Quad),
-        I::X86FxRestore => ("fxrstor", Quad),
-        I::X86Sgdt => ("sgdt", Quad),
-        I::X86Sidt => ("sidt", Quad),
-        I::X86Lgdt => ("lgdt", Quad),
-        I::X86Lidt => ("lidt", Quad),
-        I::X86Sldt => ("sldt", Word),
-        I::X86Str => ("str", Word),
-        I::X86Lldt => ("lldt", Word),
-        I::X86Clflush => ("clflush", Quad),
-        _ => return None,
-    })
-}
-
-/// A single-memory-operand form whose object is the static object at data
-/// offset `off`: `disp32(%rip)`, recorded as an [`AddrPart::Disp32`] data
-/// fixup.
-pub(super) fn emit_mem_operand_insn_rip(
-    code: &mut CodeBuf,
-    data_fixups: &mut Vec<crate::c5::codegen::DataFixup>,
-    kind: i64,
-    off: i64,
-) -> Emit {
-    let Some((name, size)) = mem_operand_form(kind) else {
-        return fail("single-memory-operand intrinsic: not a memory-operand form");
-    };
-    let m = super::asm::mnemonic_by_name(name).unwrap_or(super::asm::Mnemonic::Table(name));
-    let mem = super::asm::Concrete::RipRel { disp: 0, size };
-    encode_named(code, name, false, m, &[mem]).or_else(fail)?;
-    data_fixups.push(crate::c5::codegen::DataFixup {
-        instr_offset: code.len() - 4,
-        data_offset: off as u64,
-        addend: 0,
-        part: crate::c5::codegen::AddrPart::Disp32,
-    });
-    Ok(())
-}
-
-/// Unsigned 128/64 division (`udiv_qrnnd`): `div` reads rdx:rax = n1:n0
-/// and leaves the quotient in rax and the remainder in rdx. args:
-/// `[q_addr, rem_addr, n0, n1, d]`. rax / rdx are preserved and the output
-/// addresses pushed (remainder popped first); each operand is read through
-/// the rsp shift the pushes produced.
-fn emit_divq128(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, frame: Frame) -> Emit {
-    const RAX: Reg = Reg(0);
-    const RDX: Reg = Reg(2);
-    if args.len() != 5 {
-        return fail("divq: wrong operand count");
-    }
-    let (s0, s1) = (scratch(code, S0), scratch(code, S1));
-    // Force args[idx] into `scratch`; `pushed` counts the 8-byte pushes
-    // emitted so far.
-    let materialize_at =
-        |code: &mut CodeBuf, idx: usize, scratch: Reg, pushed: u32| -> Option<Reg> {
-            let place = alloc.places.get(args[idx] as usize).copied()?;
-            let r = materialize_int_shifted(code, place, scratch, frame, 8 * pushed)?;
-            if r.0 != scratch.0 {
-                super::encode::emit_mov_rr(code, scratch, r);
-            }
-            Some(scratch)
-        };
-    super::encode::emit_push_r(code, RAX);
-    super::encode::emit_push_r(code, RDX);
-    if materialize_at(code, 0, s0, 2).is_none() {
-        return fail("divq: quotient output not an address");
-    }
-    super::encode::emit_push_r(code, s0);
-    if materialize_at(code, 1, s0, 3).is_none() {
-        return fail("divq: remainder output not an address");
-    }
-    super::encode::emit_push_r(code, s0);
-    // Divisor -> scratch 0, dividend high -> scratch 1, then rax last so an
-    // input the allocator placed in rax / rdx is read first.
-    if materialize_at(code, 4, s0, 4).is_none() {
-        return fail("divq: divisor operand missing");
-    }
-    if materialize_at(code, 3, s1, 4).is_none() {
-        return fail("divq: dividend-high operand missing");
-    }
-    if materialize_at(code, 2, RAX, 4).is_none() {
-        return fail("divq: dividend-low operand missing");
-    }
-    super::encode::emit_mov_rr(code, RDX, s1);
-    // div s0 (REX.W, REX.B for r8-r15; F7 /6).
-    let at = code.len();
-    code.extend_from_slice(&[0x48 | (s0.0 >> 3), 0xF7, 0xF0 | (s0.0 & 7)]);
-    code.describe(at, || alloc::format!("divq {}", t::gpr(s0.0, 8)));
-    super::encode::emit_pop_r(code, s1);
-    super::encode::emit_mov_mem_r(code, s1, 0, RDX);
-    super::encode::emit_pop_r(code, s1);
-    super::encode::emit_mov_mem_r(code, s1, 0, RAX);
-    super::encode::emit_pop_r(code, RDX);
-    super::encode::emit_pop_r(code, RAX);
     Ok(())
 }
 

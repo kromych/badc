@@ -540,16 +540,6 @@ pub(super) fn emit_inst(
             out.fp_literals.push(literal);
             Ok(())
         }
-        // The object of a memory-operand form at a static address is
-        // `sym(%rip)`, as a template's `m` operand of a static object is.
-        Inst::Intrinsic { kind, args }
-            if args.len() == 1
-                && super::intrinsic::mem_operand_form(*kind).is_some()
-                && let Some(Inst::ImmData(off)) =
-                    super::mem::abs_base_data(func, args[0]).map(|d| &func.insts[d as usize]) =>
-        {
-            super::intrinsic::emit_mem_operand_insn_rip(code, data_fixups, *kind, *off)
-        }
         Inst::Intrinsic { kind, args } => {
             emit_intrinsic(code, *kind, args, dst, v, func, alloc, frame, abi)
         }

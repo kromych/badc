@@ -26,26 +26,25 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x18, %rsp
-               	leaq	0x8(%rsp), %rax
-               	movq	%rax, %r10
-               	fnstcw	(%r10)
-               	movzwq	0x8(%rsp), %rsi
-               	movw	%si, 0x8(%rsp)
-               	leaq	0x8(%rsp), %rax
-               	movq	%rax, %r10
-               	fldcw	(%r10)
-               	leaq	0x8(%rsp), %rax
-               	movq	%rax, %r10
-               	fnstcw	(%r10)
-               	movzwq	0x8(%rsp), %rdx
+               	pushq	%rbp
+               	movq	%rsp, %rbp
+               	subq	$0x10, %rsp
+               	leaq	-0x8(%rbp), %rax
+               	fnstcw	(%rax)
+               	movzwq	-0x8(%rbp), %rsi
+               	movw	%si, -0x8(%rbp)
+               	leaq	-0x8(%rbp), %rax
+               	fldcw	(%rax)
+               	leaq	-0x8(%rbp), %rax
+               	fnstcw	(%rax)
+               	movzwq	-0x8(%rbp), %rdx
                	cmpl	%esi, %edx
                	je	<addr>
                	leaq	<rip>, %rdi
                	movb	$0x0, %al
                	callq	<addr>
                	movl	$0x1, %eax
-               	addq	$0x18, %rsp
+               	leave
                	retq
                	movq	%rsi, %rax
                	andq	$0xfff, %rax            # imm = 0xFFF
@@ -55,11 +54,11 @@ Disassembly of section .text:
                	movb	$0x0, %al
                	callq	<addr>
                	movl	$0x2, %eax
-               	addq	$0x18, %rsp
+               	leave
                	retq
                	leaq	<rip>, %rdi
                	movb	$0x0, %al
                	callq	<addr>
                	xorl	%eax, %eax
-               	addq	$0x18, %rsp
+               	leave
                	retq

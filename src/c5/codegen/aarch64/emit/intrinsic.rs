@@ -107,20 +107,6 @@ pub(super) fn emit_intrinsic(
         }
         // A signal fence (C11 7.17.4.2) needs no instruction.
         I::AtomicSignalFence => Ok(()),
-        // The x86-only forms; the source gates each on the target.
-        I::X87StoreControlWord | I::X87LoadControlWord => {
-            fail("x87 control word intrinsic is x86-only")
-        }
-        I::X86FxSave | I::X86FxRestore => fail("fxsave / fxrstor intrinsic is x86-only"),
-        I::X86Sgdt
-        | I::X86Sidt
-        | I::X86Sldt
-        | I::X86Str
-        | I::X86Lgdt
-        | I::X86Lidt
-        | I::X86Lldt
-        | I::X86Clflush => fail("descriptor-table intrinsic is x86-only"),
-        I::Divq128 => fail("divq intrinsic is x86-64 only"),
         I::Sqrt
         | I::Sqrtf
         | I::Fabs
@@ -268,20 +254,7 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::Ffsll
         | I::Bswap16
         | I::Bswap32
-        | I::Bswap64
-        | I::X87StoreControlWord
-        | I::X87LoadControlWord
-        | I::X86FxSave
-        | I::X86FxRestore
-        | I::X86Sgdt
-        | I::X86Sidt
-        | I::X86Sldt
-        | I::X86Str
-        | I::X86Lgdt
-        | I::X86Lidt
-        | I::X86Lldt
-        | I::X86Clflush
-        | I::Divq128 => true,
+        | I::Bswap64 => true,
     }
 }
 

@@ -8093,16 +8093,17 @@ fn descriptor_table_inline_asm_x64() {
     crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
         use crate::{NativeOptions, Target, emit_native_with_options};
         // The descriptor-table registers are read and written, and cache lines
-        // flushed, through single-memory-operand asm. The x86_64 emit forces
-        // the operand address into r10 and selects the form by opcode + ModRM.reg:
+        // flushed, through single-operand asm, encoded by opcode + ModRM.reg:
         //   sgdt/sidt = 0F 01 /0,/1 ; lgdt/lidt = 0F 01 /2,/3 ;
-        //   sldt/str  = 0F 00 /0,/1 ; clflush   = 0F AE /7.
+        //   sldt/str/lldt = 0F 00 /0,/1,/2 ; clflush = 0F AE /7.
         let program = super::compile_str_bare(
             "typedef struct { unsigned short limit; unsigned long base; } DESC;\n\
+             static DESC gd;\n\
              void sgdt(DESC*g){ __asm__ __volatile__(\"sgdt %0\":\"=m\"(*g)); }\n\
              void lgdt(DESC*g){ __asm__ __volatile__(\"lgdt %0\"::\"m\"(*g)); }\n\
              void sidt(DESC*g){ __asm__ __volatile__(\"sidt  %0\":\"=m\"(*g)); }\n\
              void lidt(DESC*g){ __asm__ __volatile__(\"lidt %0\"::\"m\"(*g)); }\n\
+             void sgdt_static(void){ __asm__ __volatile__(\"sgdt %0\":\"=m\"(gd)); }\n\
              unsigned short str_(void){ unsigned short d;\
                __asm__ __volatile__(\"str  %0\":\"=r\"(d)); return d; }\n\
              unsigned short sldt(void){ unsigned short d;\
@@ -8114,21 +8115,25 @@ fn descriptor_table_inline_asm_x64() {
         );
         let bytes = emit_native_with_options(&program, Target::LinuxX64, NativeOptions::default())
             .expect("emit LinuxX64");
-        // REX.B(0x41) 0F <op2> ModRM(reg=field, rm=010): a memory operand in r10.
-        let modrm = |field: u8| (field << 3) | 0x02;
-        let has = |op2: u8, field: u8| {
-            bytes
-                .windows(4)
-                .any(|w| w[0] == 0x41 && w[1] == 0x0F && w[2] == op2 && w[3] == modrm(field))
+        // `0F op2 ModRM` with ModRM.reg = `field`, and a memory operand when `mem`.
+        let has = |op2: u8, field: u8, mem: bool| {
+            bytes.windows(3).any(|w| {
+                w[0] == 0x0F && w[1] == op2 && (w[2] >> 3) & 7 == field && (!mem || w[2] >> 6 != 3)
+            })
         };
-        assert!(has(0x01, 0), "expected `sgdt m` (0F 01 /0)");
-        assert!(has(0x01, 2), "expected `lgdt m` (0F 01 /2)");
-        assert!(has(0x01, 1), "expected `sidt m` (0F 01 /1)");
-        assert!(has(0x01, 3), "expected `lidt m` (0F 01 /3)");
-        assert!(has(0x00, 1), "expected `str m` (0F 00 /1)");
-        assert!(has(0x00, 0), "expected `sldt m` (0F 00 /0)");
-        assert!(has(0x00, 2), "expected `lldt m` (0F 00 /2)");
-        assert!(has(0xAE, 7), "expected `clflush m` (0F AE /7)");
+        assert!(has(0x01, 0, true), "expected `sgdt m` (0F 01 /0)");
+        assert!(has(0x01, 2, true), "expected `lgdt m` (0F 01 /2)");
+        assert!(has(0x01, 1, true), "expected `sidt m` (0F 01 /1)");
+        assert!(has(0x01, 3, true), "expected `lidt m` (0F 01 /3)");
+        assert!(has(0x00, 1, false), "expected `str` (0F 00 /1)");
+        assert!(has(0x00, 0, false), "expected `sldt` (0F 00 /0)");
+        assert!(has(0x00, 2, false), "expected `lldt` (0F 00 /2)");
+        assert!(has(0xAE, 7, true), "expected `clflush m` (0F AE /7)");
+        // A static object is `disp32(%rip)`: ModRM mod=00, rm=101.
+        assert!(
+            bytes.windows(3).any(|w| w == [0x0F, 0x01, 0x05]),
+            "expected `sgdt disp32(%rip)`"
+        );
     })
 }
 

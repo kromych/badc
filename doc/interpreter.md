@@ -178,10 +178,12 @@ Among the calls not implemented are `remove`, `rename`, `mktime`,
   An address the template spells itself on x86-64, `asm goto`, vector
   registers, condition-flag outputs, a branch out of the template, and the
   other system registers are refused at the `asm` statement, except that the
-  fences, `stmxcsr`, `ldmxcsr`, `fnstcw`, `fldcw`, and `fxsave` run and a
-  cache write-back or prefetch does nothing. A control word that unmasks an
-  exception, sets DAZ or FZ, changes the x87 precision, or rounds apart from
-  the other unit's is refused when it is loaded.
+  fences, `stmxcsr`, `ldmxcsr`, `fnstcw`, `fldcw`, `fxsave`, and `fxrstor`
+  run and a cache flush, write-back, or prefetch does nothing. `div` and
+  `idiv` divide rdx:rax, and a divide error stops the program. A control
+  word that unmasks an exception, sets DAZ or FZ, changes the x87
+  precision, or rounds apart from the other unit's is refused when it is
+  loaded.
 * A structured exception handling region (`__try`) is refused with B4001
   `unsupported`.
 

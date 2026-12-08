@@ -20,15 +20,15 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     terminator Jmp(b1)
   block 1  start_pc=0
     v18  Copy { value=v13, fp=false }                     -> -
-    v19  ImmData(16)                                      -> x2
-    v20  ImmData(16)                                      -> -
-    v21  Intrinsic { kind=X86FxSave, args=[v19] }         -> x0
-    v22  Imm(0)                                           -> -
-    v23  Imm(2)                                           -> -
-    v24  Imm(0)                                           -> -
-    v25  Imm(2)                                           -> -
-    v26  Imm(0)                                           -> x1
-    v27  Imm(1)                                           -> -
+    v19  ImmData(16)                                      -> -
+    v20  InlineAsm { template="fxsave %0", ops=1, args=[v19] } -> -
+    v21  Imm(0)                                           -> -
+    v22  Imm(2)                                           -> -
+    v23  Imm(0)                                           -> -
+    v24  Imm(2)                                           -> -
+    v25  Imm(0)                                           -> x1
+    v26  Imm(1)                                           -> -
+    v27  ImmData(16)                                      -> x2
     v28  Imm(1)                                           -> x0
     terminator Jmp(b3)
   block 2  start_pc=0
@@ -39,8 +39,8 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v174 Extend { value=v166, kind=I32 }                  -> -
     v175 BinopI { op=add, lhs=v166, rhs_imm=0 }           -> -
     v176 Extend { value=v166, kind=I32, nsw }             -> -
-    v177 Binop { op=add, lhs=v19, rhs=v166 }              -> -
-    v178 LoadIndexed { base=v19, index=v166, scale=1, kind=U8 } -> x6
+    v177 Binop { op=add, lhs=v27, rhs=v166 }              -> -
+    v178 LoadIndexed { base=v27, index=v166, scale=1, kind=U8 } -> x6
     v179 Binop { op=or, lhs=v171, rhs=v178 }              -> x1
     v180 Extend { value=v166, kind=I32 }                  -> -
     v181 BinopI { op=add, lhs=v166, rhs_imm=-1 }          -> x0
@@ -48,7 +48,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     terminator Jmp(b3)
   block 3  start_pc=0
     v166 Phi { incoming=[b1:v28, b2:v181], kind=I64 }     -> x0
-    v167 Phi { incoming=[b1:v26, b2:v179], kind=I64 }     -> x1
+    v167 Phi { incoming=[b1:v25, b2:v179], kind=I64 }     -> x1
     v168 Extend { value=v166, kind=I32 }                  -> -
     v169 BinopI { op=ge, lhs=v166, rhs_imm=0 }            -> x6 [cmp32]
     terminator Bz { cond=v169, target=b4, fall=b2 }
@@ -152,8 +152,8 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     terminator Jmp(b14)
   block 14  start_pc=0
     v49  Phi { incoming=[b16:v13, b13:v46], kind=I64 }    -> x7
-    v50  ImmData(16)                                      -> x0
-    v51  Intrinsic { kind=X86FxRestore, args=[v50] }      -> x0
+    v50  ImmData(16)                                      -> -
+    v51  InlineAsm { template="fxrstor %0", ops=1, args=[v50] } -> -
     v52  LocalAddr(-2)                                    -> -
     v53  InlineAsm { template="stmxcsr %0", ops=1, args=[v52] } -> -
     v54  LoadLocal { off=-2, kind=U32 }                   -> x0

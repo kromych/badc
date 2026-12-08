@@ -4243,7 +4243,6 @@ fn run_inline_asm(
     site: ValueId,
 ) -> Result<(), C5Error> {
     use crate::c5::codegen::x86_64::asm::{AsmOpnd, Mnemonic, parse_template};
-    use crate::c5::codegen::x86_64::simd::SMnem;
     use crate::c5::ir::AsmRegSize;
 
     // `%zN` prints operand N's size suffix into its mnemonic, as the
@@ -4265,7 +4264,7 @@ fn run_inline_asm(
         .filter(|i| {
             !matches!(
                 i.mnemonic,
-                Mnemonic::Table("clflushopt" | "clwb" | "prefetchw" | "prefetchwt1")
+                Mnemonic::Table("clflush" | "clflushopt" | "clwb" | "prefetchw" | "prefetchwt1")
             )
         })
         .collect();
@@ -4466,6 +4465,18 @@ fn run_inline_asm(
 
     for insn in &insns {
         let ops = &insn.operands;
+        if let Some(name) = fp_state_insn(&insn.mnemonic) {
+            let AsmOpnd::Ref { idx, .. } = ops[0] else {
+                return Err(C5Error::Runtime(alloc::format!(
+                    "inline asm: `{name}` needs a memory operand under --interp"
+                )));
+            };
+            let idx = idx as usize;
+            let addr = in_memory(idx).then(|| host_index(frame.regs[args[idx] as usize]));
+            let slot = op_reg[idx].map(|r| &mut xregs[r as usize]);
+            run_fp_state(name, slot, addr, mem)?;
+            continue;
+        }
         match insn.mnemonic {
             // Literal machine bytes, emit-time data directives, `.skip`
             // padding, and `.align` padding are opaque to the register model,
@@ -4487,32 +4498,25 @@ fn run_inline_asm(
                     xregs[r] = merge_width(xregs[r], res, w);
                 }
             }
+            Mnemonic::Table(name @ ("div" | "idiv")) => {
+                let (d, dsz) = value_of(&ops[0], &xregs);
+                let w = insn.suffix.unwrap_or(dsz);
+                let Some((q, r)) = divide(name == "idiv", xregs[0], xregs[2], d, w) else {
+                    return Err(C5Error::Runtime(alloc::format!(
+                        "inline asm: `{name}` raises a divide error"
+                    )));
+                };
+                if w.bytes() == 1 {
+                    xregs[0] = xregs[0] & !0xffff | (r & 0xff) << 8 | q & 0xff;
+                } else {
+                    xregs[0] = merge_width(xregs[0], q, w);
+                    xregs[2] = merge_width(xregs[2], r, w);
+                }
+            }
             Mnemonic::Table(name) | Mnemonic::ExtMov { name, .. } => {
                 return Err(C5Error::Runtime(alloc::format!(
                     "inline asm: `{name}` is not supported under --interp"
                 )));
-            }
-            // `stmxcsr` / `ldmxcsr` of a memory operand, whose register in the
-            // model holds the object's value.
-            Mnemonic::Simd(mnem @ (SMnem::Ldmxcsr | SMnem::Stmxcsr)) => {
-                let AsmOpnd::Ref { idx, .. } = ops[0] else {
-                    return Err(C5Error::Runtime(alloc::string::String::from(
-                        "inline asm: MXCSR access needs a memory operand under --interp",
-                    )));
-                };
-                let Some(r) = op_reg[idx as usize] else {
-                    continue;
-                };
-                if mnem == SMnem::Stmxcsr {
-                    xregs[r as usize] = mem.fp.mxcsr() as i64;
-                } else {
-                    let v = xregs[r as usize] as u32;
-                    if let Err(what) = mem.fp.set_mxcsr(v) {
-                        return Err(C5Error::Runtime(alloc::format!(
-                            "inline asm: MXCSR {v:#x} {what}, which the interpreter does not model"
-                        )));
-                    }
-                }
             }
             Mnemonic::Avx512 { .. } | Mnemonic::Simd(_) => {
                 // The interpreter has no XMM register file; SSE inline asm is a
@@ -4702,6 +4706,101 @@ fn run_inline_asm(
         }
     }
     Ok(())
+}
+
+/// The x86 instructions that save or load the floating-point control and
+/// status state through a memory operand.
+fn fp_state_insn(m: &crate::c5::codegen::x86_64::asm::Mnemonic) -> Option<&'static str> {
+    use crate::c5::codegen::x86_64::asm::Mnemonic;
+    use crate::c5::codegen::x86_64::simd::SMnem;
+    match *m {
+        Mnemonic::X87 { op, .. } if matches!(op.name, "fnstcw" | "fstcw" | "fldcw") => {
+            Some(op.name)
+        }
+        Mnemonic::Simd(SMnem::Stmxcsr) => Some("stmxcsr"),
+        Mnemonic::Simd(SMnem::Ldmxcsr) => Some("ldmxcsr"),
+        Mnemonic::Table(name @ ("fxsave" | "fxsave64" | "fxrstor" | "fxrstor64")) => Some(name),
+        _ => None,
+    }
+}
+
+/// Run [`fp_state_insn`] `name` on the modeled environment. `slot` is the
+/// operand's model register, which holds the object's value and is stored
+/// back to it; `addr` is the object's address when it is in memory. FXSAVE
+/// writes the modeled header and a zero register area, as no x87 or XMM
+/// register outlives a statement.
+fn run_fp_state(
+    name: &str,
+    slot: Option<&mut i64>,
+    addr: Option<usize>,
+    mem: &mut Memory,
+) -> Result<(), C5Error> {
+    let unmodeled = |what: &str| {
+        C5Error::Runtime(alloc::format!(
+            "inline asm: `{name}`: the {what}, which the interpreter does not model"
+        ))
+    };
+    if let ("fxsave" | "fxsave64" | "fxrstor" | "fxrstor64", Some(addr)) = (name, addr) {
+        if name.starts_with("fxsave") {
+            let mut area = [0u8; 512];
+            area[..32].copy_from_slice(&mem.fp.fxsave_header());
+            mem.write_bytes(addr, &area)?;
+            if let Some(v) = slot {
+                *v = i64::from_le_bytes(area[..8].try_into().unwrap());
+            }
+            return Ok(());
+        }
+        let header = mem.read_bytes(addr, 32)?.to_vec();
+        return mem.fp.fxrstor_header(&header).map_err(unmodeled);
+    }
+    let Some(v) = slot else {
+        return Err(C5Error::Runtime(alloc::format!(
+            "inline asm: `{name}` needs a memory operand under --interp"
+        )));
+    };
+    match name {
+        "fnstcw" | "fstcw" => *v = i64::from(mem.fp.x87_control()),
+        "stmxcsr" => *v = i64::from(mem.fp.mxcsr()),
+        "fldcw" => mem
+            .fp
+            .set_x87_control(*v as u32 & 0xffff)
+            .map_err(unmodeled)?,
+        "ldmxcsr" => mem.fp.set_mxcsr(*v as u32).map_err(unmodeled)?,
+        _ => {
+            return Err(C5Error::Runtime(alloc::format!(
+                "inline asm: `{name}` needs a memory operand under --interp"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `div` / `idiv` at width `w` of the dividend `hi:lo` (`lo` alone, as `ax`,
+/// for a byte) by `d`: the quotient and remainder, `None` for the #DE fault.
+fn divide(
+    signed: bool,
+    lo: i64,
+    hi: i64,
+    d: i64,
+    w: crate::c5::ir::AsmRegSize,
+) -> Option<(i64, i64)> {
+    let bits = w.bytes() as u32 * 8;
+    let low = |v: i64| v as u64 as u128 & (u128::MAX >> (128 - bits));
+    let num = if bits == 8 {
+        lo as u64 as u128 & 0xffff
+    } else {
+        low(hi) << bits | low(lo)
+    };
+    let sext = |v: u128, n: u32| ((v << (128 - n)) as i128) >> (128 - n);
+    let (q, r) = if signed {
+        let (n, d) = (sext(num, 2 * bits), sext(low(d), bits));
+        (n.checked_div(d)?, n.checked_rem(d)?)
+    } else {
+        let d = low(d);
+        ((num.checked_div(d)?) as i128, (num % d) as i128)
+    };
+    let lim = 1i128 << (bits - u32::from(signed));
+    (q < lim && q >= if signed { -lim } else { 0 }).then_some((q as i64, r as i64))
 }
 
 /// Mask a value to `w`'s low bits (an infinite-precision result is
@@ -5152,7 +5251,6 @@ fn ctfe_runs_intrinsic(kind: i64) -> bool {
                 | I::Bswap16
                 | I::Bswap32
                 | I::Bswap64
-                | I::Divq128
                 | I::Alloca
                 | I::AllocaSave
                 | I::AllocaRestore
@@ -5362,74 +5460,6 @@ fn run_intrinsic(
         | Intrinsic::AtomicAcquireFence
         | Intrinsic::AtomicReleaseFence
         | Intrinsic::AtomicSignalFence => Ok(()),
-        Intrinsic::X87StoreControlWord => {
-            let addr = host_index(frame.regs[args[0] as usize]);
-            store_to_memory(mem, addr, i64::from(mem.fp.x87_control()), StoreKind::I16)
-        }
-        Intrinsic::X87LoadControlWord => {
-            let addr = host_index(frame.regs[args[0] as usize]);
-            let fcw = load_from_memory(mem, addr, LoadKind::U16)? as u32;
-            mem.fp.set_x87_control(fcw).map_err(|what| {
-                C5Error::Runtime(alloc::format!(
-                    "fldcw: the {what}, which the interpreter does not model"
-                ))
-            })
-        }
-        // The control and status state the environment models; the register
-        // area holds zeros, as no x87 or XMM register outlives a statement.
-        Intrinsic::X86FxSave => {
-            let addr = host_index(frame.regs[args[0] as usize]);
-            let mut area = [0u8; 512];
-            area[..32].copy_from_slice(&mem.fp.fxsave_header());
-            mem.write_bytes(addr, &area)
-        }
-        Intrinsic::X86FxRestore => {
-            let addr = host_index(frame.regs[args[0] as usize]);
-            let header = mem.read_bytes(addr, 32)?.to_vec();
-            mem.fp.fxrstor_header(&header).map_err(|what| {
-                C5Error::Runtime(alloc::format!(
-                    "fxrstor: the {what}, which the interpreter does not model"
-                ))
-            })
-        }
-        Intrinsic::X86Sgdt | Intrinsic::X86Sidt | Intrinsic::X86Sldt | Intrinsic::X86Str => {
-            // Store forms: no modeled descriptor tables. Zero the operand so
-            // a caller reads a defined result. sgdt/sidt write a 10-byte
-            // pseudo-descriptor (2-byte limit + 8-byte base); sldt/str write a
-            // 2-byte selector.
-            let addr = host_index(frame.regs[args[0] as usize]);
-            let width = match intr {
-                Intrinsic::X86Sgdt | Intrinsic::X86Sidt => 10,
-                _ => 2,
-            };
-            for off in 0..width {
-                store_to_memory(mem, addr + off, 0, StoreKind::I8)?;
-            }
-            Ok(())
-        }
-        Intrinsic::X86Lgdt | Intrinsic::X86Lidt | Intrinsic::X86Lldt | Intrinsic::X86Clflush => {
-            // Load a descriptor-table register / flush a cache line: no
-            // observable effect on the interpreter's memory or register model.
-            Ok(())
-        }
-        Intrinsic::Divq128 => {
-            // Unsigned 128/64 division. args: [q_addr, rem_addr, n0, n1, d].
-            // Dividend = (n1 << 64) | n0; quotient -> *q, remainder -> *r.
-            let q_addr = host_index(frame.regs[args[0] as usize]);
-            let rem_addr = host_index(frame.regs[args[1] as usize]);
-            let n0 = frame.regs[args[2] as usize] as u64 as u128;
-            let n1 = frame.regs[args[3] as usize] as u64 as u128;
-            let d = frame.regs[args[4] as usize] as u64 as u128;
-            if d == 0 {
-                return Err(C5Error::Runtime("vm_ssa: divq divide by zero".to_string()));
-            }
-            let num = (n1 << 64) | n0;
-            let quot = (num / d) as u64 as i64;
-            let rem = (num % d) as u64 as i64;
-            store_to_memory(mem, q_addr, quot, StoreKind::I64)?;
-            store_to_memory(mem, rem_addr, rem, StoreKind::I64)?;
-            Ok(())
-        }
         Intrinsic::FrameAddress => {
             // The interpreter has no native frame pointer; return this
             // frame's record in the byte arena. It is non-zero, stable

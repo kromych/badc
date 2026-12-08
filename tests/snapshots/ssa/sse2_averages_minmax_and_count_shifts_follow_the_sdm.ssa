@@ -3118,11 +3118,11 @@ fn ent_pc=400 n_params=2 variadic=false locals=13
     terminator Jmp(b17)
   block 17  start_pc=0
     v77  Copy { value=v64, fp=false }                     -> -
-    v78  ImmData(240)                                     -> x0
-    v79  Intrinsic { kind=X86Clflush, args=[v78] }        -> x0
-    v80  ImmData(240)                                     -> x0
-    v81  BinopI { op=add, lhs=v80, rhs_imm=63 }           -> x0
-    v82  Intrinsic { kind=X86Clflush, args=[v81] }        -> x0
+    v78  ImmData(240)                                     -> -
+    v79  InlineAsm { template="clflush (%0)", ops=1, args=[v78] } -> -
+    v80  ImmData(240)                                     -> -
+    v81  BinopI { op=add, lhs=v80, rhs_imm=63 }           -> -
+    v82  InlineAsm { template="clflush (%0)", ops=1, args=[v81] } -> -
     v83  ImmData(240)                                     -> -
     v84  LocalAddr(-9)                                    -> -
     v85  Imm(32)                                          -> -

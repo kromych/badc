@@ -415,11 +415,38 @@ fn int128_arithmetic() {
 
 #[test]
 fn divq_udiv_qrnnd() {
-    // The x86-64 `divq` inline-asm shape (a common `udiv_qrnnd` 128/64
-    // divide) as Intrinsic::Divq128: unsigned 128/64 division. Run under
-    // the VM, which computes it in 128-bit host arithmetic (the native
-    // x86-64 backend emits `div r/m64`; other native targets gate it out).
-    assert_eq!(run_fixture("divq_udiv_qrnnd.c"), 0);
+    // x86 `div` and `idiv` under the interpreter, from any host.
+    assert_eq!(
+        run_fixture_for("divq_udiv_qrnnd.c", crate::Target::LinuxX64),
+        0
+    );
+}
+
+/// A descriptor-table instruction is refused under the interpreter, and a
+/// `div` whose quotient does not fit stops the program with a divide error.
+#[test]
+fn the_interpreter_refuses_descriptor_tables_and_stops_at_a_divide_error() {
+    for (body, err) in [
+        (
+            "struct { unsigned short l; unsigned long b; } __attribute__((packed)) g; \
+             __asm__ volatile(\"sgdt %0\" : \"=m\"(g)); return 0;",
+            "inline asm: `sgdt` is not supported under --interp",
+        ),
+        (
+            "unsigned long q, r; \
+             __asm__(\"divq %4\" : \"=a\"(q), \"=d\"(r) : \"0\"(0UL), \"1\"(1UL), \"r\"(1UL)); \
+             return (int)q;",
+            "inline asm: `div` raises a divide error",
+        ),
+    ] {
+        let src = format!("int main(void) {{ {body} }}");
+        let program =
+            crate::Compiler::with_options(src.clone(), crate::Target::LinuxX64, Default::default())
+                .compile()
+                .expect(&src);
+        let got = super::Vm::new(program).run().expect_err(&src).to_string();
+        assert!(got.contains(err), "{src}: {got}");
+    }
 }
 
 #[test]

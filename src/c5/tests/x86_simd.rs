@@ -2404,7 +2404,7 @@ fn the_interpreter_runs_the_fences_and_mxcsr_access() {
     let err = run(crate::Target::LinuxX64).expect_err("divergent rounding refused");
     assert!(
         err.to_string()
-            .contains("apart from the x87 control word's"),
+            .contains("MXCSR rounds apart from the x87 control word"),
         "{err}"
     );
     let unmasked = "#include <xmmintrin.h>\nint main(void) { _mm_setcsr(0x1f00); return 0; }\n";

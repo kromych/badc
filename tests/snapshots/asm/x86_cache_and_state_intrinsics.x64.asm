@@ -39,9 +39,9 @@ Disassembly of section .text:
                	movl	$0x1, %ecx
                	cmpl	$0x5, %eax
                	cmovneq	%rcx, %rdi
-               	leaq	<rip>, %rdx # <addr>
                	fxsave	<rip> # <addr>
                	xorl	%ecx, %ecx
+               	leaq	<rip>, %rdx # <addr>
                	movl	$0x1, %eax
                	shlq	$0x8, %rcx
                	movzbq	(%rdx,%rax), %rsi
@@ -76,7 +76,6 @@ Disassembly of section .text:
                	testl	%ecx, %ecx
                	jne	<addr>
                	orq	$0x2, %rdi
-               	leaq	<rip>, %rax # <addr>
                	fxrstor	<rip> # <addr>
                	leaq	-0x10(%rbp), %rax
                	stmxcsr	(%rax)

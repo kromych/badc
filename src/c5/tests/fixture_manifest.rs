@@ -838,7 +838,9 @@ pub(crate) const FIXTURES: &[Fixture] = &[
         
         .skip(X64 | CLI_X64, A64_ASM)
         .skip(PE_ARM64, "a COFF object has no relocation for its `:got:` operands; clang refuses them too"),
-    row("inline_asm_a64_tls_operators.c", 42).skip(JIT, JIT_TLS),
+    row("inline_asm_a64_tls_operators.c", 42)
+        .skip(JIT, JIT_TLS)
+        .skip(ELF, "a single-file image applies no relocation operator; the link does"),
     row("inline_asm_a64_ccmp.c", 42),
     row("inline_asm_a64_bitfield.c", 42),
     row("inline_asm_a64_prfm.c", 42),

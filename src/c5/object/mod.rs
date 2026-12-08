@@ -289,6 +289,19 @@ fn resolve_single_image_asm_sym_fixups(
                     Loc::Import(name.clone())
                 }
                 None if weak_names.contains(name.as_str()) => Loc::WeakUndef,
+                // A relocation operator (`:tprel_hi12:`, `:tlsdesc:`, ...)
+                // names its own symbol, which may be thread-local, and only
+                // the link applies it.
+                None if matches!(r.kind, AsmRelocKind::Explicit(_)) => {
+                    return Err(err(
+                        Code::OBJECT_FORMAT,
+                        alloc::format!(
+                            "inline asm: the relocation operator on `{name}` is applied by \
+                             the link and cannot be resolved in a single-file image; compile \
+                             with `-c` and link"
+                        ),
+                    ));
+                }
                 None => {
                     return Err(err(
                         Code::UNDEFINED_SYMBOL,

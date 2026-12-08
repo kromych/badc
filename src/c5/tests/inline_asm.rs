@@ -4624,3 +4624,27 @@ fn a_declared_stack_pointer_clobber_moves_sp_and_the_frame_follows() {
         }
     }
 }
+
+/// A single-file image applies no relocation operator, which only the link
+/// does: the thread-local operators of an asm operand are refused as such,
+/// not as an undefined reference to the variable the unit defines.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a_single_file_image_refuses_a_thread_local_operator() {
+    use crate::{Compiler, NativeOptions, Target};
+    let src = "__thread int tv;\n\
+               int *f(void) {\n\
+                   int *r;\n\
+                   __asm__(\"mrs %0, tpidr_el0\\n\\tadd %0, %0, #:tprel_hi12:tv, lsl #12\"\n\
+                           : \"=r\"(r));\n\
+                   return r;\n\
+               }\n\
+               int main(void) { return f() != 0; }\n";
+    let p = Compiler::with_target(String::from(src), Target::LinuxAarch64)
+        .compile()
+        .unwrap();
+    let err = crate::emit_native_with_options(&p, Target::LinuxAarch64, NativeOptions::default())
+        .expect_err("the single image resolves no `:tprel_hi12:`");
+    let msg = alloc::format!("{err}");
+    assert!(msg.contains("relocation operator on `tv`"), "{msg}");
+}

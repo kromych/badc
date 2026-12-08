@@ -1686,7 +1686,7 @@ impl<'a> RelocWriter<'a> {
                 .layout
                 .carve
                 .table
-                .get_or_insert_in(&s.name, s.group.as_ref(), sh_type, flags, align)
+                .get_or_insert_in(&s.name, s.group.as_ref(), s.unique, sh_type, flags, align)
                 .map_err(|_| {
                     // Two assembler statements that name the section with
                     // different types, an error within one source.

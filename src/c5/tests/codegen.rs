@@ -7794,6 +7794,40 @@ fn asm_thread_local_relocations_name_tls_symbols() {
     }
 }
 
+/// `.section name,...,unique,N` is a section apart from every other of its
+/// name, one per ID, which keeps the bytes clang writes there (a string
+/// literal beside an array placed in the section by attribute) out of the
+/// section without the ID.
+#[test]
+fn asm_unique_sections_stay_apart() {
+    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    let src = "__asm__(\".section .t.prel,\\\"aw\\\",@progbits\\n.byte 1\\n\
+               .section .t.prel,\\\"aMS\\\",@progbits,1,unique,1\\n.asciz \\\"s\\\"\\n\
+               .section .t.prel,\\\"aw\\\",@progbits,unique,2\\n.byte 2\\n\
+               .section .t.prel,\\\"aw\\\",@progbits\\n.byte 3\\n\
+               .section .t.prel,\\\"aw\\\",@progbits,unique,2\\n.byte 4\\n.text\\n\");\n\
+               int main(void) { return 0; }\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let program = Compiler::with_target(src.to_string(), target)
+            .compile()
+            .expect("compile");
+        let obj = emit_native_with_options(
+            &program,
+            target,
+            NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..NativeOptions::new()
+            },
+        )
+        .expect("emit relocatable");
+        let bodies: alloc::vec::Vec<&[u8]> = (elf64_section_headers(&obj).into_iter())
+            .filter(|(n, ..)| n == ".t.prel")
+            .map(|(_, _, off, size, _)| &obj[off as usize..(off + size) as usize])
+            .collect();
+        assert_eq!(bodies, [&[1u8, 3][..], b"s\0", &[2, 4]], "{target:?}");
+    }
+}
+
 /// A `_Bool` returned by a callee defined in another unit is only
 /// defined in the low byte per the psABI; a caller's test of it (`!f()`
 /// / `if (f())`) must read the low byte only, or garbage high bits (e.g.

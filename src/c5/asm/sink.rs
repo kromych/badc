@@ -502,6 +502,7 @@ impl AsmSectionSink {
             entsize: b.entsize,
             link: b.link.clone(),
             group: b.group.clone(),
+            unique: b.unique,
             bytes: alloc::vec::Vec::new(),
             relocs: alloc::vec::Vec::new(),
             labels: alloc::vec::Vec::new(),

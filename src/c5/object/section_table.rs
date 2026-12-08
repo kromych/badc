@@ -2,7 +2,7 @@
 //!
 //! Carries every section that is not part of the writer's fixed set:
 //! `__attribute__((section("name")))` placements and assembler
-//! `.pushsection` payloads. Entries are keyed by name and group; the writer
+//! `.pushsection` payloads. Entries are keyed by name, group and unique ID; the writer
 //! assigns section indices, emits one STT_SECTION symbol per entry,
 //! and appends each entry's bytes plus a companion relocation
 //! section when it carries relocations.
@@ -46,7 +46,7 @@ pub(crate) struct SectionSpec {
     pub relas: Vec<SectionRela>,
 }
 
-/// The table itself: ordered, deduplicated by (name, group).
+/// The table itself: ordered, deduplicated by (name, group, unique ID).
 /// Entries are appended only through [`SectionTable::get_or_insert`],
 /// which keeps `by_name` in step: a unit's asm can push a section per
 /// exported symbol, so a scan for the name would make the writer
@@ -54,7 +54,7 @@ pub(crate) struct SectionSpec {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SectionTable {
     pub entries: Vec<SectionSpec>,
-    by_name: hashbrown::HashMap<(String, Option<String>), usize>,
+    by_name: hashbrown::HashMap<(String, Option<String>, Option<u32>), usize>,
 }
 
 impl SectionTable {
@@ -72,21 +72,23 @@ impl SectionTable {
         flags: u64,
         align: u64,
     ) -> Result<usize, String> {
-        self.get_or_insert_in(name, None, sh_type, flags, align)
+        self.get_or_insert_in(name, None, None, sh_type, flags, align)
     }
 
-    /// [`Self::get_or_insert`] for a member of `group`, a section apart
-    /// from the ungrouped one of its name.
+    /// [`Self::get_or_insert`] for a member of `group`, or of the section
+    /// an assembler `unique` ID names, each a section apart from the
+    /// others of its name.
     pub(crate) fn get_or_insert_in(
         &mut self,
         name: &str,
         group: Option<&AsmSectionGroup>,
+        unique: Option<u32>,
         sh_type: u32,
         flags: u64,
         align: u64,
     ) -> Result<usize, String> {
         debug_assert_eq!(self.by_name.len(), self.entries.len());
-        let key = (String::from(name), group.map(|g| g.name.clone()));
+        let key = (String::from(name), group.map(|g| g.name.clone()), unique);
         if let Some(&i) = self.by_name.get(&key) {
             let e = &mut self.entries[i];
             if e.sh_type != sh_type {

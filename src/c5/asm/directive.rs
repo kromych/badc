@@ -689,11 +689,12 @@ type BlockIdentity = (
     alloc::string::String,
     Option<alloc::string::String>,
     Option<alloc::string::String>,
+    Option<u32>,
 );
 
 fn block_identity(b: &AsmSectionBlock) -> BlockIdentity {
     let group = b.group.as_ref().map(|g| g.name.clone());
-    (b.name.clone(), group, b.link.clone())
+    (b.name.clone(), group, b.link.clone(), b.unique)
 }
 
 /// The first block of each section identity and of each name's subsection
@@ -709,7 +710,7 @@ impl FirstBlocks {
     fn push(&mut self, blocks: &mut alloc::vec::Vec<AsmSectionBlock>, b: AsmSectionBlock) -> usize {
         let at = blocks.len();
         self.of_section.entry(block_identity(&b)).or_insert(at);
-        if b.subsection == 0 {
+        if b.subsection == 0 && b.unique.is_none() {
             self.of_base.entry_ref(b.name.as_str()).or_insert(at);
         }
         blocks.push(b);
@@ -739,7 +740,7 @@ impl FirstBlocks {
             at,
             blocks
                 .iter()
-                .position(|b| b.name == name && b.subsection == 0)
+                .position(|b| b.name == name && b.subsection == 0 && b.unique.is_none())
         );
         at
     }
@@ -830,6 +831,7 @@ fn mach_o_section(
         entsize: 0,
         link: None,
         group: None,
+        unique: None,
         subsection: 0,
         items: alloc::vec::Vec::new(),
     })
@@ -843,10 +845,11 @@ struct SectionWritten {
 }
 
 /// Parse the argument list of `.pushsection` / `.section`:
-/// `name[,"flags"[,@type][,entsize][,link][,group[,comdat]]]`. The entry
-/// size follows when the flags hold `M`, the ordering section when they
-/// hold `o` and the group name when they hold `G`, in that order; `M`
-/// without an entry size and `G` without a group name are dropped.
+/// `name[,"flags"[,@type][,entsize][,link][,group[,comdat]]][,unique,N]`.
+/// The entry size follows when the flags hold `M`, the ordering section
+/// when they hold `o` and the group name when they hold `G`, in that
+/// order; `M` without an entry size and `G` without a group name are
+/// dropped.
 fn parse_section_args(rest: &str) -> Result<AsmSectionBlock, alloc::string::String> {
     parse_section_directive(rest).map(|(block, _)| block)
 }
@@ -941,6 +944,17 @@ fn parse_section_directive(
             selection: Some(selection),
         });
     }
+    // `unique,N` closes the list: a section apart from every other of
+    // its name, one per ID.
+    let unique = match parts.next_if(|p| *p == "unique") {
+        Some(u) => Some(
+            (parts.next())
+                .and_then(eval_const_expr)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| bad(u))?,
+        ),
+        None => None,
+    };
     if let Some(p) = parts.next() {
         return Err(bad(p));
     }
@@ -958,6 +972,7 @@ fn parse_section_directive(
         entsize,
         link,
         group,
+        unique,
         subsection: 0,
         items: alloc::vec::Vec::new(),
     };

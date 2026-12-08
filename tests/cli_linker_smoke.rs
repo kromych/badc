@@ -431,6 +431,92 @@ fn a_displaced_comdat_group_takes_its_relocations_and_constructor_with_it() {
     assert_eq!(size, Some(8), "one constructor entry");
 }
 
+/// A displaced group's sections take no bytes in the image: its code, its
+/// read-only, writable and thread-local data, and its zero fill, while the
+/// sections the unit holds past them keep their contents and alignment.
+#[test]
+fn a_displaced_comdat_groups_bytes_stay_out_of_the_image() {
+    let dir = tempdir("displaced-bytes");
+    let group = |b: u8, zero_fill: usize| {
+        format!(
+            "\t.section .text.f,\"axG\",@progbits,f,comdat\n\
+             \t.globl f\nf:\tmovl ${:#x}, %eax\n\tret\n\
+             \t.section .rodata.f,\"aG\",@progbits,f,comdat\n\t.quad {:#x}\n\
+             \t.section .data.f,\"awG\",@progbits,f,comdat\n\t.quad {:#x}\n\
+             \t.section .tdata.f,\"awTG\",@progbits,f,comdat\n\t.long {:#x}\n\
+             \t.section .tbss.f,\"awTG\",@nobits,f,comdat\n\t.zero {zero_fill}\n",
+            u32::from_ne_bytes([b; 4]),
+            u64::from_ne_bytes([b + 1; 8]),
+            u64::from_ne_bytes([b + 2; 8]),
+            u32::from_ne_bytes([b + 3; 4]),
+        )
+    };
+    let kept = group(0x11, 8)
+        + "\t.text\n\t.globl main\nmain:\tcall f\n\tcmpl $0x11111111, %eax\n\tjne 1f\n\
+           \tcall h\n\tcmpl $0x66666666, %eax\n\tjne 1f\n\
+           \tmovabsq $0x7777777777777777, %rcx\n\tcmpq k(%rip), %rcx\n\tjne 1f\n\
+           \tmovabsq $0x7878787878787878, %rcx\n\tcmpq m(%rip), %rcx\n\tjne 1f\n\
+           \tcmpl $5, %fs:w@tpoff\n\tjne 1f\n\
+           \tmovl $3, %fs:z@tpoff\n\tcmpl $3, %fs:z@tpoff\n\tjne 1f\n\
+           \txorl %eax, %eax\n\tret\n1:\tmovl $1, %eax\n\tret\n";
+    let lost = "\t.text\n\t.globl g\ng:\tret\n".to_string()
+        + &group(0x22, 64)
+        + "\t.section .text.h,\"ax\",@progbits\n\t.p2align 4\n\t.globl h\n\
+           h:\tmovl $0x66666666, %eax\n\tret\n\
+           \t.section .rodata.k,\"a\",@progbits\n\t.p2align 3\n\t.globl k\n\
+           k:\t.quad 0x7777777777777777\n\
+           \t.section .data.m,\"aw\",@progbits\n\t.p2align 3\n\t.globl m\n\
+           m:\t.quad 0x7878787878787878\n\
+           \t.section .tdata.w,\"awT\",@progbits\n\t.p2align 2\n\t.globl w\nw:\t.long 5\n\
+           \t.section .tbss.z,\"awT\",@nobits\n\t.p2align 2\n\t.globl z\nz:\t.zero 4\n";
+    let mut objects = Vec::new();
+    for (name, text) in [("kept.s", kept), ("lost.s", lost)] {
+        let src = write_source(&dir, name, &text);
+        let obj = src.with_extension("o");
+        run(
+            Command::new(badc())
+                .args(["-q", "--target=linux-x64", "-c"])
+                .arg(&src)
+                .arg("-o")
+                .arg(&obj),
+            "assemble a unit",
+        );
+        objects.push(obj);
+    }
+    let image = dir.join("prog");
+    run(
+        Command::new(badc())
+            .args(["-q", "--target=linux-x64"])
+            .args(&objects)
+            .arg("-o")
+            .arg(&image),
+        "link the kept and the displaced group",
+    );
+    let bytes = std::fs::read(&image).expect("read the image");
+    let holds = |b: u8, n: usize| bytes.windows(n).any(|w| w.iter().all(|&x| x == b));
+    for b in [0x11, 0x12, 0x13, 0x14] {
+        assert!(holds(b, 4), "the kept group's {b:#x} bytes");
+    }
+    for b in [0x22, 0x23, 0x24, 0x25] {
+        assert!(!holds(b, 4), "the displaced group's {b:#x} bytes");
+    }
+    let rd = |o: usize, n: usize| {
+        (bytes[o..o + n].iter().rev()).fold(0u64, |v, &b| v << 8 | u64::from(b)) as usize
+    };
+    let tls = (0..rd(0x38, 2))
+        .map(|i| rd(0x20, 8) + i * rd(0x36, 2))
+        .find(|&ph| rd(ph, 4) == 7)
+        .expect("a PT_TLS segment");
+    assert!(
+        rd(tls + 0x28, 8) < 64,
+        "the displaced zero fill takes no room"
+    );
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let out = Command::new(&image).output().expect("run the image");
+        assert_eq!(out.status.code(), Some(0));
+    }
+}
+
 /// A header's `selectany` object and, on Windows, its inline function with a
 /// non-`inline` prototype (C99 6.7.4p7) link to one definition from two units;
 /// elsewhere the link reports the function twice defined.

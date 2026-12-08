@@ -716,14 +716,20 @@ pub struct PendingImportReloc {
 /// Where one unit's family blob landed in the merged stream. Blob
 /// offsets below `prefix_len` sit at `base`; the named sections above
 /// it were moved out to group by name and carry their own offsets.
+#[derive(Clone, Default)]
 struct BlobMap {
     base: u64,
     prefix_len: u64,
+    /// The prefix as `(blob start, blob end, merged start)` runs once the
+    /// sections of displaced COMDAT groups are cut out of it; empty while
+    /// it is one run at `base`.
+    runs: Vec<(u64, u64, u64)>,
     /// The unit's sections grouped by name, in merge order.
     moved: Vec<MovedSection>,
 }
 
 /// A section the merge moved out of its unit's blob to group it by name.
+#[derive(Clone)]
 struct MovedSection {
     offset: u64,
     size: u64,
@@ -736,7 +742,42 @@ impl BlobMap {
         BlobMap {
             base,
             prefix_len,
+            runs: Vec::new(),
             moved: Vec::new(),
+        }
+    }
+
+    /// Place the prefix from merged offset `start` without the blob ranges
+    /// `gone`, ascending: each run after a cut keeps the residue its blob
+    /// offset has modulo `align`, so every section keeps its alignment. The
+    /// runs to copy, as `(blob start, blob end, merged start)`.
+    fn lay_prefix(&mut self, start: u64, gone: &[(u64, u64)], align: u64) -> Vec<(u64, u64, u64)> {
+        self.base = start;
+        let (mut from, mut at) = (0, start);
+        let mut runs = Vec::new();
+        for &(lo, hi) in gone.iter().filter(|&&(lo, _)| lo < self.prefix_len) {
+            if lo > from {
+                runs.push((from, lo, at));
+                at += lo - from;
+            }
+            from = from.max(hi.min(self.prefix_len));
+            at += (from % align + align - (at - start) % align) % align;
+        }
+        if from < self.prefix_len || runs.is_empty() {
+            runs.push((from, self.prefix_len, at));
+        }
+        if from > 0 {
+            self.runs.clone_from(&runs);
+        }
+        runs
+    }
+
+    /// Merged-stream offset of prefix offset `off`, which may end a run.
+    fn prefix_at(&self, off: u64) -> u64 {
+        let i = self.runs.partition_point(|r| r.0 <= off);
+        match i.checked_sub(1).map(|i| self.runs[i]) {
+            Some((lo, _, at)) => at + (off - lo),
+            None => self.base + off,
         }
     }
 
@@ -744,7 +785,7 @@ impl BlobMap {
     /// resolves through its own section instead.
     fn at(&self, off: u64) -> u64 {
         if off < self.prefix_len {
-            return self.base + off;
+            return self.prefix_at(off);
         }
         match self
             .moved
@@ -752,15 +793,19 @@ impl BlobMap {
             .find(|m| off >= m.offset && off < m.offset + m.size)
         {
             Some(m) => m.merged + (off - m.offset),
-            None => self.base + off,
+            None => self.prefix_at(off),
         }
     }
 
     /// The contiguous run holding blob offset `off`: its merged-stream
     /// start, its blob start and its length.
     fn run(&self, off: u64) -> (u64, u64, u64) {
-        match (self.moved.iter()).find(|m| off >= m.offset && off < m.offset + m.size) {
-            Some(m) => (m.merged, m.offset, m.size),
+        let moved = self
+            .moved
+            .iter()
+            .map(|m| (m.offset, m.offset + m.size, m.merged));
+        match (self.runs.iter().copied().chain(moved)).find(|r| off >= r.0 && off < r.1) {
+            Some((lo, hi, at)) => (at, lo, hi - lo),
             None => (self.base, 0, self.prefix_len),
         }
     }
@@ -769,8 +814,24 @@ impl BlobMap {
     fn section_at(&self, k: u32, offset: u64) -> u64 {
         match self.moved.iter().find(|m| m.section == k) {
             Some(m) => m.merged,
-            None => self.base + offset,
+            None => self.prefix_at(offset),
         }
+    }
+}
+
+/// Append `blob`'s prefix to `out` as `map` lays it, without the sections
+/// of `unit`'s displaced COMDAT groups (System V gABI, "Section Groups";
+/// PE/COFF specification 5.5.6).
+fn copy_prefix(
+    out: &mut Vec<u8>,
+    blob: &[u8],
+    map: &mut BlobMap,
+    gone: &[(u64, u64)],
+    align: usize,
+) {
+    for (lo, hi, at) in map.lay_prefix(out.len() as u64, gone, align as u64) {
+        out.resize(at as usize, 0);
+        out.extend_from_slice(&blob[lo as usize..hi as usize]);
     }
 }
 
@@ -1985,13 +2046,16 @@ impl<'a> Link<'a> {
             if obj.tls_data.is_empty() {
                 continue;
             }
-            let base = place(self.tls_data.len(), 0, obj.tls_align.max(1));
+            let align = obj.tls_align.max(1);
+            let base = place(self.tls_data.len(), 0, align);
             self.tls_data.resize(base, 0);
-            self.tls_data.extend_from_slice(&obj.tls_data);
+            let mut tdata = BlobMap::new(0, obj.tls_data.len() as u64);
+            let gone = self.comdats.displaced(i, SectionFamily::Tdata);
+            copy_prefix(&mut self.tls_data, &obj.tls_data, &mut tdata, &gone, align);
             self.tls_places[i] = TlsPlace {
-                tdata: base,
+                tdata,
                 init_len: obj.tls_data.len(),
-                tbss: base + obj.tls_data.len(),
+                tbss: BlobMap::new(self.tls_data.len() as u64, 0),
             };
         }
         self.tls_init_size = self.tls_data.len();
@@ -2005,8 +2069,18 @@ impl<'a> Link<'a> {
             }
             let p = &mut self.tls_places[i];
             p.init_len = obj.tls_data.len();
-            p.tbss = place(end, p.init_len, obj.tls_align.max(1));
-            end = (p.tbss.checked_add(obj.tls_bss_size))
+            let align = obj.tls_align.max(1);
+            let start = place(end, p.init_len, align) as u64;
+            // The zero fill's sections lie past the template in the unit's
+            // offsets.
+            let gone: Vec<(u64, u64)> = (self.comdats.displaced(i, SectionFamily::Tbss))
+                .iter()
+                .map(|&(lo, hi)| (lo - p.init_len as u64, hi - p.init_len as u64))
+                .collect();
+            p.tbss = BlobMap::new(0, obj.tls_bss_size as u64);
+            let last = p.tbss.lay_prefix(start, &gone, align as u64).pop();
+            end = (last.map(|(lo, hi, at)| at + hi - lo))
+                .and_then(|end| usize::try_from(end).ok())
                 .filter(|&end| end <= i32::MAX as usize)
                 .ok_or_else(|| {
                     link_err(
@@ -2071,10 +2145,10 @@ impl<'a> Link<'a> {
 
     /// The merged thread-local offset of unit `unit`'s offset `off`.
     fn unit_tls_offset(&self, unit: usize, off: u64) -> u64 {
-        let p = self.tls_places[unit];
+        let p = &self.tls_places[unit];
         match off.checked_sub(p.init_len as u64) {
-            None => p.tdata as u64 + off,
-            Some(past) => p.tbss as u64 + past,
+            None => p.tdata.prefix_at(off),
+            Some(past) => p.tbss.prefix_at(past),
         }
     }
 
@@ -2505,20 +2579,26 @@ impl<'a> Link<'a> {
             }
         }
         for (i, obj) in objs.iter().enumerate() {
-            align_up(&mut self.text, obj.text_align.max(16));
+            let align = obj.text_align.max(16);
+            align_up(&mut self.text, align);
             self.text_align = self.text_align.max(obj.text_align);
-            self.text_map[i].base = self.text.len() as u64;
-            let keep = self.text_map[i].prefix_len as usize;
-            self.text.extend_from_slice(&obj.text[..keep]);
-            align_up(
-                &mut self.data,
-                crate::c5::layout::data_image_align(obj.rodata_align),
+            let gone = self.comdats.displaced(i, SectionFamily::Text);
+            copy_prefix(
+                &mut self.text,
+                &obj.text,
+                &mut self.text_map[i],
+                &gone,
+                align,
             );
+            let align = crate::c5::layout::data_image_align(obj.rodata_align);
+            align_up(&mut self.data, align);
             rodata_align = rodata_align.max(obj.rodata_align);
             relro_align = relro_align.max(obj.relro_align);
             let keep = named_prefix_len(obj, SectionFamily::RoData, obj.rodata.len() as u64);
-            self.ro_map.push(BlobMap::new(self.data.len() as u64, keep));
-            self.data.extend_from_slice(&obj.rodata[..keep as usize]);
+            let mut map = BlobMap::new(0, keep);
+            let gone = self.comdats.displaced(i, SectionFamily::RoData);
+            copy_prefix(&mut self.data, &obj.rodata, &mut map, &gone, align);
+            self.ro_map.push(map);
             self.data_align = self.data_align.max(obj.data_align);
         }
         if self.init_fini {
@@ -2570,15 +2650,14 @@ impl<'a> Link<'a> {
         );
         align_up(&mut self.data, self.data_align);
         self.data_ro_len = self.data.len();
-        for obj in objs {
-            align_up(
-                &mut self.data,
-                crate::c5::layout::data_image_align(obj.relro_align),
-            );
+        for (i, obj) in objs.iter().enumerate() {
+            let align = crate::c5::layout::data_image_align(obj.relro_align);
+            align_up(&mut self.data, align);
             let keep = named_prefix_len(obj, SectionFamily::RelRo, obj.relro.len() as u64);
-            self.relro_map
-                .push(BlobMap::new(self.data.len() as u64, keep));
-            self.data.extend_from_slice(&obj.relro[..keep as usize]);
+            let mut map = BlobMap::new(0, keep);
+            let gone = self.comdats.displaced(i, SectionFamily::RelRo);
+            copy_prefix(&mut self.data, &obj.relro, &mut map, &gone, align);
+            self.relro_map.push(map);
         }
         self.keep_end_label_byte(SectionFamily::RelRo);
         group_named_bytes(
@@ -2601,24 +2680,27 @@ impl<'a> Link<'a> {
         );
         align_up(&mut self.data, self.data_align);
         self.data_relro_len = self.data.len();
-        for obj in objs {
-            align_up(
-                &mut self.data,
-                crate::c5::layout::data_image_align(obj.data_align),
-            );
+        for (i, obj) in objs.iter().enumerate() {
+            let align = crate::c5::layout::data_image_align(obj.data_align);
+            align_up(&mut self.data, align);
             let keep = named_prefix_len(obj, SectionFamily::Data, obj.data.len() as u64);
-            self.rw_map.push(BlobMap::new(self.data.len() as u64, keep));
-            self.data.extend_from_slice(&obj.data[..keep as usize]);
+            let mut map = BlobMap::new(0, keep);
+            let gone = self.comdats.displaced(i, SectionFamily::Data);
+            copy_prefix(&mut self.data, &obj.data, &mut map, &gone, align);
+            self.rw_map.push(map);
             // Each unit's bss offsets carry an alignment residue modulo
             // the widest `.bss` sh_addralign the unit claims; a unit base
             // aligned to the same value preserves it.
-            self.bss_size = align_usize(
-                self.bss_size,
-                crate::c5::layout::bss_image_align(obj.bss_align),
-            );
+            let align = crate::c5::layout::bss_image_align(obj.bss_align);
+            self.bss_size = align_usize(self.bss_size, align);
             let keep = named_prefix_len(obj, SectionFamily::Bss, obj.bss_size as u64);
-            self.bss_map.push(BlobMap::new(self.bss_size as u64, keep));
-            self.bss_size += keep as usize;
+            let mut map = BlobMap::new(0, keep);
+            let gone = self.comdats.displaced(i, SectionFamily::Bss);
+            let runs = map.lay_prefix(self.bss_size as u64, &gone, align as u64);
+            self.bss_size = runs
+                .last()
+                .map_or(self.bss_size, |r| (r.2 + r.1 - r.0) as usize);
+            self.bss_map.push(map);
         }
         self.keep_end_label_byte(SectionFamily::Data);
         self.keep_end_label_byte(SectionFamily::Bss);
@@ -5866,13 +5948,13 @@ impl<'a> Link<'a> {
 }
 
 /// Where a unit's thread-local block lies in the merged one: its first
-/// `init_len` offsets, the unit's `.tdata`, from `tdata`, the rest from
-/// `tbss`.
-#[derive(Debug, Clone, Copy, Default)]
+/// `init_len` offsets, the unit's `.tdata`, through `tdata`, the rest
+/// through `tbss`, from 0 at `init_len`.
+#[derive(Clone, Default)]
 struct TlsPlace {
-    tdata: usize,
+    tdata: BlobMap,
     init_len: usize,
-    tbss: usize,
+    tbss: BlobMap,
 }
 
 /// Mach-O TLV descriptors resolved to per-thread offsets, and the

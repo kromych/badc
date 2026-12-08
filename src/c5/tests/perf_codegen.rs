@@ -9842,6 +9842,33 @@ fn x64_a_left_branch_group_pads_nothing() {
     object_at(src, Target::LinuxX64, true);
 }
 
+/// The direct jumps of a function laid out from `start` that cross or end
+/// on a 32-byte boundary, a conditional one with the flag-setting
+/// instruction it fuses with ahead of it; each as whether it jumps back.
+fn x64_jumps_off_windows(code: &[u8], start: usize) -> Vec<bool> {
+    let insns = x64_insns(code);
+    // cmp, test, add, sub, and, inc and dec in the forms the backend emits.
+    let fuses = |i: &X64Insn| {
+        let r = i.modrm.map_or(8, |m| (m >> 3) & 7);
+        matches!(i.op, 0x00..=0x05 | 0x20..=0x25 | 0x28..=0x2D | 0x38..=0x3D | 0x84 | 0x85)
+            || (matches!(i.op, 0x80 | 0x81 | 0x83) && matches!(r, 0 | 4 | 5 | 7))
+            || (matches!(i.op, 0xF6 | 0xF7) && r == 0)
+            || (matches!(i.op, 0xFE | 0xFF) && r <= 1)
+    };
+    (insns.iter().enumerate())
+        .filter(|(_, i)| i.is_jcc() || i.is_jmp())
+        .filter(|&(k, i)| {
+            let from = match k.checked_sub(1).map(|p| &insns[p]) {
+                Some(p) if i.is_jcc() && fuses(p) => p.at,
+                _ => i.at,
+            };
+            let (lo, end) = (start + from, start + i.at + i.len);
+            lo / 32 != (end - 1) / 32 || end % 32 == 0
+        })
+        .map(|(_, i)| i.target() <= i.at)
+        .collect()
+}
+
 /// Under `-mbranches-within-32B-boundaries` no local jump, nor a flag-setting
 /// instruction with the conditional jump it fuses with, crosses or ends on a
 /// 32-byte boundary, and the function starts on one; the same source has such
@@ -9896,27 +9923,7 @@ fn x64_branch_groups_stay_within_32_byte_windows() {
         )
         .expect("emit");
         let start = elf_func_value(&obj, "match").expect("match") as usize;
-        let insns = x64_insns(&function_bytes(&obj, "match"));
-        // cmp, test, add, sub, and, inc and dec in the forms the backend emits.
-        let fuses = |i: &X64Insn| {
-            let r = i.modrm.map_or(8, |m| (m >> 3) & 7);
-            matches!(i.op, 0x00..=0x05 | 0x20..=0x25 | 0x28..=0x2D | 0x38..=0x3D | 0x84 | 0x85)
-                || (matches!(i.op, 0x80 | 0x81 | 0x83) && matches!(r, 0 | 4 | 5 | 7))
-                || (matches!(i.op, 0xF6 | 0xF7) && r == 0)
-                || (matches!(i.op, 0xFE | 0xFF) && r <= 1)
-        };
-        let crossing: Vec<bool> = (insns.iter().enumerate())
-            .filter(|(_, i)| i.is_jcc() || i.is_jmp())
-            .filter(|&(k, i)| {
-                let from = match k.checked_sub(1).map(|p| &insns[p]) {
-                    Some(p) if i.is_jcc() && fuses(p) => p.at,
-                    _ => i.at,
-                };
-                let (lo, end) = (start + from, start + i.at + i.len);
-                lo / 32 != (end - 1) / 32 || end % 32 == 0
-            })
-            .map(|(_, i)| i.target() <= i.at)
-            .collect();
+        let crossing = x64_jumps_off_windows(&function_bytes(&obj, "match"), start);
         (
             start,
             crossing.len(),
@@ -9935,6 +9942,73 @@ fn x64_branch_groups_stay_within_32_byte_windows() {
         let (start, _, back) = groups(None, shift);
         assert_eq!(start % 32, 0, "shift {shift}");
         assert_eq!(back, 0, "shift {shift}");
+    }
+}
+
+/// The jumps a lowering forms and resolves itself -- `va_arg`'s, a block
+/// clear's and copy's loops, an atomic retry, the unsigned conversions',
+/// a stack allocation's probe loop -- keep off 32-byte boundaries under
+/// `-mbranches-within-32B-boundaries` as a block's jumps do, at every entry
+/// shift. `va_arg`'s were emitted outside the groups and crossed.
+#[test]
+fn x64_lowering_jumps_stay_within_32_byte_windows() {
+    use crate::{
+        CompileOptions, Compiler, NativeOptions, OutputKind, PatchableEntry,
+        emit_native_with_options,
+    };
+    const SRC: &str = "struct big { long v[64]; };\n\
+void use(void *);\n\
+double sum(int n, ...) {\n\
+    __builtin_va_list ap;\n\
+    __builtin_va_start(ap, n);\n\
+    double s = 0;\n\
+    for (int i = 0; i < n; i++)\n\
+        s += __builtin_va_arg(ap, double) + __builtin_va_arg(ap, long)\n\
+             + (double)__builtin_va_arg(ap, unsigned long);\n\
+    __builtin_va_end(ap);\n\
+    return s;\n\
+}\n\
+unsigned long mix(struct big *d, const struct big *s, unsigned long *w, double x, int n) {\n\
+    unsigned long r = 0;\n\
+    for (int i = 0; i < n; i++) {\n\
+        struct big z = {0};\n\
+        use(&z);\n\
+        d[i] = s[i];\n\
+        r += __atomic_fetch_and(w, r, __ATOMIC_SEQ_CST) + (unsigned long)x;\n\
+        use(__builtin_alloca(r & 0xffff));\n\
+    }\n\
+    return r;\n\
+}\n";
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    for shift in 0..32 {
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            branches_within_32b: Some(true),
+            patchable_function_entry: PatchableEntry {
+                nops: shift,
+                before: 0,
+            },
+            ..NativeOptions::new().with_optimize()
+        };
+        let obj = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+            usize::MAX,
+            usize::MAX,
+            || emit_native_with_options(&program, Target::LinuxX64, opts),
+        )
+        .expect("emit");
+        for name in ["sum", "mix"] {
+            let start = elf_func_value(&obj, name).expect(name) as usize;
+            let off = x64_jumps_off_windows(&function_bytes(&obj, name), start);
+            assert!(off.is_empty(), "{name}, shift {shift}: {off:?}");
+        }
     }
 }
 

@@ -172,6 +172,7 @@ Disassembly of section .text:
                	je	<addr>
                	subq	$0x1000, %rsp           # imm = 0x1000
                	movq	$0x0, (%rsp)
+               	nopl	(%rax)
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%r14, %rsp
@@ -180,7 +181,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%r14, %rdi
                	movq	%r12, %rsi
-               	nopl	(%rax,%rax)
+               	nop
                	callq	<addr>
                	leaq	(%rbx), %rcx
                	testb	$0x7f, %cl

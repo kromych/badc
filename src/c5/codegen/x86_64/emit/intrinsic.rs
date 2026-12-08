@@ -1272,19 +1272,20 @@ fn emit_alloca(
     // The size is 16-aligned, so the amount the settling `mov` covers past
     // the last probe is at most MAX_UNPROBED_STACK_STEP.
     super::encode::emit_shift_ri(code, Mnem::Shr, 8, size_reg, 12);
-    super::encode::emit_rr(code, Mnem::Test, 8, size_reg, size_reg);
-    super::encode::emit_jcc_rel32(code, Cc::E, 0);
-    let skip_at = code.len() - 4;
+    let skip = jump_group(code, |c| {
+        super::encode::emit_rr(c, Mnem::Test, 8, size_reg, size_reg);
+        super::encode::emit_jcc_rel32(c, Cc::E, 0);
+    });
     let loop_start = code.len();
     emit_sub_rsp(code, STACK_PROBE_PAGE);
     emit_stack_probe(code);
-    super::encode::emit_ri(code, Mnem::Sub, 8, size_reg, 1);
-    super::encode::emit_jcc_rel32(code, Cc::Ne, 0);
-    let back_at = code.len() - 4;
-    let back = (loop_start as i64 - code.len() as i64) as i32;
-    code[back_at..back_at + 4].copy_from_slice(&back.to_le_bytes());
-    let skip = (code.len() as i64 - (skip_at + 4) as i64) as i32;
-    code[skip_at..skip_at + 4].copy_from_slice(&skip.to_le_bytes());
+    let back = jump_group(code, |c| {
+        super::encode::emit_ri(c, Mnem::Sub, 8, size_reg, 1);
+        super::encode::emit_jcc_rel32(c, Cc::Ne, 0);
+    });
+    patch_jump(code, back, 4, loop_start);
+    let past = code.len();
+    patch_jump(code, skip, 4, past);
     emit_mov_rr(code, Reg::RSP, rd_phys);
     spill_dst_to_slot(code, dst, rd_phys, frame);
     Ok(())
@@ -1621,10 +1622,11 @@ pub(super) fn emit_mzero(
         store(code, step, cursor, 0);
     }
     emit_ri(code, Mnem::Add, 8, cursor, step as i32);
-    emit_rr(code, Mnem::Cmp, 8, cursor, end);
-    let back = top as i64 - (code.len() as i64 + 2);
-    debug_assert!(back >= -128, "Mzero: loop body of {} bytes", -back);
-    emit_jcc_rel8(code, Cc::B, back as i8);
+    let back = jump_group(code, |c| {
+        emit_rr(c, Mnem::Cmp, 8, cursor, end);
+        emit_jcc_rel8(c, Cc::B, 0);
+    });
+    patch_jump(code, back, 1, top);
     let mut off = 0u32;
     while off < tail {
         let w = width(tail - off);
@@ -1787,10 +1789,11 @@ pub(super) fn emit_mcpy(
         access(code, step, temp, s, d, 0);
         emit_ri(code, Mnem::Add, 8, s, step as i32);
         emit_ri(code, Mnem::Add, 8, d, step as i32);
-        emit_rr(code, Mnem::Cmp, 8, s, e);
-        let back = top as i64 - (code.len() as i64 + 2);
-        debug_assert!(back >= -128, "Mcpy: loop body of {} bytes", -back);
-        emit_jcc_rel8(code, Cc::Ne, back as i8);
+        let back = jump_group(code, |c| {
+            emit_rr(c, Mnem::Cmp, 8, s, e);
+            emit_jcc_rel8(c, Cc::Ne, 0);
+        });
+        patch_jump(code, back, 1, top);
         let mut off = 0u32;
         while off < bytes - looped {
             let w = width(bytes - looped - off);
@@ -2070,10 +2073,9 @@ pub(super) fn emit_atomic_rmw(
     emit_mov_rr(code, t, Reg::RAX);
     emit_rr(code, mnem, 8, t, x);
     emit_lock_cmpxchg_mem_r(code, a, 0, t, width);
-    // Back while the object changed under the retry (ZF clear); the rel8
-    // counts from the byte past the 2-byte Jcc.
-    let rel = (retry as i64) - (code.len() as i64 + 2);
-    emit_jcc_rel8(code, Cc::Ne, rel as i8);
+    // Back while the object changed under the retry (ZF clear).
+    let back = jump_group(code, |c| emit_jcc_rel8(c, Cc::Ne, 0));
+    patch_jump(code, back, 1, retry);
     finish_atomic(code, &[&acc, &temps], dst, (Reg::RAX, s0), frame);
     Ok(())
 }
@@ -2138,11 +2140,11 @@ pub(super) fn emit_atomic_cas16(
     emit_mov_r_mem(code, Reg::RDX, s0, 8);
     emit_lock_cmpxchg16b_mem(code, s1, 0);
     // A match skips the write-back; the stores keep ZF.
-    let skip = code.len();
-    emit_jcc_rel8(code, Cc::E, 0);
+    let skip = jump_group(code, |c| emit_jcc_rel8(c, Cc::E, 0));
     emit_mov_mem_r(code, s0, 0, Reg::RAX);
     emit_mov_mem_r(code, s0, 8, Reg::RDX);
-    code[skip + 1] = (code.len() - skip - 2) as u8;
+    let past = code.len();
+    patch_jump(code, skip, 1, past);
     super::encode::emit_setcc_r8(code, Cc::E, Reg::RCX);
     emit_movzx_r_r8(code, s0, Reg::RCX);
     acc.restore(code);

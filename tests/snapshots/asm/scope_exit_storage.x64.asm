@@ -479,19 +479,20 @@ Disassembly of section .text:
                	je	<addr>
                	subq	$0x1000, %rsp           # imm = 0x1000
                	movq	$0x0, (%rsp)
+               	nopl	(%rax,%rax)
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%r8, %rsp
                	movb	%cl, (%r8)
                	movsbq	%cl, %r8
                	movl	%r8d, <rip> # <addr>
+               	nopl	(%rax,%rax)
                	testb	$0x1, %cl
                	je	<addr>
                	movq	%rdi, %rsp
                	jmp	<addr>
                	incq	%rax
                	movq	%rdi, %rsp
-               	nop
                	jmp	<addr>
                	xorl	%ecx, %ecx
                	movq	%rsp, %rdi
@@ -514,12 +515,12 @@ Disassembly of section .text:
                	incq	%rax
                	movq	%rdi, %rsp
                	incq	%rcx
-               	nopl	(%rax)
                	cmpl	%esi, %ecx
                	jl	<addr>
                	xorl	%ecx, %ecx
                	jmp	<addr>
                	incq	%rcx
+               	nopl	(%rax)
                	cmpl	%esi, %ecx
                	jge	<addr>
                	movq	%rsp, %rdi
@@ -533,13 +534,14 @@ Disassembly of section .text:
                	je	<addr>
                	subq	$0x1000, %rsp           # imm = 0x1000
                	movq	$0x0, (%rsp)
+               	nopl	(%rax,%rax)
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%r8, %rsp
                	movb	%cl, (%r8)
                	movsbq	%cl, %r8
                	movl	%r8d, <rip> # <addr>
-               	nopw	(%rax,%rax)
+               	nopl	(%rax,%rax)
                	testb	$0x1, %cl
                	je	<addr>
                	movq	%rdi, %rsp
@@ -578,10 +580,12 @@ Disassembly of section .text:
                	movq	%rsp, %rcx
                	subq	%r11, %rcx
                	shrq	$0xc, %r11
+               	nopl	(%rax)
                	testq	%r11, %r11
                	je	<addr>
                	subq	$0x1000, %rsp           # imm = 0x1000
                	movq	$0x0, (%rsp)
+               	nopl	(%rax,%rax)
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%rcx, %rsp
@@ -592,15 +596,14 @@ Disassembly of section .text:
                	callq	<addr>
                	addq	%r13, %rax
                	incq	%rbx
-               	nopl	(%rax)
                	cmpl	$0x3e8, %ebx            # imm = 0x3E8
                	jge	<addr>
                	testl	%ebx, %ebx
                	je	<addr>
+               	nopl	(%rax,%rax)
                	testb	$0x1, %bl
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
                	jmp	<addr>
                	leaq	-0x30(%rbp), %rsp
                	popq	%rbx

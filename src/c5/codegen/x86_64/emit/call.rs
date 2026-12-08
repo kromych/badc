@@ -276,11 +276,11 @@ impl Marshal<'_> {
                 super::encode::emit_movups_sib(code, false, Reg(xmm), (base, t, 1, 0));
                 let dst = (Reg::RSP, t, 1, (off + len) as i32);
                 super::encode::emit_movups_sib(code, true, Reg(xmm), dst);
-                super::encode::emit_ri(code, Mnem::Add, 8, t, 16);
-                super::encode::emit_jcc_rel32(code, super::encode::Cc::Ne, 0);
-                let rel = (top as i64 - code.len() as i64) as i32;
-                let at = code.len() - 4;
-                code[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+                let back = jump_group(code, |c| {
+                    super::encode::emit_ri(c, Mnem::Add, 8, t, 16);
+                    super::encode::emit_jcc_rel32(c, super::encode::Cc::Ne, 0);
+                });
+                patch_jump(code, back, 4, top);
                 len
             } else {
                 0
@@ -1249,27 +1249,27 @@ pub(super) fn emit_va_arg_sysv(
     };
     // The sequence touches only the scratch pair and the in-memory fields,
     // so no allocated value is clobbered.
-    let mut jmp_rel32_at = None;
+    let mut to_done = None;
     if composed {
         let temp = args.get(2).map_or(Place::None, |&t| place_of(alloc, t));
-        jmp_rel32_at = Some(emit_va_arg_eightbytes(code, desc, ap, temp, frame)?);
+        to_done = Some(emit_va_arg_eightbytes(code, desc, ap, temp, frame)?);
     } else if !memory && (is_fp || desc.size <= 16) {
         // A MEMORY-class argument (3.2.3) is passed on the stack alone.
         super::encode::emit_mov_r32_mem(code, s0, ap, off_disp);
         // cmp s0d, bound ; jae use_overflow
-        super::encode::emit_ri(code, Mnem::Cmp, 8, s0, bound);
-        super::encode::emit_jcc_rel32(code, Cc::Ae, 0);
-        let jae_rel32_at = code.len() - 4;
+        let to_overflow = jump_group(code, |c| {
+            super::encode::emit_ri(c, Mnem::Cmp, 8, s0, bound);
+            super::encode::emit_jcc_rel32(c, Cc::Ae, 0);
+        });
         // --- register-save path ---
         // s0 = offset + reg_save_area (at [ap + 16]) = the argument slot,
         // then bump the offset field in memory by step.
         super::encode::emit_rm(code, Mnem::Add, 8, s0, ap, 16);
         super::encode::emit_mi(code, Mnem::Add, 4, ap, off_disp, step);
         // jmp done
-        super::encode::emit_jmp_rel32(code, 0);
-        jmp_rel32_at = Some(code.len() - 4);
-        let rel_to_overflow = (code.len() - (jae_rel32_at + 4)) as i32;
-        code[jae_rel32_at..jae_rel32_at + 4].copy_from_slice(&rel_to_overflow.to_le_bytes());
+        to_done = Some(jump_group(code, |c| super::encode::emit_jmp_rel32(c, 0)));
+        let overflow = code.len();
+        patch_jump(code, to_overflow, 4, overflow);
     }
     // --- overflow path ---
     // The overflow slot, advanced by the argument's eightbyte span (System V
@@ -1284,9 +1284,9 @@ pub(super) fn emit_va_arg_sysv(
     }
     super::encode::emit_mi(code, Mnem::Add, 8, ap, 8, aligned);
     // --- done: s0 holds the argument address; deliver it to dst. ---
-    if let Some(at) = jmp_rel32_at {
-        let rel_to_done = (code.len() - (at + 4)) as i32;
-        code[at..at + 4].copy_from_slice(&rel_to_done.to_le_bytes());
+    if let Some(end) = to_done {
+        let done = code.len();
+        patch_jump(code, end, 4, done);
     }
     int_result_to_dst(code, dst, s0, frame);
     Ok(())
@@ -1298,7 +1298,7 @@ pub(super) fn emit_va_arg_sysv(
 /// its slot into `temp` -- an INTEGER one from `gp_offset`, an SSE one and
 /// the SSEUP after it from one 16-byte slot at `fp_offset` -- advance both
 /// offsets and leave `temp` in scratch 0. rax is borrowed around the copy. Returns
-/// the offset of the rel32 of the `jmp` to the join.
+/// the end of the `jmp` to the join.
 fn emit_va_arg_eightbytes(
     code: &mut CodeBuf,
     desc: crate::c5::op::VaArgDesc,
@@ -1315,9 +1315,10 @@ fn emit_va_arg_eightbytes(
     for (num, off_disp, limit, slot) in [(num_gp, 0, 48, 8), (num_fp, 4, 176, 16)] {
         if num > 0 {
             super::encode::emit_mov_r32_mem(code, s0, ap, off_disp);
-            super::encode::emit_ri(code, Mnem::Cmp, 8, s0, limit - slot * num);
-            super::encode::emit_jcc_rel32(code, Cc::A, 0);
-            to_overflow.push(code.len() - 4);
+            to_overflow.push(jump_group(code, |c| {
+                super::encode::emit_ri(c, Mnem::Cmp, 8, s0, limit - slot * num);
+                super::encode::emit_jcc_rel32(c, Cc::A, 0);
+            }));
         }
     }
     let borrow = Reg::RAX;
@@ -1344,13 +1345,12 @@ fn emit_va_arg_eightbytes(
     }
     emit_mov_rr(code, s0, base);
     super::encode::emit_pop_r(code, borrow);
-    super::encode::emit_jmp_rel32(code, 0);
-    let jmp_at = code.len() - 4;
-    for at in to_overflow {
-        let rel = (code.len() - (at + 4)) as i32;
-        code[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+    let to_done = jump_group(code, |c| super::encode::emit_jmp_rel32(c, 0));
+    let overflow = code.len();
+    for end in to_overflow {
+        patch_jump(code, end, 4, overflow);
     }
-    Ok(jmp_at)
+    Ok(to_done)
 }
 
 /// The callee a tail call jumps to: a function of the unit by its entry

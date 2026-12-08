@@ -850,18 +850,18 @@ pub(super) fn emit_fp_cast(
             // covers both branch targets since it precedes the test.
             emit_xorps(code, dd, dd);
             emit_mov_rr(code, rn, src);
-            emit_rr(code, Mnem::Test, 8, rn, rn);
-            emit_jcc_rel8(code, Cc::S, 0);
-            let js_fixup = code.len() - 1;
+            let to_big = jump_group(code, |c| {
+                emit_rr(c, Mnem::Test, 8, rn, rn);
+                emit_jcc_rel8(c, Cc::S, 0);
+            });
             if res_f32 {
                 emit_cvtsi2ss(code, dd, rn);
             } else {
                 emit_cvtsi2sd(code, dd, rn);
             }
-            emit_jmp_rel8(code, 0);
-            let jmp_fixup = code.len() - 1;
+            let to_done = jump_group(code, |c| emit_jmp_rel8(c, 0));
             let big = code.len();
-            code[js_fixup] = (big - js_fixup - 1) as i8 as u8;
+            patch_jump(code, to_big, 1, big);
             emit_mov_rr(code, t, rn);
             emit_shift_ri(code, Mnem::Shr, 8, t, 1);
             emit_ri(code, Mnem::And, 8, rn, 1);
@@ -874,7 +874,7 @@ pub(super) fn emit_fp_cast(
                 emit_addsd(code, dd, dd);
             }
             let done = code.len();
-            code[jmp_fixup] = (done - jmp_fixup - 1) as i8 as u8;
+            patch_jump(code, to_done, 1, done);
             fp_spill_dst_to_slot(code, dst, dd, frame);
             Ok(())
         }
@@ -915,19 +915,17 @@ pub(super) fn emit_fp_cast(
             emit_mov_r_imm64(code, t, 0x43E0000000000000u64 as i64);
             emit_movq_xmm_r(code, two63, t);
             emit_ucomisd(code, dn, two63);
-            emit_jcc_rel8(code, Cc::Ae, 0);
-            let jae_fixup = code.len() - 1;
+            let to_big = jump_group(code, |c| emit_jcc_rel8(c, Cc::Ae, 0));
             emit_cvttsd2si(code, rd, dn);
-            emit_jmp_rel8(code, 0);
-            let jmp_fixup = code.len() - 1;
+            let to_done = jump_group(code, |c| emit_jmp_rel8(c, 0));
             let big = code.len();
-            code[jae_fixup] = (big - jae_fixup - 1) as i8 as u8;
+            patch_jump(code, to_big, 1, big);
             emit_subsd(code, dn, two63);
             emit_cvttsd2si(code, rd, dn);
             emit_mov_r_imm64(code, t, 0x8000000000000000u64 as i64);
             emit_rr(code, Mnem::Or, 8, rd, t);
             let done = code.len();
-            code[jmp_fixup] = (done - jmp_fixup - 1) as i8 as u8;
+            patch_jump(code, to_done, 1, done);
             spill_dst_to_slot(code, dst, rd, frame);
             Ok(())
         }

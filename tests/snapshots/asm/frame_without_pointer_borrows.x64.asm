@@ -251,6 +251,7 @@ Disassembly of section .text:
                	orq	%rdx, %r9
                	lock
                	cmpxchgq	%r9, (%rdi)
+               	nop
                	jne	<addr>
                	movq	0x10(%rsp), %r10
                	xorq	%rax, %r10

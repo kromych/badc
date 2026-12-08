@@ -791,8 +791,10 @@ impl FnEmit<'_, '_> {
                 patch_early_branch(code, site, frame_at);
             }
             self.early_site = (site, code.len());
-            (code.windows.here, code.windows.here_calls) = (false, false);
         }
+        // The frame is set up on every entry: it pads where the entry block
+        // does.
+        code.windows.enter_block(0);
         emit_prologue(
             code,
             func,
@@ -1873,11 +1875,11 @@ pub(super) fn emit_stack_alloc(code: &mut CodeBuf, bytes: u32, scratch: Option<R
             let loop_start = code.len();
             emit_sub_rsp(code, STACK_PROBE_PAGE);
             emit_stack_probe(code);
-            super::encode::emit_ri(code, Mnem::Sub, 8, counter, 1);
-            super::encode::emit_jcc_rel32(code, super::encode::Cc::Ne, 0);
-            let rel = ((loop_start as i64) - (code.len() as i64)) as i32;
-            let patch_at = code.len() - 4;
-            code[patch_at..patch_at + 4].copy_from_slice(&rel.to_le_bytes());
+            let back = jump_group(code, |c| {
+                super::encode::emit_ri(c, Mnem::Sub, 8, counter, 1);
+                super::encode::emit_jcc_rel32(c, super::encode::Cc::Ne, 0);
+            });
+            patch_jump(code, back, 4, loop_start);
         }
         _ => {
             for _ in 0..steps {
@@ -2114,13 +2116,10 @@ fn emit_prologue(
         // maintain the `al` count, so even the guarded form is unsafe.
         if !abi.no_fp_regs {
             // test al, al ; je past_fp_save
-            super::encode::emit_test_al_al(code);
-            super::encode::emit_jcc_rel32(code, Cc::E, 0);
-            // The rel32 operand occupies the four bytes just emitted; the
-            // jump is relative to the end of the je instruction (which is
-            // where the XMM stores begin).
-            let rel32_at = code.len() - 4;
-            let fp_save_start = code.len();
+            let skip = jump_group(code, |c| {
+                super::encode::emit_test_al_al(c);
+                super::encode::emit_jcc_rel32(c, Cc::E, 0);
+            });
             // The whole 128 bits: a vector argument occupies its register
             // across the full width (System V AMD64 psABI 3.2.3), and the
             // save slot is 16 bytes wide for exactly that reason.
@@ -2128,8 +2127,8 @@ fn emit_prologue(
                 let off = reg_save + SYSV_GP_SAVE_BYTES as i32 + (i as i32) * 16;
                 super::encode::emit_movups_mem_xmm(code, Reg::RBP, off, Reg(i as u8));
             }
-            let rel = (code.len() - fp_save_start) as i32;
-            code[rel32_at..rel32_at + 4].copy_from_slice(&rel.to_le_bytes());
+            let past = code.len();
+            patch_jump(code, skip, 4, past);
         }
     }
     // The pushed GPRs, then the movups saves of the non-volatile xmms the
@@ -2283,11 +2282,11 @@ fn emit_probes_below_rsp(code: &mut CodeBuf, bytes: u32) {
         let top = code.len();
         super::encode::emit_mi_sib(code, Mnem::Mov, 8, (Reg::RSP, Reg::R11, 1, 0), 0);
         super::encode::emit_ri(code, Mnem::Sub, 8, Reg::R11, page);
-        super::encode::emit_ri(code, Mnem::Cmp, 8, Reg::R11, -(pages as i32 + 1) * page);
-        super::encode::emit_jcc_rel32(code, Cc::Ne, 0);
-        let rel = (top as i64 - code.len() as i64) as i32;
-        let at = code.len() - 4;
-        code[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+        let back = jump_group(code, |c| {
+            super::encode::emit_ri(c, Mnem::Cmp, 8, Reg::R11, -(pages as i32 + 1) * page);
+            super::encode::emit_jcc_rel32(c, Cc::Ne, 0);
+        });
+        patch_jump(code, back, 4, top);
     }
     if bytes % STACK_PROBE_PAGE > MAX_UNPROBED_STACK_STEP {
         super::encode::emit_mi(code, Mnem::Mov, 8, Reg::RSP, -(bytes as i32), 0);
@@ -2844,16 +2843,18 @@ pub(super) fn emit_canary_check(
     }
     emit_load_stack_guard(code, CANARY_SCRATCH, abi, extern_data_refs);
     let (base, disp) = frame.fp_addr(frame.canary_slot_off());
-    emit_rm(code, Mnem::Cmp, 8, CANARY_SCRATCH, base, disp);
-    super::encode::emit_jcc_rel8(code, Cc::E, 0);
-    let rel8_at = code.len() - 1;
+    let skip = jump_group(code, |c| {
+        emit_rm(c, Mnem::Cmp, 8, CANARY_SCRATCH, base, disp);
+        super::encode::emit_jcc_rel8(c, Cc::E, 0);
+    });
     emit_extern_branch(
         code,
         extern_sites,
         super::STACK_CHK_FAIL_SYMBOL,
         (true, Ends::Call),
     );
-    code[rel8_at] = (code.len() - rel8_at - 1) as u8;
+    let past = code.len();
+    patch_jump(code, skip, 1, past);
     super::encode::emit_zero_r(code, CANARY_SCRATCH);
 }
 
@@ -2887,6 +2888,31 @@ pub(super) fn pad_group(code: &mut CodeBuf, lead: usize, len: usize, ends: Ends)
     let w = &mut code.windows;
     w.open = None;
     w.starts.push((start, len));
+}
+
+/// Emit a group of fixed length that ends in a jump whose displacement
+/// the caller patches -- the jump, or a flag-setting instruction and the
+/// conditional jump it fuses with -- padded where the code pads its jumps.
+/// `emit` runs on a probe first, which measures the group. Returns the
+/// group's end, where the displacement counts from.
+pub(super) fn jump_group(code: &mut CodeBuf, mut emit: impl FnMut(&mut CodeBuf)) -> usize {
+    let mut probe = CodeBuf::default();
+    emit(&mut probe);
+    pad_group(code, 0, probe.len(), Ends::Jump);
+    emit(code);
+    code.len()
+}
+
+/// Point the jump ending at `end`, of a `width`-byte displacement, at
+/// `target`.
+pub(super) fn patch_jump(code: &mut CodeBuf, end: usize, width: usize, target: usize) {
+    let rel = target as i64 - end as i64;
+    if width == 1 {
+        debug_assert!(i8::try_from(rel).is_ok(), "rel8 jump of {rel} bytes");
+        code[end - 1] = rel as u8;
+    } else {
+        code[end - 4..end].copy_from_slice(&(rel as i32).to_le_bytes());
+    }
 }
 
 /// Pad ahead of an epilogue whose teardown precedes a transfer of `len`

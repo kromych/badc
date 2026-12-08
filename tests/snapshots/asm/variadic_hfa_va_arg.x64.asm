@@ -62,6 +62,7 @@ Disassembly of section .text:
                	leaq	-0x10(%rbp), %rdx
                	movq	%rcx, %r11
                	movl	0x4(%r11), %r10d
+               	nopw	%cs:(%rax,%rax)
                	cmpq	$0x90, %r10
                	ja	<addr>
                	pushq	%rax
@@ -90,6 +91,7 @@ Disassembly of section .text:
                	vaddsd	0x8(%rcx), %xmm1, %xmm0
                	incq	%rax
                	movl	-0xf0(%rbp), %ecx
+               	nopl	(%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x28(%rbp), %rax
@@ -133,6 +135,7 @@ Disassembly of section .text:
                	leaq	-0x10(%rbp), %rdx
                	movq	%rcx, %r11
                	movl	0x4(%r11), %r10d
+               	nopw	%cs:(%rax,%rax)
                	cmpq	$0x90, %r10
                	ja	<addr>
                	pushq	%rax
@@ -362,6 +365,7 @@ Disassembly of section .text:
                	jae	<addr>
                	addq	0x10(%r11), %r10
                	addl	$0x8, (%r11)
+               	nopl	(%rax)
                	jmp	<addr>
                	movq	0x8(%r11), %r10
                	addq	$0x8, 0x8(%r11)
@@ -370,6 +374,7 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
                	movl	0x4(%r11), %r10d
+               	nop
                	cmpq	$0xb0, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10
@@ -389,6 +394,7 @@ Disassembly of section .text:
                	vaddsd	(%rcx), %xmm1, %xmm0
                	incq	%rax
                	movl	-0xd0(%rbp), %ecx
+               	nopl	(%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
@@ -442,6 +448,7 @@ Disassembly of section .text:
                	leaq	-0x20(%rbp), %rdx
                	movq	%rcx, %r11
                	movl	0x4(%r11), %r10d
+               	nopl	(%rax)
                	cmpq	$0x90, %r10
                	ja	<addr>
                	pushq	%rax
@@ -470,6 +477,7 @@ Disassembly of section .text:
                	vaddsd	0x8(%rcx), %xmm1, %xmm0
                	incq	%rax
                	movl	-0x110(%rbp), %ecx
+               	nopl	(%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	xorl	%eax, %eax
@@ -509,7 +517,6 @@ Disassembly of section .text:
                	vaddsd	0x8(%rcx), %xmm2, %xmm1
                	incq	%rax
                	movl	-0x110(%rbp), %ecx
-               	nopl	(%rax,%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x38(%rbp), %rax

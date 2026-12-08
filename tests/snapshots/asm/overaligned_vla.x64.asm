@@ -216,6 +216,7 @@ Disassembly of section .text:
                	je	<addr>
                	subq	$0x1000, %rsp           # imm = 0x1000
                	movq	$0x0, (%rsp)
+               	nop
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%rax, %rsp

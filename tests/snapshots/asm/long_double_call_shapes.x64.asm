@@ -450,6 +450,7 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
                	movl	0x4(%r11), %r10d
+               	nopw	(%rax,%rax)
                	cmpq	$0xb0, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10
@@ -464,7 +465,6 @@ Disassembly of section .text:
                	fstpt	-0xf0(%rbp)
                	incq	%rax
                	movl	-0xd0(%rbp), %ecx
-               	nop
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax

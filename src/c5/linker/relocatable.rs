@@ -33,6 +33,7 @@ use hashbrown::{HashMap, HashSet};
 
 use crate::c5::codegen::BuildId;
 use crate::c5::error::C5Error;
+use crate::c5::object::elf_class::{SymSection, e_shnum_field, e_shstrndx_field};
 use crate::c5::object::strtab::build_string_table;
 
 use super::attributes;
@@ -1209,7 +1210,7 @@ struct OutSym {
     name: String,
     info: u8,
     other: u8,
-    sec: OutRef,
+    sec: SymSection,
     value: u64,
     size: u64,
 }
@@ -1237,7 +1238,7 @@ fn build_symtab<'g>(
         name: String::new(),
         info: 0,
         other: 0,
-        sec: OutRef::Undef,
+        sec: SymSection::Undef,
         value: 0,
         size: 0,
     });
@@ -1248,7 +1249,7 @@ fn build_symtab<'g>(
             name: String::new(),
             info: STT_SECTION, // STB_LOCAL << 4 | STT_SECTION
             other: 0,
-            sec: OutRef::Sec(i as u32),
+            sec: SymSection::Sec(i as u32),
             value: 0,
             size: 0,
         });
@@ -1280,7 +1281,7 @@ fn build_symtab<'g>(
                 name: base.to_string(),
                 info: (STB_LOCAL << 4) | STT_FILE,
                 other: 0,
-                sec: OutRef::Abs,
+                sec: SymSection::Abs,
                 value: 0,
                 size: 0,
             });
@@ -1290,20 +1291,20 @@ fn build_symtab<'g>(
                 continue;
             }
             let (sec, value) = match sym.sec {
-                EtSymRef::Abs => (OutRef::Abs, sym.value),
+                EtSymRef::Abs => (SymSection::Abs, sym.value),
                 EtSymRef::Undef => {
                     if sym.kind == STT_FILE {
-                        (OutRef::Abs, sym.value)
+                        (SymSection::Abs, sym.value)
                     } else {
                         continue;
                     }
                 }
-                EtSymRef::Common => (OutRef::Common, sym.value),
+                EtSymRef::Common => (SymSection::Common, sym.value),
                 EtSymRef::Section(si) => {
                     let Some(&(outsec, off)) = placed.get(&(oi, si)) else {
                         continue; // section dropped; its locals go with it
                     };
-                    (OutRef::Sec(outsec as u32), sym.value + off)
+                    (SymSection::Sec(outsec as u32), sym.value + off)
                 }
             };
             let discard = match opts.discard_locals {
@@ -1346,7 +1347,7 @@ fn build_symtab<'g>(
                     name: name.clone(),
                     info: (binding << 4) | hinted(*kind),
                     other: *other,
-                    sec: OutRef::Undef,
+                    sec: SymSection::Undef,
                     value: 0,
                     size: 0,
                 },
@@ -1354,14 +1355,14 @@ fn build_symtab<'g>(
                     name: name.clone(),
                     info: (STB_GLOBAL << 4) | 1, // STT_OBJECT
                     other: *other,
-                    sec: OutRef::Common,
+                    sec: SymSection::Common,
                     value: *align,
                     size: *size,
                 },
                 GState::Def { obj, sym, .. } => {
                     let s = &objs[*obj].symbols[*sym];
                     let (sec, value) = match s.sec {
-                        EtSymRef::Abs => (OutRef::Abs, s.value),
+                        EtSymRef::Abs => (SymSection::Abs, s.value),
                         EtSymRef::Section(si) => {
                             let &(outsec, off) = placed.get(&(*obj, si)).ok_or_else(|| {
                                 link_err(
@@ -1373,7 +1374,7 @@ fn build_symtab<'g>(
                                     ),
                                 )
                             })?;
-                            (OutRef::Sec(outsec as u32), s.value + off)
+                            (SymSection::Sec(outsec as u32), s.value + off)
                         }
                         _ => unreachable!(),
                     };
@@ -1395,7 +1396,7 @@ fn build_symtab<'g>(
                 name: name.clone(),
                 info: STB_GLOBAL << 4, // STT_NOTYPE
                 other: 0,
-                sec: OutRef::Sec(*outsec as u32),
+                sec: SymSection::Sec(*outsec as u32),
                 value: *off,
                 size: 0,
             });
@@ -1585,37 +1586,13 @@ struct OutGroup {
     members: Vec<usize>, // outsec indices
 }
 
-/// Where an output symbol points. A section reference numbers the
-/// output section until [`write_et_rel`] patches it to the final
-/// section numbering.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OutRef {
-    Undef,
-    Abs,
-    Common,
-    Sec(u32),
-}
-
-impl OutRef {
-    /// `(st_shndx, extended index)`. A section past `SHN_LORESERVE`
-    /// only fits the 16-bit field through `SHN_XINDEX` plus an
-    /// `SHT_SYMTAB_SHNDX` entry.
-    fn encode(self) -> (u16, u32) {
-        match self {
-            OutRef::Undef => (SHN_UNDEF, 0),
-            OutRef::Abs => (SHN_ABS, 0),
-            OutRef::Common => (SHN_COMMON, 0),
-            OutRef::Sec(n) if n < SHN_LORESERVE as u32 => (n as u16, 0),
-            OutRef::Sec(n) => (SHN_XINDEX, n),
-        }
-    }
-}
-
 struct RawSym {
     name: String,
     info: u8,
     other: u8,
-    sec: OutRef,
+    /// Numbers the output section until [`write_et_rel`] patches it to the
+    /// final section numbering.
+    sec: SymSection,
     value: u64,
     size: u64,
 }
@@ -1669,8 +1646,8 @@ fn write_et_rel(
 
     // Patch symbol section references from outsec to final numbering.
     for s in syms.iter_mut() {
-        if let OutRef::Sec(i) = s.sec {
-            s.sec = OutRef::Sec(final_of_outsec[i as usize]);
+        if let SymSection::Sec(i) = s.sec {
+            s.sec = SymSection::Sec(final_of_outsec[i as usize]);
         }
     }
 
@@ -1918,16 +1895,8 @@ fn write_et_rel(
     file[54..56].copy_from_slice(&0u16.to_le_bytes()); // e_phentsize
     file[56..58].copy_from_slice(&0u16.to_le_bytes()); // e_phnum
     file[58..60].copy_from_slice(&(ELF64_SHDR_SIZE as u16).to_le_bytes());
-    let e_shnum = if shnum >= SHN_LORESERVE as usize {
-        0
-    } else {
-        shnum as u16
-    };
-    let e_shstrndx = if shstrndx >= SHN_LORESERVE as u32 {
-        SHN_XINDEX
-    } else {
-        shstrndx as u16 // .shstrtab is last
-    };
+    let e_shnum = e_shnum_field(shnum);
+    let e_shstrndx = e_shstrndx_field(shstrndx);
     file[60..62].copy_from_slice(&e_shnum.to_le_bytes());
     file[62..64].copy_from_slice(&e_shstrndx.to_le_bytes());
 

@@ -2021,6 +2021,70 @@ fn extended_section_numbering_round_trips() {
     assert_eq!(reloc_syms, alloc::vec!["high"]);
 }
 
+/// An object the compiler writes past `SHN_LORESERVE` sections takes the
+/// same extended numbering, and a reference to a label in a high section,
+/// local or global, reaches that section through `SHT_SYMTAB_SHNDX`.
+#[test]
+fn a_written_object_past_the_index_range_numbers_its_sections_extended() {
+    use crate::c5::object::elf_abi::SHN_XINDEX;
+    use core::fmt::Write;
+    const N: usize = 0xff00 + 16;
+    let last = alloc::format!(".d{}", N - 1);
+    let mut asm = alloc::format!(
+        "\t.text\n\t.globl f\nf:\n\tleaq s0(%rip), %rax\n\tleaq s{}(%rip), %rax\n\
+         \tleaq h(%rip), %rax\n\tret\n",
+        N - 1
+    );
+    for i in 0..N {
+        writeln!(asm, "\t.section .d{i},\"a\"\ns{i}:\n\t.byte 1").unwrap();
+    }
+    asm.push_str("\t.globl h\nh:\n\t.byte 2\n");
+    let copts = CompileOptions {
+        no_entry_point: true,
+        ..Default::default()
+    };
+    let program = Compiler::assemble(&asm, Target::LinuxX64, copts).expect("assemble");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let img = Img { b: &bytes };
+
+    let shnum = img.shnum();
+    assert!(shnum > N, "{shnum} sections");
+    assert_eq!(img.u16(60), 0, "e_shnum escapes to section header 0");
+    assert_eq!(img.name(img.shstrndx()), ".shstrtab");
+    let xi = img.find(".symtab_shndx");
+    let symtab = img.find(".symtab");
+    assert_eq!(img.u32(img.shdr(xi) + 4), 18, "SHT_SYMTAB_SHNDX");
+    assert_eq!(img.u32(img.shdr(xi) + 40) as usize, symtab, "sh_link");
+    let ext: Vec<u32> = (img.body(xi).as_chunks::<4>().0.iter())
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    let syms = img.syms();
+    assert_eq!(ext.len(), syms.len());
+    let h = syms.iter().position(|(n, _)| n == "h").expect("h");
+    assert_eq!(syms[h].1, SHN_XINDEX);
+    assert_eq!(img.name(ext[h] as usize), last);
+    for (i, &(_, shndx)) in syms.iter().enumerate() {
+        assert_eq!(shndx == SHN_XINDEX, ext[i] != 0, "symbol {i}");
+    }
+
+    let obj = parse_et_rel(&bytes, "big.o").expect("round-trip parse");
+    let sec_of = |sym: u32| match obj.symbols[sym as usize].sec {
+        EtSymRef::Section(i) => obj.sections[i].name.clone(),
+        other => panic!("symbol {sym}: {other:?}"),
+    };
+    let text = obj
+        .sections
+        .iter()
+        .find(|s| s.name == ".text")
+        .expect(".text");
+    let targets: Vec<String> = text.relocs.iter().map(|r| sec_of(r.sym)).collect();
+    assert_eq!(targets, [".d0", last.as_str(), last.as_str()]);
+}
+
 /// The merged string tables share suffixes: a name that ends another
 /// name points into it and the tail is stored once.
 #[test]

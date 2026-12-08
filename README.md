@@ -174,7 +174,8 @@ exit(0) cycle = 11152710
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.
 * [Performance](https://badc.dev/performance/): CI's benchmark results.
 * [Playground](https://badc.dev/playground/): badc compiled to WebAssembly,
-  compiling, running and linking in the browser ([source](./playground/)).
+  compiling, running, debugging and linking in the browser
+  ([source](./playground/)).
 * [Contributing](./CONTRIBUTING.md): what a pull request needs to be merged.
 
 ## Disclaimer

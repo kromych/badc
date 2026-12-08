@@ -52,7 +52,7 @@ site is published at <https://badc.dev/playground/>.
 
 ```sh
 rustup target add wasm32-unknown-unknown
-python3 playground/build.py           # writes playground/site/badc_playground.wasm
+python3 playground/build.py           # writes site/badc_playground.wasm and site/examples.js
 python3 -m http.server -d playground/site --bind 127.0.0.1 8080
 ```
 
@@ -75,6 +75,10 @@ clipboard need.
   the requests it sends the module (`protocol.js`), the highlighter, the
   project store, share links, import and export, the starter programs, and
   the Mach-O and PE signers.
+* `examples/` -- one directory per example: `example.json` (its name, mode,
+  `flags`, and `flagsByLang`, the flags of a language's version in place of
+  `flags`) and a directory per language it comes in (`c`, `modula2`, `hare`,
+  `c3`, `asm`). `build.py` bundles them into `site/examples.js`.
 
 The pages workflow builds the module, runs the checks, and publishes `site/`
 at `/playground/`.

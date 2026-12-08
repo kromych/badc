@@ -56,6 +56,7 @@ Driver options (`build` / `run` / `test`):
 - `-T <^|+tag|-tag>`: modify Hare build tags (`^` clears defaults, e.g.
   `-T +debug-libc`).
 - `-D <ident=expr>`: override a `def` constant declaration in the root module.
+- `-N <ns>`: namespace of the root module (default: none).
 - `-t`, `--target=<t>`: select target (`linux-x64`, `linux-aarch64`,
   `macos-aarch64`, `windows-x64`, `windows-aarch64`).
 - `-a <arch>`: select target architecture (`x86_64`, `aarch64`).
@@ -86,7 +87,7 @@ printf 'export fn main() void = void;\n' | badc --hare -fsyntax-only -
 
 # Emit an assembly listing or inspect lowered SSA
 badc --hare -S -O -o - hello.ha
-badc --hare --dump-ssa -fsyntax-only hello.ha
+badc --hare --dump-ssa -c -o /dev/null hello.ha
 ```
 
 Single-module options:
@@ -98,7 +99,7 @@ Single-module options:
 - `-m <sym>`: entry symbol name (default: `main`).
 - `-M <path>`: module path prefix stripped from abort strings and diagnostics.
 - `-c`, `-S`, `-fsyntax-only`, `--jit`, `--interp` / `--vm`: select output or
-  execution mode.
+  execution mode; without one, the module is linked into an executable.
 - `-a <arch>`, `--target=<t>`, `-o <path>`, `-O`/`-O0`, `-g`/`-g0`,
   `--verify-ssa`, `--dump-ssa`, `--strict-const`, and the `-W` options above.
 - Uses `harec`-compatible diagnostic exit codes (`2` lex, `3` parse, `4`
@@ -110,13 +111,16 @@ Single-module options:
 use badc::hare::{CheckOptions, compile, compile_source};
 use badc::{NativeOptions, OutputKind, Target, Vm, emit_native_with_options, jit_run};
 
+// `main` returns `void`; the exit status comes from the C library's `exit`.
 let src = r#"
-export fn main() int = {
+@symbol("exit") fn c_exit(status: int) never;
+
+export fn main() void = {
     let sum = 0;
     for (let i = 1; i <= 10; i += 1) {
         sum += i;
     };
-    return sum;
+    c_exit(sum);
 };
 "#;
 
@@ -130,7 +134,7 @@ let mut opts = CheckOptions::new(Target::LinuxAarch64);
 opts.ns = vec![String::from("demo")];
 opts.read_env_tds = false;
 let out = compile(&[("demo.ha", src)], opts).expect("compile");
-assert!(out.typedefs.contains("export fn demo::main"));
+assert!(out.typedefs.contains("fn demo::main() void;"));
 
 // Emit a native relocatable object
 let nopts = NativeOptions {
@@ -144,8 +148,10 @@ assert!(!obj.is_empty());
 ## Architecture and Feature Coverage
 
 - **Frontend (`src/hare/`)**:
-  - Hare 0.26.3 lexer, recursive-descent parser with depth guard, and
-    multi-error recovery with source-excerpt caret diagnostics.
+  - Hare 0.26.3 lexer and recursive-descent parser with a depth guard. The
+    parser stops at the first syntax error; the checker goes on past a
+    function body that fails and reports each such error. A diagnostic quotes
+    its source line with a caret.
   - Type system and checker: primitives, nullable/non-nullable pointers, slices,
     bounded/unbounded/contextual/expandable arrays, tuples, structs (`@packed`
     and embedded fields), unions, tagged unions (auto-flattening, subset/superset
@@ -162,7 +168,8 @@ assert!(!obj.is_empty());
   - `@threadlocal` storage split across `.tdata` and `.tbss` with `PT_TLS` and
     local-exec TLS relocations in `badc --ld`.
   - `@init`, `@fini`, and `@test` linker-array sections matching `rt/hare.sc`.
-  - DWARF debug information (`-g`) with multi-file source line mapping.
+  - DWARF debug information (`-g`): line tables over the module's files, and
+    the globals, parameters, and locals with their types.
 
 ## The Hare Toolchain
 
@@ -181,8 +188,9 @@ The results below are from `demos/hare/smoke.py` on macOS arm64 and from
 
 - **Non-exhaustive `match`**: a `match` with no default case whose cases leave
   a type of the matching expression unselected (specification 6.7.46.8) is
-  reported as `match-not-exhaustive` (B3035), a warning; the value reaches the
-  case-not-matched abort at run time, as with `harec`, which does not check it.
+  reported as `match-not-exhaustive` (B3035), a warning, since `harec` does
+  not check it; at run time a value of such a type ends in the abort
+  `execution reached unreachable code (compiler bug)`.
   `-Werror=match-not-exhaustive` makes it an error. The 0.26.3 standard
   library and `cmd/` tools leave a type to the abort in 37 matches; build them
   with `-Wno-match-not-exhaustive` to silence those.
@@ -197,12 +205,14 @@ The results below are from `demos/hare/smoke.py` on macOS arm64 and from
   POSIX/Linux, so full stdlib programs target Linux (native or cross-compiled).
 - **Without Hare's runtime**: a single module run under `--interp` or `--jit`,
   or built as an executable, links the library's fallback for the runtime
-  functions the lowering calls (`hare::RUNTIME_ENTRY_POINTS`:
-  `hare::runtime_fallback_source`, `CheckOptions::runtime_fallback`), through the
-  C library: the aborts write the runtime's `Abort: path:line:col: message` line
-  and call `abort`, the copies and fills call `memcpy` / `memmove` / `memset`, and
-  a slice grows with `realloc`; an executable links the target's C library
-  through badc's C driver, as `badc --hare build` links a program without `rt`.
+  functions the lowering calls and the module does not define
+  (`hare::RUNTIME_ENTRY_POINTS`: `hare::runtime_fallback_source`,
+  `CheckOptions::runtime_fallback`), through the C library: the aborts write
+  the runtime's `Abort: path:line:col: message` line and call `abort`, the
+  copies and fills call `memcpy` / `memmove` / `memset`, an allocation calls
+  `malloc` / `free`, and a slice grows with `realloc`; an executable links the
+  target's C library through badc's C driver, as `badc --hare build` links a
+  program without `rt`.
 - **Toolchain self-hosting demo**: see [`demos/hare/README.md`](../../demos/hare/README.md)
   for the C-based `harec` + QBE + `hare` self-hosting smoke test alongside the
   `badc --hare` builds it makes.

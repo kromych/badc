@@ -4,7 +4,7 @@ Besides C, badc compiles Modula-2, Hare and C3. Each frontend lowers its
 language straight onto badc's SSA IR (`Program`), with no C intermediate, so a
 program in any of them takes the same path as a C program: the optimizer
 (`-O`, `--verify-ssa`), the interpreter (`--interp`), the JIT (`--jit`), the
-assembler and linker, `-g` line information, and the five native targets
+assembler and linker, `-g` debug information, and the five native targets
 (`linux-x64`, `linux-aarch64`, `macos-aarch64`, `windows-x64`,
 `windows-aarch64`).
 
@@ -20,7 +20,7 @@ unknown. A release ships two binaries per target: `badc` (`full`) and `badc-x`
 | Language | ISO/IEC 10514-1 (default), PIM3/PIM4, and gm2's extensions to either | Hare 0.26.3 | C3, checked against the c3c tree of 2026-11-30 |
 | Sources | `.mod` `.m2` `.mi`, definition modules `.def` `.md` | `.ha` | `.c3` `.c3i` |
 | Selected by | the extension, or `-x modula2` / `-x modula2-pim` | the extension, `--hare`, or invocation as `harec` | the extension, or `-x c3` / `-x c3i` |
-| Library | 58 bundled ISO and PIM modules, loaded on demand | Hare's own standard library, found through `-L` | a bundled `std::*` subset, or c3c's `lib/std` through `--c3-stdlib` |
+| Library | 58 bundled ISO and PIM modules, loaded on demand | Hare's own standard library, found through `-L` or `HAREPATH` | a bundled `std::*` subset, or c3c's `lib/std` through `--c3-stdlib` |
 | Reference | [src/m2/README.md](../src/m2/README.md) | [src/hare/README.md](../src/hare/README.md) | [src/c3/README.md](../src/c3/README.md) |
 
 ## Building
@@ -53,10 +53,11 @@ Each frontend adds options of its own:
   or off, and `--m2-no-stdlib` drops the bundled library. A failed check
   reports through the C library, or traps in a `--freestanding`, driver,
   native or EFI image, which has none.
-* Hare: `badc --hare build`, `run` and `test` resolve a program's modules from
-  `-L` directories and build tags (`-T`), as `hare build`, `run` and `test`
-  do; `badc --hare` alone is a `harec`-compatible single-module compiler that
-  writes an object and the module's typedefs (`.td`).
+* Hare: `badc --hare build`, `run` and `test` build a program as `hare build`,
+  `run` and `test` do, resolving its modules from `-L` directories and
+  `HAREPATH` under build tags (`-T`); `badc --hare` alone is a
+  `harec`-compatible single-module compiler that writes an object and the
+  module's typedefs (`.td`).
 * C3: `--c3-test` synthesizes a runner for the `@test` functions,
   `--c3-project` and `--c3-target` build a target of a `project.json`, and
   `--c3-lib` attaches a `.c3l` library.
@@ -73,14 +74,17 @@ badc -O --verify-ssa app.c3 helper.c -o app
 ```
 
 A Modula-2 `DEFINITION MODULE FOR "C"` or `FOREIGN MODULE` declares C
-functions; a C3 function binds to C through `extern` and `@cname`. Hare
-modules compile to relocatable objects (`badc -c mod.ha -o mod.o`) that badc's
-linker links.
+functions, and a procedure declared `PROCEDURE ["C"]` takes its identifier as
+its C name; a C3 function binds to C through `extern` and `@cname`. A C3
+`@link` attribute and a Modula-2 `<* LINK "name" *>` pragma request libraries,
+which resolve as `-l` does. Hare modules compile to relocatable objects
+(`badc -c mod.ha -o mod.o`) that badc's linker links.
 
 ## What is checked
 
-Each frontend has its unit tests (`cargo test --lib m2:: hare:: c3::`) and
-CLI tests (`tests/cli_modula2.rs`, `tests/cli_hare_smoke.rs`,
+Each frontend has its unit tests
+(`cargo test --features "full modula2 hare c3" --lib -- m2:: hare:: c3::`)
+and CLI tests (`tests/cli_modula2.rs`, `tests/cli_hare_smoke.rs`,
 `tests/cli_c3.rs`), and a demo that runs a body of upstream code through it and
 fails when a count drops below its floor:
 

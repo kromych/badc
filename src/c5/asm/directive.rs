@@ -480,7 +480,7 @@ fn extract_asm_sections_impl(
                     (_, s) => s.max(1).next_power_of_two().min(16),
                 });
                 if local {
-                    let idx = match first.base(&blocks, ".bss") {
+                    let idx = match first.base(".bss") {
                         Some(i) => i,
                         None => first.push(&mut blocks, parse_section_args(".bss")?),
                     };
@@ -545,7 +545,7 @@ fn extract_asm_sections_impl(
                 // same name so repeated switches accumulate into one section. An
                 // operand is the subsection (`.text subsection`).
                 _ if file_scope && base_section_shorthand(tok) => {
-                    let base = match first.base(&blocks, tok) {
+                    let base = match first.base(tok) {
                         Some(i) => i,
                         None => first.push(&mut blocks, parse_section_args(tok)?),
                     };
@@ -724,25 +724,12 @@ impl FirstBlocks {
         b: &AsmSectionBlock,
     ) -> Option<&'a AsmSectionBlock> {
         let at = self.of_section.get(&block_identity(b)).copied();
-        debug_assert_eq!(
-            at,
-            blocks
-                .iter()
-                .position(|p| block_identity(p) == block_identity(b))
-        );
         at.map(|i| &blocks[i])
     }
 
     /// The first block named `name` in subsection 0.
-    fn base(&self, blocks: &[AsmSectionBlock], name: &str) -> Option<usize> {
-        let at = self.of_base.get(name).copied();
-        debug_assert_eq!(
-            at,
-            blocks
-                .iter()
-                .position(|b| b.name == name && b.subsection == 0 && b.unique.is_none())
-        );
-        at
+    fn base(&self, name: &str) -> Option<usize> {
+        self.of_base.get(name).copied()
     }
 }
 

@@ -1273,18 +1273,30 @@ fn parse_mem(inner: &str, pre: bool) -> Result<AsmOpndA64, String> {
             spec,
         });
     }
-    // A second part that is not an immediate is a register index: the
-    // register-offset form `[base, Rm{, <extend> #s}]`. The `#` on an
-    // offset is optional, so a bare integer (`[x4, -16]`) is an offset, not
-    // an index.
-    let bare_int_off = |t: &str| !t.starts_with('#') && parse_int(t).is_some();
-    if parts.len() >= 2 && !parts[1].starts_with('#') && !bare_int_off(parts[1]) {
+    // A second part that is a register or an operand reference is an index:
+    // the register-offset form `[base, Rm{, <extend> #s}]`. The `#` on an
+    // offset is optional, so a bare integer (`[x4, -16]`) or label
+    // difference (`[sp, .L1 - .L0]`) is an offset, not an index.
+    let index = match parts.get(1).filter(|p| !p.starts_with('#')) {
+        Some(p) => match parse_operand(p) {
+            Ok(o @ (AsmOpndA64::Reg { .. } | AsmOpndA64::Ref { .. })) => Some(o),
+            _ if crate::c5::asm::eval_const_expr_ops(p, &|_| None).is_some()
+                || is_layout_expr(p) =>
+            {
+                None
+            }
+            Ok(_) => return Err(format!("inline asm: bad index register `{p}`")),
+            Err(e) => return Err(e),
+        },
+        None => None,
+    };
+    if let Some(index) = index {
         if pre {
             return Err(format!(
                 "inline asm: register offset has no writeback `[{inner}]`"
             ));
         }
-        let (index, idx_is64) = match parse_operand(parts[1])? {
+        let (index, idx_is64) = match index {
             // The index field reads 31 as the zero register, never as SP.
             AsmOpndA64::Reg { sp: true, .. } => {
                 return Err(format!(
@@ -1921,8 +1933,10 @@ fn strip_outer_parens(s: &str) -> &str {
 /// A symbol reference with an optional addend (`sym`, `sym + 24`,
 /// `sym + (2f - 1f)`), returned as written: the section engine evaluates it
 /// once the layout is known, folding a same-section label difference and
-/// relocating what is left. `None` when the head is not a symbol name or the
-/// tail is not `+`/`-` an expression the assembler's grammar accepts.
+/// relocating what is left. `None` when the head is not a symbol name, the
+/// tail is not `+`/`-` an expression the assembler's grammar accepts, or
+/// the tail names one symbol more than it subtracts or the reverse, which
+/// makes the whole a difference (`.L1 - .L0`) or no value at all.
 pub(super) fn split_sym_addend(s: &str) -> Option<&str> {
     let s = strip_outer_parens(s);
     let end = if s.starts_with('"') {
@@ -1943,13 +1957,22 @@ pub(super) fn split_sym_addend(s: &str) -> Option<&str> {
     if !rest.starts_with(['+', '-']) {
         return None;
     }
+    // Each name stands for a location of its own, so only a difference in
+    // the tail leaves it a constant.
     let ctx = crate::c5::asm::AsmExprCtx {
-        resolve: &|_| Some(crate::c5::asm::AsmExprLeaf::Abs(0)),
+        resolve: &|n| {
+            Some(crate::c5::asm::AsmExprLeaf::Loc(
+                crate::c5::asm::AsmExprTerm {
+                    space: None,
+                    target: crate::c5::asm::AsmSectionTarget::Symbol(String::from(n)),
+                },
+            ))
+        },
         const_of: &|_| None,
         lax_div: true,
     };
-    crate::c5::asm::eval_asm_value(s, &ctx).ok()?;
-    Some(s)
+    let tail = crate::c5::asm::eval_asm_value(&format!("0{rest}"), &ctx).ok()?;
+    (tail.pos.is_some() == tail.neg.is_some()).then_some(s)
 }
 
 /// The template's text with its comments stripped and each `%=` expanded

@@ -834,6 +834,42 @@ fn file_scope_a64_tls_operators_reject_other_sites() {
     }
 }
 
+/// The `#` on an immediate or a memory offset is optional for a label
+/// difference as for an integer, so `[sp, 1b - vs]` takes the offset
+/// `#(1b - vs)` names and `add x0, x0, 1b - vs` the immediate; a register
+/// in the offset's place is still an index.
+#[test]
+fn file_scope_a64_label_difference_needs_no_hash() {
+    let text = |hash: &str| {
+        alloc::format!(
+            ".pushsection .t,\"ax\"\nvs:\nnop\nnop\n1:\n\
+             prfm plil1strm, [sp, {hash}1b - vs]\n\
+             ldr x0, [x30, {hash}1b - vs]\n\
+             ldr x1, [x2, x3]\n\
+             add x0, x0, {hash}1b - vs\n\
+             sub x0, x0, {hash}vs - 1b\n.popsection\n"
+        )
+    };
+    // As clang and GNU as assemble them.
+    let words: [u32; 7] = [
+        0xd503201f, // nop
+        0xd503201f, // nop
+        0xf98007e9, // prfm plil1strm, [sp, #8]
+        0xf94007c0, // ldr  x0, [x30, #8]
+        0xf8636841, // ldr  x1, [x2, x3]
+        0x91002000, // add  x0, x0, #8
+        0x91002000, // add  x0, x0, #8
+    ];
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for hash in ["", "#"] {
+        let sink = materialize_one_section(&text(hash)).unwrap();
+        let sec = (sink.sections().iter())
+            .find(|s| s.name == ".t")
+            .expect("`.t` emitted");
+        assert_eq!(sec.bytes, bytes, "`{hash}`");
+    }
+}
+
 /// An immediate or a memory offset written as a label difference is an
 /// absolute value the section layout supplies, and on A64 the value
 /// selects the encoding: `prfm` takes the scaled form only for a

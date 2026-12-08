@@ -891,6 +891,7 @@ mod jit_impl {
                 &found.sets.func_pcs,
                 shadow::ZeroFill::Off,
                 true,
+                page_size() as i64,
                 Some((&mut found.ssa.funcs, &identity)),
             );
             (packed, Some(found.ssa), probe.diagnostics)
@@ -1268,15 +1269,7 @@ mod jit_impl {
             span: build.data.len() as u64,
             reach,
         });
-        let code = if build.rodata.bytes.is_empty() {
-            JitRegion::new(&build.text, near)?
-        } else {
-            let mut blob = Vec::with_capacity(rodata_offset(build) + build.rodata.bytes.len());
-            blob.extend_from_slice(&build.text);
-            blob.resize(rodata_offset(build), 0);
-            blob.extend_from_slice(&build.rodata.bytes);
-            JitRegion::new(&blob, near)?
-        };
+        let code = JitRegion::new(&build.text, &build.rodata.bytes, near)?;
         let code_vmaddr = code.as_ptr() as u64;
         Ok(PlacedUnit {
             data,
@@ -1286,8 +1279,10 @@ mod jit_impl {
         })
     }
 
+    /// Where the read-only blob starts in a unit's code region: the page
+    /// after the code, so it takes a protection of its own.
     fn rodata_offset(build: &Build) -> usize {
-        (build.text.len() + 7) & !7
+        round_up_to_page(build.text.len().max(1))
     }
 
     /// A program mapped into this process: its units' code and data, the
@@ -1434,9 +1429,12 @@ mod jit_impl {
                 }
             }
         }
-        for at in &placed {
+        for (unit, at) in bound.iter().zip(&placed) {
             at.code.make_executable()?;
             flush_icache(at.code.as_ptr(), at.code.len());
+            if let Some(region) = &at.data {
+                region.protect_prefix(unit.build.data_relro_len)?;
+            }
         }
 
         // Constructor / destructor addresses in `.init_array` layout
@@ -2090,6 +2088,8 @@ mod jit_impl {
     const PROT_EXEC: c_int = 4;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const MAP_PRIVATE: c_int = 0x02;
+    #[cfg(target_os = "macos")]
+    const MAP_FIXED: c_int = 0x10;
 
     // Linux's MAP_ANONYMOUS = 0x20; Darwin's MAP_ANON = 0x1000. The
     // headers spell them differently but the runtime semantics --
@@ -2118,6 +2118,8 @@ mod jit_impl {
     const PAGE_READWRITE: u32 = 0x04;
     #[cfg(target_os = "windows")]
     const PAGE_EXECUTE_READ: u32 = 0x20;
+    #[cfg(target_os = "windows")]
+    const PAGE_READONLY: u32 = 0x02;
 
     /// `(void *) -1` -- the sentinel mmap returns on failure.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2140,10 +2142,13 @@ mod jit_impl {
     const MAX_PLACEMENTS: u64 = 2048;
 
     /// RAII wrapper around an executable mmap region. Drop calls
-    /// `munmap` so even early-return paths don't leak the mapping.
+    /// `munmap` so even early-return paths don't leak the mapping. The pages
+    /// from `ro` on hold the unit's read-only data, which is never writable
+    /// or executable once relocated.
     struct JitRegion {
         ptr: *mut u8,
         len: usize,
+        ro: usize,
         /// macOS: the thread is in write mode for this region, from its
         /// mapping until `make_executable`. A region dropped in between,
         /// on a load that failed, puts the thread back in execute mode:
@@ -2189,14 +2194,40 @@ mod jit_impl {
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        fn new(code: &[u8], near: Option<Near>) -> Result<Self, C5Error> {
-            let len = round_up_to_page(code.len().max(1));
+        fn new(code: &[u8], rodata: &[u8], near: Option<Near>) -> Result<Self, C5Error> {
+            let ro = round_up_to_page(code.len().max(1));
+            let len = ro + round_up_to_page(rodata.len());
             let Some(ptr) = Self::map_near(len, near) else {
                 return Err(C5Error::internal(format!(
                     "JIT: mmap failed: {}",
                     std::io::Error::last_os_error()
                 )));
             };
+            // macOS: the read-only pages leave the MAP_JIT mapping, which a
+            // thread in write mode can write whatever its protection.
+            #[cfg(target_os = "macos")]
+            if len > ro {
+                unsafe extern "C" {
+                    fn mmap(
+                        addr: *mut c_void,
+                        len: usize,
+                        prot: c_int,
+                        flags: c_int,
+                        fd: c_int,
+                        offset: i64,
+                    ) -> *mut c_void;
+                }
+                let at = unsafe { (ptr as *mut u8).add(ro) } as *mut c_void;
+                let flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+                let p = unsafe { mmap(at, len - ro, PROT_READ | PROT_WRITE, flags, -1, 0) };
+                if p != at {
+                    Self::unmap(ptr, len);
+                    return Err(C5Error::internal(format!(
+                        "JIT: mmap of the read-only data failed: {}",
+                        std::io::Error::last_os_error()
+                    )));
+                }
+            }
 
             // macOS: a freshly mmap'd MAP_JIT region defaults to RX
             // for the executing thread. Flip the per-thread toggle to
@@ -2212,10 +2243,13 @@ mod jit_impl {
             // disjoint by construction (fresh mmap).
             unsafe {
                 std::ptr::copy_nonoverlapping(code.as_ptr(), ptr as *mut u8, code.len());
+                let tail = (ptr as *mut u8).add(ro);
+                std::ptr::copy_nonoverlapping(rodata.as_ptr(), tail, rodata.len());
             }
             Ok(JitRegion {
                 ptr: ptr as *mut u8,
                 len,
+                ro,
                 #[cfg(target_os = "macos")]
                 writing: core::cell::Cell::new(true),
             })
@@ -2243,8 +2277,9 @@ mod jit_impl {
         }
 
         #[cfg(target_os = "windows")]
-        fn new(code: &[u8], near: Option<Near>) -> Result<Self, C5Error> {
-            let len = round_up_to_page(code.len().max(1));
+        fn new(code: &[u8], rodata: &[u8], near: Option<Near>) -> Result<Self, C5Error> {
+            let ro = round_up_to_page(code.len().max(1));
+            let len = ro + round_up_to_page(rodata.len());
             let Some(ptr) = Self::map_near(len, near) else {
                 return Err(C5Error::internal(format!(
                     "JIT: VirtualAlloc failed: {}",
@@ -2253,10 +2288,13 @@ mod jit_impl {
             };
             unsafe {
                 std::ptr::copy_nonoverlapping(code.as_ptr(), ptr as *mut u8, code.len());
+                let tail = (ptr as *mut u8).add(ro);
+                std::ptr::copy_nonoverlapping(rodata.as_ptr(), tail, rodata.len());
             }
             Ok(JitRegion {
                 ptr: ptr as *mut u8,
                 len,
+                ro,
             })
         }
 
@@ -2292,19 +2330,24 @@ mod jit_impl {
         }
 
         fn make_executable(&self) -> Result<(), C5Error> {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 unsafe extern "C" {
                     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
                 }
-                let r =
-                    unsafe { mprotect(self.ptr as *mut c_void, self.len, PROT_READ | PROT_EXEC) };
-                if r != 0 {
-                    return Err(C5Error::internal(format!(
+                let protect = |at: usize, len: usize, prot: c_int| {
+                    let addr = unsafe { self.ptr.add(at) } as *mut c_void;
+                    if len == 0 || unsafe { mprotect(addr, len, prot) } == 0 {
+                        return Ok(());
+                    }
+                    Err(C5Error::internal(format!(
                         "JIT: mprotect failed: {}",
                         std::io::Error::last_os_error()
-                    )));
-                }
+                    )))
+                };
+                #[cfg(target_os = "linux")]
+                protect(0, self.ro, PROT_READ | PROT_EXEC)?;
+                protect(self.ro, self.len - self.ro, PROT_READ)?;
             }
             #[cfg(target_os = "macos")]
             unsafe {
@@ -2317,17 +2360,14 @@ mod jit_impl {
                 self.writing.set(false);
             }
             #[cfg(target_os = "windows")]
-            {
+            for (at, len, prot) in [
+                (0, self.ro, PAGE_EXECUTE_READ),
+                (self.ro, self.len - self.ro, PAGE_READONLY),
+            ] {
                 let mut old: u32 = 0;
-                let r = unsafe {
-                    VirtualProtect(
-                        self.ptr as *mut c_void,
-                        self.len,
-                        PAGE_EXECUTE_READ,
-                        &mut old as *mut u32,
-                    )
-                };
-                if r == 0 {
+                let addr = unsafe { self.ptr.add(at) } as *mut c_void;
+                if len != 0 && unsafe { VirtualProtect(addr, len, prot, &mut old as *mut u32) } == 0
+                {
                     return Err(C5Error::internal(format!(
                         "JIT: VirtualProtect failed: {}",
                         std::io::Error::last_os_error()
@@ -2509,6 +2549,35 @@ mod jit_impl {
 
         fn as_ptr(&self) -> *const u8 {
             self.ptr
+        }
+
+        /// C11 6.4.5p7, 6.7.3p6: the read-only and relro regions, relocated,
+        /// are no longer writable: the whole pages of `data[..len]`.
+        fn protect_prefix(&self, len: usize) -> Result<(), C5Error> {
+            let len = len / page_size() * page_size();
+            if len == 0 {
+                return Ok(());
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let ok = {
+                unsafe extern "C" {
+                    fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+                }
+                unsafe { mprotect(self.ptr as *mut c_void, len, PROT_READ) == 0 }
+            };
+            #[cfg(target_os = "windows")]
+            let ok = {
+                let mut old: u32 = 0;
+                let p = self.ptr as *mut c_void;
+                unsafe { VirtualProtect(p, len, PAGE_READONLY, &mut old as *mut u32) != 0 }
+            };
+            match ok {
+                true => Ok(()),
+                false => Err(C5Error::internal(format!(
+                    "JIT: protecting the read-only data failed: {}",
+                    std::io::Error::last_os_error()
+                ))),
+            }
         }
 
         /// Mutable view into the JIT data region. Used by the

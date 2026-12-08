@@ -102,17 +102,7 @@ const THREADS: &str = "the JIT unmaps a program once its main returns, while a d
 #[cfg(not(windows))]
 const MAIN_THREAD: &str = "the JIT runs main on a thread of its own in a process with others";
 #[cfg(target_os = "macos")]
-const HOST_GAPS: &[(&str, &str)] = &[
-    (
-        "printf_family_formats_c99_conversions.c",
-        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
-    ),
-    (
-        "printf_sharp_flag_on_infinity_and_nan_keeps_width_sign_and_counts.c",
-        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
-    ),
-    ("pthread_lifecycle.c", MAIN_THREAD),
-];
+const HOST_GAPS: &[(&str, &str)] = &[("pthread_lifecycle.c", MAIN_THREAD)];
 #[cfg(target_os = "linux")]
 const HOST_GAPS: &[(&str, &str)] = &[
     ("pthread_rwlock_spin_barrier_and_attributes.c", MAIN_THREAD),

@@ -705,7 +705,7 @@ fn compact_and_lower(
     if program.finished_functions.is_empty() || shadow::data_dce_disabled() {
         let sets = shadow::LiveSets::everything(&program);
         let (laid, bss_size, _map) =
-            shadow::apply_data_liveness(program, &sets, &sets.func_pcs, segregate, image, None);
+            shadow::apply_data_liveness(program, &sets, &sets.func_pcs, segregate, image, 1, None);
         let build = crate::c5::codegen::lower_for_with_prebuilt(
             &laid,
             target,
@@ -745,6 +745,7 @@ fn compact_and_lower(
         &report.sets.func_pcs,
         segregate,
         image,
+        1,
         Some((&mut report.ssa.funcs, &identity)),
     );
     let mut build = crate::c5::codegen::lower_for_with_prebuilt(

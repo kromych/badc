@@ -1188,6 +1188,7 @@ fn a_narrower_live_set_never_grows_the_packed_image() {
             &sets.func_pcs,
             crate::c5::codegen::ssa::shadow::ZeroFill::All,
             false,
+            1,
             None,
         );
         (out, bss)

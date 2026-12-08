@@ -2090,6 +2090,49 @@ fn jit_exits_with_the_status_exit_was_given() {
     }
 }
 
+// C11 6.4.5p7, 6.7.3p6: under `--jit` a string literal and a `const` object
+// lie in memory the program cannot write, as in an image, so a store through
+// a cast faults; macOS's printf refuses a `%n` format held in writable memory.
+#[test]
+fn jit_keeps_literals_and_const_objects_read_only() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-jit-ro");
+    let src = dir.join("ro.c");
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\n\
+         static const int k[4] = {1, 2, 3, 4};\n\
+         int main(int argc, char **argv) {\n\
+           int n = 0;\n\
+           printf(\"ab%n\\n\", &n);\n\
+           fflush(stdout);\n\
+           if (n != 2) return 1;\n\
+           if (argc > 1) ((int *)k)[1] = 5; else ((char *)\"literal\")[0] = 'L';\n\
+           puts(\"stored\");\n\
+           return 0;\n\
+         }\n",
+    )
+    .expect("write source");
+    for opt in [None, Some("-O")] {
+        for arg in [None, Some("const")] {
+            let out = Command::new(badc)
+                .args(opt)
+                .arg("--jit")
+                .arg(&src)
+                .args(arg)
+                .output()
+                .expect("run badc");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(stdout.starts_with("ab"), "{opt:?} {arg:?}: {stdout}");
+            assert!(
+                !out.status.success() && !stdout.contains("stored"),
+                "{opt:?} {arg:?}: {:?} {stdout}",
+                out.status
+            );
+        }
+    }
+}
+
 // A program run in process takes the C-library sources its image links:
 // `strchrnul`, `memrchr`, and on Windows libc/lib's printf and strtod.
 #[test]

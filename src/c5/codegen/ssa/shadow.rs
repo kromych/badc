@@ -1201,6 +1201,7 @@ pub(crate) fn compact_program_data(
             ZeroFill::Off
         },
         true,
+        1,
         None,
     );
     Ok(Compaction {
@@ -1222,6 +1223,17 @@ fn image_bytes(data: &[u8], lo: usize, hi: usize) -> (&[u8], usize) {
     (&data[lo.min(end)..end], hi - end.max(lo))
 }
 
+/// Which wholly-zero objects take zero-fill storage (`.bss`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZeroFill {
+    /// None: every object is file-backed.
+    Off,
+    /// Those no initializer names (gcc `-fno-zero-initialized-in-bss`).
+    Uninitialized,
+    /// Every one.
+    All,
+}
+
 /// Rewrite `out` in place to hold only the data objects `sets` marks live
 /// and only the functions in `live_func_pcs`, packing `.data` and mapping
 /// every offset surface -- symbol values, relocation slots, relocation
@@ -1240,23 +1252,18 @@ fn image_bytes(data: &[u8], lo: usize, hi: usize) -> (&[u8], usize) {
 /// `.data` offset the IR holds -- are carried back through that map and
 /// forward through this one here, so no consumer is left on a stale
 /// layout.
-/// Which wholly-zero objects take zero-fill storage (`.bss`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ZeroFill {
-    /// None: every object is file-backed.
-    Off,
-    /// Those no initializer names (gcc `-fno-zero-initialized-in-bss`).
-    Uninitialized,
-    /// Every one.
-    All,
-}
-
+///
+/// `granule` is a boundary the protected prefix (the read-only and relro
+/// regions) ends on past the kept objects' own alignment: the JIT maps the
+/// image at one base and protects the prefix a page at a time; the image
+/// writers pass 1.
 pub(crate) fn apply_data_liveness(
     mut out: Program,
     sets: &LiveSets,
     live_func_pcs: &alloc::collections::BTreeSet<usize>,
     zero_fill: ZeroFill,
     image: bool,
+    granule: i64,
     ssa: Option<(&mut [FunctionSsa], &DataMap)>,
 ) -> (Program, i64, DataMap) {
     let data_len = out.image_len() as i64;
@@ -1544,7 +1551,11 @@ pub(crate) fn apply_data_liveness(
             if ends_group {
                 new_data.push(0);
             }
-            while (new_data.len() as i64).rem_euclid(img_align) != 0 {
+            let boundary = match pass {
+                REGION_RELRO => img_align.max(granule),
+                _ => img_align,
+            };
+            while (new_data.len() as i64).rem_euclid(boundary) != 0 {
                 new_data.push(0);
             }
             if (new_data.len() as i64) > pad_start {

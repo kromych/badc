@@ -45,8 +45,9 @@ pub(crate) enum A64Field {
     /// `add`'s or, inside a memory operand (`mem`), a load's or a store's
     /// offset, where zero reads as no offset.
     Lo12 { scale: u8, mem: bool },
-    /// The 16-bit immediate of a move-wide at bit 5.
-    Imm16,
+    /// The 16-bit immediate of a move-wide at bit 5, shifted left by
+    /// `shift` bits; a relocation operator names the shift with its group.
+    Imm16 { shift: u8 },
 }
 
 /// A relocation of a field of the text, as the listing names it.
@@ -57,7 +58,8 @@ pub(crate) struct Reloc {
     pub(crate) addend: i64,
     /// The field is measured from the instruction's end (x86-64).
     pub(crate) pcrel: bool,
-    /// The operator ahead of the symbol, as `:lo12:`.
+    /// The operator ahead of the symbol, as `:lo12:`, or the directive
+    /// that marks the instruction, as `.tlsdesccall`.
     pub(crate) spec: &'static str,
     /// The operator after the symbol, as `@tpoff`.
     pub(crate) suffix: &'static str,
@@ -470,6 +472,10 @@ mod rows {
                     0 if !lead.is_empty() => String::new(),
                     v => format!("{lead}#{v:#x}"),
                 },
+                (None, A64Field::Imm16 { shift: 0 }) => format!("#{:#x}", (word >> 5) & 0xffff),
+                (None, A64Field::Imm16 { shift }) => {
+                    format!("#{:#x}, lsl #{shift}", (word >> 5) & 0xffff)
+                }
                 (None, _) => format!("#{:#x}", (word >> 5) & 0xffff),
             }
         }
@@ -493,7 +499,7 @@ mod rows {
             }
             A64Field::Adr => imm21,
             A64Field::Adrp => return Some(((at as i64 & !0xfff) + (imm21 << 12)) as usize),
-            A64Field::Lo12 { .. } | A64Field::Imm16 => return None,
+            A64Field::Lo12 { .. } | A64Field::Imm16 { .. } => return None,
         };
         Some((at as i64 + off) as usize)
     }
@@ -727,6 +733,11 @@ mod rows {
                     None => (at + 1, format!(".byte\t{:#x}\t# no text", bytes[at])),
                 },
             };
+            // A directive that marks the instruction precedes it.
+            if let Some(r) = names.relocs.get(&at).filter(|r| r.spec.starts_with('.')) {
+                let target = names.reloc(&r.symbol, r.addend);
+                line(&mut out, format_args!("\t{}\t{target}", r.spec), None);
+            }
             let mut row = format!("{offset:>8x}:  ");
             if listing.words && to - at == 4 && !text.starts_with('.') {
                 let w =

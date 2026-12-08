@@ -38,7 +38,8 @@ pub(crate) mod elf_abi;
 pub(crate) mod elf_class;
 #[cfg(feature = "native-emit")]
 pub(crate) mod elf_reloc;
-#[cfg(feature = "native-emit")]
+// The assembler names relocation types in every configuration.
+#[cfg_attr(not(feature = "native-emit"), allow(dead_code))]
 pub(crate) mod elf_reloc_types;
 #[cfg(feature = "native-emit")]
 pub(crate) mod image;

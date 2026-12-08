@@ -5996,10 +5996,31 @@ fn x86_reloc_suffix(rtype: u32) -> &'static str {
 }
 
 /// The operator written ahead of the symbol of an AArch64 relocation of an
-/// instruction field.
+/// instruction field, or the directive that marks the instruction.
 #[cfg(feature = "listing")]
 fn a64_reloc_spec(rtype: u32) -> &'static str {
+    use super::elf_reloc_types as rt;
     match rtype {
+        rt::R_AARCH64_TLSLE_ADD_TPREL_LO12 => ":tprel_lo12:",
+        rt::R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC
+        | rt::R_AARCH64_TLSLE_LDST16_TPREL_LO12_NC
+        | rt::R_AARCH64_TLSLE_LDST32_TPREL_LO12_NC
+        | rt::R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC
+        | rt::R_AARCH64_TLSLE_LDST128_TPREL_LO12_NC => ":tprel_lo12_nc:",
+        rt::R_AARCH64_TLSLE_MOVW_TPREL_G2 => ":tprel_g2:",
+        rt::R_AARCH64_TLSLE_MOVW_TPREL_G1 => ":tprel_g1:",
+        rt::R_AARCH64_TLSLE_MOVW_TPREL_G1_NC => ":tprel_g1_nc:",
+        rt::R_AARCH64_TLSLE_MOVW_TPREL_G0 => ":tprel_g0:",
+        rt::R_AARCH64_TLSLE_MOVW_TPREL_G0_NC => ":tprel_g0_nc:",
+        rt::R_AARCH64_TLSLD_ADD_DTPREL_LO12 => ":dtprel_lo12:",
+        rt::R_AARCH64_TLSLD_MOVW_DTPREL_G2 => ":dtprel_g2:",
+        rt::R_AARCH64_TLSLD_MOVW_DTPREL_G1 => ":dtprel_g1:",
+        rt::R_AARCH64_TLSLD_MOVW_DTPREL_G1_NC => ":dtprel_g1_nc:",
+        rt::R_AARCH64_TLSLD_MOVW_DTPREL_G0 => ":dtprel_g0:",
+        rt::R_AARCH64_TLSLD_MOVW_DTPREL_G0_NC => ":dtprel_g0_nc:",
+        rt::R_AARCH64_TLSGD_ADR_PAGE21 => ":tlsgd:",
+        rt::R_AARCH64_TLSGD_ADD_LO12_NC => ":tlsgd_lo12:",
+        rt::R_AARCH64_TLSDESC_CALL => ".tlsdesccall",
         R_AARCH64_ADD_ABS_LO12_NC
         | R_AARCH64_LDST8_ABS_LO12_NC
         | R_AARCH64_LDST16_ABS_LO12_NC

@@ -5978,7 +5978,8 @@ pub(crate) fn encode_file_asm_section_code(
             x86_64::emit::encode_x86_file_asm_section_code(blocks, class)
         }
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
-            aarch64::emit::encode_a64_file_asm_section_code(blocks).map(|()| Vec::new())
+            aarch64::emit::encode_a64_file_asm_section_code(blocks, target.binary_format())
+                .map(|()| Vec::new())
         }
     }
 }

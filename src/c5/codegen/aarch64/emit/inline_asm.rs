@@ -1734,7 +1734,12 @@ impl<'a> TemplateStream<'a> {
                 continue;
             }
             if let Some(item) = &insn.layout {
-                self.encode_layout(item, ops, out)?;
+                match item {
+                    crate::c5::asm::AsmSectionItem::Reloc { .. } => {
+                        encode_stream_reloc(item, out, syms)?
+                    }
+                    _ => self.encode_layout(item, ops, out)?,
+                }
                 continue;
             }
             // Every item but a data directive lays down instructions (raw bytes
@@ -1779,7 +1784,7 @@ impl<'a> TemplateStream<'a> {
                 continue;
             }
             if matches!(
-                insn.operands.last(),
+                a64_sym_operand(insn),
                 Some(AsmOpndA64::Sym { .. } | AsmOpndA64::MemSymLo12 { .. })
             ) {
                 encode_sym_operand(insn, ops, out, syms)?;
@@ -2191,7 +2196,7 @@ fn encode_sym_operand(
     out: &mut AsmSink,
     syms: AsmSymbols,
 ) -> Result<(), alloc::string::String> {
-    let (word, kind, expr) = match encode_a64_sym_insn(insn, &|o| ops.conv(o)) {
+    let (word, kind, expr) = match encode_a64_sym_insn(insn, &|o| ops.conv(o), syms.format) {
         Ok(Some(t)) => t,
         Ok(None) => {
             return Err(alloc::string::String::from(
@@ -2231,6 +2236,43 @@ fn encode_sym_operand(
         addend,
     });
     emit(out.code, word);
+    Ok(())
+}
+
+/// A `.reloc` or `.tlsdesccall` in a function body: a relocation against a
+/// symbol at the location counter. An offset from the section start does
+/// not apply, the link placing the body in its section.
+fn encode_stream_reloc(
+    item: &crate::c5::asm::AsmSectionItem,
+    out: &mut AsmSink,
+    syms: AsmSymbols,
+) -> Result<(), alloc::string::String> {
+    use crate::c5::asm::AsmSectionItem;
+    use crate::c5::object::elf_reloc_types::R_AARCH64_TLSDESC_CALL;
+    let (offset, rtype, target, addend) = match item {
+        AsmSectionItem::Reloc {
+            offset,
+            from_here: true,
+            rtype,
+            target,
+            addend,
+        } if !target.is_empty() => (offset, rtype, target, addend),
+        _ => {
+            return Err(alloc::string::String::from(
+                "aarch64 inline asm: a function-body `.reloc` is at `.` and names a symbol",
+            ));
+        }
+    };
+    if *rtype == R_AARCH64_TLSDESC_CALL && syms.format != crate::c5::codegen::BinaryFormat::Elf {
+        return Err(alloc::format!("aarch64 {}", tls_format_error()));
+    }
+    let name = crate::c5::asm::asm_symbol_name(syms.format, target).into_owned();
+    out.asm_sym_fixups.push(super::AsmSymFixup {
+        instr_offset: out.code.len().wrapping_add_signed(*offset as i32 as isize),
+        kind: crate::c5::asm::AsmRelocKind::Explicit(*rtype),
+        target: crate::c5::asm::AsmSectionTarget::Symbol(name),
+        addend: *addend,
+    });
     Ok(())
 }
 
@@ -2617,7 +2659,12 @@ fn lower_inline_asm(
     // A pushed section's instructions assemble before layout, through the
     // template's converter so they may reference its operands.
     if !section_blocks.is_empty() {
-        encode_a64_asm_section_code(&mut section_blocks, &|o| ops.conv(o), &goto_block)?;
+        encode_a64_asm_section_code(
+            &mut section_blocks,
+            &|o| ops.conv(o),
+            &goto_block,
+            syms.format,
+        )?;
     }
     stream.encode(&insns, &ops, out, syms, goto_row)?;
     stream.settle_expr_fixups(out)?;
@@ -2798,6 +2845,7 @@ fn resolve_fp_ref(
 /// operands, so every instruction must be register-concrete.
 pub(crate) fn encode_a64_file_asm_section_code(
     blocks: &mut [crate::c5::asm::AsmSectionBlock],
+    format: crate::c5::codegen::BinaryFormat,
 ) -> Result<(), crate::c5::asm::AsmErrors> {
     use super::asm::AsmOpndA64;
     use super::table::Opnd;
@@ -2840,7 +2888,7 @@ pub(crate) fn encode_a64_file_asm_section_code(
         })
     };
     // File-scope asm has no `asm goto` labels.
-    encode_a64_asm_section_code(blocks, &conv, &|_| None)
+    encode_a64_asm_section_code(blocks, &conv, &|_| None, format)
 }
 
 /// Encode the instruction lines of an executable inline-asm section to
@@ -2852,6 +2900,7 @@ pub(super) fn encode_a64_asm_section_code(
     blocks: &mut [crate::c5::asm::AsmSectionBlock],
     conv: &dyn Fn(&super::asm::AsmOpndA64) -> Result<super::table::Opnd, alloc::string::String>,
     goto_block: &dyn Fn(u8) -> Option<u32>,
+    format: crate::c5::codegen::BinaryFormat,
 ) -> Result<(), crate::c5::asm::AsmErrors> {
     let mut errors = Vec::new();
     assign_a64_literal_pools(blocks, &mut errors);
@@ -2866,8 +2915,15 @@ pub(super) fn encode_a64_asm_section_code(
         }
     };
     a64_for_each_section_item_mut(blocks, &mut |key, site, line, item| {
+        use crate::c5::object::elf_reloc_types::R_AARCH64_TLSDESC_CALL;
+        if let crate::c5::asm::AsmSectionItem::Reloc { rtype, .. } = item
+            && *rtype == R_AARCH64_TLSDESC_CALL
+            && format != crate::c5::codegen::BinaryFormat::Elf
+        {
+            errors.push(crate::c5::asm::AsmError::at(line, tls_format_error()));
+        }
         crate::c5::asm::encode_code_item(item, line, &mut errors, |text| {
-            encode_a64_section_insn(text, key, site, measured.as_ref(), conv, goto_block)
+            encode_a64_section_insn(text, key, site, measured.as_ref(), conv, goto_block, format)
                 .map(Into::into)
         });
     });
@@ -2882,6 +2938,7 @@ fn encode_a64_section_insn(
     measured: Option<&crate::c5::asm::SectionLabelOffsets>,
     conv: &dyn Fn(&super::asm::AsmOpndA64) -> Result<super::table::Opnd, alloc::string::String>,
     goto_block: &dyn Fn(u8) -> Option<u32>,
+    format: crate::c5::codegen::BinaryFormat,
 ) -> Result<crate::c5::asm::AsmSectionItem, alloc::string::String> {
     use super::table::{self, Opnd};
     use crate::c5::asm::AsmSectionItem;
@@ -2926,7 +2983,7 @@ fn encode_a64_section_insn(
             bytes.extend_from_slice(&word.word.to_le_bytes());
             continue;
         }
-        if let Some((word, kind, expr)) = encode_a64_sym_insn(insn, conv)? {
+        if let Some((word, kind, expr)) = encode_a64_sym_insn(insn, conv, format)? {
             // An empty expression marks a `.`-relative form resolved
             // in place: the word is final, no relocation.
             if !expr.is_empty() {
@@ -3075,6 +3132,64 @@ fn fold_a64_layout_operands(
     Ok(())
 }
 
+/// The zero-immediate `add Rd, Rn, <op>sym{, lsl #s}` a relocation of an
+/// address's low or high 12 bits fills, of X or W registers (31 being SP),
+/// or `None` for another shape. The shift has to be the one the operator
+/// implies, `lsl #12` for a high-12 one and none otherwise: clang and GNU
+/// as take the other amount too, ignoring it for a high-12 operator and
+/// moving a low-12 one's bits out of place.
+fn a64_add_reloc_placeholder(
+    insn: &super::asm::AsmInsnA64,
+    conv: &dyn Fn(&super::asm::AsmOpndA64) -> Result<super::table::Opnd, alloc::string::String>,
+    hi12: bool,
+) -> Result<Option<Insn>, alloc::string::String> {
+    use super::table::Opnd;
+    let shift = match insn.operands.get(3) {
+        None => hi12,
+        Some(&super::asm::AsmOpndA64::Lsl(n)) if insn.operands.len() == 4 => {
+            if n != 12 * u32::from(hi12) {
+                return Err(alloc::string::String::from(
+                    "inline asm: a high-12 `add` operator takes `lsl #12` and a low-12 one \
+                     no shift",
+                ));
+            }
+            hi12
+        }
+        Some(_) => return Ok(None),
+    };
+    let [rd, rn] = [0, 1].map(|i| insn.operands.get(i).map(conv).transpose());
+    let (rd, rn, is64) = match (rd?, rn?) {
+        (
+            Some(Opnd::Reg {
+                num: rd,
+                is64,
+                sp: sd,
+            }),
+            Some(Opnd::Reg {
+                num: rn,
+                is64: n64,
+                sp: sn,
+            }),
+        ) if is64 == n64 && (rd != 31 || sd) && (rn != 31 || sn) => {
+            (super::Reg(rd), super::Reg(rn), is64)
+        }
+        _ => return Ok(None),
+    };
+    let word = 0x1100_0000 | u32::from(is64) << 31 | u32::from(shift) << 22;
+    let word = word | (rn.0 as u32) << 5 | rd.0 as u32;
+    let reg = if is64 { text::xsp } else { text::wsp };
+    Ok(Some(insn!(
+        word,
+        "add",
+        [
+            reg(rd),
+            reg(rn),
+            text::lo12(0),
+            text::lsl(12 * u32::from(shift))
+        ]
+    )))
+}
+
 /// The `movz` / `movk` word an `:abs_gN:` operand relocates: zero
 /// immediate, the group's shift. A 32-bit destination admits only the
 /// two groups that fit it.
@@ -3095,15 +3210,12 @@ fn a64_movw_placeholder(
         super::encode::enc_movz(super::Reg(rd), 0, group).word
     };
     let word = if is64 { word } else { word & !(1 << 31) };
-    let field = text::Op::At(crate::c5::codegen::listing::A64Field::Imm16, 0);
+    let shift = 16 * group;
+    let field = text::Op::At(crate::c5::codegen::listing::A64Field::Imm16 { shift }, 0);
     Ok(insn!(
         word,
         if movk { "movk" } else { "movz" },
-        [
-            text::r(super::Reg(rd), is64),
-            field,
-            text::lsl(16 * u32::from(group)),
-        ]
+        [text::r(super::Reg(rd), is64), field]
     ))
 }
 
@@ -3134,11 +3246,16 @@ fn concrete_reg_shape(
 fn encode_a64_sym_insn(
     insn: &super::asm::AsmInsnA64,
     conv: &dyn Fn(&super::asm::AsmOpndA64) -> Result<super::table::Opnd, alloc::string::String>,
-) -> Result<
-    Option<(Insn, crate::c5::asm::AsmRelocKind, alloc::string::String)>,
-    alloc::string::String,
-> {
-    use super::asm::AsmOpndA64;
+    format: crate::c5::codegen::BinaryFormat,
+) -> A64SymInsn {
+    use super::asm::{AsmOpndA64, SymSpec};
+    if let Some(AsmOpndA64::Sym { spec, .. } | AsmOpndA64::MemSymLo12 { spec, .. }) =
+        insn.operands.last()
+        && matches!(spec, SymSpec::Tls(_))
+        && format != crate::c5::codegen::BinaryFormat::Elf
+    {
+        return Err(tls_format_error());
+    }
     use super::table::Opnd;
     use crate::c5::asm::AsmRelocKind as K;
     // `b sym` / `bl sym` carry the name on the instruction, not an operand.
@@ -3158,15 +3275,24 @@ fn encode_a64_sym_insn(
     }
     // A load/store whose immediate is `:lo12:sym`: encode with a zero
     // offset; the access size names the LDST reloc width.
-    if let Some(AsmOpndA64::MemSymLo12 { base, expr, got }) = insn.operands.last() {
+    if let Some(AsmOpndA64::MemSymLo12 { base, expr, spec }) = insn.operands.last() {
         let rt = insn.operands.first().map(|o| concrete_reg_shape(o, conv));
         let size = a64_access_size(&insn.mnemonic, rt.as_ref())?;
+        let got = *spec == super::asm::SymSpec::Got;
         // A GOT slot holds a 64-bit address (LP64), which only `ldr Xt` reads.
-        if *got && (insn.mnemonic != "ldr" || size != 8 || insn.operands.len() != 2) {
+        if got && (insn.mnemonic != "ldr" || size != 8 || insn.operands.len() != 2) {
             return Err(alloc::string::String::from(
                 "inline asm: `:got_lo12:` operand outside `ldr Xt, [Xn, :got_lo12:sym]`",
             ));
         }
+        let tls = match *spec {
+            super::asm::SymSpec::Tls(op) => Some(
+                op.rtype(super::asm::TlsSite::Ldst(size))
+                    .filter(|_| insn.operands.len() == 2)
+                    .ok_or_else(|| tls_site_error(insn))?,
+            ),
+            _ => None,
+        };
         let mut ops: Vec<Opnd> = Vec::with_capacity(insn.operands.len());
         for o in &insn.operands[..insn.operands.len() - 1] {
             ops.push(conv(o)?);
@@ -3177,10 +3303,10 @@ fn encode_a64_sym_insn(
             pre: false,
         })?);
         let word = super::table::encode(&insn.mnemonic, &ops)?;
-        let kind = if *got {
-            K::A64GotLo12
-        } else {
-            K::A64LdstLo12(size)
+        let kind = match (tls, got) {
+            (Some(rtype), _) => K::Explicit(rtype),
+            (None, true) => K::A64GotLo12,
+            (None, false) => K::A64LdstLo12(size),
         };
         // The offset field the relocation fills reads in the memory operand;
         // `a64_access_size` admits the one-register forms alone.
@@ -3204,7 +3330,7 @@ fn encode_a64_sym_insn(
     // and resolves at materialize time; `.`-relative branches encode
     // directly.
     let named;
-    let (name, spec) = match insn.operands.last() {
+    let (name, spec) = match a64_sym_operand(insn) {
         Some(AsmOpndA64::Sym { expr, spec }) => (expr, *spec),
         Some(&AsmOpndA64::Label { num, forward }) => {
             named = alloc::format!("{num}{}", if forward { 'f' } else { 'b' });
@@ -3221,6 +3347,7 @@ fn encode_a64_sym_insn(
         _ => return Ok(None),
     };
     match spec {
+        super::asm::SymSpec::Tls(op) => return encode_a64_tls_insn(insn, op, name, conv),
         super::asm::SymSpec::Addr => {}
         super::asm::SymSpec::Got if insn.mnemonic == "adrp" => {}
         super::asm::SymSpec::Got => {
@@ -3229,21 +3356,16 @@ fn encode_a64_sym_insn(
             ));
         }
         super::asm::SymSpec::Lo12 => {
-            // `add Rd, Rn, :lo12:sym`.
-            if insn.mnemonic != "add" || insn.operands.len() != 3 {
-                return Err(alloc::string::String::from(
-                    "inline asm: `:lo12:` operand outside `add` or a load/store",
-                ));
-            }
-            let (rd, rn) = match (conv(&insn.operands[0])?, conv(&insn.operands[1])?) {
-                (Opnd::Reg { num: rd, .. }, Opnd::Reg { num: rn, .. }) => (rd, rn),
-                _ => {
-                    return Err(alloc::string::String::from(
-                        "inline asm: `add :lo12:` needs register operands",
-                    ));
-                }
-            };
-            let word = super::encode::enc_add_imm(super::Reg(rd), super::Reg(rn), 0);
+            let word = (insn.mnemonic == "add")
+                .then(|| a64_add_reloc_placeholder(insn, conv, false))
+                .transpose()?
+                .flatten()
+                .ok_or_else(|| {
+                    alloc::string::String::from(
+                        "inline asm: `:lo12:` takes an `add` of two registers of one width or \
+                         a load/store",
+                    )
+                })?;
             return Ok(Some((word, K::A64AddLo12, name.clone())));
         }
         super::asm::SymSpec::MovwAbs {
@@ -3330,6 +3452,78 @@ fn encode_a64_sym_insn(
             Ok(Some((word, k, name.clone())))
         }
     }
+}
+
+/// The operand a symbol reference takes: the last one, or an `add`'s
+/// before its `lsl #12`.
+fn a64_sym_operand(insn: &super::asm::AsmInsnA64) -> Option<&super::asm::AsmOpndA64> {
+    use super::asm::AsmOpndA64;
+    match insn.operands.as_slice() {
+        [.., s @ AsmOpndA64::Sym { .. }, AsmOpndA64::Lsl(_)] if insn.mnemonic == "add" => Some(s),
+        ops => ops.last(),
+    }
+}
+
+/// An instruction with a symbol operand: its placeholder word, the
+/// relocation that fills it and the operand's expression.
+type A64SymInsn = Result<
+    Option<(Insn, crate::c5::asm::AsmRelocKind, alloc::string::String)>,
+    alloc::string::String,
+>;
+
+/// A thread-local operator or `.tlsdesccall` outside ELF: Mach-O and COFF
+/// reach a thread-local variable through their own sequences, which take
+/// none of the AAELF64 relocations.
+fn tls_format_error() -> alloc::string::String {
+    alloc::string::String::from(
+        "inline asm: a thread-local relocation operator needs an ELF target",
+    )
+}
+
+/// The instruction a thread-local operator does not take.
+fn tls_site_error(insn: &super::asm::AsmInsnA64) -> alloc::string::String {
+    alloc::format!(
+        "inline asm: `{}` takes no thread-local operator in this form",
+        insn.mnemonic
+    )
+}
+
+/// `adrp`, `add`, `movz` or `movk` with a thread-local operator: the
+/// instruction with a zero immediate, the `lsl #12` of a high-12 `add` or
+/// the operator's `movz` / `movk` group in place, and the relocation the
+/// operator takes there, which the link resolves.
+fn encode_a64_tls_insn(
+    insn: &super::asm::AsmInsnA64,
+    op: super::asm::TlsOp,
+    name: &str,
+    conv: &dyn Fn(&super::asm::AsmOpndA64) -> Result<super::table::Opnd, alloc::string::String>,
+) -> A64SymInsn {
+    use super::asm::TlsSite;
+    use super::table::Opnd;
+    let reg = |i: usize| match insn.operands.get(i).map(conv).transpose()? {
+        Some(Opnd::Reg { num, is64, .. }) => Ok((num, is64)),
+        _ => Err(tls_site_error(insn)),
+    };
+    let (site, word) = match (insn.mnemonic.as_str(), insn.operands.len()) {
+        ("adrp", 2) => match reg(0)? {
+            (rd, true) => (TlsSite::Adrp, super::encode::enc_adrp(super::Reg(rd), 0)),
+            _ => return Err(tls_site_error(insn)),
+        },
+        ("add", _) => match a64_add_reloc_placeholder(insn, conv, op.hi12())? {
+            Some(word) => (TlsSite::Add, word),
+            None => return Err(tls_site_error(insn)),
+        },
+        (m @ ("movz" | "movk"), 2) => {
+            let (rd, is64) = reg(0)?;
+            let movk = m == "movk";
+            let site = if movk { TlsSite::Movk } else { TlsSite::Movz };
+            (site, a64_movw_placeholder(rd, is64, movk, op.group())?)
+        }
+        _ => return Err(tls_site_error(insn)),
+    };
+    let rtype = op.rtype(site).ok_or_else(|| tls_site_error(insn))?;
+    let kind = crate::c5::asm::AsmRelocKind::Explicit(rtype);
+    Ok(Some((word, kind, alloc::string::String::from(name))))
 }
 
 /// Placeholder word (zero displacement) and relocation kind of a branch or

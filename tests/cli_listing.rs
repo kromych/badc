@@ -57,6 +57,9 @@ fn listing_for(target: &str, dir: &Path, name: &str, src: &str, flags: &[&str]) 
 struct Row {
     bytes: Vec<u8>,
     text: String,
+    /// The directives a listing writes ahead of the row to mark it
+    /// (`.tlsdesccall sym`).
+    marks: String,
 }
 
 /// A listing's rows by (section, offset), and its labels by offset.
@@ -107,17 +110,21 @@ fn parse_listing(text: &str) -> (Rows, BTreeMap<u64, String>) {
     let mut rows = Rows::new();
     let mut labels = BTreeMap::new();
     let mut pending = Vec::new();
+    let mut marks = String::new();
     let mut section = String::from(".text");
     for line in text.lines() {
         if let Some(name) = line.strip_prefix("\t.section\t") {
             section = name.trim().to_string();
+        } else if let Some(mark) = line.strip_prefix("\t.tlsdesccall\t") {
+            marks = mark.trim().to_string();
         } else if let Some((off, rest)) = row_offset(line) {
             let (bytes, text) = split_bytes(rest);
             for l in pending.drain(..) {
                 labels.insert(off, l);
             }
             let text = text.to_string();
-            rows.insert((section.clone(), off), Row { bytes, text });
+            let marks = core::mem::take(&mut marks);
+            rows.insert((section.clone(), off), Row { bytes, text, marks });
         } else if let Some(l) = line.strip_suffix(':').filter(|l| !l.contains(' ')) {
             pending.push(l.to_string());
         }
@@ -195,10 +202,12 @@ fn parse_objdump(text: &str, a64: bool) -> (Rows, Relocs) {
             rows.insert(k, row);
         }
         if PREFIXES.contains(&text.as_str()) {
-            held = Some((key, Row { bytes, text }));
+            let marks = String::new();
+            held = Some((key, Row { bytes, text, marks }));
             continue;
         }
-        rows.insert(key, Row { bytes, text });
+        let marks = String::new();
+        rows.insert(key, Row { bytes, text, marks });
     }
     (rows, relocs)
 }
@@ -506,7 +515,7 @@ fn compare(listing: &str, objdump: &str, a64: bool) -> Vec<String> {
             };
             // An x86-64 operator such as `@tpoff` follows the symbol, ahead
             // of an addend.
-            let text = without_operators(&row.text);
+            let text = format!("{} {}", without_operators(&row.text), row.marks);
             if !reloc_names(&sym, &syms)
                 .iter()
                 .any(|n| text.contains(n.as_str()))
@@ -515,6 +524,15 @@ fn compare(listing: &str, objdump: &str, a64: bool) -> Vec<String> {
             }
         }
         if a64 {
+            // A relocated move-wide names its shift through the operator's
+            // group (`:tprel_g1:`), where llvm-objdump writes `lsl #16`.
+            let mut oops = oops;
+            if rel.is_some()
+                && matches!(om.as_str(), "movz" | "movk")
+                && oops.last().is_some_and(|o| o.starts_with("lsl"))
+            {
+                oops.pop();
+            }
             let same = lm == om
                 && lops.len() == oops.len()
                 && (lops.iter().zip(&oops)).all(|(l, o)| same_operand_a64(l, o, rel.is_some()));

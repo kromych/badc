@@ -1279,6 +1279,19 @@ pub(crate) fn parse_section_item(
             Ok(AsmSectionItem::VariantPcs(name))
         }
         ".reloc" => parse_reloc_directive(rest),
+        // `.tlsdesccall sym`: the TLS descriptor call that follows, which the
+        // link relaxes with the descriptor sequence (AAELF64).
+        ".tlsdesccall" if is_aarch64 => {
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
+            Ok(AsmSectionItem::Reloc {
+                offset: 0,
+                from_here: true,
+                rtype: crate::c5::object::elf_reloc_types::R_AARCH64_TLSDESC_CALL,
+                target: name,
+                addend: 0,
+            })
+        }
         // A `.set` / `.equ` names a symbol (`.set alias, target`, a unit-level
         // alias), an absolute value (a constant the expander re-emitted for a
         // name with external linkage), or an expression over section-local

@@ -137,6 +137,23 @@ pub(crate) fn concrete(c: super::asm::Concrete) -> String {
         } => mem(Some(base), index, scale, disp),
         Concrete::AbsMem { disp, .. } => hex(i64::from(disp)),
         Concrete::Moffs { addr, .. } => hex(addr),
+        Concrete::Vsib {
+            base,
+            index,
+            scale,
+            disp,
+        } => {
+            let d = if disp != 0 {
+                hex(i64::from(disp))
+            } else {
+                String::new()
+            };
+            let reg = Concrete::Reg {
+                reg: index,
+                size: AsmRegSize::Quad,
+            };
+            format!("{d}({},{},{scale})", gpr(base, 8), concrete(reg))
+        }
         Concrete::IndexMem {
             index, scale, disp, ..
         } => mem(None, Some(index), scale, disp),

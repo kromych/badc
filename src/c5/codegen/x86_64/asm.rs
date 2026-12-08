@@ -231,6 +231,14 @@ pub(crate) enum AsmOpnd {
     /// to the absolute disp32 form and a link-time address to a RIP-relative
     /// relocation.
     AbsMemRef { idx: u8, symbolic: bool },
+    /// `disp(%%base, %%vreg, scale)`: a VSIB address, whose index is a
+    /// vector register (its number in [`reg_by_name`]'s banks).
+    Vsib {
+        base: AsmMemBase,
+        index: u8,
+        scale: u8,
+        disp: i32,
+    },
     /// `disp(,%%index,scale)`: a scaled-index memory reference with no base
     /// register (SIB base=101, mod=00, disp32). `sym` names the instruction's
     /// displacement expression by index, taken as an absolute reference;
@@ -374,6 +382,14 @@ pub(crate) enum Concrete {
     Moffs {
         addr: i64,
         size: AsmRegSize,
+    },
+    /// A VSIB address of the gathers and scatters: `index` is a vector
+    /// register, numbered in its bank as [`reg_by_name`] numbers it.
+    Vsib {
+        base: u8,
+        index: u8,
+        scale: u8,
+        disp: i32,
     },
     /// A scaled-index memory reference with no base register
     /// (`disp(,%index,scale)`): SIB base=101, mod=00, disp32. `disp` is a
@@ -1616,7 +1632,6 @@ fn parse_mem_operand(prefix: &str, inner: &str, labels: &[&str]) -> Option<AsmOp
         } else {
             i32::try_from(parse_int(prefix)?).ok()?
         };
-        let index = parse_mem_base(parts[1])?;
         let scale = match parts.get(2) {
             Some(s) => match parse_int(s)? {
                 v @ (1 | 2 | 4 | 8) => v as u8,
@@ -1624,6 +1639,20 @@ fn parse_mem_operand(prefix: &str, inner: &str, labels: &[&str]) -> Option<AsmOp
             },
             None => 1,
         };
+        // A vector index register makes a VSIB address.
+        if let Some(index) = strip_reg_sigil(parts[1])
+            .and_then(|r| reg_by_name(&fold_reg_case(r)))
+            .map(|(num, _)| num)
+            .filter(|&n| (XMM_BASE..ST_BASE).contains(&n) || (ZMM_BASE..MASK_BASE).contains(&n))
+        {
+            return Some(AsmOpnd::Vsib {
+                base: parse_mem_base(parts[0])?,
+                index,
+                scale,
+                disp,
+            });
+        }
+        let index = parse_mem_base(parts[1])?;
         // An empty base field (`disp(,%index,scale)`) is the no-base
         // scaled-index form: SIB base=101, mod=00, disp32.
         if parts[0].trim().is_empty() {
@@ -2155,12 +2184,16 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         let mut segs: Vec<(usize, u8)> = Vec::new();
         // Displacement and immediate expressions the operands name by index.
         let mut sym_exprs: Vec<String> = Vec::new();
-        // `{%kN}` / `{z}` / `{1toN}` decorate an operand but encode as EVEX
-        // prefix fields, so they are collected per instruction.
-        let mut decor = EvexDecor::default();
+        // `{%kN}` / `{z}` / `{1toN}` decorate an operand and a rounding
+        // control stands alone, but each encodes as EVEX prefix fields, so
+        // they are collected per instruction.
+        let mut decor = super::simd::Decor::default();
         if !rest.is_empty() {
             for op in split_asm_operands(rest) {
                 let op = strip_evex_decorators(op, &mut decor)?;
+                if op.is_empty() {
+                    continue;
+                }
                 // A `%%fs:` / `%%gs:` segment override rides the instruction
                 // (one memory operand per instruction); the remainder is the
                 // memory reference, a bare integer being an absolute
@@ -2236,7 +2269,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         }
         let mnemonic = match force_vex {
             // Any operand the VEX form cannot take is the encoder's refusal.
-            true if !decor.any() => mnemonic,
+            true if decor == super::simd::Decor::default() => mnemonic,
             true => {
                 return Err(format!(
                     "inline asm: `{{vex}} {mnem_tok}` takes no EVEX decorator"
@@ -2261,33 +2294,43 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
     Ok(insns)
 }
 
-/// The EVEX decorators an instruction's operands spell.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct EvexDecor {
-    /// Opmask register 1..8 from `{%kN}` (0 = none).
-    mask: u8,
-    /// `{z}` zeroing.
-    zeroing: bool,
-    /// `{1toN}` element count (0 = none).
-    bcast: u8,
-}
-
-impl EvexDecor {
-    fn any(self) -> bool {
-        self != EvexDecor::default()
-    }
+/// The rounding control a stand-alone `{...}` operand names.
+fn rounding_control(group: &str) -> Option<super::simd::Rc> {
+    use super::simd::Rc;
+    Some(match group {
+        "rn-sae" => Rc::Round(0),
+        "rd-sae" => Rc::Round(1),
+        "ru-sae" => Rc::Round(2),
+        "rz-sae" => Rc::Round(3),
+        "sae" => Rc::Sae,
+        _ => return None,
+    })
 }
 
 /// Strip the `{...}` decorator groups from an operand token, recording them in
-/// `decor`. A group standing alone is a rounding-mode or SAE control, which
-/// this encoder does not implement.
-fn strip_evex_decorators<'a>(op: &'a str, decor: &mut EvexDecor) -> Result<&'a str, String> {
+/// `decor`. A rounding control stands alone as an operand of its own, which
+/// leaves the token empty.
+fn strip_evex_decorators<'a>(
+    op: &'a str,
+    decor: &mut super::simd::Decor,
+) -> Result<&'a str, String> {
     let mut tok = op.trim_end();
     while let Some(body) = tok.strip_suffix('}') {
         let Some(at) = body.rfind('{') else {
             return Err(format!("inline asm: unbalanced `{{` in operand `{op}`"));
         };
         let (head, group) = (body[..at].trim_end(), &body[at + 1..]);
+        if let Some(rc) = rounding_control(group) {
+            if !head.is_empty() {
+                return Err(format!(
+                    "inline asm: `{{{group}}}` is an operand of its own, not a decorator"
+                ));
+            }
+            if decor.rc.replace(rc).is_some() {
+                return Err(String::from("inline asm: more than one rounding control"));
+            }
+            return Ok(head);
+        }
         match group {
             "z" => decor.zeroing = true,
             // `{%kN}` or, in extended asm, the escaped `{%%kN}`.
@@ -2308,16 +2351,11 @@ fn strip_evex_decorators<'a>(op: &'a str, decor: &mut EvexDecor) -> Result<&'a s
                 decor.bcast = n;
             }
             _ => {
-                return Err(format!(
-                    "inline asm: `{{{group}}}` (EVEX rounding / SAE control) is not supported"
-                ));
+                return Err(format!("inline asm: unknown decorator `{{{group}}}`"));
             }
         }
         if head.is_empty() {
-            return Err(format!(
-                "inline asm: `{{{group}}}` decorates no operand; EVEX rounding / SAE controls \
-                 are not supported"
-            ));
+            return Err(format!("inline asm: `{{{group}}}` decorates no operand"));
         }
         tok = head;
     }
@@ -2333,7 +2371,7 @@ fn resolve_evex(
     mnemonic: Mnemonic,
     name: &str,
     operands: &[AsmOpnd],
-    decor: EvexDecor,
+    d: super::simd::Decor,
 ) -> Result<Mnemonic, String> {
     // An opmask operand of a vector instruction (a compare or test
     // destination, a mask <-> vector move) has only an EVEX form; the `k*`
@@ -2352,6 +2390,7 @@ fn resolve_evex(
                 | AsmOpnd::AbsMem { .. }
                 | AsmOpnd::IndexMem { .. }
                 | AsmOpnd::SymMem { .. }
+                | AsmOpnd::Vsib { .. }
         )
     };
     // Operands no VEX or legacy form takes, which AVX-512 added: a memory
@@ -2372,11 +2411,6 @@ fn resolve_evex(
         }
         _ => false,
     };
-    let d = super::simd::Decor {
-        mask: decor.mask,
-        zeroing: decor.zeroing,
-        bcast: decor.bcast,
-    };
     match mnemonic {
         // A name only AVX-512 has; the catalog picks its row from the operands.
         Mnemonic::Avx512 { name, width, .. } => Ok(Mnemonic::Avx512 {
@@ -2384,7 +2418,7 @@ fn resolve_evex(
             decor: d,
             width,
         }),
-        _ if evex_reg || evex_only_operand || decor.any() => {
+        _ if evex_reg || evex_only_operand || d != super::simd::Decor::default() => {
             let (name, width) = super::simd::evex_mnemonic(name).ok_or_else(|| {
                 format!("inline asm: `{name}` has no EVEX (AVX-512) form these operands can take")
             })?;
@@ -2552,9 +2586,33 @@ impl MemRm {
         self.base.is_some_and(|b| b >= 8)
     }
 
-    /// REX.X, set by a high index register.
+    /// The addressing of a VSIB operand whose index is one of the `count`
+    /// registers from `bank`.
+    pub(super) fn vsib(c: &Concrete, bank: u8, count: u8) -> Option<MemRm> {
+        match *c {
+            Concrete::Vsib {
+                base,
+                index,
+                scale,
+                disp,
+            } if (bank..bank + count).contains(&index) => Some(MemRm {
+                base: Some(base),
+                index: Some((index - bank, scale)),
+                disp,
+                riprel: false,
+            }),
+            _ => None,
+        }
+    }
+
+    /// REX.X, set by bit 3 of the index register.
     pub(super) fn rex_x(self) -> bool {
-        self.index.is_some_and(|(i, _)| i >= 8)
+        self.index.is_some_and(|(i, _)| i & 8 != 0)
+    }
+
+    /// Bit 4 of a VSIB index register, which EVEX.V' carries.
+    pub(super) fn index_hi(self) -> bool {
+        self.index.is_some_and(|(i, _)| i & 16 != 0)
     }
 
     /// Emit the ModR/M (plus SIB / displacement) with ModRM.reg = `reg` at
@@ -2862,7 +2920,7 @@ fn table_opnd(c: &Concrete) -> Option<super::table::Opnd> {
             width: size.bytes(),
         },
         Concrete::Imm(v) => Opnd::Imm(v),
-        Concrete::Moffs { .. } => return None,
+        Concrete::Moffs { .. } | Concrete::Vsib { .. } => return None,
     })
 }
 
@@ -2946,6 +3004,7 @@ pub(crate) fn addr_size(insn: &AsmInsn, mode: super::table::Mode) -> u8 {
                 of(base).or_else(|| index.and_then(of))
             }
             AsmOpnd::IndexMem { index, .. } => of(index),
+            AsmOpnd::Vsib { base, .. } => of(base),
             _ => None,
         })
         .unwrap_or_else(|| mode.addrsize())
@@ -3090,7 +3149,10 @@ pub(crate) fn encode_in(
                 | Concrete::AbsMem { size, .. }
                 | Concrete::IndexMem { size, .. }
                 | Concrete::RipRel { size, .. } => *size = src,
-                Concrete::HighReg(_) | Concrete::Imm(_) | Concrete::Moffs { .. } => {}
+                Concrete::HighReg(_)
+                | Concrete::Imm(_)
+                | Concrete::Moffs { .. }
+                | Concrete::Vsib { .. } => {}
             }
         }
         return encode_in(code, mode, addr, Mnemonic::Table(name), suffix, &ops);
@@ -3686,6 +3748,7 @@ fn as_reg(op: Concrete) -> Result<(u8, AsmRegSize), String> {
         Concrete::Mem { .. }
         | Concrete::AbsMem { .. }
         | Concrete::Moffs { .. }
+        | Concrete::Vsib { .. }
         | Concrete::RipRel { .. }
         | Concrete::IndexMem { .. } => Err(String::from("inline asm: unexpected memory operand")),
         Concrete::Imm(_) => Err(String::from("inline asm: register operand expected")),

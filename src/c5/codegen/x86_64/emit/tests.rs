@@ -3360,6 +3360,69 @@ mod code_mode_tests {
         );
     }
 
+    /// EVEX embedded rounding puts the mode in EVEX.L'L with EVEX.b set, and
+    /// `{sae}` sets EVEX.b with L'L clear; a VSIB address takes a vector index,
+    /// whose fifth bit EVEX.V' carries, and a gather or scatter's disp8 scales
+    /// by its element. The bytes are GNU as 2.47's.
+    #[test]
+    fn rounding_controls_and_vsib_addresses_assemble() {
+        #[rustfmt::skip]
+        let cases: &[(&str, &[u8])] = &[
+            ("vfmadd213pd {rn-sae}, %zmm1, %zmm2, %zmm3", &[0x62, 0xf2, 0xed, 0x18, 0xa8, 0xd9]),
+            ("vfmadd213pd {rz-sae}, %zmm1, %zmm2, %zmm3", &[0x62, 0xf2, 0xed, 0x78, 0xa8, 0xd9]),
+            ("vaddsd {ru-sae}, %xmm1, %xmm2, %xmm3", &[0x62, 0xf1, 0xef, 0x58, 0x58, 0xd9]),
+            ("vaddpd {rd-sae}, %zmm1, %zmm2, %zmm3{%k1}", &[0x62, 0xf1, 0xed, 0x39, 0x58, 0xd9]),
+            ("vcmppd $0, {sae}, %zmm1, %zmm2, %k1", &[0x62, 0xf1, 0xed, 0x18, 0xc2, 0xc9, 0x00]),
+            ("vmaxps {sae}, %zmm1, %zmm2, %zmm3{%k2}{z}", &[0x62, 0xf1, 0x6c, 0x9a, 0x5f, 0xd9]),
+            ("vcvtsi2sd %rax, {rd-sae}, %xmm1, %xmm2", &[0x62, 0xf1, 0xf7, 0x38, 0x2a, 0xd0]),
+            ("vcvttsd2si {sae}, %xmm1, %eax", &[0x62, 0xf1, 0x7f, 0x18, 0x2c, 0xc1]),
+            ("vgatherdps %ymm1, (%rax,%ymm2,4), %ymm3", &[0xc4, 0xe2, 0x75, 0x92, 0x1c, 0x90]),
+            ("vgatherdpd %ymm1, (%rax,%xmm2,8), %ymm3", &[0xc4, 0xe2, 0xf5, 0x92, 0x1c, 0xd0]),
+            ("vgatherdps 8(%rax,%zmm2,4), %zmm3{%k1}", &[0x62, 0xf2, 0x7d, 0x49, 0x92, 0x5c, 0x90, 0x02]),
+            ("vpgatherqq 0x100(%r8,%zmm18,8), %zmm25{%k3}", &[0x62, 0x42, 0xfd, 0x43, 0x91, 0x4c, 0xd0, 0x20]),
+            ("vscatterdps %zmm1, (%rax,%zmm2,4){%k1}", &[0x62, 0xf2, 0x7d, 0x49, 0xa2, 0x0c, 0x90]),
+            ("vpscatterqd %ymm17, -64(%rsp,%zmm9,2){%k7}", &[0x62, 0xa2, 0x7d, 0x4f, 0xa1, 0x4c, 0x4c, 0xf0]),
+            ("vpgatherdd (%rax,%xmm2), %xmm3{%k1}", &[0x62, 0xf2, 0x7d, 0x09, 0x90, 0x1c, 0x10]),
+            (".intel_syntax noprefix\nvaddpd zmm3, zmm2, zmm1, {rn-sae}", &[0x62, 0xf1, 0xed, 0x18, 0x58, 0xd9]),
+        ];
+        for &(src, bytes) in cases {
+            assert_eq!(assemble(&alloc::format!("{src}\n")), bytes, "{src}");
+        }
+    }
+
+    /// GNU as refuses these: a rounding control on a form without it, on a
+    /// packed form under 512 bits, or with a memory operand; a gather with no
+    /// mask or a zeroing one; a vector index outside a gather or scatter.
+    #[test]
+    fn misplaced_rounding_controls_and_vsib_addresses_are_refused() {
+        use crate::c5::asm::AsmComments;
+        use crate::c5::asm::{AsmSectionSink, materialize_file_asm, prepare_file_asm_text};
+        for src in [
+            "vaddpd {sae}, %zmm1, %zmm2, %zmm3\n",
+            "vaddpd {rn-sae}, %ymm1, %ymm2, %ymm3\n",
+            "vaddpd {rn-sae}, (%rax), %zmm2, %zmm3\n",
+            "vcmppd $0, {rn-sae}, %zmm1, %zmm2, %k1\n",
+            "vgatherdps 8(%rax,%zmm2,4), %zmm3\n",
+            "vgatherdps (%rax,%zmm2,4), %zmm3{%k1}{z}\n",
+            "vmovaps (%rax,%ymm2,4), %ymm3\n",
+        ] {
+            let text = prepare_file_asm_text(src, AsmComments::X86)
+                .checked()
+                .expect("prepares");
+            let r = materialize_file_asm(
+                &[text],
+                false,
+                AsmComments::X86,
+                &|blocks| {
+                    super::encode_x86_file_asm_section_code(blocks, crate::c5::ElfClass::Elf64)
+                        .map(drop)
+                },
+                &mut AsmSectionSink::default(),
+            );
+            assert!(r.is_err(), "{src}");
+        }
+    }
+
     /// A 64-bit address has no ModRM form, and outside long mode an address
     /// is at most 32 bits.
     #[test]

@@ -4290,6 +4290,7 @@ fn run_inline_asm(
                     | AsmOpnd::AbsMem { .. }
                     | AsmOpnd::AbsMemRef { .. }
                     | AsmOpnd::IndexMem { .. }
+                    | AsmOpnd::Vsib { .. }
                     | AsmOpnd::SymMem { .. }
                     | AsmOpnd::SymRipRel { .. }
                     | AsmOpnd::RipRel { .. }
@@ -4426,6 +4427,7 @@ fn run_inline_asm(
             | AsmOpnd::AbsMem { .. }
             | AsmOpnd::AbsMemRef { .. }
             | AsmOpnd::IndexMem { .. }
+            | AsmOpnd::Vsib { .. }
             | AsmOpnd::SymMem { .. }
             | AsmOpnd::SymRipRel { .. }
             | AsmOpnd::RipRel { .. }
@@ -4454,6 +4456,7 @@ fn run_inline_asm(
             | AsmOpnd::AbsMem { .. }
             | AsmOpnd::AbsMemRef { .. }
             | AsmOpnd::IndexMem { .. }
+            | AsmOpnd::Vsib { .. }
             | AsmOpnd::SymMem { .. }
             | AsmOpnd::SymRipRel { .. }
             | AsmOpnd::RipRel { .. }

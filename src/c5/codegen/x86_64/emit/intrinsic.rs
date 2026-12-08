@@ -2246,7 +2246,7 @@ fn encode_masked(
     let decor = super::simd::Decor {
         mask: 1,
         zeroing,
-        bcast: 0,
+        ..super::simd::Decor::default()
     };
     let m = super::asm::Mnemonic::Avx512 { name, decor, width };
     let at = code.len();

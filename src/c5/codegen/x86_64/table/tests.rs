@@ -1958,6 +1958,21 @@ mod differential {
                             (VPat::R(w) | VPat::RM(w, _), _) => {
                                 (gp(n, w), String::from(rname(n, w)))
                             }
+                            // A VSIB address over rax, its index distinct from
+                            // the other registers as a gather requires.
+                            (VPat::Vsib(w), _) => {
+                                let (base, bank) = match w {
+                                    16 => (XMM_BASE, "xmm"),
+                                    _ => (YMM_BASE, "ymm"),
+                                };
+                                let c = Concrete::Vsib {
+                                    base: 0,
+                                    index: base + n,
+                                    scale: 4,
+                                    disp: 8,
+                                };
+                                (c, alloc::format!("[rax + {bank}{n}*4 + 8]"))
+                            }
                             (VPat::K | VPat::KM(_), _) => {
                                 let k = n % 8;
                                 (
@@ -2049,10 +2064,14 @@ mod differential {
         let q = AsmRegSize::Quad;
         let mut t = (0usize, 0usize, 0usize, Vec::new());
         for f in crate::c5::codegen::x86_64::isa_x86_evex_table::FORMS {
-            let has_mem = f
-                .ops
-                .iter()
-                .any(|p| matches!(p, VPat::M(_) | VPat::VM(..) | VPat::RM(..) | VPat::KM(_)));
+            let has_mem = f.ops.iter().any(|p| {
+                matches!(
+                    p,
+                    VPat::M(_) | VPat::VM(..) | VPat::RM(..) | VPat::KM(_) | VPat::Vsib(_)
+                )
+            });
+            // A gather or scatter names its mask in every form.
+            let vsib = f.ops.iter().any(|p| matches!(p, VPat::Vsib(_)));
             let n = i32::from(f.n);
             let mut variants: Vec<(bool, Option<i32>, Decor)> = Vec::new();
             for high in [false, true] {
@@ -2062,16 +2081,19 @@ mod differential {
                 variants.push((false, Some(2 * n), Decor::default()));
                 variants.push((true, Some(n + 1), Decor::default()));
             }
-            if f.masking >= 1 {
+            if f.masking >= 1 && !vsib {
                 variants.push((
                     false,
                     None,
                     Decor {
                         mask: 3,
                         zeroing: f.masking == 2,
-                        bcast: 0,
+                        ..Decor::default()
                     },
                 ));
+            }
+            if vsib {
+                variants.iter_mut().for_each(|v| v.2.mask = 3);
             }
             // A broadcast repeats one element over the memory operand.
             let mem = f.ops.iter().find_map(|&p| match p {
@@ -2086,9 +2108,8 @@ mod differential {
                     false,
                     Some(0),
                     Decor {
-                        mask: 0,
-                        zeroing: false,
                         bcast,
+                        ..Decor::default()
                     },
                 ));
             }
@@ -2158,6 +2179,25 @@ mod differential {
                             let n = n + if high { 8 } else { 0 };
                             let size = if w == 8 { q } else { AsmRegSize::Long };
                             (Concrete::Reg { reg: n, size }, String::from(rname(n, w)))
+                        }
+                        (VPat::Vsib(w), _) => {
+                            let n = n + if high { 16 } else { 0 };
+                            let (bank, name) = match w {
+                                16 => (XMM_BASE, "xmm"),
+                                32 => (YMM_BASE, "ymm"),
+                                _ => (ZMM_BASE, "zmm"),
+                            };
+                            let (base, r) = if high { (9, "r9") } else { (0, "rax") };
+                            let dp = disp.unwrap_or(8);
+                            (
+                                Concrete::Vsib {
+                                    base,
+                                    index: bank + n,
+                                    scale: 4,
+                                    disp: dp,
+                                },
+                                alloc::format!("[{r} + {name}{n}*4 + {dp}]"),
+                            )
                         }
                         (VPat::K | VPat::KM(_), _) => (
                             Concrete::Reg {

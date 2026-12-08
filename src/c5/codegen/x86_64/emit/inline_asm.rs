@@ -1032,6 +1032,19 @@ impl SectionInsn<'_> {
                     self.resolve_const_ref_mem(idx, true, symbolic, &mut ops)?
                 }
                 AsmOpnd::AbsMem { disp, sym } => self.resolve_abs_mem(disp, sym, &mut ops)?,
+                AsmOpnd::Vsib {
+                    base,
+                    index,
+                    scale,
+                    disp,
+                } => super::asm::Concrete::Vsib {
+                    base: self
+                        .base_reg(base)
+                        .ok_or_else(|| self.err("a VSIB base must be a register"))?,
+                    index,
+                    scale,
+                    disp,
+                },
                 AsmOpnd::AbsMemRef { idx, symbolic } => {
                     self.resolve_const_ref_mem(idx, false, symbolic, &mut ops)?
                 }
@@ -3342,6 +3355,20 @@ impl AsmPass<'_> {
                      file-scope asm",
                 );
             }
+            AsmOpnd::Vsib {
+                base,
+                index,
+                scale,
+                disp,
+            } => match self.address_reg(base) {
+                Some(base) => Concrete::Vsib {
+                    base,
+                    index,
+                    scale,
+                    disp,
+                },
+                None => return fail("inline asm: a VSIB base must be a register"),
+            },
             AsmOpnd::AbsMem { disp, sym: None } => {
                 match super::asm::abs_operand(
                     super::table::Mode::Bits64,

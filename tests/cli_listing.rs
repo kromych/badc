@@ -1181,6 +1181,10 @@ fn a_listing_reassembles_to_the_code_the_object_holds() {
         void or16(short *p, short v) { __atomic_fetch_or(p, v, 5); }\n\
         char xadd8(char *p, char v) { return __atomic_fetch_add(p, v, 5); }\n\
         char swap8(char *p, char v) { return __atomic_exchange_n(p, v, 5); }\n\
+        long big(void) { return 0x123456789L; }\n\
+        long quot(long a, long b) { return a / b; }\n\
+        int ind(int (*f)(void)) { return f(); }\n\
+        void relax(void) { __builtin_ia32_pause(); __atomic_thread_fence(5); }\n\
         int first(int n, ...) {\n\
             __builtin_va_list ap; __builtin_va_start(ap, n);\n\
             int v = __builtin_va_arg(ap, int); __builtin_va_end(ap); return v;\n\

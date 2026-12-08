@@ -422,18 +422,8 @@ fn emit_bytes(code: &mut Vec<u8>, bs: &[u8]) {
     code.extend_from_slice(bs);
 }
 
-/// Append a little-endian u32.
-fn emit_u32(code: &mut Vec<u8>, v: u32) {
-    code.extend_from_slice(&v.to_le_bytes());
-}
-
 /// Append a little-endian i32.
 fn emit_i32(code: &mut Vec<u8>, v: i32) {
-    code.extend_from_slice(&v.to_le_bytes());
-}
-
-/// Append a little-endian i64.
-fn emit_i64(code: &mut Vec<u8>, v: i64) {
     code.extend_from_slice(&v.to_le_bytes());
 }
 
@@ -461,100 +451,45 @@ pub(crate) fn emit_mov_rr(code: &mut CodeBuf, dst: Reg, src: Reg) {
     emit_rr(code, Mnem::Mov, 8, dst, src);
 }
 
-/// `mov r32, r32` (89 /r without REX.W). Writing a 32-bit register
-/// zero-extends it to the full 64-bit register, so this materializes
-/// `dst = src & 0xffffffff` in one instruction with no scratch. The
-/// REX prefix is emitted only when either operand is a high (r8..r15)
-/// register; for low registers the 32-bit form needs no REX so the
-/// upper-half clear stays intact.
+/// `mov r32, r32`: the 32-bit write zero-extends, so this is
+/// `dst = src & 0xffffffff` with no scratch.
 pub(crate) fn emit_mov_r32_r32(code: &mut CodeBuf, dst: Reg, src: Reg) {
-    let at = code.len();
-    if src.high() || dst.high() {
-        emit_byte(code, rex(false, src.high(), false, dst.high()));
-    }
-    emit_byte(code, 0x89);
-    emit_byte(code, modrm(0b11, src.lo(), dst.lo()));
-    code.describe(at, || {
-        format!("movl {}, {}", t::gpr(src.0, 4), t::gpr(dst.0, 4))
-    });
+    emit_rr(code, Mnem::Mov, 4, dst, src);
 }
 
 /// Extend a libc return value sitting in `RAX` to fill the
 /// full 64-bit register, per `ext`. msvcrt's int-typed returns
 /// (atoi, fclose, isatty, ...) leave the upper 32 bits undefined,
 /// so callers that consume the result through c5's 64-bit
-/// accumulator need this before reading. Encodings are spelled
-/// out as raw bytes -- the dst/src are always RAX/EAX/AX/AL so
-/// the ModR/M byte is fixed.
+/// accumulator need this before reading.
 pub(crate) fn emit_extend_rax_for_return(code: &mut CodeBuf, ext: super::ReturnExt) {
     use super::ReturnExt;
-    let at = code.len();
-    let text = match ext {
-        ReturnExt::None => "",
-        ReturnExt::Sign32 => "movslq %eax, %rax",
-        ReturnExt::Zero32 => "movl %eax, %eax",
-        ReturnExt::Sign16 => "movswq %ax, %rax",
-        ReturnExt::Zero16 => "movzwq %ax, %rax",
-        ReturnExt::Sign8 => "movsbq %al, %rax",
-        ReturnExt::Zero8 => "movzbq %al, %rax",
+    let (mnem, from) = match ext {
+        ReturnExt::None => return,
+        ReturnExt::Sign32 => (Mnem::Movsxd, 4),
+        ReturnExt::Zero32 => return emit_rr(code, Mnem::Mov, 4, Reg::RAX, Reg::RAX),
+        ReturnExt::Sign16 => (Mnem::Movsx, 2),
+        ReturnExt::Zero16 => (Mnem::Movzx, 2),
+        ReturnExt::Sign8 => (Mnem::Movsx, 1),
+        ReturnExt::Zero8 => (Mnem::Movzx, 1),
     };
-    match ext {
-        ReturnExt::None => {}
-        // movsxd rax, eax -- REX.W + 63 /r, ModR/M C0.
-        ReturnExt::Sign32 => emit_bytes(code, &[0x48, 0x63, 0xC0]),
-        // mov eax, eax -- 32-bit MOV implicitly zero-extends to RAX.
-        ReturnExt::Zero32 => emit_bytes(code, &[0x89, 0xC0]),
-        // movsx rax, ax -- REX.W + 0F BF /r, ModR/M C0.
-        ReturnExt::Sign16 => emit_bytes(code, &[0x48, 0x0F, 0xBF, 0xC0]),
-        // movzx rax, ax -- REX.W + 0F B7 /r, ModR/M C0.
-        ReturnExt::Zero16 => emit_bytes(code, &[0x48, 0x0F, 0xB7, 0xC0]),
-        // movsx rax, al -- REX.W + 0F BE /r, ModR/M C0.
-        ReturnExt::Sign8 => emit_bytes(code, &[0x48, 0x0F, 0xBE, 0xC0]),
-        // movzx rax, al -- REX.W + 0F B6 /r, ModR/M C0.
-        ReturnExt::Zero8 => emit_bytes(code, &[0x48, 0x0F, 0xB6, 0xC0]),
-    }
-    code.describe(at, || String::from(text));
+    super::table::encode_into(code, mnem, None, &[rw(Reg::RAX, 8), rw(Reg::RAX, from)]);
 }
 
-/// `MOV r64, imm64`. Picks the smallest encoding that holds
-/// the constant exactly:
-/// * `imm == 0`              -> `xor r32, r32` (2 bytes, 3 with REX).
-/// * `0 <= imm <= u32::MAX`  -> `mov r32, imm32` (5 bytes; the
-///                              32-bit operand-size MOV
-///                              implicitly zero-extends to 64
-///                              bits, per the Intel SDM).
-/// * `i32::MIN <= imm < 0`   -> `REX.W + C7 /0 id` (7 bytes; the
-///                              immediate sign-extends).
-/// * otherwise               -> `REX.W + B8+rd io` (10 bytes).
+/// `dst = imm` in the shortest form: `xor` for zero, the zero-extending
+/// 32-bit `mov` for a `u32`, the sign-extending 64-bit one for an `i32`,
+/// else `movabs`.
 pub(crate) fn emit_mov_r_imm64(code: &mut CodeBuf, dst: Reg, imm: i64) {
+    let imm_op = super::table::Opnd::Imm(imm);
     if imm == 0 {
         emit_zero_r(code, dst);
-        return;
+    } else if (0..=i64::from(u32::MAX)).contains(&imm) {
+        super::table::encode_into(code, Mnem::Mov, Some(4), &[rw(dst, 4), imm_op]);
+    } else if i32::try_from(imm).is_ok() {
+        super::table::encode_into(code, Mnem::Mov, Some(8), &[rw(dst, 8), imm_op]);
+    } else {
+        super::table::encode_into(code, Mnem::Movabs, Some(8), &[rw(dst, 8), imm_op]);
     }
-    let at = code.len();
-    if (0..=u32::MAX as i64).contains(&imm) {
-        if dst.high() {
-            emit_byte(code, rex(false, false, false, true));
-        }
-        emit_byte(code, 0xB8 | dst.lo());
-        emit_u32(code, imm as u32);
-        code.describe(at, || format!("movl {}, {}", t::imm(imm), t::gpr(dst.0, 4)));
-        return;
-    }
-    if let Ok(imm32) = i32::try_from(imm) {
-        emit_byte(code, rex(true, false, false, dst.high()));
-        emit_byte(code, 0xC7);
-        emit_byte(code, modrm(0b11, 0, dst.lo()));
-        emit_i32(code, imm32);
-        code.describe(at, || format!("movq {}, {}", t::imm(imm), t::gpr(dst.0, 8)));
-        return;
-    }
-    emit_byte(code, rex(true, false, false, dst.high()));
-    emit_byte(code, 0xB8 | dst.lo());
-    emit_i64(code, imm);
-    code.describe(at, || {
-        format!("movabsq {}, {}", t::imm(imm), t::gpr(dst.0, 8))
-    });
 }
 
 /// `XOR r32, r32`: zero the full register, the 32-bit write clearing the
@@ -563,24 +498,14 @@ pub(crate) fn emit_zero_r(code: &mut CodeBuf, dst: Reg) {
     emit_rr(code, Mnem::Xor, 4, dst, dst);
 }
 
-/// `PUSH r64`. Encoding: `50+rd`, plus REX.B if `dst` is R8..R15.
+/// `PUSH r64`.
 pub(crate) fn emit_push_r(code: &mut CodeBuf, r: Reg) {
-    let at = code.len();
-    if r.high() {
-        emit_byte(code, rex(false, false, false, true));
-    }
-    emit_byte(code, 0x50 | r.lo());
-    code.describe(at, || format!("pushq {}", t::gpr(r.0, 8)));
+    super::table::encode_into(code, Mnem::Push, Some(8), &[rw(r, 8)]);
 }
 
-/// `POP r64`. Encoding: `58+rd`, plus REX.B if `dst` is R8..R15.
+/// `POP r64`.
 pub(crate) fn emit_pop_r(code: &mut CodeBuf, r: Reg) {
-    let at = code.len();
-    if r.high() {
-        emit_byte(code, rex(false, false, false, true));
-    }
-    emit_byte(code, 0x58 | r.lo());
-    code.describe(at, || format!("popq {}", t::gpr(r.0, 8)));
+    super::table::encode_into(code, Mnem::Pop, Some(8), &[rw(r, 8)]);
 }
 
 /// `NOP`: `90`.
@@ -617,23 +542,17 @@ pub(crate) fn emit_ud2(code: &mut CodeBuf) {
 
 /// `PAUSE`: `F3 90`, the spin-loop hint.
 pub(crate) fn emit_pause(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_bytes(code, &[0xF3, 0x90]);
-    code.describe(at, || String::from("pause"));
+    super::table::encode_into(code, Mnem::Pause, None, &[]);
 }
 
 /// `LFENCE`: `0F AE E8`.
 pub(crate) fn emit_lfence(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_bytes(code, &[0x0F, 0xAE, 0xE8]);
-    code.describe(at, || String::from("lfence"));
+    super::table::encode_into(code, Mnem::Lfence, None, &[]);
 }
 
 /// `MFENCE`: `0F AE F0`.
 pub(crate) fn emit_mfence(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_bytes(code, &[0x0F, 0xAE, 0xF0]);
-    code.describe(at, || String::from("mfence"));
+    super::table::encode_into(code, Mnem::Mfence, None, &[]);
 }
 
 /// `RET`. The near-return form, no operand.
@@ -774,25 +693,15 @@ pub(crate) fn emit_lea_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32)
     super::table::encode_into(code, Mnem::Lea, Some(8), &[rw(dst, 8), mw(base, disp, 8)]);
 }
 
-/// `LEA r64, [rip + disp32]` -- the RIP-relative addressing form
-/// (mod=00, r/m=101). 7 bytes total. The writer patches `disp32`
-/// after layout to point at a data-segment address or another
-/// function inside the code blob.
+/// `LEA r64, disp32(%rip)`, 7 bytes with the field at 3. The writer
+/// patches `disp32` after layout to point at a data-segment address or
+/// another function inside the code blob.
 pub(crate) fn emit_lea_r_rip32(code: &mut CodeBuf, dst: Reg, disp32: i32) {
-    let at = code.len();
-    emit_byte(code, rex(true, dst.high(), false, false));
-    emit_byte(code, 0x8D);
-    // mod=00, reg=dst.lo(), r/m=101 -- the RIP-relative r/m
-    // encoding (Intel SDM Vol. 2A, Table 2-7).
-    emit_byte(code, modrm(0b00, dst.lo(), 0b101));
-    emit_i32(code, disp32);
-    code.describe(at, || {
-        t::Text::with(
-            "leaq ",
-            t::Operand::PcRel { field: 3, width: 4 },
-            &format!("(%rip), {}", t::gpr(dst.0, 8)),
-        )
-    });
+    let mem = super::table::Opnd::RipRel {
+        disp: disp32,
+        width: 8,
+    };
+    super::table::encode_into_disp32(code, Mnem::Lea, Some(8), &[rw(dst, 8), mem]);
 }
 
 /// Byte length of [`emit_lea_r_rip32`]. The writer needs this to
@@ -1728,20 +1637,14 @@ pub(crate) fn emit_cvtsd2ss(code: &mut CodeBuf, dst: Reg, src: Reg) {
     });
 }
 
-/// `CQO` -- sign-extend rax into rdx:rax (the 64-bit form;
-/// `CDQE` is the 32-bit counterpart). Encoding: `REX.W + 99`.
+/// `CQO`: sign-extend rax into rdx:rax.
 pub(crate) fn emit_cqo(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_byte(code, rex(true, false, false, false));
-    emit_byte(code, 0x99);
-    code.describe(at, || String::from("cqto"));
+    super::table::encode_into(code, Mnem::Cqto, None, &[]);
 }
 
 /// `CDQ` -- sign-extend eax into edx.
 pub(crate) fn emit_cdq(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_byte(code, 0x99);
-    code.describe(at, || String::from("cltd"));
+    super::table::encode_into(code, Mnem::Cltd, None, &[]);
 }
 
 // ---- Shifts. The `D3` opcode shifts by `cl`; `C1` shifts by an
@@ -1879,6 +1782,28 @@ impl Cc {
             _ => return None,
         })
     }
+
+    /// The `setcc` and `cmovcc` mnemonics of the condition.
+    pub(crate) fn mnem(self) -> (Mnem, Mnem) {
+        match self {
+            Cc::O => (Mnem::Seto, Mnem::Cmovo),
+            Cc::No => (Mnem::Setno, Mnem::Cmovno),
+            Cc::B => (Mnem::Setb, Mnem::Cmovb),
+            Cc::Ae => (Mnem::Setae, Mnem::Cmovae),
+            Cc::E => (Mnem::Sete, Mnem::Cmove),
+            Cc::Ne => (Mnem::Setne, Mnem::Cmovne),
+            Cc::Be => (Mnem::Setbe, Mnem::Cmovbe),
+            Cc::A => (Mnem::Seta, Mnem::Cmova),
+            Cc::S => (Mnem::Sets, Mnem::Cmovs),
+            Cc::Ns => (Mnem::Setns, Mnem::Cmovns),
+            Cc::P => (Mnem::Setp, Mnem::Cmovp),
+            Cc::Np => (Mnem::Setnp, Mnem::Cmovnp),
+            Cc::L => (Mnem::Setl, Mnem::Cmovl),
+            Cc::Ge => (Mnem::Setge, Mnem::Cmovge),
+            Cc::Le => (Mnem::Setle, Mnem::Cmovle),
+            Cc::G => (Mnem::Setg, Mnem::Cmovg),
+        }
+    }
 }
 
 /// `SETcc r/m8` -- write byte = 1 if condition holds, else 0. The
@@ -1886,42 +1811,12 @@ impl Cc {
 /// expected to pre-zero the register (the emit path uses
 /// `xor r, r`).
 pub(crate) fn emit_setcc_r8(code: &mut CodeBuf, cc: Cc, dst: Reg) {
-    let mnem = match cc {
-        Cc::O => Mnem::Seto,
-        Cc::No => Mnem::Setno,
-        Cc::B => Mnem::Setb,
-        Cc::Ae => Mnem::Setae,
-        Cc::E => Mnem::Sete,
-        Cc::Ne => Mnem::Setne,
-        Cc::Be => Mnem::Setbe,
-        Cc::A => Mnem::Seta,
-        Cc::S => Mnem::Sets,
-        Cc::Ns => Mnem::Setns,
-        Cc::P => Mnem::Setp,
-        Cc::Np => Mnem::Setnp,
-        Cc::L => Mnem::Setl,
-        Cc::Ge => Mnem::Setge,
-        Cc::Le => Mnem::Setle,
-        Cc::G => Mnem::Setg,
-    };
-    super::table::encode_into(code, mnem, None, &[rw(dst, 1)]);
+    super::table::encode_into(code, cc.mnem().0, None, &[rw(dst, 1)]);
 }
 
-/// `CMOVcc r64, r64`: `dst = src` when `cc` holds. `REX.W 0F 40+cc /r`.
+/// `CMOVcc r64, r64`: `dst = src` when `cc` holds.
 pub(crate) fn emit_cmovcc_rr(code: &mut CodeBuf, cc: Cc, dst: Reg, src: Reg) {
-    let at = code.len();
-    emit_byte(code, rex(true, dst.high(), false, src.high()));
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x40 | (cc as u8));
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
-    code.describe(at, || {
-        format!(
-            "cmov{}q {}, {}",
-            t::cc(cc),
-            t::gpr(src.0, 8),
-            t::gpr(dst.0, 8)
-        )
-    });
+    emit_rr(code, cc.mnem().1, 8, dst, src);
 }
 
 /// `MOVZX r64, byte ptr [base + disp]` -- load a byte zero-extended
@@ -2014,29 +1909,15 @@ pub(crate) fn emit_jcc_rel8(
     });
 }
 
-/// `CALL r64` -- indirect call through a register. Encoding:
-/// `FF /2`.
+/// `CALL r64`: an indirect call through a register.
 pub(crate) fn emit_call_r(code: &mut CodeBuf, target: Reg) {
-    let at = code.len();
-    if target.high() {
-        emit_byte(code, rex(false, false, false, true));
-    }
-    emit_byte(code, 0xFF);
-    emit_byte(code, modrm(0b11, 2, target.lo()));
-    code.describe(at, || format!("callq *{}", t::gpr(target.0, 8)));
+    super::table::encode_into(code, Mnem::Call, None, &[rw(target, 8)]);
 }
 
-/// `JMP r64` -- indirect branch through a register (GNU C computed
-/// goto). Same `FF` opcode family as the indirect `CALL` above; only
-/// the ModR/M `/4` extension changes (4 = JMP, 2 = CALL).
+/// `JMP r64`: an indirect branch through a register (GNU C computed
+/// goto).
 pub(crate) fn emit_jmp_r(code: &mut CodeBuf, target: Reg) {
-    let at = code.len();
-    if target.high() {
-        emit_byte(code, rex(false, false, false, true));
-    }
-    emit_byte(code, 0xFF);
-    emit_byte(code, modrm(0b11, 4, target.lo()));
-    code.describe(at, || format!("jmpq *{}", t::gpr(target.0, 8)));
+    super::table::encode_into(code, Mnem::Jmp, None, &[rw(target, 8)]);
 }
 
 /// `ENDBR64`. The only instruction an indirect branch may land on when
@@ -2312,24 +2193,18 @@ pub(crate) fn emit_fp_control(code: &mut CodeBuf, mnem: &'static str, base: Reg,
     code.describe(at, || format!("{mnem} {}", t::mem_at(base.0, disp)));
 }
 
-/// `MOV r64, gs:[disp]` (`65 REX.W 8B /r`, SIB absolute) or, with
-/// `store`, `MOV gs:[disp], r64` (`65 REX.W 89 /r`).
+/// `movq %gs:disp, r` or, with `store`, `movq r, %gs:disp`.
 pub(crate) fn emit_mov_gs(code: &mut CodeBuf, store: bool, r: Reg, disp: i32) {
     let at = code.len();
     emit_byte(code, 0x65);
-    emit_byte(code, rex(true, r.high(), false, false));
-    emit_byte(code, if store { 0x89 } else { 0x8B });
-    emit_byte(code, modrm(0b00, r.lo(), 4));
-    emit_byte(code, sib(0, 4, 5));
-    emit_i32(code, disp);
-    code.describe(at, || {
-        let (g, m) = (t::gpr(r.0, 8), format!("%gs:{disp:#x}"));
-        if store {
-            format!("movq {g}, {m}")
-        } else {
-            format!("movq {m}, {g}")
-        }
-    });
+    code.prefix_next(at, t::segment, 0x65);
+    let mem = super::table::Opnd::AbsMem { disp, width: 8 };
+    let ops = if store {
+        [mem, rw(r, 8)]
+    } else {
+        [rw(r, 8), mem]
+    };
+    super::table::encode_into(code, Mnem::Mov, Some(8), &ops);
 }
 
 /// `FSTP qword [base+disp]` (DD /3) -- pop st(0) rounded to binary64
@@ -3527,6 +3402,40 @@ mod tests {
     fn push_pop_r13_uses_rex_b() {
         assert_eq!(assemble(|c| emit_push_r(c, Reg::R13)), vec![0x41, 0x55]);
         assert_eq!(assemble(|c| emit_pop_r(c, Reg::R13)), vec![0x41, 0x5D]);
+    }
+
+    #[test]
+    fn the_return_extensions_cmov_and_gs_loads_keep_their_forms() {
+        use super::super::ReturnExt as X;
+        for (ext, want) in [
+            (X::Sign32, &[0x48, 0x63, 0xC0][..]),
+            (X::Zero32, &[0x89, 0xC0]),
+            (X::Sign16, &[0x48, 0x0F, 0xBF, 0xC0]),
+            (X::Zero16, &[0x48, 0x0F, 0xB7, 0xC0]),
+            (X::Sign8, &[0x48, 0x0F, 0xBE, 0xC0]),
+            (X::Zero8, &[0x48, 0x0F, 0xB6, 0xC0]),
+            (X::None, &[]),
+        ] {
+            assert_eq!(assemble(|c| emit_extend_rax_for_return(c, ext)), want);
+        }
+        assert_eq!(
+            assemble(|c| emit_cmovcc_rr(c, Cc::L, Reg::R9, Reg::RAX)),
+            [0x4C, 0x0F, 0x4C, 0xC8]
+        );
+        assert_eq!(
+            assemble(|c| emit_mov_gs(c, false, Reg::R10, 0x30)),
+            [0x65, 0x4C, 0x8B, 0x14, 0x25, 0x30, 0, 0, 0]
+        );
+        assert_eq!(
+            assemble(|c| emit_mov_gs(c, true, Reg::RAX, 8)),
+            [0x65, 0x48, 0x89, 0x04, 0x25, 8, 0, 0, 0]
+        );
+        assert_eq!(assemble(|c| emit_call_r(c, Reg::R11)), [0x41, 0xFF, 0xD3]);
+        assert_eq!(assemble(|c| emit_jmp_r(c, Reg::RAX)), [0xFF, 0xE0]);
+        assert_eq!(
+            assemble(|c| emit_lea_r_rip32(c, Reg::R8, 0x10)),
+            [0x4C, 0x8D, 0x05, 0x10, 0, 0, 0]
+        );
     }
 
     #[test]

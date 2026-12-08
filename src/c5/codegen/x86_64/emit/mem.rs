@@ -240,8 +240,6 @@ pub(super) fn local_slot_off(off: i64, func: &FunctionSsa, frame: Frame, abi: su
     }
 }
 
-/// Segment-override prefix byte for an x86 named address space:
-/// `%gs:` is 0x65, `%fs:` is 0x64. `None` carries no override.
 /// Segment override `p` ahead of the next instruction's opcode.
 pub(super) fn emit_seg(code: &mut CodeBuf, p: u8) {
     let at = code.len();
@@ -249,6 +247,8 @@ pub(super) fn emit_seg(code: &mut CodeBuf, p: u8) {
     code.prefix_next(at, t::segment, p);
 }
 
+/// Segment-override prefix byte for an x86 named address space:
+/// `%gs:` is 0x65, `%fs:` is 0x64. `None` carries no override.
 pub(super) fn seg_prefix(seg: AsmSeg) -> Option<u8> {
     match seg {
         AsmSeg::Gs => Some(0x65),

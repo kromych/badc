@@ -938,9 +938,12 @@ partial, `__ARM_FEATURE_SVE` stays undefined and `-march=` / `-mcpu=` refuse
   `#pragma`, also when the `#x` stringize produces the operand
   (`_Pragma(#x)`).
 - `--interp` runs the program in the SSA interpreter with pointer tracking,
-  `--jit` lowers it in-process and calls `main`, and `--dump-ssa` prints the
-  SSA. The interpreter implements a subset of the library; a call it has no
-  implementation for is reported when the call is reached.
+  `--jit` lowers it in-process and runs it as an image runs: `main` on the
+  process's initial thread, `exit`, `atexit` and their family the C
+  library's, and `main`'s return ending the process through `exit` (C17
+  5.1.2.2.3). `--dump-ssa` prints the SSA. The interpreter implements a
+  subset of the library; a call it has no implementation for is reported
+  when the call is reached.
 - `-H` and `--show-includes` print the include trace on stderr: one line per
   include, with leading dots for depth and the path the include resolved to.
   A header from the compiler's own in-binary set has no path and prints its

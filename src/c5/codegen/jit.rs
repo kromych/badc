@@ -276,7 +276,7 @@ pub fn jit_load(
         let sources = Some(&sources);
         #[cfg(not(feature = "linker"))]
         let sources = None;
-        let loaded = jit_impl::load(program, options, sources, report)?;
+        let loaded = jit_impl::load(program, options, sources, report, false)?;
         loaded.start();
         Ok(JitModule { loaded })
     }
@@ -290,6 +290,106 @@ pub fn jit_load(
     )))]
     {
         let _ = (program, options, report);
+        Err(C5Error::internal(
+            "JIT: requires the `std` feature on Linux (any arch), \
+             macOS/aarch64, or Windows (x86_64 / aarch64)",
+        ))
+    }
+}
+
+/// A program the JIT mapped to own the process, as an image does: its exit
+/// calls and `atexit` registrations are the C library's, and
+/// [`JitProcess::exec`] runs it and ends the process.
+pub struct JitProcess {
+    process: Process,
+}
+
+// SAFETY: the mappings and library handles are the process's; nothing of
+// the loaded program belongs to the thread that loaded it.
+unsafe impl Send for JitProcess {}
+
+#[cfg(all(
+    feature = "std",
+    any(
+        target_os = "linux",
+        all(target_os = "macos", target_arch = "aarch64"),
+        target_os = "windows",
+    ),
+))]
+type Process = jit_impl::Process;
+#[cfg(not(all(
+    feature = "std",
+    any(
+        target_os = "linux",
+        all(target_os = "macos", target_arch = "aarch64"),
+        target_os = "windows",
+    ),
+)))]
+type Process = core::convert::Infallible;
+
+impl JitProcess {
+    /// Run the constructors and `main` with `args` as its argument vector
+    /// on this thread, then the C library's `exit` with `main`'s value
+    /// (C17 5.1.2.2.3). An image runs `main` on the process's initial
+    /// thread, which a caller after the same signals, thread-specific
+    /// data and thread identity calls this on.
+    pub fn exec(self, args: &[String]) -> ! {
+        #[cfg(all(
+            feature = "std",
+            any(
+                target_os = "linux",
+                all(target_os = "macos", target_arch = "aarch64"),
+                target_os = "windows",
+            ),
+        ))]
+        self.process.exec(args);
+        #[cfg(not(all(
+            feature = "std",
+            any(
+                target_os = "linux",
+                all(target_os = "macos", target_arch = "aarch64"),
+                target_os = "windows",
+            ),
+        )))]
+        {
+            let _ = args;
+            match self.process {}
+        }
+    }
+}
+
+/// Map `program` into this process for the host to own it, joining
+/// `sources` as a native link joins them; `report` takes each diagnostic
+/// the lowering produced.
+#[cfg(feature = "linker")]
+pub fn jit_load_process(
+    program: &Program,
+    options: NativeOptions,
+    sources: &crate::c5::linker::OnDemandSources,
+    report: &mut dyn FnMut(&Diagnostic),
+) -> Result<JitProcess, C5Error> {
+    #[cfg(all(
+        feature = "std",
+        any(
+            target_os = "linux",
+            all(target_os = "macos", target_arch = "aarch64"),
+            target_os = "windows",
+        ),
+    ))]
+    {
+        let process = jit_impl::load_process(program, options, Some(sources), report)?;
+        Ok(JitProcess { process })
+    }
+    #[cfg(not(all(
+        feature = "std",
+        any(
+            target_os = "linux",
+            all(target_os = "macos", target_arch = "aarch64"),
+            target_os = "windows",
+        ),
+    )))]
+    {
+        let _ = (program, options, sources, report);
         Err(C5Error::internal(
             "JIT: requires the `std` feature on Linux (any arch), \
              macOS/aarch64, or Windows (x86_64 / aarch64)",
@@ -709,8 +809,12 @@ mod jit_impl {
     /// process teardown, and the host's exit functions would end
     /// the host process. Intercepting the binding at JIT
     /// bind_imports time means every JIT'd `atexit` /
-    /// `__cxa_atexit` / exit call lands on our thunks instead.
-    fn atexit_thunk_addr(name: &str) -> u64 {
+    /// `__cxa_atexit` / exit call lands on our thunks instead. A program
+    /// that owns the process ([`Loaded::exec`]) binds the C library's own.
+    fn atexit_thunk_addr(name: &str, owned: bool) -> u64 {
+        if owned {
+            return 0;
+        }
         #[cfg(target_os = "windows")]
         if let Some(addr) = handlers::thunk(name) {
             return addr;
@@ -775,19 +879,7 @@ mod jit_impl {
         sources: Sources<'_>,
         report: &mut dyn FnMut(&Diagnostic),
     ) -> Result<i32, C5Error> {
-        // The run calls its entry as `main(argc, argv)`; the Windows C
-        // runtime's other entries take other arguments.
-        if let Some(name) = (program.entry_name.as_deref())
-            .filter(|n| matches!(*n, "wmain" | "WinMain" | "wWinMain"))
-        {
-            return Err(C5Error::hard(
-                crate::c5::diag::Code::UNSUPPORTED,
-                alloc::format!(
-                    "JIT: the run calls its entry as `main(argc, argv)`, and `{name}` takes \
-                     other arguments; build an image to run it"
-                ),
-            ));
-        }
+        entry_takes_argv(program)?;
         // Reset the per-thread atexit chain so this invocation's
         // drain only processes its own entries. Any pre-existing
         // entries (from a nested `jit_run` further up the stack on
@@ -796,6 +888,106 @@ mod jit_impl {
         let result = jit_run_inner(program, args, options, sources, report);
         restore_jit_atexit_chain(prior_atexit);
         result
+    }
+
+    /// The run calls its entry as `main(argc, argv)`; the Windows C
+    /// runtime's other entries take other arguments.
+    fn entry_takes_argv(program: &Program) -> Result<(), C5Error> {
+        match (program.entry_name.as_deref())
+            .filter(|n| matches!(*n, "wmain" | "WinMain" | "wWinMain"))
+        {
+            None => Ok(()),
+            Some(name) => Err(C5Error::hard(
+                crate::c5::diag::Code::UNSUPPORTED,
+                alloc::format!(
+                    "JIT: the run calls its entry as `main(argc, argv)`, and `{name}` takes \
+                     other arguments; build an image to run it"
+                ),
+            )),
+        }
+    }
+
+    /// Load `program` to run as the process's own ([`Process::exec`]).
+    pub(super) fn load_process(
+        program: &Program,
+        options: NativeOptions,
+        sources: Sources<'_>,
+        report: &mut dyn FnMut(&Diagnostic),
+    ) -> Result<Process, C5Error> {
+        entry_takes_argv(program)?;
+        let loaded = load(program, options, sources, report, true)?;
+        let got = &loaded.bound[0].got;
+        let on_exit = if cfg!(target_os = "linux") {
+            "__cxa_atexit"
+        } else {
+            "atexit"
+        };
+        match (got.resolve_symbol("exit"), got.resolve_symbol(on_exit)) {
+            (0, _) | (_, 0) => Err(C5Error::internal(format!(
+                "JIT: the C library exports no `exit` or `{on_exit}`"
+            ))),
+            (exit, on_exit) => Ok(Process {
+                loaded,
+                exit,
+                on_exit,
+            }),
+        }
+    }
+
+    /// A program loaded to own the process: its exit calls and handler
+    /// registrations bind to the C library, whose `exit` and registration
+    /// function these are.
+    pub(super) struct Process {
+        loaded: Loaded,
+        exit: u64,
+        on_exit: u64,
+    }
+
+    /// The destructors of the program that owns the process.
+    static PROCESS_FINI: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+
+    /// Run [`PROCESS_FINI`] in reverse of their `.init_array` layout, as the
+    /// C library's `.fini_array` walk does. Registered as an `atexit` and a
+    /// `__cxa_atexit` handler, which shapes are ABI-compatible.
+    extern "C" fn run_process_fini(_: *mut c_void) {
+        for &f in PROCESS_FINI.get().into_iter().flatten().rev() {
+            let f: extern "C" fn() = unsafe { core::mem::transmute(f as *const ()) };
+            f();
+        }
+    }
+
+    impl Process {
+        /// Run the program on this thread as an image's entry does: the
+        /// destructors registered on the C library's exit chain ahead of
+        /// any handler, the constructors, `main`, and `exit` with `main`'s
+        /// value (C17 5.1.2.2.3), which runs no thread-exit processing.
+        /// The mapping lives until the process ends.
+        pub(super) fn exec(self, args: &[String]) -> ! {
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            let loaded = alloc::boxed::Box::leak(alloc::boxed::Box::new(self.loaded));
+            if PROCESS_FINI.set(loaded.fini.clone()).is_ok() && !loaded.fini.is_empty() {
+                let on_exit: extern "C" fn(extern "C" fn(*mut c_void), usize, usize) -> c_int =
+                    unsafe { core::mem::transmute(self.on_exit as usize as *const ()) };
+                on_exit(run_process_fini, 0, 0);
+            }
+            let argv: Vec<*const c_char> = (args.iter())
+                .map(|a| CString::new(a.as_str()).unwrap_or_default().into_raw() as *const c_char)
+                .chain(core::iter::once(core::ptr::null()))
+                .collect();
+            let argv = argv.leak().as_ptr();
+            type Entry = extern "C" fn(c_int, *const *const c_char) -> c_int;
+            let argc = args.len() as c_int;
+            for &ctor in &loaded.init {
+                let ctor: Entry = unsafe { core::mem::transmute(ctor as *const ()) };
+                ctor(argc, argv);
+            }
+            let main: Entry = unsafe { core::mem::transmute(loaded.entry as *const ()) };
+            let status = main(argc, argv);
+            let exit: extern "C" fn(c_int) -> ! =
+                unsafe { core::mem::transmute(self.exit as usize as *const ()) };
+            exit(status)
+        }
     }
 
     /// A unit of the run, lowered and bound to its own definitions.
@@ -1092,6 +1284,7 @@ mod jit_impl {
         table: &LinkTable,
         spellings: &Spellings,
         machine: super::super::Machine,
+        owned: bool,
     ) -> Result<BoundUnit, C5Error> {
         let JitUnit {
             program,
@@ -1116,7 +1309,7 @@ mod jit_impl {
         // One slot per import, then one per data reference to another unit.
         let n_imports = build.imports.imports.len();
         let mut got = GotRegion::new(n_imports + remote_refs.len())?;
-        got.bind_imports(&build.imports)?;
+        got.bind_imports(&build.imports, owned)?;
         // A call to a function the unit declares and neither defines nor
         // binds takes another unit's definition, else the loaded C library's
         // export of that name, as a dynamic linker's lookup would. A weak
@@ -1125,7 +1318,7 @@ mod jit_impl {
         for site in core::mem::take(&mut build.user_extern_call_sites) {
             let name = site.symbol_name.as_str();
             let to = remote(name);
-            let addr = match (to, atexit_thunk_addr(name)) {
+            let addr = match (to, atexit_thunk_addr(name, owned)) {
                 (Some(_), _) => 0,
                 (None, 0) => got.resolve_symbol(spelled(spellings, name)),
                 (None, a) => a,
@@ -1328,7 +1521,7 @@ mod jit_impl {
         sources: Sources<'_>,
         report: &mut dyn FnMut(&Diagnostic),
     ) -> Result<i32, C5Error> {
-        let loaded = load(program, options, sources, report)?;
+        let loaded = load(program, options, sources, report, false)?;
         // Build a System V argv: a NULL-terminated array of `char *`
         // pointers. The CStrings live for the duration of the call;
         // the function pointer table only needs to outlive the
@@ -1375,6 +1568,7 @@ mod jit_impl {
         options: NativeOptions,
         sources: Sources<'_>,
         report: &mut dyn FnMut(&Diagnostic),
+        owned: bool,
     ) -> Result<Loaded, C5Error> {
         let target = host_target()?;
         let machine = if target.is_aarch64() {
@@ -1392,7 +1586,7 @@ mod jit_impl {
         };
         let links = link_table(&units);
         let bound = (units.into_iter().enumerate())
-            .map(|(i, u)| bind_unit(i, u, &links, &spellings, machine))
+            .map(|(i, u)| bind_unit(i, u, &links, &spellings, machine, owned))
             .collect::<Result<Vec<_>, _>>()?;
         let mut placed = bound
             .iter()
@@ -2722,7 +2916,7 @@ mod jit_impl {
         /// will SIGSEGV when used, which is the right "this isn't
         /// in libc" failure mode for a JIT.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        fn bind_imports(&mut self, imports: &ResolvedImports) -> Result<(), C5Error> {
+        fn bind_imports(&mut self, imports: &ResolvedImports, owned: bool) -> Result<(), C5Error> {
             unsafe extern "C" {
                 fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
                 fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
@@ -2770,7 +2964,7 @@ mod jit_impl {
                 } else {
                     imp.real_symbol.as_str()
                 };
-                let mut addr: u64 = atexit_thunk_addr(lookup_name);
+                let mut addr: u64 = atexit_thunk_addr(lookup_name, owned);
                 if addr == 0 {
                     let cs = match CString::new(lookup_name) {
                         Ok(cs) => cs,
@@ -2801,7 +2995,7 @@ mod jit_impl {
         /// import then resolves through `GetProcAddress` against its
         /// dylib's handle.
         #[cfg(target_os = "windows")]
-        fn bind_imports(&mut self, imports: &ResolvedImports) -> Result<(), C5Error> {
+        fn bind_imports(&mut self, imports: &ResolvedImports, owned: bool) -> Result<(), C5Error> {
             // Load each dylib once and stash the handle keyed by
             // dylib_index so we don't pay per-import overhead.
             let mut handles: Vec<*mut c_void> = Vec::with_capacity(imports.dylibs.len());
@@ -2835,7 +3029,7 @@ mod jit_impl {
                 self.lib_handles.push(h);
             }
             for (i, imp) in imports.imports.iter().enumerate() {
-                let mut addr = atexit_thunk_addr(imp.real_symbol.as_str());
+                let mut addr = atexit_thunk_addr(imp.real_symbol.as_str(), owned);
                 if addr == 0 {
                     let cs = match CString::new(imp.real_symbol.as_str()) {
                         Ok(cs) => cs,

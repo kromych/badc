@@ -98,9 +98,10 @@ const PROCESS_WIDE: &str = "a vectored handler is the process's, so it sees the 
 const THREADS: &str = "the JIT unmaps a program once its main returns, while a detached \
     thread may still run its code, and runs main on a thread whose exit runs the \
     destructors main's keys leave set";
-/// TODO(#2334): the JIT runs `main` on a thread of its own.
+/// `badc --jit` runs these as the process's own (`cli_fixture_smoke`).
 #[cfg(not(windows))]
-const MAIN_THREAD: &str = "the JIT runs main on a thread of its own in a process with others";
+const MAIN_THREAD: &str =
+    "an in-process run calls main on a thread of its own in a process with others";
 #[cfg(target_os = "macos")]
 const HOST_GAPS: &[(&str, &str)] = &[("pthread_lifecycle.c", MAIN_THREAD)];
 #[cfg(target_os = "linux")]

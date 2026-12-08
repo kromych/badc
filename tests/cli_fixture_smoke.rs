@@ -59,7 +59,6 @@ fn needs_optimize() -> Vec<&'static str> {
 /// Targets the sweep below builds every fixture for, with their manifest bits.
 const SMOKE_TARGETS: &[(&str, u8)] = &[("linux-aarch64", CLI_A64), ("linux-x64", CLI_X64)];
 
-/// Absolute path of `tests/fixtures/c`.
 /// The flags a fixture pins for itself in a leading
 /// `// snapshot-flags: ...` line, the same directive
 /// `scripts/snapshots.py` reads. Empty when the fixture pins none.
@@ -73,6 +72,7 @@ fn snapshot_flags(fixture: &std::path::Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Absolute path of `tests/fixtures/c`.
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -2128,6 +2128,39 @@ fn jit_keeps_literals_and_const_objects_read_only() {
                 !out.status.success() && !stdout.contains("stored"),
                 "{opt:?} {arg:?}: {:?} {stdout}",
                 out.status
+            );
+        }
+    }
+}
+
+// C17 5.1.2.2.3: `--jit` runs `main` as an image does, on the process's
+// initial thread, and its return is `exit`: a process-directed signal finds
+// no other thread to take it, `exit` runs no thread-specific-data
+// destructor, and the thread is the one `pthread_join` deadlocks on.
+#[test]
+fn jit_runs_main_on_the_initial_thread() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let mut fixtures = vec![
+        "pthread_once_keys.c",
+        "pthread_lifecycle.c",
+        "pthread_rwlock_spin_barrier_and_attributes.c",
+    ];
+    if !cfg!(windows) {
+        fixtures.push("vfork_shared_stack_slot_reuse.c");
+    }
+    for name in fixtures {
+        for opt in [None, Some("-O")] {
+            let out = Command::new(badc)
+                .args(opt)
+                .arg("--jit")
+                .arg(fixtures_dir().join(name))
+                .output()
+                .expect("run badc");
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{name} {opt:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
             );
         }
     }

@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use badc::hare::{CheckOptions, compile, parse_and_check};
-use badc::{NativeOptions, OutputKind, Target, Vm, emit_native_reporting, jit_run_with_options};
+use badc::{NativeOptions, OutputKind, Target, Vm, emit_native_reporting};
 
 use super::diag::{eprint_diagnostic, eprint_diagnostics, report_unimplemented_warnings};
 use super::hare_build;
@@ -552,10 +552,15 @@ pub(crate) fn run(args: &[String]) -> i32 {
             if cli.dump_ssa {
                 nopts = nopts.with_dump_ssa();
             }
-            match jit_run_with_options(&out.program, &cli.prog_args, nopts, &mut |d| {
-                eprint_diagnostic(format!("{d}"));
-            }) {
-                Ok(rc) => rc,
+            let front = badc::CompileOptions::default().with_optimize(cli.optimize);
+            let sources = badc::OnDemandSources::new(Target::host(), front);
+            let mut report = |d: &badc::diag::Diagnostic| eprint_diagnostic(format!("{d}"));
+            match badc::jit_load_process(&out.program, nopts, &sources, &mut report) {
+                Ok(process) => {
+                    let args = cli.prog_args.clone();
+                    super::hand_off(Box::new(move || process.exec(&args)));
+                    0
+                }
                 Err(e) => {
                     eprint_diagnostic(format!("badc: hare: jit error: {e}"));
                     1

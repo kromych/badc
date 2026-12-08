@@ -65,8 +65,8 @@ pub(crate) fn emit_object(cli: &Cli, program: &badc::Program, name: &str) -> Nat
 }
 
 /// Link the sources and link inputs of `inputs`, with `prebuilt` objects
-/// ahead of them, into a temporary host shared library, load it, and exit
-/// with the status of its `main`. `argv` is the program's argument vector.
+/// ahead of them, into a temporary host shared library and load it, for
+/// the initial thread to run its `main` with `argv` and exit with its status.
 pub(crate) fn run_jit_linked(
     mut cli: Cli,
     mut inputs: Inputs,
@@ -74,7 +74,7 @@ pub(crate) fn run_jit_linked(
     mut prebuilt: Vec<NativeObject>,
     default_stem: Option<&str>,
     argv: &[String],
-) -> ! {
+) -> super::Exec {
     let format = cli.target.binary_format();
     if !cli.freestanding && format != BinaryFormat::Elf {
         inputs.target_libc = Some(badc::TargetCLibrary::new(cli.target));
@@ -127,7 +127,7 @@ pub(crate) fn run_jit_linked(
 /// `--jit` of the C sources with object or archive inputs: all of them
 /// link, the first source is `argv[0]` and the inputs after the last link
 /// input are the rest of `argv`.
-pub(crate) fn run_sources_linked(mut cli: Cli, inputs: Inputs, stdin: &StdinSource) -> ! {
+pub(crate) fn run_sources_linked(mut cli: Cli, inputs: Inputs, stdin: &StdinSource) -> super::Exec {
     let mut argv: Vec<String> = inputs.sources.first().cloned().into_iter().collect();
     argv.extend(cli.positional.iter().skip(inputs.prog_args_start).cloned());
     let defines = &mut cli.front.defines;
@@ -166,6 +166,13 @@ fn private_dir() -> Result<PathBuf, std::io::Error> {
     ))
 }
 
+/// The initial thread's run of the loaded `main` at `sym`.
+#[cfg(any(unix, windows))]
+fn run_main(sym: *mut std::ffi::c_void, argv: &[String]) -> super::Exec {
+    let (sym, argv) = (sym as usize, argv.to_vec());
+    Box::new(move || std::process::exit(invoke_main(sym as *mut std::ffi::c_void, &argv)))
+}
+
 #[cfg(any(unix, windows))]
 fn invoke_main(sym: *mut std::ffi::c_void, argv: &[String]) -> i32 {
     use std::ffi::{c_char, c_int, c_void};
@@ -199,7 +206,7 @@ fn exec_image(
     _preload_dlls: &[PathBuf],
     entry_sym: &std::ffi::CStr,
     argv: &[String],
-) -> ! {
+) -> super::Exec {
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
     const RTLD_NOW: c_int = 2;
@@ -236,7 +243,7 @@ fn exec_image(
     }
     // The image stays mapped through exit, for `atexit` handlers and
     // `.fini_array` entries.
-    std::process::exit(invoke_main(sym, argv));
+    run_main(sym, argv)
 }
 
 #[cfg(windows)]
@@ -246,7 +253,7 @@ fn exec_image(
     preload_dlls: &[PathBuf],
     entry_sym: &std::ffi::CStr,
     argv: &[String],
-) -> ! {
+) -> super::Exec {
     use std::ffi::{c_char, c_void};
     use std::os::windows::ffi::OsStrExt;
 
@@ -275,7 +282,7 @@ fn exec_image(
         eprint_diagnostic("badc: error: no main() entry point defined across inputs");
         std::process::exit(1);
     }
-    std::process::exit(invoke_main(sym, argv));
+    run_main(sym, argv)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -285,7 +292,7 @@ fn exec_image(
     _preload_dlls: &[PathBuf],
     _entry_sym: &std::ffi::CStr,
     _argv: &[String],
-) -> ! {
+) -> super::Exec {
     let _ = std::fs::remove_dir_all(tmp_dir);
     eprint_diagnostic(
         "badc: error: --jit with object or archive inputs is unsupported on this host",

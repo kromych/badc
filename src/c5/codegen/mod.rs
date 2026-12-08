@@ -94,9 +94,9 @@ pub(crate) fn require_whole_addr(part: AddrPart, label: &str) -> Result<(), erro
 
 #[cfg(test)]
 pub(crate) use jit::FAIL_ONCE_PLACED;
+pub use jit::{JitModule, JitProcess, jit_load, jit_run, jit_run_with_options};
 #[cfg(feature = "linker")]
-pub use jit::jit_run_with_sources;
-pub use jit::{JitModule, jit_load, jit_run, jit_run_with_options};
+pub use jit::{jit_load_process, jit_run_with_sources};
 
 pub use crate::c5::object::elf_class::ElfClass;
 

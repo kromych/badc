@@ -1283,13 +1283,14 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("quick_exit_runs_its_handlers.c", 5),
     row("popen_reads_command_output.c", 0),
     row("pthread_lifecycle.c", 0),
-    // pthread_lifecycle.c and pthread_once_keys.c run only as executables:
-    // the JIT unmaps a program once its main returns, while a detached
-    // thread may still run the program's code, and runs main on a thread
-    // whose exit runs the destructors main's keys leave set.
+    // pthread_lifecycle.c and pthread_once_keys.c run as executables and
+    // under `badc --jit`, not in process: an in-process run unmaps a
+    // program once its main returns, while a detached thread may still run
+    // the program's code, and calls main on a thread whose exit runs the
+    // destructors main's keys leave set.
     row("pthread_mutex_cond.c", 0),
     row("pthread_once_keys.c", 0)
-        .skip(JIT, "TODO(#2334): the JIT runs main on a thread whose exit runs the key destructors main left"),
+        .skip(JIT, "an in-process run calls main on a thread whose exit runs the key destructors main left"),
     row("setenv_then_get.c", 'Z' as i32),
     // POSIX setenv overwrite semantics, from the program's own setenv over
     // msvcrt's 2-parameter _putenv_s: the headers declare none.

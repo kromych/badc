@@ -71,9 +71,9 @@ pub use {
     codegen::{
         BinaryFormat, BuildId, CodeModel, DEFAULT_SSP_BUFFER_SIZE, ElfImageOptions, ExecForm,
         FixedReg, FixedRegs, GuardSeg, GuardSymbol, Hardening, IndirectBranch, JitModule,
-        MachOImageOptions, NativeOptions, OutputKind, PatchableEntry, PeImageOptions, Profiling,
-        SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, Target, fixed_register,
-        jit_load, jit_run, jit_run_with_options, stack_guard_sysreg,
+        JitProcess, MachOImageOptions, NativeOptions, OutputKind, PatchableEntry, PeImageOptions,
+        Profiling, SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, Target,
+        fixed_register, jit_load, jit_run, jit_run_with_options, stack_guard_sysreg,
     },
     compiler::{
         AUTO_VAR_INIT_PATTERN_BYTE, AutoVarInit, CStd, CompileOptions, Compiler, FpContract,
@@ -100,9 +100,9 @@ pub use host::StdHost;
 #[cfg(feature = "std")]
 pub use output_file::write_output_file;
 
-#[cfg(feature = "linker")]
-pub use codegen::jit_run_with_sources;
 pub use codegen::{AllocationStats, allocation_stats};
+#[cfg(feature = "linker")]
+pub use codegen::{jit_load_process, jit_run_with_sources};
 #[cfg(all(feature = "linker", feature = "std"))]
 #[allow(unused_imports)]
 pub use linker::{

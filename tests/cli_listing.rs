@@ -1298,8 +1298,14 @@ fn an_aarch64_listing_reassembles_to_the_code_the_object_holds() {
         v4i cpy(v4i a, v4i b) { a[0] = b[3]; return a; }\n\
         float lanef(v4f a) { return a[2]; }\n\
         v4i vld(const int *p, v4i a) { a[2] = *p; return a; }\n\
-        void vst(int *p, v4i a) { *p = a[3]; }\n";
-    for flags in [&[][..], &["-O"]] {
+        void vst(int *p, v4i a) { *p = a[3]; }\n\
+        void *ra(void) { return __builtin_return_address(0); }\n\
+        void callp(void (*f)(void)) { f(); }\n\
+        void trap(void) { __builtin_trap(); }\n\
+        _Thread_local int tlv;\n\
+        int gettlv(void) { return tlv; }\n";
+    let protect = ["-mbranch-protection=standard"];
+    for flags in [&[][..], &["-O"], &protect, &["-mbranch-protection=bti"]] {
         assert_reassembles("linux-aarch64", &dir, src, flags);
     }
 }

@@ -301,6 +301,13 @@ const fn shapes_eq(a: &[A64Op], b: &[A64Op]) -> bool {
     true
 }
 
+/// `mrs Xt, <sysreg>` when `read`, else `msr <sysreg>, Xt`: `field` is the
+/// 16-bit `op0:op1:CRn:CRm:op2` at bit 5, the L bit fixed by the base word.
+pub(crate) fn sysreg_move(read: bool, rt: u8, field: u16) -> u32 {
+    let base: u32 = if read { 0xD520_0000 } else { 0xD500_0000 };
+    base | (u32::from(field) << 5) | u32::from(rt & 31)
+}
+
 /// `ops` placed into form `f`, which the caller chose: the code generator's
 /// encoding of an instruction. A value the form's fields cannot hold is a
 /// code-generator invariant violation.
@@ -843,12 +850,11 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     // register is always 64-bit; the 16-bit `op0:op1:CRn:CRm:op2` field sits at
     // bit 5, with the L bit (read/write) fixed by the base word.
     if mnemonic == "mrs" || mnemonic == "msr" {
-        let (base, rt, field) = match (mnemonic, ops) {
-            ("mrs", [Opnd::Reg { num, .. }, Opnd::SysReg(f)]) => (0xD520_0000u32, *num, *f),
-            ("msr", [Opnd::SysReg(f), Opnd::Reg { num, .. }]) => (0xD500_0000u32, *num, *f),
-            _ => return Err(String::from("inline asm: bad mrs/msr operands")),
+        return match (mnemonic, ops) {
+            ("mrs", [Opnd::Reg { num, .. }, Opnd::SysReg(f)]) => Ok(sysreg_move(true, *num, *f)),
+            ("msr", [Opnd::SysReg(f), Opnd::Reg { num, .. }]) => Ok(sysreg_move(false, *num, *f)),
+            _ => Err(String::from("inline asm: bad mrs/msr operands")),
         };
-        return Ok(base | ((field as u32) << 5) | (rt as u32 & 31));
     }
     // The element moves' `mov` spellings: `mov Wd, Vn.S[i]` and `mov Xd,
     // Vn.D[i]` are umov, of a word or doubleword alone; `mov Vd.T[i], Rn` and

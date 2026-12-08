@@ -110,6 +110,11 @@ enum TextOf {
 
 impl Insn {
     /// `word`, reading as `text` whatever its operands.
+    /// The one word of operand-free form `f`, its mnemonic the text.
+    pub(crate) const fn of_form(f: &'static Form) -> Self {
+        Self::fixed(f.base, f.mnemonic)
+    }
+
     pub(crate) const fn fixed(word: u32, text: &'static str) -> Self {
         #[cfg(not(feature = "listing"))]
         let _ = text;
@@ -2123,14 +2128,11 @@ pub(crate) fn enc_fcvtzu_x_s(rd: Reg, sn: u8) -> Insn {
 /// `.tdata` / `.tbss`) follows immediately after the TCB header.
 /// `var_addr = TPIDR_EL0 + TLS_TCB_HEAD (16) + offset_in_block`.
 pub(crate) fn enc_mrs_tpidr_el0(rt: Reg) -> Insn {
-    insn!(
-        // 1101_0101_0011_0011_1101_0000_0100_0000 + Rt
-        // (op0=11, op1=011, CRn=1101, CRm=0000, op2=010)
-        0xD53B_D040 | (rt.0 as u32),
-        "mrs",
-        [t::x(rt), t::sys_reg(0xDE82)]
-    )
+    enc_mrs(rt, TPIDR_EL0)
 }
+
+/// `TPIDR_EL0` as the 16-bit `op0:op1:CRn:CRm:op2` of `mrs`.
+const TPIDR_EL0: u16 = 0xDE82;
 
 /// `MRS <Xt>, <systemreg>`, where `field` is the register's `mrs`/`msr`
 /// selector packed as `op0<<14 | op1<<11 | CRn<<7 | CRm<<3 | op2` (the
@@ -2138,7 +2140,7 @@ pub(crate) fn enc_mrs_tpidr_el0(rt: Reg) -> Insn {
 /// instruction carries the low 15 bits of the field at bits 19..5.
 pub(crate) fn enc_mrs(rt: Reg, field: u16) -> Insn {
     insn!(
-        0xD530_0000 | ((u32::from(field) & 0x7FFF) << 5) | (rt.0 as u32),
+        tb::sysreg_move(true, rt.0, field),
         "mrs",
         [t::x(rt), t::sys_reg(field)]
     )
@@ -2750,14 +2752,21 @@ pub(crate) fn enc_b_cond_code(cond: u8, imm19: i32) -> Insn {
 /// `BRK #imm16`.
 pub(crate) fn enc_brk(imm16: u16) -> Insn {
     insn!(
-        0xD420_0000 | (u32::from(imm16) << 5),
+        tb::place(
+            const { tb::form("brk", &[Imm]) },
+            &[Opnd::Imm(imm16.into())]
+        ),
         "brk",
         [t::imm(imm16.into())]
     )
 }
 
 pub(crate) fn enc_blr(rn: Reg) -> Insn {
-    insn!(0xD63F_0000 | ((rn.0 as u32) << 5), "blr", [t::x(rn)])
+    insn!(
+        regs(const { tb::form("blr", &[X]) }, [rn.0]),
+        "blr",
+        [t::x(rn)]
+    )
 }
 
 /// `BTI C` -- branch-target landing pad accepting an indirect call
@@ -2773,17 +2782,17 @@ pub(crate) const BTI_J: Insn = Insn::fixed(0xD503_249F, "bti j");
 /// decodes as a NOP where FEAT_PAuth is absent. Also a landing pad
 /// for PSTATE.BTYPE 0b01 / 0b10, which is every way a function entry
 /// is reached indirectly (Arm ARM D24.2.2).
-pub(crate) const PACIASP: Insn = Insn::fixed(0xD503_233F, "paciasp");
+pub(crate) const PACIASP: Insn = Insn::of_form(tb::form("paciasp", &[]));
 
 /// `AUTIASP` -- authenticate x30 with key A, modifier sp. `HINT #29`.
 /// The modifier must match the one `PACIASP` signed with, so sp has to
 /// be back at its function-entry value.
-pub(crate) const AUTIASP: Insn = Insn::fixed(0xD503_23BF, "autiasp");
+pub(crate) const AUTIASP: Insn = Insn::of_form(tb::form("autiasp", &[]));
 
 /// `PACIBSP` / `AUTIBSP` -- `PACIASP` / `AUTIASP` with key B. `HINT #27`
 /// and `HINT #31`.
-pub(crate) const PACIBSP: Insn = Insn::fixed(0xD503_237F, "pacibsp");
-pub(crate) const AUTIBSP: Insn = Insn::fixed(0xD503_23FF, "autibsp");
+pub(crate) const PACIBSP: Insn = Insn::of_form(tb::form("pacibsp", &[]));
+pub(crate) const AUTIBSP: Insn = Insn::of_form(tb::form("autibsp", &[]));
 
 /// The sign and authenticate instructions of the key `hardening` names.
 pub(crate) fn pac_pair(hardening: crate::c5::codegen::Hardening) -> (Insn, Insn) {
@@ -2800,7 +2809,7 @@ pub(crate) fn pac_pair(hardening: crate::c5::codegen::Hardening) -> (Insn, Insn)
 pub(crate) const XPACLRI: Insn = Insn::fixed(0xD503_20FF, "xpaclri");
 
 /// `NOP` (`HINT #0`).
-pub(crate) const NOP: Insn = Insn::fixed(0xD503_201F, "nop");
+pub(crate) const NOP: Insn = Insn::of_form(tb::form("nop", &[]));
 
 /// `BR <Xn>` -- branch (no link) to the address in `Xn`. Used by
 /// the `Terminator::TailExt` lowering to forward control to the
@@ -2808,7 +2817,11 @@ pub(crate) const NOP: Insn = Insn::fixed(0xD503_201F, "nop");
 /// the libc fn's `RET` lands back at the c5 caller's post-call
 /// continuation instead of bouncing back through the trampoline.
 pub(crate) fn enc_br(rn: Reg) -> Insn {
-    insn!(0xD61F_0000 | ((rn.0 as u32) << 5), "br", [t::x(rn)])
+    insn!(
+        regs(const { tb::form("br", &[X]) }, [rn.0]),
+        "br",
+        [t::x(rn)]
+    )
 }
 
 /// `SVC #imm16` -- supervisor call (system call). On Linux/aarch64
@@ -2816,7 +2829,10 @@ pub(crate) fn enc_br(rn: Reg) -> Insn {
 /// from `x0..x5`; the immediate is conventionally zero.
 pub(crate) fn enc_svc(imm16: u16) -> Insn {
     insn!(
-        0xD400_0001 | ((imm16 as u32) << 5),
+        tb::place(
+            const { tb::form("svc", &[Imm]) },
+            &[Opnd::Imm(imm16.into())]
+        ),
         "svc",
         [t::imm(imm16.into())]
     )

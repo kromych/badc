@@ -139,7 +139,7 @@ Disassembly of section .text:
                	movl	$0x1, %r15d
                	jne	<addr>
                	xorl	%eax, %eax
-               	nop
+               	nopl	(%rax)
                	cmpq	%r12, %rax
                	jae	<addr>
                	movsbq	(%r13,%rax), %rcx

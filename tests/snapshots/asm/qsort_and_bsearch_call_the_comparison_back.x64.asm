@@ -252,7 +252,6 @@ Disassembly of section .text:
                	callq	<addr>
                	addl	$0x1, 0x30(%rsp)
                	movl	0x30(%rsp), %eax
-               	nopw	(%rax,%rax)
                	cmpl	$0x9, %eax
                	jg	<addr>
                	leaq	0x30(%rsp), %rdi
@@ -273,7 +272,6 @@ Disassembly of section .text:
                	sarq	$0x2, %rdx
                	jmp	<addr>
                	movq	$-0x1, %rdx
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	leaq	<rip>, %rax
                	movq	%rax, 0x10(%rsp)

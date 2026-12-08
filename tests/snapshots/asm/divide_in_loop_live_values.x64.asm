@@ -137,6 +137,7 @@ Disassembly of section .text:
                	divq	%r9
                	addq	%rax, %r8
                	addq	$0x4, %rsi
+               	nopl	(%rax)
                	cmpl	$0x40, %esi
                	jl	<addr>
                	movq	%r8, %rax

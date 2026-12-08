@@ -4762,7 +4762,7 @@ impl<'a> RelocWriter<'a> {
             for &at in got_sites {
                 if let Some(&[rex, _, modrm]) = text.get(at..at + 3) {
                     let reg = gpr((((rex >> 2) & 1) << 3) | ((modrm >> 3) & 7), 8);
-                    listing.retext(at, format!("movq @GOTPCREL(%rip), {reg}"), Some(5));
+                    listing.retext(at, format!("movq (%rip), {reg}"), Some(5));
                 }
             }
             for &at in abs_sites {

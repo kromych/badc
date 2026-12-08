@@ -397,6 +397,7 @@ Disassembly of section .text:
                	movq	%rax, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
                	movsbq	(%rax), %rcx
+               	nop
                	cmpl	$0x30, %ecx
                	jge	<addr>
                	movq	$0x80, <rip> # <addr>
@@ -410,13 +411,14 @@ Disassembly of section .text:
                	cmpl	$0x58, %eax
                	jne	<addr>
                	jmp	<addr>
+               	nopl	(%rax,%rax)
                	cmpq	$0x30, %rax
                	jl	<addr>
                	movq	<rip>, %rax # <addr>
                	cmpq	$0x39, %rax
                	jle	<addr>
                	movq	<rip>, %rax # <addr>
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	cmpq	$0x61, %rax
                	jl	<addr>
                	cmpq	$0x66, %rax

@@ -33,7 +33,7 @@ Disassembly of section .text:
                	andq	$0xff, %rcx
                	movb	%cl, (%rsp,%rax)
                	incq	%rax
-               	nop
+               	nopl	(%rax,%rax)
                	cmpl	$0x3d, %eax
                	jl	<addr>
                	leaq	<rip>, %r8

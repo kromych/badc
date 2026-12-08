@@ -183,6 +183,7 @@ Disassembly of section .text:
                	leaq	0x64(%r12), %rbp
                	movq	%r12, %rdi
                	movq	%rbx, %rsi
+               	nop
                	callq	<addr>
                	testl	%ebx, %ebx
                	jl	<addr>
@@ -213,7 +214,7 @@ Disassembly of section .text:
                	imulq	$0xa, %rdi, %rsi
                	addq	%rsi, %rdx
                	addq	%rcx, %rdx
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	testl	%r12d, %r12d
                	jl	<addr>
                	cmpl	$0xa, %r12d

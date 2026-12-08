@@ -141,7 +141,6 @@ Disassembly of section .text:
                	movzbq	%cl, %rcx
                	addq	%rcx, %rdx
                	addq	$0x4, %rax
-               	nop
                	cmpl	$0x12c, %eax            # imm = 0x12C
                	jb	<addr>
                	xorb	$-0x1, (%rsp)
@@ -421,7 +420,6 @@ Disassembly of section .text:
                	movzbq	%dl, %rdx
                	addq	%rdx, %rax
                	incq	%rcx
-               	nopl	(%rax)
                	cmpl	$0x3e9, %ecx            # imm = 0x3E9
                	jb	<addr>
                	xorb	$-0x1, (%rsp)
@@ -6659,7 +6657,6 @@ Disassembly of section .text:
                	andq	$0xff, %rdx
                	movb	%dl, 0x3(%rcx,%rax)
                	addq	$0x4, %rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x100, %eax            # imm = 0x100
                	jb	<addr>
                	xorl	%eax, %eax
@@ -6718,7 +6715,6 @@ Disassembly of section .text:
                	andq	$0xff, %rdx
                	movb	%dl, 0x3(%rcx,%rax)
                	addq	$0x4, %rax
-               	nop
                	cmpl	$0x6008, %eax           # imm = 0x6008
                	jb	<addr>
                	leaq	<rip>, %rax # <addr>
@@ -6918,7 +6914,6 @@ Disassembly of section .text:
                	movzbq	%dl, %rdx
                	addq	%rsi, %rdx
                	addq	$0x4, %rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x100, %eax            # imm = 0x100
                	jb	<addr>
                	leaq	<rip>, %rcx # <addr>
@@ -6960,7 +6955,7 @@ Disassembly of section .text:
                	movzbq	%sil, %rsi
                	addq	%rdi, %rsi
                	addq	$0x4, %rax
-               	nop
+               	nopl	(%rax,%rax)
                	cmpl	$0x12c, %eax            # imm = 0x12C
                	jb	<addr>
                	leaq	(%rdx,%rsi), %rax
@@ -7018,7 +7013,6 @@ Disassembly of section .text:
                	movzbq	%sil, %rsi
                	addq	%rdi, %rsi
                	addq	$0x4, %rax
-               	nop
                	cmpl	$0x6008, %eax           # imm = 0x6008
                	jb	<addr>
                	leaq	(%rdx,%rsi), %rax

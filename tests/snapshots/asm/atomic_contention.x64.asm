@@ -45,8 +45,7 @@ Disassembly of section .text:
                	lock
                	subq	%rdx, (%rax)
                	leaq	<rip>, %rax # <addr>
-               	lock
-               	addw	%dx, (%rax)
+               	lock		addw	%dx, (%rax)
                	leaq	<rip>, %rsi # <addr>
                	movq	(%rsp), %r11
                	movq	%r9, (%rsp)

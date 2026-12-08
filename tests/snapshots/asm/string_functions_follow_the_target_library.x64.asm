@@ -172,7 +172,7 @@ Disassembly of section .text:
                	xorl	%edi, %edi
                	leaq	<rip>, %rsi
                	callq	<addr>
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
                	leaq	0x80(%rsp), %rdi

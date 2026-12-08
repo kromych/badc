@@ -76,7 +76,6 @@ Disassembly of section .text:
                	movsbq	-0x1(%rsi), %rcx
                	movb	%cl, -0x1(%rdi)
                	decq	%rax
-               	nopl	(%rax)
                	testl	%eax, %eax
                	jg	<addr>
                	xorl	%eax, %eax

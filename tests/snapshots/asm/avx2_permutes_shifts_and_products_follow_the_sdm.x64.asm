@@ -1158,7 +1158,7 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
-               	nopl	(%rax,%rax)
+               	nopw	(%rax,%rax)
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>

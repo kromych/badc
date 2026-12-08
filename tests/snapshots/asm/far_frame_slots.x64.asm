@@ -353,7 +353,7 @@ Disassembly of section .text:
                	orq	%rsi, %rax
                	addq	%rax, %rdi
                	incq	%rdx
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	cmpl	$0x8, %edx
                	jl	<addr>
                	movq	-0x18(%rbp), %rax

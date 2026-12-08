@@ -2089,7 +2089,7 @@ fn msvc_interlocked_intrinsics_encode_atomic_instructions() {
         ("", "long", 4),
         ("64", "long long", 8),
     ];
-    // Whether `lock`, then 0x66 / REX prefixes saying the width, then the
+    // Whether `lock` and 0x66 / REX prefixes saying the width, then the
     // opcode (0x0f-escaped but for xchg) occur in `code`.
     let x64_has = |code: &[u8], lock: bool, width: u32, op: u8| {
         let opcode: &[u8] = if op & 0xfe == 0x86 {
@@ -2099,22 +2099,20 @@ fn msvc_interlocked_intrinsics_encode_atomic_instructions() {
         };
         (0..code.len()).any(|i| {
             let mut at = i;
-            if lock {
-                if code[at] != 0xf0 {
-                    return false;
-                }
-                at += 1;
-            }
-            let (mut opsize, mut rex_w) = (false, false);
+            let (mut locked, mut opsize, mut rex_w) = (false, false, false);
             while let Some(&b) = code.get(at) {
                 match b {
+                    0xf0 => locked = true,
                     0x66 => opsize = true,
                     0x40..=0x4f => rex_w |= b & 8 != 0,
                     _ => break,
                 }
                 at += 1;
             }
-            code[at..].starts_with(opcode) && opsize == (width == 2) && rex_w == (width == 8)
+            code[at..].starts_with(opcode)
+                && locked == lock
+                && opsize == (width == 2)
+                && rex_w == (width == 8)
         })
     };
     for (family, operands, op_byte, op_wide, lock, arm64_op) in families {

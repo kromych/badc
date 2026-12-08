@@ -179,14 +179,12 @@ Disassembly of section .text:
                	testl	%ecx, %ecx
                	sete	%cl
                	movzbq	%cl, %rcx
-               	nopw	(%rax,%rax)
                	testq	%rcx, %rcx
                	je	<addr>
                	movzbq	0x5c(%rsp), %rcx
                	testl	%ecx, %ecx
                	sete	%cl
                	movzbq	%cl, %rcx
-               	nopl	(%rax)
                	testq	%rcx, %rcx
                	je	<addr>
                	movzbq	0x5d(%rsp), %rcx
@@ -194,13 +192,13 @@ Disassembly of section .text:
                	sete	%dl
                	movzbq	%dl, %rdx
                	xorl	%ecx, %ecx
-               	nopw	(%rax,%rax)
                	testq	%rdx, %rdx
                	je	<addr>
                	movzbq	0x5e(%rsp), %rdx
                	testl	%edx, %edx
                	sete	%dl
                	movzbq	%dl, %rdx
+               	nopl	(%rax,%rax)
                	testq	%rdx, %rdx
                	je	<addr>
                	movzbq	0x5f(%rsp), %rdx
@@ -219,9 +217,9 @@ Disassembly of section .text:
                	movq	%rcx, %rdx
                	jmp	<addr>
                	movq	%rdx, %rcx
+               	nopl	(%rax)
                	jmp	<addr>
                	movq	%rdx, %rcx
-               	nopl	(%rax)
                	jmp	<addr>
                	movq	%rdx, %rcx
                	jmp	<addr>
@@ -611,7 +609,7 @@ Disassembly of section .text:
                	movq	0x8(%rsp), %rdx
                	testq	%rcx, %rcx
                	je	<addr>
-               	nopl	(%rax,%rax)
+               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x0, 0x8(%rcx)
                	jne	<addr>
                	movl	0xc(%rcx), %eax

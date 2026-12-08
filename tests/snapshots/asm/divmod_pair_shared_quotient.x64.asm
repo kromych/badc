@@ -99,7 +99,6 @@ Disassembly of section .text:
                	subq	%rsi, %rax
                	addq	%rax, %rcx
                	movq	%rdx, %rax
-               	nopl	(%rax)
                	testl	%eax, %eax
                	jg	<addr>
                	cmpl	$0x19, %ecx

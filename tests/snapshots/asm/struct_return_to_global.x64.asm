@@ -37,7 +37,7 @@ Disassembly of section .text:
                	movq	%rsi, (%rcx)
                	movq	$0x1, 0x8(%rcx)
                	incq	%rax
-               	nop
+               	nopl	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	movq	<rip>, %rax # <addr>

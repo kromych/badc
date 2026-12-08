@@ -2119,10 +2119,11 @@ fn emit_prologue(
         // environment faults on any XMM access and its callers do not
         // maintain the `al` count, so even the guarded form is unsafe.
         if !abi.no_fp_regs {
-            // test al, al ; je past_fp_save
+            // test al, al ; je past_fp_save -- eight rbp-relative movups
+            // take at most 56 bytes, so the skip fits a rel8.
             let skip = jump_group(code, |c| {
                 super::encode::emit_test_al_al(c);
-                super::encode::emit_jcc_rel32(c, Cc::E, 0);
+                super::encode::emit_jcc_rel8(c, Cc::E, 0);
             });
             // The whole 128 bits: a vector argument occupies its register
             // across the full width (System V AMD64 psABI 3.2.3), and the
@@ -2132,7 +2133,7 @@ fn emit_prologue(
                 super::encode::emit_movups_mem_xmm(code, Reg::RBP, off, Reg(i as u8));
             }
             let past = code.len();
-            patch_jump(code, skip, 4, past);
+            patch_jump(code, skip, 1, past);
         }
     }
     // The pushed GPRs, then the movups saves of the non-volatile xmms the

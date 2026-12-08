@@ -49,7 +49,7 @@ Disassembly of section .text:
                	imulq	$0x18, %rax, %rdi
                	leaq	(%rsi,%rdi), %r10
                	movl	0x10(%r10), %r10d
-               	nop
+               	nopl	(%rax,%rax)
                	cmpl	%r10d, %r8d
                	jne	<addr>
                	imulq	%r9, %rcx
@@ -74,6 +74,7 @@ Disassembly of section .text:
                	cmpl	%ecx, %edx
                	jne	<addr>
                	incq	%rax
+               	nop
                	cmpl	$0x7, %eax
                	jb	<addr>
                	leaq	<rip>, %rdx # <addr>

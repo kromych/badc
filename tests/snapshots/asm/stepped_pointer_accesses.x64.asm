@@ -316,7 +316,6 @@ Disassembly of section .text:
                	decq	%rax
                	movsbq	(%rax), %rcx
                	movb	%cl, -0x1(%rdi)
-               	nopw	(%rax,%rax)
                	cmpq	%rsi, %rax
                	jne	<addr>
                	retq
@@ -498,7 +497,6 @@ Disassembly of section .text:
                	imulq	$0x7, %rcx, %rcx
                	incq	%rcx
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x28, %eax
                	jl	<addr>
                	movl	$0x80018000, 0x20(%rsp) # imm = 0x80018000

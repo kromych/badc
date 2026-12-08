@@ -88,6 +88,7 @@ Disassembly of section .text:
                	movslq	%ecx, %rax
                	addq	%rax, %r9
                	incq	%rsi
+               	nop
                	cmpl	$0x1f4, %esi            # imm = 0x1F4
                	jl	<addr>
                	cmpq	$0x7b0c, %r9            # imm = 0x7B0C
@@ -139,7 +140,7 @@ Disassembly of section .text:
                	cmpl	$0x4, %ecx
                	jle	<addr>
                	incq	%r10
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x3, %r10d
                	jl	<addr>
                	leaq	<rip>, %rdi

@@ -133,6 +133,7 @@ Disassembly of section .text:
                	movq	%r12, %rdx
                	leaq	<rip>, %rdi # <addr>
                	movb	$0x0, %al
+               	nop
                	callq	<addr>
                	movsd	<rip>, %xmm0 # <addr>
                	movsd	<rip>, %xmm1 # <addr>

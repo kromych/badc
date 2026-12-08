@@ -74,7 +74,6 @@ Disassembly of section .text:
                	jae	<addr>
                	addq	0x10(%r11), %r10
                	addl	$0x8, (%r11)
-               	nopl	(%rax)
                	jmp	<addr>
                	movq	0x8(%r11), %r10
                	addq	$0x8, 0x8(%r11)
@@ -84,6 +83,7 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rdi
                	movq	%rdi, %r11
                	movl	(%r11), %r10d
+               	nopl	(%rax)
                	cmpq	$0x28, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10

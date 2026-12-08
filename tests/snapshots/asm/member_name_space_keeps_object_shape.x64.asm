@@ -60,6 +60,7 @@ Disassembly of section .text:
                	leaq	0x1(%rdi), %rax
                	movl	%edi, 0x2c(%rsi)
                	incq	%rcx
+               	nop
                	cmpl	$0x2, %ecx
                	jl	<addr>
                	movl	<rip>, %eax # <addr>

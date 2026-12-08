@@ -101,7 +101,7 @@ Disassembly of section .text:
                	setl	%dl
                	movzbq	%dl, %rdx
                	xorl	%ecx, %ecx
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	testq	%rdx, %rdx
                	je	<addr>
                	cmpl	$0x1, %r10d
@@ -198,7 +198,7 @@ Disassembly of section .text:
                	setle	%dl
                	movzbq	%dl, %rdx
                	xorl	%r8d, %r8d
-               	nop
+               	nopl	(%rax)
                	testq	%rdx, %rdx
                	je	<addr>
                	leaq	0x1(%r9), %rdx
@@ -1716,7 +1716,6 @@ Disassembly of section .text:
                	shlq	$0x6, %rcx
                	addq	%rcx, %rax
                	movl	(%rax,%rdi,4), %ecx
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	movl	$0x1, %ecx
                	xorl	%eax, %eax
@@ -1733,7 +1732,6 @@ Disassembly of section .text:
                	andq	%r11, %rcx
                	incq	%rax
                	incq	%rdx
-               	nopw	(%rax,%rax)
                	cmpl	%r10d, %eax
                	jl	<addr>
                	jmp	<addr>
@@ -1743,11 +1741,11 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	jmp	<addr>
                	incq	%rax
-               	nop
                	cmpl	%ebx, %eax
                	jge	<addr>
                	cmpl	$0x1, %ecx
                	je	<addr>
+               	nopl	(%rax,%rax)
                	cmpl	$0x3, %ecx
                	jne	<addr>
                	cmpl	%r14d, %eax
@@ -1770,19 +1768,19 @@ Disassembly of section .text:
                	andq	$0x40, %rsi
                	jmp	<addr>
                	incq	%rax
-               	nop
                	cmpl	%ebx, %eax
                	jge	<addr>
                	sarxq	%rax, %rdx, %rcx
+               	nop
                	testb	$0x1, %cl
                	je	<addr>
                	testq	%rsi, %rsi
                	jne	<addr>
                	movl	0x43c(%rsp), %ecx
-               	nopw	(%rax,%rax)
                	cmpl	%ebx, %ecx
                	jne	<addr>
                	movl	%eax, 0x43c(%rsp)
+               	nopl	(%rax)
                	jmp	<addr>
                	movq	0x38(%rsp), %rax
                	testb	$0x40, %al
@@ -1799,7 +1797,6 @@ Disassembly of section .text:
                	cltd
                	idivl	%ebx
                	movq	%rax, %rsi
-               	nopl	(%rax)
                	cmpl	%esi, %ecx
                	jge	<addr>
                	imulq	%rdi, %rsi

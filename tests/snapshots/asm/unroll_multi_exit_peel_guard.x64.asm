@@ -159,10 +159,10 @@ Disassembly of section .text:
                	imulq	%rsi, %rdx
                	addq	%rdx, %rcx
                	movq	(%r10,%rax,8), %rdx
-               	nopl	(%rax)
                	testq	%rdx, %rdx
                	jl	<addr>
                	incq	%rax
+               	nop
                	cmpl	%r11d, %eax
                	jl	<addr>
                	addq	%rcx, %rax
@@ -195,6 +195,7 @@ Disassembly of section .text:
                	shlq	%rcx
                	addq	%rcx, %rdx
                	movq	(%r10,%rax,8), %rcx
+               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jl	<addr>
                	incq	%rax
@@ -250,6 +251,7 @@ Disassembly of section .text:
                	jge	<addr>
                	leaq	<rip>, %rsi # <addr>
                	movq	(%rsi,%rax,8), %rsi
+               	nopl	(%rax)
                	testq	%rsi, %rsi
                	jl	<addr>
                	leaq	<rip>, %rdi # <addr>
@@ -282,7 +284,7 @@ Disassembly of section .text:
                	jge	<addr>
                	leaq	<rip>, %rdi # <addr>
                	movq	(%rdi,%rax,8), %rdi
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	testq	%rdi, %rdi
                	jl	<addr>
                	leaq	<rip>, %r8 # <addr>
@@ -454,7 +456,6 @@ Disassembly of section .text:
                	testq	%rdx, %rdx
                	jl	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	%r9d, %eax
                	jl	<addr>
                	addq	%rcx, %rax
@@ -488,6 +489,7 @@ Disassembly of section .text:
                	testq	%rsi, %rsi
                	jl	<addr>
                	incq	%rax
+               	nopw	(%rax,%rax)
                	cmpl	%r10d, %eax
                	jl	<addr>
                	addq	%rdx, %rax
@@ -515,10 +517,10 @@ Disassembly of section .text:
                	addq	%r8, %rdx
                	leaq	<rip>, %rdi # <addr>
                	movq	(%rdi,%rcx,8), %rdi
-               	nopl	(%rax)
                	cmpq	%rsi, %rdi
                	jl	<addr>
                	incq	%rcx
+               	nopl	(%rax,%rax)
                	cmpl	%r9d, %ecx
                	jl	<addr>
                	cmpq	%rdx, %rax
@@ -548,10 +550,10 @@ Disassembly of section .text:
                	addq	%r8, %rdx
                	leaq	<rip>, %rdi # <addr>
                	movq	(%rdi,%rcx,8), %rdi
-               	nopl	(%rax,%rax)
                	cmpq	%rsi, %rdi
                	jl	<addr>
                	incq	%rcx
+               	nopl	(%rax,%rax)
                	cmpl	%r9d, %ecx
                	jl	<addr>
                	cmpq	%rdx, %rax
@@ -580,7 +582,6 @@ Disassembly of section .text:
                	testq	%rsi, %rsi
                	jl	<addr>
                	incq	%rcx
-               	nopl	(%rax)
                	cmpl	%r8d, %ecx
                	jl	<addr>
                	cmpq	%rdx, %rax
@@ -606,6 +607,7 @@ Disassembly of section .text:
                	addq	%rdi, %rdx
                	leaq	<rip>, %rsi # <addr>
                	movq	(%rsi,%rcx,8), %rsi
+               	nopw	(%rax,%rax)
                	cmpq	$0x1, %rsi
                	jl	<addr>
                	incq	%rcx
@@ -634,10 +636,10 @@ Disassembly of section .text:
                	addq	%rdi, %rdx
                	leaq	<rip>, %rsi # <addr>
                	movq	(%rsi,%rcx,8), %rsi
-               	nopl	(%rax,%rax)
                	cmpq	$0x2, %rsi
                	jl	<addr>
                	incq	%rcx
+               	nopl	(%rax,%rax)
                	cmpl	%r8d, %ecx
                	jl	<addr>
                	cmpq	%rdx, %rax
@@ -662,6 +664,7 @@ Disassembly of section .text:
                	jge	<addr>
                	leaq	<rip>, %rsi # <addr>
                	movq	(%rsi,%rcx,8), %rsi
+               	nopl	(%rax)
                	testq	%rsi, %rsi
                	jl	<addr>
                	leaq	<rip>, %rdi # <addr>
@@ -772,7 +775,7 @@ Disassembly of section .text:
                	testq	%rsi, %rsi
                	jl	<addr>
                	incq	%rcx
-               	nopl	(%rax,%rax)
+               	nopl	(%rax)
                	cmpl	%r10d, %ecx
                	jl	<addr>
                	leaq	(%rdx,%rcx), %rax

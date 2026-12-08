@@ -662,17 +662,9 @@ pub(crate) fn emit_mov_mem_r16(code: &mut CodeBuf, base: Reg, disp: i32, src: Re
     super::table::encode_into(code, Mnem::Mov, Some(2), &[mw(base, disp, 2), rw(src, 2)]);
 }
 
-/// `MOV [base + disp], r8` -- 8-bit store. The REX prefix (even empty)
-/// selects the uniform byte registers so `sil` / `dil` and the high
-/// extensions encode rather than `ah` / `ch`.
+/// `MOV [base + disp], r8` -- 8-bit store of the low byte of `src`.
 pub(crate) fn emit_mov_mem_r8(code: &mut CodeBuf, base: Reg, disp: i32, src: Reg) {
-    let at = code.len();
-    emit_byte(code, rex(false, src.high(), false, base.high()));
-    emit_byte(code, 0x88);
-    emit_modrm_mem(code, src, base, disp);
-    code.describe(at, || {
-        format!("movb {}, {}", t::gpr(src.0, 1), t::mem_at(base.0, disp))
-    });
+    super::table::encode_into(code, Mnem::Mov, Some(1), &[mw(base, disp, 1), rw(src, 1)]);
 }
 
 /// `MOVSXD r64, [base + disp]` -- 32-bit load sign-extended into a
@@ -894,101 +886,53 @@ pub(crate) fn emit_unary_m(code: &mut CodeBuf, mnem: Mnem, width: u8, base: Reg,
     super::table::encode_into(code, mnem, Some(width), &[mw(base, disp, width)]);
 }
 
+/// `ADD r64, imm32` whose immediate a relocation fills, holding `imm` until
+/// then; returns the field's offset in `code`.
+pub(crate) fn emit_add_r_imm32_field(code: &mut CodeBuf, dst: Reg, imm: i32) -> usize {
+    let ops = [rw(dst, 8), super::table::Opnd::Imm(imm.into())];
+    super::table::encode_into_imm32(code, Mnem::Add, Some(8), &ops)
+}
+
 /// `IMUL dst, [base + disp]` -- two-operand signed multiply with a
 /// memory source. Encoding: `REX.W + 0F AF /r`.
 pub(crate) fn emit_imul_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
-    let at = code.len();
-    emit_byte(code, rex(true, dst.high(), false, base.high()));
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0xAF);
-    emit_modrm_mem(code, dst, base, disp);
-    code.describe(at, || {
-        format!("imulq {}, {}", t::mem_at(base.0, disp), t::gpr(dst.0, 8))
-    });
+    super::table::encode_into(code, Mnem::Imul, Some(8), &[rw(dst, 8), mw(base, disp, 8)]);
 }
 
-/// `IMUL dst, src, imm32` -- three-operand signed multiply with an
-/// immediate source. Encoding: `REX.W + 69 /r id`, ModR/M.reg = dst,
-/// ModR/M.r/m = src. Computes `dst = src * sign_extend(imm32)`; `dst`
-/// and `src` may be the same register, so no staging mov or scratch
-/// is needed for a multiply by a constant that fits a signed 32-bit
-/// immediate.
+/// `IMUL dst, src, imm` -- three-operand signed multiply,
+/// `dst = src * sign_extend(imm)`: `REX.W 6B /r ib` when the immediate fits
+/// a signed byte, `REX.W 69 /r id` otherwise. `dst` and `src` may be the
+/// same register.
 pub(crate) fn emit_imul_r_r_imm32(code: &mut CodeBuf, dst: Reg, src: Reg, imm: i32) {
-    let at = code.len();
-    emit_byte(code, rex(true, dst.high(), false, src.high()));
-    emit_byte(code, 0x69);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
-    code.extend_from_slice(&imm.to_le_bytes());
-    code.describe(at, || {
-        format!(
-            "imulq {}, {}, {}",
-            t::imm(imm.into()),
-            t::gpr(src.0, 8),
-            t::gpr(dst.0, 8)
-        )
-    });
+    super::table::encode_into(
+        code,
+        Mnem::Imul,
+        Some(8),
+        &[rw(dst, 8), rw(src, 8), super::table::Opnd::Imm(imm.into())],
+    );
 }
 
 // ---- Atomic memory operations (Intel SDM Vol.2). The memory operand
-//      is `[base + disp]`; `reg` carries the register operand in the
-//      ModR/M.reg field. `width` is the access size in bytes. The
-//      operand-size prefix `66` selects 16-bit; REX.W selects 64-bit;
-//      an 8-bit access uses the byte opcode and a mandatory REX so the
-//      low byte of any of the 16 GPRs is addressable.
-
-/// Emit the operand-size prefix and REX byte for an atomic memory op
-/// of `width` bytes with register `reg` and memory base `base`. A
-/// byte access always emits REX (per SETcc / MOVZX convention) so
-/// SPL/BPL/SIL/DIL and R8B..R15B are reachable; a 64-bit access sets
-/// REX.W; otherwise REX is emitted only when a high register is used.
-fn atomic_prefix(code: &mut Vec<u8>, width: u8, reg: Reg, base: Reg) {
-    if width == 2 {
-        emit_byte(code, 0x66);
-    }
-    let w = width == 8;
-    if w || width == 1 || reg.high() || base.high() {
-        emit_byte(code, rex(w, reg.high(), false, base.high()));
-    }
-}
+//      is `[base + disp]` and `width` the access size in bytes.
 
 /// `LOCK XADD [base + disp], reg` -- atomically add `reg` to the memory
 /// operand and load the prior contents into `reg` (Intel SDM Vol.2,
-/// XADD with the `F0` LOCK prefix). Encoding: `F0 [66] [REX] 0F C0/C1
-/// /r`, byte opcode `C0` else `C1`.
+/// XADD with the `F0` LOCK prefix).
 pub(crate) fn emit_lock_xadd_mem_r(code: &mut CodeBuf, base: Reg, disp: i32, reg: Reg, width: u8) {
-    let at = code.len();
-    emit_byte(code, 0xF0);
-    atomic_prefix(code, width, reg, base);
-    emit_byte(code, 0x0F);
-    emit_byte(code, if width == 1 { 0xC0 } else { 0xC1 });
-    emit_modrm_mem(code, reg, base, disp);
-    code.describe(at, || {
-        format!(
-            "lock xadd{} {}, {}",
-            t::suffix(width),
-            t::gpr(reg.0, width),
-            t::mem_at(base.0, disp)
-        )
-    });
+    let ops = [mw(base, disp, width), rw(reg, width)];
+    super::table::encode_into_locked(code, Mnem::Xadd, Some(width), &ops);
 }
 
 /// `XCHG [base + disp], reg` -- atomically exchange `reg` with the
 /// memory operand (Intel SDM Vol.2; a memory operand makes XCHG
-/// implicitly LOCK-ed, so no `F0` prefix is emitted). Encoding:
-/// `[66] [REX] 86/87 /r`, byte opcode `86` else `87`.
+/// implicitly LOCK-ed, so no `F0` prefix is emitted).
 pub(crate) fn emit_xchg_mem_r(code: &mut CodeBuf, base: Reg, disp: i32, reg: Reg, width: u8) {
-    let at = code.len();
-    atomic_prefix(code, width, reg, base);
-    emit_byte(code, if width == 1 { 0x86 } else { 0x87 });
-    emit_modrm_mem(code, reg, base, disp);
-    code.describe(at, || {
-        format!(
-            "xchg{} {}, {}",
-            t::suffix(width),
-            t::gpr(reg.0, width),
-            t::mem_at(base.0, disp)
-        )
-    });
+    super::table::encode_into(
+        code,
+        Mnem::Xchg,
+        Some(width),
+        &[mw(base, disp, width), rw(reg, width)],
+    );
 }
 
 /// `XCHG r64, r64` -- exchange two registers (Intel SDM Vol.2,
@@ -996,23 +940,15 @@ pub(crate) fn emit_xchg_mem_r(code: &mut CodeBuf, base: Reg, disp: i32, reg: Reg
 /// applies only to a memory operand), so this is a plain register swap.
 /// Used to break a register-register parallel-move cycle with no scratch.
 pub(crate) fn emit_xchg_rr(code: &mut CodeBuf, a: Reg, b: Reg) {
-    let at = code.len();
-    if a == b {
-        return;
+    if a != b {
+        super::table::encode_into(code, Mnem::Xchg, Some(8), &[rw(a, 8), rw(b, 8)]);
     }
-    emit_byte(code, rex(true, b.high(), false, a.high()));
-    emit_byte(code, 0x87);
-    emit_byte(code, modrm(0b11, b.lo(), a.lo()));
-    code.describe(at, || {
-        format!("xchgq {}, {}", t::gpr(a.0, 8), t::gpr(b.0, 8))
-    });
 }
 
 /// `LOCK CMPXCHG [base + disp], reg` -- compare RAX with the memory
 /// operand; on equality store `reg` and set ZF, else load the memory
 /// operand into RAX and clear ZF (Intel SDM Vol.2 CMPXCHG with the
-/// `F0` LOCK prefix). Encoding: `F0 [66] [REX] 0F B0/B1 /r`, byte
-/// opcode `B0` else `B1`.
+/// `F0` LOCK prefix).
 pub(crate) fn emit_lock_cmpxchg_mem_r(
     code: &mut CodeBuf,
     base: Reg,
@@ -1020,43 +956,21 @@ pub(crate) fn emit_lock_cmpxchg_mem_r(
     reg: Reg,
     width: u8,
 ) {
-    let at = code.len();
-    emit_byte(code, 0xF0);
-    atomic_prefix(code, width, reg, base);
-    emit_byte(code, 0x0F);
-    emit_byte(code, if width == 1 { 0xB0 } else { 0xB1 });
-    emit_modrm_mem(code, reg, base, disp);
-    code.describe(at, || {
-        format!(
-            "lock cmpxchg{} {}, {}",
-            t::suffix(width),
-            t::gpr(reg.0, width),
-            t::mem_at(base.0, disp)
-        )
-    });
+    let ops = [mw(base, disp, width), rw(reg, width)];
+    super::table::encode_into_locked(code, Mnem::Cmpxchg, Some(width), &ops);
 }
 
 /// `LOCK CMPXCHG16B [base + disp]` -- compare rdx:rax with the 16-byte
 /// memory operand and on a match store rcx:rbx there, else load it into
-/// rdx:rax; ZF reports the match (Intel SDM Vol.2). Encoding: `F0 REX.W 0F
-/// C7 /1`. The operand must be 16-byte aligned.
+/// rdx:rax; ZF reports the match (Intel SDM Vol.2). The operand must be
+/// 16-byte aligned.
 pub(crate) fn emit_lock_cmpxchg16b_mem(code: &mut CodeBuf, base: Reg, disp: i32) {
-    let at = code.len();
-    emit_byte(code, 0xF0);
-    emit_byte(code, rex(true, false, false, base.high()));
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0xC7);
-    emit_modrm_mem(code, Reg(1), base, disp);
-    code.describe(at, || {
-        format!("lock cmpxchg16b {}", t::mem_at(base.0, disp))
-    });
+    super::table::encode_into_locked(code, Mnem::Cmpxchg16b, None, &[mw(base, disp, 16)]);
 }
 
 /// `LOCK ADD` / `SUB` / `AND` / `OR` / `XOR [base + disp], reg` -- combine
 /// the memory operand with `reg` atomically, keeping no prior contents
 /// (Intel SDM Vol.2, the r/m, r forms with the `F0` LOCK prefix).
-/// Encoding: `F0 [66] [REX] 00/01, 28/29, 20/21, 08/09 or 30/31 /r`, the
-/// byte opcode first.
 pub(crate) fn emit_lock_alu_mem_r(
     code: &mut CodeBuf,
     mnem: Mnem,
@@ -1065,28 +979,8 @@ pub(crate) fn emit_lock_alu_mem_r(
     reg: Reg,
     width: u8,
 ) {
-    let at = code.len();
-    let opcode = match mnem {
-        Mnem::Add => 0x00,
-        Mnem::Sub => 0x28,
-        Mnem::And => 0x20,
-        Mnem::Or => 0x08,
-        Mnem::Xor => 0x30,
-        _ => unreachable!("ICE: LOCK takes no {mnem:?} form here"),
-    };
-    emit_byte(code, 0xF0);
-    atomic_prefix(code, width, reg, base);
-    emit_byte(code, if width == 1 { opcode } else { opcode + 1 });
-    emit_modrm_mem(code, reg, base, disp);
-    code.describe(at, || {
-        format!(
-            "lock {}{} {}, {}",
-            mnem.name(),
-            t::suffix(width),
-            t::gpr(reg.0, width),
-            t::mem_at(base.0, disp)
-        )
-    });
+    let ops = [mw(base, disp, width), rw(reg, width)];
+    super::table::encode_into_locked(code, mnem, Some(width), &ops);
 }
 
 /// `LOCK op [base + disp], imm` -- [`emit_lock_alu_mem_r`] with the
@@ -1099,10 +993,8 @@ pub(crate) fn emit_lock_alu_mem_imm(
     imm: i32,
     width: u8,
 ) {
-    let at = code.len();
-    emit_byte(code, 0xF0);
-    code.prefix_next(at, t::lock, 0);
-    emit_mi(code, mnem, width, base, disp, imm);
+    let ops = [mw(base, disp, width), super::table::Opnd::Imm(imm.into())];
+    super::table::encode_into_locked(code, mnem, Some(width), &ops);
 }
 
 // ---- SSE2 floating-point. ----
@@ -1994,15 +1886,25 @@ impl Cc {
 /// expected to pre-zero the register (the emit path uses
 /// `xor r, r`).
 pub(crate) fn emit_setcc_r8(code: &mut CodeBuf, cc: Cc, dst: Reg) {
-    let at = code.len();
-    // SET<cc> r/m8 needs a REX prefix to address SPL/BPL/SIL/DIL or
-    // R8B..R15B; REX with the low GPRs disables the AH/CH/DH/BH
-    // high-byte aliases, which matches the encoder's requirement.
-    emit_byte(code, rex(false, false, false, dst.high()));
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x90 | (cc as u8));
-    emit_byte(code, modrm(0b11, 0, dst.lo()));
-    code.describe(at, || format!("set{} {}", t::cc(cc), t::gpr(dst.0, 1)));
+    let mnem = match cc {
+        Cc::O => Mnem::Seto,
+        Cc::No => Mnem::Setno,
+        Cc::B => Mnem::Setb,
+        Cc::Ae => Mnem::Setae,
+        Cc::E => Mnem::Sete,
+        Cc::Ne => Mnem::Setne,
+        Cc::Be => Mnem::Setbe,
+        Cc::A => Mnem::Seta,
+        Cc::S => Mnem::Sets,
+        Cc::Ns => Mnem::Setns,
+        Cc::P => Mnem::Setp,
+        Cc::Np => Mnem::Setnp,
+        Cc::L => Mnem::Setl,
+        Cc::Ge => Mnem::Setge,
+        Cc::Le => Mnem::Setle,
+        Cc::G => Mnem::Setg,
+    };
+    super::table::encode_into(code, mnem, None, &[rw(dst, 1)]);
 }
 
 /// `CMOVcc r64, r64`: `dst = src` when `cc` holds. `REX.W 0F 40+cc /r`.
@@ -4002,11 +3904,11 @@ mod tests {
         );
         assert_eq!(
             lock(Mnem::Or, Reg::RAX, 0, Reg::RCX, 2),
-            [0xF0, 0x66, 0x09, 0x08]
+            [0x66, 0xF0, 0x09, 0x08]
         );
         assert_eq!(
             lock(Mnem::Xor, Reg::RDI, 0, Reg::RAX, 1),
-            [0xF0, 0x40, 0x30, 0x07]
+            [0xF0, 0x30, 0x07]
         );
     }
 
@@ -4020,20 +3922,16 @@ mod tests {
     }
 
     #[test]
-    fn atomic_byte_op_emits_rex_and_byte_opcode() {
-        // lock xadd byte [rax], cl -> F0 [REX] 0F C0 08. A byte access
-        // always emits REX so SPL/BPL/SIL/DIL and R8B.. are addressable.
-        let bytes = assemble(|c| emit_lock_xadd_mem_r(c, Reg::RAX, 0, Reg::RCX, 1));
-        assert_eq!(bytes[0], 0xF0, "missing LOCK prefix");
-        assert_eq!(bytes[1] & 0xF0, 0x40, "byte access must emit REX");
-        assert_eq!(&bytes[2..4], &[0x0F, 0xC0], "byte XADD opcode");
+    fn an_atomic_byte_op_takes_a_rex_only_for_the_uniform_byte_registers() {
+        let xadd = |reg| assemble(|c| emit_lock_xadd_mem_r(c, Reg::RAX, 0, reg, 1));
+        assert_eq!(xadd(Reg::RCX), [0xF0, 0x0F, 0xC0, 0x08]);
+        assert_eq!(xadd(Reg::RSI), [0xF0, 0x40, 0x0F, 0xC0, 0x30]);
+        assert_eq!(xadd(Reg(9)), [0xF0, 0x44, 0x0F, 0xC0, 0x08]);
     }
 
     #[test]
-    fn atomic_word_op_emits_operand_size_prefix() {
-        // lock cmpxchg word [rax], cx -> F0 66 0F B1 08.
+    fn an_atomic_word_op_puts_the_operand_size_prefix_ahead_of_lock() {
         let bytes = assemble(|c| emit_lock_cmpxchg_mem_r(c, Reg::RAX, 0, Reg::RCX, 2));
-        assert_eq!(&bytes[0..2], &[0xF0, 0x66], "LOCK + operand-size prefix");
-        assert_eq!(&bytes[2..4], &[0x0F, 0xB1], "word CMPXCHG opcode");
+        assert_eq!(bytes, [0x66, 0xF0, 0x0F, 0xB1, 0x08]);
     }
 }

@@ -64,7 +64,6 @@ Disassembly of section .text:
                	cmpl	$0x5, %edx
                	jl	<addr>
                	incq	%rdi
-               	nopw	(%rax,%rax)
                	cmpl	$0x5, %edi
                	jl	<addr>
                	retq
@@ -88,7 +87,7 @@ Disassembly of section .text:
                	movslq	%r8d, %r8
                	movq	%r8, (%rdx,%rax,8)
                	incq	%rax
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
@@ -229,7 +228,8 @@ Disassembly of section .text:
                	imulq	$0x18, %rax, %rsi
                	leaq	(%rdx,%rsi), %rdi
                	movsd	(%rdi), %xmm1
-               	nopw	(%rax,%rax)
+               	nopw	%cs:(%rax,%rax)
+               	nopl	(%rax)
                	ucomisd	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>

@@ -62,6 +62,7 @@ Disassembly of section .text:
                	addq	$0xf, %rax
                	addq	%rcx, %rax
                	incq	%rdx
+               	nop
                	cmpl	$0x5, %edx
                	jl	<addr>
                	retq

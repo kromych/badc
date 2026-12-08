@@ -319,6 +319,7 @@ Disassembly of section .text:
                	addq	%r8, %r9
                	addq	%r9, %rax
                	incq	%r10
+               	nopl	(%rax)
                	cmpl	%edx, %r10d
                	jl	<addr>
                	popq	%rbx

@@ -89,7 +89,6 @@ Disassembly of section .text:
                	andq	$0xff, %rdx
                	movb	%dl, 0x3(%rcx,%rax)
                	addq	$0x4, %rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x400, %eax            # imm = 0x400
                	jl	<addr>
                	xorl	%eax, %eax
@@ -110,7 +109,6 @@ Disassembly of section .text:
                	subq	$0x5, %rdx
                	movq	%rdx, 0x18(%rcx,%rax,8)
                	addq	$0x4, %rax
-               	nop
                	cmpl	$0x100, %eax            # imm = 0x100
                	jl	<addr>
                	leaq	<rip>, %rdx # <addr>
@@ -122,6 +120,7 @@ Disassembly of section .text:
                	leaq	(%rsi,%rax), %r8
                	movb	%dil, (%r8)
                	incq	%rax
+               	nop
                	cmpl	$0x400, %eax            # imm = 0x400
                	jb	<addr>
                	leaq	<rip>, %rdx # <addr>
@@ -161,6 +160,7 @@ Disassembly of section .text:
                	cmpl	%edx, %esi
                	jne	<addr>
                	incq	%rax
+               	nopw	(%rax,%rax)
                	cmpl	$0x400, %eax            # imm = 0x400
                	jl	<addr>
                	xorl	%eax, %eax
@@ -168,6 +168,7 @@ Disassembly of section .text:
                	movq	(%rcx,%rax,8), %rdx
                	imulq	$0xf4243, %rax, %rsi    # imm = 0xF4243
                	subq	$0x5, %rsi
+               	nop
                	cmpq	%rsi, %rdx
                	jne	<addr>
                	incq	%rax

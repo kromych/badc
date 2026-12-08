@@ -352,6 +352,7 @@ Disassembly of section .text:
                	addq	$0x2, %rdi
                	imulq	$0x18, %rdi, %rdi
                	addq	%rdi, %rdx
+               	nop
                	jmp	<addr>
                	xorl	%edx, %edx
                	jmp	<addr>
@@ -433,12 +434,14 @@ Disassembly of section .text:
                	callq	*%rax
                	movsbq	(%rbx), %rax
                	subq	$0x2a, %rax
+               	nopw	%cs:(%rax,%rax)
                	cmpq	$0x10, %rax
                	jae	<addr>
                	leaq	<rip>, %r11
                	movq	(%r11,%rax,8), %r10
                	jmpq	*%r10
                	movl	$0x1, <rip> # <addr>
+               	nop
                	jmp	<addr>
                	movl	$0x0, <rip> # <addr>
                	jmp	<addr>

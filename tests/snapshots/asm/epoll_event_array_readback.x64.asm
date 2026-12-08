@@ -112,6 +112,7 @@ Disassembly of section .text:
                	imulq	$0xc, %rax, %rcx
                	addq	%rcx, %rdx
                	movl	(%rdx), %esi
+               	nopl	(%rax)
                	cmpl	$0x1, %esi
                	jne	<addr>
                	movq	0x4(%rdx), %rdx

@@ -43,12 +43,12 @@ Disassembly of section .text:
                	movb	%al, 0x40(%rsp)
                	je	<addr>
                	nopw	%cs:(%rax,%rax)
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	subl	$0x1, %eax
                	movb	%al, 0x80(%rsp)
                	je	<addr>
                	nopw	%cs:(%rax,%rax)
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	subl	$0x1, %eax
                	movb	%al, 0xc0(%rsp)
                	je	<addr>

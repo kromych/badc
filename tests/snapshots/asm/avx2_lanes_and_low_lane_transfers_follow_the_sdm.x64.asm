@@ -763,7 +763,7 @@ Disassembly of section .text:
                	movzbq	%dl, %rdx
                	andq	%rcx, %rdx
                	addq	$0x4, %rax
-               	nopl	(%rax,%rax)
+               	nopw	(%rax,%rax)
                	cmpl	$0x20, %eax
                	jl	<addr>
                	vpand	%ymm1, %ymm0, %ymm0
@@ -784,7 +784,7 @@ Disassembly of section .text:
                	vzeroupper
                	leaq	-0xb0(%rbp), %rdi
                	callq	<addr>
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	testl	%eax, %eax
                	jne	<addr>
                	leaq	-0xb0(%rbp), %rdi

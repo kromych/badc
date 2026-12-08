@@ -311,7 +311,7 @@ Disassembly of section .text:
                	idivl	%esi
                	cmpl	%eax, %ecx
                	jge	<addr>
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	cmpl	$0x1, %esi
                	jne	<addr>
                	testl	%r8d, %r8d

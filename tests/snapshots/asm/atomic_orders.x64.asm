@@ -3543,8 +3543,7 @@ Disassembly of section .text:
                                                 # <addr>
                	movl	$0x3, %ecx
                	movq	%rcx, %rdx
-               	lock
-               	xaddw	%dx, (%rax)
+               	lock		xaddw	%dx, (%rax)
                	movswq	%dx, %rdx
                	cmpl	$0xfffffed4, %edx       # imm = 0xFFFFFED4
                	jne	<addr>
@@ -3556,8 +3555,7 @@ Disassembly of section .text:
                	movw	$0xfed4, <rip> # imm = 0xFED4
                                                 # <addr>
                	negq	%rcx
-               	lock
-               	xaddw	%cx, (%rax)
+               	lock		xaddw	%cx, (%rax)
                	movswq	%cx, %rax
                	cmpl	$0xfffffed4, %eax       # imm = 0xFFFFFED4
                	jne	<addr>
@@ -3573,8 +3571,7 @@ Disassembly of section .text:
                	movzwq	(%rcx), %rax
                	movq	%rax, %r10
                	andq	%rdx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rcx)
+               	lock		cmpxchgw	%r10w, (%rcx)
                	jne	<addr>
                	movswq	%ax, %rax
                	cmpl	$0xfffffed4, %eax       # imm = 0xFFFFFED4
@@ -3589,8 +3586,7 @@ Disassembly of section .text:
                	movzwq	(%rcx), %rax
                	movq	%rax, %r10
                	orq	%rdx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rcx)
+               	lock		cmpxchgw	%r10w, (%rcx)
                	jne	<addr>
                	movswq	%ax, %rax
                	cmpl	$0xfffffed4, %eax       # imm = 0xFFFFFED4
@@ -3607,8 +3603,7 @@ Disassembly of section .text:
                	movzwq	(%rcx), %rax
                	movq	%rax, %r10
                	xorq	%rdx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rcx)
+               	lock		cmpxchgw	%r10w, (%rcx)
                	jne	<addr>
                	movswq	%ax, %rax
                	cmpl	$0xfffffed4, %eax       # imm = 0xFFFFFED4
@@ -3635,8 +3630,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rdx # <addr>
                	movl	$0x3, %eax
                	movq	%rax, %rcx
-               	lock
-               	xaddw	%cx, (%rdx)
+               	lock		xaddw	%cx, (%rdx)
                	movswq	%cx, %rcx
                	addq	$0x3, %rcx
                	movswq	%cx, %rcx
@@ -3650,8 +3644,7 @@ Disassembly of section .text:
                	movw	$0xfed4, <rip> # imm = 0xFED4
                                                 # <addr>
                	negq	%rax
-               	lock
-               	xaddw	%ax, (%rdx)
+               	lock		xaddw	%ax, (%rdx)
                	movswq	%ax, %rax
                	subq	$0x3, %rax
                	movswq	%ax, %rax
@@ -3668,8 +3661,7 @@ Disassembly of section .text:
                	movzwq	(%rdx), %rax
                	movq	%rax, %r10
                	andq	%rcx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rdx)
+               	lock		cmpxchgw	%r10w, (%rdx)
                	jne	<addr>
                	movswq	%ax, %rax
                	andq	%rcx, %rax
@@ -3686,8 +3678,7 @@ Disassembly of section .text:
                	movzwq	(%rdx), %rax
                	movq	%rax, %r10
                	orq	%rcx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rdx)
+               	lock		cmpxchgw	%r10w, (%rdx)
                	jne	<addr>
                	movswq	%ax, %rax
                	orq	%rcx, %rax
@@ -3703,8 +3694,7 @@ Disassembly of section .text:
                	movzwq	(%rdx), %rax
                	movq	%rax, %r10
                	xorq	%rcx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rdx)
+               	lock		cmpxchgw	%r10w, (%rdx)
                	jne	<addr>
                	movswq	%ax, %rax
                	xorq	%rcx, %rax
@@ -3718,10 +3708,8 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	movw	$0xfed4, <rip> # imm = 0xFED4
                                                 # <addr>
-               	lock
-               	addw	$0x3, (%rcx)
-               	lock
-               	subw	$0x1, (%rcx)
+               	lock		addw	$0x3, (%rcx)
+               	lock		subw	$0x1, (%rcx)
                	movswq	<rip>, %rax # <addr>
                	cmpl	$0xfffffed6, %eax       # imm = 0xFFFFFED6
                	je	<addr>
@@ -3729,12 +3717,9 @@ Disassembly of section .text:
                	retq
                	movw	$0xfed4, <rip> # imm = 0xFED4
                                                 # <addr>
-               	lock
-               	andw	$0xe, (%rcx)
-               	lock
-               	orw	$0x1, (%rcx)
-               	lock
-               	xorw	$0x3, (%rcx)
+               	lock		andw	$0xe, (%rcx)
+               	lock		orw	$0x1, (%rcx)
+               	lock		xorw	$0x3, (%rcx)
                	movswq	<rip>, %rax # <addr>
                	cmpl	$0x6, %eax
                	je	<addr>
@@ -3754,8 +3739,7 @@ Disassembly of section .text:
                	movw	%dx, <rip> # <addr>
                	movl	$0x9, %esi
                	movzwl	%dx, %eax
-               	lock
-               	cmpxchgw	%si, (%rcx)
+               	lock		cmpxchgw	%si, (%rcx)
                	cmpl	$0xfed4, %eax           # imm = 0xFED4
                	sete	%cl
                	movzbq	%cl, %rcx
@@ -3775,8 +3759,7 @@ Disassembly of section .text:
                	movq	$-0x12b, %rdx           # imm = 0xFED5
                	leaq	<rip>, %rdi # <addr>
                	movzwl	%dx, %eax
-               	lock
-               	cmpxchgw	%si, (%rdi)
+               	lock		cmpxchgw	%si, (%rdi)
                	cmpl	$0xfed5, %eax           # imm = 0xFED5
                	sete	%cl
                	movzbq	%cl, %rcx
@@ -3795,8 +3778,7 @@ Disassembly of section .text:
                	movq	$-0x12c, %rcx           # imm = 0xFED4
                	movw	%cx, <rip> # <addr>
                	movzwl	%dx, %eax
-               	lock
-               	cmpxchgw	%si, (%rdi)
+               	lock		cmpxchgw	%si, (%rdi)
                	cmpl	$0xfed5, %eax           # imm = 0xFED5
                	sete	%sil
                	movzbq	%sil, %rsi
@@ -3817,8 +3799,7 @@ Disassembly of section .text:
                	movw	%cx, <rip> # <addr>
                	movl	$0x9, %esi
                	movzwl	%cx, %eax
-               	lock
-               	cmpxchgw	%si, (%rdx)
+               	lock		cmpxchgw	%si, (%rdx)
                	cmpl	$0xfed4, %eax           # imm = 0xFED4
                	sete	%dil
                	movzbq	%dil, %rdi
@@ -3838,8 +3819,7 @@ Disassembly of section .text:
                	movq	$-0x12b, %rcx           # imm = 0xFED5
                	movw	%cx, <rip> # <addr>
                	movzwl	%cx, %eax
-               	lock
-               	cmpxchgw	%si, (%rdx)
+               	lock		cmpxchgw	%si, (%rdx)
                	cmpl	$0xfed5, %eax           # imm = 0xFED5
                	sete	%dl
                	movzbq	%dl, %rdx
@@ -3888,8 +3868,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	movl	$0x3, %eax
                	movq	%rax, %rdx
-               	lock
-               	xaddw	%dx, (%rcx)
+               	lock		xaddw	%dx, (%rcx)
                	movswq	%dx, %rdx
                	cmpl	$0xfffffed4, %edx       # imm = 0xFFFFFED4
                	jne	<addr>
@@ -3899,8 +3878,7 @@ Disassembly of section .text:
                	movl	$0x92, %eax
                	retq
                	negq	%rax
-               	lock
-               	xaddw	%ax, (%rcx)
+               	lock		xaddw	%ax, (%rcx)
                	movswq	%ax, %rax
                	subq	$0x3, %rax
                	movswq	%ax, %rax
@@ -3915,8 +3893,7 @@ Disassembly of section .text:
                	movzwq	(%rcx), %rax
                	movq	%rax, %r10
                	xorq	%rdx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rcx)
+               	lock		cmpxchgw	%r10w, (%rcx)
                	jne	<addr>
                	movswq	%ax, %rax
                	cmpl	$0xfffffed4, %eax       # imm = 0xFFFFFED4
@@ -3930,8 +3907,7 @@ Disassembly of section .text:
                	movw	%dx, <rip> # <addr>
                	movl	$0x9, %esi
                	movzwl	%dx, %eax
-               	lock
-               	cmpxchgw	%si, (%rcx)
+               	lock		cmpxchgw	%si, (%rcx)
                	movswq	%ax, %rax
                	cmpl	$0xfffffed4, %eax       # imm = 0xFFFFFED4
                	jne	<addr>
@@ -3943,8 +3919,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	movl	$0x8, %edi
                	movzwl	%dx, %eax
-               	lock
-               	cmpxchgw	%di, (%rcx)
+               	lock		cmpxchgw	%di, (%rcx)
                	movswq	%ax, %rax
                	cmpl	$0x9, %eax
                	jne	<addr>
@@ -3954,8 +3929,7 @@ Disassembly of section .text:
                	movl	$0x92, %eax
                	retq
                	movzwl	%si, %eax
-               	lock
-               	cmpxchgw	%dx, (%rcx)
+               	lock		cmpxchgw	%dx, (%rcx)
                	cmpl	$0x9, %eax
                	jne	<addr>
                	movswq	<rip>, %rax # <addr>
@@ -3965,8 +3939,7 @@ Disassembly of section .text:
                	retq
                	movl	$0x9, %eax
                	movzwl	%ax, %eax
-               	lock
-               	cmpxchgw	%di, (%rcx)
+               	lock		cmpxchgw	%di, (%rcx)
                	cmpl	$0x9, %eax
                	je	<addr>
                	movswq	<rip>, %rax # <addr>
@@ -4003,8 +3976,7 @@ Disassembly of section .text:
                                                 # <addr>
                	movl	$0x3, %edx
                	movq	%rdx, %rax
-               	lock
-               	xaddw	%ax, (%rcx)
+               	lock		xaddw	%ax, (%rcx)
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	cmpl	$0xfde8, %eax           # imm = 0xFDE8
                	jne	<addr>
@@ -4017,8 +3989,7 @@ Disassembly of section .text:
                                                 # <addr>
                	movq	%rdx, %rax
                	negq	%rax
-               	lock
-               	xaddw	%ax, (%rcx)
+               	lock		xaddw	%ax, (%rcx)
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	cmpl	$0xfde8, %eax           # imm = 0xFDE8
                	jne	<addr>
@@ -4034,8 +4005,7 @@ Disassembly of section .text:
                	movzwq	(%rcx), %rax
                	movq	%rax, %r10
                	andq	%rdx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rcx)
+               	lock		cmpxchgw	%r10w, (%rcx)
                	jne	<addr>
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	cmpl	$0xfde8, %eax           # imm = 0xFDE8
@@ -4049,8 +4019,7 @@ Disassembly of section .text:
                	movzwq	(%rcx), %rax
                	movq	%rax, %r10
                	orq	%rdx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rcx)
+               	lock		cmpxchgw	%r10w, (%rcx)
                	jne	<addr>
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	cmpl	$0xfde8, %eax           # imm = 0xFDE8
@@ -4067,8 +4036,7 @@ Disassembly of section .text:
                	movzwq	(%rcx), %rax
                	movq	%rax, %r10
                	xorq	%rdx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rcx)
+               	lock		cmpxchgw	%r10w, (%rcx)
                	jne	<addr>
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	cmpl	$0xfde8, %eax           # imm = 0xFDE8
@@ -4095,8 +4063,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rdx # <addr>
                	movl	$0x3, %eax
                	movq	%rax, %rcx
-               	lock
-               	xaddw	%cx, (%rdx)
+               	lock		xaddw	%cx, (%rdx)
                	andq	$0xffff, %rcx           # imm = 0xFFFF
                	addq	$0x3, %rcx
                	andq	$0xffff, %rcx           # imm = 0xFFFF
@@ -4110,8 +4077,7 @@ Disassembly of section .text:
                	movw	$0xfde8, <rip> # imm = 0xFDE8
                                                 # <addr>
                	negq	%rax
-               	lock
-               	xaddw	%ax, (%rdx)
+               	lock		xaddw	%ax, (%rdx)
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	subq	$0x3, %rax
                	andq	$0xffff, %rax           # imm = 0xFFFF
@@ -4128,8 +4094,7 @@ Disassembly of section .text:
                	movzwq	(%rdx), %rax
                	movq	%rax, %r10
                	andq	%rcx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rdx)
+               	lock		cmpxchgw	%r10w, (%rdx)
                	jne	<addr>
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	andq	%rcx, %rax
@@ -4145,8 +4110,7 @@ Disassembly of section .text:
                	movzwq	(%rdx), %rax
                	movq	%rax, %r10
                	orq	%rcx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rdx)
+               	lock		cmpxchgw	%r10w, (%rdx)
                	jne	<addr>
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	orq	%rcx, %rax
@@ -4162,8 +4126,7 @@ Disassembly of section .text:
                	movzwq	(%rdx), %rax
                	movq	%rax, %r10
                	xorq	%rcx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rdx)
+               	lock		cmpxchgw	%r10w, (%rdx)
                	jne	<addr>
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	xorq	%rcx, %rax
@@ -4177,10 +4140,8 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	movw	$0xfde8, <rip> # imm = 0xFDE8
                                                 # <addr>
-               	lock
-               	addw	$0x3, (%rcx)
-               	lock
-               	subw	$0x1, (%rcx)
+               	lock		addw	$0x3, (%rcx)
+               	lock		subw	$0x1, (%rcx)
                	movzwq	<rip>, %rax # <addr>
                	cmpl	$0xfdea, %eax           # imm = 0xFDEA
                	je	<addr>
@@ -4188,12 +4149,9 @@ Disassembly of section .text:
                	retq
                	movw	$0xfde8, <rip> # imm = 0xFDE8
                                                 # <addr>
-               	lock
-               	andw	$0xe, (%rcx)
-               	lock
-               	orw	$0x1, (%rcx)
-               	lock
-               	xorw	$0x3, (%rcx)
+               	lock		andw	$0xe, (%rcx)
+               	lock		orw	$0x1, (%rcx)
+               	lock		xorw	$0x3, (%rcx)
                	movzwq	<rip>, %rax # <addr>
                	cmpl	$0xa, %eax
                	je	<addr>
@@ -4213,8 +4171,7 @@ Disassembly of section .text:
                	movw	%dx, <rip> # <addr>
                	movl	$0x9, %esi
                	movzwl	%dx, %eax
-               	lock
-               	cmpxchgw	%si, (%rcx)
+               	lock		cmpxchgw	%si, (%rcx)
                	cmpl	%edx, %eax
                	sete	%cl
                	movzbq	%cl, %rcx
@@ -4233,8 +4190,7 @@ Disassembly of section .text:
                	movl	$0xfde9, %ecx           # imm = 0xFDE9
                	leaq	<rip>, %rdi # <addr>
                	movzwl	%cx, %eax
-               	lock
-               	cmpxchgw	%si, (%rdi)
+               	lock		cmpxchgw	%si, (%rdi)
                	cmpl	%ecx, %eax
                	sete	%dl
                	movzbq	%dl, %rdx
@@ -4252,8 +4208,7 @@ Disassembly of section .text:
                	movl	$0xfde8, %edx           # imm = 0xFDE8
                	movw	%dx, <rip> # <addr>
                	movzwl	%cx, %eax
-               	lock
-               	cmpxchgw	%si, (%rdi)
+               	lock		cmpxchgw	%si, (%rdi)
                	cmpl	%ecx, %eax
                	sete	%sil
                	movzbq	%sil, %rsi
@@ -4273,8 +4228,7 @@ Disassembly of section .text:
                	movw	%dx, <rip> # <addr>
                	movl	$0x9, %edi
                	movzwl	%dx, %eax
-               	lock
-               	cmpxchgw	%di, (%rsi)
+               	lock		cmpxchgw	%di, (%rsi)
                	cmpl	%edx, %eax
                	sete	%cl
                	movzbq	%cl, %rcx
@@ -4294,8 +4248,7 @@ Disassembly of section .text:
                	movl	$0xfde9, %ecx           # imm = 0xFDE9
                	movw	%cx, <rip> # <addr>
                	movzwl	%cx, %eax
-               	lock
-               	cmpxchgw	%di, (%rsi)
+               	lock		cmpxchgw	%di, (%rsi)
                	cmpl	%ecx, %eax
                	sete	%dl
                	movzbq	%dl, %rdx
@@ -4340,8 +4293,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	movl	$0x3, %eax
                	movq	%rax, %rdx
-               	lock
-               	xaddw	%dx, (%rcx)
+               	lock		xaddw	%dx, (%rcx)
                	andq	$0xffff, %rdx           # imm = 0xFFFF
                	cmpl	$0xfde8, %edx           # imm = 0xFDE8
                	jne	<addr>
@@ -4351,8 +4303,7 @@ Disassembly of section .text:
                	movl	$0x93, %eax
                	retq
                	negq	%rax
-               	lock
-               	xaddw	%ax, (%rcx)
+               	lock		xaddw	%ax, (%rcx)
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	subq	$0x3, %rax
                	andq	$0xffff, %rax           # imm = 0xFFFF
@@ -4367,8 +4318,7 @@ Disassembly of section .text:
                	movzwq	(%rcx), %rax
                	movq	%rax, %r10
                	xorq	%rdx, %r10
-               	lock
-               	cmpxchgw	%r10w, (%rcx)
+               	lock		cmpxchgw	%r10w, (%rcx)
                	jne	<addr>
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	cmpl	$0xfde8, %eax           # imm = 0xFDE8
@@ -4382,8 +4332,7 @@ Disassembly of section .text:
                	movw	%dx, <rip> # <addr>
                	movl	$0x9, %esi
                	movzwl	%dx, %eax
-               	lock
-               	cmpxchgw	%si, (%rcx)
+               	lock		cmpxchgw	%si, (%rcx)
                	cmpl	$0xfde8, %eax           # imm = 0xFDE8
                	jne	<addr>
                	movzwq	<rip>, %rax # <addr>
@@ -4394,8 +4343,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	movl	$0x8, %edi
                	movzwl	%dx, %eax
-               	lock
-               	cmpxchgw	%di, (%rcx)
+               	lock		cmpxchgw	%di, (%rcx)
                	cmpl	$0x9, %eax
                	jne	<addr>
                	movzwq	<rip>, %rax # <addr>
@@ -4404,8 +4352,7 @@ Disassembly of section .text:
                	movl	$0x93, %eax
                	retq
                	movzwl	%si, %eax
-               	lock
-               	cmpxchgw	%dx, (%rcx)
+               	lock		cmpxchgw	%dx, (%rcx)
                	cmpl	$0x9, %eax
                	jne	<addr>
                	movzwq	<rip>, %rax # <addr>
@@ -4415,8 +4362,7 @@ Disassembly of section .text:
                	retq
                	movl	$0x9, %eax
                	movzwl	%ax, %eax
-               	lock
-               	cmpxchgw	%di, (%rcx)
+               	lock		cmpxchgw	%di, (%rcx)
                	cmpl	$0x9, %eax
                	je	<addr>
                	movzwq	<rip>, %rax # <addr>

@@ -607,7 +607,6 @@ Disassembly of section .text:
                	andq	$0x7, %rdx
                	movb	%dl, 0xfb(%rsp,%rax)
                	addq	$0x4, %rax
-               	nopw	(%rax,%rax)
                	cmpl	$0xc8, %eax
                	jl	<addr>
                	movq	$0x1234567, 0xa0(%rsp)  # imm = 0x1234567

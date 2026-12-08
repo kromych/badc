@@ -1522,7 +1522,7 @@ mod two_address_tests {
         let mov_rax_rsi: &[u8] = &[0x48, 0x89, 0xF0];
         let mov_rax_rdx: &[u8] = &[0x48, 0x89, 0xD0];
         let mov_r11_rax: &[u8] = &[0x49, 0x89, 0xC3];
-        let xchg_rax_rdx: &[u8] = &[0x48, 0x87, 0xD0];
+        let xchg_rax_rdx: &[u8] = &[0x48, 0x92];
         let (push_rax_rdx, pop_rdx_rax): (&[u8], &[u8]) = (&[0x50, 0x52], &[0x5A, 0x58]);
         let cases = [
             (

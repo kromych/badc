@@ -215,7 +215,8 @@ fn parse_objdump(text: &str, a64: bool) -> (Rows, Relocs) {
 /// The mnemonic, the prefixes ahead of it included, and the operands, split
 /// at the commas outside parentheses.
 fn split_insn(text: &str) -> (String, Vec<String>) {
-    let mut words = text.split_whitespace().peekable();
+    // `{disp32}` names the encoding's form and adds no byte.
+    let mut words = text.split_whitespace().filter(|&w| w != "{disp32}");
     let mut mnemonic = Vec::new();
     for w in words.by_ref() {
         mnemonic.push(w);
@@ -442,7 +443,10 @@ fn reloc_names(sym: &str, syms: &Symbols) -> Vec<String> {
 
 /// Spellings of an instruction that llvm-objdump names otherwise:
 /// a template's mnemonic without the suffix its operands imply, a string
-/// or port operation without its implicit operands.
+/// or port operation without its implicit operands, a register exchange in
+/// GNU as's operand order, the ModRM `reg` operand first, and a segment
+/// override on an instruction with no memory operand, which llvm-objdump
+/// leaves out and GNU objdump writes ahead of the mnemonic.
 fn alias(lm: &str, lops: &[String], om: &str, oops: &[String]) -> bool {
     let base = |m: &str| m.rsplit(' ').next().unwrap_or(m).to_string();
     let (lb, ob) = (base(lm), base(om));
@@ -457,6 +461,19 @@ fn alias(lm: &str, lops: &[String], om: &str, oops: &[String]) -> bool {
         "pushf" | "popf" => ob == format!("{lb}q") && lops == oops,
         "crc32" => ob.len() == 6 && ob.starts_with("crc32") && lops == oops,
         "invlpga" => ob == "invlpga",
+        _ if lm
+            .split_once(' ')
+            .is_some_and(|(p, m)| ["cs", "ds", "es", "fs", "gs", "ss"].contains(&p) && m == om) =>
+        {
+            lops == oops
+        }
+        "xchgq" | "xchgl" | "xchgw" | "xchgb" => {
+            lm == om
+                && lops.len() == 2
+                && oops.len() == 2
+                && lops[0] == oops[1]
+                && lops[1] == oops[0]
+        }
         _ => string_op && lm == om && lops.is_empty(),
     }
 }
@@ -1109,6 +1126,94 @@ fn x86_thread_local_offsets_and_asm_rip_operands_name_their_symbols() {
     for text in ["\tt@secrel32(%r", "\ts@secrel32(%r", "\tk(%rip), %xmm"] {
         assert!(l.contains(text), "{text}\n{l}");
     }
+}
+
+/// The `.text` bytes of an ELF64 relocatable object with the fields its
+/// relocations fill zeroed, and those relocations as `(offset, type)`.
+fn text_and_relocs(obj: &[u8]) -> (Vec<u8>, Vec<(usize, u32)>) {
+    let rd32 = |o: usize| u32::from_le_bytes(obj[o..o + 4].try_into().unwrap());
+    let rd64 = |o: usize| u64::from_le_bytes(obj[o..o + 8].try_into().unwrap()) as usize;
+    let rd16 = |o: usize| usize::from(u16::from_le_bytes([obj[o], obj[o + 1]]));
+    let sh = |i: usize| rd64(0x28) + i * rd16(0x3a);
+    let names = rd64(sh(rd16(0x3e)) + 0x18);
+    let name = |i: usize| {
+        let n = &obj[names + rd32(sh(i)) as usize..];
+        &n[..n.iter().position(|&b| b == 0).unwrap()]
+    };
+    let text = (0..rd16(0x3c)).find(|&i| name(i) == b".text").unwrap();
+    let (at, len) = (rd64(sh(text) + 0x18), rd64(sh(text) + 0x20));
+    let mut bytes = obj[at..at + len].to_vec();
+    let mut relocs = Vec::new();
+    for i in
+        (0..rd16(0x3c)).filter(|&i| rd32(sh(i) + 4) == 4 && rd32(sh(i) + 0x2c) as usize == text)
+    {
+        let (at, len) = (rd64(sh(i) + 0x18), rd64(sh(i) + 0x20));
+        for e in (at..at + len).step_by(24) {
+            let (off, kind) = (rd64(e), rd32(e + 8));
+            // R_X86_64_64, DTPMOD64, DTPOFF64, TPOFF64 and PC64 fill 8 bytes.
+            let width = if matches!(kind, 1 | 16 | 17 | 18 | 24) {
+                8
+            } else {
+                4
+            };
+            bytes[off..off + width].fill(0);
+            relocs.push((off, kind));
+        }
+    }
+    relocs.sort_unstable();
+    (bytes, relocs)
+}
+
+/// The listing, its offset and byte columns dropped, assembles to the code
+/// and relocations `-c` writes: the code generator and the assembler encode
+/// each instruction in the same form -- a REX prefix only where an operand
+/// needs one, the shortest immediate, and the operand-size prefix ahead of
+/// `lock`.
+#[test]
+fn a_listing_reassembles_to_the_code_the_object_holds() {
+    let dir = TempDir::new("badc-listing-reassembles");
+    let src = "static _Thread_local long tl;\n\
+        int less(int a, int b) { return a < b; }\n\
+        void put(char *p, char c) { *p = c; }\n\
+        long scale(long x) { return x * 6; }\n\
+        long *tls(void) { return &tl; }\n\
+        short add16(short *p) { return __atomic_fetch_add(p, 1, 5); }\n\
+        void or16(short *p, short v) { __atomic_fetch_or(p, v, 5); }\n\
+        char xadd8(char *p, char v) { return __atomic_fetch_add(p, v, 5); }\n\
+        char swap8(char *p, char v) { return __atomic_exchange_n(p, v, 5); }\n\
+        int first(int n, ...) {\n\
+            __builtin_va_list ap; __builtin_va_start(ap, n);\n\
+            int v = __builtin_va_arg(ap, int); __builtin_va_end(ap); return v;\n\
+        }\n";
+    let l = listing(&dir, "forms", src, &[]);
+    let asm: String = l
+        .lines()
+        .map(|line| match row_offset(line) {
+            Some((_, rest)) => format!("\t{}\n", split_bytes(rest).1),
+            None => format!("{line}\n"),
+        })
+        .collect();
+    let object = |src: &Path, obj: &Path| {
+        let out = badc()
+            .args(["--target=linux-x64", "-q", "-c"])
+            .arg(src)
+            .arg("-o")
+            .arg(obj)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text_and_relocs(&std::fs::read(obj).unwrap())
+    };
+    let s = dir.join("listing.s");
+    std::fs::write(&s, &asm).unwrap();
+    let direct = object(&dir.join("forms.c"), &dir.join("forms.o"));
+    let reassembled = object(&s, &dir.join("listing.o"));
+    assert_eq!(direct.1, reassembled.1, "{asm}");
+    assert!(direct.0 == reassembled.0, "{asm}");
 }
 
 /// A call or an address names the symbol the object binds, which a header

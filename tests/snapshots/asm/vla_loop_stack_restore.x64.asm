@@ -63,7 +63,7 @@ Disassembly of section .text:
                	movb	%al, (%rcx)
                	leaq	0x1(%rax), %r8
                	movb	%r8b, -0x1(%rcx,%rdx)
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	testl	%eax, %eax
                	jne	<addr>
                	movq	%rcx, %rsi

@@ -154,6 +154,7 @@ Disassembly of section .text:
                	cmoveq	%rcx, %rax
                	popq	%rbx
                	retq
+               	addb	%al, (%rax)
                	addb	%bh, 0x2(%rax)
                	jmp	<addr>
                	movl	$0x2, %eax

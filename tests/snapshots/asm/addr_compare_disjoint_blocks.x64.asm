@@ -50,7 +50,7 @@ Disassembly of section .text:
                	cmpq	%rsi, %rdx
                	cmoveq	%rdi, %rcx
                	incq	%rax
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	testl	%ecx, %ecx

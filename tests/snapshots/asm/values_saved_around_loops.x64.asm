@@ -454,7 +454,7 @@ Disassembly of section .text:
                	shrq	$0x20, %rsi
                	leaq	(%rsi,%rsi,4), %rsi
                	subq	%rsi, %rcx
-               	nop
+               	nopl	(%rax,%rax)
                	testl	%ecx, %ecx
                	jne	<addr>
                	movq	%rdx, %rcx

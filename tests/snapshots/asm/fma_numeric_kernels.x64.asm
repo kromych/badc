@@ -129,6 +129,7 @@ Disassembly of section .text:
                	jbe	<addr>
                	vxorpd	<rip>, %xmm0, %xmm0
                	movsd	<rip>, %xmm11
+               	nop
                	comisd	%xmm0, %xmm11
                	jbe	<addr>
                	movapd	%xmm5, %xmm0
@@ -141,7 +142,7 @@ Disassembly of section .text:
                	addq	%rdx, %rcx
                	vsubsd	0x8(%rcx), %xmm0, %xmm0
                	xorps	%xmm1, %xmm1
-               	nopl	(%rax,%rax)
+               	nopw	(%rax,%rax)
                	comisd	%xmm0, %xmm1
                	jbe	<addr>
                	vxorpd	<rip>, %xmm0, %xmm0

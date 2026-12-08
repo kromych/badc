@@ -81,7 +81,7 @@ Disassembly of section .text:
                	movsbq	-0x1(%rdi), %rax
                	movb	%al, -0x1(%rsi)
                	leaq	-0x1(%r8), %rax
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	testq	%r8, %r8
                	jne	<addr>
                	testq	%rcx, %rcx

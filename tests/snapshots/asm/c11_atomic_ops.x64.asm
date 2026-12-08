@@ -206,8 +206,7 @@ Disassembly of section .text:
                	movw	$0x9c40, 0x10(%rsp)     # imm = 0x9C40
                	leaq	0x10(%rsp), %rcx
                	movl	$0x7530, %eax           # imm = 0x7530
-               	lock
-               	xaddw	%ax, (%rcx)
+               	lock		xaddw	%ax, (%rcx)
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	cmpl	$0x9c40, %eax           # imm = 0x9C40
                	je	<addr>

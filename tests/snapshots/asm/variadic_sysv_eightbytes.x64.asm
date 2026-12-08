@@ -65,6 +65,7 @@ Disassembly of section .text:
                	cmpq	$0x28, %r10
                	ja	<addr>
                	movl	0x4(%r11), %r10d
+               	nop
                	cmpq	$0xa0, %r10
                	ja	<addr>
                	pushq	%rax
@@ -95,6 +96,7 @@ Disassembly of section .text:
                	vaddsd	0x8(%rcx), %xmm1, %xmm0
                	incq	%rax
                	movl	-0xf0(%rbp), %ecx
+               	nopw	(%rax,%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x28(%rbp), %rax
@@ -352,6 +354,7 @@ Disassembly of section .text:
                	vaddsd	(%rcx), %xmm0, %xmm0
                	incq	%rax
                	movl	-0xf0(%rbp), %ecx
+               	nop
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x28(%rbp), %rax

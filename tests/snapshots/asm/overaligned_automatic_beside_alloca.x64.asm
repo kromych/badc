@@ -103,7 +103,7 @@ Disassembly of section .text:
                	cmpq	$0x8, %rdx
                	setne	%dl
                	movzbq	%dl, %rdx
-               	nopl	(%rax,%rax)
+               	nopl	(%rax)
                	testq	%rdx, %rdx
                	jne	<addr>
                	movq	%r14, %rax
@@ -191,6 +191,7 @@ Disassembly of section .text:
                	cmpl	$0x31, %ecx
                	setne	%cl
                	movzbq	%cl, %rcx
+               	nop
                	testq	%rcx, %rcx
                	jne	<addr>
                	movq	%r15, %rax
@@ -199,6 +200,7 @@ Disassembly of section .text:
                	cmpl	%r12d, %eax
                	setne	%al
                	movzbq	%al, %rax
+               	nop
                	jmp	<addr>
                	movq	%rax, %rcx
                	jmp	<addr>

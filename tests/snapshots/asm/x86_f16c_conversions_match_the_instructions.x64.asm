@@ -326,6 +326,7 @@ Disassembly of section .text:
                	imulq	$0x14, %rbx, %rcx
                	addq	%rcx, %rax
                	movl	0x10(%rax), %eax
+               	nopw	(%rax,%rax)
                	cmpl	%eax, %edx
                	je	<addr>
                	jmp	<addr>

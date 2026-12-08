@@ -793,7 +793,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	addq	$0x78, %rsp
                	retq
-               	addb	%al, (%rax)
                	addb	%dh, %dl
 
 <svd>:

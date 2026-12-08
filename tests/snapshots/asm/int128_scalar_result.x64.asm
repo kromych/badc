@@ -305,7 +305,6 @@ Disassembly of section .text:
                	setb	%dil
                	movzbq	%dil, %rdi
                	andq	%rdi, %rsi
-               	nopl	(%rax)
                	testq	%rsi, %rsi
                	jne	<addr>
                	cmpl	$0x5, %edx

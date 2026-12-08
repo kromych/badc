@@ -541,7 +541,7 @@ Disassembly of section .text:
                	movl	%esi, 0x8b8(%rsp,%rax,4)
                	movq	%rcx, %rax
                	vzeroupper
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x44, %eax
                	jl	<addr>
                	leaq	0xad0(%rsp), %rax

@@ -635,7 +635,7 @@ Disassembly of section .text:
                	shrq	$0x3e, %rcx
                	addq	%rax, %rcx
                	sarq	$0x2, %rcx
-               	nopl	(%rax,%rax)
+               	nopw	(%rax,%rax)
                	cmpl	%ecx, %edx
                	jne	<addr>
                	movslq	0x870(%rsp), %rdx
@@ -759,6 +759,7 @@ Disassembly of section .text:
                	cmpl	%edx, %ecx
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	leaq	0x540(%rsp), %rbx

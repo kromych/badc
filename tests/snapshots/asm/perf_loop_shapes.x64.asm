@@ -123,6 +123,7 @@ Disassembly of section .text:
                	subq	%r9, %rax
                	movl	(%r8,%rax,4), %r9d
                	addq	%r9, %rcx
+               	nopl	(%rax)
                	cmpl	%edi, %ecx
                	jg	<addr>
                	movq	%rdx, %rax

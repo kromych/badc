@@ -52,7 +52,6 @@ Disassembly of section .text:
                	xorl	%ebx, %ebx
                	jmp	<addr>
                	leaq	0x20(%rsp), %rdi
-               	nopl	(%rax)
                	callq	<addr>
                	incq	%rbx
                	cmpl	$0x2f, %ebx
@@ -87,9 +86,9 @@ Disassembly of section .text:
                	imulq	$0x30, %rbx, %rdx
                	addq	%rdx, %rax
                	movl	0x1c(%rax), %esi
-               	nopl	(%rax)
                	cmpl	%esi, %ecx
                	jne	<addr>
+               	nopl	(%rax,%rax)
                	testl	%ecx, %ecx
                	jne	<addr>
                	movl	0x10(%rsp), %ecx
@@ -98,6 +97,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	0x14(%rsp), %ecx
                	movl	0x24(%rax), %eax
+               	nopw	(%rax,%rax)
                	cmpl	%eax, %ecx
                	jne	<addr>
                	movl	0x18(%rsp), %ecx

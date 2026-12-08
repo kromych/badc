@@ -184,10 +184,10 @@ Disassembly of section .text:
                	movzbq	(%rdi,%rax), %r8
                	leaq	(%rdx,%rax), %rcx
                	andq	$0xff, %rcx
-               	nopl	(%rax)
                	cmpl	%ecx, %r8d
                	jne	<addr>
                	incq	%rax
+               	nop
                	cmpl	$0x200, %eax            # imm = 0x200
                	jl	<addr>
                	movl	0x200(%rdi), %eax

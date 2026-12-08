@@ -174,7 +174,6 @@ Disassembly of section .text:
                	movq	%rcx, %rdx
                	imulq	%rsi, %rdx
                	addq	$0x4, %rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x200, %eax            # imm = 0x200
                	jl	<addr>
                	movl	$0x7, %eax

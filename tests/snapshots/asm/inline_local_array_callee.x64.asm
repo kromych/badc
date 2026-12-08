@@ -132,6 +132,7 @@ Disassembly of section .text:
                	addq	%rsi, %rax
                	addq	%rax, %rcx
                	movq	%rdx, %rax
+               	nopl	(%rax)
                	cmpl	$0x4, %eax
                	jle	<addr>
                	cmpl	$0x33f7f8d8, %ecx       # imm = 0x33F7F8D8

@@ -1006,7 +1006,72 @@ pub(crate) fn encode_into_disp32(
     };
     let rel = (field - at) as u8;
     code.describe(at, || {
-        super::text::catalog(mnem, width_override, ops, Some(rel))
+        super::text::catalog(
+            mnem,
+            width_override,
+            ops,
+            Some(super::text::Slot::Disp(rel)),
+        )
+    });
+    field
+}
+
+/// [`encode_into`] under a LOCK prefix, placed after the operand-size prefix
+/// as GNU as and the assembler order them.
+pub(crate) fn encode_into_locked(
+    code: &mut CodeBuf,
+    mnem: Mnem,
+    width_override: Option<u8>,
+    ops: &[Opnd],
+) {
+    let mode = Mode::Bits64;
+    let at = code.len();
+    let Some((b, _)) = encode_best(mnem, width_override, ops, mode, mode.addrsize()).0 else {
+        panic!("native emit: no encoding for `{mnem:?}` with these operands");
+    };
+    let body = b.as_slice();
+    let sizes = body
+        .iter()
+        .take_while(|&&b| matches!(b, 0x66 | 0x67))
+        .count();
+    code.extend_from_slice(&body[..sizes]);
+    code.push(0xF0);
+    code.extend_from_slice(&body[sizes..]);
+    code.describe(at, || {
+        let mut text = super::text::catalog(mnem, width_override, ops, None);
+        text.insert(0, "lock ");
+        text
+    });
+}
+
+/// [`encode_into`] for a form whose immediate a relocation fills: the
+/// immediate takes its 32-bit field even where its value fits a byte, and the
+/// field's offset in `code` is returned.
+pub(crate) fn encode_into_imm32(
+    code: &mut CodeBuf,
+    mnem: Mnem,
+    width_override: Option<u8>,
+    ops: &[Opnd],
+) -> usize {
+    let mode = Mode::Bits64;
+    let at = code.len();
+    let mut probe = ops.to_vec();
+    let mut value = 0;
+    for o in &mut probe {
+        if let Opnd::Imm(v) = *o {
+            value = v;
+            *o = Opnd::Imm(i32::MIN.into());
+        }
+    }
+    match encode_best(mnem, width_override, &probe, mode, mode.addrsize()).0 {
+        Some((b, 4)) => code.extend_from_slice(b.as_slice()),
+        _ => panic!("native emit: no 32-bit immediate form of `{mnem:?}` for these operands"),
+    }
+    let field = code.len() - 4;
+    code[field..].copy_from_slice(&(value as i32).to_le_bytes());
+    let rel = (field - at) as u8;
+    code.describe(at, || {
+        super::text::catalog(mnem, width_override, ops, Some(super::text::Slot::Imm(rel)))
     });
     field
 }

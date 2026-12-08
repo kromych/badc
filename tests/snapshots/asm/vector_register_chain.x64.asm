@@ -179,6 +179,7 @@ Disassembly of section .text:
                	cmpl	$0x30, %eax
                	jl	<addr>
                	incq	%r9
+               	nopl	(%rax)
                	cmpl	$0x4, %r9d
                	jl	<addr>
                	xorl	%edi, %edi
@@ -225,6 +226,7 @@ Disassembly of section .text:
                	movb	%sil, 0x30(%rsp,%rax)
                	movb	%cl, 0x60(%rsp,%rax)
                	incq	%rax
+               	nopl	(%rax)
                	cmpl	$0x30, %eax
                	jl	<addr>
                	leaq	<rip>, %rax # <addr>
@@ -262,6 +264,7 @@ Disassembly of section .text:
                	cmpl	%r8d, %edi
                	jne	<addr>
                	incq	%rcx
+               	nopl	(%rax)
                	cmpl	$0x30, %ecx
                	jl	<addr>
                	cmpl	%ebx, %eax

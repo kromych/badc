@@ -128,22 +128,7 @@ pub(super) fn emit_tls_addr(
             if !(i32::MIN as i64..=0).contains(&tpoff) {
                 return fail("TlsAddr: tpoff out of i32 range");
             }
-            // add rd, imm32
-            //   REX.W=1, REX.B = (rd >= 8);
-            //   opcode 81 /0;
-            //   ModR/M mod=11 reg=0 rm=rd.lo;
-            //   imm32 = tpoff (patched by the linker per the fixup).
-            let rex_add = 0x48 | ((rd.0 >> 3) & 1);
-            let at = code.len();
-            code.push(rex_add);
-            code.push(0x81);
-            code.push(0xC0 | (rd.0 & 7));
-            let imm_offset = code.len();
-            code.extend_from_slice(&(tpoff as i32).to_le_bytes());
-            code.describe(at, || {
-                let field = t::Operand::Field { field: 3, width: 4 };
-                t::Text::with("addq $", field, &alloc::format!(", {}", t::gpr(rd.0, 8)))
-            });
+            let imm_offset = super::encode::emit_add_r_imm32_field(code, rd, tpoff as i32);
             elf_tpoff_fixups.push(super::ElfTpoffFixup {
                 imm_offset,
                 target: match by_name {

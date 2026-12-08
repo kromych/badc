@@ -64,7 +64,7 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%eax, %eax
                	movl	$0x40, %ecx
-               	nop
+               	nopw	(%rax,%rax)
                	cmpq	$0x40, %rcx
                	jb	<addr>
                	leaq	0x30(%rsp), %rcx

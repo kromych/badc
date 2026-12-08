@@ -40,7 +40,7 @@ Disassembly of section .text:
                	cmpq	$0x1, %rax
                	sete	%al
                	movzbq	%al, %rax
-               	nop
+               	nopl	(%rax)
                	testq	%rax, %rax
                	je	<addr>
                	leaq	<rip>, %rax # <addr>

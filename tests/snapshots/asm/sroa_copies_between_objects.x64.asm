@@ -34,7 +34,7 @@ Disassembly of section .text:
                	jge	<addr>
                	addq	%rcx, %rax
                	incq	%rcx
-               	xchgq	%rax, %rdx
+               	xchgq	%rdx, %rax
                	cmpq	%rdi, %rcx
                	jl	<addr>
                	subq	%rdx, %rax

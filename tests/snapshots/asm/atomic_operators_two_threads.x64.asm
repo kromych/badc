@@ -157,7 +157,7 @@ Disassembly of section .text:
                	movq	-0x50(%rsp), %rax
                	movq	-0x48(%rsp), %rbx
                	movq	%r10, %rdx
-               	nopl	(%rax,%rax)
+               	nopl	(%rax)
                	testq	%rdx, %rdx
                	je	<addr>
                	leaq	<rip>, %rdx # <addr>

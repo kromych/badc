@@ -79,8 +79,7 @@ Disassembly of section .text:
                	retq
                	leaq	0x28(%rsp), %rsi
                	movzwl	%cx, %eax
-               	lock
-               	cmpxchgw	%dx, (%rsi)
+               	lock		cmpxchgw	%dx, (%rsi)
                	cmpl	$0x1, %eax
                	jne	<addr>
                	movswq	0x28(%rsp), %rax

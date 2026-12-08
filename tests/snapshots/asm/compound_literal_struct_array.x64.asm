@@ -333,6 +333,7 @@ Disassembly of section .text:
                	addq	%rdi, %rdx
                	addq	%rdx, %rcx
                	incq	%rax
+               	nop
                	cmpl	$0x2, %eax
                	jl	<addr>
                	cmpl	$0x5a, %ecx

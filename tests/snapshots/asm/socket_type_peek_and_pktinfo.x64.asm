@@ -250,7 +250,7 @@ Disassembly of section .text:
                	sete	%al
                	movzbq	%al, %rax
                	xorl	%edx, %edx
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	testq	%rax, %rax
                	je	<addr>
                	movl	0x78(%rsp), %eax

@@ -231,7 +231,6 @@ Disassembly of section .text:
                	bswapq	%rcx
                	addq	%rdi, %rsi
                	xorq	%rsi, %rax
-               	nopl	(%rax)
                	cmpq	%rax, %rcx
                	jne	<addr>
                	incq	%rdx

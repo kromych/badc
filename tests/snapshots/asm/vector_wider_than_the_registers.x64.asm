@@ -1001,7 +1001,7 @@ Disassembly of section .text:
                	movq	%rcx, %r10
                	negq	%r10
                	movsbq	0x40(%rsp,%rax), %rcx
-               	nop
+               	nopl	(%rax)
                	cmpl	%r8d, %ecx
                	jne	<addr>
                	movl	$0x1, %edi
@@ -3973,15 +3973,16 @@ Disassembly of section .text:
                	movl	$0xb, %edi
                	leaq	0x2c0(%rcx), %rdx
                	movswq	(%rdx,%rax,2), %rdx
+               	nop
                	cmpl	-0x18(%rbp), %edx
                	jne	<addr>
                	movl	$0xc, %edi
                	addq	$0x300, %rcx            # imm = 0x300
                	movswq	(%rcx,%rax,2), %rcx
-               	nopw	(%rax,%rax)
                	cmpl	%r10d, %ecx
                	jne	<addr>
                	incq	%rax
+               	nop
                	cmpl	$0x20, %eax
                	jl	<addr>
                	xorl	%eax, %eax

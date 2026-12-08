@@ -62,8 +62,6 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rsi
                	movq	%rsi, %r11
                	movl	0x4(%r11), %r10d
-               	nopw	%cs:(%rax,%rax)
-               	nop
                	cmpq	$0xb0, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10

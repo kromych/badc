@@ -430,10 +430,10 @@ mod rows {
                 // object relocates its field against: the name the link
                 // binds, which an asm label or a header's redirect sets.
                 // The lowering's own name stands where no relocation does.
-                Operand::Func(_) | Operand::Import(_) | Operand::Data(_)
+                Operand::Func(_) | Operand::Import(_) | Operand::Data(_) | Operand::Name(_)
                     if let Some((r, addend)) = self.reloc_in(row) =>
                 {
-                    self.reloc(&r.symbol, addend)
+                    format!("{}{}", r.spec, self.reloc_with(&r.symbol, addend, r.suffix))
                 }
                 Operand::Func(pc) => match self.by_pc.get(pc) {
                     Some(name) => String::from(*name),
@@ -523,10 +523,22 @@ mod rows {
 
     /// The prefixes an x86-64 instruction's text spells ahead of its
     /// mnemonic.
-    const PREFIXES: [&str; 20] = [
+    const PREFIXES: [&str; 21] = [
         "lock", "rep", "repe", "repz", "repne", "repnz", "notrack", "bnd", "xacquire", "xrelease",
-        "data16", "data32", "addr32", "rex64", "cs", "ss", "ds", "es", "fs", "gs",
+        "data16", "data32", "addr32", "rex64", "cs", "ss", "ds", "es", "fs", "gs", "{disp32}",
     ];
+
+    /// Whether the row is a `jmp` or `jcc` in its rel32 form with no
+    /// relocation, which an assembler would shorten where the target is in
+    /// reach unless `{disp32}` keeps the form (GNU as, LLVM).
+    fn long_local_branch(row: &Row, bytes: &[u8], relocs: &BTreeMap<usize, Reloc>) -> bool {
+        let field = match bytes.get(row.at..row.end) {
+            Some([0xE9, _, _, _, _]) => 1,
+            Some([0x0F, 0x80..=0x8F, _, _, _, _]) => 2,
+            _ => return false,
+        };
+        row.text.operand.is_some() && !relocs.contains_key(&(row.at + field))
+    }
 
     /// `text` with a tab, not a space, between its mnemonic, the prefixes
     /// ahead of it included, and its first operand, so that operands start
@@ -707,6 +719,9 @@ mod rows {
                     let mut text = r.text.text.clone();
                     if let Some((slot, o)) = &r.text.operand {
                         text.insert_str(*slot, &names.operand(r, bytes, o));
+                    }
+                    if long_local_branch(r, bytes, &listing.relocs) {
+                        text.insert_str(0, "{disp32} ");
                     }
                     (r.end, text)
                 }

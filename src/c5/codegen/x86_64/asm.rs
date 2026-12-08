@@ -345,6 +345,9 @@ pub(crate) struct AsmInsn {
     /// encoding: the section engine's parse of it, laid down by the emitter.
     /// The piece carries no mnemonic.
     pub layout: Option<AsmSectionItem>,
+    /// The `{disp32}` pseudo-prefix: a direct `jmp` / `jcc` keeps its rel32
+    /// form and a memory operand its 32-bit displacement (GNU as).
+    pub disp32: bool,
 }
 
 /// A resolved operand: a concrete register (with its access size) or an
@@ -1972,6 +1975,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs: Vec::new(),
                 label_def: Some(num),
                 layout: None,
+                disp32: false,
             });
             piece = rest.trim();
         }
@@ -2021,6 +2025,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs,
                 label_def: None,
                 layout: None,
+                disp32: false,
             });
             continue;
         }
@@ -2038,6 +2043,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs: Vec::new(),
                 label_def: None,
                 layout: None,
+                disp32: false,
             });
             continue;
         }
@@ -2062,6 +2068,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs: alloc::vec![String::from(count_expr)],
                 label_def: None,
                 layout: None,
+                disp32: false,
             });
             continue;
         }
@@ -2083,6 +2090,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs: Vec::new(),
                 label_def: None,
                 layout: Some(parse_align_directive(dir_tok, dir_rest)?),
+                disp32: false,
             });
             continue;
         }
@@ -2101,8 +2109,15 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         // deposits a byte.
         // The `{vex}` pseudo-prefix asks for the VEX form of an instruction
         // otherwise encoded with EVEX: AVX-IFMA's, which takes only this way.
-        let force_vex = mnem_tok == "{vex}" && !rest.is_empty();
-        if force_vex {
+        // `{disp32}` asks for the 32-bit displacement and is a no-op on an
+        // instruction that has none.
+        let (mut force_vex, mut disp32) = (false, false);
+        while !rest.is_empty() {
+            match mnem_tok {
+                "{vex}" => force_vex = true,
+                "{disp32}" => disp32 = true,
+                _ => break,
+            }
             (mnem_tok, rest) = match rest.find(char::is_whitespace) {
                 Some(p) => (&rest[..p], rest[p..].trim()),
                 None => (rest, ""),
@@ -2126,6 +2141,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                     sym_exprs: Vec::new(),
                     label_def: None,
                     layout: None,
+                    disp32: false,
                 });
             }
             (mnem_tok, rest) = match rest.find(char::is_whitespace) {
@@ -2176,6 +2192,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs: alloc::vec![alloc::string::String::from(rest)],
                 label_def: None,
                 layout: None,
+                disp32,
             });
             continue;
         }
@@ -2289,6 +2306,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
             sym_exprs,
             label_def: None,
             layout: None,
+            disp32,
         });
     }
     Ok(insns)

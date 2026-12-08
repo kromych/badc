@@ -884,7 +884,7 @@ impl SectionInsn<'_> {
             addend: -(rel as i64),
         };
         let short = short_op
-            .filter(|_| !prefixed)
+            .filter(|_| !prefixed && !self.insn.disp32)
             .map(|op| short_branch_form(op, &reloc.target));
         AsmSectionItem::CodeBytes {
             bytes,
@@ -1416,7 +1416,31 @@ impl SectionInsn<'_> {
         if let (Some((_, _, idx)), Some(f)) = (&ops.sym_imm, &imm_field) {
             ops.concrete[*idx] = Concrete::Imm(f.probe);
         }
+        // `{disp32}` keeps a literal displacement's 32-bit field where the
+        // value fits a byte; a symbolic one takes that field anyway.
+        let forced = match ops.sym_disp {
+            None if insn.disp32 && addr != 2 => {
+                (ops.concrete.iter()).position(|o| matches!(o, Concrete::Mem { .. }))
+            }
+            _ => None,
+        };
+        let mut literal = 0i32;
+        if let Some(i) = forced
+            && let Concrete::Mem { disp, .. } = &mut ops.concrete[i]
+        {
+            literal = core::mem::replace(disp, RIPREL_PROBE_DISP);
+        }
         let mut body = encode(&ops.concrete)?;
+        if let Some(i) = forced {
+            let mut probe = ops.concrete.clone();
+            if let Concrete::Mem { disp, .. } = &mut probe[i] {
+                *disp = RIPREL_PROBE_DISP2;
+            }
+            let (field, _) = differing_run(&body, &encode(&probe)?)
+                .filter(|&(_, n)| n == 4)
+                .ok_or_else(|| self.err("displacement field is not a 4-byte run"))?;
+            body[field..field + 4].copy_from_slice(&literal.to_le_bytes());
+        }
         let mut bytes = alloc::vec::Vec::new();
         let sizes =
             push_legacy_prefixes(&mut bytes, &body, insn.seg.or(ops.operand_seg), self.prefix);

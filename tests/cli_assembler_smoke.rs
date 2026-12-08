@@ -542,6 +542,30 @@ fn a_folded_expression_immediate_takes_the_narrow_form() {
     assert_eq!(&t[..6], [0x81, 0xed, 0x08, 0, 0, 0]);
 }
 
+/// The `{disp32}` pseudo-prefix keeps a branch to a near label in its rel32
+/// form and gives a memory operand a 32-bit displacement field; on an
+/// instruction with neither it changes nothing (GNU as).
+#[test]
+fn the_disp32_pseudo_prefix_takes_the_32_bit_field() {
+    let t = text_of(
+        "disp32",
+        "\t.text\nf:\t{disp32} jae 1f\n\t{disp32} jmp 1f\n\tjmp 1f\n\
+         \t{disp32} movl 8(%rax), %ecx\n\t{disp32} movl (%rax), %ecx\n\
+         \t{disp32} nop\n1:\tret\n",
+    );
+    assert_eq!(
+        t,
+        [
+            0x0f, 0x83, 0x14, 0, 0, 0, // jae
+            0xe9, 0x0f, 0, 0, 0, // jmp
+            0xeb, 0x0d, // jmp
+            0x8b, 0x88, 0x08, 0, 0, 0, // movl 8(%rax)
+            0x8b, 0x88, 0, 0, 0, 0, // movl (%rax)
+            0x90, 0xc3,
+        ],
+    );
+}
+
 /// `inc` / `dec` on a 16- or 32-bit register take the one-byte `0x40+rd` /
 /// `0x48+rd` form outside 64-bit mode, where those opcodes are the REX
 /// prefix instead.

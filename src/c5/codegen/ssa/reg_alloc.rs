@@ -1561,22 +1561,9 @@ fn x86_scratch_starved(
         Some(&Place::IntReg(r)) => 1u16 << r,
         _ => 0,
     };
-    for (b, blk) in func.blocks.iter().enumerate() {
-        let succs = super::mem2reg::successors(
-            &blk.terminator,
-            &func.computed_goto_targets,
-            &func.jump_tables,
-        );
-        let mut moved = Vec::new();
-        let mut staged = false;
-        for s in succs {
-            let m = super::emit_common::edge_moves(func, alloc, b as crate::c5::ir::BlockId, s);
-            staged |= super::super::x86_64::emit::moves_stage(&m.int)
-                || !m.fp_const.is_empty()
-                || !m.pred.is_empty();
-            let phis = super::emit_common::edge_phis(func, alloc, b as crate::c5::ir::BlockId, s);
-            moved.extend(phis.flat_map(|(id, src, _)| [id, src]));
-        }
+    for b in 0..func.blocks.len() {
+        let b = b as crate::c5::ir::BlockId;
+        let (staged, moved) = super::super::x86_64::emit::edge_moves_of(func, alloc, b);
         let touched = moved.iter().fold(0, |m, &v| m | reg(v));
         if staged && starved(&X86_MOVE_ORDER, touched) {
             out.extend(moved.into_iter().filter(|&v| in_pair(v)));

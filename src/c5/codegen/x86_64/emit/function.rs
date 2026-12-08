@@ -38,10 +38,9 @@ fn emit_phi_predecessor_moves(
 }
 
 /// The plan of the moves at the end of block `b`, and whether one of them
-/// stages through scratch ([`moves_stage`]), as a constant feeding a
-/// floating-point phi does: the registers of the phis it feeds and of
-/// their incomes are touched, the rest of what lives out of `b` lives
-/// across.
+/// stages through scratch ([`edge_moves_of`]): the registers of the phis
+/// they feed and of their incomes are touched, the rest of what lives out
+/// of `b` lives across.
 fn edge_plan(
     b: super::super::ir::BlockId,
     func: &FunctionSsa,
@@ -49,26 +48,12 @@ fn edge_plan(
     frame: Frame,
     prefer: [Option<u8>; 2],
 ) -> (Option<ScratchPlan>, bool) {
-    let block = &func.blocks[b as usize];
-    let succs = super::ssa::mem2reg::successors(
-        &block.terminator,
-        &func.computed_goto_targets,
-        &func.jump_tables,
-    );
-    let staged = succs.iter().any(|&s| {
-        let m = super::ssa::emit_common::edge_moves(func, alloc, b, s);
-        moves_stage(&m.int) || !m.fp_const.is_empty() || !m.pred.is_empty()
-    });
+    let (staged, phis) = edge_moves_of(func, alloc, b);
     let Some(masks) = alloc.scratch_sites.as_ref().map(|s| &s.masks) else {
         return (None, staged);
     };
     let reg = |v: super::super::ir::ValueId| int_reg(place_of(alloc, v)).map_or(0u16, |r| 1 << r.0);
-    let mut moved = 0u16;
-    for s in succs {
-        for (id, src, _) in super::ssa::emit_common::edge_phis(func, alloc, b, s) {
-            moved |= reg(id) | reg(src);
-        }
-    }
+    let moved = phis.iter().fold(0u16, |m, &v| m | reg(v));
     let end = masks.block_end[b as usize];
     (
         plan_site(alloc, frame, (moved, end & !moved), &MOVE_ORDER, prefer),

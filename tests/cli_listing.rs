@@ -1192,7 +1192,7 @@ fn a_listing_reassembles_to_the_code_the_object_holds() {
             __builtin_va_list ap; __builtin_va_start(ap, n);\n\
             int v = __builtin_va_arg(ap, int); __builtin_va_end(ap); return v;\n\
         }\n";
-    assert_reassembles("linux-x64", &dir, src);
+    assert_reassembles("linux-x64", &dir, src, &[]);
 }
 
 /// The AArch64 listing reassembles likewise: the code generator's
@@ -1215,14 +1215,25 @@ fn an_aarch64_listing_reassembles_to_the_code_the_object_holds() {
         unsigned long hi(unsigned long a, unsigned long b) {\n\
             return (unsigned long)(((unsigned __int128)a * b) >> 64);\n\
         }\n\
-        void frame(void) { volatile char buf[5000]; buf[0] = 1; }\n";
-    assert_reassembles("linux-aarch64", &dir, src);
+        void frame(void) { volatile char buf[5000]; buf[0] = 1; }\n\
+        long sel(long a, long b) { return a < b ? a : b; }\n\
+        int same(long a, long b) { return a == b; }\n\
+        int both(long a, long b) { return a > 0 && b > 7; }\n\
+        long mask(long x) { return (x & 0xff00) | 0x10; }\n\
+        unsigned long field(unsigned long x) { return (x >> 5) & 0x3f; }\n\
+        long widen(int x, short y, signed char z) { return (long)x + y + z; }\n\
+        unsigned rotw(unsigned x) { return (x >> 3) | (x << 29); }\n\
+        unsigned long rotx(unsigned long x) { return (x >> 3) | (x << 61); }\n\
+        unsigned long shifts(unsigned long x, long y) { return (x << 7) + (x >> 9) + (y >> 11); }\n";
+    for flags in [&[][..], &["-O"]] {
+        assert_reassembles("linux-aarch64", &dir, src, flags);
+    }
 }
 
-/// The listing of `src` for `target`, its offset and byte columns dropped,
-/// assembles to the code and relocations `-c` writes.
-fn assert_reassembles(target: &str, dir: &Path, src: &str) {
-    let l = listing_for(target, dir, "forms", src, &[]);
+/// The listing of `src` for `target` under `flags`, its offset and byte
+/// columns dropped, assembles to the code and relocations `-c` writes.
+fn assert_reassembles(target: &str, dir: &Path, src: &str, flags: &[&str]) {
+    let l = listing_for(target, dir, "forms", src, flags);
     let asm: String = l
         .lines()
         .map(|line| match row_offset(line) {
@@ -1234,6 +1245,7 @@ fn assert_reassembles(target: &str, dir: &Path, src: &str) {
         let out = badc()
             .arg(format!("--target={target}"))
             .args(["-q", "-c"])
+            .args(flags)
             .arg(src)
             .arg("-o")
             .arg(obj)
@@ -1250,8 +1262,8 @@ fn assert_reassembles(target: &str, dir: &Path, src: &str) {
     std::fs::write(&s, &asm).unwrap();
     let direct = object(&dir.join("forms.c"), &dir.join("forms.o"));
     let reassembled = object(&s, &dir.join("listing.o"));
-    assert_eq!(direct.1, reassembled.1, "{asm}");
-    assert!(direct.0 == reassembled.0, "{asm}");
+    assert_eq!(direct.1, reassembled.1, "{flags:?}\n{asm}");
+    assert!(direct.0 == reassembled.0, "{flags:?}\n{asm}");
 }
 
 /// A call or an address names the symbol the object binds, which a header

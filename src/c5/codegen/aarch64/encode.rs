@@ -781,6 +781,8 @@ pub(crate) enum RegShift {
 
 /// The shifted-register base words of the 64-bit ADD, SUB, AND, ORR, EOR
 /// and BIC.
+const ADD_W: &Form = tb::form("add", &[W, W, W, OptShift]);
+const SUB_W: &Form = tb::form("sub", &[W, W, W, OptShift]);
 pub(crate) const ADD_REG: &Form = tb::form("add", &[X, X, X, OptShift]);
 pub(crate) const SUB_REG: &Form = tb::form("sub", &[X, X, X, OptShift]);
 pub(crate) const AND_REG: &Form = tb::form("and", &[X, X, X, OptShift]);
@@ -946,6 +948,17 @@ pub(crate) enum LogicalOp {
 
 /// `<op> Rd, Rn, #value` in the 64-bit form, or in the 32-bit form over the
 /// low word, when `value` is a bitmask immediate. Rd = 31 is SP.
+/// The logical (immediate) forms by [`LogicalOp`], W then X.
+const LOGICAL_IMM: [[&Form; 2]; 4] = [
+    [tb::form("and", &[W, W, Imm]), tb::form("and", &[X, X, Imm])],
+    [tb::form("orr", &[W, W, Imm]), tb::form("orr", &[X, X, Imm])],
+    [tb::form("eor", &[W, W, Imm]), tb::form("eor", &[X, X, Imm])],
+    [
+        tb::form("ands", &[W, W, Imm]),
+        tb::form("ands", &[X, X, Imm]),
+    ],
+];
+
 pub(crate) fn enc_logical_imm(
     op: LogicalOp,
     is64: bool,
@@ -953,13 +966,9 @@ pub(crate) fn enc_logical_imm(
     rn: Reg,
     value: u64,
 ) -> Option<Insn> {
-    let field = encode_logical_imm(value, is64)?;
-    let word = ((is64 as u32) << 31)
-        | ((op as u32) << 29)
-        | 0x1200_0000
-        | (field << 10)
-        | ((rn.0 as u32) << 5)
-        | (rd.0 as u32);
+    encode_logical_imm(value, is64)?;
+    let f = LOGICAL_IMM[op as usize][usize::from(is64)];
+    let word = tb::place(f, &[g(f, rd), g(f, rn), Opnd::Imm(value as i64)]);
     let value = if is64 { value } else { value & 0xFFFF_FFFF };
     let mnem = ["and", "orr", "eor", "ands"][op as usize];
     // Rd = 31 is SP except where the flags are set.
@@ -991,7 +1000,12 @@ pub(crate) fn enc_orr_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// also the one-instruction zero-extension of the low word (`x & 0xffffffff`).
 pub(crate) fn enc_mov_w_w(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0x2A00_03E0 | ((rn.0 as u32) << 16) | (rd.0 as u32),
+        rrr(
+            const { tb::form("orr", &[W, W, W, OptShift]) },
+            rd,
+            Reg::SP,
+            rn
+        ),
         "orr",
         [t::w(rd), t::w(Reg::SP), t::w(rn)]
     )
@@ -1251,13 +1265,14 @@ pub(crate) fn enc_addv_8b(vd: u8, vn: u8) -> Insn {
 /// `!is64`.
 pub(crate) fn enc_addsub_lsr(sub: bool, rd: Reg, rn: Reg, rm: Reg, shift: u32, is64: bool) -> Insn {
     insn!(
-        ((is64 as u32) << 31)
-            | ((sub as u32) << 30)
-            | 0x0B40_0000
-            | ((rm.0 as u32) << 16)
-            | ((shift & 0x3f) << 10)
-            | ((rn.0 as u32) << 5)
-            | (rd.0 as u32),
+        {
+            let f = [[ADD_W, ADD_REG], [SUB_W, SUB_REG]][usize::from(sub)][usize::from(is64)];
+            let lsr = Opnd::Shift {
+                kind: 1,
+                amount: shift as u8,
+            };
+            tb::place(f, &[g(f, rd), g(f, rn), g(f, rm), lsr])
+        },
         if sub { "sub" } else { "add" },
         [
             t::r(rd, is64),
@@ -1281,11 +1296,13 @@ pub(crate) fn enc_mul32(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// as the EXTR alias `EXTR Xd, Xs, Xs, #shift`.
 pub(crate) fn enc_ror_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
     insn!(
-        0x93C0_0000
-            | ((rn.0 as u32) << 16)
-            | (((shift as u32) & 63) << 10)
-            | ((rn.0 as u32) << 5)
-            | (rd.0 as u32),
+        {
+            let f = const { tb::form("extr", &[X, X, X, Imm]) };
+            tb::place(
+                f,
+                &[g(f, rd), g(f, rn), g(f, rn), Opnd::Imm((shift & 63).into())],
+            )
+        },
         "extr",
         [t::x(rd), t::x(rn), t::x(rn), t::imm((shift & 63).into())]
     )
@@ -1294,11 +1311,13 @@ pub(crate) fn enc_ror_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
 /// `ROR <Wd>, <Wn>, #shift` (`EXTR Wd, Wn, Wn, #shift`) -- the 32-bit form.
 pub(crate) fn enc_ror_imm_w(rd: Reg, rn: Reg, shift: u8) -> Insn {
     insn!(
-        0x1380_0000
-            | ((rn.0 as u32) << 16)
-            | (((shift as u32) & 31) << 10)
-            | ((rn.0 as u32) << 5)
-            | (rd.0 as u32),
+        {
+            let f = const { tb::form("extr", &[W, W, W, Imm]) };
+            tb::place(
+                f,
+                &[g(f, rd), g(f, rn), g(f, rn), Opnd::Imm((shift & 31).into())],
+            )
+        },
         "extr",
         [t::w(rd), t::w(rn), t::w(rn), t::imm((shift & 31).into())]
     )
@@ -2107,7 +2126,7 @@ pub(crate) fn enc_adr(rd: Reg, off_bytes: i32) -> Insn {
 pub(crate) fn enc_cinc(rd: Reg, rn: Reg, cond: Cond) -> Insn {
     let inv = (cond as u32) ^ 1;
     insn!(
-        0x9A80_0400 | ((rn.0 as u32) << 16) | (inv << 12) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        cond_sel(CSINC, rd, rn, rn, inv),
         "csinc",
         [t::x(rd), t::x(rn), t::x(rn), t::cond(cond.flip())]
     )
@@ -2145,7 +2164,12 @@ pub(crate) fn enc_fcvt_s_d(sd: u8, dn: u8) -> Insn {
 /// updating the NZCV flags but discarding the result.
 pub(crate) fn enc_cmp_reg(rn: Reg, rm: Reg) -> Insn {
     insn!(
-        0xEB00_0000 | ((rm.0 as u32) << 16) | ((rn.0 as u32) << 5) | (Reg::SP.0 as u32),
+        rrr(
+            const { tb::form("subs", &[X, X, X, OptShift]) },
+            Reg::SP,
+            rn,
+            rm
+        ),
         "subs",
         [t::x(Reg::SP), t::x(rn), t::x(rm)]
     )
@@ -2155,7 +2179,12 @@ pub(crate) fn enc_cmp_reg(rn: Reg, rm: Reg) -> Insn {
 /// are read as W registers, so bits 32..63 do not reach the flags.
 pub(crate) fn enc_cmp_reg_w(rn: Reg, rm: Reg) -> Insn {
     insn!(
-        0x6B00_0000 | ((rm.0 as u32) << 16) | ((rn.0 as u32) << 5) | (Reg::SP.0 as u32),
+        rrr(
+            const { tb::form("subs", &[W, W, W, OptShift]) },
+            Reg::SP,
+            rn,
+            rm
+        ),
         "subs",
         [t::w(Reg::SP), t::w(rn), t::w(rm)]
     )
@@ -2165,7 +2194,13 @@ pub(crate) fn enc_cmp_reg_w(rn: Reg, rm: Reg) -> Insn {
 pub(crate) fn enc_subs_imm_w(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     debug_assert!(imm12 < 4096, "subs imm: {imm12} > 12-bit max");
     insn!(
-        0x7100_0000 | (imm12 << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        addsub_imm(
+            const { tb::form("subs", &[W, W, Imm, OptLsl]) },
+            rd,
+            rn,
+            imm12,
+            false
+        ),
         "subs",
         [t::w(rd), t::wsp(rn), t::imm(imm12.into())]
     )
@@ -2175,7 +2210,13 @@ pub(crate) fn enc_subs_imm_w(rd: Reg, rn: Reg, imm12: u32) -> Insn {
 pub(crate) fn enc_adds_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     debug_assert!(imm12 < 4096, "adds imm: {imm12} > 12-bit max");
     insn!(
-        0xB100_0000 | (imm12 << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        addsub_imm(
+            const { tb::form("adds", &[X, X, Imm, OptLsl]) },
+            rd,
+            rn,
+            imm12,
+            false
+        ),
         "adds",
         [t::x(rd), t::xsp(rn), t::imm(imm12.into())]
     )
@@ -2185,7 +2226,13 @@ pub(crate) fn enc_adds_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
 pub(crate) fn enc_adds_imm_w(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     debug_assert!(imm12 < 4096, "adds imm: {imm12} > 12-bit max");
     insn!(
-        0x3100_0000 | (imm12 << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        addsub_imm(
+            const { tb::form("adds", &[W, W, Imm, OptLsl]) },
+            rd,
+            rn,
+            imm12,
+            false
+        ),
         "adds",
         [t::w(rd), t::wsp(rn), t::imm(imm12.into())]
     )
@@ -2271,13 +2318,22 @@ impl Cond {
 }
 
 /// `CSINC <Xd>, <Xn>, <Xm>, <cond>`: `Xd = cond ? Xn : Xm + 1`.
+const CSINC: &Form = tb::form("csinc", &[X, X, X, tb::A64Op::Cond]);
+
+/// `f`, a conditional select, choosing `rn` when condition `cond` holds.
+fn cond_sel(f: &Form, rd: Reg, rn: Reg, rm: Reg, cond: u32) -> u32 {
+    tb::place(f, &[g(f, rd), g(f, rn), g(f, rm), Opnd::Cond(cond as u8)])
+}
+
 pub(crate) fn enc_csinc(rd: Reg, rn: Reg, rm: Reg, cond: Cond) -> Insn {
     insn!(
-        0x9A80_0400
-            | ((rm.0 as u32) << 16)
-            | ((cond as u32) << 12)
-            | ((rn.0 as u32) << 5)
-            | (rd.0 as u32),
+        cond_sel(
+            const { tb::form("csinc", &[X, X, X, tb::A64Op::Cond]) },
+            rd,
+            rn,
+            rm,
+            cond as u32
+        ),
         "csinc",
         [t::x(rd), t::x(rn), t::x(rm), t::cond(cond)]
     )
@@ -2286,11 +2342,13 @@ pub(crate) fn enc_csinc(rd: Reg, rn: Reg, rm: Reg, cond: Cond) -> Insn {
 /// `CSEL <Xd>, <Xn>, <Xm>, <cond>`: `Xd = cond ? Xn : Xm`.
 pub(crate) fn enc_csel(rd: Reg, rn: Reg, rm: Reg, cond: Cond) -> Insn {
     insn!(
-        0x9A80_0000
-            | ((rm.0 as u32) << 16)
-            | ((cond as u32) << 12)
-            | ((rn.0 as u32) << 5)
-            | (rd.0 as u32),
+        cond_sel(
+            const { tb::form("csel", &[X, X, X, tb::A64Op::Cond]) },
+            rd,
+            rn,
+            rm,
+            cond as u32
+        ),
         "csel",
         [t::x(rd), t::x(rn), t::x(rm), t::cond(cond)]
     )
@@ -2318,11 +2376,7 @@ pub(crate) fn enc_fcsel(dd: u8, dn: u8, dm: u8, cond: Cond, single: bool) -> Ins
 /// Sets `Xd` to 1 if `cond` holds, 0 otherwise.
 pub(crate) fn enc_cset(rd: Reg, cond: Cond) -> Insn {
     insn!(
-        0x9A80_0400
-        | ((Reg::SP.0 as u32) << 16) // Rm = XZR
-        | (cond.invert() << 12)
-        | ((Reg::SP.0 as u32) << 5)  // Rn = XZR
-        | (rd.0 as u32),
+        cond_sel(CSINC, rd, Reg::SP, Reg::SP, cond.invert()),
         "csinc",
         [t::x(rd), t::x(Reg::SP), t::x(Reg::SP), t::cond(cond.flip())]
     )
@@ -3144,11 +3198,16 @@ pub(crate) fn enc_stxp(rs: Reg, rt: Reg, rt2: Reg, rn: Reg) -> Insn {
 /// flags directly from `nzcv`. Used to fuse a two-word equality test.
 pub(crate) fn enc_ccmp(rn: Reg, rm: Reg, nzcv: u8, cond: Cond) -> Insn {
     insn!(
-        0xFA40_0000
-            | ((rm.0 as u32) << 16)
-            | ((cond as u32) << 12)
-            | ((rn.0 as u32) << 5)
-            | (nzcv as u32 & 0xF),
+        {
+            let f = const { tb::form("ccmp", &[X, X, Imm, tb::A64Op::Cond]) };
+            let ops = [
+                g(f, rn),
+                g(f, rm),
+                Opnd::Imm((nzcv & 0xF).into()),
+                Opnd::Cond(cond as u8),
+            ];
+            tb::place(f, &ops)
+        },
         "ccmp",
         [
             t::x(rn),
@@ -3178,12 +3237,26 @@ pub(crate) fn enc_stur(rt: Reg, rn: Reg, imm: i32) -> Insn {
 
 /// `LSL <Xd>, <Xn>, #shift` -- logical shift left by immediate.
 /// Encoded as `UBFM Xd, Xn, #(-shift mod 64), #(63-shift)`.
+const UBFM: &Form = tb::form("ubfm", &[X, X, Imm, Imm]);
+const UBFM_W: &Form = tb::form("ubfm", &[W, W, Imm, Imm]);
+const SBFM: &Form = tb::form("sbfm", &[X, X, Imm, Imm]);
+
+/// `f`, a bitfield move, with rotation `immr` and top bit `imms`.
+fn bitfield(f: &Form, rd: Reg, rn: Reg, immr: u32, imms: u32) -> u32 {
+    let (r, s) = (Opnd::Imm(immr.into()), Opnd::Imm(imms.into()));
+    tb::place(f, &[g(f, rd), g(f, rn), r, s])
+}
+
 pub(crate) fn enc_lsl_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
     debug_assert!(shift < 64, "lsl imm: {shift} >= 64");
-    let immr = ((64 - shift as u32) & 63) << 16;
-    let imms = ((63 - shift as u32) & 63) << 10;
     insn!(
-        0xD340_0000 | immr | imms | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        bitfield(
+            UBFM,
+            rd,
+            rn,
+            (64 - u32::from(shift)) & 63,
+            (63 - u32::from(shift)) & 63
+        ),
         "ubfm",
         [
             t::x(rd),
@@ -3198,9 +3271,8 @@ pub(crate) fn enc_lsl_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
 /// Encoded as `UBFM Xd, Xn, #shift, #63`.
 pub(crate) fn enc_lsr_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
     debug_assert!(shift < 64, "lsr imm: {shift} >= 64");
-    let immr = ((shift as u32) & 63) << 16;
     insn!(
-        0xD340_FC00 | immr | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        bitfield(UBFM, rd, rn, u32::from(shift & 63), 63),
         "ubfm",
         [
             t::x(rd),
@@ -3215,9 +3287,8 @@ pub(crate) fn enc_lsr_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
 /// Encoded as `SBFM Xd, Xn, #shift, #63`.
 pub(crate) fn enc_asr_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
     debug_assert!(shift < 64, "asr imm: {shift} >= 64");
-    let immr = ((shift as u32) & 63) << 16;
     insn!(
-        0x9340_FC00 | immr | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        bitfield(SBFM, rd, rn, u32::from(shift & 63), 63),
         "sbfm",
         [
             t::x(rd),
@@ -3252,9 +3323,8 @@ pub(crate) fn enc_rev32(rd: Reg, rn: Reg) -> Insn {
 /// write zero-extends into `Xd`.
 pub(crate) fn enc_lsr32_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
     debug_assert!(shift < 32, "lsr32 imm: {shift} >= 32");
-    let immr = ((shift as u32) & 31) << 16;
     insn!(
-        0x5300_7C00 | immr | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        bitfield(UBFM_W, rd, rn, u32::from(shift & 31), 31),
         "ubfm",
         [
             t::w(rd),
@@ -3273,9 +3343,14 @@ pub(crate) fn enc_bfx(signed: bool, rd: Reg, rn: Reg, lsb: u8, width: u8) -> Ins
         (1..64).contains(&width) && lsb + width <= 64,
         "bfx #{lsb}, #{width}"
     );
-    let base = if signed { 0x9340_0000 } else { 0xD340_0000 };
     insn!(
-        base | (lsb << 16) | ((lsb + width - 1) << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        bitfield(
+            if signed { SBFM } else { UBFM },
+            rd,
+            rn,
+            lsb,
+            lsb + width - 1
+        ),
         if signed { "sbfm" } else { "ubfm" },
         [
             t::x(rd),
@@ -3294,7 +3369,7 @@ pub(crate) fn enc_bfx(signed: bool, rd: Reg, rn: Reg, lsb: u8, width: u8) -> Ins
 pub(crate) fn enc_uxt_w(rd: Reg, rn: Reg, bits: u8) -> Insn {
     debug_assert!(matches!(bits, 8 | 16));
     let imms = u32::from(bits) - 1;
-    let word = 0x5300_0000 | (imms << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32);
+    let word = bitfield(UBFM_W, rd, rn, 0, imms);
     insn!(
         word,
         "ubfm",
@@ -3303,8 +3378,7 @@ pub(crate) fn enc_uxt_w(rd: Reg, rn: Reg, bits: u8) -> Insn {
 }
 
 pub(crate) fn enc_sxtw(rd: Reg, rn: Reg) -> Insn {
-    // sf=1, opc=00 (SBFM), immr=0, imms=31, Rn, Rd.
-    let word = 0x9340_7C00 | ((rn.0 as u32) << 5) | (rd.0 as u32);
+    let word = bitfield(SBFM, rd, rn, 0, 31);
     insn!(word, "sbfm", [t::x(rd), t::x(rn), t::dec(0), t::dec(31)])
 }
 
@@ -3313,7 +3387,7 @@ pub(crate) fn enc_sxtw(rd: Reg, rn: Reg) -> Insn {
 /// short-narrow shape (`Shl 48; Shr 48`).
 pub(crate) fn enc_sxth(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0x9340_3C00 | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        bitfield(SBFM, rd, rn, 0, 15),
         "sbfm",
         [t::x(rd), t::x(rn), t::dec(0), t::dec(15)]
     )
@@ -3324,7 +3398,7 @@ pub(crate) fn enc_sxth(rd: Reg, rn: Reg) -> Insn {
 /// char-narrow shape (`Shl 56; Shr 56`).
 pub(crate) fn enc_sxtb(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0x9340_1C00 | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        bitfield(SBFM, rd, rn, 0, 7),
         "sbfm",
         [t::x(rd), t::x(rn), t::dec(0), t::dec(7)]
     )

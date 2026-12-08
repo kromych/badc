@@ -517,17 +517,25 @@ fn the_interpreter_runs_inline_asm_in_the_targets_syntax() {
     }
 }
 
+/// The interpreter runs an AArch64 template's flags, its branches to its own
+/// labels and its exclusive accesses as the native build does.
+#[test]
+fn the_interpreter_runs_aarch64_flags_branches_and_exclusive_accesses() {
+    let target = crate::Target::LinuxAarch64;
+    assert_eq!(
+        run_fixture_for("inline_asm_a64_flags_branches.c", target),
+        0
+    );
+}
+
 /// An AArch64 template the interpreter does not model is refused with a
 /// diagnostic naming what it met, never evaluated as another architecture's.
 #[test]
 fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
     use crate::{Compiler, Target};
     for (template, what) in [
-        (
-            "cmp %1, #0\n\tcset %w0, eq",
-            "`cmp`, which uses the condition flags,",
-        ),
-        ("ldxr %0, [%1]", "`ldxr`"),
+        ("ldaddal %0, %0, [%1]", "`ldaddal`"),
+        ("dc zva, %1\n\tmov %0, %1", "this `dc` operation"),
         ("mrs %0, midr_el1", "`mrs`"),
         ("mov %0, sp", "the stack pointer"),
         ("dup v0.16b, %w1\n\tmov %0, %1", "`dup`"),
@@ -545,7 +553,18 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
             ".word 0x8b010000\n\tmov %0, %1",
             "an instruction word other than a hint or a barrier",
         ),
-        ("b 1f\n1:\tmov %0, %1", "`b`"),
+        (
+            "b abort\n\tmov %0, %1",
+            "`b` to a target outside the template",
+        ),
+        (
+            "bl abort\n\tmov %0, %1",
+            "`bl` to a target outside the template",
+        ),
+        (
+            "b .+16\n\tmov %0, %1",
+            "`b` to a target outside the template",
+        ),
         ("fmov v0.4s, #1.0\n\tmov %0, %1", "this `fmov` form"),
     ] {
         let src = format!(
@@ -706,22 +725,24 @@ fn the_interpreter_refuses_floating_point_inline_asm() {
 
 #[test]
 fn cacheflush_asm() {
-    // AArch64 `mrs ctr_el0` / `dc cvau` / `ic ivau` / `dsb ish` / `isb`
-    // (a common cache-flush sequence) as fixed-encoding intrinsics. Run
-    // under the VM (native aarch64 emits the real instructions, which
-    // need EL0 cache-op permission; x86-64 gates them out).
-    assert_eq!(run_fixture("cacheflush_asm.c"), 0);
+    // The AArch64 cache-flush sequence under the VM's asm model.
+    assert_eq!(
+        run_fixture_for("cacheflush_asm.c", crate::Target::LinuxAarch64),
+        0
+    );
 }
 
 #[test]
 fn atomic128_ldaxp_stlxp() {
     // AArch64 128-bit atomic RMW via the ldaxp/stlxp exclusive pair: the
     // compare-exchange (match + mismatch), exchange, fetch-and and fetch-or
-    // shapes. Under the VM the sequence runs as an ordinary load / modify /
-    // store; native aarch64 emits the exclusive-pair loop (x86-64 gates the
-    // shape out). The fixture returns 0 only when every prior value and
+    // shapes, run by the VM's asm model, whose store-exclusive always
+    // succeeds. The fixture returns 0 only when every prior value and
     // stored result is correct.
-    assert_eq!(run_fixture("atomic128_ldaxp_stlxp.c"), 0);
+    assert_eq!(
+        run_fixture_for("atomic128_ldaxp_stlxp.c", crate::Target::LinuxAarch64),
+        0
+    );
 }
 
 #[test]
@@ -729,10 +750,12 @@ fn atomic128_ldst() {
     // AArch64 128-bit atomic load / store via the ldp/stp and ldxp/stxp
     // idioms: the plain and exclusive forms, cross-checked so a value stored
     // by one form reads back through the other, plus a plain load from a
-    // read-only object. Under the VM each runs as an ordinary load / store;
-    // native aarch64 emits the real sequence (x86-64 gates the shape out).
-    // The fixture returns 0 only when every round-trip is correct.
-    assert_eq!(run_fixture("atomic128_ldst.c"), 0);
+    // read-only object, run by the VM's asm model. The fixture returns 0
+    // only when every round-trip is correct.
+    assert_eq!(
+        run_fixture_for("atomic128_ldst.c", crate::Target::LinuxAarch64),
+        0
+    );
 }
 
 #[test]

@@ -4026,8 +4026,8 @@ fn ffixed_keeps_the_register_out_of_the_emitted_code() {
 
 /// Functions whose AArch64 lowering borrows a register for a sequence of
 /// its own: a binary128 `long double` load and store, a `-mstrict-align`
-/// access split to its alignment, a 16-byte atomic load, `va_copy` and
-/// `va_arg`; and two that keep argument values live across one.
+/// access split to its alignment, `va_copy` and `va_arg`; and two that keep
+/// argument values live across one.
 const FIXED_BORROW_SRC: &str = "\
 #include <stdarg.h>
 struct __attribute__((packed)) P { char c; long v; };
@@ -4035,13 +4035,6 @@ double ld_load(long double *p) { return (double)p[0]; }
 void ld_store(long double *p, double d) { p[1] = d; }
 long narrow_load(struct P *p) { return p->v; }
 void narrow_store(struct P *p, long v) { p->v = v; }
-typedef struct { unsigned long long lo, hi; } u128;
-void load16(const u128 *p, unsigned long long *l, unsigned long long *h) {
-    unsigned long long a, b;
-    __asm__(\"ldp %[l], %[h], %[mem]\" : [l] \"=r\"(a), [h] \"=r\"(b) : [mem] \"m\"(*p));
-    *l = a;
-    *h = b;
-}
 int second(int n, ...) {
     va_list a, b;
     va_start(a, n);
@@ -4068,8 +4061,6 @@ const FIXED_BORROW_MAIN: &str = "\
 int main(void) {
     long double ld[2] = {1.5L, 0};
     struct P p = {1, 0x1122334455667788};
-    u128 q = {7, 9};
-    unsigned long long l = 0, h = 0;
     int bad = 0;
     if (ld_load(ld) != 1.5) bad |= 1;
     ld_store(ld, 2.25);
@@ -4077,8 +4068,6 @@ int main(void) {
     if (narrow_load(&p) != 0x1122334455667788) bad |= 4;
     narrow_store(&p, -5);
     if (p.v != -5) bad |= 8;
-    load16(&q, &l, &h);
-    if (l != 7 || h != 9) bad |= 16;
     if (second(2, 40, 2) != 42) bad |= 32;
     if (live_load(ld, 1, 2, 3, 4, 5, 6, 7) != 140 + 1) bad |= 64;
     if (live_store(&p, 3, 50, 8) != 42 || p.v != 3) bad |= 128;
@@ -4115,7 +4104,6 @@ fn ffixed_keeps_the_register_out_of_borrowing_sequences() {
         "ld_store",
         "narrow_load",
         "narrow_store",
-        "load16",
         "second",
         "live_load",
         "live_store",

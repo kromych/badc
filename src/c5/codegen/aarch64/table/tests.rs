@@ -3504,6 +3504,10 @@ fn memory_and_positional_registers() {
     assert_eq!(enc("ldxp", &[w(0), w(1), m(2)]), 0x887F0440);
     assert_eq!(enc("ldxp", &[x(1), x(2), m(0)]), 0xC87F0801);
     assert_eq!(enc("ldxp", &[w(8), w(9), m(10)]), 0x887F2548);
+    assert_eq!(enc("ldaxp", &[x(5), x(6), m(7)]), 0xC87F98E5);
+    assert_eq!(enc("stlxp", &[w(0), x(1), x(2), m(3)]), 0xC8208861);
+    assert_eq!(enc("stlxp", &[w(4), x(5), x(6), m(7)]), 0xC82498E5);
+    assert_eq!(enc("stxp", &[w(0), x(1), x(2), m(3)]), 0xC8200861);
     // Register at written index 0 mapping to Rn (no Rd operand): relaxing the
     // fixed slot order.
     assert_eq!(enc("blr", &[x(9)]), 0xD63F0120);

@@ -476,7 +476,7 @@ fn pstate_field(name: &str) -> Option<(u16, u16)> {
 /// The base word of a `dc` / `ic` / `at` / `tlbi` system operation
 /// (`0xD5080000 | op1<<16 | CRn<<12 | CRm<<8 | op2<<5`, no Rt), or None if the
 /// mnemonic/op pair is not a known one.
-pub(super) fn sysop_base(mnem: &str, op: &str) -> Option<u32> {
+pub(crate) fn sysop_base(mnem: &str, op: &str) -> Option<u32> {
     use super::sysreg_a64_table::{AT_OPS, DC_OPS, IC_OPS, TLBI_OPS};
     let table = match mnem {
         "dc" => DC_OPS,
@@ -678,6 +678,11 @@ pub(crate) fn cond_code(name: &str) -> Option<u8> {
         "nv" => 15,
         _ => return None,
     })
+}
+
+/// The condition of a conditional branch, spelled `b.<cond>` or `b<cond>`.
+pub(crate) fn branch_cond(mnem: &str) -> Option<u8> {
+    (mnem.strip_prefix("b.").or_else(|| mnem.strip_prefix('b'))).and_then(cond_code)
 }
 
 /// A general register token: `(number, is64, written as sp)`.
@@ -1991,14 +1996,19 @@ fn template_text(tmpl: &[u8]) -> Result<String, String> {
 /// a raw-byte instruction.
 pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
     let text = template_text(tmpl)?;
-    let text = text.as_str();
     // Pre-scan the label definitions so an operand naming one resolves to a
     // template label rather than a symbol; named labels intern in definition
     // order.
-    let names = crate::c5::asm::scan_label_names(text);
-    if let Some(dup) = crate::c5::asm::duplicate_label_name(text) {
+    if let Some(dup) = crate::c5::asm::duplicate_label_name(&text) {
         return Err(format!("inline asm: symbol `{dup}` is already defined"));
     }
+    parse_template_piece(&text, &crate::c5::asm::scan_label_names(&text))
+}
+
+/// Parse a piece of a text whose named labels, in all its pieces, are `names`.
+pub(crate) fn parse_template_piece(text: &str, names: &[&str]) -> Result<Vec<AsmInsnA64>, String> {
+    let text = template_text(text.as_bytes())?;
+    let text = text.as_str();
     let label_num = |name: &str| -> Option<u32> {
         names
             .iter()
@@ -2445,15 +2455,11 @@ fn parse_own_grammar(mnem: &str, rest: &str) -> Result<Option<AsmInsnA64>, Strin
 /// The operand of `mnem` that is a label (Arm ARM C6.2). No register goes
 /// there, so a name in it is a symbol whatever it spells.
 fn label_operand(mnem: &str) -> Option<usize> {
-    let conditional = |m: &str| {
-        let cond = m.strip_prefix("b.").or_else(|| m.strip_prefix('b'));
-        cond.and_then(cond_code).is_some()
-    };
     Some(match mnem {
         "b" | "bl" => 0,
         "cbz" | "cbnz" | "adr" | "adrp" | "ldr" | "ldrsw" | "prfm" => 1,
         "tbz" | "tbnz" => 2,
-        m if conditional(m) => 0,
+        m if branch_cond(m).is_some() => 0,
         _ => return None,
     })
 }

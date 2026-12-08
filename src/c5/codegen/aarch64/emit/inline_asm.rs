@@ -248,23 +248,15 @@ fn build_label_branch(
                 ));
             }
         },
-        m => {
-            // Both conditional spellings: `b.<cond>` and the bare `b<cond>`
-            // (`bne`, `beq`).
-            let cond = m
-                .strip_prefix("b.")
-                .and_then(super::asm::cond_code)
-                .or_else(|| m.strip_prefix('b').and_then(super::asm::cond_code));
-            match cond.filter(|_| insn.operands.len() == 1) {
-                Some(c) => LabelBranch::BCond(c),
-                None => {
-                    return Err(String::from(
-                        "aarch64 inline asm: a label target belongs to b, bl, b.cond, cbz, \
+        m => match super::asm::branch_cond(m).filter(|_| insn.operands.len() == 1) {
+            Some(c) => LabelBranch::BCond(c),
+            None => {
+                return Err(String::from(
+                    "aarch64 inline asm: a label target belongs to b, bl, b.cond, cbz, \
                          cbnz, tbz, tbnz, adr or a literal load",
-                    ));
-                }
+                ));
             }
-        }
+        },
     })
 }
 
@@ -284,7 +276,7 @@ fn encode_deferred_asm_region(
     sym_name: &dyn Fn(&str) -> Result<alloc::string::String, alloc::string::String>,
 ) -> Result<(DeferredAsmRegion, Vec<(usize, LabelBranch, u8)>), alloc::string::String> {
     use super::super::map_syms::MapClass;
-    use super::asm::{AsmOpndA64, parse_template};
+    use super::asm::{AsmOpndA64, parse_template_piece};
     use super::table::Opnd;
     use alloc::string::String;
     // The replacement is appended to `.text`, so it follows the same mapping
@@ -297,6 +289,7 @@ fn encode_deferred_asm_region(
     let mut label_fixups: Vec<(usize, LabelBranch, u32, bool)> = Vec::new();
     let mut goto_sites: Vec<(usize, LabelBranch, u8)> = Vec::new();
     let mut sym_branches: Vec<DeferredSymBranch> = Vec::new();
+    let names = crate::c5::asm::scan_label_names(text);
     for stmt in text.split(['\n', ';']) {
         let mut stmt = stmt.trim();
         // Peel leading `N:` label definitions; a directive may follow one.
@@ -348,7 +341,7 @@ fn encode_deferred_asm_region(
             bytes.resize(target as usize, 0);
             continue;
         }
-        for insn in &parse_template(stmt.as_bytes())? {
+        for insn in &parse_template_piece(stmt, &names)? {
             if let Some(num) = insn.label_def {
                 labels.push((num, bytes.len()));
                 continue;
@@ -446,18 +439,8 @@ fn encode_deferred_asm_region(
     // What follows the region in `.text` is instructions, so a replacement
     // ending in data realigns here.
     a64_align_asm_stream(&mut bytes, &mut data_ranges, &mut map_state);
-    // A forward reference binds the next definition after the branch, a
-    // backward one the most recent at or before it (`Nf` / `Nb`).
     for &(site, ref kind, num, forward) in &label_fixups {
-        let target = if forward {
-            labels.iter().find(|&&(n, off)| n == num && off > site)
-        } else {
-            labels
-                .iter()
-                .rev()
-                .find(|&&(n, off)| n == num && off <= site)
-        };
-        let Some(&(_, target)) = target else {
+        let Some(target) = crate::c5::asm::bind_label(&labels, num, forward, site) else {
             return Err(String::from("aarch64 inline asm: undefined local label"));
         };
         let delta = target as i64 - site as i64;
@@ -2005,23 +1988,7 @@ impl<'a> TemplateStream<'a> {
     ) -> Result<Vec<(usize, LabelBranch, u32)>, alloc::string::String> {
         let mut pending_xsec: Vec<(usize, LabelBranch, u32)> = Vec::new();
         for &(site, ref kind, num, forward) in &self.label_fixups {
-            let target = if num >= crate::c5::asm::NAMED_LABEL_BASE {
-                self.label_defs
-                    .iter()
-                    .find(|&&(n, _)| n == num)
-                    .map(|&(_, o)| o)
-            } else if forward {
-                self.label_defs
-                    .iter()
-                    .find(|&&(n, off)| n == num && off > site)
-                    .map(|&(_, off)| off)
-            } else {
-                self.label_defs
-                    .iter()
-                    .rev()
-                    .find(|&&(n, off)| n == num && off <= site)
-                    .map(|&(_, off)| off)
-            };
+            let target = crate::c5::asm::bind_label(&self.label_defs, num, forward, site);
             let Some(target) = target else {
                 if num < crate::c5::asm::NAMED_LABEL_BASE && forward && has_sections {
                     pending_xsec.push((site, *kind, num));

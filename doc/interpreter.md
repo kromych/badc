@@ -170,11 +170,14 @@ Among the calls not implemented are `remove`, `rename`, `mktime`,
   operand (`m`) is its object: on x86-64 its register holds the object's
   value, read before the template runs and, for an output the template
   names, stored after it; on AArch64 the register holds the object's
-  address, through which the loads and stores of one general register run.
+  address, through which the loads and stores of one general register or a
+  pair run. AArch64 templates set and test the condition flags and branch
+  to their own labels; a store-exclusive always succeeds, as no other
+  thread runs; `mrs` reads a fixed CTR_EL0, and cache maintenance by
+  address does nothing.
   An address the template spells itself on x86-64, `asm goto`, vector
-  registers, condition-flag outputs, the AArch64 instructions that read or
-  write the flags, and system registers are refused at the `asm` statement,
-  except that the
+  registers, condition-flag outputs, a branch out of the template, and the
+  other system registers are refused at the `asm` statement, except that the
   fences, `stmxcsr`, `ldmxcsr`, `fnstcw`, `fldcw`, and `fxsave` run and a
   cache write-back or prefetch does nothing. A control word that unmasks an
   exception, sets DAZ or FZ, changes the x87 precision, or rounds apart from

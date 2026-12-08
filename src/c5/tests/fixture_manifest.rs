@@ -931,6 +931,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_high_byte_clobber.c", 42),
     row("inline_asm_a64_fp_modifier.c", 42),
     row("inline_asm_a64_dp.c", 42).skip(X64 | CLI_X64, A64_ASM),
+    row("inline_asm_a64_flags_branches.c", 0).skip(X64 | CLI_X64, A64_ASM),
     row("inline_asm_a64_sp_operand.c", 42).skip(X64 | CLI_X64, A64_ASM),
     row("inline_asm_a64_labels.c", 42).skip(X64 | CLI_X64, A64_ASM),
     row("inline_asm_a64_label_directive.c", 42).skip(X64 | CLI_X64, A64_ASM),

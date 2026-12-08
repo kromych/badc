@@ -3963,20 +3963,7 @@ impl AsmPass<'_> {
         num: u32,
         forward: bool,
     ) -> Option<usize> {
-        let defs = &layout.label_defs;
-        if num >= super::asm::NAMED_LABEL_BASE {
-            defs.iter().find(|&&(n, _)| n == num).map(|&(_, o)| o)
-        } else if forward {
-            defs.iter()
-                .filter(|&&(n, off)| n == num && off > at)
-                .map(|&(_, off)| off)
-                .min()
-        } else {
-            defs.iter()
-                .filter(|&&(n, off)| n == num && off <= at)
-                .map(|&(_, off)| off)
-                .max()
-        }
+        crate::c5::asm::bind_label(&layout.label_defs, num, forward, at)
     }
 
     /// Lengthen every short branch this layout leaves outside the byte's

@@ -55,6 +55,24 @@ pub(crate) fn split_leading_labels(s: &str) -> (alloc::vec::Vec<&str>, &str) {
 /// (`name:` definitions); below it, numeric local labels (`1:`).
 pub(crate) const NAMED_LABEL_BASE: u32 = 1 << 31;
 
+/// The definition of label `num` a reference at `site` binds: a named label's
+/// only one, a numeric label's next after `site` if `forward`, else its last.
+pub(crate) fn bind_label(
+    defs: &[(u32, usize)],
+    num: u32,
+    forward: bool,
+    site: usize,
+) -> Option<usize> {
+    let mut defs = defs.iter().filter(|&&(n, _)| n == num).map(|&(_, at)| at);
+    if num >= NAMED_LABEL_BASE {
+        defs.next()
+    } else if forward {
+        defs.filter(|&at| at > site).min()
+    } else {
+        defs.filter(|&at| at <= site).max()
+    }
+}
+
 /// Peel one leading label definition off a statement, returning the label
 /// name and the remainder. A name is a symbol name; an all-digit name is a
 /// numeric local.
@@ -814,21 +832,10 @@ pub(crate) fn template_label_offset(
     label_defs: &[(u32, usize)],
     names: &[&str],
 ) -> Option<i64> {
-    let nearest = |num: u32, forward: bool| -> Option<i64> {
-        let defs = label_defs.iter().filter(|&&(n, _)| n == num);
-        if forward {
-            defs.filter(|&&(_, off)| off > at).map(|&(_, o)| o).min()
-        } else {
-            defs.filter(|&&(_, off)| off <= at).map(|&(_, o)| o).max()
-        }
-        .map(|o| o as i64)
-    };
+    let nearest =
+        |num: u32, forward: bool| bind_label(label_defs, num, forward, at).map(|o| o as i64);
     if let Some(idx) = names.iter().position(|&n| n == name) {
-        let num = NAMED_LABEL_BASE + idx as u32;
-        return label_defs
-            .iter()
-            .find(|&&(n, _)| n == num)
-            .map(|&(_, o)| o as i64);
+        return nearest(NAMED_LABEL_BASE + idx as u32, false);
     }
     let digits = numeric_label_digits(name)?;
     if digits.len() == name.len() {

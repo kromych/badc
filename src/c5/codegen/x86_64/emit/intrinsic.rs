@@ -905,20 +905,6 @@ pub(super) fn emit_intrinsic(
             // Lowered to `Inst::BitCount` / `Inst::Bswap` in the walker.
             fail("intrinsic: bit builtin reached codegen")
         }
-        I::AArch64ReadCacheType
-        | I::AArch64DcCvau
-        | I::AArch64IcIvau
-        | I::AArch64DsbIsh
-        | I::AArch64Isb => fail("aarch64 cache / barrier intrinsic is aarch64-only"),
-        I::Atomic128CmpXchg
-        | I::Atomic128Xchg
-        | I::Atomic128FetchAnd
-        | I::Atomic128FetchOr
-        | I::Atomic128Load
-        | I::Atomic128Store
-        | I::Atomic128LoadEx
-        | I::Atomic128StoreEx
-        | I::Atomic128StoreInsert => fail("128-bit atomic asm shape is aarch64-only"),
         I::PlatformRegister => fail("the platform register is aarch64-only"),
     }
 }
@@ -1013,21 +999,7 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::Ffsll
         | I::Bswap16
         | I::Bswap32
-        | I::Bswap64
-        | I::AArch64ReadCacheType
-        | I::AArch64DcCvau
-        | I::AArch64IcIvau
-        | I::AArch64DsbIsh
-        | I::AArch64Isb
-        | I::Atomic128CmpXchg
-        | I::Atomic128Xchg
-        | I::Atomic128FetchAnd
-        | I::Atomic128FetchOr
-        | I::Atomic128Load
-        | I::Atomic128Store
-        | I::Atomic128LoadEx
-        | I::Atomic128StoreEx
-        | I::Atomic128StoreInsert => true,
+        | I::Bswap64 => true,
     }
 }
 

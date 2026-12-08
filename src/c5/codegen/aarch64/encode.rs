@@ -880,16 +880,6 @@ pub(crate) fn enc_and_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     )
 }
 
-/// `BIC <Xd>, <Xn>, <Xm>` -- bit clear: `Xn & ~Xm`. The logical
-/// shifted-register `AND` form with `N=1` (bit 21) complements `Xm`.
-pub(crate) fn enc_bic_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
-    insn!(
-        rrr(BIC_REG, rd, rn, rm),
-        "bic",
-        [t::x(rd), t::x(rn), t::x(rm)]
-    )
-}
-
 /// The logical-immediate field `N<<12 | immr<<6 | imms` (bits `[22:10]`) of
 /// `value`: a rotated run of ones, shorter than its element of 2, 4, 8, 16, 32
 /// or 64 bits, replicated across the register; `None` otherwise. The 32-bit
@@ -3555,60 +3545,6 @@ pub(crate) fn enc_stlr(rt: Reg, rn: Reg, width: u8) -> Insn {
     )
 }
 
-/// `LDAXP <Xt1>, <Xt2>, [<Xn|SP>]` -- load-acquire exclusive pair of
-/// 64-bit registers, the load half of a 128-bit exclusive access.
-pub(crate) fn enc_ldaxp(rt: Reg, rt2: Reg, rn: Reg) -> Insn {
-    insn!(
-        regs(
-            const { tb::form("ldaxp", &[X, X, Mem]) },
-            [rt.0, rt2.0, rn.0]
-        ),
-        "ldaxp",
-        [t::x(rt), t::x(rt2), t::mem(rn, 0)]
-    )
-}
-
-/// `STLXP <Ws>, <Xt1>, <Xt2>, [<Xn|SP>]` -- store-release exclusive
-/// pair of 64-bit registers. `rs` receives 0 on success and 1 when the
-/// monitor was lost.
-pub(crate) fn enc_stlxp(rs: Reg, rt: Reg, rt2: Reg, rn: Reg) -> Insn {
-    insn!(
-        regs(
-            const { tb::form("stlxp", &[W, X, X, Mem]) },
-            [rs.0, rt.0, rt2.0, rn.0]
-        ),
-        "stlxp",
-        [t::w(rs), t::x(rt), t::x(rt2), t::mem(rn, 0)]
-    )
-}
-
-/// `LDXP <Xt1>, <Xt2>, [<Xn|SP>]` -- load exclusive pair, the non-acquire
-/// counterpart of [`enc_ldaxp`] (the acquire `o0` bit 15 cleared).
-pub(crate) fn enc_ldxp(rt: Reg, rt2: Reg, rn: Reg) -> Insn {
-    insn!(
-        regs(
-            const { tb::form("ldxp", &[X, X, Mem]) },
-            [rt.0, rt2.0, rn.0]
-        ),
-        "ldxp",
-        [t::x(rt), t::x(rt2), t::mem(rn, 0)]
-    )
-}
-
-/// `STXP <Ws>, <Xt1>, <Xt2>, [<Xn|SP>]` -- store exclusive pair, the
-/// non-release counterpart of [`enc_stlxp`] (the release `o0` bit 15
-/// cleared). `rs` receives 0 on success and 1 when the monitor was lost.
-pub(crate) fn enc_stxp(rs: Reg, rt: Reg, rt2: Reg, rn: Reg) -> Insn {
-    insn!(
-        regs(
-            const { tb::form("stxp", &[W, X, X, Mem]) },
-            [rs.0, rt.0, rt2.0, rn.0]
-        ),
-        "stxp",
-        [t::w(rs), t::x(rt), t::x(rt2), t::mem(rn, 0)]
-    )
-}
-
 /// `CCMP <Xn>, <Xm>, #<nzcv>, <cond>` -- conditional compare (register),
 /// 64-bit. When `cond` holds, compare `Xn` with `Xm`; otherwise set the
 /// flags directly from `nzcv`. Used to fuse a two-word equality test.
@@ -5392,27 +5328,16 @@ mod tests {
     }
 
     // Cross-checked against `clang -c` + `otool -t` (aarch64):
-    //   ldaxp x1,x2,[x3]=c87f8861  ldaxp x5,x6,[x7]=c87f98e5
-    //   stlxp w0,x1,x2,[x3]=c8208861  stlxp w4,x5,x6,[x7]=c82498e5
     //   ccmp x11,x13,#0,eq=fa4d0160
     #[test]
-    fn ldaxp_stlxp_ccmp() {
-        assert_eq!(enc_ldaxp(Reg(1), Reg(2), Reg(3)).word, 0xC87F_8861);
-        assert_eq!(enc_ldaxp(Reg(5), Reg(6), Reg(7)).word, 0xC87F_98E5);
-        assert_eq!(enc_stlxp(Reg(0), Reg(1), Reg(2), Reg(3)).word, 0xC820_8861);
-        assert_eq!(enc_stlxp(Reg(4), Reg(5), Reg(6), Reg(7)).word, 0xC824_98E5);
+    fn ccmp_register() {
         assert_eq!(enc_ccmp(Reg(11), Reg(13), 0, Cond::Eq).word, 0xFA4D_0160);
     }
 
-    // Cross-checked the same way. The plain LDP / STP forms are the same
-    // fixed encodings [`enc_ldp_off`] / [`enc_stp_off`] produce at a zero
-    // offset:
-    //   ldxp x1,x2,[x3]=c87f0861  stxp w0,x1,x2,[x3]=c8200861
+    // Cross-checked the same way:
     //   ldp x1,x2,[x3]=a9400861   stp x1,x2,[x3]=a9000861
     #[test]
-    fn ldxp_stxp_ldp_stp() {
-        assert_eq!(enc_ldxp(Reg(1), Reg(2), Reg(3)).word, 0xC87F_0861);
-        assert_eq!(enc_stxp(Reg(0), Reg(1), Reg(2), Reg(3)).word, 0xC820_0861);
+    fn ldp_stp_zero_offset() {
         assert_eq!(enc_ldp_off(Reg(1), Reg(2), Reg(3), 0).word, 0xA940_0861);
         assert_eq!(enc_stp_off(Reg(1), Reg(2), Reg(3), 0).word, 0xA900_0861);
     }
@@ -5544,7 +5469,7 @@ mod tests {
 
     /// Words from clang's integrated assembler (`-march=armv8.4-a`).
     #[test]
-    fn indexed_ordered_and_exclusive_pair_forms_match_the_reference_assembler() {
+    fn indexed_and_ordered_forms_match_the_reference_assembler() {
         let r = Reg;
         let rows = [
             (enc_str_w_post(1, r(3), r(4), 1), 0x3800_1483),
@@ -5559,9 +5484,6 @@ mod tests {
             (enc_ldar(r(1), r(2), 1), 0x08DF_FC41),
             (enc_stlr(r(1), r(2), 4), 0x889F_FC41),
             (enc_stlr(r(1), r(2), 2), 0x489F_FC41),
-            (enc_ldxp(r(1), r(2), r(3)), 0xC87F_0861),
-            (enc_stxp(r(4), r(1), r(2), r(3)), 0xC824_0861),
-            (enc_stlxp(r(4), r(1), r(2), r(3)), 0xC824_8861),
         ];
         for (i, (insn, want)) in rows.into_iter().enumerate() {
             assert_eq!(insn.word, want, "row {i}: {:#010x}", insn.word);

@@ -170,18 +170,6 @@ pub enum Intrinsic {
     /// `(n1:n0) % d` -> remainder. x86_64 only (the source gates it on
     /// `__x86_64__`); the interpreter uses 128-bit host arithmetic.
     Divq128 = 50,
-    /// AArch64 cache maintenance and barriers, each a fixed-encoding
-    /// instruction. `ReadCacheType` = `mrs %0,
-    /// ctr_el0` (one output address); `DcCvau` = `dc cvau, %0` and
-    /// `IcIvau` = `ic ivau, %0` (one pointer input each); `DsbIsh` =
-    /// `dsb ish` and `Isb` = `isb` (no operands). AArch64 only; the
-    /// interpreter treats the barriers and cache ops as no-ops and
-    /// returns a fixed CTR_EL0 for the read.
-    AArch64ReadCacheType = 51,
-    AArch64DcCvau = 52,
-    AArch64IcIvau = 53,
-    AArch64DsbIsh = 54,
-    AArch64Isb = 55,
     /// `__builtin_ffs(x)` / `__builtin_ffsll(x)` -- one plus the index of
     /// the least-significant set bit, or 0 when `x` is 0 (POSIX `ffs`, GNU C
     /// builtin). The result is `int`. Lowered in the walker as
@@ -189,28 +177,6 @@ pub enum Intrinsic {
     /// only for 0, and the mask clears that case.
     Ffs = 56,
     Ffsll = 57,
-    /// 128-bit atomic read-modify-write via the AArch64 `ldaxp`/`stlxp`
-    /// exclusive-pair retry loop (ARMv8.0 has no 128-bit compare-and-swap).
-    /// Each takes a pointer to the 128-bit object, the addresses
-    /// of the two 64-bit halves of the prior value (written back), and the
-    /// operand halves as inputs: `CmpXchg` compares against `cmp{l,h}` and
-    /// stores `new{l,h}` on a match; `Xchg` stores unconditionally;
-    /// `FetchAnd`/`FetchOr` store `old & new` / `old | new`. AArch64 only.
-    Atomic128CmpXchg = 58,
-    Atomic128Xchg = 59,
-    Atomic128FetchAnd = 60,
-    Atomic128FetchOr = 61,
-    /// 128-bit atomic load / store, the AArch64 inline-asm idiom for a
-    /// 16-byte access with no native LSE2 support. `Load`/`Store` are the
-    /// plain `LDP`/`STP` forms; `LoadEx`/`StoreEx` are the pre-LSE2 forms
-    /// built from an `LDXP`/`STXP` exclusive-pair retry loop. Loads take a
-    /// pointer to the object and the addresses of the two 64-bit result
-    /// halves (written back); stores take the pointer and the two halves as
-    /// inputs. AArch64 only.
-    Atomic128Load = 62,
-    Atomic128Store = 63,
-    Atomic128LoadEx = 64,
-    Atomic128StoreEx = 65,
     /// `__builtin_return_address` -- the return address a frame record
     /// holds in the slot just above its saved frame pointer (`[fp + 8]`
     /// under both the AAPCS64 and SysV prologues). Without an operand
@@ -220,11 +186,6 @@ pub enum Intrinsic {
     /// record holds a code position: the caller's function, block and
     /// the instruction after the call.
     ReturnAddress = 66,
-    /// 128-bit masked store-insert: `*mem = (*mem & ~msk) | val`, built from
-    /// an `LDXP` / `BIC` / `ORR` / `STXP` exclusive retry loop. Takes the
-    /// pointer and the value and mask halves (`vl`, `vh`, `ml`, `mh`) as
-    /// inputs; there is no result. AArch64 only.
-    Atomic128StoreInsert = 67,
     /// `asm("fxsave %0" : "=m"(buf))` -- save the x87/SSE state to the
     /// 512-byte memory operand. The op takes the operand's address;
     /// codegen emits `fxsave m` (0F AE /0, x86_64 only). A no-op in the
@@ -475,23 +436,9 @@ impl Intrinsic {
             48 => Some(Intrinsic::Parity),
             49 => Some(Intrinsic::Parityll),
             50 => Some(Intrinsic::Divq128),
-            51 => Some(Intrinsic::AArch64ReadCacheType),
-            52 => Some(Intrinsic::AArch64DcCvau),
-            53 => Some(Intrinsic::AArch64IcIvau),
-            54 => Some(Intrinsic::AArch64DsbIsh),
-            55 => Some(Intrinsic::AArch64Isb),
             56 => Some(Intrinsic::Ffs),
             57 => Some(Intrinsic::Ffsll),
-            58 => Some(Intrinsic::Atomic128CmpXchg),
-            59 => Some(Intrinsic::Atomic128Xchg),
-            60 => Some(Intrinsic::Atomic128FetchAnd),
-            61 => Some(Intrinsic::Atomic128FetchOr),
-            62 => Some(Intrinsic::Atomic128Load),
-            63 => Some(Intrinsic::Atomic128Store),
-            64 => Some(Intrinsic::Atomic128LoadEx),
-            65 => Some(Intrinsic::Atomic128StoreEx),
             66 => Some(Intrinsic::ReturnAddress),
-            67 => Some(Intrinsic::Atomic128StoreInsert),
             68 => Some(Intrinsic::X86FxSave),
             69 => Some(Intrinsic::X86FxRestore),
             70 => Some(Intrinsic::X86Sgdt),

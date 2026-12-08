@@ -4999,9 +4999,8 @@ fn atomic128_emits_ldaxp_stlxp_aarch64() {
 /// The 128-bit atomic load / store shapes lower to plain LDP / STP and
 /// exclusive-pair LDXP / STXP. LDXP / STXP are matched by their fixed bits
 /// (bit 15, the acquire/release `o0`, is 0, distinguishing them from
-/// LDAXP / STLXP); the plain LDP / STP are matched by the exact
-/// register-specific words the lowering emits (x10/x11 or x12/x13 over
-/// base x9), which the frame-save LDP/STP pairs (base x31/sp) never alias.
+/// LDAXP / STLXP); the plain LDP / STP by the zero-offset form over a base
+/// other than sp, which the frame-save pairs (base sp) never use.
 #[test]
 fn atomic128_emits_ldp_stp_ldxp_stxp_aarch64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -5041,9 +5040,9 @@ fn atomic128_emits_ldp_stp_ldxp_stxp_aarch64() {
     };
     let any_ldxp = words().any(|w| (w & 0xFFFF_8000) == 0xC87F_0000);
     let any_stxp = words().any(|w| (w & 0xFFE0_8000) == 0xC820_0000);
-    // enc_ldp_off(x10,x11,x9,0).word and enc_stp_off(x12,x13,x9,0).word.
-    let any_ldp = words().any(|w| w == 0xA940_2D2A);
-    let any_stp = words().any(|w| w == 0xA900_352C);
+    let off0 = |w: u32, op: u32| (w & 0xFFFF_8000) == op && (w >> 5) & 31 != 31;
+    let any_ldp = words().any(|w| off0(w, 0xA940_0000));
+    let any_stp = words().any(|w| off0(w, 0xA900_0000));
     assert!(
         any_ldxp,
         "expected an LDXP opcode word in the aarch64 image"
@@ -5079,11 +5078,11 @@ fn atomic128_positional_ldp_load_pair_aarch64() {
     );
     let bytes = emit_native_with_options(&program, Target::MacOSAarch64, NativeOptions::default())
         .expect("emit MacOSAarch64");
-    // enc_ldp_off(x10, x11, x9, 0).word.
+    // LDP Xt1, Xt2, [Xn] at offset 0 over a base other than sp.
     let any_ldp = bytes
         .windows(4)
         .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-        .any(|w| w == 0xA940_2D2A);
+        .any(|w| (w & 0xFFFF_8000) == 0xA940_0000 && (w >> 5) & 31 != 31);
     assert!(
         any_ldp,
         "positional ldp load-extract must lower to the plain LDP register pair"
@@ -5097,7 +5096,7 @@ fn atomic128_store_insert_aarch64() {
     // `[h]`, `[f]` operands are asm scratch (no C output), and the value /
     // mask halves are inputs.
     use crate::{NativeOptions, Target, emit_native_with_options};
-    let program = super::compile_str_bare(
+    let program = super::compile_str_bare_for(
         "typedef struct { unsigned long long lo, hi; } u128;\n\
          void si(u128 *ps, unsigned long long vl, unsigned long long vh,\n\
                  unsigned long long ml, unsigned long long mh){\n\
@@ -5112,6 +5111,7 @@ fn atomic128_store_insert_aarch64() {
                    : [mem]\"+Q\"(*ps), [f]\"=&r\"(f), [l]\"=&r\"(tl), [h]\"=&r\"(th)\n\
                    : [vl]\"r\"(vl), [vh]\"r\"(vh), [ml]\"r\"(ml), [mh]\"r\"(mh)); }\n\
          int main(){ return 0; }",
+        Target::MacOSAarch64,
     );
     let bytes = emit_native_with_options(&program, Target::MacOSAarch64, NativeOptions::default())
         .expect("emit MacOSAarch64");

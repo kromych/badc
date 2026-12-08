@@ -14673,6 +14673,43 @@ fn x86_file_scope_asm_section_near_return_encodes() {
     );
 }
 
+/// A named label has one definition, so a branch in a `.subsection`
+/// replacement binds it on either side: `cbz` skips the barrier that follows.
+#[test]
+fn aarch64_subsection_replacement_binds_a_forward_named_label() {
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let src = "\
+        unsigned long f(unsigned long x) {\n\
+            __asm__(\"661:\\n\\tnop\\n\\tnop\\n662:\\n\"\n\
+                \".subsection 1\\n663:\\n\\tcbz %0, skip\\n\\tdmb osh\\nskip:\\n664:\\n\"\n\
+                \".org . - (664b-663b) + (662b-661b)\\n\"\n\
+                \".org . - (662b-661b) + (664b-663b)\\n\"\n\
+                \".previous\\n\" : \"+r\" (x));\n\
+            return x;\n\
+        }\n\
+        int main(void) { return (int)f(0); }\n";
+    let program = Compiler::with_target(String::from(src), Target::LinuxAarch64)
+        .compile()
+        .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let bytes = emit_native_with_options(&program, Target::LinuxAarch64, opts).expect("emit");
+    let text = elf_sections(&bytes)
+        .into_iter()
+        .find(|(n, _, _, _)| n == ".text")
+        .expect(".text missing")
+        .3;
+    // CBZ Xt, #+8: imm19 = 2.
+    let cbz = text
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|&w| u32::from_le_bytes(w) & 0xFFFF_FFE0 == 0xB400_0040);
+    assert!(cbz, "no `cbz` over the barrier in {text:02x?}");
+}
+
 #[test]
 fn aarch64_subsection_replacement_defers_and_relocates() {
     // An AArch64 patch site places its replacement in a `.subsection`, laid

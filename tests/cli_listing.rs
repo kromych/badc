@@ -1273,7 +1273,32 @@ fn an_aarch64_listing_reassembles_to_the_code_the_object_holds() {
         __int128 aload16(__int128 *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }\n\
         void copyn(char *d, const char *s, unsigned long n) { __builtin_memcpy(d, s, 37); }\n\
         struct big { long a[9]; };\n\
-        struct big pass(struct big b) { b.a[1] += 1; return b; }\n";
+        struct big pass(struct big b) { b.a[1] += 1; return b; }\n\
+        typedef int v4i __attribute__((vector_size(16)));\n\
+        typedef short v4h __attribute__((vector_size(8)));\n\
+        typedef unsigned char v16b __attribute__((vector_size(16)));\n\
+        typedef float v4f __attribute__((vector_size(16)));\n\
+        typedef float v2f __attribute__((vector_size(8)));\n\
+        typedef double v2d __attribute__((vector_size(16)));\n\
+        typedef long v2l __attribute__((vector_size(16)));\n\
+        v4i vi(v4i a, v4i b) { return (a + b) * (a - b) ^ (a & b) | b; }\n\
+        v4h vh(v4h a, v4h b) { return a * b + a; }\n\
+        v4f vf(v4f a, v4f b) { return (a + b) * (a - b) / b; }\n\
+        v2f vf2(v2f a, v2f b) { return a * b - a; }\n\
+        v2d vd(v2d a, v2d b) { return (a + b) / (a * b - b); }\n\
+        int lane2(v4i a) { return a[2]; }\n\
+        long lanel(v2l a) { return a[1]; }\n\
+        short laneh(v4h a) { return a[3]; }\n\
+        unsigned char laneb(v16b a) { return a[5]; }\n\
+        v4i ins(v4i a, int x) { a[1] = x; return a; }\n\
+        v4i splat(int x) { return (v4i){x, x, x, x}; }\n\
+        v2l mk(long a, long b) { return (v2l){a, b}; }\n\
+        v4f splatf(float x) { return (v4f){x, x, x, x}; }\n\
+        int pop(unsigned long x) { return __builtin_popcountl(x); }\n\
+        v4i cpy(v4i a, v4i b) { a[0] = b[3]; return a; }\n\
+        float lanef(v4f a) { return a[2]; }\n\
+        v4i vld(const int *p, v4i a) { a[2] = *p; return a; }\n\
+        void vst(int *p, v4i a) { *p = a[3]; }\n";
     for flags in [&[][..], &["-O"]] {
         assert_reassembles("linux-aarch64", &dir, src, flags);
     }

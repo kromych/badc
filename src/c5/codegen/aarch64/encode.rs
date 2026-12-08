@@ -1259,7 +1259,11 @@ pub(crate) fn enc_rbit32(rd: Reg, rn: Reg) -> Insn {
 pub(crate) fn enc_cnt_8b(vd: u8, vn: u8) -> Insn {
     debug_assert!(vd < 32 && vn < 32);
     insn!(
-        0x0E20_5800 | ((vn as u32) << 5) | (vd as u32),
+        {
+            let f =
+                const { tb::form("cnt", &[tb::A64Op::Vec(0, false), tb::A64Op::Vec(0, false)]) };
+            tb::place(f, &[op_vec(vd, 0, false), op_vec(vn, 0, false)])
+        },
         "cnt",
         [t::v(vd, 0, false), t::v(vn, 0, false)]
     )
@@ -1270,7 +1274,10 @@ pub(crate) fn enc_cnt_8b(vd: u8, vn: u8) -> Insn {
 pub(crate) fn enc_addv_8b(vd: u8, vn: u8) -> Insn {
     debug_assert!(vd < 32 && vn < 32);
     insn!(
-        0x0E31_B800 | ((vn as u32) << 5) | (vd as u32),
+        {
+            let f = const { tb::form("addv", &[Fpr(0), tb::A64Op::Vec(0, false)]) };
+            tb::place(f, &[op_reg(f, 0, vd), op_vec(vn, 0, false)])
+        },
         "addv",
         [t::fp(vd, 0), t::v(vn, 0, false)]
     )
@@ -1646,9 +1653,12 @@ pub(crate) fn enc_ins_gen(vd: u8, esize: u32, index: u32, wn: Reg) -> Insn {
     debug_assert!(vd < 32);
     debug_assert!(esize.is_power_of_two() && esize <= 8);
     debug_assert!(index * esize < 16);
-    let imm5 = (index << (esize.trailing_zeros() + 1)) | esize;
+    let (l, e) = lanes_of(esize);
     insn!(
-        0x4E00_1C00 | (imm5 << 16) | ((wn.0 as u32) << 5) | (vd as u32),
+        tb::place(
+            l.ins_gen,
+            &[elem_op(vd, e, index), op_reg(l.ins_gen, 1, wn.0)]
+        ),
         "ins",
         [
             t::elem(vd, lane_log2(esize), index as u8),
@@ -1665,10 +1675,9 @@ pub(crate) fn enc_umov_gen(rd: Reg, vn: u8, esize: u32, index: u32) -> Insn {
     debug_assert!(vn < 32);
     debug_assert!(esize.is_power_of_two() && esize <= 8);
     debug_assert!(index * esize < 16);
-    let imm5 = (index << (esize.trailing_zeros() + 1)) | esize;
-    let q = u32::from(esize == 8) << 30;
+    let (l, e) = lanes_of(esize);
     insn!(
-        0x0E00_3C00 | q | (imm5 << 16) | ((vn as u32) << 5) | (rd.0 as u32),
+        tb::place(l.umov, &[op_reg(l.umov, 0, rd.0), elem_op(vn, e, index)]),
         "umov",
         [
             t::r(rd, esize == 8),
@@ -1683,9 +1692,10 @@ pub(crate) fn enc_smov_gen(rd: Reg, vn: u8, esize: u32, index: u32) -> Insn {
     debug_assert!(vn < 32);
     debug_assert!(esize.is_power_of_two() && esize <= 4);
     debug_assert!(index * esize < 16);
-    let imm5 = (index << (esize.trailing_zeros() + 1)) | esize;
+    let (l, e) = lanes_of(esize);
+    let f = l.smov.expect("smov of a doubleword");
     insn!(
-        0x4E00_2C00 | (imm5 << 16) | ((vn as u32) << 5) | (rd.0 as u32),
+        tb::place(f, &[op_reg(f, 0, rd.0), elem_op(vn, e, index)]),
         "smov",
         [t::x(rd), t::elem(vn, lane_log2(esize), index as u8)]
     )
@@ -1702,10 +1712,9 @@ pub(crate) fn enc_ins_elem_from(vd: u8, esize: u32, index: u32, vn: u8, from: u3
     debug_assert!(vd < 32 && vn < 32);
     debug_assert!(esize.is_power_of_two() && esize <= 8);
     debug_assert!(index * esize < 16 && from * esize < 16);
-    let imm5 = (index << (esize.trailing_zeros() + 1)) | esize;
-    let imm4 = from << esize.trailing_zeros();
+    let (l, e) = lanes_of(esize);
     insn!(
-        0x6E00_0400 | (imm5 << 16) | (imm4 << 11) | ((vn as u32) << 5) | (vd as u32),
+        tb::place(l.ins_elem, &[elem_op(vd, e, index), elem_op(vn, e, from)]),
         "ins",
         [
             t::elem(vd, lane_log2(esize), index as u8),
@@ -1718,22 +1727,16 @@ pub(crate) fn enc_ins_elem_from(vd: u8, esize: u32, index: u32, vn: u8, from: u3
 /// `esize`-byte lane between `vt` and memory.
 pub(crate) fn enc_ld1_st1_lane(load: bool, vt: u8, esize: u32, index: u32, rn: Reg) -> Insn {
     debug_assert!(vt < 32 && index * esize < 16);
-    // Q:S:size spell the lane index, `size` the low bits for bytes.
-    let (opcode, qss) = match esize {
-        1 => (0, index),
-        2 => (2, index << 1),
-        4 => (4, index << 2),
-        _ => (4, (index << 3) | 1),
+    let (l, e) = lanes_of(esize);
+    let f = if load { l.ld1 } else { l.st1 };
+    let list = Opnd::VecListLane {
+        first: vt,
+        count: 1,
+        size: e,
+        index: index as u8,
     };
     insn!(
-        0x0D00_0000
-            | ((qss >> 3) << 30)
-            | (u32::from(load) << 22)
-            | (opcode << 13)
-            | (((qss >> 2) & 1) << 12)
-            | ((qss & 3) << 10)
-            | ((rn.0 as u32) << 5)
-            | (vt as u32),
+        tb::place(f, &[list, op_reg(f, 1, rn.0)]),
         if load { "ld1" } else { "st1" },
         [
             t::lane_list(vt, lane_log2(esize), index as u8),
@@ -1747,7 +1750,17 @@ pub(crate) fn enc_ld1_st1_lane(load: bool, vt: u8, esize: u32, index: u32, rn: R
 pub(crate) fn enc_zip1_2d(vd: u8, vn: u8, vm: u8) -> Insn {
     debug_assert!(vd < 32 && vn < 32 && vm < 32);
     insn!(
-        0x4EC0_3800 | ((vm as u32) << 16) | ((vn as u32) << 5) | (vd as u32),
+        {
+            let f = const { tb::form("zip1", &[Vt(true), Vt(true), Vt(true)]) };
+            tb::place(
+                f,
+                &[
+                    op_vec(vd, 3, true),
+                    op_vec(vn, 3, true),
+                    op_vec(vm, 3, true),
+                ],
+            )
+        },
         "zip1",
         [t::v(vd, 3, true), t::v(vn, 3, true), t::v(vm, 3, true)]
     )
@@ -1758,7 +1771,11 @@ pub(crate) fn enc_zip1_2d(vd: u8, vn: u8, vm: u8) -> Insn {
 pub(crate) fn enc_dup_gen(vd: u8, esize: u32, q: bool, rn: Reg) -> Insn {
     debug_assert!(vd < 32 && esize.is_power_of_two() && esize <= 8);
     insn!(
-        0x0E00_0C00 | (u32::from(q) << 30) | (esize << 16) | ((rn.0 as u32) << 5) | (vd as u32),
+        {
+            let (l, e) = lanes_of(esize);
+            let f = l.dup_gen[usize::from(q)].expect("no 64-bit vector of doublewords");
+            tb::place(f, &[op_vec(vd, e, q), op_reg(f, 1, rn.0)])
+        },
         "dup",
         [t::v(vd, lane_log2(esize), q), t::r(rn, esize == 8)]
     )
@@ -1769,7 +1786,11 @@ pub(crate) fn enc_dup_gen(vd: u8, esize: u32, q: bool, rn: Reg) -> Insn {
 pub(crate) fn enc_dup_elem(vd: u8, esize: u32, q: bool, vn: u8) -> Insn {
     debug_assert!(vd < 32 && vn < 32 && esize.is_power_of_two() && esize <= 8);
     insn!(
-        0x0E00_0400 | (u32::from(q) << 30) | (esize << 16) | ((vn as u32) << 5) | (vd as u32),
+        {
+            let (l, e) = lanes_of(esize);
+            let f = l.dup_elem[usize::from(q)].expect("no 64-bit vector of doublewords");
+            tb::place(f, &[op_vec(vd, e, q), elem_op(vn, e, 0)])
+        },
         "dup",
         [
             t::v(vd, lane_log2(esize), q),
@@ -1780,13 +1801,91 @@ pub(crate) fn enc_dup_elem(vd: u8, esize: u32, q: bool, vn: u8) -> Insn {
 
 /// `DUP <V>d, <Vn>.<T>[index]` -- one element of `vn` into scalar
 /// register `vd` (`mov <V>d, <Vn>.<T>[index]`).
+/// The lane-transfer forms by element size log2: `dup` of an element to a
+/// scalar, to a 64-bit and a 128-bit vector, and of a general register;
+/// `ins` from a general register and from an element; `umov`, `smov`; and
+/// the single-lane `ld1` / `st1`. `None` where the architecture has no form.
+struct Lanes {
+    dup_scalar: &'static Form,
+    dup_elem: [Option<&'static Form>; 2],
+    dup_gen: [Option<&'static Form>; 2],
+    ins_gen: &'static Form,
+    ins_elem: &'static Form,
+    umov: &'static Form,
+    smov: Option<&'static Form>,
+    ld1: &'static Form,
+    st1: &'static Form,
+}
+
+const LANES: [Lanes; 4] = [lanes(0), lanes(1), lanes(2), lanes(3)];
+
+const fn lanes(e: u8) -> Lanes {
+    let (d, q, el) = (
+        tb::A64Op::Vec(e, false),
+        tb::A64Op::Vec(e, true),
+        VecElem(e),
+    );
+    let g = if e == 3 { X } else { W };
+    let narrow = e < 3;
+    Lanes {
+        dup_scalar: tb::form("dup", &[Fpr(e), el]),
+        dup_elem: [
+            if narrow {
+                Some(tb::form("dup", &[d, el]))
+            } else {
+                None
+            },
+            Some(tb::form("dup", &[q, el])),
+        ],
+        dup_gen: [
+            if narrow {
+                Some(tb::form("dup", &[d, g]))
+            } else {
+                None
+            },
+            Some(tb::form("dup", &[q, g])),
+        ],
+        ins_gen: tb::form("ins", &[el, g]),
+        ins_elem: tb::form("ins", &[el, el]),
+        umov: tb::form("umov", &[g, el]),
+        smov: if narrow {
+            Some(tb::form("smov", &[X, el]))
+        } else {
+            None
+        },
+        ld1: tb::form("ld1", &[VecLane(1, e), Mem]),
+        st1: tb::form("st1", &[VecLane(1, e), Mem]),
+    }
+}
+
+/// The lane-transfer forms of `esize`-byte elements, and the size's log2.
+fn lanes_of(esize: u32) -> (&'static Lanes, u8) {
+    let e = lane_log2(esize);
+    (&LANES[usize::from(e)], e)
+}
+
+/// `vN.T` of element size log2 `size`, 128-bit when `q`.
+fn op_vec(num: u8, size: u8, q: bool) -> Opnd {
+    Opnd::VecReg { num, size, q }
+}
+
+/// `vN.T[index]` of element size log2 `size`.
+fn elem_op(num: u8, size: u8, index: u32) -> Opnd {
+    Opnd::VecElem {
+        num,
+        size,
+        index: index as u8,
+    }
+}
+
 pub(crate) fn enc_dup_elem_scalar(vd: u8, vn: u8, esize: u32, index: u32) -> Insn {
     debug_assert!(vd < 32 && vn < 32);
     debug_assert!(esize.is_power_of_two() && esize <= 8);
     debug_assert!(index * esize < 16);
-    let imm5 = (index << (esize.trailing_zeros() + 1)) | esize;
+    let (l, e) = lanes_of(esize);
+    let f = l.dup_scalar;
     insn!(
-        0x5E00_0400 | (imm5 << 16) | ((vn as u32) << 5) | (vd as u32),
+        tb::place(f, &[op_reg(f, 0, vd), elem_op(vn, e, index)]),
         "dup",
         [
             t::fp(vd, lane_log2(esize)),
@@ -2090,7 +2189,13 @@ pub(crate) fn enc_str_bh_imm(width: u32, vt: u8, rn: Reg, imm: u32) -> Insn {
 pub(crate) fn enc_uxtl(vd: u8, vn: u8, elem: u32) -> Insn {
     debug_assert!(matches!(elem, 1 | 2) && vd < 32 && vn < 32);
     insn!(
-        0x2F00_A400 | (elem << 19) | (u32::from(vn) << 5) | u32::from(vd),
+        {
+            let (f, e) = (
+                const { tb::form("uxtl", &[Vt(true), Vt(false)]) },
+                lane_log2(elem),
+            );
+            tb::place(f, &[op_vec(vd, e + 1, true), op_vec(vn, e, false)])
+        },
         "uxtl",
         [
             t::v(vd, lane_log2(elem) + 1, true),
@@ -2104,7 +2209,13 @@ pub(crate) fn enc_uxtl(vd: u8, vn: u8, elem: u32) -> Insn {
 pub(crate) fn enc_xtn(vd: u8, vn: u8, elem: u32) -> Insn {
     debug_assert!(matches!(elem, 1 | 2) && vd < 32 && vn < 32);
     insn!(
-        0x0E21_2800 | ((elem - 1) << 22) | (u32::from(vn) << 5) | u32::from(vd),
+        {
+            let (f, e) = (
+                const { tb::form("xtn", &[Vt(false), Vt(true)]) },
+                lane_log2(elem),
+            );
+            tb::place(f, &[op_vec(vd, e, false), op_vec(vn, e + 1, true)])
+        },
         "xtn",
         [
             t::v(vd, lane_log2(elem), false),
@@ -2129,6 +2240,36 @@ pub(crate) fn enc_str_q_imm(qt: u8, rn: Reg, imm: u32) -> Insn {
 /// The AdvSIMD three-same instruction for the element-wise `op` over
 /// 128-bit vectors of `lane` elements: `vd = vn op vm`. `None` for an
 /// operation with no single instruction ([`VecLane::binop_in_one_instruction`](crate::c5::ir::VecLane::binop_in_one_instruction)).
+/// The integer vector `add`, `sub`, `mul`, `and`, `orr` and `eor`, 64-bit
+/// then 128-bit.
+const INT_VEC: [[&Form; 2]; 6] = [
+    vec3("add", Vt(false), Vt(true)),
+    vec3("sub", Vt(false), Vt(true)),
+    vec3("mul", Vt(false), Vt(true)),
+    vec3("and", tb::A64Op::Vec(0, false), tb::A64Op::Vec(0, true)),
+    vec3("orr", tb::A64Op::Vec(0, false), tb::A64Op::Vec(0, true)),
+    vec3("eor", tb::A64Op::Vec(0, false), tb::A64Op::Vec(0, true)),
+];
+/// `fadd`, `fsub`, `fmul` and `fdiv` over `2s`, `4s` and `2d`.
+const FLOAT_VEC: [[&Form; 3]; 4] = [fvec3("fadd"), fvec3("fsub"), fvec3("fmul"), fvec3("fdiv")];
+
+const fn vec3(m: &str, d: tb::A64Op, q: tb::A64Op) -> [&'static Form; 2] {
+    [tb::form(m, &[d, d, d]), tb::form(m, &[q, q, q])]
+}
+
+const fn fvec3(m: &str) -> [&'static Form; 3] {
+    let (s2, s4, d2) = (
+        tb::A64Op::Vec(2, false),
+        tb::A64Op::Vec(2, true),
+        tb::A64Op::Vec(3, true),
+    );
+    [
+        tb::form(m, &[s2, s2, s2]),
+        tb::form(m, &[s4, s4, s4]),
+        tb::form(m, &[d2, d2, d2]),
+    ]
+}
+
 pub(crate) fn enc_vec_binop(
     op: crate::c5::ir::BinOp,
     lane: crate::c5::ir::VecLane,
@@ -2138,48 +2279,47 @@ pub(crate) fn enc_vec_binop(
     q: bool,
 ) -> Option<Insn> {
     use crate::c5::ir::{BinOp, VecLane};
-    let size: u32 = match lane {
+    let size: u8 = match lane {
         VecLane::I8 | VecLane::F32 => 0,
         VecLane::I16 | VecLane::F64 => 1,
         VecLane::I32 => 2,
         VecLane::I64 => 3,
     };
-    let base = match (op, lane.is_float()) {
-        (BinOp::Add, false) => 0x4E20_8400 | size << 22,
-        (BinOp::Sub, false) => 0x6E20_8400 | size << 22,
-        (BinOp::Mul, false) if size < 3 => 0x4E20_9C00 | size << 22,
-        (BinOp::And, false) => 0x4E20_1C00,
-        (BinOp::Or, false) => 0x4EA0_1C00,
-        (BinOp::Xor, false) => 0x6E20_1C00,
-        (BinOp::Fadd, true) => 0x4E20_D400 | size << 22,
-        (BinOp::Fsub, true) => 0x4EA0_D400 | size << 22,
-        (BinOp::Fmul, true) => 0x6E20_DC00 | size << 22,
-        (BinOp::Fdiv, true) => 0x6E20_FC00 | size << 22,
+    let q_ix = usize::from(q);
+    // The bitwise operations read the register as bytes.
+    let (f, lane) = match (op, lane) {
+        (BinOp::Add, _) if !lane.is_float() => (INT_VEC[0][q_ix], size),
+        (BinOp::Sub, _) if !lane.is_float() => (INT_VEC[1][q_ix], size),
+        (BinOp::Mul, _) if !lane.is_float() && size < 3 => (INT_VEC[2][q_ix], size),
+        (BinOp::And, _) if !lane.is_float() => (INT_VEC[3][q_ix], 0),
+        (BinOp::Or, _) if !lane.is_float() => (INT_VEC[4][q_ix], 0),
+        (BinOp::Xor, _) if !lane.is_float() => (INT_VEC[5][q_ix], 0),
+        (BinOp::Fadd | BinOp::Fsub | BinOp::Fmul | BinOp::Fdiv, VecLane::F32 | VecLane::F64) => {
+            let k = match op {
+                BinOp::Fadd => 0,
+                BinOp::Fsub => 1,
+                BinOp::Fmul => 2,
+                _ => 3,
+            };
+            // A one-lane double vector is a scalar; the 64-bit form has no `.1d`.
+            match (lane, q) {
+                (VecLane::F32, _) => (FLOAT_VEC[k][q_ix], 2),
+                (_, true) => (FLOAT_VEC[k][2], 3),
+                _ => return None,
+            }
+        }
         _ => return None,
     };
-    let mnem = match op {
-        BinOp::Add => "add",
-        BinOp::Sub => "sub",
-        BinOp::Mul => "mul",
-        BinOp::And => "and",
-        BinOp::Or => "orr",
-        BinOp::Xor => "eor",
-        BinOp::Fadd => "fadd",
-        BinOp::Fsub => "fsub",
-        BinOp::Fmul => "fmul",
-        _ => "fdiv",
-    };
-    // The bitwise operations read the register as bytes.
-    let lane = match (op, lane) {
-        (BinOp::And | BinOp::Or | BinOp::Xor, _) => 0,
-        (_, VecLane::F32) => 2,
-        (_, VecLane::F64) => 3,
-        _ => size as u8,
-    };
     let (vm, vn, vd) = (vm as u8 & 31, vn & 31, vd & 31);
-    // Q (bit 30) selects the 128-bit form.
-    let base = if q { base } else { base & !0x4000_0000 };
-    let word = base | u32::from(vm) << 16 | u32::from(vn) << 5 | u32::from(vd);
+    let word = tb::place(
+        f,
+        &[
+            op_vec(vd, lane, q),
+            op_vec(vn, lane, q),
+            op_vec(vm, lane, q),
+        ],
+    );
+    let mnem = f.mnemonic;
     Some(insn!(
         word,
         mnem,
@@ -2190,7 +2330,14 @@ pub(crate) fn enc_vec_binop(
 pub(crate) fn enc_mov_v16b(vd: u8, vn: u8) -> Insn {
     debug_assert!(vd < 32 && vn < 32);
     insn!(
-        0x4EA0_1C00 | ((vn as u32) << 16) | ((vn as u32) << 5) | vd as u32,
+        tb::place(
+            INT_VEC[4][1],
+            &[
+                op_vec(vd, 0, true),
+                op_vec(vn, 0, true),
+                op_vec(vn, 0, true)
+            ]
+        ),
         "orr",
         [t::v(vd, 0, true), t::v(vn, 0, true), t::v(vn, 0, true)]
     )

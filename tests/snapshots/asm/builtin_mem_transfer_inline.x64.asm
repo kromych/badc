@@ -127,7 +127,6 @@ Disassembly of section .text:
                	leaq	0x3(%rax), %rsi
                	movb	%sil, 0x3(%rcx,%rax)
                	addq	$0x4, %rax
-               	nopl	(%rax)
                	cmpl	$0x18, %eax
                	jl	<addr>
                	leaq	<rip>, %rsi # <addr>
@@ -278,6 +277,7 @@ Disassembly of section .text:
                	movzbq	0x220(%rsp,%rax), %rdx
                	leaq	(%rax,%rax,2), %rcx
                	andq	$0xff, %rcx
+               	nopl	(%rax)
                	cmpl	%ecx, %edx
                	jne	<addr>
                	incq	%rax
@@ -291,7 +291,6 @@ Disassembly of section .text:
                	cmpb	$0x0, 0x220(%rsp,%rax)
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x18, %eax
                	jb	<addr>
                	movzbq	0x238(%rsp), %rax

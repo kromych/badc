@@ -56,7 +56,7 @@ Disassembly of section .text:
                	cmpq	%rcx, %rax
                	jne	<addr>
                	incq	%rbx
-               	nop
+               	nopl	(%rax,%rax)
                	cmpl	$0x5, %ebx
                	jb	<addr>
                	movl	$0x3d, %edi

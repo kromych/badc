@@ -595,6 +595,7 @@ Disassembly of section .text:
                	xorl	%esi, %esi
                	cmpl	$0x4, %eax
                	cmovgeq	%rsi, %rcx
+               	nopl	(%rax)
                	cmpl	%ecx, %edx
                	jne	<addr>
                	incq	%rax
@@ -899,7 +900,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	jmp	<addr>
                	incq	%rax
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$0x8, %eax
                	jge	<addr>
                	leaq	(%rsp), %rcx

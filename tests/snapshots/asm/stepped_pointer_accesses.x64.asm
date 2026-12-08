@@ -582,7 +582,6 @@ Disassembly of section .text:
                	movl	$0x1f, %ecx
                	subq	%rax, %rcx
                	movsbq	0x58(%rsp,%rcx), %rcx
-               	nop
                	cmpl	%ecx, %edx
                	jne	<addr>
                	incq	%rax

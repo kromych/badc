@@ -3512,21 +3512,19 @@ Disassembly of section .text:
                	cvtss2sd	%xmm2, %xmm2
                	vfmsub213sd	<rip>, %xmm2, %xmm0 # xmm0 = (xmm2 * xmm0) - mem
                                                 # <addr>
-               	nopw	%cs:(%rax,%rax)
-               	nop
                	comisd	<rip>, %xmm3 # <addr>
                	ja	<addr>
                	movsd	<rip>, %xmm2 # <addr>
+               	nop
                	comisd	%xmm3, %xmm2
                	ja	<addr>
-               	nopl	(%rax,%rax)
                	comisd	<rip>, %xmm0 # <addr>
                	ja	<addr>
                	movsd	<rip>, %xmm2 # <addr>
+               	nopl	(%rax,%rax)
                	comisd	%xmm0, %xmm2
                	ja	<addr>
                	incq	%rcx
-               	nopl	(%rax,%rax)
                	cmpl	$0xc8, %ecx
                	jl	<addr>
                	xorl	%eax, %eax

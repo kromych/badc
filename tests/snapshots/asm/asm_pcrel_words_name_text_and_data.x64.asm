@@ -115,21 +115,15 @@ Disassembly of section .text:
                	jmp	<addr>
                	xorl	%eax, %eax
                	jmp	<addr>
-               	addb	%al, (%rax)
-               	addb	%al, (%rax)
-               	addb	%al, (%rax)
-               	addb	%ch, -0xf000002(%rax)
 
 <text_tbl>:
-               	testb	$-0x2, %al
-               	<unknown>
-               	lock
-               	subl	%eax, (%rax)
+               	movl	$0xfffffe, %eax         # imm = 0xFFFFFE
+               	subb	(%rax), %al
                	addb	%dl, (%rax)
                	addb	%al, (%rax)
                	addb	%al, (%rax)
                	addb	%al, (%rax)
-               	addb	%ah, %ah
+               	addb	%dh, %ah
                	subl	%eax, (%rax)
                	addb	%al, (%rax)
                	addb	%al, (%rax)

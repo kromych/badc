@@ -1657,7 +1657,6 @@ Disassembly of section .text:
                	testq	%rbx, %rbx
                	je	<addr>
                	xorl	%r13d, %r13d
-               	nopw	(%rax,%rax)
                	cmpq	$0xa, %rbx
                	jb	<addr>
                	movq	%rbx, %rax
@@ -1681,13 +1680,12 @@ Disassembly of section .text:
                	xorq	%r15, %rax
                	xorq	%r13, %rdx
                	orq	%rdx, %rax
-               	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
                	movl	$0xa, %ecx
                	testq	%rbx, %rbx
                	je	<addr>
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	cmpq	$0xa, %rbx
                	jb	<addr>
                	movq	%rbx, %rax

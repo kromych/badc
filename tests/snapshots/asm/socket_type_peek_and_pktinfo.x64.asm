@@ -223,9 +223,9 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rax, %rcx
                	movq	0x8(%rsp), %rdx
-               	nopl	(%rax,%rax)
                	testq	%rcx, %rcx
                	je	<addr>
+               	nop
                	cmpl	$0x0, 0x8(%rcx)
                	jne	<addr>
                	movl	0xc(%rcx), %eax
@@ -250,6 +250,7 @@ Disassembly of section .text:
                	sete	%al
                	movzbq	%al, %rax
                	xorl	%edx, %edx
+               	nopl	(%rax)
                	testq	%rax, %rax
                	je	<addr>
                	movl	0x78(%rsp), %eax

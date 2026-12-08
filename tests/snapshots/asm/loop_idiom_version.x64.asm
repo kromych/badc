@@ -76,7 +76,6 @@ Disassembly of section .text:
                	subq	$0x3, %rdx
                	cmpl	$0x2, %edx
                	ja	<addr>
-               	nopl	(%rax,%rax)
                	jmp	<addr>
 
 <main>:

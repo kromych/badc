@@ -1612,7 +1612,11 @@ impl FnEmit<'_, '_> {
             w.now.resize(first + 1, 0);
         }
         w.now[first] = len.min(usize::from(u8::MAX)) as u8;
-        w.starts.push((start, if len < 32 { len } else { 0 }));
+        // Room for the padding the group takes in the next pass, which only
+        // a block that pads its jumps gives it.
+        if w.here && len < 32 {
+            w.starts.push((start, len));
+        }
     }
 
     /// Reach where an edge to `t` lands from the end of `block_idx`:

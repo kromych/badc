@@ -388,13 +388,14 @@ Disassembly of section .text:
                	movq	%rcx, %rdi
                	movl	$0x5, %esi
                	movl	$0x7, %edx
+               	nop
                	callq	<addr>
                	movq	(%rsp), %rcx
                	movl	$0x7, %edx
                	movl	$0x5, %esi
                	testq	%rcx, %rcx
                	cmoveq	%rsi, %rdx
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	cmpq	%rdx, %rax
                	jne	<addr>
                	incq	%rcx

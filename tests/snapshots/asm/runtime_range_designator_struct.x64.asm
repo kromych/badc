@@ -110,14 +110,12 @@ Disassembly of section .text:
                	shlq	$0x4, %rdx
                	addq	%rdx, %rcx
                	movl	(%rcx), %edx
-               	nop
                	cmpl	$0xd, %edx
                	jne	<addr>
                	movq	0x8(%rcx), %rcx
                	cmpq	$0x9, %rcx
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x3, %eax
                	jl	<addr>
                	movl	0x40(%rsp), %eax
@@ -169,10 +167,10 @@ Disassembly of section .text:
                	cmpl	$0xd, %esi
                	jne	<addr>
                	movq	0x8(%rcx), %rcx
-               	nop
                	cmpq	$0x9, %rcx
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax)
                	cmpl	$0x3, %eax
                	jle	<addr>
                	movl	0x40(%rsp), %eax

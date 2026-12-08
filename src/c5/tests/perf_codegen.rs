@@ -10012,6 +10012,49 @@ unsigned long mix(struct big *d, const struct big *s, unsigned long *w, double x
     }
 }
 
+/// Under `-O`'s default only a loop's jumps pad, and only a group that may
+/// pad keeps room for it: a function with no loop and no call to itself
+/// takes the jump forms it takes with padding off.
+#[test]
+fn x64_jumps_that_never_pad_reserve_no_room() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    let mut src = String::from("int g0, g1, g2, g3;\nint f(int a, int b) {\n    if (a) {\n");
+    for k in 1..=8 {
+        src += &format!(
+            "        if (b > {k}) g{} += {}; else g{} -= {};\n",
+            (k % 2) * 2,
+            2 * k + 1,
+            (k % 2) * 2 + 1,
+            2 * k
+        );
+    }
+    src += "    }\n    return g0 + g3;\n}\n";
+    let program = Compiler::with_options(
+        src,
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let code = |on: Option<bool>| {
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            branches_within_32b: on,
+            ..NativeOptions::new().with_optimize()
+        };
+        let obj = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+            usize::MAX,
+            usize::MAX,
+            || emit_native_with_options(&program, Target::LinuxX64, opts),
+        )
+        .expect("emit");
+        function_bytes(&obj, "f")
+    };
+    assert_eq!(code(None), code(Some(false)));
+}
+
 /// Under `-O` a call inside a loop, and every call, return and jump of a
 /// function that calls itself, its entry's test included, keeps off 32-byte
 /// boundaries as a loop's jumps do, at every entry shift, and so they do

@@ -186,6 +186,31 @@ fn g(f: &Form, r: Reg) -> Opnd {
     }
 }
 
+/// Register `n` as operand slot `k` of `f` takes it.
+fn op_reg(f: &Form, k: usize, n: u8) -> Opnd {
+    match f.ops[k] {
+        Fpr(4) => Opnd::QReg(n),
+        Fpr(s @ (2 | 3)) => Opnd::VReg {
+            num: n,
+            is_d: s == 3,
+        },
+        Fpr(size) => Opnd::VScalar { num: n, size },
+        op => Opnd::Reg {
+            num: n,
+            is64: op != W,
+            sp: false,
+        },
+    }
+}
+
+/// `f` with register `regs[k]` in each operand slot `k`.
+fn regs<const N: usize>(f: &Form, regs: [u8; N]) -> u32 {
+    tb::place(
+        f,
+        &core::array::from_fn::<_, N, _>(|k| op_reg(f, k, regs[k])),
+    )
+}
+
 /// Form `f` over general registers `rd`, `rn` and `rm`.
 fn rrr(f: &Form, rd: Reg, rn: Reg, rm: Reg) -> u32 {
     tb::place(f, &[g(f, rd), g(f, rn), g(f, rm)])
@@ -771,16 +796,6 @@ fn index(rn: Reg, rm: Reg, ext: IndexExt, shift: Option<u8>) -> Op {
     t::mem_reg(rn, rm, index_option(ext) as u8, shift)
 }
 
-/// The fused multiply-add of `(+/-)(n * m) (+/-) a`.
-fn fma_name(neg_product: bool, neg_addend: bool) -> &'static str {
-    match (neg_product, neg_addend) {
-        (false, false) => "fmadd",
-        (true, false) => "fmsub",
-        (true, true) => "fnmadd",
-        (false, true) => "fnmsub",
-    }
-}
-
 /// The shift a shifted-register operand applies (bits `[23:22]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegShift {
@@ -1350,7 +1365,7 @@ pub(crate) fn enc_ror_imm_w(rd: Reg, rn: Reg, shift: u8) -> Insn {
 pub(crate) fn enc_fmov_x_to_d(dd: u8, xn: Reg) -> Insn {
     debug_assert!(dd < 32);
     insn!(
-        0x9E67_0000 | ((xn.0 as u32) << 5) | (dd as u32),
+        regs(const { tb::form("fmov", &[Fpr(3), X]) }, [dd, xn.0]),
         "fmov",
         [t::d(dd), t::x(xn)]
     )
@@ -1360,7 +1375,7 @@ pub(crate) fn enc_fmov_x_to_d(dd: u8, xn: Reg) -> Insn {
 pub(crate) fn enc_fmov_d_to_x(rd: Reg, dn: u8) -> Insn {
     debug_assert!(dn < 32);
     insn!(
-        0x9E66_0000 | ((dn as u32) << 5) | (rd.0 as u32),
+        regs(const { tb::form("fmov", &[X, Fpr(3)]) }, [rd.0, dn]),
         "fmov",
         [t::x(rd), t::d(dn)]
     )
@@ -1370,7 +1385,11 @@ pub(crate) fn enc_fmov_d_to_x(rd: Reg, dn: u8) -> Insn {
 /// move a `double` value into the allocator's chosen d-register
 /// when the producer wrote a different one.
 pub(crate) fn enc_fmov_d_d(dd: u8, dn: u8) -> Insn {
-    insn!(enc_fp1(0x1E60_4000, dd, dn), "fmov", [t::d(dd), t::d(dn)])
+    insn!(
+        regs(const { tb::form("fmov", &[Fpr(3), Fpr(3)]) }, [dd, dn]),
+        "fmov",
+        [t::d(dd), t::d(dn)]
+    )
 }
 
 /// VFPExpandImm: the pattern `FMOV <Dd>|<Sd>, #imm8` writes, zero-extended.
@@ -1389,9 +1408,12 @@ pub(crate) fn fp_imm8(bits: u64, single: bool) -> Option<u8> {
 /// `FMOV <Dd>, #imm` / `FMOV <Sd>, #imm` -- the pattern [`vfp_expand_imm`] names.
 pub(crate) fn enc_fmov_imm(dd: u8, imm8: u8, single: bool) -> Insn {
     debug_assert!(dd < 32);
-    let base = if single { 0x1E20_1000 } else { 0x1E60_1000 };
+    let f = match single {
+        true => const { tb::form("fmov", &[Fpr(2), FImm8]) },
+        false => const { tb::form("fmov", &[Fpr(3), FImm8]) },
+    };
     insn!(
-        base | ((imm8 as u32) << 13) | (dd as u32),
+        tb::place(f, &[op_reg(f, 0, dd), Opnd::FpImm(imm8)]),
         "fmov",
         [t::sd(dd, single), t::fp_imm(imm8)]
     )
@@ -1401,7 +1423,10 @@ pub(crate) fn enc_fmov_imm(dd: u8, imm8: u8, single: bool) -> Insn {
 pub(crate) fn enc_movi_d_zero(dd: u8) -> Insn {
     debug_assert!(dd < 32);
     insn!(
-        0x2F00_E400 | (dd as u32),
+        {
+            let f = const { tb::form("movi", &[Fpr(3), Imm, OptModShift]) };
+            tb::place(f, &[op_reg(f, 0, dd), Opnd::Imm(0)])
+        },
         "movi",
         [t::d(dd), t::lit("#0000000000000000")]
     )
@@ -1428,23 +1453,13 @@ pub(crate) fn load_fp_imm(code: &mut CodeBuf, dd: u8, bits: u64, single: bool, s
     }
 }
 
-/// FP data-processing (2 source) word: `base | Rm<<16 | Rn<<5 | Rd`, V-register
-/// operands. The ptype/opcode bits are part of `base`.
-fn enc_fp2(base: u32, dd: u8, dn: u8, dm: u8) -> u32 {
-    debug_assert!(dd < 32 && dn < 32 && dm < 32);
-    base | ((dm as u32) << 16) | ((dn as u32) << 5) | (dd as u32)
-}
-
-/// FP data-processing (1 source) word: `base | Rn<<5 | Rd`, V-register operands.
-fn enc_fp1(base: u32, d: u8, n: u8) -> u32 {
-    debug_assert!(d < 32 && n < 32);
-    base | ((n as u32) << 5) | (d as u32)
-}
-
 /// `FADD <Dd>, <Dn>, <Dm>` -- double-precision add. `Dd = Dn + Dm`.
 pub(crate) fn enc_fadd_d(dd: u8, dn: u8, dm: u8) -> Insn {
     insn!(
-        enc_fp2(0x1E60_2800, dd, dn, dm),
+        regs(
+            const { tb::form("fadd", &[Fpr(3), Fpr(3), Fpr(3)]) },
+            [dd, dn, dm]
+        ),
         "fadd",
         [t::d(dd), t::d(dn), t::d(dm)]
     )
@@ -1453,7 +1468,10 @@ pub(crate) fn enc_fadd_d(dd: u8, dn: u8, dm: u8) -> Insn {
 /// `FSUB <Dd>, <Dn>, <Dm>`. `Dd = Dn - Dm`.
 pub(crate) fn enc_fsub_d(dd: u8, dn: u8, dm: u8) -> Insn {
     insn!(
-        enc_fp2(0x1E60_3800, dd, dn, dm),
+        regs(
+            const { tb::form("fsub", &[Fpr(3), Fpr(3), Fpr(3)]) },
+            [dd, dn, dm]
+        ),
         "fsub",
         [t::d(dd), t::d(dn), t::d(dm)]
     )
@@ -1462,7 +1480,10 @@ pub(crate) fn enc_fsub_d(dd: u8, dn: u8, dm: u8) -> Insn {
 /// `FMUL <Dd>, <Dn>, <Dm>`. `Dd = Dn * Dm`.
 pub(crate) fn enc_fmul_d(dd: u8, dn: u8, dm: u8) -> Insn {
     insn!(
-        enc_fp2(0x1E60_0800, dd, dn, dm),
+        regs(
+            const { tb::form("fmul", &[Fpr(3), Fpr(3), Fpr(3)]) },
+            [dd, dn, dm]
+        ),
         "fmul",
         [t::d(dd), t::d(dn), t::d(dm)]
     )
@@ -1471,7 +1492,10 @@ pub(crate) fn enc_fmul_d(dd: u8, dn: u8, dm: u8) -> Insn {
 /// `FDIV <Dd>, <Dn>, <Dm>`. `Dd = Dn / Dm`.
 pub(crate) fn enc_fdiv_d(dd: u8, dn: u8, dm: u8) -> Insn {
     insn!(
-        enc_fp2(0x1E60_1800, dd, dn, dm),
+        regs(
+            const { tb::form("fdiv", &[Fpr(3), Fpr(3), Fpr(3)]) },
+            [dd, dn, dm]
+        ),
         "fdiv",
         [t::d(dd), t::d(dn), t::d(dm)]
     )
@@ -1479,56 +1503,100 @@ pub(crate) fn enc_fdiv_d(dd: u8, dn: u8, dm: u8) -> Insn {
 
 /// `FNEG <Dd>, <Dn>`. `Dd = -Dn`.
 pub(crate) fn enc_fneg_d(dd: u8, dn: u8) -> Insn {
-    insn!(enc_fp1(0x1E61_4000, dd, dn), "fneg", [t::d(dd), t::d(dn)])
+    insn!(
+        regs(const { tb::form("fneg", &[Fpr(3), Fpr(3)]) }, [dd, dn]),
+        "fneg",
+        [t::d(dd), t::d(dn)]
+    )
 }
 
 /// `FSQRT <Dd>, <Dn>` -- scalar double square root. FP data-processing
 /// (1 source), ptype=01, opcode=000011.
 pub(crate) fn enc_fsqrt_d(dd: u8, dn: u8) -> Insn {
-    insn!(enc_fp1(0x1E61_C000, dd, dn), "fsqrt", [t::d(dd), t::d(dn)])
+    insn!(
+        regs(const { tb::form("fsqrt", &[Fpr(3), Fpr(3)]) }, [dd, dn]),
+        "fsqrt",
+        [t::d(dd), t::d(dn)]
+    )
 }
 
 /// `FSQRT <Sd>, <Sn>` -- scalar single square root. ptype=00.
 pub(crate) fn enc_fsqrt_s(sd: u8, sn: u8) -> Insn {
-    insn!(enc_fp1(0x1E21_C000, sd, sn), "fsqrt", [t::s(sd), t::s(sn)])
+    insn!(
+        regs(const { tb::form("fsqrt", &[Fpr(2), Fpr(2)]) }, [sd, sn]),
+        "fsqrt",
+        [t::s(sd), t::s(sn)]
+    )
 }
 
 /// `FABS <Dd>, <Dn>` -- scalar double absolute value. opcode=000001.
 pub(crate) fn enc_fabs_d(dd: u8, dn: u8) -> Insn {
-    insn!(enc_fp1(0x1E60_C000, dd, dn), "fabs", [t::d(dd), t::d(dn)])
+    insn!(
+        regs(const { tb::form("fabs", &[Fpr(3), Fpr(3)]) }, [dd, dn]),
+        "fabs",
+        [t::d(dd), t::d(dn)]
+    )
 }
 
 /// `FABS <Sd>, <Sn>` -- scalar single absolute value.
 pub(crate) fn enc_fabs_s(sd: u8, sn: u8) -> Insn {
-    insn!(enc_fp1(0x1E20_C000, sd, sn), "fabs", [t::s(sd), t::s(sn)])
+    insn!(
+        regs(const { tb::form("fabs", &[Fpr(2), Fpr(2)]) }, [sd, sn]),
+        "fabs",
+        [t::s(sd), t::s(sn)]
+    )
 }
 
 /// `FRINTM <Dd>, <Dn>` -- round to integral toward -inf (floor).
 /// FP-1-source opcode 001010.
 pub(crate) fn enc_frintm_d(dd: u8, dn: u8) -> Insn {
-    insn!(enc_fp1(0x1E65_4000, dd, dn), "frintm", [t::d(dd), t::d(dn)])
+    insn!(
+        regs(const { tb::form("frintm", &[Fpr(3), Fpr(3)]) }, [dd, dn]),
+        "frintm",
+        [t::d(dd), t::d(dn)]
+    )
 }
 /// `FRINTM <Sd>, <Sn>`.
 pub(crate) fn enc_frintm_s(sd: u8, sn: u8) -> Insn {
-    insn!(enc_fp1(0x1E25_4000, sd, sn), "frintm", [t::s(sd), t::s(sn)])
+    insn!(
+        regs(const { tb::form("frintm", &[Fpr(2), Fpr(2)]) }, [sd, sn]),
+        "frintm",
+        [t::s(sd), t::s(sn)]
+    )
 }
 /// `FRINTP <Dd>, <Dn>` -- round to integral toward +inf (ceil).
 /// FP-1-source opcode 001001.
 pub(crate) fn enc_frintp_d(dd: u8, dn: u8) -> Insn {
-    insn!(enc_fp1(0x1E64_C000, dd, dn), "frintp", [t::d(dd), t::d(dn)])
+    insn!(
+        regs(const { tb::form("frintp", &[Fpr(3), Fpr(3)]) }, [dd, dn]),
+        "frintp",
+        [t::d(dd), t::d(dn)]
+    )
 }
 /// `FRINTP <Sd>, <Sn>`.
 pub(crate) fn enc_frintp_s(sd: u8, sn: u8) -> Insn {
-    insn!(enc_fp1(0x1E24_C000, sd, sn), "frintp", [t::s(sd), t::s(sn)])
+    insn!(
+        regs(const { tb::form("frintp", &[Fpr(2), Fpr(2)]) }, [sd, sn]),
+        "frintp",
+        [t::s(sd), t::s(sn)]
+    )
 }
 /// `FRINTZ <Dd>, <Dn>` -- round to integral toward zero (trunc).
 /// FP-1-source opcode 001011.
 pub(crate) fn enc_frintz_d(dd: u8, dn: u8) -> Insn {
-    insn!(enc_fp1(0x1E65_C000, dd, dn), "frintz", [t::d(dd), t::d(dn)])
+    insn!(
+        regs(const { tb::form("frintz", &[Fpr(3), Fpr(3)]) }, [dd, dn]),
+        "frintz",
+        [t::d(dd), t::d(dn)]
+    )
 }
 /// `FRINTZ <Sd>, <Sn>`.
 pub(crate) fn enc_frintz_s(sd: u8, sn: u8) -> Insn {
-    insn!(enc_fp1(0x1E25_C000, sd, sn), "frintz", [t::s(sd), t::s(sn)])
+    insn!(
+        regs(const { tb::form("frintz", &[Fpr(2), Fpr(2)]) }, [sd, sn]),
+        "frintz",
+        [t::s(sd), t::s(sn)]
+    )
 }
 
 /// `FCMP <Dn>, <Dm>` -- set NZCV per the IEEE comparison of `Dn`
@@ -1539,7 +1607,7 @@ pub(crate) fn enc_frintz_s(sd: u8, sn: u8) -> Insn {
 pub(crate) fn enc_fcmp_d(dn: u8, dm: u8) -> Insn {
     debug_assert!(dn < 32 && dm < 32);
     insn!(
-        0x1E60_2000 | ((dm as u32) << 16) | ((dn as u32) << 5),
+        regs(const { tb::form("fcmp", &[Fpr(3), Fpr(3)]) }, [dn, dm]),
         "fcmp",
         [t::d(dn), t::d(dm)]
     )
@@ -1551,15 +1619,18 @@ pub(crate) fn enc_fcmp_d(dn: u8, dm: u8) -> Insn {
 /// into an FP register before single-precision arithmetic.
 /// `FCMPE <Sn|Dn>, <Sm|Dm>`: [`enc_fcmp_d`] that signals on a quiet NaN.
 pub(crate) fn enc_fcmpe(dn: u8, dm: u8, single: bool) -> Insn {
-    let base = if single { 0x1E20_2010 } else { 0x1E60_2010 };
-    let word = base | ((dm as u32) << 16) | ((dn as u32) << 5);
+    let f = match single {
+        true => const { tb::form("fcmpe", &[Fpr(2), Fpr(2)]) },
+        false => const { tb::form("fcmpe", &[Fpr(3), Fpr(3)]) },
+    };
+    let word = regs(f, [dn, dm]);
     insn!(word, "fcmpe", [t::sd(dn, single), t::sd(dm, single)])
 }
 
 pub(crate) fn enc_fmov_w_to_s(sd: u8, wn: Reg) -> Insn {
     debug_assert!(sd < 32);
     insn!(
-        0x1E27_0000 | ((wn.0 as u32) << 5) | (sd as u32),
+        regs(const { tb::form("fmov", &[Fpr(2), W]) }, [sd, wn.0]),
         "fmov",
         [t::s(sd), t::w(wn)]
     )
@@ -1570,7 +1641,7 @@ pub(crate) fn enc_fmov_w_to_s(sd: u8, wn: Reg) -> Insn {
 pub(crate) fn enc_fmov_s_to_w(rd: Reg, sn: u8) -> Insn {
     debug_assert!(sn < 32);
     insn!(
-        0x1E26_0000 | ((sn as u32) << 5) | (rd.0 as u32),
+        regs(const { tb::form("fmov", &[W, Fpr(2)]) }, [rd.0, sn]),
         "fmov",
         [t::w(rd), t::s(sn)]
     )
@@ -1738,14 +1809,21 @@ pub(crate) fn enc_dup_elem_scalar(vd: u8, vn: u8, esize: u32, index: u32) -> Ins
 /// move an `float` value into the allocator's chosen register when
 /// the producer wrote a different one.
 pub(crate) fn enc_fmov_s_s(sd: u8, sn: u8) -> Insn {
-    insn!(enc_fp1(0x1E20_4000, sd, sn), "fmov", [t::s(sd), t::s(sn)])
+    insn!(
+        regs(const { tb::form("fmov", &[Fpr(2), Fpr(2)]) }, [sd, sn]),
+        "fmov",
+        [t::s(sd), t::s(sn)]
+    )
 }
 
 /// `FADD <Sd>, <Sn>, <Sm>` -- single-precision add. `Sd = Sn + Sm`
 /// (C99 6.3.1.8: `float op float` has type `float`).
 pub(crate) fn enc_fadd_s(sd: u8, sn: u8, sm: u8) -> Insn {
     insn!(
-        enc_fp2(0x1E20_2800, sd, sn, sm),
+        regs(
+            const { tb::form("fadd", &[Fpr(2), Fpr(2), Fpr(2)]) },
+            [sd, sn, sm]
+        ),
         "fadd",
         [t::s(sd), t::s(sn), t::s(sm)]
     )
@@ -1754,7 +1832,10 @@ pub(crate) fn enc_fadd_s(sd: u8, sn: u8, sm: u8) -> Insn {
 /// `FSUB <Sd>, <Sn>, <Sm>`. `Sd = Sn - Sm`.
 pub(crate) fn enc_fsub_s(sd: u8, sn: u8, sm: u8) -> Insn {
     insn!(
-        enc_fp2(0x1E20_3800, sd, sn, sm),
+        regs(
+            const { tb::form("fsub", &[Fpr(2), Fpr(2), Fpr(2)]) },
+            [sd, sn, sm]
+        ),
         "fsub",
         [t::s(sd), t::s(sn), t::s(sm)]
     )
@@ -1763,7 +1844,10 @@ pub(crate) fn enc_fsub_s(sd: u8, sn: u8, sm: u8) -> Insn {
 /// `FMUL <Sd>, <Sn>, <Sm>`. `Sd = Sn * Sm`.
 pub(crate) fn enc_fmul_s(sd: u8, sn: u8, sm: u8) -> Insn {
     insn!(
-        enc_fp2(0x1E20_0800, sd, sn, sm),
+        regs(
+            const { tb::form("fmul", &[Fpr(2), Fpr(2), Fpr(2)]) },
+            [sd, sn, sm]
+        ),
         "fmul",
         [t::s(sd), t::s(sn), t::s(sm)]
     )
@@ -1772,7 +1856,10 @@ pub(crate) fn enc_fmul_s(sd: u8, sn: u8, sm: u8) -> Insn {
 /// `FDIV <Sd>, <Sn>, <Sm>`. `Sd = Sn / Sm`.
 pub(crate) fn enc_fdiv_s(sd: u8, sn: u8, sm: u8) -> Insn {
     insn!(
-        enc_fp2(0x1E20_1800, sd, sn, sm),
+        regs(
+            const { tb::form("fdiv", &[Fpr(2), Fpr(2), Fpr(2)]) },
+            [sd, sn, sm]
+        ),
         "fdiv",
         [t::s(sd), t::s(sn), t::s(sm)]
     )
@@ -1780,7 +1867,11 @@ pub(crate) fn enc_fdiv_s(sd: u8, sn: u8, sm: u8) -> Insn {
 
 /// `FNEG <Sd>, <Sn>`. `Sd = -Sn`.
 pub(crate) fn enc_fneg_s(sd: u8, sn: u8) -> Insn {
-    insn!(enc_fp1(0x1E21_4000, sd, sn), "fneg", [t::s(sd), t::s(sn)])
+    insn!(
+        regs(const { tb::form("fneg", &[Fpr(2), Fpr(2)]) }, [sd, sn]),
+        "fneg",
+        [t::s(sd), t::s(sn)]
+    )
 }
 
 /// Floating-point fused multiply-add (3 source). `Dd = (neg_product ?
@@ -1789,6 +1880,19 @@ pub(crate) fn enc_fneg_s(sd: u8, sn: u8) -> Insn {
 /// The four sign combinations select FMADD / FNMSUB / FMSUB / FNMADD:
 /// the o0 bit (15) and the negate-product bit (21) encode the variant
 /// per the ARM "Floating-point data-processing (3 source)" group.
+/// The fused multiply-adds `dd = (+/-)(dn * dm) (+/-) da`, single then double.
+const FMA: [[&Form; 2]; 4] = [
+    fma_forms("fmadd"),
+    fma_forms("fmsub"),
+    fma_forms("fnmadd"),
+    fma_forms("fnmsub"),
+];
+
+const fn fma_forms(m: &str) -> [&'static Form; 2] {
+    let (s, d) = (Fpr(2), Fpr(3));
+    [tb::form(m, &[s, s, s, s]), tb::form(m, &[d, d, d, d])]
+}
+
 pub(crate) fn enc_fma(
     dd: u8,
     dn: u8,
@@ -1799,26 +1903,16 @@ pub(crate) fn enc_fma(
     neg_addend: bool,
 ) -> Insn {
     debug_assert!(dd < 32 && dn < 32 && dm < 32 && da < 32);
-    let base: u32 = if is_f32 { 0x1F00_0000 } else { 0x1F40_0000 };
-    // (neg_product, neg_addend) -> (o0 bit15, neg bit21):
-    //   (F,F) FMADD : Da + Dn*Dm
-    //   (F,T) FNMSUB: -Da + Dn*Dm = Dn*Dm - Da
-    //   (T,F) FMSUB : Da - Dn*Dm
-    //   (T,T) FNMADD: -Da - Dn*Dm
-    let (o0, neg): (u32, u32) = match (neg_product, neg_addend) {
-        (false, false) => (0, 0),
-        (false, true) => (1, 1),
-        (true, false) => (1, 0),
-        (true, true) => (0, 1),
+    let i = usize::from(!is_f32);
+    let f = match (neg_product, neg_addend) {
+        (false, false) => FMA[0][i],
+        (true, false) => FMA[1][i],
+        (true, true) => FMA[2][i],
+        (false, true) => FMA[3][i],
     };
     insn!(
-        base | (neg << 21)
-            | ((dm as u32) << 16)
-            | (o0 << 15)
-            | ((da as u32) << 10)
-            | ((dn as u32) << 5)
-            | (dd as u32),
-        fma_name(neg_product, neg_addend),
+        regs(f, [dd, dn, dm, da]),
+        f.mnemonic,
         [
             t::sd(dd, is_f32),
             t::sd(dn, is_f32),
@@ -1833,7 +1927,7 @@ pub(crate) fn enc_fma(
 pub(crate) fn enc_fcmp_s(sn: u8, sm: u8) -> Insn {
     debug_assert!(sn < 32 && sm < 32);
     insn!(
-        0x1E20_2000 | ((sm as u32) << 16) | ((sn as u32) << 5),
+        regs(const { tb::form("fcmp", &[Fpr(2), Fpr(2)]) }, [sn, sm]),
         "fcmp",
         [t::s(sn), t::s(sm)]
     )
@@ -1845,7 +1939,7 @@ pub(crate) fn enc_fcmp_s(sn: u8, sm: u8) -> Insn {
 pub(crate) fn enc_fcvtzs_x_d(rd: Reg, dn: u8) -> Insn {
     debug_assert!(dn < 32);
     insn!(
-        0x9E78_0000 | ((dn as u32) << 5) | (rd.0 as u32),
+        regs(const { tb::form("fcvtzs", &[X, Fpr(3)]) }, [rd.0, dn]),
         "fcvtzs",
         [t::x(rd), t::d(dn)]
     )
@@ -1857,7 +1951,7 @@ pub(crate) fn enc_fcvtzs_x_d(rd: Reg, dn: u8) -> Insn {
 pub(crate) fn enc_fcvtzu_x_d(rd: Reg, dn: u8) -> Insn {
     debug_assert!(dn < 32);
     insn!(
-        0x9E79_0000 | ((dn as u32) << 5) | (rd.0 as u32),
+        regs(const { tb::form("fcvtzu", &[X, Fpr(3)]) }, [rd.0, dn]),
         "fcvtzu",
         [t::x(rd), t::d(dn)]
     )
@@ -1868,7 +1962,7 @@ pub(crate) fn enc_fcvtzu_x_d(rd: Reg, dn: u8) -> Insn {
 pub(crate) fn enc_scvtf_d_x(dd: u8, xn: Reg) -> Insn {
     debug_assert!(dd < 32);
     insn!(
-        0x9E62_0000 | ((xn.0 as u32) << 5) | (dd as u32),
+        regs(const { tb::form("scvtf", &[Fpr(3), X]) }, [dd, xn.0]),
         "scvtf",
         [t::d(dd), t::x(xn)]
     )
@@ -1880,7 +1974,7 @@ pub(crate) fn enc_scvtf_d_x(dd: u8, xn: Reg) -> Insn {
 pub(crate) fn enc_ucvtf_d_x(dd: u8, xn: Reg) -> Insn {
     debug_assert!(dd < 32);
     insn!(
-        0x9E63_0000 | ((xn.0 as u32) << 5) | (dd as u32),
+        regs(const { tb::form("ucvtf", &[Fpr(3), X]) }, [dd, xn.0]),
         "ucvtf",
         [t::d(dd), t::x(xn)]
     )
@@ -1893,7 +1987,7 @@ pub(crate) fn enc_ucvtf_d_x(dd: u8, xn: Reg) -> Insn {
 pub(crate) fn enc_scvtf_s_x(sd: u8, xn: Reg) -> Insn {
     debug_assert!(sd < 32);
     insn!(
-        0x9E22_0000 | ((xn.0 as u32) << 5) | (sd as u32),
+        regs(const { tb::form("scvtf", &[Fpr(2), X]) }, [sd, xn.0]),
         "scvtf",
         [t::s(sd), t::x(xn)]
     )
@@ -1904,7 +1998,7 @@ pub(crate) fn enc_scvtf_s_x(sd: u8, xn: Reg) -> Insn {
 pub(crate) fn enc_ucvtf_s_x(sd: u8, xn: Reg) -> Insn {
     debug_assert!(sd < 32);
     insn!(
-        0x9E23_0000 | ((xn.0 as u32) << 5) | (sd as u32),
+        regs(const { tb::form("ucvtf", &[Fpr(2), X]) }, [sd, xn.0]),
         "ucvtf",
         [t::s(sd), t::x(xn)]
     )
@@ -1917,7 +2011,7 @@ pub(crate) fn enc_ucvtf_s_x(sd: u8, xn: Reg) -> Insn {
 pub(crate) fn enc_fcvtzs_x_s(rd: Reg, sn: u8) -> Insn {
     debug_assert!(sn < 32);
     insn!(
-        0x9E38_0000 | ((sn as u32) << 5) | (rd.0 as u32),
+        regs(const { tb::form("fcvtzs", &[X, Fpr(2)]) }, [rd.0, sn]),
         "fcvtzs",
         [t::x(rd), t::s(sn)]
     )
@@ -1928,7 +2022,7 @@ pub(crate) fn enc_fcvtzs_x_s(rd: Reg, sn: u8) -> Insn {
 pub(crate) fn enc_fcvtzu_x_s(rd: Reg, sn: u8) -> Insn {
     debug_assert!(sn < 32);
     insn!(
-        0x9E39_0000 | ((sn as u32) << 5) | (rd.0 as u32),
+        regs(const { tb::form("fcvtzu", &[X, Fpr(2)]) }, [rd.0, sn]),
         "fcvtzu",
         [t::x(rd), t::s(sn)]
     )
@@ -2149,7 +2243,7 @@ pub(crate) fn enc_cinc(rd: Reg, rn: Reg, cond: Cond) -> Insn {
 pub(crate) fn enc_fcvt_d_s(dd: u8, sn: u8) -> Insn {
     debug_assert!(dd < 32 && sn < 32);
     insn!(
-        0x1E22_C000 | ((sn as u32) << 5) | (dd as u32),
+        regs(const { tb::form("fcvt", &[Fpr(3), Fpr(2)]) }, [dd, sn]),
         "fcvt",
         [t::d(dd), t::s(sn)]
     )
@@ -2162,7 +2256,7 @@ pub(crate) fn enc_fcvt_d_s(dd: u8, sn: u8) -> Insn {
 pub(crate) fn enc_fcvt_s_d(sd: u8, dn: u8) -> Insn {
     debug_assert!(sd < 32 && dn < 32);
     insn!(
-        0x1E62_4000 | ((dn as u32) << 5) | (sd as u32),
+        regs(const { tb::form("fcvt", &[Fpr(2), Fpr(3)]) }, [sd, dn]),
         "fcvt",
         [t::s(sd), t::d(dn)]
     )
@@ -2367,11 +2461,19 @@ pub(crate) fn enc_csel(rd: Reg, rn: Reg, rm: Reg, cond: Cond) -> Insn {
 /// `FCSEL <Dd|Sd>, <Dn|Sn>, <Dm|Sm>, <cond>`: `d = cond ? n : m`.
 pub(crate) fn enc_fcsel(dd: u8, dn: u8, dm: u8, cond: Cond, single: bool) -> Insn {
     insn!(
-        (if single { 0x1E20_0C00u32 } else { 0x1E60_0C00 })
-            | ((dm as u32) << 16)
-            | ((cond as u32) << 12)
-            | ((dn as u32) << 5)
-            | (dd as u32),
+        {
+            let f = match single {
+                true => const { tb::form("fcsel", &[Fpr(2), Fpr(2), Fpr(2), tb::A64Op::Cond]) },
+                false => const { tb::form("fcsel", &[Fpr(3), Fpr(3), Fpr(3), tb::A64Op::Cond]) },
+            };
+            let ops = [
+                op_reg(f, 0, dd),
+                op_reg(f, 1, dn),
+                op_reg(f, 2, dm),
+                Opnd::Cond(cond as u8),
+            ];
+            tb::place(f, &ops)
+        },
         "fcsel",
         [
             t::sd(dd, single),

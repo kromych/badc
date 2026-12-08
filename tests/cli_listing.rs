@@ -1237,7 +1237,26 @@ fn an_aarch64_listing_reassembles_to_the_code_the_object_holds() {
         long ext(long a);\n\
         long keep(long a, long b, long c, long d) { long x = ext(a); long y = ext(b); return x + y + ext(c + x) + ext(d + y) + a + b + c + d; }\n\
         double fext(double);\n\
-        double fkeep(double a, double b) { double x = fext(a); return x + fext(b) + a + b; }\n";
+        double fkeep(double a, double b) { double x = fext(a); return x + fext(b) + a + b; }\n\
+        double fd(double a, double b) { return (a + b) * (a - b) / b; }\n\
+        float ff(float a, float b) { return (a + b) * (a - b) / b; }\n\
+        double un(double a) { return __builtin_sqrt(a) + __builtin_fabs(a) - (-a) + __builtin_floor(a) + __builtin_ceil(a) + __builtin_trunc(a); }\n\
+        float unf(float a) { return __builtin_sqrtf(a) + __builtin_fabsf(a) - (-a) + __builtin_floorf(a) + __builtin_ceilf(a) + __builtin_truncf(a); }\n\
+        double cv(float f, long l, unsigned long u) { return (double)f + (double)l + (double)u + (float)l + (float)u; }\n\
+        long tl(double d, float f) { return (long)d + (long)f + (long)(unsigned long)d + (long)(unsigned long)f; }\n\
+        float nar(double d) { return (float)d; }\n\
+        double imm(double a) { return a * 2.5 + 0.0 + 1.0e300; }\n\
+        float immf(float a) { return a * 0.5f + 3.0f; }\n\
+        double fm(double a, double b, double c) { return __builtin_fma(a, b, c) + __builtin_fma(-a, b, c) + __builtin_fma(a, b, -c) + __builtin_fma(-a, b, -c); }\n\
+        float fmf(float a, float b, float c) { return __builtin_fmaf(a, b, c); }\n\
+        int lt(double a, double b) { return a < b; }\n\
+        int eqf(float a, float b) { return a == b; }\n\
+        double pick(double a, double b) { return a < b ? a : b; }\n\
+        float pickf(float a, float b) { return a > b ? a : b; }\n\
+        long dbits(double d) { union { double d; long l; } u = { d }; return u.l; }\n\
+        int fbits(float f) { union { float f; int i; } u = { f }; return u.i; }\n\
+        double ms(double a, double b, double c) { return c - a * b; }\n\
+        double nms(double a, double b, double c) { return a * b - c; }\n";
     for flags in [&[][..], &["-O"]] {
         assert_reassembles("linux-aarch64", &dir, src, flags);
     }

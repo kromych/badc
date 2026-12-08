@@ -7740,6 +7740,60 @@ fn undefined_references_stay_untyped() {
     }
 }
 
+/// A thread-local relocation in assembly names the variable's own
+/// `STT_TLS` symbol: a defined one, internal linkage included, and an
+/// import only assembly reaches, which GNU as types `STT_TLS` and GNU ld
+/// requires of a reference to a thread-local definition.
+#[test]
+fn asm_thread_local_relocations_name_tls_symbols() {
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_TLS};
+    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    let decls = "extern _Thread_local int ext_tls;\n\
+                 __attribute__((used)) static _Thread_local int loc_tls = 1;\n\
+                 _Thread_local int glob_tls;\n";
+    let x64 = "__asm__(\".text\\n.globl xf\\nxf:\\n\
+               movq ext_tls@GOTTPOFF(%rip), %rax\\n\
+               movl %fs:loc_tls@TPOFF, %eax\\n\
+               movl %fs:glob_tls@TPOFF, %eax\\nret\\n\");\n";
+    let a64 = "__asm__(\".text\\n.globl xf\\nxf:\\n\
+               adrp x0, :gottprel:ext_tls\\n\
+               ldr x0, [x0, :gottprel_lo12:ext_tls]\\n\
+               add x0, x0, :tprel_lo12_nc:loc_tls\\n\
+               add x0, x0, :tprel_hi12:glob_tls\\nret\\n\");\n";
+    for (target, asm) in [(Target::LinuxX64, x64), (Target::LinuxAarch64, a64)] {
+        let src = alloc::format!("{decls}{asm}int main(void) {{ return glob_tls; }}\n");
+        let program = Compiler::with_target(src, target)
+            .compile()
+            .expect("compile");
+        let obj = emit_native_with_options(
+            &program,
+            target,
+            NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..NativeOptions::new()
+            },
+        )
+        .expect("emit relocatable");
+        let records = elf64_symbol_records(&obj);
+        for (name, bind, defined) in [
+            ("ext_tls", STB_GLOBAL, false),
+            ("loc_tls", STB_LOCAL, true),
+            ("glob_tls", STB_GLOBAL, true),
+        ] {
+            let hits: alloc::vec::Vec<_> = records.iter().filter(|(n, ..)| n == name).collect();
+            assert_eq!(
+                hits.len(),
+                1,
+                "{target:?}: one `.symtab` entry for `{name}`"
+            );
+            let (_, st_info, st_shndx, _, _) = hits[0];
+            assert_eq!(*st_shndx != 0, defined, "{target:?}: `{name}` definition");
+            assert_eq!(st_info & 0xf, STT_TLS, "{target:?}: `{name}` symbol type");
+            assert_eq!(st_info >> 4, bind, "{target:?}: `{name}` binding");
+        }
+    }
+}
+
 /// A `_Bool` returned by a callee defined in another unit is only
 /// defined in the low byte per the psABI; a caller's test of it (`!f()`
 /// / `if (f())`) must read the low byte only, or garbage high bits (e.g.

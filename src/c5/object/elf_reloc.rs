@@ -2269,10 +2269,48 @@ impl<'a> RelocWriter<'a> {
         !names.defined_fn_names.contains(n)
             && !self.program.function_aliases.iter().any(|a| a.name == n)
             && self.defined_data_by_name(n).is_none()
+            && !self.reaches_tls(n)
             && !names.asm_defined_labels.contains(n)
             && !names.user_extern_names.contains(&n)
             && !names.user_extern_data_names.contains(&n)
             && !names.asm_extern_names.contains(&n)
+    }
+
+    /// Whether `n` is a thread-local the unit defines or imports, which
+    /// keeps an `STT_TLS` symbol of its own.
+    fn reaches_tls(&self, n: &str) -> bool {
+        let names = &self.names;
+        self.elf_tls_interop
+            && (names.extern_tls_names.contains(&n)
+                || (names.defined_tls_globals.iter())
+                    .chain(&names.defined_tls_locals)
+                    .any(|&(d, _, _)| d == n))
+    }
+
+    /// Whether an asm relocation is a thread-local one, which types the
+    /// symbol it names `STT_TLS`, an undefined one included, as GNU as does.
+    fn asm_reloc_is_tls(&self, kind: crate::c5::asm::AsmRelocKind) -> bool {
+        use crate::c5::asm::{AsmRelocKind as K, AsmRelocOp as O};
+        use crate::c5::object::elf_reloc_types::{aarch64_is_tls, x86_64_is_tls};
+        match kind {
+            K::Op { op, .. } => {
+                matches!(op, O::TpOff | O::GotTpOff | O::TlsGd | O::TlsLd | O::DtpOff)
+            }
+            K::Explicit(t) => match self.machine {
+                Machine::Aarch64 => aarch64_is_tls(t),
+                Machine::X86_64 => self.class == ElfClass::Elf64 && x86_64_is_tls(t),
+            },
+            _ => false,
+        }
+    }
+
+    /// The symbol of a thread-local the unit defines or imports.
+    fn tls_symidx(&self, n: &str) -> Option<u64> {
+        if let Some(&i) = self.syms.defined_tls_symidx.get(n) {
+            return Some(i);
+        }
+        let pos = self.names.extern_tls_names.iter().position(|e| *e == n)?;
+        Some(self.syms.extern_tls_sym_idx[pos] as u64)
     }
 
     /// Cross-TU data names (code references, absolute address fields and
@@ -2282,6 +2320,22 @@ impl<'a> RelocWriter<'a> {
     fn collect_undefined_names(&mut self) {
         use crate::c5::asm::AsmSectionTarget;
         let (program, build) = (self.program, self.build);
+        if self.elf_tls_interop {
+            for f in &build.elf_tpoff_fixups {
+                let name = match &f.target {
+                    super::ElfTpoffTarget::Extern(name)
+                    | super::ElfTpoffTarget::InitialExec(name)
+                    | super::ElfTpoffTarget::Descriptor(name) => name.as_str(),
+                    super::ElfTpoffTarget::ModuleDescriptor(_) => TLS_MODULE_BASE,
+                    super::ElfTpoffTarget::Local(_) => continue,
+                };
+                if !self.names.extern_tls_names.contains(&name)
+                    && !(self.names.defined_tls_globals.iter()).any(|(n, _, _)| *n == name)
+                {
+                    self.names.extern_tls_names.push(name);
+                }
+            }
+        }
         for r in &build.user_extern_data_refs {
             let s = r.symbol_name.as_str();
             if !self.names.asm_defined_labels.contains(s)
@@ -2316,14 +2370,25 @@ impl<'a> RelocWriter<'a> {
         // `.set` target's undefined entry included.
         let section_syms = (self.asm_sections.iter())
             .flat_map(|s| &s.relocs)
-            .map(|r| &r.target);
-        let operand_syms = build.asm_sym_fixups.iter().map(|r| &r.target);
-        let referenced: Vec<&'a str> = section_syms
+            .map(|r| (&r.target, r.kind));
+        let operand_syms = build.asm_sym_fixups.iter().map(|r| (&r.target, r.kind));
+        let named: Vec<(&'a str, bool)> = section_syms
             .chain(operand_syms)
-            .filter_map(|t| match t {
-                AsmSectionTarget::Symbol(name) => Some(name.as_str()),
+            .filter_map(|(t, kind)| match t {
+                AsmSectionTarget::Symbol(name) => {
+                    Some((name.as_str(), self.asm_reloc_is_tls(kind)))
+                }
                 _ => None,
             })
+            .collect();
+        // A name a thread-local relocation reaches first is a thread-local
+        // import.
+        for &(n, _) in named.iter().filter(|&&(_, tls)| tls) {
+            if self.elf_tls_interop && self.is_unreached(n) {
+                self.names.extern_tls_names.push(n);
+            }
+        }
+        let referenced: Vec<&'a str> = (named.iter().map(|&(n, _)| n))
             .chain(self.names.undef_alias_end.values().map(|&(n, _)| n))
             .collect();
         for name in referenced {
@@ -2371,26 +2436,6 @@ impl<'a> RelocWriter<'a> {
     fn collect_asm_symbols(&mut self) {
         use crate::c5::asm::{AsmSymBind, AsmSymType};
         let build = self.build;
-        if self.elf_tls_interop {
-            for f in &build.elf_tpoff_fixups {
-                let name = match &f.target {
-                    super::ElfTpoffTarget::Extern(name)
-                    | super::ElfTpoffTarget::InitialExec(name)
-                    | super::ElfTpoffTarget::Descriptor(name) => name.as_str(),
-                    super::ElfTpoffTarget::ModuleDescriptor(_) => TLS_MODULE_BASE,
-                    super::ElfTpoffTarget::Local(_) => continue,
-                };
-                if !self.names.extern_tls_names.contains(&name)
-                    && !self
-                        .names
-                        .defined_tls_globals
-                        .iter()
-                        .any(|(n, _, _)| *n == name)
-                {
-                    self.names.extern_tls_names.push(name);
-                }
-            }
-        }
         let this: &RelocWriter<'a> = self;
         let carve = &this.layout.carve;
         let weak_names = &this.names.weak_names;
@@ -3801,6 +3846,8 @@ impl<'a> RelocWriter<'a> {
             (idx, 0)
         } else if let Some(val) = self.defined_data_by_name(name) {
             self.data_section_ref(val)
+        } else if let Some(idx) = self.tls_symidx(name) {
+            (idx, 0)
         } else if let Some(&idx) = self.syms.extern_symidx_by_name.get(name) {
             (idx as u64, 0)
         } else {

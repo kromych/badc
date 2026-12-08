@@ -3205,6 +3205,21 @@ fn x86_asm_register_operands_bind_to_their_values() {
     m.finish();
 }
 
+/// A write of a D register or of a 64-bit arrangement clears bits 127:64, so
+/// the low lane of a zero vector set from such a value moves nothing: the
+/// fixture's `fmla .2s`, `fcvtn .2s` and `mov d, v.d[1]` results took a
+/// `fmov dN, dN` each.
+#[test]
+fn low_lane_over_zero_takes_no_clear_after_a_d_register_write() {
+    let src = include_str!("../../../tests/fixtures/c/arm_neon_float_vectors.c");
+    let ws = a64(src, "main");
+    let self_fmov_d = |w: u32| w & 0xFFFF_FC00 == 0x1E60_4000 && (w >> 5) & 31 == w & 31;
+    assert!(
+        !ws.iter().any(|&w| self_fmov_d(w)),
+        "aarch64 main: a self `fmov d`: {ws:08x?}"
+    );
+}
+
 /// A four-lane GF(2^8) syndrome over NEON intrinsics: the wrappers' asm
 /// operands are their values' registers, so no memory access goes through
 /// sp and the inner loop moves no vector. Staged through a frame scratch,

@@ -540,6 +540,7 @@ pub(super) fn emit_inst(
                 Inst::Imm(0) => Some(false),
                 _ => None,
             },
+            upper_half_clear(func, alloc, *value),
             (dst, alloc, frame, scratch),
         ),
         Inst::VecSplat { value, kind, bytes } => {
@@ -1281,9 +1282,39 @@ pub(super) fn emit_lane_memory(
     Some(Ok(()))
 }
 
+/// Whether `value`'s FP register holds zero in bits 127:64: its producer
+/// wrote a D register or a 64-bit arrangement. A low-lane extract that stays
+/// in the vector's register (see [`emit_vec_extract`]) keeps the high lane.
+fn upper_half_clear(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    value: super::super::ir::ValueId,
+) -> bool {
+    match func.insts[value as usize] {
+        Inst::SimdVal { op, .. } => {
+            !crate::c5::simd::sve_row(op)
+                && super::simd::clears_upper_half(crate::c5::simd::get(op))
+        }
+        Inst::VecExtract {
+            vec,
+            off,
+            kind: LoadKind::F64,
+            ..
+        } => {
+            off != 0
+                || !matches!(
+                    (place_of(alloc, value), place_of(alloc, vec)),
+                    (Place::FpReg(d), Place::FpReg(n)) if d == n
+                )
+        }
+        _ => false,
+    }
+}
+
 /// `Inst::VecInsert`: `ins` of the value into the lane of a copy of the
 /// vector, from a general register or from the low element of an FP one.
-/// `blank` is `Some(undefined)` for a vector of no value or of zero.
+/// `blank` is `Some(undefined)` for a vector of no value or of zero;
+/// `upper_clear` says the value's register is zero above its low 64 bits.
 fn emit_vec_insert(
     code: &mut CodeBuf,
     (vec, value, off, kind, bytes): (
@@ -1294,6 +1325,7 @@ fn emit_vec_insert(
         u8,
     ),
     blank: Option<bool>,
+    upper_clear: bool,
     (dst, alloc, frame, scratch): (Place, &Allocation, Frame, &ScratchPool),
 ) -> Emit {
     use super::encode::{enc_ins_elem, enc_ins_gen};
@@ -1358,8 +1390,8 @@ fn emit_vec_insert(
         _ => frame.fp_scratch[0],
     };
     // The low lane over a zero or undefined vector: a scalar `fmov` clears
-    // the bits above it, and over an undefined one the value's register
-    // already is the result.
+    // the bits above it. The value's register already is the result over an
+    // undefined vector, and over a zero one when its producer cleared them.
     if let Some(undefined) = blank
         && off == 0
         && esize >= 4
@@ -1368,7 +1400,7 @@ fn emit_vec_insert(
             Place::FpReg(r) => r,
             _ => frame.fp_scratch[0],
         };
-        if !(undefined && float && qd == src) {
+        if !(float && qd == src && (undefined || (esize == 8 && upper_clear))) {
             emit(
                 code,
                 match (float, esize) {

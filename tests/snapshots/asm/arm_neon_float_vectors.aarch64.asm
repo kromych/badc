@@ -267,7 +267,6 @@ Disassembly of section .text:
                	ret
                	mov	v6.16b, v19.16b
                	fmla	v6.2s, v20.2s, v20.2s
-               	fmov	d6, d6
                	fmov	s23, s6
                	fcmp	s23, s21
                	b.ne	<addr>
@@ -722,7 +721,6 @@ Disassembly of section .text:
                	ret
                	fmov	d2, d0
                	fcvtn	v19.2s, v3.2d
-               	fmov	d2, d2
                	zip1	v19.2d, v2.2d, v19.2d
                	fmov	s21, #1.50000000
                	fmov	s20, #4.00000000
@@ -743,7 +741,6 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	d0, v0.d[1]
-               	fmov	d0, d0
                	zip1	v1.2d, v0.2d, v1.2d
                	fmov	s2, #3.25000000
                	fmov	s5, #8.00000000

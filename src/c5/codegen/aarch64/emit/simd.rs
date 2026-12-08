@@ -25,6 +25,13 @@ fn sources(row: &SimdOp) -> Option<(usize, bool)> {
     }
 }
 
+/// Whether the lowering of `row` leaves bits 127:64 of its destination zero:
+/// every form [`sources`] takes writes the whole register, and a scalar or
+/// 64-bit arrangement write clears the bits above it.
+pub(super) fn clears_upper_half(row: &SimdOp) -> bool {
+    sources(row).is_some() && row.ret_bytes() <= 8
+}
+
 /// Whether the instruction computes in the register of the row's first
 /// source: the three-operand forms but the four-register `eor3` and
 /// `bcax`, the accumulating and inserting shifts by an immediate, the AES

@@ -286,9 +286,23 @@ pub(crate) fn enc_bl(imm26: i32) -> Insn {
 /// The addressing forms of the general-register `LDP` / `STP`.
 #[derive(Clone, Copy)]
 enum PairForm {
-    Offset = 0x2900_0000,
-    Post = 0x2880_0000,
-    Pre = 0x2980_0000,
+    Offset,
+    Post,
+    Pre,
+}
+
+/// The `STP` then `LDP` forms, of W then X registers, by [`PairForm`].
+const PAIRS: [[[&Form; 3]; 2]; 2] = [
+    [pair_forms("stp", W), pair_forms("stp", X)],
+    [pair_forms("ldp", W), pair_forms("ldp", X)],
+];
+
+const fn pair_forms(m: &str, r: tb::A64Op) -> [&'static Form; 3] {
+    [
+        tb::form(m, &[r, r, Mem]),
+        tb::form(m, &[r, r, Mem, Imm]),
+        tb::form(m, &[r, r, MemPre]),
+    ]
 }
 
 /// `LDP` / `STP` of two `width`-byte (8 or 4) general registers at `rn`:
@@ -297,22 +311,18 @@ enum PairForm {
 /// `[-256, 252]`.
 fn enc_pair(load: bool, form: PairForm, width: u32, rt: Reg, rt2: Reg, rn: Reg, imm: i32) -> u32 {
     debug_assert!(matches!(width, 4 | 8));
-    assert!(
-        imm % width as i32 == 0,
-        "ldp/stp: imm {imm} is not a multiple of {width}"
-    );
-    let imm7 = imm / width as i32;
-    assert!(
-        (-64..64).contains(&imm7),
-        "ldp/stp: offset {imm} (scaled {imm7}) out of range"
-    );
-    let opc = if width == 8 { 0x8000_0000 } else { 0 };
-    opc | form as u32
-        | (u32::from(load) << 22)
-        | (((imm7 as u32) & 0x7F) << 15)
-        | ((rt2.0 as u32) << 10)
-        | ((rn.0 as u32) << 5)
-        | (rt.0 as u32)
+    let f = PAIRS[usize::from(load)][usize::from(width == 8)][form as usize];
+    let (a, b, imm) = (g(f, rt), g(f, rt2), i64::from(imm));
+    let mem = |off, pre| Opnd::Mem {
+        base: rn.0,
+        off,
+        pre,
+    };
+    match form {
+        PairForm::Offset => tb::place(f, &[a, b, mem(imm, false)]),
+        PairForm::Pre => tb::place(f, &[a, b, mem(imm, true)]),
+        PairForm::Post => tb::place(f, &[a, b, mem(0, false), Opnd::Imm(imm)]),
+    }
 }
 
 /// `STP <Xt1>, <Xt2>, [<Xn|SP>, #imm]!` -- store-pair, pre-indexed.
@@ -2574,19 +2584,16 @@ pub(crate) fn enc_svc(imm16: u16) -> Insn {
 }
 
 // ---- Loads / stores of one register at an immediate offset (ARM ARM
-//      C4.1.94): bit 24 selects the scaled imm12 over the signed imm9.
+//      C4.1.94): the scaled imm12, the signed imm9 and the post-indexed form.
 
-/// One register kind and width of `LDR` / `STR`: the unscaled-offset
-/// word with Rt, Rn and the offset clear, log2 of the access size, the
-/// mnemonic of the scaled and of the unscaled form, and the view of Rt:
-/// a general register `x` or `w`, else the SIMD&FP register of the access
-/// size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One register kind and width of `LDR` / `STR`: its scaled, unscaled and
+/// post-indexed catalog forms, log2 of the access size, and the view of
+/// Rt: a general register `x` or `w`, else the SIMD&FP register of the
+/// access size.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct MemOp {
-    word: u32,
+    forms: [&'static Form; 3],
     scale: u32,
-    name: &'static str,
-    unscaled_name: &'static str,
     rt: char,
 }
 
@@ -2595,23 +2602,25 @@ pub(crate) struct MemOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MemOff {
     scale: u32,
-    field: u32,
+    /// The index into [`MemOp`]'s forms: scaled, unscaled or post-indexed.
+    form: u8,
     disp: i64,
 }
 
 impl MemOp {
-    const fn new(
-        word: u32,
-        scale: u32,
-        name: &'static str,
-        unscaled_name: &'static str,
-        rt: char,
-    ) -> Self {
+    const fn new(scale: u32, name: &str, unscaled_name: &str, rt: char) -> Self {
+        let view = match rt {
+            'x' => X,
+            'w' => W,
+            _ => Fpr(scale as u8),
+        };
         Self {
-            word,
+            forms: [
+                tb::form(name, &[view, Mem]),
+                tb::form(unscaled_name, &[view, Mem]),
+                tb::form(name, &[view, Mem, Imm]),
+            ],
             scale,
-            name,
-            unscaled_name,
             rt,
         }
     }
@@ -2623,9 +2632,9 @@ impl MemOp {
 
     fn scaled_field(self, imm: i64) -> Option<MemOff> {
         let fits = imm >= 0 && imm % (1 << self.scale) == 0 && (imm >> self.scale) < 4096;
-        fits.then(|| MemOff {
+        fits.then_some(MemOff {
             scale: self.scale,
-            field: (1 << 24) | (((imm >> self.scale) as u32) << 10),
+            form: 0,
             disp: imm,
         })
     }
@@ -2633,7 +2642,7 @@ impl MemOp {
     fn unscaled_field(self, imm: i64) -> Option<MemOff> {
         (-256..256).contains(&imm).then_some(MemOff {
             scale: self.scale,
-            field: ((imm as u32) & 0x1FF) << 12,
+            form: 1,
             disp: imm,
         })
     }
@@ -2650,7 +2659,7 @@ impl MemOp {
     pub(crate) fn post_indexed(self, step: i64) -> Option<MemOff> {
         (-256..256).contains(&step).then_some(MemOff {
             scale: self.scale,
-            field: (((step as u32) & 0x1FF) << 12) | (1 << 10),
+            form: 2,
             disp: step,
         })
     }
@@ -2672,27 +2681,27 @@ impl MemOp {
     }
 }
 
-pub(crate) const LDR_X: MemOp = MemOp::new(0xF840_0000, 3, "ldr", "ldur", 'x');
-pub(crate) const STR_X: MemOp = MemOp::new(0xF800_0000, 3, "str", "stur", 'x');
-pub(crate) const LDR_W: MemOp = MemOp::new(0xB840_0000, 2, "ldr", "ldur", 'w');
-pub(crate) const LDRSW: MemOp = MemOp::new(0xB880_0000, 2, "ldrsw", "ldursw", 'x');
-pub(crate) const STR_W: MemOp = MemOp::new(0xB800_0000, 2, "str", "stur", 'w');
-pub(crate) const LDRH: MemOp = MemOp::new(0x7840_0000, 1, "ldrh", "ldurh", 'w');
-pub(crate) const LDRSH: MemOp = MemOp::new(0x7880_0000, 1, "ldrsh", "ldursh", 'x');
-pub(crate) const STRH: MemOp = MemOp::new(0x7800_0000, 1, "strh", "sturh", 'w');
-pub(crate) const LDRB: MemOp = MemOp::new(0x3840_0000, 0, "ldrb", "ldurb", 'w');
-pub(crate) const LDRSB: MemOp = MemOp::new(0x3880_0000, 0, "ldrsb", "ldursb", 'x');
-pub(crate) const STRB: MemOp = MemOp::new(0x3800_0000, 0, "strb", "sturb", 'w');
-pub(crate) const LDR_B: MemOp = MemOp::new(0x3C40_0000, 0, "ldr", "ldur", 'v');
-pub(crate) const STR_B: MemOp = MemOp::new(0x3C00_0000, 0, "str", "stur", 'v');
-pub(crate) const LDR_H: MemOp = MemOp::new(0x7C40_0000, 1, "ldr", "ldur", 'v');
-pub(crate) const STR_H: MemOp = MemOp::new(0x7C00_0000, 1, "str", "stur", 'v');
-pub(crate) const LDR_S: MemOp = MemOp::new(0xBC40_0000, 2, "ldr", "ldur", 'v');
-pub(crate) const STR_S: MemOp = MemOp::new(0xBC00_0000, 2, "str", "stur", 'v');
-pub(crate) const LDR_D: MemOp = MemOp::new(0xFC40_0000, 3, "ldr", "ldur", 'v');
-pub(crate) const STR_D: MemOp = MemOp::new(0xFC00_0000, 3, "str", "stur", 'v');
-pub(crate) const LDR_Q: MemOp = MemOp::new(0x3CC0_0000, 4, "ldr", "ldur", 'v');
-pub(crate) const STR_Q: MemOp = MemOp::new(0x3C80_0000, 4, "str", "stur", 'v');
+pub(crate) const LDR_X: MemOp = MemOp::new(3, "ldr", "ldur", 'x');
+pub(crate) const STR_X: MemOp = MemOp::new(3, "str", "stur", 'x');
+pub(crate) const LDR_W: MemOp = MemOp::new(2, "ldr", "ldur", 'w');
+pub(crate) const LDRSW: MemOp = MemOp::new(2, "ldrsw", "ldursw", 'x');
+pub(crate) const STR_W: MemOp = MemOp::new(2, "str", "stur", 'w');
+pub(crate) const LDRH: MemOp = MemOp::new(1, "ldrh", "ldurh", 'w');
+pub(crate) const LDRSH: MemOp = MemOp::new(1, "ldrsh", "ldursh", 'x');
+pub(crate) const STRH: MemOp = MemOp::new(1, "strh", "sturh", 'w');
+pub(crate) const LDRB: MemOp = MemOp::new(0, "ldrb", "ldurb", 'w');
+pub(crate) const LDRSB: MemOp = MemOp::new(0, "ldrsb", "ldursb", 'x');
+pub(crate) const STRB: MemOp = MemOp::new(0, "strb", "sturb", 'w');
+pub(crate) const LDR_B: MemOp = MemOp::new(0, "ldr", "ldur", 'v');
+pub(crate) const STR_B: MemOp = MemOp::new(0, "str", "stur", 'v');
+pub(crate) const LDR_H: MemOp = MemOp::new(1, "ldr", "ldur", 'v');
+pub(crate) const STR_H: MemOp = MemOp::new(1, "str", "stur", 'v');
+pub(crate) const LDR_S: MemOp = MemOp::new(2, "ldr", "ldur", 'v');
+pub(crate) const STR_S: MemOp = MemOp::new(2, "str", "stur", 'v');
+pub(crate) const LDR_D: MemOp = MemOp::new(3, "ldr", "ldur", 'v');
+pub(crate) const STR_D: MemOp = MemOp::new(3, "str", "stur", 'v');
+pub(crate) const LDR_Q: MemOp = MemOp::new(4, "ldr", "ldur", 'v');
+pub(crate) const STR_Q: MemOp = MemOp::new(4, "str", "stur", 'v');
 
 /// `op` between `rt` (a GPR or SIMD register, by `op`) and `[rn + off]`.
 pub(crate) fn enc_mem(op: MemOp, rt: u8, rn: Reg, off: MemOff) -> Insn {
@@ -2701,20 +2710,32 @@ pub(crate) fn enc_mem(op: MemOp, rt: u8, rn: Reg, off: MemOff) -> Insn {
         "{op:?}: offset built for another access size"
     );
     debug_assert!(rt < 32);
-    let word = op.word | off.field | ((rn.0 as u32) << 5) | (rt as u32);
-    let (kind, scale) = (op.rt, op.scale as u8);
+    let f = op.forms[usize::from(off.form)];
+    let reg = Opnd::Reg {
+        num: rt,
+        is64: op.rt != 'w',
+        sp: false,
+    };
+    let post = off.form == 2;
+    let mem = Opnd::Mem {
+        base: rn.0,
+        off: if post { 0 } else { off.disp },
+        pre: false,
+    };
+    let word = match post {
+        true => tb::place(f, &[reg, mem, Opnd::Imm(off.disp)]),
+        false => tb::place(f, &[reg, mem]),
+    };
+    let (kind, scale, name) = (op.rt, op.scale as u8, f.mnemonic);
     let rt = move || match kind {
         'x' => t::x(Reg(rt)),
         'w' => t::w(Reg(rt)),
         _ => t::fp(rt, scale),
     };
-    // Bit 24 selects the scaled form; bits 11:10 01 the post-indexed one.
-    if off.field & 1 << 24 != 0 {
-        insn!(word, op.name, [rt(), t::mem_lo12(rn, scale)])
-    } else if off.field >> 10 & 3 == 1 {
-        insn!(word, op.name, [rt(), t::mem(rn, 0), t::imm(off.disp)])
-    } else {
-        insn!(word, op.unscaled_name, [rt(), t::mem(rn, off.disp)])
+    match off.form {
+        0 => insn!(word, name, [rt(), t::mem_lo12(rn, scale)]),
+        2 => insn!(word, name, [rt(), t::mem(rn, 0), t::imm(off.disp)]),
+        _ => insn!(word, name, [rt(), t::mem(rn, off.disp)]),
     }
 }
 
@@ -2761,17 +2782,29 @@ fn index_option(ext: IndexExt) -> u32 {
     }
 }
 
-/// A load or store `[Xn|SP, Rm, <ext> #s]`. `form` holds size, opc and
-/// `S`: set, the index shifts by log2 of the access size.
-fn enc_reg_offset(form: u32, rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> u32 {
-    form | ((rm.0 as u32) << 16) | (index_option(ext) << 13) | ((rn.0 as u32) << 5) | (rt.0 as u32)
+/// `f`, a load or store of `rt` at `[Xn|SP, Rm, <ext> {#shift}]`.
+fn enc_reg_offset(f: &Form, rt: Reg, rn: Reg, rm: Reg, ext: IndexExt, shift: Option<u8>) -> u32 {
+    let mem = Opnd::MemReg {
+        base: rn.0,
+        index: rm.0,
+        option: index_option(ext) as u8,
+        shift,
+    };
+    tb::place(f, &[g(f, rt), mem])
 }
 
 /// `LDR Xt, [Xn|SP, Rm, <ext> #3]`. The Win64 TLS lowering fetches
 /// `tls_array[_tls_index]` with it.
 pub(crate) fn enc_ldr_reg_lsl3(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0xF860_1800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("ldr", &[X, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            Some(3)
+        ),
         "ldr",
         [t::x(rt), index(rn, rm, ext, Some(3))]
     )
@@ -2780,9 +2813,13 @@ pub(crate) fn enc_ldr_reg_lsl3(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn
 /// `LDR St` / `LDR Dt, [Xn|SP, Rm, <ext> #2 / #3]`: the integer forms with
 /// the SIMD&FP bit (26) set.
 pub(crate) fn enc_ldr_fp_reg(single: bool, rt: u8, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
-    let form = if single { 0xBC60_1800 } else { 0xFC60_1800 };
+    let f = match single {
+        true => const { tb::form("ldr", &[Fpr(2), MemReg]) },
+        false => const { tb::form("ldr", &[Fpr(3), MemReg]) },
+    };
+    let shift = Some(if single { 2 } else { 3 });
     insn!(
-        enc_reg_offset(form, Reg(rt), rn, rm, ext),
+        enc_reg_offset(f, Reg(rt), rn, rm, ext, shift),
         "ldr",
         [
             t::sd(rt, single),
@@ -2793,9 +2830,13 @@ pub(crate) fn enc_ldr_fp_reg(single: bool, rt: u8, rn: Reg, rm: Reg, ext: IndexE
 
 /// The store counterpart of [`enc_ldr_fp_reg`].
 pub(crate) fn enc_str_fp_reg(single: bool, rt: u8, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
-    let form = if single { 0xBC20_1800 } else { 0xFC20_1800 };
+    let f = match single {
+        true => const { tb::form("str", &[Fpr(2), MemReg]) },
+        false => const { tb::form("str", &[Fpr(3), MemReg]) },
+    };
+    let shift = Some(if single { 2 } else { 3 });
     insn!(
-        enc_reg_offset(form, Reg(rt), rn, rm, ext),
+        enc_reg_offset(f, Reg(rt), rn, rm, ext, shift),
         "str",
         [
             t::sd(rt, single),
@@ -2807,7 +2848,14 @@ pub(crate) fn enc_str_fp_reg(single: bool, rt: u8, rn: Reg, rm: Reg, ext: IndexE
 /// `LDRSW Xt, [Xn|SP, Rm, <ext> #2]`.
 pub(crate) fn enc_ldrsw_reg_lsl2(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0xB8A0_1800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("ldrsw", &[X, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            Some(2)
+        ),
         "ldrsw",
         [t::x(rt), index(rn, rm, ext, Some(2))]
     )
@@ -2816,7 +2864,14 @@ pub(crate) fn enc_ldrsw_reg_lsl2(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> In
 /// `LDR Wt, [Xn|SP, Rm, <ext> #2]`.
 pub(crate) fn enc_ldr32_reg_lsl2(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0xB860_1800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("ldr", &[W, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            Some(2)
+        ),
         "ldr",
         [t::w(rt), index(rn, rm, ext, Some(2))]
     )
@@ -2825,7 +2880,14 @@ pub(crate) fn enc_ldr32_reg_lsl2(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> In
 /// `LDRSH Xt, [Xn|SP, Rm, <ext> #1]`.
 pub(crate) fn enc_ldrsh_reg_lsl1(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0x78A0_1800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("ldrsh", &[X, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            Some(1)
+        ),
         "ldrsh",
         [t::x(rt), index(rn, rm, ext, Some(1))]
     )
@@ -2834,7 +2896,14 @@ pub(crate) fn enc_ldrsh_reg_lsl1(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> In
 /// `LDRH Wt, [Xn|SP, Rm, <ext> #1]`.
 pub(crate) fn enc_ldrh_reg_lsl1(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0x7860_1800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("ldrh", &[W, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            Some(1)
+        ),
         "ldrh",
         [t::w(rt), index(rn, rm, ext, Some(1))]
     )
@@ -2843,7 +2912,14 @@ pub(crate) fn enc_ldrh_reg_lsl1(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Ins
 /// `LDRSB Xt, [Xn|SP, Rm, <ext>]`.
 pub(crate) fn enc_ldrsb_reg(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0x38A0_0800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("ldrsb", &[X, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            None
+        ),
         "ldrsb",
         [t::x(rt), index(rn, rm, ext, None)]
     )
@@ -2852,7 +2928,14 @@ pub(crate) fn enc_ldrsb_reg(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
 /// `LDRB Wt, [Xn|SP, Rm, <ext>]`.
 pub(crate) fn enc_ldrb_reg(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0x3860_0800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("ldrb", &[W, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            None
+        ),
         "ldrb",
         [t::w(rt), index(rn, rm, ext, None)]
     )
@@ -2861,7 +2944,14 @@ pub(crate) fn enc_ldrb_reg(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
 /// `STR Xt, [Xn|SP, Rm, <ext> #3]`.
 pub(crate) fn enc_str_reg_lsl3(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0xF820_1800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("str", &[X, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            Some(3)
+        ),
         "str",
         [t::x(rt), index(rn, rm, ext, Some(3))]
     )
@@ -2870,7 +2960,14 @@ pub(crate) fn enc_str_reg_lsl3(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn
 /// `STR Wt, [Xn|SP, Rm, <ext> #2]`.
 pub(crate) fn enc_str32_reg_lsl2(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0xB820_1800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("str", &[W, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            Some(2)
+        ),
         "str",
         [t::w(rt), index(rn, rm, ext, Some(2))]
     )
@@ -2879,7 +2976,14 @@ pub(crate) fn enc_str32_reg_lsl2(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> In
 /// `STRH Wt, [Xn|SP, Rm, <ext> #1]`.
 pub(crate) fn enc_strh_reg_lsl1(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0x7820_1800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("strh", &[W, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            Some(1)
+        ),
         "strh",
         [t::w(rt), index(rn, rm, ext, Some(1))]
     )
@@ -2888,7 +2992,14 @@ pub(crate) fn enc_strh_reg_lsl1(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Ins
 /// `STRB Wt, [Xn|SP, Rm, <ext>]`.
 pub(crate) fn enc_strb_reg(rt: Reg, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     insn!(
-        enc_reg_offset(0x3820_0800, rt, rn, rm, ext),
+        enc_reg_offset(
+            const { tb::form("strb", &[W, MemReg]) },
+            rt,
+            rn,
+            rm,
+            ext,
+            None
+        ),
         "strb",
         [t::w(rt), index(rn, rm, ext, None)]
     )
@@ -3413,13 +3524,14 @@ pub(crate) fn enc_sxtb(rd: Reg, rn: Reg) -> Insn {
 /// 16-byte aligned even for 8-byte pushes so calls into libc
 /// satisfy AAPCS64).
 pub(crate) fn enc_str_pre(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    assert!(
-        (-256..256).contains(&imm),
-        "str-pre imm: {imm} out of range"
-    );
-    let imm9 = (imm as u32) & 0x1FF;
+    let f = const { tb::form("str", &[X, MemPre]) };
+    let pre = Opnd::Mem {
+        base: rn.0,
+        off: imm.into(),
+        pre: true,
+    };
     insn!(
-        0xF800_0C00 | (imm9 << 12) | ((rn.0 as u32) << 5) | (rt.0 as u32),
+        tb::place(f, &[g(f, rt), pre]),
         "str",
         [t::x(rt), t::pre(rn, imm.into())]
     )
@@ -3428,15 +3540,12 @@ pub(crate) fn enc_str_pre(rt: Reg, rn: Reg, imm: i32) -> Insn {
 /// `LDR <Xt>, [<Xn|SP>], #imm` -- post-indexed load with writeback.
 /// Mirror for VM pop.
 pub(crate) fn enc_ldr_post(rt: Reg, rn: Reg, imm: i32) -> Insn {
-    assert!(
-        (-256..256).contains(&imm),
-        "ldr-post imm: {imm} out of range"
-    );
-    let imm9 = (imm as u32) & 0x1FF;
-    insn!(
-        0xF840_0400 | (imm9 << 12) | ((rn.0 as u32) << 5) | (rt.0 as u32),
-        "ldr",
-        [t::x(rt), t::mem(rn, 0), t::imm(imm.into())]
+    let off = LDR_X.post_indexed(imm.into());
+    enc_mem(
+        LDR_X,
+        rt.0,
+        rn,
+        off.unwrap_or_else(|| panic!("ldr-post imm: {imm} out of range")),
     )
 }
 

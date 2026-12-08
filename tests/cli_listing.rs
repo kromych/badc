@@ -1224,7 +1224,20 @@ fn an_aarch64_listing_reassembles_to_the_code_the_object_holds() {
         long widen(int x, short y, signed char z) { return (long)x + y + z; }\n\
         unsigned rotw(unsigned x) { return (x >> 3) | (x << 29); }\n\
         unsigned long rotx(unsigned long x) { return (x >> 3) | (x << 61); }\n\
-        unsigned long shifts(unsigned long x, long y) { return (x << 7) + (x >> 9) + (y >> 11); }\n";
+        unsigned long shifts(unsigned long x, long y) { return (x << 7) + (x >> 9) + (y >> 11); }\n\
+        long ld(long *p, int *q, short *r, signed char *s, unsigned short *u, unsigned char *b) { return p[3] + q[5] + r[7] + s[9] + u[2] + b[4]; }\n\
+        void st(long *p, int *q, short *r, char *s, long v) { p[1] = v; q[2] = v; r[3] = v; s[4] = v; }\n\
+        long idx6(long *p, int *q, short *r, signed char *s, unsigned short *u, unsigned char *b, long i) { return p[i] + q[i] + r[i] + s[i] + u[i] + b[i]; }\n\
+        void sti(long *p, int *q, short *r, char *s, long i, long v) { p[i] = v; q[i] = v; r[i] = v; s[i] = v; }\n\
+        double fl(double *d, float *f, long i) { return d[i] + f[i] + d[3] + f[5]; }\n\
+        void fs(double *d, float *f, long i, double v) { d[i] = v; f[i] = (float)v; d[2] = v; f[3] = (float)v; }\n\
+        long far(long *p) { return p[-3] + p[600]; }\n\
+        struct pair { long a, b; };\n\
+        void cp(struct pair *d, const struct pair *s) { *d = *s; }\n\
+        long ext(long a);\n\
+        long keep(long a, long b, long c, long d) { long x = ext(a); long y = ext(b); return x + y + ext(c + x) + ext(d + y) + a + b + c + d; }\n\
+        double fext(double);\n\
+        double fkeep(double a, double b) { double x = fext(a); return x + fext(b) + a + b; }\n";
     for flags in [&[][..], &["-O"]] {
         assert_reassembles("linux-aarch64", &dir, src, flags);
     }

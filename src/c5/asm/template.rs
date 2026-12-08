@@ -56,14 +56,14 @@ fn split_operand_ref(s: &str) -> Option<(Option<u8>, u8, &str)> {
 /// Whether each reference is substitutable is settled at emit time, once the
 /// operands' constants are known.
 pub(crate) fn is_asm_symbol_template(s: &str) -> bool {
-    // Symbol names take letters, digits, `_` and `.`; the first
+    // Symbol names take the symbol characters but `$`; the first
     // character must not be a digit. A name of dots alone is the
     // location counter (`.`), not a symbol.
-    let sym_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'.';
+    let sym_char = |c: u8| is_symbol_byte(c) && c != b'$';
     if !s
         .bytes()
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'.')
+        .is_some_and(|c| sym_char(c) && !c.is_ascii_digit())
         || s.bytes().all(|c| c == b'.')
     {
         return false;
@@ -92,7 +92,7 @@ pub(crate) fn is_asm_branch_expr(s: &str) -> bool {
     if !s
         .bytes()
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'.' | b'"'))
+        .is_some_and(|c| (is_symbol_byte(c) && !c.is_ascii_digit() && c != b'$') || c == b'"')
     {
         return false;
     }

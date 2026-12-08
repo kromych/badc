@@ -566,6 +566,38 @@ fn the_disp32_pseudo_prefix_takes_the_32_bit_field() {
     );
 }
 
+/// A symbol name may hold bytes above 0x7f, as a C17 extended identifier
+/// spelled in UTF-8 does; GNU as reads them as symbol characters in a label,
+/// a directive, a branch target, a memory operand and an expression.
+#[test]
+fn a_symbol_name_may_hold_bytes_above_0x7f() {
+    let x64 = "\t.text\n\t.globl caf\u{e9}\ncaf\u{e9}: ret\nf:\tcall caf\u{e9}\n\tjmp ma\u{f1}ana\n\
+        \tmovl \u{e9}t\u{e9}(%rip), %eax\nma\u{f1}ana: ret\n\t.data\n\u{e9}t\u{e9}: .long ma\u{f1}ana - f\n";
+    let a64 = "\t.text\n\t.globl caf\u{e9}\ncaf\u{e9}: ret\nf:\tbl caf\u{e9}\n\tadrp x0, \u{e9}t\u{e9}\n\
+        \tadd x0, x0, :lo12:\u{e9}t\u{e9}\n\tb ma\u{f1}ana\nma\u{f1}ana: ret\n\t.data\n\u{e9}t\u{e9}: .long 1\n";
+    for (target, src) in [("linux-x64", x64), ("linux-aarch64", a64)] {
+        let o = object_for(&format!("utf8-{target}"), src, target);
+        let syms = sym_bindings(&o);
+        for name in ["caf\u{e9}", "ma\u{f1}ana", "\u{e9}t\u{e9}"] {
+            assert!(
+                syms.iter().any(|s| s.0 == name),
+                "{target}: no `{name}` in {syms:?}"
+            );
+        }
+        assert!(
+            syms.iter().any(|s| s.0 == "caf\u{e9}" && s.1 == 1),
+            "{target}: {syms:?}"
+        );
+        let call = relocs_by_symbol(&o, ".rela.text");
+        assert!(
+            call.iter().any(|r| r.1 == "caf\u{e9}"),
+            "{target}: {call:?}"
+        );
+    }
+    let data = section64(&object_for("utf8-data", x64, "linux-x64"), ".data");
+    assert_eq!(data, [0x0d, 0, 0, 0]);
+}
+
 /// `inc` / `dec` on a 16- or 32-bit register take the one-byte `0x40+rd` /
 /// `0x48+rd` form outside 64-bit mode, where those opcodes are the REX
 /// prefix instead.

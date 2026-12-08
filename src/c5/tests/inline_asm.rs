@@ -470,19 +470,28 @@ fn a_got_operand_is_refused_for_coff() {
     }
 }
 
-/// An expression that stops at a multibyte character is diagnosed with the
-/// text from that character on, cut on a character boundary.
+/// A multibyte character continues a symbol name, as GNU as reads it: `1+`
+/// and such a name is an addend on an undefined symbol, while a term that
+/// starts with a digit is no name and is diagnosed with its text whole.
 #[test]
-fn an_expression_error_at_a_multibyte_character_is_diagnosed() {
+fn a_multibyte_character_in_an_expression_continues_a_symbol_name() {
     use crate::{Compiler, Target};
-    let src = "__asm__(\".data\\n.quad 1+\u{e9}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\\n\");\n\
-               int main(void) { return 0; }\n";
+    let src = |term: &str| {
+        alloc::format!("__asm__(\".data\\n.quad 1+{term}\\n\");\nint main(void) {{ return 0; }}\n")
+    };
+    let name = "\u{e9}\u{20ac}\u{20ac}\u{20ac}\u{20ac}";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
-        let err = Compiler::with_target(String::from(src), target)
+        Compiler::with_target(src(name), target)
             .compile()
-            .expect_err("the operand is not an expression");
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let err = Compiler::with_target(src(&alloc::format!("2{name}")), target)
+            .compile()
+            .expect_err("a term starting with a digit is no name");
         let msg = alloc::format!("{err}");
-        assert!(msg.contains("\u{e9}\u{20ac}"), "{target:?}: {msg}");
+        assert!(
+            msg.contains(&alloc::format!("`2{name}`")),
+            "{target:?}: {msg}"
+        );
     }
 }
 

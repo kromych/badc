@@ -1670,7 +1670,7 @@ fn split_symbol_operand(rest: &str) -> (&str, &str) {
     let end = if rest.starts_with('"') {
         scan_quoted_symbol(rest).map_or(0, |(_, len)| len)
     } else {
-        rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+        rest.find(|c: char| !is_symbol_char(c))
             .unwrap_or(rest.len())
     };
     let (name, tail) = rest.split_at(end);
@@ -1844,7 +1844,7 @@ fn strip_trailing_location(s: &str) -> Option<(&str, &str)> {
     let s = s.trim_end();
     let at = s.rfind('-')?;
     let loc = s[at + 1..].trim();
-    let name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
+    let name = is_symbol_byte;
     let is_loc = loc == "."
         || (!loc.is_empty()
             && loc.bytes().all(name)
@@ -2068,8 +2068,10 @@ fn parse_reloc_expr(a: &str) -> Result<AsmSectionValue, alloc::string::String> {
     if !flatten_addsub_terms(a, false, &mut terms) {
         return Err(unsupported());
     }
-    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
-    let is_name = |s: &str| !s.is_empty() && s.bytes().all(ident);
+    // A symbol name, or a numeric-label reference (`2f`).
+    let is_name = |s: &str| {
+        is_asm_symbol_name(s) || numeric_label_digits(s).is_some_and(|d| d.len() < s.len())
+    };
     // A term is a constant when it evaluates with the operand resolver treated
     // as present; a label or symbol reference does not.
     let is_const = |t: &str| eval_const_expr_ops(t, &|_| Some(0)).is_some();

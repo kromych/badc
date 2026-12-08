@@ -1943,7 +1943,7 @@ pub(super) fn split_sym_addend(s: &str) -> Option<&str> {
         crate::c5::asm::scan_quoted_symbol(s)?.1
     } else {
         let e = s
-            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+            .find(|c: char| !crate::c5::asm::is_symbol_char(c))
             .unwrap_or(s.len());
         if e == 0 || s.as_bytes()[0].is_ascii_digit() {
             return None;

@@ -1256,7 +1256,24 @@ fn an_aarch64_listing_reassembles_to_the_code_the_object_holds() {
         long dbits(double d) { union { double d; long l; } u = { d }; return u.l; }\n\
         int fbits(float f) { union { float f; int i; } u = { f }; return u.i; }\n\
         double ms(double a, double b, double c) { return c - a * b; }\n\
-        double nms(double a, double b, double c) { return a * b - c; }\n";
+        double nms(double a, double b, double c) { return a * b - c; }\n\
+        long aadd(long *p, long v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }\n\
+        int aand(int *p, int v) { return __atomic_fetch_and(p, v, __ATOMIC_ACQUIRE); }\n\
+        short aor(short *p, short v) { return __atomic_fetch_or(p, v, __ATOMIC_RELEASE); }\n\
+        char axor(char *p, char v) { return __atomic_fetch_xor(p, v, __ATOMIC_RELAXED); }\n\
+        long axchg(long *p, long v) { return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL); }\n\
+        void ainc(int *p) { __atomic_fetch_add(p, 1, __ATOMIC_RELAXED); }\n\
+        long aload(long *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }\n\
+        int aloads(int *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }\n\
+        void astore(long *p, long v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }\n\
+        void astoreb(char *p, char v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }\n\
+        int acas(long *p, long e, long d) { return __atomic_compare_exchange_n(p, &e, d, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }\n\
+        int acash(short *p, short e, short d) { return __atomic_compare_exchange_n(p, &e, d, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE); }\n\
+        int acas16(__int128 *p, __int128 e, __int128 d) { return __atomic_compare_exchange_n(p, &e, d, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }\n\
+        __int128 aload16(__int128 *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }\n\
+        void copyn(char *d, const char *s, unsigned long n) { __builtin_memcpy(d, s, 37); }\n\
+        struct big { long a[9]; };\n\
+        struct big pass(struct big b) { b.a[1] += 1; return b; }\n";
     for flags in [&[][..], &["-O"]] {
         assert_reassembles("linux-aarch64", &dir, src, flags);
     }

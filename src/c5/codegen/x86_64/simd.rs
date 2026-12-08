@@ -437,6 +437,20 @@ pub(crate) struct Decor {
     pub rc: Option<Rc>,
 }
 
+/// The AT&T name of `name`, which only AVX-512 has, stating its memory
+/// operand's width of `bytes`, as [`evex_mnemonic`] reads it back.
+pub(crate) fn evex_width_named(name: &str, bytes: u32) -> Option<String> {
+    let letter = match bytes {
+        16 => 'x',
+        32 => 'y',
+        64 => 'z',
+        _ => return None,
+    };
+    let named = format!("{name}{letter}");
+    let evex_only = by_name(name).is_none() && !evex_forms(name).is_empty();
+    (evex_only && evex_forms(&named).is_empty()).then_some(named)
+}
+
 /// The AVX-512 catalog's spelling of `name`, and the memory width an AT&T
 /// `x` / `y` / `z` suffix on it states.
 pub(crate) fn evex_mnemonic(name: &str) -> Option<(&'static str, Option<u8>)> {

@@ -5307,9 +5307,9 @@ mod tests {
         }
     }
 
-    /// The narrowing converts take their source's width as VEX.L: a
-    /// register's own, a memory operand's from the AT&T `x` / `y` suffix,
-    /// which an unsuffixed memory source lacks.
+    /// The narrowing converts take their source's width as VEX.L or
+    /// EVEX.L'L: a register's own, a memory operand's from the AT&T `x` /
+    /// `y` / `z` suffix, which an unsuffixed memory source lacks.
     #[test]
     fn narrowing_converts_take_the_sources_width() {
         #[rustfmt::skip]
@@ -5325,6 +5325,12 @@ mod tests {
             (b"vcvtpd2dq %%ymm2, %%xmm1", &[0xC5, 0xFF, 0xE6, 0xCA]),
             (b"vcvtpd2dqy 16(%%r9,%%r10,4), %%xmm11", &[0xC4, 0x01, 0x7F, 0xE6, 0x5C, 0x91, 0x10]),
             (b"vcvttpd2dq %%ymm12, %%xmm9", &[0xC4, 0x41, 0x7D, 0xE6, 0xCC]),
+            (b"vcvtqq2psx (%%rax), %%xmm0", &[0x62, 0xF1, 0xFC, 0x08, 0x5B, 0x00]),
+            (b"vcvtqq2psy (%%rax), %%xmm0", &[0x62, 0xF1, 0xFC, 0x28, 0x5B, 0x00]),
+            (b"vcvtpd2udqx (%%rax), %%xmm0", &[0x62, 0xF1, 0xFC, 0x08, 0x79, 0x00]),
+            (b"vcvtuqq2psy (%%rax), %%xmm0", &[0x62, 0xF1, 0xFF, 0x28, 0x7A, 0x00]),
+            (b"vcvtpd2phz (%%rax), %%xmm0", &[0x62, 0xF5, 0xFD, 0x48, 0x5A, 0x00]),
+            (b"vcvtneps2bf16x (%%rax), %%xmm0", &[0x62, 0xF2, 0x7E, 0x08, 0x72, 0x00]),
         ];
         for (tmpl, want) in cases {
             assert_eq!(
@@ -5337,6 +5343,7 @@ mod tests {
         let bits64 = super::super::table::Mode::Bits64;
         for (tmpl, why) in [
             (&b"vcvtpd2ps (%%rax), %%xmm0"[..], "needs its vector length"),
+            (b"vcvtqq2ps (%%rax), %%xmm0", "needs its vector length"),
             (b"vcvtpd2psx %%ymm1, %%xmm0", "`vcvtpd2psx` takes ("),
             (b"vcvtpd2ps %%ymm1, %%ymm0", "`vcvtpd2ps` takes ("),
         ] {

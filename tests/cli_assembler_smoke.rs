@@ -4606,6 +4606,10 @@ f:
     vpaddd ymm0, ymm1, ymmword ptr [rax]
     vcvtpd2ps xmm0, ymmword ptr [rax]
     vcvttpd2dq xmm1, xmmword ptr [rax + 8]
+    vcvtqq2ps xmm0, ymmword ptr [rax]
+    vcvtpd2udq xmm2, xmmword ptr [rax]
+    vcvtpd2ph xmm3, zmmword ptr [rax]
+    vcvtph2psx zmm0, ymmword ptr [rax]
     vaddps zmm0{k1}{z}, zmm1, dword ptr [rax]{1to16}
     lock xadd dword ptr [rdx], eax
     rep movsb
@@ -4671,6 +4675,10 @@ f:
     vpaddd (%rax), %ymm1, %ymm0
     vcvtpd2psy (%rax), %xmm0
     vcvttpd2dqx 8(%rax), %xmm1
+    vcvtqq2psy (%rax), %xmm0
+    vcvtpd2udqx (%rax), %xmm2
+    vcvtpd2phz (%rax), %xmm3
+    vcvtph2psx (%rax), %zmm0
     vaddps (%rax){1to16}, %zmm1, %zmm0{%k1}{z}
     lock xadd %eax, (%rdx)
     rep movsb

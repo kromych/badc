@@ -486,9 +486,12 @@ pub(super) fn emit_bit_field(
     Ok(())
 }
 
-/// The 64-bit ADD, SUB, AND, ORR or EOR (shifted register) base word for
-/// `op` and the LSL, LSR or ASR that applies `shift` (Arm ARM C6.2).
-pub(super) fn shifted_reg_form(op: BinOp, shift: BinOp) -> Option<(u32, super::encode::RegShift)> {
+/// The 64-bit ADD, SUB, AND, ORR or EOR (shifted register) form for `op`
+/// and the LSL, LSR or ASR that applies `shift` (Arm ARM C6.2).
+pub(super) fn shifted_reg_form(
+    op: BinOp,
+    shift: BinOp,
+) -> Option<(&'static super::table::Form, super::encode::RegShift)> {
     use super::encode::{ADD_REG, AND_REG, EOR_REG, ORR_REG, RegShift, SUB_REG};
     let base = match op {
         BinOp::Add => ADD_REG,

@@ -1131,6 +1131,7 @@ fn x86_thread_local_offsets_and_asm_rip_operands_name_their_symbols() {
 /// The `.text` bytes of an ELF64 relocatable object with the fields its
 /// relocations fill zeroed, and those relocations as `(offset, type)`.
 fn text_and_relocs(obj: &[u8]) -> (Vec<u8>, Vec<(usize, u32)>) {
+    let x86 = u16::from_le_bytes([obj[0x12], obj[0x13]]) == 62;
     let rd32 = |o: usize| u32::from_le_bytes(obj[o..o + 4].try_into().unwrap());
     let rd64 = |o: usize| u64::from_le_bytes(obj[o..o + 8].try_into().unwrap()) as usize;
     let rd16 = |o: usize| usize::from(u16::from_le_bytes([obj[o], obj[o + 1]]));
@@ -1150,11 +1151,13 @@ fn text_and_relocs(obj: &[u8]) -> (Vec<u8>, Vec<(usize, u32)>) {
         let (at, len) = (rd64(sh(i) + 0x18), rd64(sh(i) + 0x20));
         for e in (at..at + len).step_by(24) {
             let (off, kind) = (rd64(e), rd32(e + 8));
-            // R_X86_64_64, DTPMOD64, DTPOFF64, TPOFF64 and PC64 fill 8 bytes.
-            let width = if matches!(kind, 1 | 16 | 17 | 18 | 24) {
-                8
-            } else {
-                4
+            // R_X86_64_64, DTPMOD64, DTPOFF64, TPOFF64 and PC64, and
+            // R_AARCH64_ABS64 and PREL64, fill 8 bytes; an AArch64 field
+            // lies within its 4-byte word.
+            let width = match x86 {
+                true if matches!(kind, 1 | 16 | 17 | 18 | 24) => 8,
+                false if matches!(kind, 257 | 260) => 8,
+                _ => 4,
             };
             bytes[off..off + width].fill(0);
             relocs.push((off, kind));
@@ -1189,7 +1192,37 @@ fn a_listing_reassembles_to_the_code_the_object_holds() {
             __builtin_va_list ap; __builtin_va_start(ap, n);\n\
             int v = __builtin_va_arg(ap, int); __builtin_va_end(ap); return v;\n\
         }\n";
-    let l = listing(&dir, "forms", src, &[]);
+    assert_reassembles("linux-x64", &dir, src);
+}
+
+/// The AArch64 listing reassembles likewise: the code generator's
+/// encoders take their forms from the catalog the assembler reads.
+#[test]
+fn an_aarch64_listing_reassembles_to_the_code_the_object_holds() {
+    let dir = TempDir::new("badc-listing-reassembles-a64");
+    let src = "long ops(long a, long b) {\n\
+            return a * b + a / b - a % b + (long)((unsigned long)a >> b) + (a << 3) - (a >> 2);\n\
+        }\n\
+        int ops32(int a, int b) { return a / b + (int)((unsigned)a / (unsigned)b) + a * b; }\n\
+        long bits(unsigned long x) {\n\
+            return __builtin_clzl(x) + __builtin_ctzl(x) + __builtin_bswap64(x)\n\
+                + __builtin_bswap32((unsigned)x) + __builtin_clz((unsigned)x);\n\
+        }\n\
+        unsigned long rot(unsigned long x, int n) { return (x >> n) | (x << (64 - n)); }\n\
+        long negs(long x) { return -x + ~x; }\n\
+        long big(void) { return 0x123456789abcL; }\n\
+        long idx(long *p, int i) { return p[i]; }\n\
+        unsigned long hi(unsigned long a, unsigned long b) {\n\
+            return (unsigned long)(((unsigned __int128)a * b) >> 64);\n\
+        }\n\
+        void frame(void) { volatile char buf[5000]; buf[0] = 1; }\n";
+    assert_reassembles("linux-aarch64", &dir, src);
+}
+
+/// The listing of `src` for `target`, its offset and byte columns dropped,
+/// assembles to the code and relocations `-c` writes.
+fn assert_reassembles(target: &str, dir: &Path, src: &str) {
+    let l = listing_for(target, dir, "forms", src, &[]);
     let asm: String = l
         .lines()
         .map(|line| match row_offset(line) {
@@ -1199,7 +1232,8 @@ fn a_listing_reassembles_to_the_code_the_object_holds() {
         .collect();
     let object = |src: &Path, obj: &Path| {
         let out = badc()
-            .args(["--target=linux-x64", "-q", "-c"])
+            .arg(format!("--target={target}"))
+            .args(["-q", "-c"])
             .arg(src)
             .arg("-o")
             .arg(obj)

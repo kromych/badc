@@ -256,6 +256,58 @@ pub(crate) struct Form {
     pub fields: &'static [Field],
 }
 
+/// The catalog form of `mnemonic` with operand shapes `ops`, for a
+/// code-generator encoder to name in a constant: the search runs when the
+/// constant is evaluated, and a form the catalog lacks fails the build.
+pub(crate) const fn form(mnemonic: &str, ops: &[A64Op]) -> &'static Form {
+    let forms = super::isa_a64_table::FORMS;
+    let mut i = 0;
+    while i < forms.len() {
+        let f = &forms[i];
+        if bytes_eq(f.mnemonic.as_bytes(), mnemonic.as_bytes()) && shapes_eq(f.ops, ops) {
+            return f;
+        }
+        i += 1;
+    }
+    panic!("no catalog form with these operand shapes")
+}
+
+const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn shapes_eq(a: &[A64Op], b: &[A64Op]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        let (x, y) = (a[i].key(), b[i].key());
+        if x[0] != y[0] || x[1] != y[1] || x[2] != y[2] || x[3] != y[3] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `ops` placed into form `f`, which the caller chose: the code generator's
+/// encoding of an instruction. A value the form's fields cannot hold is a
+/// code-generator invariant violation.
+pub(crate) fn place(f: &Form, ops: &[Opnd]) -> u32 {
+    pack(f, ops).unwrap_or_else(|e| panic!("native emit: `{}`: {e}", f.mnemonic))
+}
+
 /// Operand-shape a form slot accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum A64Op {
@@ -353,6 +405,58 @@ pub(crate) enum A64Op {
     /// element size log2; the kind is 0 for a 64-bit index, 1 for one
     /// shifted by `lsl`, 2 for a 32-bit `uxtw`/`sxtw` one, 3 scaled.
     ZMemReg(u8, u8),
+}
+
+impl A64Op {
+    /// The variant and its fields as bytes, compared by [`form`] where
+    /// `PartialEq` is not available.
+    const fn key(self) -> [u8; 4] {
+        use A64Op::*;
+        let (tag, a, b, c) = match self {
+            X => (0, 0, 0, 0),
+            W => (1, 0, 0, 0),
+            RegAny => (2, 0, 0, 0),
+            Imm => (3, 0, 0, 0),
+            OptLsl => (4, 0, 0, 0),
+            OptModShift => (5, 0, 0, 0),
+            XWb => (6, 0, 0, 0),
+            OptShift => (7, 0, 0, 0),
+            OptExt => (8, 0, 0, 0),
+            Cond => (9, 0, 0, 0),
+            Mem => (10, 0, 0, 0),
+            MemPre => (11, 0, 0, 0),
+            MemReg => (12, 0, 0, 0),
+            OptPattern => (13, 0, 0, 0),
+            OptMul => (14, 0, 0, 0),
+            Z => (15, 0, 0, 0),
+            Zt => (16, 0, 0, 0),
+            Zs(n) => (17, n, 0, 0),
+            P => (18, 0, 0, 0),
+            Pt => (19, 0, 0, 0),
+            Ps(n) => (20, n, 0, 0),
+            PgM => (21, 0, 0, 0),
+            PgZ => (22, 0, 0, 0),
+            PgMZ => (23, 0, 0, 0),
+            Fpr(n) => (24, n, 0, 0),
+            Vec(n, q) => (25, n, q as u8, 0),
+            Vt(q) => (26, q as u8, 0, 0),
+            VecElem(n) => (27, n, 0, 0),
+            VecGroup(n) => (28, n, 0, 0),
+            VecList(n, m, q) => (29, n, m, q as u8),
+            VtList(n, q) => (30, n, q as u8, 0),
+            VecLane(n, m) => (31, n, m, 0),
+            ZList(n, m) => (32, n, m, 0),
+            ZElem(n) => (33, n, 0, 0),
+            ZtElem => (34, 0, 0, 0),
+            FImm => (35, 0, 0, 0),
+            FImm8 => (36, 0, 0, 0),
+            Zero => (37, 0, 0, 0),
+            MemVl => (38, 0, 0, 0),
+            ZMem(n) => (39, n, 0, 0),
+            ZMemReg(n, m) => (40, n, m, 0),
+        };
+        [tag, a, b, c]
+    }
 }
 
 /// A resolved operand handed to [`encode`].

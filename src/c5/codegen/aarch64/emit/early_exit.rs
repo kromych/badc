@@ -13,7 +13,10 @@ const TEMPS: [u8; 7] = [9, 10, 11, 12, 13, 14, 15];
 
 /// `e` as the shifted second source of `op`: the shifted-register base
 /// word, the shift, the shifted value and the amount.
-fn shifted_operand(op: BinOp, e: &ShadowExpr) -> Option<(u32, RegShift, &ShadowExpr, u32)> {
+fn shifted_operand(
+    op: BinOp,
+    e: &ShadowExpr,
+) -> Option<(&'static super::table::Form, RegShift, &ShadowExpr, u32)> {
     let ShadowExpr::Binop {
         op: shift,
         lhs,

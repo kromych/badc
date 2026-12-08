@@ -41,6 +41,7 @@ use alloc::vec::Vec;
 use super::super::error::C5Error;
 use super::super::ir::IndexExt;
 use super::super::program::Program;
+use super::table::{self as tb, A64Op::*, Form, Opnd};
 use super::text::{self as t, Op};
 use super::{AddrPart, Build, GotFixup, NativeOptions, Target};
 use crate::c5::codegen::ssa::code_buf::CodeBuf;
@@ -176,6 +177,30 @@ macro_rules! insn {
 
 pub(crate) use insn;
 
+/// General register `r` as an operand of form `f`, at the form's width.
+fn g(f: &Form, r: Reg) -> Opnd {
+    Opnd::Reg {
+        num: r.0,
+        is64: f.ops[0] != W,
+        sp: false,
+    }
+}
+
+/// Form `f` over general registers `rd`, `rn` and `rm`.
+fn rrr(f: &Form, rd: Reg, rn: Reg, rm: Reg) -> u32 {
+    tb::place(f, &[g(f, rd), g(f, rn), g(f, rm)])
+}
+
+/// Form `f` over general register `rn`.
+fn r(f: &Form, rn: Reg) -> u32 {
+    tb::place(f, &[g(f, rn)])
+}
+
+/// Form `f` over general registers `rd` and `rn`.
+fn rr(f: &Form, rd: Reg, rn: Reg) -> u32 {
+    tb::place(f, &[g(f, rd), g(f, rn)])
+}
+
 impl PartialEq<u32> for Insn {
     fn eq(&self, word: &u32) -> bool {
         self.word == *word
@@ -189,6 +214,12 @@ impl PartialEq<u32> for Insn {
 // composes them into the per-op sequences.
 // ---------------------------------------------------------------
 
+/// `f`, a move-wide form, placing `imm16` at halfword `hw`.
+fn move_wide(f: &Form, rd: Reg, imm16: u16, hw: u8) -> u32 {
+    let shift = Opnd::Lsl(16 * u32::from(hw));
+    tb::place(f, &[g(f, rd), Opnd::Imm(imm16.into()), shift])
+}
+
 /// `MOVZ <Xd>, #imm16, LSL #(hw*16)` -- load a zero-extended 16-bit
 /// immediate into the given lane of `Xd`, clearing the others.
 ///
@@ -197,7 +228,7 @@ impl PartialEq<u32> for Insn {
 pub(crate) fn enc_movz(rd: Reg, imm16: u16, hw: u8) -> Insn {
     debug_assert!(hw < 4, "movz: hw must be 0..=3");
     insn!(
-        0xD280_0000 | ((hw as u32) << 21) | ((imm16 as u32) << 5) | (rd.0 as u32),
+        move_wide(const { tb::form("movz", &[X, Imm, OptLsl]) }, rd, imm16, hw),
         "movz",
         [t::x(rd), t::imm(imm16.into()), t::lsl(16 * u32::from(hw))]
     )
@@ -210,7 +241,7 @@ pub(crate) fn enc_movz(rd: Reg, imm16: u16, hw: u8) -> Insn {
 pub(crate) fn enc_movk(rd: Reg, imm16: u16, hw: u8) -> Insn {
     debug_assert!(hw < 4, "movk: hw must be 0..=3");
     insn!(
-        0xF280_0000 | ((hw as u32) << 21) | ((imm16 as u32) << 5) | (rd.0 as u32),
+        move_wide(const { tb::form("movk", &[X, Imm, OptLsl]) }, rd, imm16, hw),
         "movk",
         [t::x(rd), t::imm(imm16.into()), t::lsl(16 * u32::from(hw))]
     )
@@ -221,7 +252,7 @@ pub(crate) fn enc_movk(rd: Reg, imm16: u16, hw: u8) -> Insn {
 pub(crate) fn enc_movn(rd: Reg, imm16: u16, hw: u8) -> Insn {
     debug_assert!(hw < 4, "movn: hw must be 0..=3");
     insn!(
-        0x9280_0000 | ((hw as u32) << 21) | ((imm16 as u32) << 5) | (rd.0 as u32),
+        move_wide(const { tb::form("movn", &[X, Imm, OptLsl]) }, rd, imm16, hw),
         "movn",
         [t::x(rd), t::imm(imm16.into()), t::lsl(16 * u32::from(hw))]
     )
@@ -231,7 +262,7 @@ pub(crate) fn enc_movn(rd: Reg, imm16: u16, hw: u8) -> Insn {
 /// AAPCS64 puts the return address in `x30` on entry, so the bare form
 /// `ret` (= `ret x30`) is the usual one.
 pub(crate) fn enc_ret(rn: Reg) -> Insn {
-    insn!(0xD65F_0000 | ((rn.0 as u32) << 5), "ret", [t::x(rn)])
+    insn!(r(const { tb::form("ret", &[X]) }, rn), "ret", [t::x(rn)])
 }
 
 /// `BL <label>` -- branch with link to a PC-relative label.
@@ -481,7 +512,7 @@ pub(crate) fn enc_ldr_d_post(dt: u8, rn: Reg, imm: i32) -> Insn {
 /// SP). Use [`enc_add_imm`] with `imm=0` for the `mov xd, sp` case.
 pub(crate) fn enc_mov_reg(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0xAA00_0000 | ((rn.0 as u32) << 16) | ((Reg::SP.0 as u32) << 5) | (rd.0 as u32),
+        rrr(ORR_REG, rd, Reg::SP, rn),
         "orr",
         [t::x(rd), t::x(Reg::SP), t::x(rn)]
     )
@@ -490,10 +521,22 @@ pub(crate) fn enc_mov_reg(rd: Reg, rn: Reg) -> Insn {
 /// `ADD <Xd>, <Xn|SP>, #imm12` -- 12-bit unsigned immediate, no shift.
 /// Larger immediates need either the `lsl #12` shift form or the
 /// load-into-register-and-add long form; we don't need either yet.
+/// `f`, an add/sub immediate form, with `imm12` shifted by 12 when `lsl12`.
+fn addsub_imm(f: &Form, rd: Reg, rn: Reg, imm12: u32, lsl12: bool) -> u32 {
+    let shift = Opnd::Lsl(if lsl12 { 12 } else { 0 });
+    tb::place(f, &[g(f, rd), g(f, rn), Opnd::Imm(imm12.into()), shift])
+}
+
 pub(crate) fn enc_add_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     debug_assert!(imm12 < 4096, "add imm: {imm12} > 12-bit max");
     insn!(
-        0x9100_0000 | (imm12 << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        addsub_imm(
+            const { tb::form("add", &[X, X, Imm, OptLsl]) },
+            rd,
+            rn,
+            imm12,
+            false
+        ),
         "add",
         [t::xsp(rd), t::xsp(rn), t::lo12(imm12)]
     )
@@ -504,7 +547,13 @@ pub(crate) fn enc_add_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
 pub(crate) fn enc_sub_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     debug_assert!(imm12 < 4096, "sub imm: {imm12} > 12-bit max");
     insn!(
-        0xD100_0000 | (imm12 << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        addsub_imm(
+            const { tb::form("sub", &[X, X, Imm, OptLsl]) },
+            rd,
+            rn,
+            imm12,
+            false
+        ),
         "sub",
         [t::xsp(rd), t::xsp(rn), t::imm(imm12.into())]
     )
@@ -517,7 +566,13 @@ pub(crate) fn enc_sub_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
 pub(crate) fn enc_subs_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     debug_assert!(imm12 < 4096, "subs imm: {imm12} > 12-bit max");
     insn!(
-        0xF100_0000 | (imm12 << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        addsub_imm(
+            const { tb::form("subs", &[X, X, Imm, OptLsl]) },
+            rd,
+            rn,
+            imm12,
+            false
+        ),
         "subs",
         [t::x(rd), t::xsp(rn), t::imm(imm12.into())]
     )
@@ -530,7 +585,13 @@ pub(crate) fn enc_subs_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
 pub(crate) fn enc_sub_imm_lsl12(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     debug_assert!(imm12 < 4096, "sub imm lsl12: {imm12} > 12-bit max");
     insn!(
-        0xD140_0000 | (imm12 << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        addsub_imm(
+            const { tb::form("sub", &[X, X, Imm, OptLsl]) },
+            rd,
+            rn,
+            imm12,
+            true
+        ),
         "sub",
         [t::xsp(rd), t::xsp(rn), t::imm(imm12.into()), t::lsl(12)]
     )
@@ -542,7 +603,13 @@ pub(crate) fn enc_sub_imm_lsl12(rd: Reg, rn: Reg, imm12: u32) -> Insn {
 pub(crate) fn enc_add_imm_lsl12(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     debug_assert!(imm12 < 4096, "add imm lsl12: {imm12} > 12-bit max");
     insn!(
-        0x9140_0000 | (imm12 << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        addsub_imm(
+            const { tb::form("add", &[X, X, Imm, OptLsl]) },
+            rd,
+            rn,
+            imm12,
+            true
+        ),
         "add",
         [t::xsp(rd), t::xsp(rn), t::lo12(imm12), t::lsl(12)]
     )
@@ -551,9 +618,22 @@ pub(crate) fn enc_add_imm_lsl12(rd: Reg, rn: Reg, imm12: u32) -> Insn {
 /// `ADD <Xd|SP>, <Xn|SP>, <Xm>, UXTX #0` -- the extended-register
 /// form, the only register add whose Rn / Rd may be SP (the
 /// shifted-register form reads register 31 as XZR).
+const ADD_EXT: &Form = tb::form("add", &[X, X, RegAny, OptExt]);
+
+/// `f`, an extended-register form, with `rm` extended by `option` and
+/// shifted by `amount`: an X register for `uxtx` / `sxtx`, else a W.
+fn ext_reg(f: &Form, rd: Reg, rn: Reg, rm: Reg, option: u8, amount: u8) -> u32 {
+    let m = Opnd::Reg {
+        num: rm.0,
+        is64: option & 3 == 3,
+        sp: false,
+    };
+    tb::place(f, &[g(f, rd), g(f, rn), m, Opnd::Extend { option, amount }])
+}
+
 pub(crate) fn enc_add_ext_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        0x8B20_6000 | ((rm.0 as u32) << 16) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        ext_reg(ADD_EXT, rd, rn, rm, 3, 0),
         "add",
         [t::xsp(rd), t::xsp(rn), t::x(rm), t::ext(3, 0)]
     )
@@ -568,12 +648,7 @@ pub(crate) fn enc_add_index(rd: Reg, rn: Reg, rm: Reg, ext: IndexExt, shift: u32
     }
     debug_assert!(shift <= 4, "add (extended register): shift {shift} > 4");
     let option = index_option(ext);
-    let word = 0x8B20_0000
-        | ((rm.0 as u32) << 16)
-        | (option << 13)
-        | (shift << 10)
-        | ((rn.0 as u32) << 5)
-        | (rd.0 as u32);
+    let word = ext_reg(ADD_EXT, rd, rn, rm, option as u8, shift as u8);
     insn!(
         word,
         "add",
@@ -590,7 +665,14 @@ pub(crate) fn enc_add_index(rd: Reg, rn: Reg, rm: Reg, ext: IndexExt, shift: u32
 /// [`enc_add_ext_reg`].
 pub(crate) fn enc_sub_ext_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        0xCB20_6000 | ((rm.0 as u32) << 16) | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        ext_reg(
+            const { tb::form("sub", &[X, X, RegAny, OptExt]) },
+            rd,
+            rn,
+            rm,
+            3,
+            0
+        ),
         "sub",
         [t::xsp(rd), t::xsp(rn), t::x(rm), t::ext(3, 0)]
     )
@@ -669,17 +751,6 @@ pub(crate) fn emit_add_sp_imm_scratch(code: &mut CodeBuf, bytes: u32, scratch: R
 /// 3-register data-processing word: `base | Rm<<16 | Rn<<5 | Rd`. Any baked
 /// field (e.g. MUL's `Ra = XZR`) is part of `base`.
 /// The mnemonic of a shifted-register operation by its base word.
-fn rrr_name(base: u32) -> &'static str {
-    match base {
-        ADD_REG => "add",
-        SUB_REG => "sub",
-        AND_REG => "and",
-        ORR_REG => "orr",
-        EOR_REG => "eor",
-        _ => "bic",
-    }
-}
-
 /// log2 of a `bytes`-wide vector lane.
 fn lane_log2(bytes: u32) -> u8 {
     bytes.trailing_zeros() as u8
@@ -700,10 +771,6 @@ fn fma_name(neg_product: bool, neg_addend: bool) -> &'static str {
     }
 }
 
-fn enc_rrr(base: u32, rd: Reg, rn: Reg, rm: Reg) -> u32 {
-    base | ((rm.0 as u32) << 16) | ((rn.0 as u32) << 5) | (rd.0 as u32)
-}
-
 /// The shift a shifted-register operand applies (bits `[23:22]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegShift {
@@ -714,26 +781,30 @@ pub(crate) enum RegShift {
 
 /// The shifted-register base words of the 64-bit ADD, SUB, AND, ORR, EOR
 /// and BIC.
-pub(crate) const ADD_REG: u32 = 0x8B00_0000;
-pub(crate) const SUB_REG: u32 = 0xCB00_0000;
-pub(crate) const AND_REG: u32 = 0x8A00_0000;
-pub(crate) const ORR_REG: u32 = 0xAA00_0000;
-pub(crate) const EOR_REG: u32 = 0xCA00_0000;
-pub(crate) const BIC_REG: u32 = 0x8A20_0000;
+pub(crate) const ADD_REG: &Form = tb::form("add", &[X, X, X, OptShift]);
+pub(crate) const SUB_REG: &Form = tb::form("sub", &[X, X, X, OptShift]);
+pub(crate) const AND_REG: &Form = tb::form("and", &[X, X, X, OptShift]);
+pub(crate) const ORR_REG: &Form = tb::form("orr", &[X, X, X, OptShift]);
+pub(crate) const EOR_REG: &Form = tb::form("eor", &[X, X, X, OptShift]);
+pub(crate) const BIC_REG: &Form = tb::form("bic", &[X, X, X, OptShift]);
 
 /// `<base> <Xd>, <Xn>, <Xm>, <shift> #<amount>`: one of the words above
 /// with its `Xm` operand shifted by a 6-bit amount.
 pub(crate) fn enc_rrr_shifted(
-    base: u32,
+    base: &'static Form,
     rd: Reg,
     rn: Reg,
     rm: Reg,
     shift: RegShift,
     amount: u32,
 ) -> Insn {
+    let shift_op = Opnd::Shift {
+        kind: shift as u8,
+        amount: amount as u8,
+    };
     insn!(
-        enc_rrr(base, rd, rn, rm) | ((shift as u32) << 22) | ((amount & 0x3f) << 10),
-        rrr_name(base),
+        tb::place(base, &[g(base, rd), g(base, rn), g(base, rm), shift_op]),
+        base.mnemonic,
         [
             t::x(rd),
             t::x(rn),
@@ -746,7 +817,7 @@ pub(crate) fn enc_rrr_shifted(
 /// `ADD <Xd>, <Xn>, <Xm>` -- 64-bit register add, no shift.
 pub(crate) fn enc_add_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(ADD_REG, rd, rn, rm),
+        rrr(ADD_REG, rd, rn, rm),
         "add",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -761,7 +832,7 @@ pub(crate) fn enc_add_reg_lsl(rd: Reg, rn: Reg, rm: Reg, shift: u32) -> Insn {
 /// `SUB <Xd>, <Xn>, <Xm>` -- 64-bit register subtract.
 pub(crate) fn enc_sub_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(SUB_REG, rd, rn, rm),
+        rrr(SUB_REG, rd, rn, rm),
         "sub",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -772,7 +843,7 @@ pub(crate) fn enc_sub_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// zero register, not SP.
 pub(crate) fn enc_neg(rd: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(SUB_REG, rd, Reg::SP, rm),
+        rrr(SUB_REG, rd, Reg::SP, rm),
         "sub",
         [t::x(rd), t::x(Reg::SP), t::x(rm)]
     )
@@ -781,7 +852,7 @@ pub(crate) fn enc_neg(rd: Reg, rm: Reg) -> Insn {
 /// `AND <Xd>, <Xn>, <Xm>` -- bitwise and.
 pub(crate) fn enc_and_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(AND_REG, rd, rn, rm),
+        rrr(AND_REG, rd, rn, rm),
         "and",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -791,7 +862,7 @@ pub(crate) fn enc_and_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// shifted-register `AND` form with `N=1` (bit 21) complements `Xm`.
 pub(crate) fn enc_bic_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(BIC_REG, rd, rn, rm),
+        rrr(BIC_REG, rd, rn, rm),
         "bic",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -909,7 +980,7 @@ pub(crate) fn enc_and_align_down(rd: Reg, rn: Reg, log2_align: u32) -> Insn {
 /// `ORR <Xd>, <Xn>, <Xm>` -- bitwise or.
 pub(crate) fn enc_orr_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(ORR_REG, rd, rn, rm),
+        rrr(ORR_REG, rd, rn, rm),
         "orr",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -929,7 +1000,7 @@ pub(crate) fn enc_mov_w_w(rd: Reg, rn: Reg) -> Insn {
 /// `EOR <Xd>, <Xn>, <Xm>` -- bitwise xor.
 pub(crate) fn enc_eor_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(EOR_REG, rd, rn, rm),
+        rrr(EOR_REG, rd, rn, rm),
         "eor",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -939,7 +1010,12 @@ pub(crate) fn enc_eor_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// to XZR (31); ORN is ORR with the N bit set.
 pub(crate) fn enc_mvn(rd: Reg, rm: Reg) -> Insn {
     insn!(
-        0xAA20_03E0 | ((rm.0 as u32) << 16) | (rd.0 as u32),
+        rrr(
+            const { tb::form("orn", &[X, X, X, OptShift]) },
+            rd,
+            Reg::SP,
+            rm
+        ),
         "orn",
         [t::x(rd), t::x(Reg::SP), t::x(rm)]
     )
@@ -949,7 +1025,7 @@ pub(crate) fn enc_mvn(rd: Reg, rm: Reg) -> Insn {
 /// We bake in `Ra = XZR (31)` so this stays a 3-register helper.
 pub(crate) fn enc_mul(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x9B00_7C00, rd, rn, rm),
+        rrr(const { tb::form("mul", &[X, X, X]) }, rd, rn, rm),
         "madd",
         [t::x(rd), t::x(rn), t::x(rm), t::x(Reg::SP)]
     )
@@ -959,7 +1035,7 @@ pub(crate) fn enc_mul(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// product.
 pub(crate) fn enc_smulh(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x9B40_7C00, rd, rn, rm),
+        rrr(const { tb::form("smulh", &[X, X, X]) }, rd, rn, rm),
         "smulh",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -969,7 +1045,7 @@ pub(crate) fn enc_smulh(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// product.
 pub(crate) fn enc_umulh(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x9BC0_7C00, rd, rn, rm),
+        rrr(const { tb::form("umulh", &[X, X, X]) }, rd, rn, rm),
         "umulh",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -979,7 +1055,7 @@ pub(crate) fn enc_umulh(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// [`enc_msub`] when computing modulo.
 pub(crate) fn enc_sdiv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x9AC0_0C00, rd, rn, rm),
+        rrr(const { tb::form("sdiv", &[X, X, X]) }, rd, rn, rm),
         "sdiv",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -987,7 +1063,7 @@ pub(crate) fn enc_sdiv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 
 pub(crate) fn enc_sdiv_w(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x1AC0_0C00, rd, rn, rm),
+        rrr(const { tb::form("sdiv", &[W, W, W]) }, rd, rn, rm),
         "sdiv",
         [t::w(rd), t::w(rn), t::w(rm)]
     )
@@ -998,7 +1074,7 @@ pub(crate) fn enc_sdiv_w(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// [`enc_msub`] when computing unsigned modulo.
 pub(crate) fn enc_udiv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x9AC0_0800, rd, rn, rm),
+        rrr(const { tb::form("udiv", &[X, X, X]) }, rd, rn, rm),
         "udiv",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -1006,15 +1082,15 @@ pub(crate) fn enc_udiv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 
 pub(crate) fn enc_udiv_w(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x1AC0_0800, rd, rn, rm),
+        rrr(const { tb::form("udiv", &[W, W, W]) }, rd, rn, rm),
         "udiv",
         [t::w(rd), t::w(rn), t::w(rm)]
     )
 }
 
 /// Four-register multiply-accumulate encoding shared by MADD / MSUB.
-fn enc_mul_acc(base: u32, rd: Reg, rn: Reg, rm: Reg, ra: Reg) -> u32 {
-    base | ((rm.0 as u32) << 16) | ((ra.0 as u32) << 10) | ((rn.0 as u32) << 5) | (rd.0 as u32)
+fn enc_mul_acc(f: &Form, rd: Reg, rn: Reg, rm: Reg, ra: Reg) -> u32 {
+    tb::place(f, &[g(f, rd), g(f, rn), g(f, rm), g(f, ra)])
 }
 
 /// `MSUB <Xd>, <Xn>, <Xm>, <Xa>` -- `Xd = Xa - (Xn * Xm)`. The
@@ -1022,7 +1098,7 @@ fn enc_mul_acc(base: u32, rd: Reg, rn: Reg, rm: Reg, ra: Reg) -> u32 {
 /// which yields `r = a - (a/b)*b`.
 pub(crate) fn enc_msub(rd: Reg, rn: Reg, rm: Reg, ra: Reg) -> Insn {
     insn!(
-        enc_mul_acc(0x9B00_8000, rd, rn, rm, ra),
+        enc_mul_acc(const { tb::form("msub", &[X, X, X, X]) }, rd, rn, rm, ra),
         "msub",
         [t::x(rd), t::x(rn), t::x(rm), t::x(ra)]
     )
@@ -1030,7 +1106,7 @@ pub(crate) fn enc_msub(rd: Reg, rn: Reg, rm: Reg, ra: Reg) -> Insn {
 
 pub(crate) fn enc_msub_w(rd: Reg, rn: Reg, rm: Reg, ra: Reg) -> Insn {
     insn!(
-        enc_mul_acc(0x1B00_8000, rd, rn, rm, ra),
+        enc_mul_acc(const { tb::form("msub", &[W, W, W, W]) }, rd, rn, rm, ra),
         "msub",
         [t::w(rd), t::w(rn), t::w(rm), t::w(ra)]
     )
@@ -1039,7 +1115,7 @@ pub(crate) fn enc_msub_w(rd: Reg, rn: Reg, rm: Reg, ra: Reg) -> Insn {
 /// `MADD <Xd>, <Xn>, <Xm>, <Xa>` -- `Xd = Xa + (Xn * Xm)`.
 pub(crate) fn enc_madd(rd: Reg, rn: Reg, rm: Reg, ra: Reg) -> Insn {
     insn!(
-        enc_mul_acc(0x9B00_0000, rd, rn, rm, ra),
+        enc_mul_acc(const { tb::form("madd", &[X, X, X, X]) }, rd, rn, rm, ra),
         "madd",
         [t::x(rd), t::x(rn), t::x(rm), t::x(ra)]
     )
@@ -1049,7 +1125,7 @@ pub(crate) fn enc_madd(rd: Reg, rn: Reg, rm: Reg, ra: Reg) -> Insn {
 /// amount to 6 bits (i.e., shifting by `Xm % 64`).
 pub(crate) fn enc_lslv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x9AC0_2000, rd, rn, rm),
+        rrr(const { tb::form("lslv", &[X, X, X]) }, rd, rn, rm),
         "lslv",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -1058,7 +1134,7 @@ pub(crate) fn enc_lslv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// `LSRV <Xd>, <Xn>, <Xm>` -- variable logical right shift.
 pub(crate) fn enc_lsrv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x9AC0_2400, rd, rn, rm),
+        rrr(const { tb::form("lsrv", &[X, X, X]) }, rd, rn, rm),
         "lsrv",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -1068,7 +1144,7 @@ pub(crate) fn enc_lsrv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// signed counterpart to `LSRV`
 pub(crate) fn enc_asrv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x9AC0_2800, rd, rn, rm),
+        rrr(const { tb::form("asrv", &[X, X, X]) }, rd, rn, rm),
         "asrv",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -1077,7 +1153,7 @@ pub(crate) fn enc_asrv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// `RORV <Xd>, <Xn>, <Xm>` -- variable rotate right.
 pub(crate) fn enc_rorv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x9AC0_2C00, rd, rn, rm),
+        rrr(const { tb::form("rorv", &[X, X, X]) }, rd, rn, rm),
         "rorv",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
@@ -1086,7 +1162,7 @@ pub(crate) fn enc_rorv(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// `RORV <Wd>, <Wn>, <Wm>` -- the 32-bit rotate, the result zero-extended.
 pub(crate) fn enc_rorv_w(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x1AC0_2C00, rd, rn, rm),
+        rrr(const { tb::form("rorv", &[W, W, W]) }, rd, rn, rm),
         "rorv",
         [t::w(rd), t::w(rn), t::w(rm)]
     )
@@ -1095,7 +1171,7 @@ pub(crate) fn enc_rorv_w(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// `CLZ <Xd>, <Xn>` -- count leading zero bits; 64 for a zero source.
 pub(crate) fn enc_clz(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0xDAC0_1000 | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        rr(const { tb::form("clz", &[X, X]) }, rd, rn),
         "clz",
         [t::x(rd), t::x(rn)]
     )
@@ -1105,7 +1181,7 @@ pub(crate) fn enc_clz(rd: Reg, rn: Reg) -> Insn {
 /// zero source. The 32-bit write zero-extends into `Xd`.
 pub(crate) fn enc_clz32(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0x5AC0_1000 | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        rr(const { tb::form("clz", &[W, W]) }, rd, rn),
         "clz",
         [t::w(rd), t::w(rn)]
     )
@@ -1115,7 +1191,7 @@ pub(crate) fn enc_clz32(rd: Reg, rn: Reg) -> Insn {
 /// bit that repeat it, 63 for 0 and -1.
 pub(crate) fn enc_cls(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0xDAC0_1400 | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        rr(const { tb::form("cls", &[X, X]) }, rd, rn),
         "cls",
         [t::x(rd), t::x(rn)]
     )
@@ -1125,7 +1201,7 @@ pub(crate) fn enc_cls(rd: Reg, rn: Reg) -> Insn {
 /// zero-extends into `Xd`.
 pub(crate) fn enc_cls32(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0x5AC0_1400 | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        rr(const { tb::form("cls", &[W, W]) }, rd, rn),
         "cls",
         [t::w(rd), t::w(rn)]
     )
@@ -1134,7 +1210,7 @@ pub(crate) fn enc_cls32(rd: Reg, rn: Reg) -> Insn {
 /// `RBIT <Xd>, <Xn>` -- reverse the bit order.
 pub(crate) fn enc_rbit64(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0xDAC0_0000 | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        rr(const { tb::form("rbit", &[X, X]) }, rd, rn),
         "rbit",
         [t::x(rd), t::x(rn)]
     )
@@ -1144,7 +1220,7 @@ pub(crate) fn enc_rbit64(rd: Reg, rn: Reg) -> Insn {
 /// write zero-extends into `Xd`.
 pub(crate) fn enc_rbit32(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0x5AC0_0000 | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        rr(const { tb::form("rbit", &[W, W]) }, rd, rn),
         "rbit",
         [t::w(rd), t::w(rn)]
     )
@@ -1195,7 +1271,7 @@ pub(crate) fn enc_addsub_lsr(sub: bool, rd: Reg, rn: Reg, rm: Reg, shift: u32, i
 /// `MUL <Wd>, <Wn>, <Wm>` -- `MADD Wd, Wn, Wm, WZR`.
 pub(crate) fn enc_mul32(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
-        enc_rrr(0x1B00_7C00, rd, rn, rm),
+        rrr(const { tb::form("mul", &[W, W, W]) }, rd, rn, rm),
         "madd",
         [t::w(rd), t::w(rn), t::w(rm), t::w(Reg::SP)]
     )
@@ -3155,7 +3231,7 @@ pub(crate) fn enc_asr_imm(rd: Reg, rn: Reg, shift: u8) -> Insn {
 /// `REV <Xd>, <Xn>` -- reverse the 8 bytes.
 pub(crate) fn enc_rev64(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0xDAC0_0C00 | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        rr(const { tb::form("rev", &[X, X]) }, rd, rn),
         "rev",
         [t::x(rd), t::x(rn)]
     )
@@ -3165,7 +3241,7 @@ pub(crate) fn enc_rev64(rd: Reg, rn: Reg) -> Insn {
 /// zero-extends into `Xd`.
 pub(crate) fn enc_rev32(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        0x5AC0_0800 | ((rn.0 as u32) << 5) | (rd.0 as u32),
+        rr(const { tb::form("rev", &[W, W]) }, rd, rn),
         "rev",
         [t::w(rd), t::w(rn)]
     )

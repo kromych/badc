@@ -2194,6 +2194,15 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 if op.is_empty() {
                     continue;
                 }
+                // AT&T's indirect-branch marker `*` selects no encoding of
+                // its own -- the operand kind does -- so it is stripped
+                // before the operand forms are matched. It does decide how
+                // a bare address reads: `jmp 0x1234` branches there,
+                // `jmp *0x1234` through the word stored there.
+                let (op, indirect) = match op.strip_prefix('*') {
+                    Some(rest) => (rest, true),
+                    None => (op, false),
+                };
                 // A `%%fs:` / `%%gs:` segment override rides the instruction
                 // (one memory operand per instruction); the remainder is the
                 // memory reference, a bare integer being an absolute
@@ -2208,15 +2217,6 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                         rem
                     }
                     None => op,
-                };
-                // AT&T's indirect-branch marker `*` selects no encoding of
-                // its own -- the operand kind does -- so it is stripped
-                // before the operand forms are matched. It does decide how
-                // a bare address reads: `jmp 0x1234` branches there,
-                // `jmp *0x1234` through the word stored there.
-                let (tok, indirect) = match tok.strip_prefix('*') {
-                    Some(rest) => (rest, true),
-                    None => (tok, false),
                 };
                 let next = u8::try_from(sym_exprs.len())
                     .map_err(|_| String::from("inline asm: too many symbol operands"))?;

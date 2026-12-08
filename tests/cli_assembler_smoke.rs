@@ -673,6 +673,33 @@ fn reloc_directive_offset_may_be_the_location_counter() {
     );
 }
 
+#[test]
+fn an_indirect_branch_through_a_segment_takes_its_override() {
+    // `*` marks the operand of an indirect branch and the segment override
+    // follows it: `call *%fs:sym@TPOFF` loads the target from the thread
+    // block, `64 ff 14 25` and R_X86_64_TPOFF32 on the disp32, and
+    // `jmp *%gs:0x10` from a literal offset, as GNU as and clang assemble.
+    let d = dir("seg-indirect");
+    write(
+        &d,
+        "ind.s",
+        "\t.text\n\tcallq *%fs:fp@TPOFF\n\tjmpq *%gs:0x10\n\
+         \t.section .tbss,\"awT\",@nobits\nfp:\t.zero 8\n",
+    );
+    run_ok(
+        &d,
+        &["-q", "-c", "--target=linux-x64", "ind.s", "-o", "ind.o"],
+    );
+    let bytes = std::fs::read(d.join("ind.o")).unwrap();
+    assert_eq!(
+        section_data(&bytes, ".text"),
+        [
+            0x64, 0xff, 0x14, 0x25, 0, 0, 0, 0, 0x65, 0xff, 0x24, 0x25, 0x10, 0, 0, 0
+        ]
+    );
+    assert_eq!(relocs(&bytes, ".rela.text"), [(4, 23, 0)]);
+}
+
 /// `(offset, type, addend)` of every entry of a named RELA section.
 fn relocs(bytes: &[u8], want: &str) -> Vec<(u64, u32, i64)> {
     let u16at = |o: usize| u16::from_le_bytes([bytes[o], bytes[o + 1]]) as usize;

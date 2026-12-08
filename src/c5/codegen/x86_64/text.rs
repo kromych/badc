@@ -136,6 +136,7 @@ pub(crate) fn concrete(c: super::asm::Concrete) -> String {
             ..
         } => mem(Some(base), index, scale, disp),
         Concrete::AbsMem { disp, .. } => hex(i64::from(disp)),
+        Concrete::Moffs { addr, .. } => hex(addr),
         Concrete::IndexMem {
             index, scale, disp, ..
         } => mem(None, Some(index), scale, disp),

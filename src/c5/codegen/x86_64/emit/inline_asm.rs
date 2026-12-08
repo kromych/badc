@@ -1083,10 +1083,7 @@ impl SectionInsn<'_> {
                     let target =
                         crate::c5::asm::AsmSectionTarget::Symbol(local_label_name(num, forward));
                     ops.set_sym_disp(self, Ok(target), 0, false)?;
-                    super::asm::Concrete::AbsMem {
-                        disp: abs_probe(super::asm::addr_size(self.insn, self.mode)).0,
-                        size: self.mem_size(),
-                    }
+                    self.abs_probe_operand()
                 }
                 _ => {
                     return Err(self.err("operand is not a register or immediate"));
@@ -1276,19 +1273,34 @@ impl SectionInsn<'_> {
     /// when a symbol names it.
     fn resolve_abs_mem(
         &self,
-        disp: i32,
+        disp: i64,
         sym: Option<u8>,
         ops: &mut SectionOperands,
     ) -> Result<super::asm::Concrete, alloc::string::String> {
-        let size = self.mem_size();
         let Some(expr) = sym else {
-            return Ok(super::asm::Concrete::AbsMem { disp, size });
+            return super::asm::abs_operand(self.mode, self.insn.mnemonic, disp, self.mem_size());
         };
         ops.set_sym_disp(self, self.expr_target(expr), 0, false)?;
-        Ok(super::asm::Concrete::AbsMem {
+        Ok(self.abs_probe_operand())
+    }
+
+    /// The operand a relocated absolute address encodes with before its field
+    /// is located: the moffs address of long mode's `movabs`, whose field
+    /// takes a 64-bit relocation, and otherwise the ModRM displacement.
+    fn abs_probe_operand(&self) -> super::asm::Concrete {
+        let size = self.mem_size();
+        if self.mode == super::table::Mode::Bits64
+            && self.insn.mnemonic == super::asm::Mnemonic::Table("movabs")
+        {
+            return super::asm::Concrete::Moffs {
+                addr: MOFFS_PROBE.0,
+                size,
+            };
+        }
+        super::asm::Concrete::AbsMem {
             disp: abs_probe(super::asm::addr_size(self.insn, self.mode)).0,
             size,
-        })
+        }
     }
 
     /// `disp(,%index,scale)`: a no-base scaled-index reference. A symbol
@@ -1436,12 +1448,16 @@ impl SectionInsn<'_> {
                     disp: abs_probe(addr).1,
                     size,
                 },
+                Concrete::Moffs { size, .. } => Concrete::Moffs {
+                    addr: MOFFS_PROBE.1,
+                    size,
+                },
                 other => other,
             };
             let probe_bytes = encode(&probe)?;
             let (field, width) = differing_run(&body, &probe_bytes)
-                .filter(|&(_, n)| matches!(n, 2 | 4))
-                .ok_or_else(|| self.err("displacement field is not a 2- or 4-byte run"))?;
+                .filter(|&(_, n)| matches!(n, 2 | 4 | 8))
+                .ok_or_else(|| self.err("displacement field is not a 2-, 4- or 8-byte run"))?;
             body[field..field + width].fill(0);
             // A PC-relative field's addend is the symbol offset less the
             // field's own end skew and any bytes trailing it (the immediate of
@@ -1670,6 +1686,10 @@ fn abs_probe(addr: u8) -> (i32, i32) {
         (RIPREL_PROBE_DISP, RIPREL_PROBE_DISP2)
     }
 }
+
+/// The probe pair for locating a moffs address field: both members differ in
+/// every one of its eight bytes.
+const MOFFS_PROBE: (i64, i64) = (0x5B3D_71A7_2C4E_1936, 0x24C2_8E58_53B1_E6C9);
 
 /// A distinctive displacement for locating a RIP-relative disp32 field by
 /// re-encoding: every byte differs from a zero field.
@@ -3322,10 +3342,17 @@ impl AsmPass<'_> {
                      file-scope asm",
                 );
             }
-            AsmOpnd::AbsMem { disp, sym: None } => Concrete::AbsMem {
-                disp,
-                size: self.mem_size_or_quad(insn),
-            },
+            AsmOpnd::AbsMem { disp, sym: None } => {
+                match super::asm::abs_operand(
+                    super::table::Mode::Bits64,
+                    insn.mnemonic,
+                    disp,
+                    self.mem_size_or_quad(insn),
+                ) {
+                    Ok(c) => c,
+                    Err(e) => return fail(e),
+                }
+            }
             // A literal-displacement `disp(%rip)`: no relocation, the address
             // is `rip + disp`.
             AsmOpnd::RipRel { disp } => Concrete::RipRel {

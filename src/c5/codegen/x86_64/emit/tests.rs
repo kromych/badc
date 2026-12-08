@@ -3328,6 +3328,73 @@ mod code_mode_tests {
         }
     }
 
+    /// Long mode's `mov` between the accumulator and an absolute address takes
+    /// the `A0`..`A3` moffs forms with a 64-bit address: always for `movabs`,
+    /// and for a plain `mov` whose address a sign-extended disp32 cannot hold,
+    /// as GNU as selects. A symbolic `movabs` address takes a 64-bit absolute
+    /// relocation. Outside long mode an address up to 32 bits is the field.
+    #[test]
+    fn accumulator_moffs_forms_assemble() {
+        #[rustfmt::skip]
+        let cases: &[(&str, &[u8])] = &[
+            ("movabs 0x1234, %al\n", &[0xa0, 0x34, 0x12, 0, 0, 0, 0, 0, 0]),
+            ("movabsw 0x1234, %ax\n", &[0x66, 0xa1, 0x34, 0x12, 0, 0, 0, 0, 0, 0]),
+            ("movabsq %rax, 0x1234\n", &[0x48, 0xa3, 0x34, 0x12, 0, 0, 0, 0, 0, 0]),
+            ("movabsb %al, 0x1234\n", &[0xa2, 0x34, 0x12, 0, 0, 0, 0, 0, 0]),
+            ("mov 0x123456789, %eax\n", &[0xa1, 0x89, 0x67, 0x45, 0x23, 0x01, 0, 0, 0]),
+            ("mov 0x80000000, %eax\n", &[0xa1, 0, 0, 0, 0x80, 0, 0, 0, 0]),
+            // An address a disp32 holds keeps the ModRM form.
+            ("mov 0x1234, %eax\n", &[0x8b, 0x04, 0x25, 0x34, 0x12, 0, 0]),
+            (".code32\nmov 0xfee00000, %eax\n", &[0xa1, 0, 0, 0xe0, 0xfe]),
+            (".code32\nmovl %ebx, 0xfee000f0\n", &[0x89, 0x1d, 0xf0, 0, 0xe0, 0xfe]),
+        ];
+        for &(src, bytes) in cases {
+            assert_eq!(assemble(src), bytes, "{src}");
+        }
+        assert_eq!(
+            assemble_relocs("movabs sym+8, %eax\n"),
+            (
+                alloc::vec![0xa1, 0, 0, 0, 0, 0, 0, 0, 0],
+                alloc::vec![(1, 8, false, alloc::string::String::from("sym"), 8)]
+            )
+        );
+    }
+
+    /// A 64-bit address has no ModRM form, and outside long mode an address
+    /// is at most 32 bits.
+    #[test]
+    fn wide_absolute_addresses_are_refused_outside_the_moffs_forms() {
+        use crate::c5::asm::AsmComments;
+        use crate::c5::asm::{AsmSectionSink, materialize_file_asm, prepare_file_asm_text};
+        for (src, want) in [
+            (
+                "movabs 0x1234, %ebx\n",
+                "only of `mov` and `movabs` with the accumulator",
+            ),
+            (
+                "mov 0x123456789, %ebx\n",
+                "only of `mov` and `movabs` with the accumulator",
+            ),
+            (".code32\nmov 0x123456789, %eax\n", "is wider than 32 bits"),
+        ] {
+            let text = prepare_file_asm_text(src, AsmComments::X86)
+                .checked()
+                .expect("prepares");
+            let err = materialize_file_asm(
+                &[text],
+                false,
+                AsmComments::X86,
+                &|blocks| {
+                    super::encode_x86_file_asm_section_code(blocks, crate::c5::ElfClass::Elf64)
+                        .map(drop)
+                },
+                &mut AsmSectionSink::default(),
+            )
+            .expect_err(src);
+            assert!(alloc::format!("{err:?}").contains(want), "{src}: {err:?}");
+        }
+    }
+
     /// An operand's displacement or immediate is an expression over symbols,
     /// not only a symbol name: a difference of two labels of the section folds
     /// into the field, what keeps a symbol relocates against it with the rest

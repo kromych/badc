@@ -1380,6 +1380,38 @@ pub fn main() u8 {
 }
 
 #[test]
+fn min_and_max_narrow_their_result_to_the_values_it_can_take() {
+    run_zig_both(
+        r#"
+var ra: i32 = -5;
+var rb: u32 = 7;
+var rc: u8 = 200;
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (@TypeOf(@min(ra, rb)) == i32 and @min(ra, rb) == -5) r += 1;
+    if (@TypeOf(@max(ra, rb)) == u32 and @max(ra, rb) == 7) r += 2;
+    if (@TypeOf(@min(rc, 5)) == u3 and @min(rc, 5) == 5) r += 4;
+    var x: @Vector(2, u16) = .{ 140, 40 };
+    var y: @Vector(2, u32) = .{ 20, 500 };
+    var z: @Vector(2, u8) = .{ 60, 15 };
+    _ = .{ &x, &y, &z };
+    const min = @min(x, y, z);
+    const max = @max(x, y, z);
+    if (@TypeOf(min) == @Vector(2, u8) and min[0] == 20 and min[1] == 15) r += 8;
+    if (@TypeOf(max) == @Vector(2, u32) and max[0] == 140 and max[1] == 500) r += 16;
+    const a: @Vector(2, i32) = .{ -2147483648, 2147483647 };
+    const b: @Vector(2, u32) = .{ 4294967295, 0 };
+    const cm = comptime @max(a, b);
+    if (cm[0] == 4294967295 and cm[1] == 2147483647) r += 32;
+    if (@TypeOf(@max(3, 9)) == comptime_int) r += 64;
+    return r;
+}
+"#,
+        127,
+    );
+}
+
+#[test]
 fn tuple_literals_hold_comptime_known_elements_as_comptime_fields() {
     run_zig_both(
         r#"

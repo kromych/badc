@@ -1544,6 +1544,70 @@ impl Sema {
     /// Coerce a `TypedComptime` value to target type `dst_ty` (handles `comptime_int`,
     /// `null` -> `?T`, `T` -> `?T`, `T` -> `E!T`, `E` -> `E!T`, `.lit` -> Enum/Union,
     /// `*[N]T` -> `[]T`, `*const [N:0]u8` -> `[]const u8`, array -> vector, etc.).
+    /// The result and operation types of `@min` (`@max` when `is_max`) over
+    /// operands of the given types and comptime values, as Zig refines them:
+    /// the result type fits every value the result can take, the operation
+    /// type every operand. `None` leaves floats and 128-bit integers to peer
+    /// type resolution.
+    pub fn min_max_types(
+        &mut self,
+        ops: &[(TypeId, Option<&ComptimeVal>)],
+        is_max: bool,
+    ) -> Option<(TypeId, TypeId)> {
+        let mut len = None;
+        let (mut all_lo, mut all_hi) = (i128::MAX, i128::MIN);
+        let mut res: Option<(i128, i128)> = None;
+        let mut all_comptime_int = true;
+        for &(ty, val) in ops {
+            let elem = match self.types.get(ty) {
+                TypeKind::Vector(v) => {
+                    len = Some(v.len);
+                    v.child
+                }
+                _ => ty,
+            };
+            let known = match val {
+                Some(ComptimeVal::Int(v)) => Some((*v, *v)),
+                Some(ComptimeVal::Vector(es)) => {
+                    let vs: Option<Vec<i128>> = es.iter().map(|e| e.as_int()).collect();
+                    vs.and_then(|vs| Some((*vs.iter().min()?, *vs.iter().max()?)))
+                }
+                _ => None,
+            };
+            let (lo, hi) = if elem == TypeId::COMPTIME_INT {
+                known?
+            } else {
+                all_comptime_int = false;
+                let (signed, bits) = self.types.int_info(elem)?;
+                if bits >= 128 {
+                    return None;
+                }
+                known.unwrap_or(match (signed, bits) {
+                    (_, 0) => (0, 0),
+                    (true, b) => (-(1i128 << (b - 1)), (1i128 << (b - 1)) - 1),
+                    (false, b) => (0, (1i128 << b) - 1),
+                })
+            };
+            all_lo = all_lo.min(lo);
+            all_hi = all_hi.max(hi);
+            res = Some(match res {
+                None => (lo, hi),
+                Some((rl, rh)) if is_max => (rl.max(lo), rh.max(hi)),
+                Some((rl, rh)) => (rl.min(lo), rh.min(hi)),
+            });
+        }
+        if all_comptime_int {
+            return Some((TypeId::COMPTIME_INT, TypeId::COMPTIME_INT));
+        }
+        let (rl, rh) = res?;
+        let mut fit = |lo, hi| {
+            let (signed, bits) = comptime_val::int_fitting_range(lo, hi);
+            let t = self.types.intern_int(signed, bits);
+            len.map_or(t, |n| self.types.intern_vector(n, t))
+        };
+        Some((fit(rl, rh), fit(all_lo, all_hi)))
+    }
+
     /// Whether integer `v` of type `src_ty` is a value of `dst_ty`.
     pub fn int_value_fits(&self, v: i128, src_ty: TypeId, dst_ty: TypeId) -> bool {
         let Some((signed, bits)) = self.types.int_info(dst_ty) else {

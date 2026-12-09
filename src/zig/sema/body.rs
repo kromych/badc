@@ -6864,25 +6864,53 @@ impl<'a> FnAnalyzer<'a> {
                 (op, out_ty, vec![a])
             }
             "min" | "max" => {
-                let mut hargs = Vec::with_capacity(args.len());
-                let mut pty = TypeId::NORETURN;
-                for &ae in args {
-                    let h = self.check_expr(ae, target_ty);
-                    pty = if pty == TypeId::NORETURN {
-                        h.ty
-                    } else {
-                        self.sema.peer_type(pty, h.ty)
-                    };
-                    hargs.push(h);
-                }
-                let pty = self.sema.default_runtime_type(pty);
                 let hargs: Vec<HirExpr> =
-                    hargs.into_iter().map(|h| self.coerce_hir(h, pty)).collect();
+                    args.iter().map(|&ae| self.check_expr(ae, None)).collect();
+                let ops: Vec<(TypeId, Option<ComptimeVal>)> = hargs
+                    .iter()
+                    .map(|h| match h.kind {
+                        HirExprKind::Int(v) => (h.ty, Some(ComptimeVal::Int(v))),
+                        _ => (h.ty, None),
+                    })
+                    .collect();
+                let refs: Vec<_> = ops.iter().map(|(t, v)| (*t, v.as_ref())).collect();
                 let op = if name == "min" {
                     HirBuiltinOp::Min
                 } else {
                     HirBuiltinOp::Max
                 };
+                if let Some((rty, oty)) = self.sema.min_max_types(&refs, name == "max")
+                    && rty != TypeId::COMPTIME_INT
+                {
+                    let hargs = hargs.into_iter().map(|h| self.coerce_hir(h, oty)).collect();
+                    let res = HirExpr {
+                        kind: HirExprKind::Builtin { op, args: hargs },
+                        ty: oty,
+                        span,
+                    };
+                    if rty == oty {
+                        return res;
+                    }
+                    return HirExpr {
+                        kind: HirExprKind::Cast {
+                            kind: HirCastKind::IntToInt,
+                            operand: Box::new(res),
+                        },
+                        ty: rty,
+                        span,
+                    };
+                }
+                let mut pty = TypeId::NORETURN;
+                for h in &hargs {
+                    pty = if pty == TypeId::NORETURN {
+                        h.ty
+                    } else {
+                        self.sema.peer_type(pty, h.ty)
+                    };
+                }
+                let pty = self.sema.default_runtime_type(pty);
+                let hargs: Vec<HirExpr> =
+                    hargs.into_iter().map(|h| self.coerce_hir(h, pty)).collect();
                 (op, pty, hargs)
             }
             "mulAdd" => {

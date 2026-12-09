@@ -458,6 +458,20 @@ pub fn one_possible_value(types: &TypeTable, ty: TypeId) -> Option<ComptimeVal> 
     }
 }
 
+/// The narrowest `(signed, bits)` holding every integer in `from..=to`, as
+/// `std.math.IntFittingRange` gives it.
+pub fn int_fitting_range(from: i128, to: i128) -> (bool, u16) {
+    let signed = from < 0;
+    let magnitude = if signed {
+        (-(from + 1)) as u128
+    } else {
+        from as u128
+    };
+    let largest = magnitude.max(to.max(0) as u128);
+    let bits = (128 - largest.leading_zeros()) as u16;
+    (signed, bits + u16::from(signed))
+}
+
 /// Mask or sign-extend an integer value to fit `(signed, bits)`.
 pub fn wrap_int(v: i128, signed: bool, bits: u16) -> i128 {
     if bits == 0 {

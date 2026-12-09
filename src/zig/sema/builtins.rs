@@ -514,35 +514,25 @@ impl Sema {
                 let dst = target_ty.unwrap_or(val.ty);
                 Some(self.comptime_bitcast(val, dst))
             }
-            "min" => {
-                let mut best = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
-                for &a in &args[1..] {
-                    let cur = self.arg_val(file, cid, frame, a, Some(best.ty))?;
-                    let pty = self.peer_type(best.ty, cur.ty);
-                    if cmp_comptime(&self.types, &cur.val, cur.ty, &best.val, best.ty)
-                        == Some(core::cmp::Ordering::Less)
-                    {
-                        best = TypedComptime::new(pty, cur.val);
-                    } else {
-                        best.ty = pty;
-                    }
+            "min" | "max" => {
+                let is_max = name == "max";
+                let mut vals = Vec::with_capacity(args.len());
+                for &a in args {
+                    vals.push(self.arg_val(file, cid, frame, a, None)?);
                 }
-                Some(best)
-            }
-            "max" => {
-                let mut best = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
-                for &a in &args[1..] {
-                    let cur = self.arg_val(file, cid, frame, a, Some(best.ty))?;
-                    let pty = self.peer_type(best.ty, cur.ty);
-                    if cmp_comptime(&self.types, &cur.val, cur.ty, &best.val, best.ty)
-                        == Some(core::cmp::Ordering::Greater)
-                    {
-                        best = TypedComptime::new(pty, cur.val);
-                    } else {
-                        best.ty = pty;
-                    }
+                let want = if is_max {
+                    core::cmp::Ordering::Greater
+                } else {
+                    core::cmp::Ordering::Less
+                };
+                let mut best = vals.first()?.clone();
+                for cur in &vals[1..] {
+                    let val = self.pick_min_max(&best, cur, want);
+                    best = TypedComptime::new(self.peer_type(best.ty, cur.ty), val);
                 }
-                Some(best)
+                let ops: Vec<_> = vals.iter().map(|v| (v.ty, Some(&v.val))).collect();
+                let ty = self.min_max_types(&ops, is_max).map_or(best.ty, |(r, _)| r);
+                Some(TypedComptime::new(ty, best.val))
             }
             "abs" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
@@ -1193,6 +1183,41 @@ impl Sema {
             }
         }
         TypedComptime::new(TypeId::TYPE, ComptimeVal::FnTemplate(key))
+    }
+
+    /// `best` or `cur`, whichever orders `want` against the other, element by
+    /// element for vectors; a scalar operand applies to every element.
+    fn pick_min_max(
+        &self,
+        best: &TypedComptime,
+        cur: &TypedComptime,
+        want: core::cmp::Ordering,
+    ) -> ComptimeVal {
+        let elem = |t: &TypedComptime, i: usize| match (&t.val, self.types.get(t.ty)) {
+            (ComptimeVal::Vector(es), TypeKind::Vector(v)) => (es.get(i).cloned(), v.child),
+            _ => (Some(t.val.clone()), t.ty),
+        };
+        let pick = |(b, bt): (Option<ComptimeVal>, TypeId),
+                    (c, ct): (Option<ComptimeVal>, TypeId)| {
+            let (b, c) = (
+                b.unwrap_or(ComptimeVal::Undef),
+                c.unwrap_or(ComptimeVal::Undef),
+            );
+            if cmp_comptime(&self.types, &c, ct, &b, bt) == Some(want) {
+                c
+            } else {
+                b
+            }
+        };
+        let len = match (&best.val, &cur.val) {
+            (ComptimeVal::Vector(es), _) | (_, ComptimeVal::Vector(es)) => es.len(),
+            _ => return pick(elem(best, 0), elem(cur, 0)),
+        };
+        ComptimeVal::Vector(
+            (0..len)
+                .map(|i| pick(elem(best, i), elem(cur, i)))
+                .collect(),
+        )
     }
 
     pub fn read_comptime_ptr(&self, val: &ComptimeVal, expected_ty: TypeId) -> Option<ComptimeVal> {

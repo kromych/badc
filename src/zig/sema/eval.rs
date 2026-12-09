@@ -14,7 +14,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
-use super::{DeclBinding, EvalSite, Sema};
+use super::{CallSite, DeclBinding, EvalSite, Sema};
 
 /// Control-flow transfer during comptime execution.
 #[derive(Debug, Clone)]
@@ -196,24 +196,22 @@ impl Sema {
         &mut self,
         key: &FnTemplateKey,
         args: &[TypedComptime],
-        call_span: Span,
+        site: CallSite,
     ) -> Option<TypedComptime> {
-        self.nested(key, call_span, |s| {
-            s.call_comptime_fn_at(key, args, call_span)
-        })
+        self.nested(site, |s| s.call_comptime_fn_at(key, args, site))
     }
 
     fn call_comptime_fn_at(
         &mut self,
         key: &FnTemplateKey,
         args: &[TypedComptime],
-        call_span: Span,
+        site: CallSite,
     ) -> Option<TypedComptime> {
         self.eval_steps += 1;
         if self.eval_steps > self.eval_quota {
             self.err(
-                key.file,
-                call_span,
+                site.file,
+                site.span,
                 "comptime evaluation exceeded branch quota",
             );
             return None;
@@ -249,7 +247,7 @@ impl Sema {
             let coerced = match p.ty {
                 ParamType::Expr(te) => {
                     if let Some(pty) = self.eval_type_expr(key.file, key.container, &env, te) {
-                        self.coerce_comptime(key.file, call_span, arg, pty)
+                        self.coerce_comptime(site.file, site.span, arg, pty)
                     } else {
                         arg
                     }
@@ -267,7 +265,7 @@ impl Sema {
             match self.eval_expr_flow(key.file, key.container, &mut frame, body_expr, ret_ty) {
                 EvalFlow::Return(v) | EvalFlow::Value(v) => {
                     let v = if let Some(rt) = ret_ty {
-                        self.coerce_comptime(key.file, call_span, v, rt)
+                        self.coerce_comptime(site.file, site.span, v, rt)
                     } else {
                         v
                     };
@@ -994,7 +992,7 @@ impl Sema {
         };
         if let ComptimeVal::FnTemplate(ref key) = val.val {
             let span = self.files[file.0 as usize].ast.expr(operand).span;
-            if let Some(fid) = self.instantiate_fn(key, &[], span) {
+            if let Some(fid) = self.instantiate_fn(key, &[], CallSite::at(file, span)) {
                 let f = &self.hir_fns[fid.0 as usize];
                 let fty = self.types.intern_fn(FnTypeInfo {
                     params: f.params.iter().map(|&(_, t)| t).collect(),
@@ -1938,7 +1936,7 @@ impl Sema {
                     other => return other,
                 }
             }
-            return match self.call_comptime_fn(&key, &vals, span) {
+            return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
                 Some(v) => EvalFlow::Value(v),
                 None => EvalFlow::Err,
             };
@@ -1965,7 +1963,7 @@ impl Sema {
                             other => return other,
                         }
                     }
-                    return match self.call_comptime_fn(&key, &vals, span) {
+                    return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
@@ -2025,7 +2023,7 @@ impl Sema {
                             other => return other,
                         }
                     }
-                    return match self.call_comptime_fn(&key, &vals, span) {
+                    return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
@@ -2082,10 +2080,12 @@ impl Sema {
             }
         }
         match callee_val.val {
-            ComptimeVal::FnTemplate(key) => match self.call_comptime_fn(&key, &vals, span) {
-                Some(v) => EvalFlow::Value(v),
-                None => EvalFlow::Err,
-            },
+            ComptimeVal::FnTemplate(key) => {
+                match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
+                    Some(v) => EvalFlow::Value(v),
+                    None => EvalFlow::Err,
+                }
+            }
             _ => {
                 self.err(file, span, "expression is not callable at comptime");
                 EvalFlow::Err

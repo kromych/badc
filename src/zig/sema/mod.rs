@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use crate::c5::codegen::Target;
 
 use super::ast::*;
-use super::diag::{Phase, ZigError};
+use super::diag::{Phase, ZigError, ZigNote};
 use super::hir::*;
 use super::span::{LineMap, Span};
 use super::types::*;
@@ -63,6 +63,33 @@ pub struct SemaConfig {
     /// The contents `@embedFile` names, by the embedding file and the path
     /// as written there.
     pub embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
+}
+
+/// Where a call is written: the caller's file and the call's span. A root
+/// site instantiates an entry point or an export, which nothing calls.
+#[derive(Clone, Copy, Debug)]
+pub struct CallSite {
+    pub file: FileId,
+    pub span: Span,
+    pub is_call: bool,
+}
+
+impl CallSite {
+    pub fn at(file: FileId, span: Span) -> Self {
+        Self {
+            file,
+            span,
+            is_call: true,
+        }
+    }
+
+    pub fn root(file: FileId, span: Span) -> Self {
+        Self {
+            file,
+            span,
+            is_call: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -171,6 +198,8 @@ pub struct Sema {
     pub comptime_depth: usize,
     pub eval_steps: usize,
     pub eval_quota: usize,
+    /// The comptime calls and instantiations under way, outermost first.
+    call_stack: Vec<CallSite>,
     /// The labeled switches under comptime evaluation, innermost last, with
     /// their operand types: the result type of a `continue` operand.
     pub comptime_switches: Vec<(String, TypeId)>,
@@ -186,11 +215,16 @@ pub struct PendingFnBody {
     pub comptime_bindings: BTreeMap<String, TypedComptime>,
     pub ret_ty: TypeId,
     pub inferred_error_payload: Option<TypeId>,
+    /// The calls under way when the body was instantiated.
+    pub callers: Vec<CallSite>,
 }
 
 /// Nested comptime calls and instantiations; each takes about 15 KB of the
 /// driver's stack, which is 64 MiB at the least.
 pub const MAX_COMPTIME_DEPTH: usize = 1000;
+
+/// The most callers an error lists before summarizing the rest.
+const MAX_CALL_NOTES: usize = 6;
 
 pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram, Vec<ZigError>> {
     let target = config.target;
@@ -220,6 +254,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         comptime_depth: 0,
         eval_steps: 0,
         eval_quota: 500_000,
+        call_stack: Vec::new(),
         comptime_switches: Vec::new(),
         type_info_types: None,
         next_label_id: 1,
@@ -244,7 +279,8 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         if let Some(binding) = sema.resolve_container_decl(root_cid, "main", Span::DUMMY) {
             match binding {
                 DeclBinding::FnTemplate(key) => {
-                    if let Some(fid) = sema.instantiate_fn(&key, &[], Span::DUMMY) {
+                    let site = CallSite::root(key.file, Span::DUMMY);
+                    if let Some(fid) = sema.instantiate_fn(&key, &[], site) {
                         entry_fn = Some(fid);
                     }
                 }
@@ -300,6 +336,27 @@ impl Sema {
             let mut e = ZigError::new(Phase::Sema, span, msg);
             if let Some(f) = self.files.get(file.0 as usize) {
                 e = e.with_file(f.path.clone());
+            }
+            let path = |s: &Self, f: FileId| s.files.get(f.0 as usize).map(|f| f.path.clone());
+            let calls: Vec<CallSite> = (self.call_stack.iter().rev())
+                .filter(|s| s.is_call)
+                .copied()
+                .collect();
+            for site in calls.iter().take(MAX_CALL_NOTES) {
+                e.notes.push(ZigNote {
+                    span: site.span,
+                    file: path(self, site.file),
+                    message: String::from("called from here"),
+                });
+            }
+            if calls.len() > MAX_CALL_NOTES {
+                let more = calls.len() - MAX_CALL_NOTES;
+                let outer = calls[MAX_CALL_NOTES];
+                e.notes.push(ZigNote {
+                    span: outer.span,
+                    file: path(self, outer.file),
+                    message: format!("{more} more calls lead here, the next from here"),
+                });
             }
             self.diagnostics.push(e);
         }
@@ -883,7 +940,7 @@ impl Sema {
                             container: root_cid,
                             decl: did,
                         };
-                        let _ = self.instantiate_fn(&key, &[], f.span);
+                        let _ = self.instantiate_fn(&key, &[], CallSite::root(file, f.span));
                     }
                     DeclKind::Var(v) if v.linkage == LinkageKind::Export => {
                         let _ = self.resolve_container_decl(root_cid, &v.name, v.span);
@@ -1071,11 +1128,9 @@ impl Sema {
         &mut self,
         key: &FnTemplateKey,
         arg_specs: &[(TypeId, Option<TypedComptime>)],
-        call_span: Span,
+        site: CallSite,
     ) -> Option<FnId> {
-        self.nested(key, call_span, |s| {
-            s.instantiate_fn_at(key, arg_specs, call_span)
-        })
+        self.nested(site, |s| s.instantiate_fn_at(key, arg_specs, site))
     }
 
     /// Runs `f`, a comptime call or an instantiation, one level deeper;
@@ -1083,17 +1138,18 @@ impl Sema {
     /// compiler runs out of.
     pub fn nested<T>(
         &mut self,
-        key: &FnTemplateKey,
-        call_span: Span,
+        site: CallSite,
         f: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
         if self.comptime_depth >= MAX_COMPTIME_DEPTH {
             let msg = format!("comptime calls nest deeper than {MAX_COMPTIME_DEPTH} levels");
-            self.err(key.file, call_span, msg);
+            self.err(site.file, site.span, msg);
             return None;
         }
         self.comptime_depth += 1;
+        self.call_stack.push(site);
         let r = f(self);
+        self.call_stack.pop();
         self.comptime_depth -= 1;
         r
     }
@@ -1102,7 +1158,7 @@ impl Sema {
         &mut self,
         key: &FnTemplateKey,
         arg_specs: &[(TypeId, Option<TypedComptime>)],
-        call_span: Span,
+        site: CallSite,
     ) -> Option<FnId> {
         let decl = self.files[key.file.0 as usize].ast.decl(key.decl).clone();
         let DeclKind::Fn(fdecl) = decl.kind else {
@@ -1136,15 +1192,15 @@ impl Sema {
                 let cv = match spec.and_then(|(_, c)| c.clone()) {
                     Some(c) => {
                         if let Some(et) = expected {
-                            self.coerce_comptime(key.file, call_span, c, et)
+                            self.coerce_comptime(site.file, site.span, c, et)
                         } else {
                             c
                         }
                     }
                     None => {
                         self.err(
-                            key.file,
-                            call_span,
+                            site.file,
+                            site.span,
                             format!("comptime parameter `{pname}` requires a compile-time known argument"),
                         );
                         return None;
@@ -1243,11 +1299,20 @@ impl Sema {
             comptime_bindings: env,
             ret_ty,
             inferred_error_payload,
+            callers: self.call_stack.clone(),
         });
         Some(fn_id)
     }
 
+    /// Analyze a queued body under the calls that instantiated it, which an
+    /// error inside it lists.
     fn analyze_fn_body(&mut self, pending: PendingFnBody) {
+        let outer = core::mem::replace(&mut self.call_stack, pending.callers.clone());
+        self.analyze_fn_body_in(pending);
+        self.call_stack = outer;
+    }
+
+    fn analyze_fn_body_in(&mut self, pending: PendingFnBody) {
         let decl = self.files[pending.key.file.0 as usize]
             .ast
             .decl(pending.key.decl)
@@ -1642,7 +1707,8 @@ impl Sema {
                 {
                     // Function template / concrete fn -> `*const fn(...) ...`.
                     if let ComptimeVal::FnTemplate(ref key) = src.val {
-                        if let Some(fid) = self.instantiate_fn(key, &[], span) {
+                        if let Some(fid) = self.instantiate_fn(key, &[], CallSite::at(_file, span))
+                        {
                             return TypedComptime::new(
                                 dst_ty,
                                 ComptimeVal::Ptr(ComptimePtr::Fn(fid)),

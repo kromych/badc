@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use badc::zig::{
     BuildMode, CompileOptions, FileId, LineMap, ModuleGraph, SourceFile, ZigError, added_module,
-    collect_ast_imports, compile_graph, parse,
+    collect_ast_imports, compile_graph, parse, render_at,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -301,19 +301,22 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
 }
 
 fn print_zig_errors(errs: &[ZigError], files: &[(String, String, LineMap)]) {
-    for err in errs {
-        let found = err
-            .file
-            .as_deref()
-            .and_then(|f| files.iter().find(|(p, _, _)| p == f));
-        let (fname, src, map) = match found {
+    let default_map = LineMap::default();
+    let source_of = |file: Option<&str>| {
+        let found = file.and_then(|f| files.iter().find(|(p, _, _)| p == f));
+        match found.or(files.first()) {
             Some((p, s, m)) => (p.as_str(), s.as_str(), m),
-            None => match files.first() {
-                Some((p, s, m)) => (p.as_str(), s.as_str(), m),
-                None => ("<zig>", "", &LineMap::default()),
-            },
-        };
-        eprint_diagnostic(err.render_rich(fname, src, map));
+            None => ("<zig>", "", &default_map),
+        }
+    };
+    for err in errs {
+        let (fname, src, map) = source_of(err.file.as_deref());
+        let mut text = err.render_rich(fname, src, map);
+        for n in &err.notes {
+            let (fname, src, map) = source_of(n.file.as_deref());
+            text.push_str(&render_at("note", fname, src, map, n.span, &n.message));
+        }
+        eprint_diagnostic(text);
     }
 }
 

@@ -1066,6 +1066,13 @@ pub fn main() u8 {
     );
 }
 
+fn compile_errors(src: &str) -> alloc::vec::Vec<ZigError> {
+    match compile_source(src) {
+        Ok(_) => panic!("expected a compile error:\n{src}"),
+        Err(errs) => errs,
+    }
+}
+
 #[test]
 fn comptime_nosuspend_and_resume_take_a_whole_expression() {
     run_zig_both(
@@ -1078,4 +1085,27 @@ pub fn main() u8 {
 "#,
         42,
     );
+}
+
+#[test]
+fn comptime_errors_name_the_calls_that_led_to_them() {
+    let errs = compile_errors(
+        r#"
+fn check(comptime n: u32) void {
+    if (n > 2) @compileError("too big");
+}
+fn outer(comptime n: u32) void {
+    check(n);
+}
+pub fn main() void {
+    outer(3);
+}
+"#,
+    );
+    let e = errs.iter().find(|e| e.message == "too big").expect("error");
+    let lines: alloc::vec::Vec<_> = (e.notes.iter())
+        .filter(|n| n.message == "called from here")
+        .map(|n| n.span.start)
+        .collect();
+    assert_eq!(lines.len(), 2, "{errs:?}");
 }

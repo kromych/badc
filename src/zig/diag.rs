@@ -2,6 +2,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt;
 
 use super::span::{LineMap, Span};
@@ -31,6 +32,15 @@ pub struct ZigError {
     pub span: Span,
     pub file: Option<String>,
     pub message: String,
+    pub notes: Vec<ZigNote>,
+}
+
+/// A location an error refers to, such as the call that led to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZigNote {
+    pub span: Span,
+    pub file: Option<String>,
+    pub message: String,
 }
 
 impl ZigError {
@@ -40,6 +50,7 @@ impl ZigError {
             span,
             file: None,
             message: message.into(),
+            notes: Vec::new(),
         }
     }
 
@@ -50,26 +61,38 @@ impl ZigError {
 
     pub fn render_rich(&self, fallback_file: &str, source: &str, map: &LineMap) -> String {
         let fname = self.file.as_deref().unwrap_or(fallback_file);
-        if source.is_empty() {
-            return format!("{fname}: error: {}", self.message);
-        }
-        let lc = map.line_col(self.span.start);
-        let line_text = map.line_slice(source, lc.line);
-        let caret_col = lc.col.saturating_sub(1) as usize;
-        let width = self.span.end.saturating_sub(self.span.start).clamp(1, 40) as usize;
-        let mut out = format!("{fname}:{}:{}: error: {}\n", lc.line, lc.col, self.message);
-        if !line_text.is_empty() {
-            out.push_str(&format!("  |\n{:>4} | {line_text}\n  | ", lc.line));
-            for _ in 0..caret_col.min(line_text.len()) {
-                out.push(' ');
-            }
-            for _ in 0..width {
-                out.push('^');
-            }
-            out.push('\n');
-        }
-        out
+        render_at("error", fname, source, map, self.span, &self.message)
     }
+}
+
+/// `file:line:col: kind: message` with the source line and a caret under `span`.
+pub fn render_at(
+    kind: &str,
+    fname: &str,
+    source: &str,
+    map: &LineMap,
+    span: Span,
+    message: &str,
+) -> String {
+    if source.is_empty() {
+        return format!("{fname}: {kind}: {message}");
+    }
+    let lc = map.line_col(span.start);
+    let line_text = map.line_slice(source, lc.line);
+    let caret_col = lc.col.saturating_sub(1) as usize;
+    let width = span.end.saturating_sub(span.start).clamp(1, 40) as usize;
+    let mut out = format!("{fname}:{}:{}: {kind}: {message}\n", lc.line, lc.col);
+    if !line_text.is_empty() {
+        out.push_str(&format!("  |\n{:>4} | {line_text}\n  | ", lc.line));
+        for _ in 0..caret_col.min(line_text.len()) {
+            out.push(' ');
+        }
+        for _ in 0..width {
+            out.push('^');
+        }
+        out.push('\n');
+    }
+    out
 }
 
 impl fmt::Display for ZigError {

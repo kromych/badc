@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 use crate::c5::codegen::Target;
 use crate::c5::program::Program;
 
-pub use diag::{Phase, ZigError};
+pub use diag::{Phase, ZigError, ZigNote, render_at};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
 pub use parser::parse;

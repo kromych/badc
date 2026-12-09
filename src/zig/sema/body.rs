@@ -299,6 +299,10 @@ impl<'a> FnAnalyzer<'a> {
         slots
     }
 
+    fn site(&self, span: Span) -> super::CallSite {
+        super::CallSite::at(self.file, span)
+    }
+
     fn eval_comptime_live(
         &mut self,
         expr: ExprId,
@@ -1414,7 +1418,7 @@ impl<'a> FnAnalyzer<'a> {
             // Check if taking address of a function template `&func`
             if let Some(cv) = self.try_eval_comptime(operand, None)
                 && let ComptimeVal::FnTemplate(key) = cv.val
-                && let Some(fid) = self.sema.instantiate_fn(&key, &[], span)
+                && let Some(fid) = self.sema.instantiate_fn(&key, &[], self.site(span))
             {
                 let f = &self.sema.hir_fns[fid.0 as usize];
                 let fty = self.sema.types.intern_fn(FnTypeInfo {
@@ -1583,7 +1587,7 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(tt) = target_ty
                     && let TypeKind::Pointer(p) = self.sema.types.get(tt).clone()
                     && matches!(self.sema.types.get(p.child), TypeKind::Fn(_))
-                    && let Some(fid) = self.sema.instantiate_fn(&key, &[], span)
+                    && let Some(fid) = self.sema.instantiate_fn(&key, &[], self.site(span))
                 {
                     return HirExpr {
                         kind: HirExprKind::FnAddr(fid),
@@ -1592,7 +1596,7 @@ impl<'a> FnAnalyzer<'a> {
                     };
                 }
                 // Otherwise instantiate directly if non-generic.
-                if let Some(fid) = self.sema.instantiate_fn(&key, &[], span) {
+                if let Some(fid) = self.sema.instantiate_fn(&key, &[], self.site(span)) {
                     let f = &self.sema.hir_fns[fid.0 as usize];
                     let fty = self.sema.types.intern_fn(FnTypeInfo {
                         params: f.params.iter().map(|&(_, t)| t).collect(),
@@ -1670,7 +1674,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             },
             ComptimeVal::FnTemplate(key) => {
-                if let Some(fid) = self.sema.instantiate_fn(&key, &[], span) {
+                if let Some(fid) = self.sema.instantiate_fn(&key, &[], self.site(span)) {
                     HirExpr {
                         kind: HirExprKind::FnAddr(fid),
                         ty,
@@ -3168,7 +3172,7 @@ impl<'a> FnAnalyzer<'a> {
                     ct_args.push(cv);
                 }
             }
-            if let Some(res) = self.sema.call_comptime_fn(key, &ct_args, span) {
+            if let Some(res) = self.sema.call_comptime_fn(key, &ct_args, self.site(span)) {
                 return self.comptime_to_hir(res, target_ty, span);
             }
             return self.void_expr(span);
@@ -3289,12 +3293,12 @@ impl<'a> FnAnalyzer<'a> {
         {
             let ct_args: Vec<TypedComptime> =
                 arg_specs.iter().filter_map(|(_, ct)| ct.clone()).collect();
-            if let Some(res) = self.sema.call_comptime_fn(key, &ct_args, span) {
+            if let Some(res) = self.sema.call_comptime_fn(key, &ct_args, self.site(span)) {
                 return self.comptime_to_hir(res, target_ty, span);
             }
         }
 
-        let Some(fid) = self.sema.instantiate_fn(key, &arg_specs, span) else {
+        let Some(fid) = self.sema.instantiate_fn(key, &arg_specs, self.site(span)) else {
             return self.void_expr(span);
         };
         let ret_ty = self.sema.hir_fns[fid.0 as usize].ret;

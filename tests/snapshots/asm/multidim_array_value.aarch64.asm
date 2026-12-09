@@ -82,13 +82,12 @@ Disassembly of section .text:
                	cmp	w1, #0xa
                	b.ne	<addr>
                	sub	x0, x0, x2
-               	mov	x1, #0xaaab             // =43691
-               	movk	x1, #0xaaaa, lsl #16
-               	movk	x1, #0xaaaa, lsl #32
-               	movk	x1, #0x2aaa, lsl #48
-               	smulh	x0, x0, x1
-               	asr	x0, x0, #1
-               	add	x0, x0, x0, lsr #63
+               	asr	x0, x0, #2
+               	mov	x17, #0xaaab            // =43691
+               	movk	x17, #0xaaaa, lsl #16
+               	movk	x17, #0xaaaa, lsl #32
+               	movk	x17, #0xaaaa, lsl #48
+               	mul	x0, x0, x17
                	cmp	x0, #0x1
                	b.ne	<addr>
                	adrp	x0, <page>

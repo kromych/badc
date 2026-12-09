@@ -34,8 +34,6 @@ Disassembly of section .text:
                	sub	x1, x29, #0x8
                	add	x2, x1, #0x4
                	sub	x1, x2, x1
-               	asr	x2, x1, #63
-               	add	x1, x1, x2, lsr #62
                	asr	x1, x1, #2
                	cmp	x1, #0x1
                	b.eq	<addr>

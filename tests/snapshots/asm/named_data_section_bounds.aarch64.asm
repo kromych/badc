@@ -46,8 +46,6 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	sub	x2, x1, x0
-               	asr	x3, x2, #63
-               	add	x2, x2, x3, lsr #62
                	asr	x2, x2, #2
                	cmp	x2, #0x2
                	b.eq	<addr>

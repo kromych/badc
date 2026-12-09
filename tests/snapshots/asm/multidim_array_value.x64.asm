@@ -85,12 +85,9 @@ Disassembly of section .text:
                	cmpl	$0xa, %edx
                	jne	<addr>
                	subq	%rcx, %rax
-               	movabsq	$0x2aaaaaaaaaaaaaab, %rcx # imm = 0x2AAAAAAAAAAAAAAB
-               	imulq	%rcx
-               	sarq	%rdx
-               	movq	%rdx, %rax
-               	shrq	$0x3f, %rax
-               	addq	%rdx, %rax
+               	sarq	$0x2, %rax
+               	movabsq	$-0x5555555555555555, %r11 # imm = 0xAAAAAAAAAAAAAAAB
+               	imulq	%r11, %rax
                	cmpq	$0x1, %rax
                	jne	<addr>
                	movq	<rip>, %rax # <addr>

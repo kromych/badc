@@ -15,26 +15,21 @@ Disassembly of section .text:
 
 <d12>:
                	sub	x0, x0, x1
-               	mov	x1, #0xaaab             // =43691
-               	movk	x1, #0xaaaa, lsl #16
-               	movk	x1, #0xaaaa, lsl #32
-               	movk	x1, #0x2aaa, lsl #48
-               	smulh	x0, x0, x1
-               	asr	x0, x0, #1
-               	add	x0, x0, x0, lsr #63
+               	asr	x0, x0, #2
+               	mov	x17, #0xaaab            // =43691
+               	movk	x17, #0xaaaa, lsl #16
+               	movk	x17, #0xaaaa, lsl #32
+               	movk	x17, #0xaaaa, lsl #48
+               	mul	x0, x0, x17
                	ret
 
 <d16>:
                	sub	x0, x0, x1
-               	asr	x1, x0, #63
-               	add	x0, x0, x1, lsr #60
                	asr	x0, x0, #4
                	ret
 
 <d4>:
                	sub	x0, x0, x1
-               	asr	x1, x0, #63
-               	add	x0, x0, x1, lsr #62
                	asr	x0, x0, #2
                	ret
 
@@ -47,32 +42,34 @@ Disassembly of section .text:
                	stur	x0, [x29, #-0x8]
                	ldur	x20, [x29, #-0x8]
                	mov	x17, #0x600000000       // =25769803776
-               	add	x4, x20, x17
+               	add	x3, x20, x17
                	mov	x17, #0x800000000       // =34359738368
                	add	x21, x20, x17
                	mov	x17, #0x3ffffffffc      // =274877906940
                	add	x22, x20, x17
                	sub	x0, x29, #0x38
-               	add	x2, x0, #0x24
-               	sub	x1, x2, x0
-               	mov	x3, #0xaaab             // =43691
-               	movk	x3, #0xaaaa, lsl #16
-               	movk	x3, #0xaaaa, lsl #32
-               	movk	x3, #0x2aaa, lsl #48
-               	smulh	x1, x1, x3
-               	asr	x1, x1, #1
-               	add	x1, x1, x1, lsr #63
-               	cmp	x1, #0x3
+               	add	x1, x0, #0x24
+               	sub	x2, x1, x0
+               	asr	x2, x2, #2
+               	mov	x17, #0xaaab            // =43691
+               	movk	x17, #0xaaaa, lsl #16
+               	movk	x17, #0xaaaa, lsl #32
+               	movk	x17, #0xaaaa, lsl #48
+               	mul	x2, x2, x17
+               	cmp	x2, #0x3
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
                	ldp	x29, x30, [sp, #0x70]
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x80
                	ret
-               	sub	x0, x0, x2
-               	smulh	x0, x0, x3
-               	asr	x0, x0, #1
-               	add	x0, x0, x0, lsr #63
+               	sub	x0, x0, x1
+               	asr	x0, x0, #2
+               	mov	x17, #0xaaab            // =43691
+               	movk	x17, #0xaaaa, lsl #16
+               	movk	x17, #0xaaaa, lsl #32
+               	movk	x17, #0xaaaa, lsl #48
+               	mul	x0, x0, x17
                	cmn	x0, #0x3
                	b.eq	<addr>
                	mov	x0, #0x4                // =4
@@ -80,11 +77,11 @@ Disassembly of section .text:
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x80
                	ret
-               	str	x4, [sp, #0x28]
-               	mov	x0, x4
+               	str	x3, [sp, #0x28]
+               	mov	x0, x3
                	mov	x1, x20
                	bl	<addr>
-               	ldr	x4, [sp, #0x28]
+               	ldr	x3, [sp, #0x28]
                	mov	x17, #0x80000000        // =2147483648
                	cmp	x0, x17
                	b.eq	<addr>
@@ -94,7 +91,7 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x80
                	ret
                	mov	x0, x20
-               	mov	x1, x4
+               	mov	x1, x3
                	bl	<addr>
                	mov	x17, #-0x80000000       // =-2147483648
                	cmp	x0, x17

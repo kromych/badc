@@ -79,7 +79,6 @@ Disassembly of section .text:
                	add	x2, x1, #0x2
                	add	x1, x1, #0x18
                	sub	x1, x1, x2
-               	add	x1, x1, x1, lsr #63
                	asr	x1, x1, #1
                	cmp	x1, #0xb
                	b.eq	<addr>

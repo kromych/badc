@@ -839,21 +839,18 @@ fn ent_pc=0 n_params=0 variadic=false locals=4
     v834 Imm(4)                                           -> -
     v835 BinopI { op=add, lhs=v572, rhs_imm=24 }          -> x1
     v836 Binop { op=sub, lhs=v835, rhs=v829 }             -> x1
-    v837 Imm(2)                                           -> -
-    v838 BinopI { op=shru, lhs=v836, rhs_imm=63 }         -> x2
-    v839 Binop { op=add, lhs=v836, rhs=v838 }             -> x1
-    v840 BinopI { op=shr, lhs=v839, rhs_imm=1 }           -> x1
-    v841 BinopI { op=ne, lhs=v840, rhs_imm=11 }           -> x1
-    terminator Bz { cond=v841, target=b6, fall=b5 }
+    v837 BinopI { op=shr, lhs=v836, rhs_imm=1 }           -> x1
+    v838 BinopI { op=ne, lhs=v837, rhs_imm=11 }           -> x1
+    terminator Bz { cond=v838, target=b6, fall=b5 }
   block 5  start_pc=0
-    v848 Imm(9)                                           -> x0
+    v845 Imm(9)                                           -> x0
+    v846 LifetimeEnd(-4)                                  -> -
+    v847 LifetimeEnd(-4)                                  -> -
+    terminator Return(v845)
+  block 6  start_pc=0
+    v848 Imm(0)                                           -> -
     v849 LifetimeEnd(-4)                                  -> -
     v850 LifetimeEnd(-4)                                  -> -
-    terminator Return(v848)
-  block 6  start_pc=0
-    v851 Imm(0)                                           -> -
-    v852 LifetimeEnd(-4)                                  -> -
-    v853 LifetimeEnd(-4)                                  -> -
     terminator Return(v801)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

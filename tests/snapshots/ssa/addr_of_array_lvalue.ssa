@@ -479,8 +479,8 @@ fn ent_pc=2 n_params=0 variadic=false locals=8
     v419 BinopI { op=add, lhs=v417, rhs_imm=8 }           -> -
     v420 Imm(0)                                           -> -
     v421 Imm(8)                                           -> -
-    v422 Imm(4)                                           -> -
-    v423 Imm(2)                                           -> -
+    v422 Imm(2)                                           -> -
+    v423 Imm(4)                                           -> -
     v424 Imm(3)                                           -> -
     v425 Imm(5)                                           -> -
     v426 Imm(-4)                                          -> -

@@ -595,14 +595,13 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v572 Imm(0)                                           -> -
     v573 Imm(16)                                          -> -
     v574 Imm(4)                                           -> -
-    v575 Imm(4)                                           -> -
+    v575 Imm(0)                                           -> -
     v576 Imm(0)                                           -> -
-    v577 Imm(0)                                           -> -
-    v578 Imm(16)                                          -> -
+    v577 Imm(16)                                          -> -
+    v578 Imm(0)                                           -> -
     v579 Imm(0)                                           -> -
-    v580 Imm(0)                                           -> -
-    v581 Imm(0)                                           -> x0
-    terminator Return(v581)
+    v580 Imm(0)                                           -> x0
+    terminator Return(v580)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

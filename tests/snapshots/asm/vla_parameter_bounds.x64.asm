@@ -89,15 +89,11 @@ Disassembly of section .text:
                	addq	%r8, %rcx
                	decl	%esi
                	movslq	%esi, %rsi
-               	movl	(%rcx,%rsi,4), %esi
+               	movl	(%rcx,%rsi,4), %ecx
                	addq	%rdx, %rax
                	subq	%rdx, %rax
-               	movq	%rax, %rcx
-               	sarq	$0x3f, %rcx
-               	shrq	$0x3e, %rcx
-               	addq	%rcx, %rax
                	sarq	$0x2, %rax
-               	addl	%esi, %eax
+               	addl	%ecx, %eax
                	retq
                	movq	$-0x1, %rax
                	retq
@@ -289,10 +285,6 @@ Disassembly of section .text:
                	movl	0x94(%rsp), %edx
                	leaq	0x30(%rcx), %rax
                	subq	%rcx, %rax
-               	movq	%rax, %rcx
-               	sarq	$0x3f, %rcx
-               	shrq	$0x3e, %rcx
-               	addq	%rcx, %rax
                	sarq	$0x2, %rax
                	addl	%edx, %eax
                	cmpl	$0x87, %eax

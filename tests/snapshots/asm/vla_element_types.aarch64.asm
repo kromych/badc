@@ -406,8 +406,6 @@ Disassembly of section .text:
                	add	x0, x12, x13
                	add	x0, x0, #0x8
                	sub	x0, x0, x12
-               	asr	x1, x0, #63
-               	add	x0, x0, x1, lsr #62
                	asr	x0, x0, #2
                	add	x1, x11, #0x2
                	sxtw	x1, w1
@@ -415,8 +413,6 @@ Disassembly of section .text:
                	b.ne	<addr>
                	add	x0, x6, x5
                	sub	x0, x0, x6
-               	asr	x1, x0, #63
-               	add	x0, x0, x1, lsr #61
                	asr	x0, x0, #3
                	mul	x1, x11, x3
                	sxtw	x1, w1

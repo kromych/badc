@@ -5924,9 +5924,36 @@ impl Compiler {
                 self.emit_binop_with_vla_size(crate::c5::ir::BinOp::Div, slot);
             } else if !fn_ptr_arith && self.pointee_size(lhs_ty) > 1 {
                 // Zero-size elements share one address, so their byte
-                // distance, zero, is the result.
+                // distance, zero, is the result. C17 6.5.6p9 guarantees the
+                // byte difference is an exact multiple of `scale`, so exact
+                // division by `odd * 2^k` lowers to an arithmetic right shift
+                // and (on 64-bit `ptrdiff_t` without UB instrumentation) a
+                // modular-inverse multiply instead of rounding division.
                 let scale = self.pointee_size(lhs_ty);
-                self.emit_binop_with_imm(crate::c5::ir::BinOp::Div, scale);
+                if scale > 0 && (scale as u64).is_power_of_two() {
+                    self.emit_binop_with_imm(
+                        crate::c5::ir::BinOp::Shr,
+                        scale.trailing_zeros() as i64,
+                    );
+                } else if scale > 0 && self.sanitize.enabled == 0 && self.size_of_type(self.ty) == 8
+                {
+                    let k = scale.trailing_zeros() as i64;
+                    let odd = (scale as u64) >> k;
+                    if k > 0 {
+                        self.emit_binop_with_imm(crate::c5::ir::BinOp::Shr, k);
+                    }
+                    let mut inv = odd;
+                    for _ in 0..5 {
+                        inv = inv.wrapping_mul(2u64.wrapping_sub(odd.wrapping_mul(inv)));
+                    }
+                    let ptrdiff_ty = self.ty;
+                    self.ast_psh();
+                    self.emit_imm(inv as i64);
+                    self.ast_emit_int_lit(inv as i64, ptrdiff_ty);
+                    self.ast_binop(crate::c5::ir::BinOp::Mul);
+                } else {
+                    self.emit_binop_with_imm(crate::c5::ir::BinOp::Div, scale);
+                }
             }
         } else if let Some(slot) = self.vla_pointee_slot(lhs_ty) {
             self.emit_binop_with_vla_size(crate::c5::ir::BinOp::Mul, slot);

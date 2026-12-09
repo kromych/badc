@@ -303,8 +303,6 @@ Disassembly of section .text:
                	fmov	d8, d0
                	ldur	x0, [x29, #-0x90]
                	sub	x0, x0, x22
-               	asr	x1, x0, #63
-               	add	x0, x0, x1, lsr #62
                	asr	x22, x0, #2
                	b	<addr>
                	ldr	x0, [x21]

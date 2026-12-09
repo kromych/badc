@@ -62,12 +62,10 @@ Disassembly of section .text:
                	sxtw	x0, w0
                	madd	x0, x0, x5, x3
                	sub	x1, x1, #0x1
-               	ldrsw	x1, [x0, w1, sxtw #2]
-               	add	x0, x2, x4
-               	sub	x0, x0, x2
-               	asr	x2, x0, #63
-               	add	x0, x0, x2, lsr #62
-               	add	x0, x1, x0, asr #2
+               	ldrsw	x0, [x0, w1, sxtw #2]
+               	add	x1, x2, x4
+               	sub	x1, x1, x2
+               	add	x0, x0, x1, asr #2
                	ret
                	mov	x0, #-0x1               // =-1
                	ret
@@ -237,8 +235,6 @@ Disassembly of section .text:
                	ldursw	x1, [x29, #-0x7c]
                	add	x2, x0, #0x30
                	sub	x0, x2, x0
-               	asr	x2, x0, #63
-               	add	x0, x0, x2, lsr #62
                	add	x0, x1, x0, asr #2
                	cmp	w0, #0x87
                	b.eq	<addr>

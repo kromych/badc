@@ -12472,3 +12472,23 @@ unsigned int mix(unsigned int x) {
         "expected no immediate-materializing movs: {insns:x?}"
     );
 }
+
+#[test]
+fn ptrdiff_power_of_two_and_odd_struct_avoid_div() {
+    const SRC: &str = "\
+struct s64 { long a[8]; };
+struct s24 { long a[3]; };
+long diff64(const struct s64 *p, const struct s64 *q) { return p - q; }
+long diff24(const struct s24 *p, const struct s24 *q) { return p - q; }
+";
+    let x64_64 = x64(SRC, "diff64");
+    assert!(
+        x64_64.len() <= 4,
+        "power-of-two ptrdiff should lower to sub + sar without rounding: {x64_64:x?}"
+    );
+    let x64_24 = x64(SRC, "diff24");
+    assert!(
+        !x64_24.iter().any(|i| i.op == 0xf7),
+        "exact ptrdiff should not emit idiv/mulh: {x64_24:x?}"
+    );
+}

@@ -55,10 +55,6 @@ Disassembly of section .text:
                	leaq	<rip>, %rax # <addr>
                	movq	%rcx, %rdx
                	subq	%rax, %rdx
-               	movq	%rdx, %rsi
-               	sarq	$0x3f, %rsi
-               	shrq	$0x3e, %rsi
-               	addq	%rsi, %rdx
                	sarq	$0x2, %rdx
                	cmpq	$0x2, %rdx
                	je	<addr>

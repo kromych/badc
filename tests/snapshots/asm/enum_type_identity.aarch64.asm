@@ -26,8 +26,6 @@ Disassembly of section .text:
                	str	w16, [x0, #0x8]
                	add	x1, x0, #0x8
                	sub	x0, x1, x0
-               	asr	x1, x0, #63
-               	add	x0, x0, x1, lsr #62
                	asr	x0, x0, #2
                	cmp	x0, #0x2
                	b.ne	<addr>

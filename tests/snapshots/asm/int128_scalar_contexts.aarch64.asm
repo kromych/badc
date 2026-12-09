@@ -576,16 +576,12 @@ Disassembly of section .text:
                	b	<addr>
                	add	x1, x0, x1, lsl #2
                	sub	x1, x1, x0
-               	asr	x3, x1, #63
-               	add	x1, x1, x3, lsr #62
                	asr	x1, x1, #2
                	cmp	x1, #0x3
                	b.ne	<addr>
                	ldr	x1, [x2, #0x40]
                	add	x3, x0, x1, lsl #2
                	sub	x3, x3, x0
-               	asr	x4, x3, #63
-               	add	x3, x3, x4, lsr #62
                	asr	x3, x3, #2
                	cmp	x3, #0x3
                	b.ne	<addr>

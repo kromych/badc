@@ -34,17 +34,39 @@ fn has_binop(f: &FunctionSsa, want: BinOp) -> bool {
         .any(|i| matches!(i, Inst::Binop { op, .. } | Inst::BinopI { op, .. } if *op == want))
 }
 
-/// C99 6.5.6p9: the byte distance of two pointers is divided at the width
-/// of `ptrdiff_t`. The 64-bit reciprocal is a high multiply; the 32-bit one
-/// a plain multiply, exact only below 2^31.
+/// C99 6.5.6p9: the byte distance of two pointers is an exact multiple of the
+/// element size, divided at the width of `ptrdiff_t`. For a 12-byte struct
+/// (`3 * 2^2`), exact 64-bit division shifts right by 2 and multiplies by the
+/// 64-bit modular inverse of 3 (`0xaaaaaaaaaaaaaaab`), not a 32-bit reciprocal.
 #[test]
 fn pointer_difference_divides_at_pointer_width() {
     const SRC: &str = "struct T { int a, b, c; };\n\
         long long d(struct T *p, struct T *q) { return p - q; }\n";
+    const INV3_64: i64 = 0xaaaa_aaaa_aaaa_aaab_u64 as i64;
     for target in TARGETS {
         let f = walked(SRC, "d", target, false);
+        let has_shr2 = f.insts.iter().any(|i| {
+            matches!(
+                i,
+                Inst::BinopI {
+                    op: BinOp::Shr,
+                    rhs_imm: 2,
+                    ..
+                }
+            )
+        });
+        let has_inv64 = f.insts.iter().any(|i| {
+            matches!(
+                i,
+                Inst::BinopI {
+                    op: BinOp::Mul,
+                    rhs_imm: INV3_64,
+                    ..
+                }
+            )
+        });
         assert!(
-            has_binop(&f, BinOp::Mulh) && !has_binop(&f, BinOp::Mul),
+            !divides(&f) && !has_binop(&f, BinOp::Mulh) && has_shr2 && has_inv64,
             "{target:?}: {:?}",
             f.insts
         );

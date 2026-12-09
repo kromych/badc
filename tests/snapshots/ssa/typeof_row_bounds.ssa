@@ -274,33 +274,29 @@ fn ent_pc=0 n_params=0 variadic=false locals=6
     v268 Imm(0)                                           -> -
     v269 LocalAddr(-6)                                    -> -
     v270 Binop { op=sub, lhs=v267, rhs=v189 }             -> x0
-    v271 Imm(4)                                           -> -
-    v272 BinopI { op=shr, lhs=v270, rhs_imm=63 }          -> x1
-    v273 BinopI { op=shru, lhs=v272, rhs_imm=62 }         -> x1
-    v274 Binop { op=add, lhs=v270, rhs=v273 }             -> x0
-    v275 BinopI { op=shr, lhs=v274, rhs_imm=2 }           -> x0
-    v276 BinopI { op=ne, lhs=v275, rhs_imm=4 }            -> x0
-    terminator Bz { cond=v276, target=b2, fall=b1 }
+    v271 BinopI { op=shr, lhs=v270, rhs_imm=2 }           -> x0
+    v272 BinopI { op=ne, lhs=v271, rhs_imm=4 }            -> x0
+    terminator Bz { cond=v272, target=b2, fall=b1 }
   block 1  start_pc=0
-    v285 Imm(6)                                           -> x0
+    v281 Imm(6)                                           -> x0
+    v282 LifetimeEnd(0)                                   -> -
+    v283 LifetimeEnd(0)                                   -> -
+    v284 LifetimeEnd(0)                                   -> -
+    v285 LifetimeEnd(-6)                                  -> -
     v286 LifetimeEnd(0)                                   -> -
     v287 LifetimeEnd(0)                                   -> -
     v288 LifetimeEnd(0)                                   -> -
-    v289 LifetimeEnd(-6)                                  -> -
+    terminator Return(v281)
+  block 2  start_pc=0
+    v289 Imm(0)                                           -> x0
     v290 LifetimeEnd(0)                                   -> -
     v291 LifetimeEnd(0)                                   -> -
     v292 LifetimeEnd(0)                                   -> -
-    terminator Return(v285)
-  block 2  start_pc=0
-    v293 Imm(0)                                           -> x0
+    v293 LifetimeEnd(-6)                                  -> -
     v294 LifetimeEnd(0)                                   -> -
     v295 LifetimeEnd(0)                                   -> -
     v296 LifetimeEnd(0)                                   -> -
-    v297 LifetimeEnd(-6)                                  -> -
-    v298 LifetimeEnd(0)                                   -> -
-    v299 LifetimeEnd(0)                                   -> -
-    v300 LifetimeEnd(0)                                   -> -
-    terminator Return(v293)
+    terminator Return(v289)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

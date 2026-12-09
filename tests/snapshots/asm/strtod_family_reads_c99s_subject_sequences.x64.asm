@@ -227,25 +227,22 @@ Disassembly of section .text:
                	leaq	0x30(%rsp), %rsi
                	nopl	(%rax)
                	callq	<addr>
-               	movq	0x30(%rsp), %rax
-               	leaq	0x40(%rsp), %rcx
-               	subq	%rcx, %rax
-               	movq	%rax, %rcx
-               	sarq	$0x3f, %rcx
-               	shrq	$0x3e, %rcx
-               	leaq	(%rax,%rcx), %r13
+               	movq	0x30(%rsp), %r13
+               	leaq	0x40(%rsp), %rax
+               	subq	%rax, %r13
                	sarq	$0x2, %r13
                	jmp	<addr>
                	movq	(%r12), %rdi
+               	nop
                	callq	<addr>
                	jmp	<addr>
                	leaq	0x1(%rbx), %rax
-               	nopl	(%rax)
                	testq	%rax, %rax
                	je	<addr>
                	jmp	<addr>
                	xorl	%eax, %eax
                	incq	%r14
+               	nopl	(%rax)
                	cmpl	$0x24, %r14d
                	jb	<addr>
                	callq	<addr>

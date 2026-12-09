@@ -16,15 +16,15 @@ fn ent_pc=1 n_params=6 variadic=false locals=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I8)                             -> x3
     v2   Imm(0)                                           -> -
-    v3   ParamRef(1, kind=I16)                            -> x12
+    v3   ParamRef(1, kind=I16)                            -> x5
     v4   Imm(0)                                           -> -
-    v5   ParamRef(2, kind=I32)                            -> x13
+    v5   ParamRef(2, kind=I32)                            -> x14
     v6   Imm(0)                                           -> -
-    v7   ParamRef(3, kind=I64)                            -> x14
+    v7   ParamRef(3, kind=I64)                            -> x15
     v8   Imm(0)                                           -> -
-    v9   ParamRef(4, kind=I64)                            -> x15
+    v9   ParamRef(4, kind=I64)                            -> x13
     v10  Imm(0)                                           -> -
-    v11  ParamRef(5, kind=I64)                            -> x5
+    v11  ParamRef(5, kind=I64)                            -> x12
     v12  Imm(0)                                           -> -
     v13  Imm(0)                                           -> -
     v14  Call { target_pc=0, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> [spill 0]
@@ -43,11 +43,11 @@ fn ent_pc=1 n_params=6 variadic=false locals=0
     v27  Binop { op=add, lhs=v25, rhs=v3 }                -> x0
     v28  Imm(0)                                           -> -
     v29  Binop { op=add, lhs=v27, rhs=v5 }                -> x0
-    v30  BinopI { op=and, lhs=v7, rhs_imm=255 }           -> x14
+    v30  BinopI { op=and, lhs=v7, rhs_imm=255 }           -> x15
     v31  Binop { op=add, lhs=v29, rhs=v30 }               -> x0
     v32  Imm(0)                                           -> -
     v33  Binop { op=add, lhs=v31, rhs=v9 }                -> x0
-    v34  BinopI { op=and, lhs=v11, rhs_imm=65535 }        -> x5
+    v34  BinopI { op=and, lhs=v11, rhs_imm=65535 }        -> x12
     v35  Binop { op=add, lhs=v33, rhs=v34 }               -> x0
     terminator Return(v35)
 ; --- SSA dump (ok=true) ent_pc=2 ---
@@ -98,19 +98,19 @@ fn ent_pc=3 n_params=3 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=permute
 fn ent_pc=4 n_params=3 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13, 14] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I32)                            -> x3
     v2   Imm(0)                                           -> -
-    v3   ParamRef(1, kind=I16)                            -> x12
+    v3   ParamRef(1, kind=I16)                            -> x5
     v4   Imm(0)                                           -> -
-    v5   ParamRef(2, kind=I8)                             -> x13
+    v5   ParamRef(2, kind=I8)                             -> x14
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
-    v10  Call { target_pc=3, args=[v5, v1, v3], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x14
+    v10  Call { target_pc=3, args=[v5, v1, v3], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x15
     v11  Imm(0)                                           -> -
     v12  Imm(0)                                           -> -
     v13  Imm(0)                                           -> -
@@ -273,7 +273,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -286,10 +286,10 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
     v16  ImmData(16)                                      -> -
     v17  Imm(0)                                           -> -

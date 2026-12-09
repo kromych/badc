@@ -498,22 +498,22 @@ Disassembly of section .text:
 
 <chk_from_fp>:
                	subq	$0x18, %rsp
+               	pushq	%r15
                	pushq	%r14
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %r14
+               	movq	%rdi, %r15
                	movq	%rdx, 0x20(%rsp)
                	movq	%rsi, 0x28(%rsp)
                	movsd	%xmm0, <rip> # <addr>
                	movsd	<rip>, %xmm0 # <addr>
                	movq	%xmm0, %rcx
-               	movq	%rcx, %r12
-               	sarq	$0x3f, %r12
+               	movq	%rcx, %rbp
+               	sarq	$0x3f, %rbp
                	movabsq	$0x7fffffffffffffff, %rdx # imm = 0x7FFFFFFFFFFFFFFF
                	andq	%rcx, %rdx
                	shrq	$0x34, %rdx
-               	leaq	-0x3ff(%rdx), %r13
+               	leaq	-0x3ff(%rdx), %r14
                	movabsq	$0xfffffffffffff, %r11  # imm = 0xFFFFFFFFFFFFF
                	andq	%r11, %rcx
                	movabsq	$0x10000000000000, %rsi # imm = 0x10000000000000
@@ -561,12 +561,12 @@ Disassembly of section .text:
                	andq	%r10, %rdx
                	andq	%r9, %rax
                	orq	%rax, %rdx
-               	movq	%r13, %rcx
+               	movq	%r14, %rcx
                	sarq	$0x3f, %rcx
                	notq	%rcx
                	andq	%rcx, %r8
                	andq	%rcx, %rdx
-               	cmpl	$0x80, %r13d
+               	cmpl	$0x80, %r14d
                	setge	%cl
                	movzbq	%cl, %rcx
                	negq	%rcx
@@ -576,18 +576,18 @@ Disassembly of section .text:
                	orq	%rcx, %r8
                	andq	%r9, %rdx
                	orq	%rcx, %rdx
-               	notq	%r12
-               	andq	%r12, %r8
-               	andq	%r12, %rdx
-               	cmpq	%r14, %rdx
+               	notq	%rbp
+               	andq	%rbp, %r8
+               	andq	%rbp, %rdx
+               	cmpq	%r15, %rdx
                	jne	<addr>
                	cmpq	0x28(%rsp), %r8
                	je	<addr>
                	movq	0x20(%rsp), %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
                	popq	%r14
+               	popq	%r15
                	addq	$0x18, %rsp
                	retq
                	movsd	<rip>, %xmm0 # <addr>
@@ -597,7 +597,7 @@ Disassembly of section .text:
                	movabsq	$0x7fffffffffffffff, %rdx # imm = 0x7FFFFFFFFFFFFFFF
                	andq	%rcx, %rdx
                	shrq	$0x34, %rdx
-               	leaq	-0x3ff(%rdx), %r13
+               	leaq	-0x3ff(%rdx), %r14
                	movabsq	$0xfffffffffffff, %rax  # imm = 0xFFFFFFFFFFFFF
                	andq	%rcx, %rax
                	movabsq	$0x10000000000000, %rdi # imm = 0x10000000000000
@@ -611,14 +611,14 @@ Disassembly of section .text:
                	movq	%rdx, %rax
                	andq	$0x7f, %rax
                	andq	$0x3f, %rdx
-               	movl	$0x3f, %r12d
-               	subq	%rdx, %r12
+               	movl	$0x3f, %ebp
+               	subq	%rdx, %rbp
                	shrq	$0x6, %rax
                	negq	%rax
                	movq	%rax, %r11
                	notq	%r11
                	shlxq	%rdx, %rdi, %rsi
-               	shrxq	%r12, %rdi, %r8
+               	shrxq	%rbp, %rdi, %r8
                	shrq	%r8
                	shlxq	%rdx, %rbx, %rcx
                	orq	%r8, %rcx
@@ -628,7 +628,7 @@ Disassembly of section .text:
                	andq	%rax, %rsi
                	orq	%rsi, %rcx
                	shrxq	%rdx, %rbx, %rsi
-               	shlxq	%r12, %rbx, %rbx
+               	shlxq	%rbp, %rbx, %rbx
                	shlq	%rbx
                	shrxq	%rdx, %rdi, %rdx
                	orq	%rbx, %rdx
@@ -644,12 +644,12 @@ Disassembly of section .text:
                	andq	%rax, %rcx
                	andq	%r10, %rsi
                	orq	%rsi, %rcx
-               	movq	%r13, %rdx
+               	movq	%r14, %rdx
                	sarq	$0x3f, %rdx
                	notq	%rdx
                	andq	%rdx, %r8
                	andq	%rdx, %rcx
-               	cmpl	$0x80, %r13d
+               	cmpl	$0x80, %r14d
                	setge	%al
                	movzbq	%al, %rax
                	movq	%rax, %rdx
@@ -674,23 +674,23 @@ Disassembly of section .text:
                	andq	%rax, %rcx
                	andq	%rdx, %rdi
                	orq	%rdi, %rcx
-               	cmpq	%r14, %rcx
+               	cmpq	%r15, %rcx
                	jne	<addr>
                	cmpq	0x28(%rsp), %r8
                	je	<addr>
                	movq	0x20(%rsp), %rax
                	incl	%eax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
                	popq	%r14
+               	popq	%r15
                	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
                	popq	%r14
+               	popq	%r15
                	addq	$0x18, %rsp
                	retq
 

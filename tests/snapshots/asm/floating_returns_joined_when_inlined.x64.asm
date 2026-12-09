@@ -36,21 +36,21 @@ Disassembly of section .text:
                	testl	%esi, %esi
                	jle	<addr>
                	subq	$0x20, %rsp
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %r12
-               	movq	%rsi, %r13
+               	movq	%rdi, %rbp
+               	movq	%rsi, %r14
                	xorl	%ebx, %ebx
                	xorps	%xmm1, %xmm1
                	jmp	<addr>
                	addsd	%xmm0, %xmm1
                	incq	%rbx
-               	cmpl	%r13d, %ebx
+               	cmpl	%r14d, %ebx
                	jge	<addr>
                	movq	%rbx, %rax
                	shlq	$0x5, %rax
-               	leaq	(%r12,%rax), %rdi
+               	leaq	(%rbp,%rax), %rdi
                	movl	(%rdi), %eax
                	nopl	(%rax,%rax)
                	cmpl	$0x1, %eax
@@ -81,8 +81,8 @@ Disassembly of section .text:
                	jmp	<addr>
                	movapd	%xmm1, %xmm0
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	addq	$0x20, %rsp
                	retq
                	xorps	%xmm0, %xmm0

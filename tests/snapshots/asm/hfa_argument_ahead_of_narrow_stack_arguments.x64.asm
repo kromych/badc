@@ -73,7 +73,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x28, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	subq	$0x30, %rsp
                	movl	$0x3f800000, 0x58(%rsp) # imm = 0x3F800000
@@ -99,10 +99,10 @@ Disassembly of section .text:
                	leaq	(%rdi,%rdi,4), %r8
                	imulq	$0x6, %rdi, %r9
                	imulq	$0x7, %rdi, %rbx
-               	movq	%rdi, %r12
-               	shlq	$0x3, %r12
+               	movq	%rdi, %rbp
+               	shlq	$0x3, %rbp
                	movq	%rbx, (%rsp)
-               	movq	%r12, 0x8(%rsp)
+               	movq	%rbp, 0x8(%rsp)
                	leaq	<rip>, %r10 # <addr>
                	movq	%r10, 0x10(%rsp)
                	movq	$-0x7, 0x18(%rsp)
@@ -114,6 +114,6 @@ Disassembly of section .text:
                	callq	<addr>
                	addq	$0x30, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x28, %rsp
                	retq

@@ -73,9 +73,9 @@ Disassembly of section .text:
                	movl	$0x6, %r8d
                	movl	$0x7, %r9d
                	movl	$0x8, %ebx
-               	movl	$0x9, %r12d
+               	movl	$0x9, %r14d
                	movq	%rbx, %r10
-               	movq	%r12, %r11
+               	movq	%r14, %r11
                	addq	$0x1, %rax
                	addq	$0x1, %rcx
                	addq	$0x1, %rdx
@@ -86,7 +86,7 @@ Disassembly of section .text:
                	addq	$0x1, %r10
                	addq	$0x1, %r11
                	movq	%r10, %rbx
-               	movq	%r11, %r12
+               	movq	%r11, %r14
                	addq	%rcx, %rax
                	addq	%rdx, %rax
                	addq	%rsi, %rax
@@ -94,7 +94,7 @@ Disassembly of section .text:
                	addq	%r8, %rax
                	addq	%r9, %rax
                	addq	%rbx, %rax
-               	addq	%r12, %rax
+               	addq	%r14, %rax
                	cmpq	$0x36, %rax
                	je	<addr>
                	movl	$0x2, %eax
@@ -112,19 +112,19 @@ Disassembly of section .text:
                	movq	<rip>, %rax # <addr>
                	movl	$0x5, %edi
                	callq	*%rax
-               	movq	%rax, %r12
+               	movq	%rax, %r14
                	movq	<rip>, %rax # <addr>
                	movl	$0x7, %edi
                	callq	*%rax
-               	movq	%rax, %r13
+               	movq	%rax, %r15
                	movq	<rip>, %rax # <addr>
                	movl	$0xb, %edi
                	callq	*%rax
-               	movq	%rax, %r14
+               	movq	%rax, %r13
                	movq	<rip>, %rax # <addr>
                	movl	$0xd, %edi
                	callq	*%rax
-               	movq	%rax, %r15
+               	movq	%rax, %r12
                	movl	$0x3e8, %eax            # imm = 0x3E8
                	movq	%rax, %r10
                	movl	$0x7d0, %r11d           # imm = 0x7D0
@@ -134,13 +134,13 @@ Disassembly of section .text:
                	movq	<rip>, %rax # <addr>
                	movq	%rbx, %rdi
                	callq	*%rax
-               	shlq	%r12
-               	addq	%r12, %rax
-               	leaq	(%r13,%r13,2), %rcx
-               	addq	%rcx, %rax
-               	shlq	$0x2, %r14
+               	shlq	%r14
                	addq	%r14, %rax
-               	leaq	(%r15,%r15,4), %rcx
+               	leaq	(%r15,%r15,2), %rcx
+               	addq	%rcx, %rax
+               	shlq	$0x2, %r13
+               	addq	%r13, %rax
+               	leaq	(%r12,%r12,4), %rcx
                	addq	%rcx, %rax
                	addq	0x38(%rsp), %rax
                	addq	$0x7d0, %rax            # imm = 0x7D0

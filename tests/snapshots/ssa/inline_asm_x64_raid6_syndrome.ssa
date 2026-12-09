@@ -1,7 +1,7 @@
 ; --- SSA dump (ok=true) ent_pc=11 ---
 ; name=main
 fn ent_pc=11 n_params=0 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12] fp_used=[]
+  spill_count=0 gpr_used=[3, 5] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(195)                                         -> x6
@@ -1770,7 +1770,7 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v267 Imm(0)                                           -> x1
     v268 InlineAsm { template="vmovdqa %0,%%ymm0", ops=1, args=[v266] } -> -
     v269 BinopI { op=add, lhs=v262, rhs_imm=768 }         -> x6
-    v270 BinopI { op=add, lhs=v262, rhs_imm=512 }         -> x12
+    v270 BinopI { op=add, lhs=v262, rhs_imm=512 }         -> x5
     v271 BinopI { op=add, lhs=v262, rhs_imm=256 }         -> x7
     v272 InlineAsm { template="vpxor %%ymm3,%%ymm3,%%ymm3", ops=0, args=[] } -> -
     terminator Jmp(b173)
@@ -2625,7 +2625,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -2638,10 +2638,10 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
     v16  ImmData(16)                                      -> -
     v17  Imm(0)                                           -> -

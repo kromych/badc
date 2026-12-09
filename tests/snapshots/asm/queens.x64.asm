@@ -31,46 +31,46 @@ Disassembly of section .text:
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %r12
-               	movslq	%esi, %r13
+               	movq	%rdi, %rbp
+               	movslq	%esi, %r14
                	xorl	%ebx, %ebx
-               	leal	0x1(%r13), %r15d
-               	movq	%rbx, %r14
+               	leal	0x1(%r14), %r13d
+               	movq	%rbx, %r15
                	jmp	<addr>
                	incq	%rbx
                	cmpl	$0x8, %ebx
                	jge	<addr>
                	xorl	%eax, %eax
-               	cmpl	%r13d, %eax
+               	cmpl	%r14d, %eax
                	jge	<addr>
-               	movl	%r13d, %edx
+               	movl	%r14d, %edx
                	subl	%eax, %edx
-               	movslq	(%r12,%rax,4), %rsi
+               	movslq	(%rbp,%rax,4), %rsi
                	movq	%rbx, %rcx
                	subq	%rsi, %rcx
                	movq	%rcx, %rsi
                	negq	%rsi
                	testl	%ecx, %ecx
                	cmovlq	%rsi, %rcx
-               	cmpl	%ebx, (%r12,%rax,4)
+               	cmpl	%ebx, (%rbp,%rax,4)
                	je	<addr>
                	cmpl	%ecx, %edx
                	je	<addr>
                	incq	%rax
                	nopw	(%rax,%rax)
-               	cmpl	%r13d, %eax
+               	cmpl	%r14d, %eax
                	jl	<addr>
-               	movl	%ebx, (%r12,%r13,4)
-               	movq	%r12, %rdi
-               	movq	%r15, %rsi
+               	movl	%ebx, (%rbp,%r14,4)
+               	movq	%rbp, %rdi
+               	movq	%r13, %rsi
                	callq	<addr>
-               	addl	%eax, %r14d
+               	addl	%eax, %r15d
                	jmp	<addr>
-               	movq	%r14, %rax
+               	movq	%r15, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r13
                	popq	%r14
                	popq	%r15

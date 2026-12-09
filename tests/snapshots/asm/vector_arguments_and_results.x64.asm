@@ -69,13 +69,13 @@ Disassembly of section .text:
 
 <spin>:
                	subq	$0x28, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %r12
+               	movq	%rdi, %rbp
                	movups	%xmm0, 0x10(%rsp)
                	movups	%xmm1, 0x20(%rsp)
                	xorl	%ebx, %ebx
-               	cmpl	%r12d, %ebx
+               	cmpl	%ebp, %ebx
                	jge	<addr>
                	leaq	0x10(%rsp), %r9
                	leaq	0x20(%rsp), %rax
@@ -86,12 +86,12 @@ Disassembly of section .text:
                	callq	<addr>
                	movups	%xmm0, 0x10(%rsp)
                	incl	%ebx
-               	nop
-               	cmpl	%r12d, %ebx
+               	nopl	(%rax)
+               	cmpl	%ebp, %ebx
                	jl	<addr>
                	movups	0x10(%rsp), %xmm0
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x28, %rsp
                	retq
 

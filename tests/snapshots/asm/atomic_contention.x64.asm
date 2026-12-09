@@ -86,27 +86,27 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x28, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	xorl	%edi, %edi
                	movl	$0x2, %esi
                	callq	<addr>
-               	movq	%rax, %r12
-               	movq	%r12, %rdi
+               	movq	%rax, %rbp
+               	movq	%rbp, %rdi
                	leaq	<rip>, %rsi
                	callq	<addr>
                	movq	%rax, %rbx
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	leaq	<rip>, %rsi
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	testq	%rbx, %rbx
                	je	<addr>
-               	testq	%r12, %r12
+               	testq	%rbp, %rbp
                	jne	<addr>
                	movl	$0x66, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x28, %rsp
                	retq
                	leaq	0x10(%rsp), %rdi
@@ -142,16 +142,16 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	0x10(%rsp), %rdi
                	xorl	%esi, %esi
-               	callq	*%r12
+               	callq	*%rbp
                	movq	0x18(%rsp), %rdi
                	xorl	%esi, %esi
-               	callq	*%r12
+               	callq	*%rbp
                	movq	0x20(%rsp), %rdi
                	xorl	%esi, %esi
-               	callq	*%r12
+               	callq	*%rbp
                	movq	0x28(%rsp), %rdi
                	xorl	%esi, %esi
-               	callq	*%r12
+               	callq	*%rbp
                	cmpq	$0x9c40, <rip> # imm = 0x9C40
                                                 # <addr>
                	je	<addr>

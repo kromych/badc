@@ -35,17 +35,17 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	xorl	%ebx, %ebx
                	leaq	<rip>, %rax # <addr>
                	movl	(%rax,%rbx,4), %edi
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	leaq	<rip>, %rax # <addr>
                	movl	(%rax,%rbx,4), %edi
                	callq	<addr>
-               	cmpl	$0x51, %r12d
+               	cmpl	$0x51, %ebp
                	sete	%sil
                	movzbq	%sil, %rsi
                	leaq	<rip>, %rdx # <addr>
@@ -55,7 +55,7 @@ Disassembly of section .text:
                	movzbq	%dil, %rdi
                	cmpl	%edi, %esi
                	jne	<addr>
-               	cmpl	$-0x1, %r12d
+               	cmpl	$-0x1, %ebp
                	sete	%sil
                	movzbq	%sil, %rsi
                	cmpl	$-0x1, %ecx
@@ -71,7 +71,7 @@ Disassembly of section .text:
                	movzbq	%cl, %rcx
                	cmpl	%ecx, %esi
                	jne	<addr>
-               	cmpl	%eax, %r12d
+               	cmpl	%eax, %ebp
                	jne	<addr>
                	cmpl	$0x80000000, %eax       # imm = 0x80000000
                	sete	%cl
@@ -82,7 +82,7 @@ Disassembly of section .text:
                	movzbq	%dl, %rdx
                	cmpl	%edx, %ecx
                	jne	<addr>
-               	cmpl	$0x80000000, %r12d      # imm = 0x80000000
+               	cmpl	$0x80000000, %ebp       # imm = 0x80000000
                	sete	%cl
                	movzbq	%cl, %rcx
                	cmpl	$0x80000000, %eax       # imm = 0x80000000
@@ -95,36 +95,36 @@ Disassembly of section .text:
                	jl	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
                	movl	$0x6, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
                	movl	$0x5, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
                	movl	$0x4, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
                	movl	$0x3, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
                	movl	$0x2, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
                	movl	$0x1, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq

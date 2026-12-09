@@ -81,10 +81,10 @@ fn ent_pc=1 n_params=2 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=carried
 fn ent_pc=2 n_params=1 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I64)                            -> x13
+    v1   ParamRef(0, kind=I64)                            -> x14
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> x3
     v4   Imm(0)                                           -> -
@@ -94,7 +94,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v11  Imm(0)                                           -> -
     v12  Imm(0)                                           -> -
     v13  Binop { op=mul, lhs=v6, rhs=v6 }                 -> x0
-    v14  Binop { op=add, lhs=v7, rhs=v13 }                -> x12
+    v14  Binop { op=add, lhs=v7, rhs=v13 }                -> x5
     v15  Imm(0)                                           -> -
     v16  InlineAsm { template="xorl %%eax, %%eax\n\txorl %%ecx, %%ecx\n\txorl %%edx, %%edx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorq %%r8, %%r8\n\txorq %%r9, %%r9\n\txorq %%r10, %%r10\n\txorq %%r11, %%r11", ops=0, args=[] } -> -
     v17  Imm(0)                                           -> -
@@ -103,7 +103,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     terminator Jmp(b2)
   block 2  start_pc=0
     v6   Phi { incoming=[b0:v3, b1:v18], kind=I64 }       -> x3
-    v7   Phi { incoming=[b0:v3, b1:v14], kind=I64 }       -> x12
+    v7   Phi { incoming=[b0:v3, b1:v14], kind=I64 }       -> x5
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Binop { op=lt, lhs=v6, rhs=v1 }                  -> x0
@@ -114,7 +114,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=jumped
 fn ent_pc=3 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[12, 3] fp_used=[]
+  spill_count=0 gpr_used=[5, 3] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -123,7 +123,7 @@ fn ent_pc=3 n_params=2 variadic=false locals=0
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
     v6   BinopI { op=mul, lhs=v1, rhs_imm=5 }             -> x0
-    v7   BinopI { op=add, lhs=v6, rhs_imm=3 }             -> x12
+    v7   BinopI { op=add, lhs=v6, rhs_imm=3 }             -> x5
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  InlineAsm { template="testl %0, %0\n\tjz 1f\n\txorl %%eax, %%eax\n\txorl %%ecx, %%ecx\n\txorl %%edx, %%edx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorq %%r8, %%r8\n\txorq %%r9, %%r9\n\txorq %%r10, %%r10\n\txorq %%r11, %%r11\n\tjmp %l0\n1:\n\txorl %%eax, %%eax\n\txorl %%ecx, %%ecx\n\txorl %%edx, %%edx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorq %%r8, %%r8\n\txorq %%r9, %%r9\n\txorq %%r10, %%r10\n\txorq %%r11, %%r11", ops=1, args=[v3] } -> -
@@ -138,7 +138,7 @@ fn ent_pc=3 n_params=2 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=main
 fn ent_pc=4 n_params=0 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13, 14, 15] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 12, 13, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(10)                                          -> -
@@ -190,13 +190,13 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Jmp(b2)
   block 1  start_pc=0
     v69  Binop { op=mul, lhs=v66, rhs=v66 }               -> x0
-    v70  Binop { op=add, lhs=v67, rhs=v69 }               -> x12
+    v70  Binop { op=add, lhs=v67, rhs=v69 }               -> x5
     v71  InlineAsm { template="xorl %%eax, %%eax\n\txorl %%ecx, %%ecx\n\txorl %%edx, %%edx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorq %%r8, %%r8\n\txorq %%r9, %%r9\n\txorq %%r10, %%r10\n\txorq %%r11, %%r11", ops=0, args=[] } -> -
     v72  BinopI { op=add, lhs=v66, rhs_imm=1 }            -> x3
     terminator Jmp(b2)
   block 2  start_pc=0
     v66  Phi { incoming=[b0:v46, b1:v72], kind=I64 }      -> x3
-    v67  Phi { incoming=[b0:v46, b1:v70], kind=I64 }      -> x12
+    v67  Phi { incoming=[b0:v46, b1:v70], kind=I64 }      -> x5
     v68  BinopI { op=lt, lhs=v66, rhs_imm=10 }            -> x0 [cmp32]
     terminator Bz { cond=v68, target=b3, fall=b1 }
   block 3  start_pc=0
@@ -307,7 +307,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -320,10 +320,10 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
     v16  ImmData(16)                                      -> -
     v17  Imm(0)                                           -> -

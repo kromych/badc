@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movl	$0xc3, %esi
                	movl	$0x3039, %ecx           # imm = 0x3039
@@ -61,7 +61,7 @@ Disassembly of section .text:
                	andl	$0xff, %edi
                	movb	%dil, 0x3(%rdx,%rax)
                	addq	$0x4, %rax
-               	nopw	(%rax,%rax)
+               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x100, %eax            # imm = 0x100
                	jb	<addr>
                	incq	%r8
@@ -754,7 +754,7 @@ Disassembly of section .text:
                	jge	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
                	leaq	<rip>, %rdx # <addr>
                	leaq	0x400(%rdx), %r8
@@ -762,7 +762,7 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	vmovdqa	<rip>, %ymm0 # <addr>
                	leaq	0x300(%rdx), %rsi
-               	leaq	0x200(%rdx), %r12
+               	leaq	0x200(%rdx), %rbp
                	leaq	0x100(%rdx), %rdi
                	vpxor	%ymm3, %ymm3, %ymm3
                	leaq	(%rsi,%rcx), %rax
@@ -770,7 +770,7 @@ Disassembly of section .text:
                	leaq	(%rsi,%rcx), %rax
                	vmovdqa	(%rax), %ymm2
                	vmovdqa	%ymm2, %ymm4
-               	leaq	(%r12,%rcx), %rax
+               	leaq	(%rbp,%rcx), %rax
                	vmovdqa	(%rax), %ymm6
                	leaq	(%rdi,%rcx), %rax
                	prefetchnta	(%rax)
@@ -929,7 +929,7 @@ Disassembly of section .text:
                	jge	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
                	movl	$0x100, %ecx            # imm = 0x100
                	leaq	<rip>, %rdx # <addr>
@@ -1081,6 +1081,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movzbq	0x400(%rcx,%rax), %rsi
                	movzbq	(%rdx,%rax), %rdi
+               	nop
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
@@ -1166,31 +1167,31 @@ Disassembly of section .text:
                	jb	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
                	movl	$0x6, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
                	movl	$0x5, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
                	movl	$0x4, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
                	movl	$0x3, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
                	movl	$0x2, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
                	movl	$0x1, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
                	movl	$0x1, %eax
                	xorl	%ecx, %ecx

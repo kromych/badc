@@ -13457,3 +13457,21 @@ unsigned long do_eon(unsigned long a, unsigned long b) { return a ^ ~b; }
         "do_eon should emit eon: {eon:08x?}"
     );
 }
+
+#[test]
+fn x64_callee_saved_order_takes_r13_and_r12_last() {
+    const SRC: &str = "
+long ext(long);
+long two_callee(long a, long b) {
+    long r = ext(a);
+    return r + a + b;
+}
+";
+    // push r12 is 41 54 and push r13 41 55.
+    let tc = x64(SRC, "two_callee");
+    assert!(
+        !tc.iter()
+            .any(|i| (i.rex & 1 != 0) && matches!(i.op, 0x54 | 0x55)),
+        "two_callee should take rbx, rbp, r14 or r15 before r12 and r13: {tc:?}"
+    );
+}

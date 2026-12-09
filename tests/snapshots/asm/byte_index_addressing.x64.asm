@@ -108,21 +108,21 @@ Disassembly of section .text:
                	retq
 
 <across_call>:
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movslq	%esi, %r12
-               	movzbq	(%rbx,%r12), %r13
+               	movslq	%esi, %rbp
+               	movzbq	(%rbx,%rbp), %r14
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	callq	<addr>
-               	imull	$0x64, %r13d, %eax
-               	movzbq	(%rbx,%r12), %rcx
+               	imull	$0x64, %r14d, %eax
+               	movzbq	(%rbx,%rbp), %rcx
                	addl	%ecx, %eax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	retq
 
 <across_copy>:

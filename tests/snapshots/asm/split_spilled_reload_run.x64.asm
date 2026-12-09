@@ -86,11 +86,11 @@ Disassembly of section .text:
                	movq	%r15, 0x30(%rsp)
                	xorl	%eax, %eax
                	leaq	(%rdx,%rdx,2), %rbx
-               	leaq	(%rsi,%rsi,2), %r12
-               	leaq	(%r8,%r8,2), %r13
-               	leaq	(%r9,%r9,2), %r14
-               	leaq	(%r10,%r10,2), %r15
-               	leaq	(%r11,%r11,2), %rbp
+               	leaq	(%rsi,%rsi,2), %rbp
+               	leaq	(%r8,%r8,2), %r14
+               	leaq	(%r9,%r9,2), %r15
+               	leaq	(%r10,%r10,2), %r13
+               	leaq	(%r11,%r11,2), %r12
                	xorl	%ecx, %ecx
                	leaq	(%rdx,%rcx), %rdi
                	xorq	%rax, %rdi
@@ -101,35 +101,35 @@ Disassembly of section .text:
                	subq	%rdi, %rax
                	leaq	(%rsi,%rcx), %rdi
                	xorq	%rdi, %rax
-               	addq	%r12, %rax
+               	addq	%rbp, %rax
                	movq	%rax, %rdi
                	shrq	$0x3, %rdi
                	xorq	%rsi, %rdi
                	subq	%rdi, %rax
                	leaq	(%r8,%rcx), %rdi
                	xorq	%rdi, %rax
-               	addq	%r13, %rax
+               	addq	%r14, %rax
                	movq	%rax, %rdi
                	shrq	$0x3, %rdi
                	xorq	%r8, %rdi
                	subq	%rdi, %rax
                	leaq	(%r9,%rcx), %rdi
                	xorq	%rdi, %rax
-               	addq	%r14, %rax
+               	addq	%r15, %rax
                	movq	%rax, %rdi
                	shrq	$0x3, %rdi
                	xorq	%r9, %rdi
                	subq	%rdi, %rax
                	leaq	(%r10,%rcx), %rdi
                	xorq	%rdi, %rax
-               	addq	%r15, %rax
+               	addq	%r13, %rax
                	movq	%rax, %rdi
                	shrq	$0x3, %rdi
                	xorq	%r10, %rdi
                	subq	%rdi, %rax
                	leaq	(%r11,%rcx), %rdi
                	xorq	%rdi, %rax
-               	addq	%rbp, %rax
+               	addq	%r12, %rax
                	movq	%rax, %rdi
                	shrq	$0x3, %rdi
                	xorq	%r11, %rdi

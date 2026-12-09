@@ -34,21 +34,21 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movl	$0x3, 0x30(%rsp)
                	movl	$0x5, 0x38(%rsp)
                	movl	0x30(%rsp), %ebx
-               	movl	0x38(%rsp), %r12d
+               	movl	0x38(%rsp), %ebp
                	leaq	0x20(%rsp), %rdi
                	xorps	%xmm14, %xmm14
                	movups	%xmm14, (%rdi)
                	movb	%bl, 0x20(%rsp)
-               	movb	%r12b, 0x21(%rsp)
-               	leal	(%rbx,%r12), %eax
+               	movb	%bpl, 0x21(%rsp)
+               	leal	(%rbx,%rbp), %eax
                	movb	%al, 0x22(%rsp)
                	movl	%ebx, %eax
-               	imull	%r12d, %eax
+               	imull	%ebp, %eax
                	movb	%al, 0x23(%rsp)
                	callq	<addr>
                	movzbq	(%rax), %rcx
@@ -57,13 +57,13 @@ Disassembly of section .text:
                	cmpl	%edx, %ecx
                	jne	<addr>
                	movzbq	0x3(%rax), %rax
-               	imull	%ebx, %r12d
-               	andl	$0xff, %r12d
-               	cmpl	%r12d, %eax
+               	imull	%ebx, %ebp
+               	andl	$0xff, %ebp
+               	cmpl	%ebp, %eax
                	je	<addr>
                	movl	$0xa, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movl	$0x6070809, 0x18(%rsp)  # imm = 0x6070809

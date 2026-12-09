@@ -155,7 +155,7 @@ Disassembly of section .text:
                	movq	0x160(%rsp), %rdx
                	movl	0x168(%rsp), %esi
                	movq	0x170(%rsp), %rdi
-               	movl	0x150(%rsp), %r12d
+               	movl	0x150(%rsp), %ebp
                	movss	0x178(%rsp), %xmm0
                	cvtss2sd	%xmm0, %xmm0
                	movsd	0x180(%rsp), %xmm1
@@ -168,13 +168,13 @@ Disassembly of section .text:
                	fldt	0x100(%rsp)
                	fstpl	-0x8(%rsp)
                	movsd	-0x8(%rsp), %xmm4
-               	movsbq	0x120(%rsp), %r13
-               	movq	0x188(%rsp), %r14
-               	leaq	0xb0(%rsp), %r15
+               	movsbq	0x120(%rsp), %r14
+               	movq	0x188(%rsp), %r15
+               	leaq	0xb0(%rsp), %r13
                	movsd	%xmm2, -0x8(%rsp)
                	fldl	-0x8(%rsp)
                	fstpt	0xb0(%rsp)
-               	leaq	0xc0(%rsp), %rbp
+               	leaq	0xc0(%rsp), %r12
                	movsd	%xmm3, -0x8(%rsp)
                	fldl	-0x8(%rsp)
                	fstpt	0xc0(%rsp)
@@ -187,17 +187,17 @@ Disassembly of section .text:
                	movq	%rdx, 0x8(%rsp)
                	movq	%rsi, 0x10(%rsp)
                	movq	%rdi, 0x18(%rsp)
-               	movq	%r12, 0x20(%rsp)
+               	movq	%rbp, 0x20(%rsp)
                	leaq	0x190(%rsp), %r10
                	movq	%r10, 0x60(%rsp)
-               	movq	%r13, 0x68(%rsp)
-               	movq	%r14, 0x70(%rsp)
-               	movq	%r15, %r10
+               	movq	%r14, 0x68(%rsp)
+               	movq	%r15, 0x70(%rsp)
+               	movq	%r13, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x30(%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x38(%rsp)
-               	movq	%rbp, %r10
+               	movq	%r12, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x40(%rsp)
                	movq	0x8(%r10), %r11
@@ -212,12 +212,12 @@ Disassembly of section .text:
                	leaq	<rip>, %rdx
                	movb	$0x2, %al
                	callq	<addr>
-               	movl	0x128(%rsp), %r12d
+               	movl	0x128(%rsp), %ebp
                	leaq	0x1b0(%rsp), %rdi
                	callq	<addr>
-               	cmpl	%eax, %r12d
-               	sete	%r12b
-               	movzbq	%r12b, %r12
+               	cmpl	%eax, %ebp
+               	sete	%bpl
+               	movzbq	%bpl, %rbp
                	leaq	0x1b0(%rsp), %rdi
                	leaq	0x2b0(%rsp), %rsi
                	callq	<addr>
@@ -226,7 +226,7 @@ Disassembly of section .text:
                	je	<addr>
                	leaq	0x2b0(%rsp), %rcx
                	movq	%rbx, %rsi
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	leaq	<rip>, %rdi
                	movb	$0x0, %al
                	callq	<addr>
@@ -253,7 +253,7 @@ Disassembly of section .text:
                	leaq	0x130(%rsp), %rdx
                	movb	$0x0, %al
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	leaq	<rip>, %rdi
                	leaq	<rip>, %rsi
                	leaq	0x130(%rsp), %rdx
@@ -261,7 +261,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rax, %rcx
                	movq	%rbx, %rsi
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	leaq	<rip>, %rdi
                	movb	$0x0, %al
                	callq	<addr>

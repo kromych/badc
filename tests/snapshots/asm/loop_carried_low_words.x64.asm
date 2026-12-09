@@ -172,7 +172,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x158, %rsp            # imm = 0x158
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	xorl	%esi, %esi
                	movl	$0xedb88320, %edi       # imm = 0xEDB88320
@@ -189,7 +189,7 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	cmovneq	%rdx, %rax
                	incl	%ecx
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x8, %ecx
                	jl	<addr>
                	movl	%eax, (%r9,%rsi,4)
@@ -234,90 +234,90 @@ Disassembly of section .text:
                	leaq	0x30(%rsp), %rsi
                	movl	$0x12c, %edx            # imm = 0x12C
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	movq	0x18(%rsp,%rbx,8), %rdi
                	leaq	0x30(%rsp), %rsi
                	movl	$0x12c, %edx            # imm = 0x12C
                	callq	<addr>
-               	cmpl	%eax, %r12d
+               	cmpl	%eax, %ebp
                	jne	<addr>
                	movq	0x18(%rsp,%rbx,8), %rdi
                	leaq	0x30(%rsp), %rsi
                	xorl	%edx, %edx
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	movq	0x18(%rsp,%rbx,8), %rdi
                	leaq	0x30(%rsp), %rsi
                	xorl	%edx, %edx
                	callq	<addr>
-               	nop
-               	cmpl	%eax, %r12d
-               	jne	<addr>
-               	movq	0x18(%rsp,%rbx,8), %rdi
-               	leaq	0x30(%rsp), %rsi
-               	movl	$0x12c, %edx            # imm = 0x12C
-               	callq	<addr>
-               	movq	%rax, %r12
-               	movq	0x18(%rsp,%rbx,8), %rdi
-               	leaq	0x30(%rsp), %rsi
-               	movl	$0x12c, %edx            # imm = 0x12C
-               	callq	<addr>
-               	cmpl	%eax, %r12d
-               	jne	<addr>
-               	movq	0x18(%rsp,%rbx,8), %rdi
-               	leaq	0x30(%rsp), %rsi
-               	xorl	%edx, %edx
-               	callq	<addr>
-               	movq	%rax, %r12
-               	movq	0x18(%rsp,%rbx,8), %rdi
-               	leaq	0x30(%rsp), %rsi
-               	xorl	%edx, %edx
                	nopl	(%rax)
-               	callq	<addr>
-               	cmpl	%eax, %r12d
+               	cmpl	%eax, %ebp
                	jne	<addr>
                	movq	0x18(%rsp,%rbx,8), %rdi
                	leaq	0x30(%rsp), %rsi
                	movl	$0x12c, %edx            # imm = 0x12C
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	movq	0x18(%rsp,%rbx,8), %rdi
                	leaq	0x30(%rsp), %rsi
                	movl	$0x12c, %edx            # imm = 0x12C
                	callq	<addr>
-               	cmpl	%eax, %r12d
+               	cmpl	%eax, %ebp
+               	jne	<addr>
+               	movq	0x18(%rsp,%rbx,8), %rdi
+               	leaq	0x30(%rsp), %rsi
+               	xorl	%edx, %edx
+               	callq	<addr>
+               	movq	%rax, %rbp
+               	movq	0x18(%rsp,%rbx,8), %rdi
+               	leaq	0x30(%rsp), %rsi
+               	xorl	%edx, %edx
+               	nopl	(%rax,%rax)
+               	callq	<addr>
+               	cmpl	%eax, %ebp
+               	jne	<addr>
+               	movq	0x18(%rsp,%rbx,8), %rdi
+               	leaq	0x30(%rsp), %rsi
+               	movl	$0x12c, %edx            # imm = 0x12C
+               	callq	<addr>
+               	movq	%rax, %rbp
+               	movq	0x18(%rsp,%rbx,8), %rdi
+               	leaq	0x30(%rsp), %rsi
+               	movl	$0x12c, %edx            # imm = 0x12C
+               	callq	<addr>
+               	cmpl	%eax, %ebp
                	jne	<addr>
                	incq	%rbx
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$0x3, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x158, %rsp            # imm = 0x158
                	retq
                	leal	0xd(%rbx), %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x158, %rsp            # imm = 0x158
                	retq
                	leal	0xa(%rbx), %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x158, %rsp            # imm = 0x158
                	retq
                	leal	0x7(%rbx), %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x158, %rsp            # imm = 0x158
                	retq
                	leal	0x4(%rbx), %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x158, %rsp            # imm = 0x158
                	retq
                	leal	0x1(%rbx), %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x158, %rsp            # imm = 0x158
                	retq

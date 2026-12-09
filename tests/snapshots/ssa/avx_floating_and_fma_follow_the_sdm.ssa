@@ -17393,7 +17393,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=1
     v91  Imm(8)                                           -> -
     v92  Imm(8)                                           -> -
     v93  Imm(0)                                           -> -
-    v94  Imm(0)                                           -> x15
+    v94  Imm(0)                                           -> x12
     v95  Imm(0)                                           -> -
     terminator Jmp(b325)
   block 1  start_pc=0
@@ -17433,7 +17433,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=1
     v3051 Imm(0)                                           -> -
     v3052 Imm(0)                                           -> -
     v3053 Call { target_pc=1339, args=[v3052], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
-    v3054 Undef                                            -> x12
+    v3054 Undef                                            -> x14
     v3055 Undef                                            -> x0
     v3056 VecInsert { vec=v3055, value=v3053, off=0, kind=F64, bytes=16 } -> [spill 12]
     v3057 VecInsert { vec=v3054, value=v3056, off=0, kind=V128, bytes=32 } -> -
@@ -17444,7 +17444,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=1
     v3062 Imm(0)                                           -> -
     v3063 Imm(0)                                           -> -
     v3064 Call { target_pc=1339, args=[v3063], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
-    v3065 Undef                                            -> x13
+    v3065 Undef                                            -> x15
     v3066 Undef                                            -> x0
     v3067 VecInsert { vec=v3066, value=v3064, off=0, kind=F64, bytes=16 } -> [spill 14]
     v3068 VecInsert { vec=v3065, value=v3067, off=0, kind=V128, bytes=32 } -> -
@@ -17455,7 +17455,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=1
     v3073 Imm(0)                                           -> -
     v3074 Imm(0)                                           -> -
     v3075 Call { target_pc=1339, args=[v3074], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
-    v3076 Undef                                            -> x14
+    v3076 Undef                                            -> x13
     v3077 Undef                                            -> x0
     v3078 VecInsert { vec=v3077, value=v3075, off=0, kind=F64, bytes=16 } -> [spill 16]
     v3079 VecInsert { vec=v3076, value=v3078, off=0, kind=V128, bytes=32 } -> -
@@ -18829,7 +18829,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=1
     v1334 Imm(1)                                           -> -
     v1335 Copy { value=v1318, fp=true }                    -> [spill 18]
     v1336 Call { target_pc=1339, args=[v1334], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
-    v1337 Undef                                            -> x12
+    v1337 Undef                                            -> x14
     v1338 Undef                                            -> x0
     v1339 VecInsert { vec=v1338, value=v1336, off=0, kind=F64, bytes=16 } -> [spill 20]
     v1340 VecInsert { vec=v1337, value=v1339, off=0, kind=V128, bytes=32 } -> -
@@ -18840,7 +18840,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=1
     v1345 Imm(0)                                           -> -
     v1346 Imm(1)                                           -> -
     v1347 Call { target_pc=1339, args=[v1346], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
-    v1348 Undef                                            -> x13
+    v1348 Undef                                            -> x15
     v1349 Undef                                            -> x0
     v1350 VecInsert { vec=v1349, value=v1347, off=0, kind=F64, bytes=16 } -> [spill 22]
     v1351 VecInsert { vec=v1348, value=v1350, off=0, kind=V128, bytes=32 } -> -
@@ -20961,14 +20961,14 @@ fn ent_pc=1344 n_params=0 variadic=false locals=1
     terminator Jmp(b6)
   block 324  start_pc=0
     v102 Extend { value=v99, kind=I32 }                   -> -
-    v103 BinopI { op=add, lhs=v99, rhs_imm=1 }            -> x15
+    v103 BinopI { op=add, lhs=v99, rhs_imm=1 }            -> x12
     v104 Extend { value=v103, kind=I32, nsw }             -> -
     terminator Jmp(b325)
   block 325  start_pc=0
     v96  Phi { incoming=[b0:v3, b324:v128], kind=V256 }   -> [spill 0]
     v97  Phi { incoming=[b0:v3, b324:v129], kind=V256 }   -> [spill 4]
     v98  Phi { incoming=[b0:v3, b324:v130], kind=V256 }   -> [spill 8]
-    v99  Phi { incoming=[b0:v94, b324:v103], kind=I64 }   -> x15
+    v99  Phi { incoming=[b0:v94, b324:v103], kind=I64 }   -> x12
     v100 Extend { value=v99, kind=I32 }                   -> -
     v101 BinopI { op=lt, lhs=v99, rhs_imm=4 }             -> x0 [cmp32]
     terminator Bz { cond=v101, target=b326, fall=b1 }
@@ -21206,7 +21206,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -21219,10 +21219,10 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
     v16  ImmData(16)                                      -> -
     v17  Imm(0)                                           -> -

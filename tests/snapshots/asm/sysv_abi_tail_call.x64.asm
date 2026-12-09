@@ -68,11 +68,11 @@ Disassembly of section .text:
                	subq	$0x20, %rsp
                	movq	%rdi, %rcx
                	movq	%rsi, %rbx
-               	movq	<rip>, %r12 # <addr>
-               	movq	<rip>, %r13 # <addr>
+               	movq	<rip>, %rbp # <addr>
                	movq	<rip>, %r14 # <addr>
                	movq	<rip>, %r15 # <addr>
-               	movq	<rip>, %rbp # <addr>
+               	movq	<rip>, %r13 # <addr>
+               	movq	<rip>, %r12 # <addr>
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, 0x68(%rsp)
                	movq	<rip>, %r10 # <addr>
@@ -84,10 +84,10 @@ Disassembly of section .text:
                	movq	%rax, %r10
                	movq	0x58(%rsp), %rax
                	addq	%r10, %rax
-               	leaq	(%r12,%r13), %rcx
-               	addq	%r14, %rcx
+               	leaq	(%rbp,%r14), %rcx
+               	addq	%r15, %rcx
                	leaq	(%rcx,%rax), %rdi
-               	leaq	(%r15,%rbp), %rsi
+               	leaq	(%r13,%r12), %rsi
                	movq	0x68(%rsp), %rdx
                	addq	0x60(%rsp), %rdx
                	addq	$0x20, %rsp

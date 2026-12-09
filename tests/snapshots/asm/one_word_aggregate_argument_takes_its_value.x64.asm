@@ -108,21 +108,21 @@ Disassembly of section .text:
 
 <run>:
                	subq	$0x20, %rsp
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	subq	$0x30, %rsp
-               	movq	(%rdi), %r12
+               	movq	(%rdi), %rbp
                	movq	0x8(%rdi), %rbx
                	movsd	(%rsi), %xmm0
                	movsd	%xmm0, 0x58(%rsp)
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	movq	%rbx, %rsi
                	callq	<addr>
-               	movq	%rax, %r13
+               	movq	%rax, %r14
                	movq	$0x7, (%rsp)
                	movq	$0x8, 0x8(%rsp)
-               	movq	%r12, 0x10(%rsp)
+               	movq	%rbp, 0x10(%rsp)
                	movq	$0x9, 0x18(%rsp)
                	movq	%rbx, 0x20(%rsp)
                	movsd	0x58(%rsp), %xmm0
@@ -133,7 +133,7 @@ Disassembly of section .text:
                	movl	$0x5, %r8d
                	movl	$0x6, %r9d
                	callq	<addr>
-               	addq	%rax, %r13
+               	addq	%rax, %r14
                	movsd	<rip>, %xmm0
                	movsd	<rip>, %xmm1
                	movsd	<rip>, %xmm2
@@ -159,17 +159,17 @@ Disassembly of section .text:
                	cvttsd2si	%xmm14, %rax
                	movabsq	$-0x8000000000000000, %r11 # imm = 0x8000000000000000
                	orq	%r11, %rax
-               	addq	%rax, %r13
+               	addq	%rax, %r14
                	movq	<rip>, %rax # <addr>
                	movsd	0x58(%rsp), %xmm0
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	callq	*%rax
-               	addq	%r13, %rax
+               	addq	%r14, %rax
                	addq	$0x30, %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	addq	$0x20, %rsp
                	retq
 

@@ -101,40 +101,40 @@ Disassembly of section .text:
                	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%r8, %r15
-               	movq	%rcx, %r14
-               	movq	%rdx, %r13
-               	movq	%rsi, %r12
+               	movq	%r8, %r13
+               	movq	%rcx, %r15
+               	movq	%rdx, %r14
+               	movq	%rsi, %rbp
                	movq	%rbx, %rdi
                	callq	<addr>
-               	movq	%rax, %rbp
-               	movq	%r12, %rdi
+               	movq	%rax, %r12
+               	movq	%rbp, %rdi
                	callq	<addr>
                	movq	%rax, 0x38(%rsp)
-               	movq	%r13, %rdi
-               	callq	<addr>
-               	movq	%rax, %r13
                	movq	%r14, %rdi
                	callq	<addr>
                	movq	%rax, %r14
                	movq	%r15, %rdi
                	callq	<addr>
                	movq	%rax, %r15
+               	movq	%r13, %rdi
+               	callq	<addr>
+               	movq	%rax, %r13
                	movq	%rbx, %r10
-               	movq	%r12, %r11
+               	movq	%rbp, %r11
                	leaq	(%r10,%r11), %rbx
                	subq	%r11, %r10
-               	movq	%r10, %r12
+               	movq	%r10, %rbp
                	movq	%rbx, %rdi
                	callq	<addr>
-               	movq	%rbp, %rcx
+               	movq	%r12, %rcx
                	addq	0x38(%rsp), %rcx
-               	addq	%r13, %rcx
                	addq	%r14, %rcx
                	addq	%r15, %rcx
+               	addq	%r13, %rcx
                	leaq	(%rbx,%rbx,2), %rdx
                	addq	%rdx, %rcx
-               	addq	%r12, %rcx
+               	addq	%rbp, %rcx
                	addq	%rcx, %rax
                	popq	%rbx
                	popq	%rbp

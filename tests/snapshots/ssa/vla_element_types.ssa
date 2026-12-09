@@ -16,7 +16,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v10  Extend { value=v9, kind=I32, nsw }               -> x1
     v11  Imm(0)                                           -> -
     v12  Imm(0)                                           -> -
-    v13  BinopI { op=shl, lhs=v6, rhs_imm=2 }             -> x14
+    v13  BinopI { op=shl, lhs=v6, rhs_imm=2 }             -> x13
     v14  Imm(0)                                           -> -
     v15  Imm(0)                                           -> -
     v16  Extend { value=v2, kind=I32 }                    -> -
@@ -24,13 +24,13 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v18  Imm(0)                                           -> -
     v19  Copy { value=v2, fp=false }                      -> [spill 0]
     v20  Copy { value=v17, fp=false }                     -> [spill 7]
-    v21  Intrinsic { kind=Alloca, args=[v17] }            -> x13
+    v21  Intrinsic { kind=Alloca, args=[v17] }            -> x15
     v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> x3
-    v24  Imm(12884901890)                                 -> x15
+    v24  Imm(12884901890)                                 -> x12
     v25  Imm(21474836484)                                 -> x11
     v26  BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> x2
-    v27  BinopI { op=shl, lhs=v26, rhs_imm=2 }            -> x12
+    v27  BinopI { op=shl, lhs=v26, rhs_imm=2 }            -> x14
     v28  VecConst { imm=4294967296, kind=I64, bytes=32 }  -> d4
     v29  VecConst { imm=8, kind=I32, bytes=32 }           -> d1
     v30  Imm(0)                                           -> -
@@ -129,7 +129,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v50  Imm(0)                                           -> -
     v51  Imm(0)                                           -> x3
     v52  BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> x6
-    v53  BinopI { op=shl, lhs=v52, rhs_imm=2 }            -> x12
+    v53  BinopI { op=shl, lhs=v52, rhs_imm=2 }            -> x14
     v54  Imm(0)                                           -> -
     terminator Jmp(b26)
   block 14  start_pc=0
@@ -137,9 +137,9 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v82  Imm(0)                                           -> -
     terminator Jmp(b15)
   block 15  start_pc=0
-    v698 Copy { value=v47, fp=false }                     -> x10
+    v698 Copy { value=v47, fp=false }                     -> x12
     v699 Binop { op=mul, lhs=v75, rhs=v698 }              -> x2
-    v700 Copy { value=v49, fp=false }                     -> x11
+    v700 Copy { value=v49, fp=false }                     -> x10
     v701 Binop { op=add, lhs=v700, rhs=v699 }             -> x7
     v702 Binop { op=mul, lhs=v75, rhs=v13 }               -> x2
     v703 Binop { op=add, lhs=v21, rhs=v702 }              -> x8
@@ -150,8 +150,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v706 BinopI { op=shl, lhs=v52, rhs_imm=2 }            -> -
     v707 Binop { op=mul, lhs=v75, rhs=v13 }               -> x2
     v708 Binop { op=add, lhs=v21, rhs=v707 }              -> x2
-    v709 Binop { op=mul, lhs=v75, rhs=v698 }              -> x10
-    v710 Binop { op=add, lhs=v700, rhs=v709 }             -> x15
+    v709 Binop { op=mul, lhs=v75, rhs=v698 }              -> x12
+    v710 Binop { op=add, lhs=v700, rhs=v709 }             -> x12
     v711 Binop { op=add, lhs=v710, rhs=v53 }              -> x10
     v712 Binop { op=add, lhs=v708, rhs=v53 }              -> x11
     v713 Binop { op=ule, lhs=v711, rhs=v708 }             -> x10
@@ -234,7 +234,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v95  Copy { value=v92, fp=false }                     -> [spill 9]
     v96  Intrinsic { kind=Alloca, args=[v92] }            -> [spill 4]
     v97  Imm(0)                                           -> -
-    v98  Imm(0)                                           -> x12
+    v98  Imm(0)                                           -> x14
     v99  Imm(0)                                           -> -
     terminator Jmp(b35)
   block 28  start_pc=0
@@ -297,18 +297,18 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     terminator Bz { cond=v171, target=b34, fall=b29 }
   block 34  start_pc=0
     v129 Extend { value=v125, kind=I32 }                  -> -
-    v130 BinopI { op=add, lhs=v125, rhs_imm=1 }           -> x12
+    v130 BinopI { op=add, lhs=v125, rhs_imm=1 }           -> x14
     v131 Extend { value=v130, kind=I32, nsw }             -> -
     terminator Jmp(b35)
   block 35  start_pc=0
-    v125 Phi { incoming=[b27:v98, b34:v130], kind=I64 }   -> x12
+    v125 Phi { incoming=[b27:v98, b34:v130], kind=I64 }   -> x14
     v126 Extend { value=v125, kind=I32 }                  -> -
     v127 Extend { value=v19, kind=I32 }                   -> -
     v128 Binop { op=lt, lhs=v125, rhs=v19 }               -> x0 [cmp32]
     terminator Bz { cond=v128, target=b36, fall=b28 }
   block 36  start_pc=0
     v137 Imm(0)                                           -> -
-    v138 BinopI { op=shl, lhs=v6, rhs_imm=2 }             -> x15
+    v138 BinopI { op=shl, lhs=v6, rhs_imm=2 }             -> x12
     v139 Imm(0)                                           -> -
     v140 Imm(0)                                           -> -
     v141 Extend { value=v19, kind=I32 }                   -> -
@@ -334,7 +334,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v161 Copy { value=v159, fp=false }                    -> [spill 12]
     v162 Intrinsic { kind=Alloca, args=[v159] }           -> [spill 1]
     v163 Imm(0)                                           -> -
-    v164 Imm(0)                                           -> x12
+    v164 Imm(0)                                           -> x14
     v165 BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> x2
     v166 VecConst { imm=0, kind=I32, bytes=32 }           -> d0
     v167 Imm(0)                                           -> -
@@ -416,17 +416,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     terminator Jmp(b46)
   block 48  start_pc=0
     v213 Extend { value=v209, kind=I32 }                  -> -
-    v214 BinopI { op=add, lhs=v209, rhs_imm=1 }           -> x12
+    v214 BinopI { op=add, lhs=v209, rhs_imm=1 }           -> x14
     v215 Extend { value=v214, kind=I32, nsw }             -> -
     terminator Jmp(b49)
   block 49  start_pc=0
-    v209 Phi { incoming=[b36:v164, b48:v214], kind=I64 }  -> x12
+    v209 Phi { incoming=[b36:v164, b48:v214], kind=I64 }  -> x14
     v210 Extend { value=v209, kind=I32 }                  -> -
     v211 Extend { value=v19, kind=I32 }                   -> -
     v212 Binop { op=lt, lhs=v209, rhs=v19 }               -> x0 [cmp32]
     terminator Bz { cond=v212, target=b50, fall=b37 }
   block 50  start_pc=0
-    v218 Imm(0)                                           -> x12
+    v218 Imm(0)                                           -> x14
     v219 BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> x2
     v220 VecConst { imm=1, kind=I32, bytes=32 }           -> d0
     v221 Imm(0)                                           -> -
@@ -507,11 +507,11 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     terminator Jmp(b60)
   block 62  start_pc=0
     v249 Extend { value=v246, kind=I32 }                  -> -
-    v250 BinopI { op=add, lhs=v246, rhs_imm=1 }           -> x12
+    v250 BinopI { op=add, lhs=v246, rhs_imm=1 }           -> x14
     v251 Extend { value=v250, kind=I32, nsw }             -> -
     terminator Jmp(b63)
   block 63  start_pc=0
-    v246 Phi { incoming=[b50:v218, b62:v250], kind=I64 }  -> x12
+    v246 Phi { incoming=[b50:v218, b62:v250], kind=I64 }  -> x14
     v247 Extend { value=v246, kind=I32 }                  -> -
     v248 BinopI { op=lt, lhs=v246, rhs_imm=3 }            -> x0 [cmp32]
     terminator Bz { cond=v248, target=b64, fall=b51 }
@@ -1070,7 +1070,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -1083,10 +1083,10 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
     v16  ImmData(16)                                      -> -
     v17  Imm(0)                                           -> -

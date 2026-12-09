@@ -67,21 +67,21 @@ Disassembly of section .text:
                	pushq	%rbp
                	pushq	%rbx
                	movq	<rip>, %rbx # <addr>
-               	movq	<rip>, %r12 # <addr>
-               	movq	<rip>, %r13 # <addr>
+               	movq	<rip>, %rbp # <addr>
                	movq	<rip>, %r14 # <addr>
                	movq	<rip>, %r15 # <addr>
-               	movq	<rip>, %rbp # <addr>
+               	movq	<rip>, %r13 # <addr>
+               	movq	<rip>, %r12 # <addr>
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, 0x38(%rsp)
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, 0x30(%rsp)
                	callq	<addr>
-               	leal	(%rbx,%r12), %ecx
-               	addl	%r13d, %ecx
+               	leal	(%rbx,%rbp), %ecx
                	addl	%r14d, %ecx
                	addl	%r15d, %ecx
-               	addl	%ebp, %ecx
+               	addl	%r13d, %ecx
+               	addl	%r12d, %ecx
                	addl	0x38(%rsp), %ecx
                	addl	0x30(%rsp), %ecx
                	addl	%ecx, %eax

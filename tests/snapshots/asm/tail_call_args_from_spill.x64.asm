@@ -40,7 +40,7 @@ Disassembly of section .text:
 
 <forward>:
                	subq	$0x78, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
                	leal	0x1(%rbx), %r10d
@@ -59,7 +59,7 @@ Disassembly of section .text:
                	movq	%r10, 0x58(%rsp)
                	leal	0x8(%rbx), %r10d
                	movq	%r10, 0x50(%rsp)
-               	leal	0x9(%rbx), %r12d
+               	leal	0x9(%rbx), %ebp
                	leal	0xa(%rbx), %r10d
                	movq	%r10, 0x48(%rsp)
                	leal	0xb(%rbx), %r10d
@@ -80,7 +80,7 @@ Disassembly of section .text:
                	addl	0x60(%rsp), %eax
                	addl	0x58(%rsp), %eax
                	addl	0x50(%rsp), %eax
-               	addl	%r12d, %eax
+               	addl	%ebp, %eax
                	addl	0x48(%rsp), %eax
                	addl	0x40(%rsp), %eax
                	addl	0x38(%rsp), %eax
@@ -90,15 +90,15 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	$-0x1, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x78, %rsp
                	retq
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	movq	0x20(%rsp), %rdi
                	movq	0x18(%rsp), %rsi
                	movq	0x10(%rsp), %rcx
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x78, %rsp
                	jmp	<addr>
 

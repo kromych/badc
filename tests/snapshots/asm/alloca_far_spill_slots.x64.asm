@@ -54,10 +54,10 @@ Disassembly of section .text:
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%rbx, %rsp
-               	leaq	(%rdi,%rdi,2), %r12
-               	leaq	(%rdi,%rdi,4), %r13
-               	imulq	$0x7, %rdi, %r14
-               	imulq	$0xb, %rdi, %r15
+               	leaq	(%rdi,%rdi,2), %r14
+               	leaq	(%rdi,%rdi,4), %r15
+               	imulq	$0x7, %rdi, %r13
+               	imulq	$0xb, %rdi, %r12
                	imulq	$0xd, %rdi, %r10
                	movq	%r10, -0x1018(%rbp)
                	imulq	$0x11, %rdi, %r10
@@ -83,9 +83,9 @@ Disassembly of section .text:
                	movq	%rbx, %rsi
                	leaq	-0x1008(%rbp), %rdi
                	callq	<addr>
-               	leaq	(%r12,%r13), %rax
-               	addq	%r14, %rax
-               	addq	%r15, %rax
+               	leaq	(%r14,%r15), %rax
+               	addq	%r13, %rax
+               	addq	%r12, %rax
                	addq	-0x1018(%rbp), %rax
                	addq	-0x1020(%rbp), %rax
                	addq	-0x1028(%rbp), %rax
@@ -102,9 +102,9 @@ Disassembly of section .text:
                	movq	%rbx, %rsi
                	leaq	-0x1008(%rbp), %rdi
                	callq	<addr>
-               	imulq	%r13, %r12
                	imulq	%r15, %r14
-               	leaq	(%r12,%r14), %rax
+               	imulq	%r12, %r13
+               	leaq	(%r14,%r13), %rax
                	movq	-0x1018(%rbp), %rcx
                	imulq	-0x1020(%rbp), %rcx
                	addq	%rcx, %rax

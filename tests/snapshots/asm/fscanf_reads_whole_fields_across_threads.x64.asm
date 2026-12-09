@@ -80,7 +80,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0xb8, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movl	$0x0, <rip> # <addr>
                	movq	$0x0, <rip> # <addr>
@@ -95,7 +95,7 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0xb8, %rsp
                	retq
                	xorl	%ebx, %ebx
@@ -132,18 +132,19 @@ Disassembly of section .text:
                	je	<addr>
                	addl	$0xa, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0xb8, %rsp
                	retq
                	xorl	%ebx, %ebx
                	movq	0x20(%rsp,%rbx,8), %rdi
+               	nop
                	callq	<addr>
                	incq	%rbx
                	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0xb8, %rsp
                	retq
                	xorl	%ebx, %ebx
@@ -153,7 +154,7 @@ Disassembly of section .text:
                	movb	$0x0, %al
                	callq	<addr>
                	movslq	%eax, %rax
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jl	<addr>
                	incq	%rbx
@@ -259,7 +260,7 @@ Disassembly of section .text:
                	jmp	<addr>
                	movl	$0x5, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0xb8, %rsp
                	retq
                	xorl	%ebx, %ebx
@@ -269,7 +270,7 @@ Disassembly of section .text:
                	movb	$0x0, %al
                	callq	<addr>
                	movslq	%eax, %rax
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	testq	%rax, %rax
                	jl	<addr>
                	incq	%rbx

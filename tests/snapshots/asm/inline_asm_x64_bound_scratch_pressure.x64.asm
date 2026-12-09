@@ -52,19 +52,19 @@ Disassembly of section .text:
                	retq
 
 <add_constants>:
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%r8, %rax
                	movq	%r9, %rbx
-               	movl	$0x64, %r12d
+               	movl	$0x64, %ebp
                	movl	$0x1, %r10d
                	movl	$0x2, %r11d
                	movl	$0x3, %r9d
-               	addq	%r10, %r12
-               	addq	%r11, %r12
-               	addq	%r9, %r12
+               	addq	%r10, %rbp
+               	addq	%r11, %rbp
+               	addq	%r9, %rbp
                	shlq	%rdi
-               	addq	%r12, %rdi
+               	addq	%rbp, %rdi
                	leaq	(%rsi,%rsi,2), %rsi
                	addq	%rdi, %rsi
                	leaq	(%rdx,%rdx,4), %rdx
@@ -76,13 +76,13 @@ Disassembly of section .text:
                	imulq	$0xd, %rbx, %rcx
                	addq	%rcx, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
 
 <add_spilled>:
+               	pushq	%r15
                	pushq	%r14
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	0x78(%rdi), %rax
                	movq	0x80(%rdi), %rcx
@@ -122,7 +122,7 @@ Disassembly of section .text:
                	xorq	%rcx, %rdx
                	addq	%r9, %rdx
                	leaq	(%rdx,%rdx,4), %rdx
-               	leaq	(%r8,%rdx), %r13
+               	leaq	(%r8,%rdx), %r14
                	movq	%rsi, %r8
                	imulq	0x18(%rdi), %r8
                	movq	%rsi, %rdx
@@ -136,102 +136,102 @@ Disassembly of section .text:
                	leaq	(%r8,%rdx), %rbx
                	movq	%rbx, %r8
                	xorq	%rax, %r8
-               	leaq	(%r9,%r8), %r12
+               	leaq	(%r9,%r8), %rbp
                	xorq	%rax, %r9
                	addq	%r11, %r9
-               	movq	%r12, %r8
+               	movq	%rbp, %r8
                	xorq	%rcx, %r8
                	leaq	(%r9,%r8), %r10
                	imulq	$0x7, %r10, %r8
-               	leaq	(%r13,%r8), %r14
+               	leaq	(%r14,%r8), %r15
                	movq	%rsi, %r8
                	imulq	0x38(%rdi), %r8
-               	leaq	(%rdx,%r8), %r13
-               	movq	%r13, %rdx
+               	leaq	(%rdx,%r8), %r14
+               	movq	%r14, %rdx
                	xorq	%rax, %rdx
                	addq	%rdx, %rbx
                	movq	%rbx, %rdx
                	xorq	%rcx, %rdx
-               	addq	%r12, %rdx
+               	addq	%rbp, %rdx
                	imulq	$0xb, %rdx, %rdx
-               	addq	%rdx, %r14
+               	addq	%rdx, %r15
                	movq	%rsi, %rdx
                	imulq	0x40(%rdi), %rdx
-               	leaq	(%r8,%rdx), %r12
-               	movq	%r12, %r8
+               	leaq	(%r8,%rdx), %rbp
+               	movq	%rbp, %r8
                	xorq	%rax, %r8
-               	addq	%r8, %r13
-               	movq	%r13, %r8
+               	addq	%r8, %r14
+               	movq	%r14, %r8
                	xorq	%rcx, %r8
                	addq	%rbx, %r8
                	imulq	$0xd, %r8, %r8
-               	addq	%r8, %r14
+               	addq	%r8, %r15
                	movq	%rsi, %r8
                	imulq	0x48(%rdi), %r8
                	leaq	(%rdx,%r8), %rbx
                	movq	%rbx, %rdx
                	xorq	%rax, %rdx
-               	addq	%rdx, %r12
-               	movq	%r12, %rdx
+               	addq	%rdx, %rbp
+               	movq	%rbp, %rdx
                	xorq	%rcx, %rdx
-               	addq	%r13, %rdx
+               	addq	%r14, %rdx
                	imulq	$0x11, %rdx, %rdx
-               	addq	%rdx, %r14
+               	addq	%rdx, %r15
                	movq	%rsi, %rdx
                	imulq	0x50(%rdi), %rdx
-               	leaq	(%r8,%rdx), %r13
-               	movq	%r13, %r8
+               	leaq	(%r8,%rdx), %r14
+               	movq	%r14, %r8
                	xorq	%rax, %r8
                	addq	%r8, %rbx
                	movq	%rbx, %r8
                	xorq	%rcx, %r8
-               	addq	%r12, %r8
+               	addq	%rbp, %r8
                	imulq	$0x13, %r8, %r8
-               	addq	%r8, %r14
+               	addq	%r8, %r15
                	movq	%rsi, %r8
                	imulq	0x58(%rdi), %r8
-               	leaq	(%rdx,%r8), %r12
-               	movq	%r12, %rdx
+               	leaq	(%rdx,%r8), %rbp
+               	movq	%rbp, %rdx
                	xorq	%rax, %rdx
-               	addq	%rdx, %r13
-               	movq	%r13, %rdx
+               	addq	%rdx, %r14
+               	movq	%r14, %rdx
                	xorq	%rcx, %rdx
                	addq	%rbx, %rdx
                	imulq	$0x17, %rdx, %rdx
-               	addq	%rdx, %r14
+               	addq	%rdx, %r15
                	movq	%rsi, %rdx
                	imulq	0x60(%rdi), %rdx
                	leaq	(%r8,%rdx), %rbx
                	movq	%rbx, %r8
                	xorq	%rax, %r8
-               	addq	%r8, %r12
-               	movq	%r12, %r8
+               	addq	%r8, %rbp
+               	movq	%rbp, %r8
                	xorq	%rcx, %r8
-               	addq	%r13, %r8
+               	addq	%r14, %r8
                	imulq	$0x1d, %r8, %r8
-               	addq	%r8, %r14
+               	addq	%r8, %r15
                	movq	%rsi, %r8
                	imulq	0x68(%rdi), %r8
-               	leaq	(%rdx,%r8), %r13
-               	movq	%r13, %rdx
+               	leaq	(%rdx,%r8), %r14
+               	movq	%r14, %rdx
                	xorq	%rax, %rdx
                	addq	%rdx, %rbx
                	movq	%rbx, %rdx
                	xorq	%rcx, %rdx
-               	addq	%r12, %rdx
+               	addq	%rbp, %rdx
                	imulq	$0x1f, %rdx, %rdx
-               	leaq	(%r14,%rdx), %r12
+               	leaq	(%r15,%rdx), %rbp
                	movq	%rsi, %rdx
                	imulq	0x70(%rdi), %rdx
                	leaq	(%r8,%rdx), %rsi
                	movq	%rsi, %rdi
                	xorq	%rax, %rdi
-               	addq	%r13, %rdi
+               	addq	%r14, %rdi
                	movq	%rdi, %r8
                	xorq	%rcx, %r8
                	addq	%rbx, %r8
                	imulq	$0x25, %r8, %r8
-               	addq	%r12, %r8
+               	addq	%rbp, %r8
                	addq	%r11, %rdx
                	movq	%rdx, %r11
                	xorq	%rax, %r11
@@ -253,9 +253,9 @@ Disassembly of section .text:
                	imulq	$0x2f, %rax, %rax
                	addq	%rdx, %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
                	popq	%r14
+               	popq	%r15
                	retq
 
 <main>:

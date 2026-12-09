@@ -58,20 +58,20 @@ Disassembly of section .text:
 
 <promoted_constant>:
                	pushq	%rax
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
                	movq	%rbx, %rdi
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	movl	$0x5, %edi
                	callq	<addr>
-               	leaq	(%rax,%r12), %rcx
+               	leaq	(%rax,%rbp), %rcx
                	movl	$0x5, %eax
                	imulq	%rbx, %rax
                	addq	%rcx, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
 
@@ -150,24 +150,24 @@ Disassembly of section .text:
 <in_loop>:
                	testq	%rdi, %rdi
                	jle	<addr>
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %r13
+               	movq	%rdi, %r14
                	xorl	%ebx, %ebx
-               	movq	%rbx, %r12
+               	movq	%rbx, %rbp
                	movq	%rbx, %rdi
                	callq	<addr>
                	leaq	(%rax,%rax,2), %rax
                	addq	$0x3, %rax
-               	addq	%rax, %r12
+               	addq	%rax, %rbp
                	incq	%rbx
-               	cmpq	%r13, %rbx
+               	cmpq	%r14, %rbx
                	jl	<addr>
-               	movq	%r12, %rax
+               	movq	%rbp, %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	retq
                	xorl	%eax, %eax
                	retq

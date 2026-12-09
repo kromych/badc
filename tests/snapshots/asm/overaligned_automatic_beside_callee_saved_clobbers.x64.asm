@@ -208,7 +208,7 @@ Disassembly of section .text:
                	subq	$0x18, %rsp
                	pushq	%r12
                	pushq	%rbx
-               	pushq	%r13
+               	pushq	%r14
                	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
                	movq	%rsp, %r12
@@ -220,8 +220,8 @@ Disassembly of section .text:
                	movq	%rdx, %r11
                	addq	$0xf, %r11
                	andq	$-0x10, %r11
-               	movq	%rsp, %r13
-               	subq	%r11, %r13
+               	movq	%rsp, %r14
+               	subq	%r11, %r14
                	shrq	$0xc, %r11
                	testq	%r11, %r11
                	je	<addr>
@@ -229,11 +229,11 @@ Disassembly of section .text:
                	movq	$0x0, (%rsp)
                	subq	$0x1, %r11
                	jne	<addr>
-               	movq	%r13, %rsp
-               	movq	%r13, %rdi
+               	movq	%r14, %rsp
+               	movq	%r14, %rdi
                	movl	$0x4, %esi
                	callq	<addr>
-               	movq	%r13, %rdi
+               	movq	%r14, %rdi
                	movl	$0xa, %esi
                	callq	<addr>
                	movb	$0x1, %bh
@@ -250,13 +250,13 @@ Disassembly of section .text:
                	movzbq	%cl, %rcx
                	shll	%ecx
                	orl	%ecx, %eax
-               	cmpb	$0x4, 0x9(%r13)
+               	cmpb	$0x4, 0x9(%r14)
                	setne	%cl
                	movzbq	%cl, %rcx
                	shll	$0x2, %ecx
                	orl	%ecx, %eax
                	leaq	-0x30(%rbp), %rsp
-               	popq	%r13
+               	popq	%r14
                	popq	%rbx
                	popq	%r12
                	leave

@@ -3807,13 +3807,15 @@ fn patchable_entries_and_fentry_calls_run_on_the_native_target() {
 }
 
 /// Sixteen integers and twenty doubles live across calls, more than either
-/// callee-saved bank holds, so at `-O` every register of both banks and the
+/// callee-saved bank holds (`sink` stores to `seen`, which `p` may point to,
+/// so every load stays ahead of it), so at `-O` every register of both banks and the
 /// FP scratch see use; `fpr_leaf` fills the caller-saved FP bank of a
 /// target with no callee-saved one. `clobbers` names a callee-saved
 /// register in a clobber list, which the emitter otherwise saves around
 /// the statement.
 const FIXED_PRESSURE_SRC: &str = "\
-long sink(long a, long b, long c, long d) { return a + b + c + d; }
+long seen;
+long sink(long a, long b, long c, long d) { seen = a; return a + b + c + d; }
 __attribute__((noinline)) double fsink(double a, double b) { return a - b; }
 long gpr_pressure(long *p) {
     long v0 = p[0], v1 = p[1], v2 = p[2], v3 = p[3], v4 = p[4], v5 = p[5];

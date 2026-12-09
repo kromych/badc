@@ -12,17 +12,17 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=classify
 fn ent_pc=1 n_params=1 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13, 14] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x3
     v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> x12
+    v3   Imm(0)                                           -> x5
     v4   Imm(0)                                           -> -
     terminator Jmp(b7)
   block 1  start_pc=0
     v8   Imm(0)                                           -> -
-    v9   BinopI { op=add, lhs=v6, rhs_imm=9 }             -> x13
+    v9   BinopI { op=add, lhs=v6, rhs_imm=9 }             -> x14
     v10  Imm(0)                                           -> -
     v11  Imm(0)                                           -> -
     v12  BinopI { op=eq, lhs=v9, rhs_imm=0 }              -> -
@@ -34,7 +34,7 @@ fn ent_pc=1 n_params=1 variadic=false locals=0
     v16  Imm(0)                                           -> -
     v17  Load { addr=v9, disp=0, kind=U8 }                -> x0
     v18  BinopI { op=and, lhs=v17, rhs_imm=56 }           -> x0
-    v19  BinopI { op=eq, lhs=v18, rhs_imm=0 }             -> x14 [cmp32]
+    v19  BinopI { op=eq, lhs=v18, rhs_imm=0 }             -> x15 [cmp32]
     v20  Imm(0)                                           -> -
     v21  BinopI { op=eq, lhs=v9, rhs_imm=0 }              -> -
     terminator Bnz { cond=v9, target=b5, fall=b4 }
@@ -56,14 +56,14 @@ fn ent_pc=1 n_params=1 variadic=false locals=0
   block 6  start_pc=0
     v37  Copy { value=v32, fp=false }                     -> -
     v38  Extend { value=v32, kind=I32 }                   -> -
-    v39  BinopI { op=add, lhs=v32, rhs_imm=1 }            -> x12
+    v39  BinopI { op=add, lhs=v32, rhs_imm=1 }            -> x5
     v40  Extend { value=v39, kind=I32, nsw }              -> -
     v41  Imm(0)                                           -> -
     v42  Load { addr=v6, disp=0, kind=I64 }               -> x3
     v43  Imm(0)                                           -> -
     terminator Jmp(b7)
   block 7  start_pc=0
-    v5   Phi { incoming=[b0:v3, b6:v39], kind=I64 }       -> x12
+    v5   Phi { incoming=[b0:v3, b6:v39], kind=I64 }       -> x5
     v6   Phi { incoming=[b0:v1, b6:v42], kind=I64 }       -> x3
     v7   Imm(0)                                           -> -
     terminator Bz { cond=v6, target=b8, fall=b1 }
@@ -221,7 +221,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -234,10 +234,10 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
     v16  ImmData(16)                                      -> -
     v17  Imm(0)                                           -> -

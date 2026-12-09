@@ -29,7 +29,7 @@ Disassembly of section .text:
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	xorl	%ecx, %ecx
                	movl	(%rdi), %eax
@@ -41,13 +41,13 @@ Disassembly of section .text:
                	movl	0xc(%rdi), %eax
                	leal	0x4(%rax), %ebx
                	movl	0x10(%rdi), %eax
-               	leal	0x5(%rax), %r12d
+               	leal	0x5(%rax), %ebp
                	movl	0x14(%rdi), %eax
-               	leal	0x6(%rax), %r13d
+               	leal	0x6(%rax), %r14d
                	movl	0x18(%rdi), %eax
-               	leal	0x7(%rax), %r14d
+               	leal	0x7(%rax), %r15d
                	movl	0x1c(%rdi), %eax
-               	leal	0x8(%rax), %r15d
+               	leal	0x8(%rax), %r13d
                	movq	%rcx, %rax
                	movq	%rcx, %rdx
                	andq	$0x7, %rdx
@@ -93,18 +93,19 @@ Disassembly of section .text:
                	xorl	%esi, %eax
                	addl	%edx, %eax
                	addl	$0x4, %ecx
+               	nop
                	cmpl	$0x3e8, %ecx            # imm = 0x3E8
                	jb	<addr>
                	xorl	%r9d, %eax
                	xorl	%r10d, %eax
                	xorl	%r11d, %eax
                	xorl	%ebx, %eax
-               	xorl	%r12d, %eax
-               	xorl	%r13d, %eax
+               	xorl	%ebp, %eax
                	xorl	%r14d, %eax
                	xorl	%r15d, %eax
+               	xorl	%r13d, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r13
                	popq	%r14
                	popq	%r15

@@ -43,21 +43,21 @@ Disassembly of section .text:
 
 <via_param>:
                	pushq	%rax
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
                	movl	$0x1, %edi
                	callq	*%rbx
                	movl	$0x3, %edi
                	callq	*%rax
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	xorl	%edi, %edi
                	callq	*%rbx
                	movl	$0x3, %edi
                	callq	*%rax
-               	addl	%r12d, %eax
+               	addl	%ebp, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
 

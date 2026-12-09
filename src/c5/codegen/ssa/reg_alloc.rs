@@ -1519,7 +1519,12 @@ impl RegBanks {
     /// pointer (`FunctionSsa::frees_rbp`) and `-ffixed-` leaves it.
     pub(crate) fn with_free_rbp(mut self, func: &FunctionSsa, fixed: FixedRegs) -> Self {
         if func.frees_rbp && !fixed.has_gpr(5) {
-            self.callee_gprs.push(5);
+            let pos = self
+                .callee_gprs
+                .iter()
+                .position(|&r| r >= 8)
+                .unwrap_or(self.callee_gprs.len());
+            self.callee_gprs.insert(pos, 5);
         }
         self
     }
@@ -2069,7 +2074,7 @@ impl Rows {
                 // rsi, rdx, rcx, r8, r9, and r10 and r11 last, which a
                 // lowering takes first as scratch when no value holds
                 // them (`ScratchPlan`).
-                callee_gprs: &[3, 12, 13, 14, 15],
+                callee_gprs: &[3, 14, 15, 13, 12],
                 caller_gprs: &[0, 1, 2, 6, 7, 8, 9, 10, 11],
                 callee_fprs: &[],
                 caller_fprs: &[0, 1, 2, 3, 4, 5, 6, 7],
@@ -2081,7 +2086,7 @@ impl Rows {
                 // Win64 callee-saved GPRs: rbx, rsi, rdi, r12, r13, r14,
                 // r15. Caller-saved: rax, the argument registers rcx,
                 // rdx, r8, r9, and r10 and r11 last, as on System V.
-                callee_gprs: &[3, 6, 7, 12, 13, 14, 15],
+                callee_gprs: &[3, 6, 7, 14, 15, 13, 12],
                 caller_gprs: &[0, 1, 2, 8, 9, 10, 11],
                 // Win64 marks xmm6..xmm15 non-volatile (callee-saved);
                 // the prologue and every epilogue path save and restore

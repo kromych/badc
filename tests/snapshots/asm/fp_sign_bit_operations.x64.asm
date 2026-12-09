@@ -78,9 +78,9 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x218, %rsp            # imm = 0x218
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
-               	movabsq	$-0x8000000000000000, %r12 # imm = 0x8000000000000000
+               	movabsq	$-0x8000000000000000, %rbp # imm = 0x8000000000000000
                	xorl	%ebx, %ebx
                	leaq	<rip>, %rax # <addr>
                	movq	(%rax,%rbx,8), %rax
@@ -99,7 +99,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rax # <addr>
                	movq	(%rax,%rbx,8), %rax
                	movq	%rax, %rdx
-               	xorq	%r12, %rdx
+               	xorq	%rbp, %rdx
                	cmpq	%rdx, %rcx
                	jne	<addr>
                	movq	%rax, %xmm0
@@ -108,7 +108,7 @@ Disassembly of section .text:
                	movq	%xmm0, %rcx
                	leaq	<rip>, %rax # <addr>
                	movq	(%rax,%rbx,8), %rax
-               	orq	%r12, %rax
+               	orq	%rbp, %rax
                	nopl	(%rax,%rax)
                	cmpq	%rax, %rcx
                	jne	<addr>
@@ -196,36 +196,36 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	movl	$0x5, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	movl	$0x4, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	movl	$0x3, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	movl	$0x2, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	movl	$0x1, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq

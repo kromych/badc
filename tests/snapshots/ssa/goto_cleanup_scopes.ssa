@@ -550,7 +550,7 @@ fn ent_pc=25 n_params=0 variadic=false locals=3
 ; --- SSA dump (ok=true) ent_pc=33 ---
 ; name=main
 fn ent_pc=33 n_params=0 variadic=false locals=1
-  spill_count=0 gpr_used=[3, 12, 13, 14] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(0)                                           -> x0
@@ -2038,7 +2038,7 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
     terminator Bz { cond=v174, target=b159, fall=b129 }
   block 129  start_pc=0
     v178 ImmData(228)                                     -> -
-    v179 Imm(0)                                           -> x12
+    v179 Imm(0)                                           -> x5
     v180 Store { addr=v178, disp=0, value=v179, kind=I32 pc_rel } -> -
     v181 Extend { value=v172, kind=I32 }                  -> -
     v182 Extend { value=v172, kind=I32 }                  -> -
@@ -2072,7 +2072,7 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
     v1383 LifetimeEnd(-1)                                  -> -
     terminator Jmp(b132)
   block 132  start_pc=0
-    v1384 Phi { incoming=[b131:v179, b143:v1366, b150:v1366, b157:v1415, b158:v1435], kind=I64 } -> x12
+    v1384 Phi { incoming=[b131:v179, b143:v1366, b150:v1366, b157:v1415, b158:v1435], kind=I64 } -> x5
     v1385 Extend { value=v1384, kind=I32 }                 -> -
     v1386 ImmData(232)                                     -> -
     v1387 Load { addr=v1386, disp=0, kind=I32 pc_rel }     -> x0
@@ -2131,7 +2131,7 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 137  start_pc=0
     terminator Jmp(b134)
   block 138  start_pc=0
-    v1366 Imm(1)                                           -> x13
+    v1366 Imm(1)                                           -> x14
     v1367 Imm(0)                                           -> -
     v1368 LocalAddr(-1)                                    -> -
     v1369 Imm(0)                                           -> -
@@ -2152,7 +2152,7 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
     v1460 Store { addr=v184, disp=4, value=v1459, kind=I32 pc_rel } -> -
     v1461 Imm(0)                                           -> -
     v1462 Imm(16)                                          -> -
-    v1463 CallExt { binding_idx=13, args=[v1462], fp_arg_mask=0x0 } -> x14
+    v1463 CallExt { binding_idx=13, args=[v1462], fp_arg_mask=0x0 } -> x15
     v1464 Imm(0)                                           -> -
     v1465 BinopI { op=eq, lhs=v172, rhs_imm=1 }            -> x0 [cmp32]
     terminator Bz { cond=v1465, target=b144, fall=b140 }
@@ -2216,7 +2216,7 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
     v1520 Store { addr=v184, disp=0, value=v1519, kind=I32 pc_rel } -> -
     terminator Jmp(b132)
   block 151  start_pc=0
-    v1415 Imm(2)                                           -> x12
+    v1415 Imm(2)                                           -> x5
     v1416 LocalAddr(-1)                                    -> -
     v1417 Imm(0)                                           -> -
     terminator Bz { cond=v1406, target=b153, fall=b152 }
@@ -2266,7 +2266,7 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
     v1432 LocalAddr(-1)                                    -> -
     v1433 Imm(0)                                           -> -
     v1434 LifetimeEnd(-1)                                  -> -
-    v1435 Imm(3)                                           -> x12
+    v1435 Imm(3)                                           -> x5
     terminator Jmp(b132)
   block 159  start_pc=0
     v186 ImmData(232)                                     -> -
@@ -2393,7 +2393,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -2406,10 +2406,10 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
     v16  ImmData(16)                                      -> -
     v17  Imm(0)                                           -> -

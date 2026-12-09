@@ -160,39 +160,39 @@ Disassembly of section .text:
                	jmp	<addr>
 
 <main>:
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
-               	movl	<rip>, %r12d # <addr>
+               	movl	<rip>, %ebp # <addr>
                	movl	$0x3e8, %ebx            # imm = 0x3E8
                	movq	%rbx, %rsi
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	xorl	%edi, %edi
                	callq	<addr>
-               	movq	%rax, %r13
+               	movq	%rax, %r14
                	movq	%rbx, %rsi
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	movl	$0x1, %edi
                	callq	<addr>
-               	addq	%rax, %r13
+               	addq	%rax, %r14
                	movq	%rbx, %rsi
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	movl	$0x2, %edi
                	callq	<addr>
-               	addq	%rax, %r13
+               	addq	%rax, %r14
                	movq	%rbx, %rsi
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	movl	$0x3, %edi
                	callq	<addr>
-               	addq	%rax, %r13
+               	addq	%rax, %r14
                	movq	%rbx, %rsi
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	movl	$0x4, %edi
                	callq	<addr>
-               	leaq	(%r13,%rax), %rdi
+               	leaq	(%r14,%rax), %rdi
                	xorl	%eax, %eax
                	xorl	%ecx, %ecx
-               	cmpl	%r12d, %eax
+               	cmpl	%ebp, %eax
                	jge	<addr>
                	leaq	0x3e8(%rax), %rdx
                	movq	%rbx, %rsi
@@ -210,13 +210,13 @@ Disassembly of section .text:
                	addq	%rsi, %rdx
                	addq	%rdx, %rcx
                	incq	%rax
-               	cmpl	%r12d, %eax
+               	cmpl	%ebp, %eax
                	jl	<addr>
                	xorl	%eax, %eax
                	movl	$0x1, %edx
                	cmpq	%rcx, %rdi
                	cmovneq	%rdx, %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	retq

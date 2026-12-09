@@ -49,7 +49,7 @@ Disassembly of section .text:
                	movups	%xmm5, -0x50(%rbp)
                	movups	%xmm6, -0x40(%rbp)
                	movups	%xmm7, -0x30(%rbp)
-               	pushq	%r12
+               	pushq	%r14
                	pushq	%rbx
                	xorl	%ebx, %ebx
                	leaq	-0x18(%rbp), %rax
@@ -97,10 +97,10 @@ Disassembly of section .text:
                	movq	0x8(%r11), %r10
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rdx
-               	movq	(%rdx), %r12
+               	movq	(%rdx), %r14
                	movsbq	(%rax), %rdi
                	callq	*%rcx
-               	addl	0x4(%r12), %eax
+               	addl	0x4(%r14), %eax
                	movslq	%eax, %rax
                	addq	%rax, %rbx
                	movl	-0xd0(%rbp), %eax
@@ -111,7 +111,7 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rax
                	movq	%rbx, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%r14
                	leave
                	retq
 

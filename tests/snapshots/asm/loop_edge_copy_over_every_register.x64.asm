@@ -37,15 +37,15 @@ Disassembly of section .text:
                	movq	%rdx, 0x40(%rsp)
                	movq	%rsi, 0x48(%rsp)
                	movq	0x58(%rsp), %r10
-               	movq	(%r10), %r13
-               	movq	%r13, %r15
+               	movq	(%r10), %r14
+               	movq	%r14, %r13
                	movq	0x48(%rsp), %r10
-               	xorq	(%r10), %r15
+               	xorq	(%r10), %r13
                	movq	0x58(%rsp), %r10
                	movq	0x8(%r10), %r9
-               	movq	%r9, %rbp
+               	movq	%r9, %r12
                	movq	0x48(%rsp), %r10
-               	xorq	0x8(%r10), %rbp
+               	xorq	0x8(%r10), %r12
                	movq	0x58(%rsp), %r10
                	movq	0x10(%r10), %rdx
                	movq	0x48(%rsp), %r10
@@ -71,9 +71,9 @@ Disassembly of section .text:
                	xorq	0x28(%r10), %r11
                	movq	%r11, 0xa0(%rsp)
                	movq	0x58(%rsp), %r10
-               	movq	0x30(%r10), %r12
+               	movq	0x30(%r10), %rbp
                	movq	0x48(%rsp), %r10
-               	movq	%r12, %r11
+               	movq	%rbp, %r11
                	xorq	0x30(%r10), %r11
                	movq	%r11, 0x98(%rsp)
                	movq	0x58(%rsp), %r10
@@ -84,46 +84,46 @@ Disassembly of section .text:
                	xorl	%r10d, %r10d
                	movq	%r10, 0x60(%rsp)
                	leaq	<rip>, %rax # <addr>
-               	movq	%r13, %r10
+               	movq	%r14, %r10
                	shrq	$0x38, %r10
-               	movq	(%rax,%r10,8), %r14
+               	movq	(%rax,%r10,8), %r15
                	movq	%rcx, %r10
                	shrq	$0x30, %r10
                	andq	$0xff, %r10
-               	xorq	0x800(%rax,%r10,8), %r14
-               	movq	%r12, %r10
+               	xorq	0x800(%rax,%r10,8), %r15
+               	movq	%rbp, %r10
                	shrq	$0x28, %r10
                	andq	$0xff, %r10
-               	xorq	0x1000(%rax,%r10,8), %r14
+               	xorq	0x1000(%rax,%r10,8), %r15
                	movq	%rbx, %r10
                	shrq	$0x20, %r10
                	andq	$0xff, %r10
-               	xorq	0x1800(%rax,%r10,8), %r14
+               	xorq	0x1800(%rax,%r10,8), %r15
                	movq	%rdi, %r10
                	shrq	$0x18, %r10
                	andq	$0xff, %r10
-               	xorq	0x2000(%rax,%r10,8), %r14
+               	xorq	0x2000(%rax,%r10,8), %r15
                	movq	%rsi, %r10
                	shrq	$0x10, %r10
                	andq	$0xff, %r10
-               	xorq	0x2800(%rax,%r10,8), %r14
+               	xorq	0x2800(%rax,%r10,8), %r15
                	movq	%rdx, %r10
                	shrq	$0x8, %r10
                	andq	$0xff, %r10
-               	xorq	0x3000(%rax,%r10,8), %r14
+               	xorq	0x3000(%rax,%r10,8), %r15
                	movq	%r9, %r10
                	andq	$0xff, %r10
-               	xorq	0x3800(%rax,%r10,8), %r14
+               	xorq	0x3800(%rax,%r10,8), %r15
                	movq	0x40(%rsp), %r11
                	movq	%r9, 0x30(%rsp)
                	movq	0x60(%rsp), %r9
-               	xorq	(%r11,%r9,8), %r14
+               	xorq	(%r11,%r9,8), %r15
                	movq	0x30(%rsp), %r9
                	movq	%r9, %r10
                	shrq	$0x38, %r10
                	movq	(%rax,%r10,8), %r11
                	movq	%r11, 0x90(%rsp)
-               	movq	%r13, %r10
+               	movq	%r14, %r10
                	shrq	$0x30, %r10
                	andq	$0xff, %r10
                	movq	%r9, 0x30(%rsp)
@@ -136,7 +136,7 @@ Disassembly of section .text:
                	movq	0x90(%rsp), %r9
                	xorq	0x1000(%rax,%r10,8), %r9
                	movq	%r9, 0x90(%rsp)
-               	movq	%r12, %r10
+               	movq	%rbp, %r10
                	shrq	$0x20, %r10
                	andq	$0xff, %r10
                	movq	0x90(%rsp), %r9
@@ -177,7 +177,7 @@ Disassembly of section .text:
                	movq	0x88(%rsp), %r9
                	xorq	0x800(%rax,%r10,8), %r9
                	movq	%r9, 0x88(%rsp)
-               	movq	%r13, %r10
+               	movq	%r14, %r10
                	shrq	$0x28, %r10
                	andq	$0xff, %r10
                	movq	0x88(%rsp), %r9
@@ -189,7 +189,7 @@ Disassembly of section .text:
                	movq	0x88(%rsp), %r9
                	xorq	0x1800(%rax,%r10,8), %r9
                	movq	%r9, 0x88(%rsp)
-               	movq	%r12, %r10
+               	movq	%rbp, %r10
                	shrq	$0x18, %r10
                	andq	$0xff, %r10
                	movq	0x88(%rsp), %r9
@@ -230,7 +230,7 @@ Disassembly of section .text:
                	movq	0x80(%rsp), %r9
                	xorq	0x1000(%rax,%r10,8), %r9
                	movq	%r9, 0x80(%rsp)
-               	movq	%r13, %r10
+               	movq	%r14, %r10
                	shrq	$0x20, %r10
                	andq	$0xff, %r10
                	movq	0x80(%rsp), %r9
@@ -242,7 +242,7 @@ Disassembly of section .text:
                	movq	0x80(%rsp), %r9
                	xorq	0x2000(%rax,%r10,8), %r9
                	movq	%r9, 0x80(%rsp)
-               	movq	%r12, %r10
+               	movq	%rbp, %r10
                	shrq	$0x10, %r10
                	andq	$0xff, %r10
                	movq	0x80(%rsp), %r9
@@ -288,7 +288,7 @@ Disassembly of section .text:
                	movq	0x78(%rsp), %r11
                	xorq	0x1800(%rax,%r10,8), %r11
                	movq	%r11, 0x78(%rsp)
-               	movq	%r13, %r10
+               	movq	%r14, %r10
                	shrq	$0x18, %r10
                	movq	%r10, 0x70(%rsp)
                	andq	$0xff, %r10
@@ -304,7 +304,7 @@ Disassembly of section .text:
                	movq	0x78(%rsp), %r11
                	xorq	0x2800(%rax,%r10,8), %r11
                	movq	%r11, 0x78(%rsp)
-               	movq	%r12, %r10
+               	movq	%rbp, %r10
                	shrq	$0x8, %r10
                	movq	%r10, 0x70(%rsp)
                	andq	$0xff, %r10
@@ -355,7 +355,7 @@ Disassembly of section .text:
                	movq	0x70(%rsp), %r11
                	xorq	0x2000(%rax,%r10,8), %r11
                	movq	%r11, 0x70(%rsp)
-               	movq	%r13, %r10
+               	movq	%r14, %r10
                	shrq	$0x10, %r10
                	movq	%r10, 0x68(%rsp)
                	andq	$0xff, %r10
@@ -371,13 +371,13 @@ Disassembly of section .text:
                	movq	0x70(%rsp), %r11
                	xorq	0x3000(%rax,%r10,8), %r11
                	movq	%r11, 0x70(%rsp)
-               	movq	%r12, %r10
+               	movq	%rbp, %r10
                	andq	$0xff, %r10
                	movq	%r10, 0x68(%rsp)
                	movq	0x70(%rsp), %r11
                	xorq	0x3800(%rax,%r10,8), %r11
                	movq	%r11, 0x70(%rsp)
-               	movq	%r12, %r10
+               	movq	%rbp, %r10
                	shrq	$0x38, %r10
                	movq	%r10, 0x68(%rsp)
                	movq	(%rax,%r10,8), %r10
@@ -422,7 +422,7 @@ Disassembly of section .text:
                	movq	0x68(%rsp), %r11
                	xorq	0x2800(%rax,%r10,8), %r11
                	movq	%r11, 0x68(%rsp)
-               	movq	%r13, %r10
+               	movq	%r14, %r10
                	shrq	$0x8, %r10
                	movq	%r10, 0x50(%rsp)
                	andq	$0xff, %r10
@@ -438,9 +438,9 @@ Disassembly of section .text:
                	movq	%r11, 0x68(%rsp)
                	shrq	$0x38, %rcx
                	movq	(%rax,%rcx,8), %rcx
-               	shrq	$0x30, %r12
-               	andq	$0xff, %r12
-               	xorq	0x800(%rax,%r12,8), %rcx
+               	shrq	$0x30, %rbp
+               	andq	$0xff, %rbp
+               	xorq	0x800(%rax,%rbp,8), %rcx
                	shrq	$0x28, %rbx
                	andq	$0xff, %rbx
                	xorq	0x1000(%rax,%rbx,8), %rcx
@@ -456,9 +456,9 @@ Disassembly of section .text:
                	shrq	$0x8, %r9
                	andq	$0xff, %r9
                	xorq	0x3000(%rax,%r9,8), %rcx
-               	andq	$0xff, %r13
-               	xorq	0x3800(%rax,%r13,8), %rcx
-               	movq	%r15, %rdx
+               	andq	$0xff, %r14
+               	xorq	0x3800(%rax,%r14,8), %rcx
+               	movq	%r13, %rdx
                	shrq	$0x38, %rdx
                	movq	(%rax,%rdx,8), %r9
                	movq	%r8, %rdi
@@ -485,14 +485,14 @@ Disassembly of section .text:
                	shrq	$0x8, %rdi
                	andq	$0xff, %rdi
                	xorq	0x3000(%rax,%rdi,8), %r9
-               	movq	%rbp, %rdx
+               	movq	%r12, %rdx
                	andq	$0xff, %rdx
                	xorq	0x3800(%rax,%rdx,8), %r9
-               	xorq	%r14, %r9
-               	movq	%rbp, %rdx
+               	xorq	%r15, %r9
+               	movq	%r12, %rdx
                	shrq	$0x38, %rdx
                	movq	(%rax,%rdx,8), %rdx
-               	movq	%r15, %rdi
+               	movq	%r13, %rdi
                	shrq	$0x30, %rdi
                	andq	$0xff, %rdi
                	xorq	0x800(%rax,%rdi,8), %rdx
@@ -523,11 +523,11 @@ Disassembly of section .text:
                	movq	0xb8(%rsp), %rsi
                	shrq	$0x38, %rsi
                	movq	(%rax,%rsi,8), %rsi
-               	movq	%rbp, %rdi
+               	movq	%r12, %rdi
                	shrq	$0x30, %rdi
                	andq	$0xff, %rdi
                	xorq	0x800(%rax,%rdi,8), %rsi
-               	movq	%r15, %rdi
+               	movq	%r13, %rdi
                	shrq	$0x28, %rdi
                	andq	$0xff, %rdi
                	xorq	0x1000(%rax,%rdi,8), %rsi
@@ -558,11 +558,11 @@ Disassembly of section .text:
                	shrq	$0x30, %r10
                	andq	$0xff, %r10
                	xorq	0x800(%rax,%r10,8), %rdi
-               	movq	%rbp, %r10
+               	movq	%r12, %r10
                	shrq	$0x28, %r10
                	andq	$0xff, %r10
                	xorq	0x1000(%rax,%r10,8), %rdi
-               	movq	%r15, %r10
+               	movq	%r13, %r10
                	shrq	$0x20, %r10
                	andq	$0xff, %r10
                	xorq	0x1800(%rax,%r10,8), %rdi
@@ -593,11 +593,11 @@ Disassembly of section .text:
                	shrq	$0x28, %r10
                	andq	$0xff, %r10
                	xorq	0x1000(%rax,%r10,8), %rbx
-               	movq	%rbp, %r10
+               	movq	%r12, %r10
                	shrq	$0x20, %r10
                	andq	$0xff, %r10
                	xorq	0x1800(%rax,%r10,8), %rbx
-               	movq	%r15, %r10
+               	movq	%r13, %r10
                	shrq	$0x18, %r10
                	andq	$0xff, %r10
                	xorq	0x2000(%rax,%r10,8), %rbx
@@ -615,79 +615,79 @@ Disassembly of section .text:
                	xorq	0x78(%rsp), %rbx
                	movq	0xa0(%rsp), %r10
                	shrq	$0x38, %r10
-               	movq	(%rax,%r10,8), %r12
+               	movq	(%rax,%r10,8), %rbp
                	movq	0xa8(%rsp), %r10
                	shrq	$0x30, %r10
                	andq	$0xff, %r10
-               	xorq	0x800(%rax,%r10,8), %r12
+               	xorq	0x800(%rax,%r10,8), %rbp
                	movq	0xb0(%rsp), %r10
                	shrq	$0x28, %r10
                	andq	$0xff, %r10
-               	xorq	0x1000(%rax,%r10,8), %r12
+               	xorq	0x1000(%rax,%r10,8), %rbp
                	movq	0xb8(%rsp), %r10
                	shrq	$0x20, %r10
                	andq	$0xff, %r10
-               	xorq	0x1800(%rax,%r10,8), %r12
-               	movq	%rbp, %r10
+               	xorq	0x1800(%rax,%r10,8), %rbp
+               	movq	%r12, %r10
                	shrq	$0x18, %r10
                	andq	$0xff, %r10
-               	xorq	0x2000(%rax,%r10,8), %r12
-               	movq	%r15, %r10
+               	xorq	0x2000(%rax,%r10,8), %rbp
+               	movq	%r13, %r10
                	shrq	$0x10, %r10
                	andq	$0xff, %r10
-               	xorq	0x2800(%rax,%r10,8), %r12
+               	xorq	0x2800(%rax,%r10,8), %rbp
                	movq	%r8, %r10
                	shrq	$0x8, %r10
                	andq	$0xff, %r10
-               	xorq	0x3000(%rax,%r10,8), %r12
+               	xorq	0x3000(%rax,%r10,8), %rbp
                	movq	0x98(%rsp), %r10
                	andq	$0xff, %r10
-               	xorq	0x3800(%rax,%r10,8), %r12
-               	xorq	0x70(%rsp), %r12
+               	xorq	0x3800(%rax,%r10,8), %rbp
+               	xorq	0x70(%rsp), %rbp
                	movq	0x98(%rsp), %r10
                	shrq	$0x38, %r10
-               	movq	(%rax,%r10,8), %r13
+               	movq	(%rax,%r10,8), %r14
                	movq	0xa0(%rsp), %r10
                	shrq	$0x30, %r10
                	movq	%r10, 0x50(%rsp)
                	andq	$0xff, %r10
                	movq	%r10, 0x50(%rsp)
-               	xorq	0x800(%rax,%r10,8), %r13
+               	xorq	0x800(%rax,%r10,8), %r14
                	movq	0xa8(%rsp), %r10
                	shrq	$0x28, %r10
                	movq	%r10, 0x50(%rsp)
                	andq	$0xff, %r10
                	movq	%r10, 0x50(%rsp)
-               	xorq	0x1000(%rax,%r10,8), %r13
+               	xorq	0x1000(%rax,%r10,8), %r14
                	movq	0xb0(%rsp), %r10
                	shrq	$0x20, %r10
                	movq	%r10, 0x50(%rsp)
                	andq	$0xff, %r10
                	movq	%r10, 0x50(%rsp)
-               	xorq	0x1800(%rax,%r10,8), %r13
+               	xorq	0x1800(%rax,%r10,8), %r14
                	movq	0xb8(%rsp), %r10
                	shrq	$0x18, %r10
                	movq	%r10, 0x50(%rsp)
                	andq	$0xff, %r10
                	movq	%r10, 0x50(%rsp)
-               	xorq	0x2000(%rax,%r10,8), %r13
-               	movq	%rbp, %r10
+               	xorq	0x2000(%rax,%r10,8), %r14
+               	movq	%r12, %r10
                	shrq	$0x10, %r10
                	movq	%r10, 0x50(%rsp)
                	andq	$0xff, %r10
                	movq	%r10, 0x50(%rsp)
-               	xorq	0x2800(%rax,%r10,8), %r13
-               	movq	%r15, %r10
+               	xorq	0x2800(%rax,%r10,8), %r14
+               	movq	%r13, %r10
                	shrq	$0x8, %r10
                	movq	%r10, 0x50(%rsp)
                	andq	$0xff, %r10
                	movq	%r10, 0x50(%rsp)
-               	xorq	0x3000(%rax,%r10,8), %r13
+               	xorq	0x3000(%rax,%r10,8), %r14
                	movq	%r8, %r10
                	andq	$0xff, %r10
                	movq	%r10, 0x50(%rsp)
-               	xorq	0x3800(%rax,%r10,8), %r13
-               	xorq	0x68(%rsp), %r13
+               	xorq	0x3800(%rax,%r10,8), %r14
+               	xorq	0x68(%rsp), %r14
                	shrq	$0x38, %r8
                	movq	(%rax,%r8,8), %r8
                	movq	0x98(%rsp), %r10
@@ -720,27 +720,27 @@ Disassembly of section .text:
                	andq	$0xff, %r10
                	movq	%r10, 0xb8(%rsp)
                	xorq	0x2800(%rax,%r10,8), %r8
-               	movq	%rbp, %r10
+               	movq	%r12, %r10
                	shrq	$0x8, %r10
                	andq	$0xff, %r10
                	xorq	0x3000(%rax,%r10,8), %r8
-               	movq	%r15, %r10
+               	movq	%r13, %r10
                	andq	$0xff, %r10
                	xorq	0x3800(%rax,%r10,8), %r8
                	xorq	%rcx, %r8
                	addq	$0x1, 0x60(%rsp)
-               	movq	%r9, %r15
-               	movq	%rdx, %rbp
+               	movq	%r9, %r13
+               	movq	%rdx, %r12
                	movq	%rsi, 0xb8(%rsp)
                	movq	%rdi, 0xb0(%rsp)
                	movq	0x80(%rsp), %rsi
                	movq	0x88(%rsp), %rdx
                	movq	0x90(%rsp), %r9
                	movq	%rbx, 0xa8(%rsp)
-               	movq	%r13, 0x98(%rsp)
-               	movq	%r12, 0xa0(%rsp)
-               	movq	0x68(%rsp), %r12
-               	movq	%r14, %r13
+               	movq	%r14, 0x98(%rsp)
+               	movq	%rbp, 0xa0(%rsp)
+               	movq	0x68(%rsp), %rbp
+               	movq	%r15, %r14
                	movq	0x78(%rsp), %rdi
                	movq	0x70(%rsp), %rbx
                	movq	0x60(%rsp), %r10
@@ -749,15 +749,15 @@ Disassembly of section .text:
                	movq	0x58(%rsp), %r10
                	movq	(%r10), %rax
                	movq	0x48(%rsp), %r10
-               	xorq	(%r10), %r15
-               	xorq	%r15, %rax
+               	xorq	(%r10), %r13
+               	xorq	%r13, %rax
                	movq	0x58(%rsp), %r10
                	movq	%rax, (%r10)
                	movq	0x58(%rsp), %r10
                	movq	0x8(%r10), %rax
                	movq	0x48(%rsp), %r10
-               	xorq	0x8(%r10), %rbp
-               	xorq	%rbp, %rax
+               	xorq	0x8(%r10), %r12
+               	xorq	%r12, %rax
                	movq	0x58(%rsp), %r10
                	movq	%rax, 0x8(%r10)
                	movq	0x58(%rsp), %r10

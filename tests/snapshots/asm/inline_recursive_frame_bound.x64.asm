@@ -32,14 +32,14 @@ Disassembly of section .text:
 
 <rec>:
                	subq	$0x108, %rsp            # imm = 0x108
+               	pushq	%r15
                	pushq	%r14
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %r14
-               	movq	%rsi, %r12
+               	movq	%rdi, %r15
+               	movq	%rsi, %rbp
                	xorl	%ebx, %ebx
-               	leal	(%r12,%rbx), %edi
+               	leal	(%rbp,%rbx), %edi
                	callq	<addr>
                	movl	%eax, 0x20(%rsp,%rbx,4)
                	incq	%rbx
@@ -56,24 +56,24 @@ Disassembly of section .text:
                	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jl	<addr>
-               	movl	%ebx, (%r14)
-               	testl	%r12d, %r12d
+               	movl	%ebx, (%r15)
+               	testl	%ebp, %ebp
                	jg	<addr>
                	movq	%rbx, %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
                	popq	%r14
+               	popq	%r15
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
-               	leal	-0x1(%r12), %esi
-               	movq	%r14, %rdi
+               	leal	-0x1(%rbp), %esi
+               	movq	%r15, %rdi
                	callq	<addr>
                	addl	%ebx, %eax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
                	popq	%r14
+               	popq	%r15
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
 

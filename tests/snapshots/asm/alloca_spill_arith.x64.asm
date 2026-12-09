@@ -48,8 +48,8 @@ Disassembly of section .text:
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%rax, %rsp
-               	movzbq	<rip>, %r13 # <addr>
-               	movb	%r13b, (%rax)
+               	movzbq	<rip>, %r15 # <addr>
+               	movb	%r15b, (%rax)
                	movzbq	<rip>, %rdx # <addr>
                	movb	%dl, 0x1(%rax)
                	movzbq	<rip>, %rsi # <addr>
@@ -58,22 +58,22 @@ Disassembly of section .text:
                	movb	%dil, 0x3(%rax)
                	movzbq	<rip>, %r8 # <addr>
                	movb	%r8b, 0x4(%rax)
-               	movzbq	<rip>, %r14 # <addr>
-               	movb	%r14b, 0x5(%rax)
+               	movzbq	<rip>, %r13 # <addr>
+               	movb	%r13b, 0x5(%rax)
                	movzbq	<rip>, %rcx # <addr>
                	movb	%cl, 0xffff(%rax)
-               	leaq	(%r13,%rdx), %r9
+               	leaq	(%r15,%rdx), %r9
                	leaq	(%rsi,%rdi), %rcx
-               	leaq	(%r8,%r14), %r10
+               	leaq	(%r8,%r13), %r10
                	leaq	(%r9,%r9,2), %r11
                	leaq	(%rcx,%rcx,4), %rbx
-               	imulq	$0x7, %r10, %r12
+               	imulq	$0x7, %r10, %r14
                	cmpl	%ecx, %r9d
-               	movq	%rbx, %r15
-               	cmovlq	%r11, %r15
+               	movq	%rbx, %r12
+               	cmovlq	%r11, %r12
                	movq	%r11, -0x30(%rbp)
                	cmpl	%r10d, %ecx
-               	movq	%r12, %r11
+               	movq	%r14, %r11
                	cmovlq	%rbx, %r11
                	movq	%r11, -0x18(%rbp)
                	movq	-0x30(%rbp), %r11
@@ -82,11 +82,11 @@ Disassembly of section .text:
                	movq	-0x30(%rbp), %r11
                	movq	%r10, -0x30(%rbp)
                	movq	%r11, %r10
-               	cmovlq	%r12, %r10
+               	cmovlq	%r14, %r10
                	movq	%r10, -0x20(%rbp)
                	movq	-0x30(%rbp), %r10
                	movq	%r10, -0x30(%rbp)
-               	leal	(%r13,%rdx), %r10d
+               	leal	(%r15,%rdx), %r10d
                	movq	%r10, -0x28(%rbp)
                	addl	%esi, %r10d
                	movq	%r10, -0x28(%rbp)
@@ -94,7 +94,7 @@ Disassembly of section .text:
                	movq	%r10, -0x28(%rbp)
                	addl	%r8d, %r10d
                	movq	%r10, -0x28(%rbp)
-               	addl	%r14d, %r10d
+               	addl	%r13d, %r10d
                	movq	%r10, -0x28(%rbp)
                	addl	%r9d, %r10d
                	movq	%r10, -0x28(%rbp)
@@ -112,20 +112,20 @@ Disassembly of section .text:
                	movq	%r10, -0x28(%rbp)
                	addl	%ebx, %r10d
                	movq	%r10, -0x28(%rbp)
-               	addl	%r12d, %r10d
+               	addl	%r14d, %r10d
                	movq	%r10, -0x28(%rbp)
-               	movq	%r15, %r10
-               	movq	-0x28(%rbp), %r15
-               	addl	%r10d, %r15d
-               	addl	-0x18(%rbp), %r15d
-               	addl	-0x20(%rbp), %r15d
-               	cmpl	%edx, %r13d
-               	setl	%r13b
-               	movzbq	%r13b, %r13
+               	movq	%r12, %r10
+               	movq	-0x28(%rbp), %r12
+               	addl	%r10d, %r12d
+               	addl	-0x18(%rbp), %r12d
+               	addl	-0x20(%rbp), %r12d
+               	cmpl	%edx, %r15d
+               	setl	%r15b
+               	movzbq	%r15b, %r15
                	cmpl	%esi, %edx
                	setl	%dl
                	movzbq	%dl, %rdx
-               	addl	%r13d, %edx
+               	addl	%r15d, %edx
                	cmpl	%edi, %esi
                	setl	%sil
                	movzbq	%sil, %rsi
@@ -134,7 +134,7 @@ Disassembly of section .text:
                	setl	%sil
                	movzbq	%sil, %rsi
                	addl	%esi, %edx
-               	cmpl	%r14d, %r8d
+               	cmpl	%r13d, %r8d
                	setl	%sil
                	movzbq	%sil, %rsi
                	addl	%esi, %edx
@@ -151,15 +151,15 @@ Disassembly of section .text:
                	setne	%dl
                	movzbq	%dl, %rdx
                	addl	%edx, %ecx
-               	cmpl	%r12d, %ebx
+               	cmpl	%r14d, %ebx
                	setne	%dl
                	movzbq	%dl, %rdx
                	addl	%edx, %ecx
-               	cmpl	%r11d, %r12d
+               	cmpl	%r11d, %r14d
                	setne	%dl
                	movzbq	%dl, %rdx
                	addl	%edx, %ecx
-               	addl	%r15d, %ecx
+               	addl	%r12d, %ecx
                	movzbq	(%rax), %rdx
                	movzbq	0xffff(%rax), %rsi
                	addl	%edx, %esi

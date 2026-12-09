@@ -26,20 +26,20 @@ Disassembly of section .text:
                	int3
 
 <mixed>:
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%rdx, %r12
+               	movq	%rdx, %rbp
                	movq	%rbx, %rdi
                	callq	*%rsi
-               	leal	(%rbx,%rax), %r13d
+               	leal	(%rbx,%rax), %r14d
                	movq	%rbx, %rdi
-               	callq	*%r12
-               	addl	%r13d, %eax
+               	callq	*%rbp
+               	addl	%r14d, %eax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	retq
 
 <apply1>:

@@ -132,18 +132,18 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x18, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movl	$0x1, %esi
                	movq	<rip>, %rax # <addr>
-               	shlxq	%rax, %rsi, %r12
-               	movq	%r12, %rdi
+               	shlxq	%rax, %rsi, %rbp
+               	movq	%rbp, %rdi
                	callq	<addr>
                	movl	$0x1, %ebx
                	xorl	%ecx, %ecx
                	cmpl	$0x1, %eax
                	cmoveq	%rcx, %rbx
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	movl	$0x1, %esi
                	movl	$0x4, %edx
                	callq	<addr>
@@ -152,7 +152,7 @@ Disassembly of section .text:
                	cmpl	$0x0, <rip> # <addr>
                	je	<addr>
                	orq	$0x2, %rbx
-               	movq	%r12, %rax
+               	movq	%rbp, %rax
                	sarq	$0x8, %rax
                	leaq	0x1(%rax), %rdi
                	movl	$0x4, %esi
@@ -166,9 +166,9 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	orq	$0x4, %rbx
-               	movq	%r12, %rax
+               	movq	%rbp, %rax
                	shlq	$0x1c, %rax
-               	movq	%r12, %rcx
+               	movq	%rbp, %rcx
                	shlq	$0x4, %rcx
                	addq	%rcx, %rax
                	leaq	0x1(%rax), %rdi
@@ -180,7 +180,7 @@ Disassembly of section .text:
                	ucomiss	<rip>, %xmm0
                	cmovneq	%rax, %rbx
                	cmovpq	%rax, %rbx
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	leaq	0x10(%rsp), %rsi
                	callq	<addr>
                	cmpl	$0x1, 0x10(%rsp)
@@ -194,6 +194,6 @@ Disassembly of section .text:
                	orl	$0x10, %ebx
                	movq	%rbx, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq

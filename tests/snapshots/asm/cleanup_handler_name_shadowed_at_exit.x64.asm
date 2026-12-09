@@ -42,23 +42,23 @@ Disassembly of section .text:
 
 <on_break>:
                	subq	$0x18, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	xorl	%ebx, %ebx
-               	movq	%rbx, %r12
+               	movq	%rbx, %rbp
                	jmp	<addr>
                	leaq	0x18(%rsp), %rdi
                	callq	<addr>
                	incl	%ebx
                	movl	%ebx, 0x18(%rsp)
-               	addl	$0x2, %r12d
+               	addl	$0x2, %ebp
                	cmpl	$0x2, %ebx
                	jne	<addr>
                	leaq	0x18(%rsp), %rdi
                	callq	<addr>
-               	movq	%r12, %rax
+               	movq	%rbp, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
 

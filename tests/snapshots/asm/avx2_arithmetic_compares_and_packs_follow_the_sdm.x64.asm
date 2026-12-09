@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <check_products>:
                	subq	$0x148, %rsp            # imm = 0x148
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	xorl	%eax, %eax
                	movzbq	(%rdi,%rax), %rdx
@@ -67,7 +67,7 @@ Disassembly of section .text:
                	movzbq	(%rdi,%r8), %r8
                	orq	%r8, %rcx
                	decq	%rax
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	testl	%eax, %eax
                	jge	<addr>
                	movq	%rcx, %rax
@@ -135,9 +135,9 @@ Disassembly of section .text:
                	shlq	%rbx
                	movl	$0x1, %eax
                	shlq	$0x8, %r8
-               	leaq	(%rbx,%rax), %r12
-               	movzbq	(%rsi,%r12), %r12
-               	orq	%r12, %r8
+               	leaq	(%rbx,%rax), %rbp
+               	movzbq	(%rsi,%rbp), %rbp
+               	orq	%rbp, %r8
                	decq	%rax
                	testl	%eax, %eax
                	jge	<addr>
@@ -147,12 +147,12 @@ Disassembly of section .text:
                	movq	%r9, %rbx
                	shlq	%rbx
                	xorl	%eax, %eax
-               	leaq	(%rbx,%rax), %r12
+               	leaq	(%rbx,%rax), %rbp
                	movq	%rax, %rdx
                	shlq	$0x3, %rdx
                	shrxq	%rdx, %r8, %rdx
                	andl	$0xff, %edx
-               	movb	%dl, 0x70(%rsp,%r12)
+               	movb	%dl, 0x70(%rsp,%rbp)
                	incq	%rax
                	cmpl	$0x2, %eax
                	jl	<addr>
@@ -161,14 +161,14 @@ Disassembly of section .text:
                	movq	%r9, %rbx
                	shlq	%rbx
                	xorl	%eax, %eax
-               	leaq	(%rbx,%rax), %r12
+               	leaq	(%rbx,%rax), %rbp
                	movq	%rax, %rdx
                	shlq	$0x3, %rdx
                	shrxq	%rdx, %r11, %rdx
                	andl	$0xff, %edx
-               	movb	%dl, 0x90(%rsp,%r12)
+               	movb	%dl, 0x90(%rsp,%rbp)
                	incq	%rax
-               	nopl	(%rax,%rax)
+               	nopl	(%rax)
                	cmpl	$0x2, %eax
                	jl	<addr>
                	shrq	$0x10, %rcx
@@ -462,7 +462,7 @@ Disassembly of section .text:
                	vzeroupper
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x148, %rsp            # imm = 0x148
                	retq
                	vzeroupper
@@ -481,40 +481,40 @@ Disassembly of section .text:
                	movq	%r9, 0x38(%rsp)
                	movq	%r8, 0x40(%rsp)
                	movq	%rcx, 0x48(%rsp)
-               	movq	%rdx, %r13
+               	movq	%rdx, %r14
                	movq	%rsi, 0x50(%rsp)
                	movl	$0x8, %eax
                	cltd
-               	idivl	%r13d
+               	idivl	%r14d
                	movq	%rax, %rsi
                	xorl	%r9d, %r9d
-               	leal	-0x1(%r13), %ebx
-               	movl	%r13d, %eax
+               	leal	-0x1(%r14), %ebx
+               	movl	%r14d, %eax
                	shll	$0x3, %eax
                	leal	-0x1(%rax), %ecx
-               	movslq	%ecx, %rbp
+               	movslq	%ecx, %r12
                	movslq	%eax, %r8
-               	xorl	%r15d, %r15d
+               	xorl	%r13d, %r13d
                	movq	%r9, %rdi
                	shlq	$0x4, %rdi
-               	movq	0x38(%rsp), %r14
-               	addq	%rdi, %r14
+               	movq	0x38(%rsp), %r15
+               	addq	%rdi, %r15
                	movl	%esi, %eax
                	shll	%eax
-               	cmpl	%eax, %r15d
+               	cmpl	%eax, %r13d
                	jge	<addr>
-               	cmpl	%esi, %r15d
+               	cmpl	%esi, %r13d
                	movq	0x58(%rsp), %r10
                	movq	0x50(%rsp), %r11
                	movq	%r11, %rax
                	cmovlq	%r10, %rax
-               	leaq	(%rax,%rdi), %r12
-               	movl	%r15d, %eax
+               	leaq	(%rax,%rdi), %rbp
+               	movl	%r13d, %eax
                	cltd
                	idivl	%esi
                	shll	%edx
                	xorl	%r10d, %r10d
-               	movl	%r13d, %eax
+               	movl	%r14d, %eax
                	imull	%edx, %eax
                	movq	%rbx, %r11
                	nopw	(%rax,%rax)
@@ -523,13 +523,13 @@ Disassembly of section .text:
                	shlq	$0x8, %r10
                	leal	(%rax,%r11), %ecx
                	movslq	%ecx, %rcx
-               	movzbq	(%r12,%rcx), %rcx
+               	movzbq	(%rbp,%rcx), %rcx
                	orq	%rcx, %r10
                	decl	%r11d
-               	nopl	(%rax,%rax)
+               	nopl	(%rax)
                	testl	%r11d, %r11d
                	jge	<addr>
-               	shrxq	%rbp, %r10, %rax
+               	shrxq	%r12, %r10, %rax
                	testb	$0x1, %al
                	je	<addr>
                	movq	$-0x1, %rax
@@ -537,19 +537,19 @@ Disassembly of section .text:
                	orq	%rax, %r10
                	incl	%edx
                	xorl	%r11d, %r11d
-               	imull	%r13d, %edx
+               	imull	%r14d, %edx
                	movq	%rbx, %rax
                	testl	%eax, %eax
                	jl	<addr>
                	shlq	$0x8, %r11
                	leal	(%rdx,%rax), %ecx
                	movslq	%ecx, %rcx
-               	movzbq	(%r12,%rcx), %rcx
+               	movzbq	(%rbp,%rcx), %rcx
                	orq	%rcx, %r11
                	decl	%eax
                	testl	%eax, %eax
                	jge	<addr>
-               	shrxq	%rbp, %r11, %rax
+               	shrxq	%r12, %r11, %rax
                	testb	$0x1, %al
                	je	<addr>
                	movq	$-0x1, %rax
@@ -564,20 +564,20 @@ Disassembly of section .text:
                	cmpl	$0x0, 0x40(%rsp)
                	je	<addr>
                	movl	$0x1, %ecx
-               	shlxq	%rbp, %rcx, %rcx
+               	shlxq	%r12, %rcx, %rcx
                	movq	%rcx, %rdx
                	negq	%rdx
                	movl	$0x1, %ecx
-               	shlxq	%rbp, %rcx, %rcx
+               	shlxq	%r12, %rcx, %rcx
                	decq	%rcx
-               	nopw	(%rax,%rax)
+               	nopl	(%rax,%rax)
                	cmpq	%rdx, %rax
                	jge	<addr>
                	movq	%rdx, %rax
-               	movl	%r13d, %edx
-               	imull	%r15d, %edx
+               	movl	%r14d, %edx
+               	imull	%r13d, %edx
                	xorl	%r10d, %r10d
-               	cmpl	%r13d, %r10d
+               	cmpl	%r14d, %r10d
                	jge	<addr>
                	leal	(%rdx,%r10), %r11d
                	movslq	%r11d, %rcx
@@ -586,20 +586,20 @@ Disassembly of section .text:
                	movslq	%r11d, %r11
                	shrxq	%r11, %rax, %r11
                	andl	$0xff, %r11d
-               	movb	%r11b, (%r14,%rcx)
+               	movb	%r11b, (%r15,%rcx)
                	incl	%r10d
                	nopl	(%rax,%rax)
-               	cmpl	%r13d, %r10d
+               	cmpl	%r14d, %r10d
                	jl	<addr>
                	jmp	<addr>
                	cmpq	%rcx, %rax
                	cmovgq	%rcx, %rax
                	jmp	<addr>
-               	incl	%r15d
+               	incl	%r13d
                	movl	%esi, %eax
                	shll	%eax
                	nopw	(%rax,%rax)
-               	cmpl	%eax, %r15d
+               	cmpl	%eax, %r13d
                	jl	<addr>
                	incq	%r9
                	cmpl	$0x2, %r9d
@@ -625,9 +625,9 @@ Disassembly of section .text:
                	subq	$0xa0, %rsp
                	andq	$-0x20, %rsp
                	movq	%rdi, %rbx
-               	movq	%rsi, %r12
+               	movq	%rsi, %r14
                	vmovups	(%rbx), %ymm0
-               	vmovups	(%r12), %ymm1
+               	vmovups	(%r14), %ymm1
                	vpcmpgtb	%ymm1, %ymm0, %ymm2
                	vmovups	%ymm2, (%rsp)
                	vpcmpgtw	%ymm1, %ymm0, %ymm2
@@ -636,19 +636,20 @@ Disassembly of section .text:
                	vmovups	%ymm2, 0x40(%rsp)
                	vpcmpgtq	%ymm1, %ymm0, %ymm0
                	vmovups	%ymm0, 0x60(%rsp)
-               	xorl	%r14d, %r14d
+               	xorl	%r13d, %r13d
                	movl	$0x1, %eax
-               	shlxq	%r14, %rax, %r9
+               	shlxq	%r13, %rax, %r9
                	xorl	%r11d, %r11d
                	leal	-0x1(%r9), %r8d
                	movl	%r9d, %eax
                	shll	$0x3, %eax
                	leal	-0x1(%rax), %ecx
-               	movslq	%ecx, %r13
-               	movslq	%eax, %r15
+               	movslq	%ecx, %r15
+               	movslq	%eax, %r12
                	movl	$0x20, %eax
                	cltd
                	idivl	%r9d
+               	nop
                	cmpl	%eax, %r11d
                	jge	<addr>
                	xorl	%eax, %eax
@@ -667,12 +668,12 @@ Disassembly of section .text:
                	jge	<addr>
                	cmpl	$0x8, %r9d
                	jge	<addr>
-               	shrxq	%r13, %rax, %rcx
+               	shrxq	%r15, %rax, %rcx
                	nopl	(%rax)
                	testb	$0x1, %cl
                	je	<addr>
                	movq	$-0x1, %rcx
-               	shlxq	%r15, %rcx, %rcx
+               	shlxq	%r12, %rcx, %rcx
                	orq	%rcx, %rax
                	xorl	%ecx, %ecx
                	movl	%r9d, %edi
@@ -683,7 +684,7 @@ Disassembly of section .text:
                	shlq	$0x8, %rcx
                	leal	(%rdi,%rdx), %r10d
                	movslq	%r10d, %r10
-               	movzbq	(%r12,%r10), %r10
+               	movzbq	(%r14,%r10), %r10
                	orq	%r10, %rcx
                	decl	%edx
                	nopl	(%rax)
@@ -691,11 +692,11 @@ Disassembly of section .text:
                	jge	<addr>
                	cmpl	$0x8, %r9d
                	jge	<addr>
-               	shrxq	%r13, %rcx, %rdx
+               	shrxq	%r15, %rcx, %rdx
                	testb	$0x1, %dl
                	je	<addr>
                	movq	$-0x1, %rdx
-               	shlxq	%r15, %rdx, %rdx
+               	shlxq	%r12, %rdx, %rdx
                	orq	%rdx, %rcx
                	movq	$-0x1, %rdi
                	xorl	%edx, %edx
@@ -725,7 +726,7 @@ Disassembly of section .text:
                	cmpl	%eax, %r11d
                	jl	<addr>
                	leaq	(%rsp), %rax
-               	movq	%r14, %rcx
+               	movq	%r13, %rcx
                	shlq	$0x5, %rcx
                	addq	%rax, %rcx
                	leaq	0x80(%rsp), %rax
@@ -743,9 +744,9 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	jne	<addr>
                	vzeroupper
-               	incq	%r14
+               	incq	%r13
                	vzeroupper
-               	cmpl	$0x4, %r14d
+               	cmpl	$0x4, %r13d
                	jl	<addr>
                	xorl	%eax, %eax
                	leaq	-0x70(%rbp), %rsp
@@ -812,33 +813,33 @@ Disassembly of section .text:
                	movq	-0x48(%rbp), %r9
                	cltd
                	idivl	%r9d
-               	movq	%rax, %r14
+               	movq	%rax, %r13
                	xorl	%r10d, %r10d
                	movq	%r10, -0x68(%rbp)
                	leal	-0x1(%r9), %ebx
                	movq	%r9, %rsi
                	shlq	$0x3, %rsi
                	shrq	%r9
-               	movq	%r9, %r15
-               	shlq	$0x3, %r15
-               	xorl	%r13d, %r13d
+               	movq	%r9, %r12
+               	shlq	$0x3, %r12
+               	xorl	%r15d, %r15d
                	movq	-0x68(%rbp), %rdi
                	shlq	$0x4, %rdi
                	leaq	-0x40(%rbp), %rax
-               	leaq	(%rax,%rdi), %r12
-               	movl	%r14d, %eax
+               	leaq	(%rax,%rdi), %r14
+               	movl	%r13d, %eax
                	shll	%eax
-               	cmpl	%eax, %r13d
+               	cmpl	%eax, %r15d
                	jge	<addr>
-               	cmpl	%r14d, %r13d
+               	cmpl	%r13d, %r15d
                	movq	-0x50(%rbp), %r10
                	movq	-0x58(%rbp), %r11
                	movq	%r11, %rax
                	cmovlq	%r10, %rax
                	leaq	(%rax,%rdi), %r10
-               	movl	%r13d, %eax
+               	movl	%r15d, %eax
                	cltd
-               	idivl	%r14d
+               	idivl	%r13d
                	xorl	%ecx, %ecx
                	movq	%rdx, %r11
                	movq	-0x48(%rbp), %rdx
@@ -865,18 +866,18 @@ Disassembly of section .text:
                	cmpq	$0x0, -0x60(%rbp)
                	je	<addr>
                	movl	$0x1, %eax
-               	leaq	-0x1(%r15), %rdx
+               	leaq	-0x1(%r12), %rdx
                	shlxq	%rdx, %rax, %rax
                	movq	%rax, %r8
                	negq	%r8
                	movl	$0x1, %eax
-               	leaq	-0x1(%r15), %rdx
+               	leaq	-0x1(%r12), %rdx
                	shlxq	%rdx, %rax, %rax
                	leaq	-0x1(%rax), %rdx
                	cmpq	%r8, %rcx
                	jge	<addr>
                	movl	%r9d, %r10d
-               	imull	%r13d, %r10d
+               	imull	%r15d, %r10d
                	xorl	%ecx, %ecx
                	cmpl	%r9d, %ecx
                	jge	<addr>
@@ -887,9 +888,9 @@ Disassembly of section .text:
                	movslq	%edx, %rdx
                	shrxq	%rdx, %r8, %rdx
                	andl	$0xff, %edx
-               	movb	%dl, (%r12,%r11)
+               	movb	%dl, (%r14,%r11)
                	incl	%ecx
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	cmpl	%r9d, %ecx
                	jl	<addr>
                	jmp	<addr>
@@ -899,13 +900,13 @@ Disassembly of section .text:
                	jmp	<addr>
                	xorl	%r8d, %r8d
                	movl	$0x1, %eax
-               	shlxq	%r15, %rax, %rax
+               	shlxq	%r12, %rax, %rax
                	leaq	-0x1(%rax), %rdx
                	jmp	<addr>
-               	incl	%r13d
-               	movl	%r14d, %eax
+               	incl	%r15d
+               	movl	%r13d, %eax
                	shll	%eax
-               	cmpl	%eax, %r13d
+               	cmpl	%eax, %r15d
                	jl	<addr>
                	addq	$0x1, -0x68(%rbp)
                	nop
@@ -990,18 +991,18 @@ Disassembly of section .text:
                	movl	$0x10, %eax
                	cltd
                	idivl	%esi
-               	movq	%rax, %r15
-               	movq	%r15, %r14
-               	shrq	%r14
+               	movq	%rax, %r12
+               	movq	%r12, %r13
+               	shrq	%r13
                	xorl	%eax, %eax
                	movq	-0x60(%rbp), %rcx
                	cmpl	$0x2, %ecx
-               	cmovlq	%rax, %r14
+               	cmovlq	%rax, %r13
                	xorl	%r10d, %r10d
                	movq	%r10, -0x48(%rbp)
                	leal	-0x1(%rsi), %edi
-               	shrq	%r15
-               	xorl	%r13d, %r13d
+               	shrq	%r12
+               	xorl	%r15d, %r15d
                	movq	-0x48(%rbp), %rcx
                	shlq	$0x4, %rcx
                	leaq	-0x40(%rbp), %rax
@@ -1012,23 +1013,22 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	movq	-0x58(%rbp), %rbx
                	addq	%rcx, %rbx
-               	cmpl	%r15d, %r13d
+               	cmpl	%r12d, %r15d
                	jge	<addr>
-               	movl	%r13d, %r9d
+               	movl	%r15d, %r9d
                	shll	%r9d
-               	leal	(%r14,%r13), %r8d
+               	leal	(%r13,%r15), %r8d
                	xorl	%edx, %edx
                	imull	%esi, %r8d
                	movq	%rdi, %rcx
                	testl	%ecx, %ecx
                	jl	<addr>
                	shlq	$0x8, %rdx
-               	leal	(%r8,%rcx), %r12d
-               	movslq	%r12d, %r12
-               	movzbq	(%r11,%r12), %r12
-               	orq	%r12, %rdx
+               	leal	(%r8,%rcx), %r14d
+               	movslq	%r14d, %r14
+               	movzbq	(%r11,%r14), %r14
+               	orq	%r14, %rdx
                	decl	%ecx
-               	nop
                	testl	%ecx, %ecx
                	jge	<addr>
                	imull	%esi, %r9d
@@ -1036,30 +1036,30 @@ Disassembly of section .text:
                	cmpl	%esi, %ecx
                	jge	<addr>
                	leal	(%r9,%rcx), %r8d
-               	movslq	%r8d, %r12
+               	movslq	%r8d, %r14
                	movl	%ecx, %r8d
                	shll	$0x3, %r8d
                	movslq	%r8d, %r8
                	shrxq	%r8, %rdx, %r8
                	andl	$0xff, %r8d
-               	movb	%r8b, (%r10,%r12)
+               	movb	%r8b, (%r10,%r14)
                	incl	%ecx
                	cmpl	%esi, %ecx
                	jl	<addr>
-               	movl	%r13d, %ecx
+               	movl	%r15d, %ecx
                	shll	%ecx
                	leal	0x1(%rcx), %r9d
-               	leal	(%r14,%r13), %r8d
+               	leal	(%r13,%r15), %r8d
                	xorl	%edx, %edx
                	imull	%esi, %r8d
                	movq	%rdi, %rcx
                	testl	%ecx, %ecx
                	jl	<addr>
                	shlq	$0x8, %rdx
-               	leal	(%r8,%rcx), %r12d
-               	movslq	%r12d, %r12
-               	movzbq	(%rbx,%r12), %r12
-               	orq	%r12, %rdx
+               	leal	(%r8,%rcx), %r14d
+               	movslq	%r14d, %r14
+               	movzbq	(%rbx,%r14), %r14
+               	orq	%r14, %rdx
                	decl	%ecx
                	testl	%ecx, %ecx
                	jge	<addr>
@@ -1068,19 +1068,19 @@ Disassembly of section .text:
                	cmpl	%esi, %ecx
                	jge	<addr>
                	leal	(%r9,%rcx), %r8d
-               	movslq	%r8d, %r12
+               	movslq	%r8d, %r14
                	movl	%ecx, %r8d
                	shll	$0x3, %r8d
                	movslq	%r8d, %r8
                	shrxq	%r8, %rdx, %r8
                	andl	$0xff, %r8d
-               	movb	%r8b, (%rax,%r12)
+               	movb	%r8b, (%rax,%r14)
                	incl	%ecx
                	cmpl	%esi, %ecx
                	jl	<addr>
-               	incl	%r13d
+               	incl	%r15d
                	nopl	(%rax)
-               	cmpl	%r15d, %r13d
+               	cmpl	%r12d, %r15d
                	jl	<addr>
                	addq	$0x1, -0x48(%rbp)
                	movq	-0x48(%rbp), %rax
@@ -1266,19 +1266,19 @@ Disassembly of section .text:
                	vmovups	%ymm2, 0xc0(%rsp)
                	vpsubusw	%ymm1, %ymm0, %ymm0
                	vmovups	%ymm0, 0xe0(%rsp)
-               	xorl	%r14d, %r14d
+               	xorl	%r13d, %r13d
                	movl	$0x2, %edi
                	movl	$0x1, %eax
-               	testb	$0x1, %r14b
+               	testb	$0x1, %r13b
                	cmoveq	%rax, %rdi
-               	movl	%r14d, %r13d
-               	andl	$0x2, %r13d
+               	movl	%r13d, %r15d
+               	andl	$0x2, %r15d
                	leal	-0x1(%rdi), %esi
                	movq	%rdi, %rax
                	shlq	$0x3, %rax
-               	leaq	-0x1(%rax), %r15
+               	leaq	-0x1(%rax), %r12
                	movl	$0x1, %ecx
-               	shlxq	%r15, %rcx, %rcx
+               	shlxq	%r12, %rcx, %rcx
                	movq	%rcx, %r10
                	negq	%r10
                	movq	%r10, -0xb0(%rbp)
@@ -1305,9 +1305,9 @@ Disassembly of section .text:
                	nopl	(%rax)
                	testl	%ecx, %ecx
                	jge	<addr>
-               	testl	%r13d, %r13d
+               	testl	%r15d, %r15d
                	jne	<addr>
-               	shrxq	%r15, %rax, %rcx
+               	shrxq	%r12, %rax, %rcx
                	testb	$0x1, %cl
                	je	<addr>
                	movq	$-0x1, %rcx
@@ -1328,9 +1328,9 @@ Disassembly of section .text:
                	decl	%edx
                	testl	%edx, %edx
                	jge	<addr>
-               	testl	%r13d, %r13d
+               	testl	%r15d, %r15d
                	jne	<addr>
-               	shrxq	%r15, %rcx, %rdx
+               	shrxq	%r12, %rcx, %rdx
                	nopl	(%rax)
                	testb	$0x1, %dl
                	je	<addr>
@@ -1341,12 +1341,12 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	subq	%rcx, %rdx
                	addq	%rax, %rcx
-               	cmpl	$0x4, %r14d
+               	cmpl	$0x4, %r13d
                	cmovgeq	%rdx, %rcx
-               	testl	%r13d, %r13d
+               	testl	%r15d, %r15d
                	jne	<addr>
                	movl	$0x1, %eax
-               	shlxq	%r15, %rax, %rax
+               	shlxq	%r12, %rax, %rax
                	decq	%rax
                	movq	-0xb0(%rbp), %rdx
                	cmpq	%rdx, %rcx
@@ -1387,7 +1387,7 @@ Disassembly of section .text:
                	cmpl	%eax, %r11d
                	jl	<addr>
                	leaq	(%rsp), %rax
-               	movq	%r14, %rcx
+               	movq	%r13, %rcx
                	shlq	$0x5, %rcx
                	addq	%rax, %rcx
                	leaq	0x180(%rsp), %rax
@@ -1405,10 +1405,10 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	jne	<addr>
                	vzeroupper
-               	incq	%r14
+               	incq	%r13
                	vzeroupper
                	nopw	(%rax,%rax)
-               	cmpl	$0x8, %r14d
+               	cmpl	$0x8, %r13d
                	jl	<addr>
                	xorl	%eax, %eax
                	movq	-0xb8(%rbp), %r10
@@ -1446,23 +1446,23 @@ Disassembly of section .text:
                	vmovups	%ymm2, 0x140(%rsp)
                	vpmaxud	%ymm1, %ymm0, %ymm0
                	vmovups	%ymm0, 0x160(%rsp)
-               	xorl	%r14d, %r14d
+               	xorl	%r13d, %r13d
                	movl	$0x1, %edx
-               	movq	%r14, %rax
+               	movq	%r13, %rax
                	shrq	%rax
                	imulq	$0x55555556, %rax, %rcx # imm = 0x55555556
                	shrq	$0x20, %rcx
                	leaq	(%rcx,%rcx,2), %rcx
                	subq	%rcx, %rax
                	shlxq	%rax, %rdx, %rdi
-               	cmpl	$0x6, %r14d
-               	setl	%r13b
-               	movzbq	%r13b, %r13
+               	cmpl	$0x6, %r13d
+               	setl	%r15b
+               	movzbq	%r15b, %r15
                	leal	-0x1(%rdi), %esi
                	movq	%rdi, %rax
                	shlq	$0x3, %rax
                	leal	-0x1(%rax), %ecx
-               	movslq	%ecx, %r15
+               	movslq	%ecx, %r12
                	movq	%rax, -0xa8(%rbp)
                	xorl	%r11d, %r11d
                	movl	$0x20, %eax
@@ -1484,11 +1484,11 @@ Disassembly of section .text:
                	decl	%ecx
                	testl	%ecx, %ecx
                	jge	<addr>
-               	testq	%r13, %r13
+               	testq	%r15, %r15
                	je	<addr>
                	cmpl	$0x8, %edi
                	jge	<addr>
-               	shrxq	%r15, %rax, %rcx
+               	shrxq	%r12, %rax, %rcx
                	nopl	(%rax)
                	testb	$0x1, %cl
                	je	<addr>
@@ -1511,11 +1511,11 @@ Disassembly of section .text:
                	decl	%edx
                	testl	%edx, %edx
                	jge	<addr>
-               	testq	%r13, %r13
+               	testq	%r15, %r15
                	je	<addr>
                	cmpl	$0x8, %edi
                	jge	<addr>
-               	shrxq	%r15, %rcx, %rdx
+               	shrxq	%r12, %rcx, %rdx
                	nopw	(%rax,%rax)
                	testb	$0x1, %dl
                	je	<addr>
@@ -1530,12 +1530,12 @@ Disassembly of section .text:
                	cmpq	%rcx, %rax
                	setb	%dl
                	movzbq	%dl, %rdx
-               	testq	%r13, %r13
+               	testq	%r15, %r15
                	cmoveq	%rdx, %r8
                	testl	%r8d, %r8d
                	sete	%r9b
                	movzbq	%r9b, %r9
-               	testb	$0x1, %r14b
+               	testb	$0x1, %r13b
                	cmoveq	%r8, %r9
                	testq	%r9, %r9
                	movq	%rcx, %r8
@@ -1563,7 +1563,7 @@ Disassembly of section .text:
                	cmpl	%eax, %r11d
                	jl	<addr>
                	leaq	(%rsp), %rax
-               	movq	%r14, %rcx
+               	movq	%r13, %rcx
                	shlq	$0x5, %rcx
                	addq	%rax, %rcx
                	leaq	0x1a0(%rsp), %rax
@@ -1581,9 +1581,9 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	jne	<addr>
                	vzeroupper
-               	incq	%r14
+               	incq	%r13
                	vzeroupper
-               	cmpl	$0xc, %r14d
+               	cmpl	$0xc, %r13d
                	jl	<addr>
                	xorl	%eax, %eax
                	movq	-0xb0(%rbp), %r10
@@ -1603,19 +1603,19 @@ Disassembly of section .text:
                	vmovups	%ymm2, 0x20(%rsp)
                	vpsignd	%ymm1, %ymm0, %ymm0
                	vmovups	%ymm0, 0x40(%rsp)
-               	xorl	%r15d, %r15d
+               	xorl	%r12d, %r12d
                	movl	$0x1, %eax
-               	shlxq	%r15, %rax, %rsi
+               	shlxq	%r12, %rax, %rsi
                	leal	-0x1(%rsi), %edi
-               	xorl	%r14d, %r14d
+               	xorl	%r13d, %r13d
                	movl	$0x20, %eax
                	cltd
                	idivl	%esi
-               	cmpl	%eax, %r14d
+               	cmpl	%eax, %r13d
                	jge	<addr>
                	xorl	%ecx, %ecx
                	movl	%esi, %edx
-               	imull	%r14d, %edx
+               	imull	%r13d, %edx
                	movq	%rdi, %rax
                	testl	%eax, %eax
                	jl	<addr>
@@ -1642,7 +1642,7 @@ Disassembly of section .text:
                	orq	%rax, %rcx
                	xorl	%edx, %edx
                	movl	%esi, %r8d
-               	imull	%r14d, %r8d
+               	imull	%r13d, %r8d
                	movq	%rdi, %rax
                	testl	%eax, %eax
                	jl	<addr>
@@ -1672,18 +1672,18 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	cmovgeq	%rcx, %r11
                	movl	%esi, %r9d
-               	imull	%r14d, %r9d
+               	imull	%r13d, %r9d
                	xorl	%eax, %eax
                	cmpl	%esi, %eax
                	jge	<addr>
                	leal	(%r9,%rax), %r8d
-               	movslq	%r8d, %r13
+               	movslq	%r8d, %r15
                	movl	%eax, %r8d
                	shll	$0x3, %r8d
                	movslq	%r8d, %r8
                	shrxq	%r8, %r11, %r8
                	andl	$0xff, %r8d
-               	movb	%r8b, -0x60(%rbp,%r13)
+               	movb	%r8b, -0x60(%rbp,%r15)
                	incl	%eax
                	cmpl	%esi, %eax
                	jl	<addr>
@@ -1693,7 +1693,7 @@ Disassembly of section .text:
                	movq	%rcx, %rdx
                	negq	%rdx
                	movl	%esi, %r8d
-               	imull	%r14d, %r8d
+               	imull	%r13d, %r8d
                	xorl	%eax, %eax
                	cmpl	%esi, %eax
                	jge	<addr>
@@ -1715,15 +1715,15 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	cmovneq	%rcx, %rdx
                	jmp	<addr>
-               	incl	%r14d
+               	incl	%r13d
                	movl	$0x20, %eax
                	cltd
                	idivl	%esi
                	nop
-               	cmpl	%eax, %r14d
+               	cmpl	%eax, %r13d
                	jl	<addr>
                	leaq	0x1c0(%rsp), %rax
-               	movq	%r15, %rcx
+               	movq	%r12, %rcx
                	shlq	$0x5, %rcx
                	addq	%rax, %rcx
                	leaq	0x220(%rsp), %rax
@@ -1741,7 +1741,7 @@ Disassembly of section .text:
                	jne	<addr>
                	vzeroupper
                	leaq	(%rsp), %rax
-               	movq	%r15, %rcx
+               	movq	%r12, %rcx
                	shlq	$0x5, %rcx
                	addq	%rax, %rcx
                	leaq	0x240(%rsp), %rax
@@ -1758,9 +1758,9 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	jne	<addr>
                	vzeroupper
-               	incq	%r15
+               	incq	%r12
                	vzeroupper
-               	cmpl	$0x3, %r15d
+               	cmpl	$0x3, %r12d
                	jl	<addr>
                	xorl	%eax, %eax
                	movq	-0xa8(%rbp), %r10

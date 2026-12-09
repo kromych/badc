@@ -327,7 +327,7 @@ fn ent_pc=5 n_params=3 variadic=false locals=2
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=main
 fn ent_pc=6 n_params=0 variadic=false locals=41
-  spill_count=0 gpr_used=[3, 12] fp_used=[]
+  spill_count=0 gpr_used=[3, 5] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(0)                                           -> x6
@@ -464,7 +464,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v121 LoadIndexed { base=v117, index=v114, scale=8, kind=I64 } -> x7
     v122 LocalAddr(-38)                                   -> -
     v123 Imm(300)                                         -> -
-    v124 Call { target_pc=0, args=[v121, v122, v123], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x12
+    v124 Call { target_pc=0, args=[v121, v122, v123], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x5
     v125 BinopI { op=and, lhs=v124, rhs_imm=4294967295 }  -> -
     v126 LocalAddr(-41)                                   -> x0
     v127 Extend { value=v114, kind=I32 }                  -> -
@@ -485,7 +485,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v150 LoadIndexed { base=v146, index=v114, scale=8, kind=I64 } -> x7
     v151 LocalAddr(-38)                                   -> -
     v152 Imm(0)                                           -> -
-    v153 Call { target_pc=0, args=[v150, v151, v152], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x12
+    v153 Call { target_pc=0, args=[v150, v151, v152], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x5
     v154 BinopI { op=and, lhs=v153, rhs_imm=4294967295 }  -> -
     v155 LocalAddr(-41)                                   -> x0
     v156 Extend { value=v114, kind=I32 }                  -> -
@@ -506,7 +506,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v176 LoadIndexed { base=v172, index=v114, scale=8, kind=I64 } -> x7
     v177 LocalAddr(-38)                                   -> -
     v178 Imm(300)                                         -> -
-    v179 Call { target_pc=2, args=[v176, v177, v178], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x12
+    v179 Call { target_pc=2, args=[v176, v177, v178], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x5
     v180 Extend { value=v179, kind=I32 }                  -> -
     v181 LocalAddr(-41)                                   -> x0
     v182 Extend { value=v114, kind=I32 }                  -> -
@@ -527,7 +527,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v202 LoadIndexed { base=v198, index=v114, scale=8, kind=I64 } -> x7
     v203 LocalAddr(-38)                                   -> -
     v204 Imm(0)                                           -> -
-    v205 Call { target_pc=2, args=[v202, v203, v204], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x12
+    v205 Call { target_pc=2, args=[v202, v203, v204], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x5
     v206 Extend { value=v205, kind=I32 }                  -> -
     v207 LocalAddr(-41)                                   -> x0
     v208 Extend { value=v114, kind=I32 }                  -> -
@@ -548,7 +548,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v228 LoadIndexed { base=v224, index=v114, scale=8, kind=I64 } -> x7
     v229 LocalAddr(-38)                                   -> -
     v230 Imm(300)                                         -> -
-    v231 Call { target_pc=4, args=[v228, v229, v230], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x12
+    v231 Call { target_pc=4, args=[v228, v229, v230], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x5
     v232 BinopI { op=and, lhs=v231, rhs_imm=4294967295 }  -> -
     v233 LocalAddr(-41)                                   -> x0
     v234 Extend { value=v114, kind=I32 }                  -> -
@@ -695,7 +695,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -708,10 +708,10 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
     v16  ImmData(16)                                      -> -
     v17  Imm(0)                                           -> -

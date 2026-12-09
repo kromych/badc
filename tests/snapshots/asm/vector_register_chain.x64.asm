@@ -64,11 +64,11 @@ Disassembly of section .text:
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdx, %r12
-               	movq	%r8, %r15
-               	movq	%rcx, %r14
+               	movq	%rdx, %rbp
+               	movq	%r8, %r13
+               	movq	%rcx, %r15
                	movabsq	$0x1d1d1d1d1d1d1d1d, %rax # imm = 0x1D1D1D1D1D1D1D1D
                	movq	%rax, 0x60(%rsp)
                	movq	%rax, 0x68(%rsp)
@@ -77,15 +77,15 @@ Disassembly of section .text:
                	movapd	%xmm0, %xmm5
                	xorl	%ebx, %ebx
                	movups	%xmm5, 0x50(%rsp)
-               	movq	%rbx, %r13
+               	movq	%rbx, %r14
                	movq	%rbx, %rax
-               	addq	0x18(%r12), %rax
+               	addq	0x18(%rbp), %rax
                	movdqu	(%rax), %xmm0
                	movapd	%xmm0, %xmm2
                	movl	$0x2, %esi
                	movapd	%xmm2, %xmm3
                	movq	%rbx, %rax
-               	addq	(%r12,%rsi,8), %rax
+               	addq	(%rbp,%rsi,8), %rax
                	movdqu	(%rax), %xmm0
                	movapd	%xmm0, %xmm4
                	pxor	%xmm4, %xmm3
@@ -102,29 +102,29 @@ Disassembly of section .text:
                	testl	%esi, %esi
                	jge	<addr>
                	movq	%rbx, %rdi
-               	addq	0x18(%r12), %rdi
+               	addq	0x18(%rbp), %rdi
                	movups	%xmm2, 0x40(%rsp)
                	movups	%xmm3, 0x30(%rsp)
                	callq	<addr>
                	movups	0x50(%rsp), %xmm5
                	movups	0x40(%rsp), %xmm2
                	movups	0x30(%rsp), %xmm3
-               	leal	(%r13,%rax), %ecx
-               	leaq	(%r14,%rbx), %rax
+               	leal	(%r14,%rax), %ecx
+               	leaq	(%r15,%rbx), %rax
                	movapd	%xmm3, %xmm0
                	movdqu	%xmm0, (%rax)
-               	leaq	(%r15,%rbx), %rax
+               	leaq	(%r13,%rbx), %rax
                	movapd	%xmm2, %xmm0
                	movdqu	%xmm0, (%rax)
                	movq	%xmm2, %rax
                	andl	$0xff, %eax
-               	leal	(%rcx,%rax), %r13d
+               	leal	(%rcx,%rax), %r14d
                	addq	$0x10, %rbx
                	cmpl	$0x30, %ebx
                	jl	<addr>
-               	movq	%r13, %rax
+               	movq	%r14, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r13
                	popq	%r14
                	popq	%r15

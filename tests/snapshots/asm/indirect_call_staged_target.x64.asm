@@ -80,11 +80,11 @@ Disassembly of section .text:
                	imulq	%rdx, %r8
                	leaq	0x1(%rsi), %r9
                	leaq	0x1(%rdx), %rbx
-               	leaq	0x2(%rsi), %r12
-               	leaq	0x2(%rdx), %r13
-               	leaq	0x3(%rsi), %r14
-               	leaq	0x3(%rdx), %r15
-               	leaq	0x4(%rsi), %rbp
+               	leaq	0x2(%rsi), %rbp
+               	leaq	0x2(%rdx), %r14
+               	leaq	0x3(%rsi), %r15
+               	leaq	0x3(%rdx), %r13
+               	leaq	0x4(%rsi), %r12
                	leaq	0x4(%rdx), %r10
                	movq	%r10, 0xb8(%rsp)
                	leaq	0x5(%rsi), %r10
@@ -96,11 +96,11 @@ Disassembly of section .text:
                	leaq	0x6(%rdx), %r10
                	movq	%r10, 0x98(%rsp)
                	movq	%rbx, (%rsp)
-               	movq	%r12, 0x8(%rsp)
-               	movq	%r13, 0x10(%rsp)
-               	movq	%r14, 0x18(%rsp)
-               	movq	%r15, 0x20(%rsp)
-               	movq	%rbp, 0x28(%rsp)
+               	movq	%rbp, 0x8(%rsp)
+               	movq	%r14, 0x10(%rsp)
+               	movq	%r15, 0x18(%rsp)
+               	movq	%r13, 0x20(%rsp)
+               	movq	%r12, 0x28(%rsp)
                	movq	0xb8(%rsp), %r10
                	movq	%r10, 0x30(%rsp)
                	movq	0xb0(%rsp), %r10

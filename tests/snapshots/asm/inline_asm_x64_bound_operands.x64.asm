@@ -63,17 +63,17 @@ Disassembly of section .text:
                	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%r9, %rbp
-               	movq	%r8, %r15
-               	movq	%rcx, %r14
-               	movq	%rdx, %r13
-               	movq	%rsi, %r12
+               	movq	%r9, %r12
+               	movq	%r8, %r13
+               	movq	%rcx, %r15
+               	movq	%rdx, %r14
+               	movq	%rsi, %rbp
                	movq	%rbx, %rdi
                	callq	<addr>
-               	leaq	(%rbx,%r12), %r11
-               	leaq	(%r11,%r13), %rcx
-               	leaq	(%r14,%r15), %r11
-               	leaq	(%r11,%rbp), %rdx
+               	leaq	(%rbx,%rbp), %r11
+               	leaq	(%r11,%r14), %rcx
+               	leaq	(%r15,%r13), %r11
+               	leaq	(%r11,%r12), %rdx
                	imulq	$0x64, %rcx, %rcx
                	addq	%rdx, %rcx
                	addq	%rcx, %rax

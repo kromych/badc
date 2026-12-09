@@ -5840,9 +5840,9 @@ Disassembly of section .text:
                	movq	%rax, <rip> # <addr>
                	movq	%rax, <rip> # <addr>
                	movq	%rax, <rip> # <addr>
-               	xorl	%r15d, %r15d
+               	xorl	%r12d, %r12d
                	leaq	<rip>, %rax # <addr>
-               	movl	(%rax,%r15,4), %edi
+               	movl	(%rax,%r12,4), %edi
                	vzeroupper
                	callq	<addr>
                	xorl	%ebx, %ebx
@@ -7660,9 +7660,9 @@ Disassembly of section .text:
                	jmp	<addr>
                	shrq	$0x10, %rax
                	jmp	<addr>
-               	incq	%r15
+               	incq	%r12
                	nopw	(%rax,%rax)
-               	cmpl	$0x4, %r15d
+               	cmpl	$0x4, %r12d
                	jl	<addr>
                	vzeroupper
                	xorl	%edi, %edi

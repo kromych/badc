@@ -43,7 +43,7 @@ Disassembly of section .text:
                	pushq	%rbp
                	movq	%rsp, %rbp
                	subq	$0x30, %rsp
-               	pushq	%r12
+               	pushq	%r14
                	pushq	%rbx
                	subq	$0x80, %rsp
                	andq	$-0x20, %rsp
@@ -138,29 +138,29 @@ Disassembly of section .text:
                	xorl	%ebx, %ebx
                	movups	%xmm0, -0x30(%rbp)
                	leaq	(%rsp), %rax
-               	movq	%rbx, %r12
-               	shlq	$0x4, %r12
-               	addq	%r12, %rax
+               	movq	%rbx, %r14
+               	shlq	$0x4, %r14
+               	addq	%r14, %rax
                	movss	(%rax), %xmm0
                	callq	<addr>
                	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
                	jne	<addr>
                	leaq	(%rsp), %rax
-               	addq	%r12, %rax
+               	addq	%r14, %rax
                	movss	0x4(%rax), %xmm0
                	callq	<addr>
                	cmpl	$0xffc00002, %eax       # imm = 0xFFC00002
                	jne	<addr>
                	leaq	(%rsp), %rax
-               	movq	%rbx, %r12
-               	shlq	$0x4, %r12
-               	addq	%r12, %rax
+               	movq	%rbx, %r14
+               	shlq	$0x4, %r14
+               	addq	%r14, %rax
                	movss	0x8(%rax), %xmm0
                	callq	<addr>
                	cmpl	$0x7fc00003, %eax       # imm = 0x7FC00003
                	jne	<addr>
                	leaq	(%rsp), %rax
-               	addq	%r12, %rax
+               	addq	%r14, %rax
                	movss	0xc(%rax), %xmm0
                	callq	<addr>
                	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
@@ -187,60 +187,60 @@ Disassembly of section .text:
                	vmovups	%ymm0, 0x40(%rsp)
                	xorl	%ebx, %ebx
                	leaq	(%rsp), %rax
-               	movq	%rbx, %r12
-               	shlq	$0x5, %r12
-               	addq	%r12, %rax
+               	movq	%rbx, %r14
+               	shlq	$0x5, %r14
+               	addq	%r14, %rax
                	movss	(%rax), %xmm0
                	callq	<addr>
                	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
                	jne	<addr>
                	leaq	(%rsp), %rax
-               	addq	%r12, %rax
+               	addq	%r14, %rax
                	movss	0x4(%rax), %xmm0
                	nop
                	callq	<addr>
                	cmpl	$0xffc00002, %eax       # imm = 0xFFC00002
                	jne	<addr>
                	leaq	(%rsp), %rax
-               	movq	%rbx, %r12
-               	shlq	$0x5, %r12
-               	addq	%r12, %rax
+               	movq	%rbx, %r14
+               	shlq	$0x5, %r14
+               	addq	%r14, %rax
                	movss	0x8(%rax), %xmm0
                	callq	<addr>
                	cmpl	$0x7fc00003, %eax       # imm = 0x7FC00003
                	jne	<addr>
                	leaq	(%rsp), %rax
-               	addq	%r12, %rax
+               	addq	%r14, %rax
                	movss	0xc(%rax), %xmm0
                	nop
                	callq	<addr>
                	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
                	jne	<addr>
                	leaq	(%rsp), %rax
-               	movq	%rbx, %r12
-               	shlq	$0x5, %r12
-               	addq	%r12, %rax
+               	movq	%rbx, %r14
+               	shlq	$0x5, %r14
+               	addq	%r14, %rax
                	movss	0x10(%rax), %xmm0
                	callq	<addr>
                	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
                	jne	<addr>
                	leaq	(%rsp), %rax
-               	addq	%r12, %rax
+               	addq	%r14, %rax
                	movss	0x14(%rax), %xmm0
                	nop
                	callq	<addr>
                	cmpl	$0xffc00002, %eax       # imm = 0xFFC00002
                	jne	<addr>
                	leaq	(%rsp), %rax
-               	movq	%rbx, %r12
-               	shlq	$0x5, %r12
-               	addq	%r12, %rax
+               	movq	%rbx, %r14
+               	shlq	$0x5, %r14
+               	addq	%r14, %rax
                	movss	0x18(%rax), %xmm0
                	callq	<addr>
                	cmpl	$0x7fc00003, %eax       # imm = 0x7FC00003
                	jne	<addr>
                	leaq	(%rsp), %rax
-               	addq	%r12, %rax
+               	addq	%r14, %rax
                	movss	0x1c(%rax), %xmm0
                	nop
                	callq	<addr>
@@ -350,31 +350,31 @@ Disassembly of section .text:
                	movl	$0xe, %eax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%r14
                	leave
                	retq
                	xorl	%eax, %eax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%r14
                	leave
                	retq
                	vzeroupper
                	addl	$0xa, %eax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%r14
                	leave
                	retq
                	leal	0x7(%rbx), %eax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%r14
                	leave
                	retq
                	leal	0x1(%rbx), %eax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%r14
                	leave
                	retq

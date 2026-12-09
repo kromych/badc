@@ -94,7 +94,7 @@ fn ent_pc=21 n_params=2 variadic=false locals=1
 ; --- SSA dump (ok=true) ent_pc=23 ---
 ; name=main
 fn ent_pc=23 n_params=0 variadic=false locals=15
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(61)                                          -> -
@@ -144,14 +144,14 @@ fn ent_pc=23 n_params=0 variadic=false locals=15
     v10  BinopI { op=shl, lhs=v5, rhs_imm=2 }             -> -
     v11  Binop { op=add, lhs=v8, rhs=v10 }                -> -
     v12  LoadIndexed { base=v8, index=v5, scale=4, kind=I32 } -> x7
-    v13  CallExt { binding_idx=1, args=[v12], fp_arg_mask=0x0 } -> x12
+    v13  CallExt { binding_idx=1, args=[v12], fp_arg_mask=0x0 } -> x5
     v14  Imm(0)                                           -> -
     v15  ImmData(115)                                     -> -
     v16  ImmData(784)                                     -> x0
     v17  Extend { value=v5, kind=I32 }                    -> -
     v18  BinopI { op=shl, lhs=v5, rhs_imm=3 }             -> -
     v19  Binop { op=add, lhs=v16, rhs=v18 }               -> -
-    v20  LoadIndexed { base=v16, index=v5, scale=8, kind=I64 } -> x13
+    v20  LoadIndexed { base=v16, index=v5, scale=8, kind=I64 } -> x14
     v21  Extend { value=v13, kind=I32 }                   -> -
     v22  CallExt { binding_idx=0, args=[], fp_arg_mask=0x0 } -> x0
     v23  ImmData(64)                                      -> x1
@@ -4322,7 +4322,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -4335,10 +4335,10 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
     v16  ImmData(16)                                      -> -
     v17  Imm(0)                                           -> -

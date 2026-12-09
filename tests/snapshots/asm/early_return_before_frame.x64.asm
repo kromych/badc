@@ -29,33 +29,33 @@ Disassembly of section .text:
                	cmpl	$0x2, %edi
                	jl	<addr>
                	pushq	%rax
+               	pushq	%r15
                	pushq	%r14
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
-               	movslq	%edi, %r13
-               	xorl	%r14d, %r14d
-               	leaq	-0x1(%r13), %rbx
-               	xorl	%r12d, %r12d
-               	nop
+               	movslq	%edi, %r14
+               	xorl	%r15d, %r15d
+               	leaq	-0x1(%r14), %rbx
+               	xorl	%ebp, %ebp
+               	nopl	(%rax)
                	cmpl	$0x2, %ebx
                	jl	<addr>
                	leal	-0x1(%rbx), %edi
                	callq	<addr>
                	subq	$0x2, %rbx
-               	addq	%rax, %r12
+               	addq	%rax, %rbp
                	cmpl	$0x2, %ebx
                	jge	<addr>
-               	leaq	(%r12,%rbx), %rax
-               	subq	$0x2, %r13
-               	addq	%rax, %r14
-               	cmpl	$0x2, %r13d
+               	leaq	(%rbp,%rbx), %rax
+               	subq	$0x2, %r14
+               	addq	%rax, %r15
+               	cmpl	$0x2, %r14d
                	jge	<addr>
-               	leaq	(%r14,%r13), %rax
+               	leaq	(%r15,%r14), %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
                	popq	%r14
+               	popq	%r15
                	popq	%r11
                	retq
                	movslq	%edi, %rax
@@ -64,84 +64,83 @@ Disassembly of section .text:
 <qs>:
                	cmpl	%edx, %esi
                	jge	<addr>
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %r12
-               	movq	%rdx, %r13
-               	leal	(%rsi,%r13), %eax
+               	movq	%rdi, %rbp
+               	movq	%rdx, %r14
+               	leal	(%rsi,%r14), %eax
                	movslq	%eax, %rax
                	movq	%rax, %rcx
                	shrq	$0x3f, %rcx
                	addq	%rcx, %rax
                	sarq	%rax
-               	movq	(%r12,%rax,8), %rax
-               	movq	%r13, %rdx
+               	movq	(%rbp,%rax,8), %rax
+               	movq	%r14, %rdx
                	movq	%rsi, %rbx
                	cmpl	%edx, %ebx
                	jg	<addr>
                	movslq	%ebx, %rcx
                	nopl	(%rax)
-               	cmpq	%rax, (%r12,%rcx,8)
+               	cmpq	%rax, (%rbp,%rcx,8)
                	jge	<addr>
                	incl	%ebx
                	movslq	%ebx, %rcx
-               	cmpq	%rax, (%r12,%rcx,8)
+               	cmpq	%rax, (%rbp,%rcx,8)
                	jl	<addr>
                	movslq	%edx, %rdi
-               	movq	(%r12,%rdi,8), %r8
+               	movq	(%rbp,%rdi,8), %r8
                	nopl	(%rax,%rax)
                	cmpq	%rax, %r8
                	jle	<addr>
                	decl	%edx
                	movslq	%edx, %rdi
-               	movq	(%r12,%rdi,8), %r8
+               	movq	(%rbp,%rdi,8), %r8
                	cmpq	%rax, %r8
                	jg	<addr>
                	cmpl	%edx, %ebx
                	jg	<addr>
-               	movq	(%r12,%rcx,8), %r9
-               	movq	%r8, (%r12,%rcx,8)
-               	movq	%r9, (%r12,%rdi,8)
+               	movq	(%rbp,%rcx,8), %r9
+               	movq	%r8, (%rbp,%rcx,8)
+               	movq	%r9, (%rbp,%rdi,8)
                	incl	%ebx
                	decl	%edx
                	cmpl	%edx, %ebx
                	jle	<addr>
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	callq	<addr>
                	movq	%rbx, %rsi
-               	cmpl	%r13d, %esi
+               	nopw	(%rax,%rax)
+               	cmpl	%r14d, %esi
                	jl	<addr>
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	retq
                	retq
 
 <tree_sum>:
                	testq	%rdi, %rdi
                	je	<addr>
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	xorl	%r12d, %r12d
-               	movq	0x10(%rbx), %r13
+               	xorl	%ebp, %ebp
+               	movq	0x10(%rbx), %r14
                	movq	(%rbx), %rdi
-               	nopl	(%rax,%rax)
                	callq	<addr>
-               	addq	%r13, %rax
+               	addq	%r14, %rax
                	movq	0x8(%rbx), %rbx
-               	addq	%rax, %r12
+               	addq	%rax, %rbp
                	testq	%rbx, %rbx
                	jne	<addr>
-               	movq	%r12, %rax
+               	movq	%rbp, %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	retq
                	xorl	%eax, %eax
-               	nop
                	retq
 
 <narrow>:

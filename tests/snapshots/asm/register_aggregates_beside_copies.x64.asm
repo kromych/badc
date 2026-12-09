@@ -77,29 +77,29 @@ Disassembly of section .text:
                	movups	%xmm14, (%rbx)
                	movq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
+               	movq	<rip>, %rdi # <addr>
+               	callq	<addr>
+               	movq	%rax, %r14
+               	shrq	$0x20, %r14
+               	movl	%eax, %r15d
+               	andl	$0xff, %r15d
                	movq	<rip>, %rdi # <addr>
                	callq	<addr>
                	movq	%rax, %r13
-               	shrq	$0x20, %r13
-               	movl	%eax, %r14d
-               	andl	$0xff, %r14d
-               	movq	<rip>, %rdi # <addr>
-               	callq	<addr>
-               	movq	%rax, %r15
-               	movq	%rdx, %rbp
+               	movq	%rdx, %r12
                	movq	<rip>, %rdi # <addr>
                	callq	<addr>
                	movq	%rax, %rcx
                	shrq	$0x18, %rcx
                	andl	$0xff, %eax
                	andl	$0xff, %ecx
-               	movsbq	%r14b, %rdx
-               	addq	%r12, %rdx
-               	movslq	%r13d, %rsi
+               	movsbq	%r15b, %rdx
+               	addq	%rbp, %rdx
+               	movslq	%r14d, %rsi
                	addq	%rsi, %rdx
-               	leaq	(%rdx,%r15), %rsi
-               	subq	%rbp, %rsi
+               	leaq	(%rdx,%r13), %rsi
+               	subq	%r12, %rsi
                	movsbq	%al, %rax
                	addq	%rsi, %rax
                	movsbq	%cl, %rcx

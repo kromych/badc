@@ -96,16 +96,16 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=main
 fn ent_pc=3 n_params=0 variadic=false locals=4
-  spill_count=0 gpr_used=[3, 12] fp_used=[]
+  spill_count=0 gpr_used=[3, 5] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(0)                                           -> -
     v2   Imm(2)                                           -> -
-    v3   CallExt { binding_idx=0, args=[v1, v2], fp_arg_mask=0x0 } -> x12
+    v3   CallExt { binding_idx=0, args=[v1, v2], fp_arg_mask=0x0 } -> x5
     v4   ImmData(1)                                       -> -
     v5   CallExt { binding_idx=1, args=[v3, v4], fp_arg_mask=0x0 } -> x3
     v6   ImmData(16)                                      -> -
-    v7   CallExt { binding_idx=1, args=[v3, v6], fp_arg_mask=0x0 } -> x12
+    v7   CallExt { binding_idx=1, args=[v3, v6], fp_arg_mask=0x0 } -> x5
     v8   BinopI { op=eq, lhs=v5, rhs_imm=0 }              -> -
     terminator Bz { cond=v5, target=b2, fall=b1 }
   block 1  start_pc=0
@@ -324,7 +324,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -337,10 +337,10 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
     v16  ImmData(16)                                      -> -
     v17  Imm(0)                                           -> -

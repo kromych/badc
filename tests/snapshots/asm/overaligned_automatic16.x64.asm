@@ -123,8 +123,8 @@ Disassembly of section .text:
 
 <walk>:
                	subq	$0x80, %rsp
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	movslq	%edi, %rbx
                	leaq	0x30(%rsp), %rcx
@@ -139,43 +139,43 @@ Disassembly of section .text:
                	movq	%rbx, %rdi
                	callq	<addr>
                	movq	%rbx, %rdi
-               	nop
+               	nopl	(%rax)
                	callq	<addr>
                	testl	%ebx, %ebx
                	jle	<addr>
-               	leaq	-0x1(%rbx), %r12
+               	leaq	-0x1(%rbx), %rbp
                	leaq	0x48(%rsp), %rcx
-               	imulq	$0x55555556, %r12, %rax # imm = 0x55555556
+               	imulq	$0x55555556, %rbp, %rax # imm = 0x55555556
                	shrq	$0x20, %rax
                	leaq	(%rax,%rax,2), %rdx
-               	movq	%r12, %rax
+               	movq	%rbp, %rax
                	subq	%rdx, %rax
                	shlq	$0x3, %rax
                	addq	%rcx, %rax
-               	movq	%r12, (%rax)
-               	movq	%r12, %rdi
+               	movq	%rbp, (%rax)
+               	movq	%rbp, %rdi
                	callq	<addr>
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	callq	<addr>
-               	testl	%r12d, %r12d
+               	testl	%ebp, %ebp
                	jle	<addr>
-               	leaq	-0x1(%r12), %r13
+               	leaq	-0x1(%rbp), %r14
                	leaq	0x60(%rsp), %rcx
-               	imulq	$0x55555556, %r13, %rax # imm = 0x55555556
+               	imulq	$0x55555556, %r14, %rax # imm = 0x55555556
                	shrq	$0x20, %rax
                	leaq	(%rax,%rax,2), %rdx
-               	movq	%r13, %rax
+               	movq	%r14, %rax
                	subq	%rdx, %rax
                	shlq	$0x3, %rax
                	addq	%rcx, %rax
-               	movq	%r13, (%rax)
-               	movq	%r13, %rdi
+               	movq	%r14, (%rax)
+               	movq	%r14, %rdi
                	callq	<addr>
-               	movq	%r13, %rdi
+               	movq	%r14, %rdi
                	callq	<addr>
-               	testl	%r13d, %r13d
+               	testl	%r14d, %r14d
                	jle	<addr>
-               	leaq	-0x1(%r13), %rcx
+               	leaq	-0x1(%r14), %rcx
                	leaq	0x78(%rsp), %rdx
                	imulq	$0x55555556, %rcx, %rax # imm = 0x55555556
                	shrq	$0x20, %rax
@@ -187,6 +187,7 @@ Disassembly of section .text:
                	movq	%rcx, (%rax)
                	movq	%rcx, 0x28(%rsp)
                	movq	%rcx, %rdi
+               	nop
                	callq	<addr>
                	movq	0x28(%rsp), %rcx
                	movq	%rcx, 0x28(%rsp)
@@ -209,19 +210,19 @@ Disassembly of section .text:
                	leaq	(%rdx,%rcx), %rax
                	movq	(%rax), %rax
                	leaq	0x60(%rsp), %rcx
-               	imulq	$0x55555556, %r13, %rax # imm = 0x55555556
+               	imulq	$0x55555556, %r14, %rax # imm = 0x55555556
                	shrq	$0x20, %rax
                	leaq	(%rax,%rax,2), %rdx
-               	movq	%r13, %rax
+               	movq	%r14, %rax
                	subq	%rdx, %rax
                	shlq	$0x3, %rax
                	addq	%rcx, %rax
                	movq	(%rax), %rax
                	leaq	0x48(%rsp), %rcx
-               	imulq	$0x55555556, %r12, %rax # imm = 0x55555556
+               	imulq	$0x55555556, %rbp, %rax # imm = 0x55555556
                	shrq	$0x20, %rax
                	leaq	(%rax,%rax,2), %rdx
-               	movq	%r12, %rax
+               	movq	%rbp, %rax
                	subq	%rdx, %rax
                	shlq	$0x3, %rax
                	addq	%rcx, %rax
@@ -236,8 +237,8 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	movq	(%rax), %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	addq	$0x80, %rsp
                	retq
 

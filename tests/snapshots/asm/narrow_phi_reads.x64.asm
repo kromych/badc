@@ -44,24 +44,24 @@ Disassembly of section .text:
 <loop_masked>:
                	testl	%edi, %edi
                	jle	<addr>
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %r13
+               	movq	%rdi, %r14
                	xorl	%ebx, %ebx
-               	movq	%rbx, %r12
+               	movq	%rbx, %rbp
                	movq	%rbx, %rdi
                	callq	<addr>
-               	addl	%eax, %r12d
-               	andl	$0xff, %r12d
+               	addl	%eax, %ebp
+               	andl	$0xff, %ebp
                	incl	%ebx
-               	cmpl	%r13d, %ebx
+               	cmpl	%r14d, %ebx
                	jl	<addr>
-               	xorl	$0x2a, %r12d
-               	movq	%r12, %rax
+               	xorl	$0x2a, %ebp
+               	movq	%rbp, %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	retq
                	movl	$0x2a, %eax
                	retq

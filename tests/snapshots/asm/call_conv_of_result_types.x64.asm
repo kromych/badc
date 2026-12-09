@@ -53,20 +53,20 @@ Disassembly of section .text:
 
 <block_prototypes>:
                	subq	$0x10, %rsp
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	subq	$0x20, %rsp
                	movq	%rdi, %rbx
-               	movq	%rsi, %r12
+               	movq	%rsi, %rbp
                	movl	$0x7, %edi
                	callq	<addr>
                	testq	%rax, %rax
                	je	<addr>
                	movq	%rbx, %rcx
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	callq	*%rax
-               	imulq	$0x64, %rax, %r13
+               	imulq	$0x64, %rax, %r14
                	movl	$0x8, %edi
                	callq	<addr>
                	testq	%rax, %rax
@@ -74,13 +74,13 @@ Disassembly of section .text:
                	movl	$0x8, %edi
                	callq	<addr>
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	callq	*%rax
-               	addq	%r13, %rax
+               	addq	%r14, %rax
                	addq	$0x20, %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	addq	$0x10, %rsp
                	retq
                	movq	$-0x1, %rax
@@ -90,97 +90,97 @@ Disassembly of section .text:
 
 <block_pointers>:
                	subq	$0x10, %rsp
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	subq	$0x20, %rsp
                	movq	%rdi, %rbx
-               	movq	%rsi, %r12
+               	movq	%rsi, %rbp
                	movl	$0x7, %edi
                	callq	<addr>
                	movq	%rbx, %rcx
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	callq	*%rax
-               	imulq	$0x2710, %rax, %r13     # imm = 0x2710
+               	imulq	$0x2710, %rax, %r14     # imm = 0x2710
                	movl	$0x8, %edi
                	callq	<addr>
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	callq	*%rax
                	imulq	$0x64, %rax, %rax
-               	addq	%rax, %r13
+               	addq	%rax, %r14
                	movl	$0x7, %edi
                	callq	<addr>
                	movq	%rbx, %rcx
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	callq	*%rax
-               	addq	%r13, %rax
+               	addq	%r14, %rax
                	subq	$0x17, %rax
                	addq	$0x20, %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	addq	$0x10, %rsp
                	retq
 
 <nested_declarator>:
                	subq	$0x10, %rsp
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	subq	$0x20, %rsp
                	movq	%rdi, %rbx
-               	movq	%rsi, %r12
+               	movq	%rsi, %rbp
                	movl	$0x7, %edi
                	callq	<addr>
                	movq	%rbx, %rcx
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	callq	*%rax
-               	imulq	$0x64, %rax, %r13
+               	imulq	$0x64, %rax, %r14
                	movl	$0x8, %edi
                	callq	<addr>
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	callq	*%rax
-               	addq	%r13, %rax
+               	addq	%r14, %rax
                	addq	$0x20, %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	addq	$0x10, %rsp
                	retq
 
 <file_scope>:
                	subq	$0x10, %rsp
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	subq	$0x20, %rsp
                	movq	%rdi, %rbx
-               	movq	%rsi, %r12
+               	movq	%rsi, %rbp
                	movl	$0x7, %edi
                	callq	*<rip> # <addr>
                	movq	%rbx, %rcx
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	callq	*%rax
-               	imulq	$0x2710, %rax, %r13     # imm = 0x2710
+               	imulq	$0x2710, %rax, %r14     # imm = 0x2710
                	movl	$0x7, %edi
                	callq	<addr>
                	movq	%rbx, %rcx
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	callq	*%rax
                	imulq	$0x64, %rax, %rax
-               	addq	%rax, %r13
+               	addq	%rax, %r14
                	movl	$0x8, %edi
                	callq	<addr>
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	callq	*%rax
-               	addq	%r13, %rax
+               	addq	%r14, %rax
                	addq	$0x20, %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	addq	$0x10, %rsp
                	retq
 

@@ -202,20 +202,20 @@ Disassembly of section .text:
 <copy_across_setjmp>:
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	pushq	%r12
+               	pushq	%r14
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%rsi, %r12
+               	movq	%rsi, %r14
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movq	%r12, (%rbx)
+               	movq	%r14, (%rbx)
                	movq	$0x5, 0x8(%rbx)
-               	leaq	0x5(%r12), %rax
+               	leaq	0x5(%r14), %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%r14
                	popq	%rbp
                	retq
                	callq	<addr>

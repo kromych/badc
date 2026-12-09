@@ -1264,6 +1264,25 @@ pub fn main() void {
 }
 
 #[test]
+fn inline_calls_keep_comptime_known_arguments_comptime_known() {
+    run_zig_both(
+        r#"
+inline fn twice(args: anytype) u32 {
+    return comptime blk: {
+        break :blk args[0] * 2;
+    };
+}
+pub fn main() u8 {
+    comptime var n = 0;
+    inline for (.{ 1, 2, 3 }) |v| n += v;
+    return @intCast(twice(.{n}) + twice(.{@as(u32, 15)}));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn comparisons_with_out_of_range_constants_fold() {
     run_zig_both(
         r#"

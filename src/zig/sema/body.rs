@@ -3249,6 +3249,17 @@ impl<'a> FnAnalyzer<'a> {
                 ct_env.insert(pname, coerced.clone());
                 arg_specs.push((coerced.ty, Some(coerced)));
             } else {
+                if proto.is_inline
+                    && let Some(cv) = self.try_eval_comptime(ae, p_expected)
+                {
+                    let coerced = match p_expected {
+                        Some(et) => self.sema.coerce_comptime(self.file, span, cv, et),
+                        None => cv,
+                    };
+                    ct_env.insert(pname, coerced.clone());
+                    arg_specs.push((coerced.ty, Some(coerced)));
+                    continue;
+                }
                 // Check if `anytype` parameter receives a comptime-only value (e.g. a `type` or tuple with comptime fields).
                 if matches!(p.ty, ParamType::Anytype)
                     && let Some(cv) = self.try_eval_comptime(ae, None)

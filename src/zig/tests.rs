@@ -1434,6 +1434,22 @@ pub fn main() u8 {
 }
 
 #[test]
+fn overlapping_array_assignment_reads_the_source_first() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: [3]u8 = .{ 1, 2, 3 };
+    a[1..3].* = a[0..2].*;
+    var b: [3]u8 = .{ 1, 2, 3 };
+    b[0..2].* = b[1..3].*;
+    return a[0] * 100 + a[1] * 10 + a[2] + b[0] + b[1] + b[2];
+}
+"#,
+        120,
+    );
+}
+
+#[test]
 fn tuple_literals_hold_comptime_known_elements_as_comptime_fields() {
     run_zig_both(
         r#"

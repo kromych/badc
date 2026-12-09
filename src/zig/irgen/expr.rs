@@ -451,6 +451,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if self.terminated {
                     return;
                 }
+                // The value read through a pointer may overlap the destination,
+                // which a memory copy does not allow: it is read whole first.
+                let rv = match rv {
+                    IrVal::Addr(src) if reads_through_pointer(rhs) => {
+                        let tmp = self.alloc_temp_addr(ty);
+                        self.copy_val_to_addr(IrVal::Addr(src), tmp, ty);
+                        IrVal::Addr(tmp)
+                    }
+                    other => other,
+                };
                 let dst = self.lower_lvalue(lhs);
                 if self.terminated {
                     return;
@@ -3798,4 +3808,15 @@ fn parse_zig_asm_clobbers(target: crate::c5::Target, clobbers: &[String]) -> (u3
         }
     }
     (clobber_regs, clobber_fp_regs, clobber_memory)
+}
+
+/// Whether `e` reads memory through a pointer, which may alias any destination.
+fn reads_through_pointer(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::Deref(_) => true,
+        HirExprKind::Field { base, .. } | HirExprKind::Index { base, .. } => {
+            reads_through_pointer(base)
+        }
+        _ => false,
+    }
 }

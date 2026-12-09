@@ -35,7 +35,6 @@ struct ControlTarget {
     break_bb: BlockId,
     continue_bb: Option<BlockId>,
     result_slot: Option<(i64, TypeId)>,
-    continue_slot: Option<(i64, TypeId)>,
 }
 
 struct FnIrGen<'a, 'b> {
@@ -339,7 +338,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     break_bb: ebb,
                     continue_bb: None,
                     result_slot: res_slot,
-                    continue_slot: None,
                 },
             );
         }
@@ -1143,23 +1141,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 IrVal::Void
             }
-            HirExprKind::Continue { label, value } => {
-                let target_info = self
-                    .targets
-                    .get(label)
-                    .map(|t| (t.continue_bb, t.continue_slot));
-                if let Some((Some(cbb), cslot)) = target_info {
-                    if let (Some(ve), Some((slot, cty))) = (value, cslot) {
-                        let v = self.lower_expr(ve);
-                        if !self.terminated {
-                            let dst = self.b.local_addr(slot);
-                            self.copy_val_to_addr(v, dst, cty);
-                        }
-                    }
-                    if !self.terminated {
-                        self.b.jmp(cbb);
-                        self.terminated = true;
-                    }
+            HirExprKind::Continue { label } => {
+                if let Some(cbb) = self.targets.get(label).and_then(|t| t.continue_bb) {
+                    self.b.jmp(cbb);
+                    self.terminated = true;
                 }
                 IrVal::Void
             }
@@ -3302,7 +3287,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 break_bb: bb_exit,
                 continue_bb: Some(bb_cont),
                 result_slot: res_slot,
-                continue_slot: None,
             },
         );
 
@@ -3363,16 +3347,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         else_expr: Option<&HirExpr>,
         ty: TypeId,
     ) -> IrVal {
-        let cv = self.lower_expr(cond);
-        if self.terminated {
-            return IrVal::Void;
-        }
         let disc_ty = cond.ty;
-        let disc_slot = self.b.alloc_synthetic_local();
-        let dv = self.as_scalar(cv, disc_ty);
-        self.b
-            .store_local(disc_slot, dv, store_kind_for(self.types(), disc_ty));
-
         let bb_dispatch = self.b.new_block();
         let bb_exit = self.b.new_block();
         let res_slot = if !self.types().is_zero_sized(ty) {
@@ -3388,16 +3363,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     break_bb: bb_exit,
                     continue_bb: Some(bb_dispatch),
                     result_slot: res_slot,
-                    continue_slot: Some((disc_slot, disc_ty)),
                 },
             );
         }
 
+        // The operand is read at each dispatch: a labeled switch's
+        // `continue` stores the next operand where `cond` reads it.
         self.b.jmp(bb_dispatch);
         self.b.switch_to(bb_dispatch);
-        let disc = self
-            .b
-            .load_local(disc_slot, load_kind_for(self.types(), disc_ty));
+        let cv = self.lower_expr(cond);
+        if self.terminated {
+            if let Some(lid) = label {
+                self.targets.remove(&lid);
+            }
+            return IrVal::Void;
+        }
+        let disc = self.as_scalar(cv, disc_ty);
         let signed = self.types().int_info(disc_ty).is_some_and(|(s, _)| s);
 
         let mut case_bbs = Vec::with_capacity(cases.len());

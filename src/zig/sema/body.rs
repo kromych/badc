@@ -3281,13 +3281,8 @@ impl<'a> FnAnalyzer<'a> {
         if let ExprKind::EnumLiteral(mname) = &ce.kind
             && let Some(tt) = target_ty
             && let Some(tcid) = self.sema.types.container_id_of(tt)
-            && let Some(
-                DeclBinding::FnTemplate(key)
-                | DeclBinding::Comptime(TypedComptime {
-                    val: ComptimeVal::FnTemplate(key),
-                    ..
-                }),
-            ) = self.sema.resolve_container_decl(tcid, mname, span)
+            && let Some(key) = (self.sema.resolve_container_decl(tcid, mname, span))
+                .and_then(|b| b.fn_template().cloned())
         {
             return self.call_fn_template(&key, None, arg_exprs, target_ty, span);
         }
@@ -3327,13 +3322,8 @@ impl<'a> FnAnalyzer<'a> {
                 _ => recv_hir.ty,
             };
             if let Some(tcid) = self.sema.types.container_id_of(recv_struct_ty)
-                && let Some(
-                    DeclBinding::FnTemplate(key)
-                    | DeclBinding::Comptime(TypedComptime {
-                        val: ComptimeVal::FnTemplate(key),
-                        ..
-                    }),
-                ) = self.sema.resolve_container_decl(tcid, &name, span)
+                && let Some(key) = (self.sema.resolve_container_decl(tcid, &name, span))
+                    .and_then(|b| b.fn_template().cloned())
             {
                 return self.call_fn_template(
                     &key,

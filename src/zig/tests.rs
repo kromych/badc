@@ -1605,3 +1605,38 @@ fn comptime_conditions_that_are_not_known_are_errors() {
         );
     }
 }
+
+#[test]
+fn comptime_method_calls_reach_functions_through_constant_declarations() {
+    run_zig_both(
+        r#"
+const m = @This();
+pub fn P(comptime T: type) type {
+    return struct {
+        parse: *const fn (u8) T,
+        pub const twice = m.twice;
+        pub const plus = m.plus;
+    };
+}
+fn id(x: u8) u8 {
+    return x;
+}
+pub const base: P(u8) = .{ .parse = id };
+pub fn twice(comptime parser: anytype) P(u16) {
+    return .{ .parse = struct {
+        fn parse(x: u8) u16 {
+            return @as(u16, parser.parse(x)) * 2;
+        }
+    }.parse };
+}
+pub fn plus(comptime parser: anytype, comptime n: u8) u8 {
+    return parser.parse(n) + 1;
+}
+pub fn main() u8 {
+    const p = comptime base.twice();
+    return @intCast(p.parse(20) + comptime base.plus(1));
+}
+"#,
+        42,
+    );
+}

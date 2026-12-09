@@ -2250,8 +2250,9 @@ impl Sema {
         if let ExprKind::EnumLiteral(ref mname) = ce.kind
             && let Some(tt) = target_ty
             && let Some(tcid) = self.types.container_id_of(tt)
-            && let Some(DeclBinding::FnTemplate(key)) =
-                self.resolve_container_decl(tcid, mname, span)
+            && let Some(key) = self
+                .resolve_container_decl(tcid, mname, span)
+                .and_then(|b| b.fn_template().cloned())
         {
             let mut vals = Vec::with_capacity(arg_exprs.len());
             for &ae in arg_exprs {
@@ -2277,8 +2278,9 @@ impl Sema {
                     None => return EvalFlow::Err,
                 };
                 if let Some(tcid) = self.types.container_id_of(target_t)
-                    && let Some(DeclBinding::FnTemplate(key)) =
-                        self.resolve_container_decl(tcid, &name, span)
+                    && let Some(key) = self
+                        .resolve_container_decl(tcid, &name, span)
+                        .and_then(|b| b.fn_template().cloned())
                 {
                     let mut vals = Vec::with_capacity(arg_exprs.len());
                     for &ae in arg_exprs {
@@ -2299,8 +2301,9 @@ impl Sema {
                     _ => base_val.ty,
                 };
                 if let Some(tcid) = self.types.container_id_of(recv_struct_ty)
-                    && let Some(DeclBinding::FnTemplate(key)) =
-                        self.resolve_container_decl(tcid, &name, span)
+                    && let Some(key) = self
+                        .resolve_container_decl(tcid, &name, span)
+                        .and_then(|b| b.fn_template().cloned())
                 {
                     // Determine if first param expects pointer to self.
                     let needs_ptr = self.first_param_is_ptr(&key);
@@ -2369,6 +2372,18 @@ impl Sema {
         match callee_val.val {
             ComptimeVal::FnTemplate(key) => {
                 match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
+                    Some(v) => EvalFlow::Value(v),
+                    None => EvalFlow::Err,
+                }
+            }
+            ComptimeVal::FnConcrete(fid) | ComptimeVal::Ptr(ComptimePtr::Fn(fid))
+                if let Some((key, bound)) = self.fn_origins.get(&fid).cloned() =>
+            {
+                let mut runtime = vals.into_iter();
+                let args: Vec<_> = (bound.into_iter())
+                    .map_while(|b| b.or_else(|| runtime.next()))
+                    .collect();
+                match self.call_comptime_fn(&key, &args, CallSite::at(file, span)) {
                     Some(v) => EvalFlow::Value(v),
                     None => EvalFlow::Err,
                 }

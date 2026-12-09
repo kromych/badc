@@ -116,6 +116,21 @@ pub enum DeclBinding {
     },
 }
 
+impl DeclBinding {
+    /// The function a declaration names: a function declaration, or a
+    /// constant whose value is a function (`pub const f = other.f;`).
+    pub fn fn_template(&self) -> Option<&FnTemplateKey> {
+        match self {
+            DeclBinding::FnTemplate(key)
+            | DeclBinding::Comptime(TypedComptime {
+                val: ComptimeVal::FnTemplate(key),
+                ..
+            }) => Some(key),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ContainerData {
     pub id: ContainerId,
@@ -150,6 +165,10 @@ pub struct Sema {
     pub file_containers: BTreeMap<FileId, ContainerId>,
     pub container_memo: BTreeMap<ContainerMemoKey, TypeId>,
     pub fn_memo: BTreeMap<FnMemoKey, FnId>,
+    /// The template each instance came from, with the value of each of its
+    /// comptime parameters, so a comptime call through a function pointer
+    /// evaluates the template.
+    pub fn_origins: BTreeMap<FnId, (FnTemplateKey, Vec<Option<TypedComptime>>)>,
     pub comptime_fn_memo: BTreeMap<(FnTemplateKey, Vec<(TypeId, ComptimeKey)>), TypedComptime>,
     pub fn_pending_bodies: Vec<PendingFnBody>,
     pub heap: ComptimeHeap,
@@ -215,6 +234,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         file_containers: BTreeMap::new(),
         container_memo: BTreeMap::new(),
         fn_memo: BTreeMap::new(),
+        fn_origins: BTreeMap::new(),
         comptime_fn_memo: BTreeMap::new(),
         fn_pending_bodies: Vec::new(),
         heap: ComptimeHeap::default(),
@@ -1271,6 +1291,15 @@ impl Sema {
         };
 
         self.fn_memo.insert(memo_key, fn_id);
+        let bound = (proto.params.iter().enumerate())
+            .map(|(i, p)| {
+                let pname = p.name.clone().unwrap_or_else(|| format!("__p{i}"));
+                env.get(&pname)
+                    .filter(|cv| !matches!(cv.val, ComptimeVal::RuntimeValue))
+                    .cloned()
+            })
+            .collect();
+        self.fn_origins.insert(fn_id, (key.clone(), bound));
         self.hir_fns.push(HirFn {
             id: fn_id,
             name: raw_name,

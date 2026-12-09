@@ -599,7 +599,7 @@ impl Sema {
                     ComptimeVal::Float(libm::fma(a, b, c)),
                 ))
             }
-            "divExact" | "divTrunc" | "divFloor" | "mod" | "rem" => {
+            "divExact" | "divTrunc" | "divFloor" | "divCeil" | "mod" | "rem" => {
                 let a = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
                 let b = self.arg_val(file, cid, frame, *args.get(1)?, Some(a.ty))?;
                 let pty = self.peer_type(a.ty, b.ty);
@@ -608,18 +608,25 @@ impl Sema {
                         self.err(file, span, "division by zero at comptime");
                         return None;
                     }
+                    let q = x.wrapping_div(y);
+                    let r = x.wrapping_rem(y);
+                    if name == "divExact" && r != 0 {
+                        self.err(file, span, "exact division produced remainder");
+                        return None;
+                    }
                     let r = match name {
-                        "divExact" | "divTrunc" => x.wrapping_div(y),
-                        "divFloor" => x.div_euclid(y),
-                        "mod" => x.rem_euclid(y),
-                        "rem" => x.wrapping_rem(y),
-                        _ => 0,
+                        "divExact" | "divTrunc" => q,
+                        "divFloor" => q - i128::from(r != 0 && (r < 0) != (y < 0)),
+                        "divCeil" => q + i128::from(r != 0 && (r < 0) == (y < 0)),
+                        "mod" if r != 0 && (r < 0) != (y < 0) => r + y,
+                        _ => r,
                     };
                     return Some(TypedComptime::new(pty, ComptimeVal::Int(r)));
                 }
                 if let (Some(x), Some(y)) = (a.val.as_float(), b.val.as_float()) {
                     let r = match name {
                         "divFloor" => libm::floor(x / y),
+                        "divCeil" => libm::ceil(x / y),
                         "divTrunc" | "divExact" => libm::trunc(x / y),
                         "rem" => libm::fmod(x, y),
                         "mod" => {

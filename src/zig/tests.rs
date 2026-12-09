@@ -1022,6 +1022,40 @@ pub fn main() u8 {
 }
 
 #[test]
+fn div_floor_and_div_ceil_round_toward_their_infinities() {
+    run_zig_opt_verified(
+        r#"
+comptime {
+    if (@divFloor(7, -2) != -4) @compileError("floor 7 -2");
+    if (@divFloor(-7, -2) != 3) @compileError("floor -7 -2");
+    if (@divCeil(7, 2) != 4) @compileError("ceil 7 2");
+    if (@divCeil(-7, 2) != -3) @compileError("ceil -7 2");
+    if (@divCeil(7, -2) != -3) @compileError("ceil 7 -2");
+    if (@divCeil(-7, -2) != 4) @compileError("ceil -7 -2");
+    if (@divCeil(6, 3) != 2) @compileError("ceil exact");
+}
+pub fn main() u8 {
+    var a: i32 = -7;
+    var b: i32 = 2;
+    var u: u32 = 7;
+    var v: u32 = 2;
+    var w: i128 = -7;
+    var x: i128 = -2;
+    var y: u128 = 9;
+    var z: u128 = 4;
+    var f: f64 = 7.5;
+    _ = .{ &a, &b, &u, &v, &w, &x, &y, &z, &f };
+    const s: i64 = @as(i64, @divCeil(a, b)) + @as(i64, @divCeil(u, v)) +
+        @as(i64, @intCast(@divCeil(w, x))) + @as(i64, @intCast(@divCeil(y, z))) +
+        @as(i64, @divFloor(a, b));
+    return @intCast(s + 40 + @as(i64, @intFromFloat(@divCeil(f, 2.0))));
+}
+"#,
+        48,
+    );
+}
+
+#[test]
 fn union_fields_take_explicit_tag_values() {
     run_zig_opt_verified(
         r#"

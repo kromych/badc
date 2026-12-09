@@ -2514,6 +2514,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     | HirBuiltinOp::DivTrunc
                     | HirBuiltinOp::Rem
                     | HirBuiltinOp::DivFloor
+                    | HirBuiltinOp::DivCeil
                     | HirBuiltinOp::Mod
                     | HirBuiltinOp::Abs
                     | HirBuiltinOp::Min
@@ -2553,6 +2554,27 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let z = self.b.imm(0);
                         sub_i128(&mut self.b, q, (adj, z))
                     }
+                }
+                HirBuiltinOp::DivCeil => {
+                    let b = self.lower_i128_arg(&args[1]);
+                    let (q, r) = if signed {
+                        let q = sdivmod_i128(&mut self.b, a, b, false);
+                        (q, sdivmod_i128(&mut self.b, a, b, true))
+                    } else {
+                        let q = udivmod_i128(&mut self.b, a, b, false);
+                        (q, udivmod_i128(&mut self.b, a, b, true))
+                    };
+                    let r_or = self.b.binop(BinOp::Or, r.0, r.1);
+                    let r_nz = self.b.binop_imm(BinOp::Ne, r_or, 0);
+                    let adj = if signed {
+                        let sx = self.b.binop(BinOp::Xor, a.1, b.1);
+                        let same = self.b.binop_imm(BinOp::Ge, sx, 0);
+                        self.b.binop(BinOp::And, r_nz, same)
+                    } else {
+                        r_nz
+                    };
+                    let z = self.b.imm(0);
+                    add_i128(&mut self.b, q, (adj, z))
                 }
                 HirBuiltinOp::Mod => {
                     let b = self.lower_i128_arg(&args[1]);
@@ -2998,6 +3020,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let diff_sign = self.b.binop_imm(BinOp::Lt, x, 0);
                     let adj = self.b.binop(BinOp::And, r_nz, diff_sign);
                     self.b.binop(BinOp::Sub, q, adj)
+                }
+            }
+            HirBuiltinOp::DivCeil => {
+                if is_float {
+                    let q = self.b.binop(BinOp::Fdiv, args[0], args[1]);
+                    let q = if is_f32 { self.b.mark_f32(q) } else { q };
+                    self.emit_scalar_builtin(HirBuiltinOp::Ceil, &[q], in_ty, ret_ty)
+                } else {
+                    let signed = self.types().int_info(in_ty).is_some_and(|(s, _)| s);
+                    let (div, rem) = if signed {
+                        (BinOp::Div, BinOp::Mod)
+                    } else {
+                        (BinOp::Divu, BinOp::Modu)
+                    };
+                    // q = a / b; r = a % b; q += r != 0 && (unsigned || (a ^ b) >= 0).
+                    let q = self.b.binop(div, args[0], args[1]);
+                    let r = self.b.binop(rem, args[0], args[1]);
+                    let r_nz = self.b.binop_imm(BinOp::Ne, r, 0);
+                    let adj = if signed {
+                        let x = self.b.binop(BinOp::Xor, args[0], args[1]);
+                        let same_sign = self.b.binop_imm(BinOp::Ge, x, 0);
+                        self.b.binop(BinOp::And, r_nz, same_sign)
+                    } else {
+                        r_nz
+                    };
+                    self.b.binop(BinOp::Add, q, adj)
                 }
             }
             HirBuiltinOp::Mod => {

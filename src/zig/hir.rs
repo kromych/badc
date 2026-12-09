@@ -266,6 +266,7 @@ pub enum HirBuiltinOp {
     ByteSwap,
     DivExact,
     DivFloor,
+    DivCeil,
     DivTrunc,
     Mod,
     Rem,

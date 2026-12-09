@@ -6802,7 +6802,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 (op, aty, vec![a])
             }
-            "divExact" | "divFloor" | "divTrunc" | "mod" | "rem" => {
+            "divExact" | "divFloor" | "divCeil" | "divTrunc" | "mod" | "rem" => {
                 let a = self.check_expr(args[0], target_ty);
                 let b = self.check_expr(args[1], Some(a.ty));
                 let peer = self.sema.peer_type(a.ty, b.ty);
@@ -6812,6 +6812,7 @@ impl<'a> FnAnalyzer<'a> {
                 let op = match name {
                     "divExact" => HirBuiltinOp::DivExact,
                     "divFloor" => HirBuiltinOp::DivFloor,
+                    "divCeil" => HirBuiltinOp::DivCeil,
                     "divTrunc" => HirBuiltinOp::DivTrunc,
                     "mod" => HirBuiltinOp::Mod,
                     _ => HirBuiltinOp::Rem,

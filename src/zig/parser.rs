@@ -1226,19 +1226,19 @@ impl Parser {
             }
             TokenKind::KwComptime => {
                 self.bump();
-                let operand = self.parse_prefix(allow_init);
+                let operand = self.parse_expr(allow_init);
                 let end = self.ast.expr(operand).span;
                 self.alloc_expr(ExprKind::Comptime(operand), start.merge(end))
             }
             TokenKind::KwNosuspend => {
                 self.bump();
-                let operand = self.parse_prefix(allow_init);
+                let operand = self.parse_expr(allow_init);
                 let end = self.ast.expr(operand).span;
                 self.alloc_expr(ExprKind::NoSuspend(operand), start.merge(end))
             }
             TokenKind::KwResume => {
                 self.bump();
-                let operand = self.parse_prefix(allow_init);
+                let operand = self.parse_expr(allow_init);
                 let end = self.ast.expr(operand).span;
                 self.alloc_expr(ExprKind::Resume(operand), start.merge(end))
             }

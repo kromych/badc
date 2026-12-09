@@ -1065,3 +1065,17 @@ pub fn main() u8 {
         160,
     );
 }
+
+#[test]
+fn comptime_nosuspend_and_resume_take_a_whole_expression() {
+    run_zig_both(
+        r#"
+const a: u8 = 20;
+pub fn main() u8 {
+    const x = comptime a + a + 1;
+    return nosuspend x + 1;
+}
+"#,
+        42,
+    );
+}

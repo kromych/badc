@@ -25828,3 +25828,30 @@ fn a_shared_library_runs_its_constructors_when_it_is_loaded() {
         .expect("run the program");
     assert_eq!(out.status.code(), Some(42), "{out:?}");
 }
+
+/// A 32-bit data field holding the distance to a symbol's GOT slot
+/// (`.long x@GOTPCREL`) reads the slot the link gives the symbol.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_gotpcrel_data_field_reads_the_symbols_slot() {
+    let dir = tempdir("gotpcrel-data");
+    write_source(&dir, "ref.s", ".data\n.globl ref\nref: .long x@GOTPCREL\n");
+    write_source(
+        &dir,
+        "main.c",
+        "int x = 42;\n\
+         extern int ref;\n\
+         int main(void) {\n\
+         \x20   int **slot = (int **)((char *)&ref + ref);\n\
+         \x20   return *slot == &x ? **slot : 1;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "ref.s", "-o", "main"])
+            .current_dir(&dir),
+        "link",
+    );
+    let out = Command::new(dir.join("main")).output().expect("run");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+}

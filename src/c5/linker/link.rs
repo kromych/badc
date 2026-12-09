@@ -54,20 +54,20 @@ use super::{internal_err, link_err};
 use crate::c5::object::elf_reloc_types::AbsCheck;
 use crate::c5::object::elf_reloc_types::{
     R_AARCH64_ABS32, R_AARCH64_ABS64, R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_GOT_PAGE,
-    R_AARCH64_ADR_PREL_LO21, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26, R_AARCH64_JUMP26,
-    R_AARCH64_LD_PREL_LO19, R_AARCH64_LD64_GOT_LO12_NC, R_AARCH64_LDST64_ABS_LO12_NC,
-    R_AARCH64_PREL32, R_AARCH64_PREL64, R_AARCH64_TLS_DTPREL64, R_AARCH64_TLSDESC_ADD_LO12,
-    R_AARCH64_TLSDESC_ADR_PAGE21, R_AARCH64_TLSDESC_CALL, R_AARCH64_TLSDESC_LD64_LO12,
-    R_AARCH64_TLSGD_ADD_LO12_NC, R_AARCH64_TLSGD_ADR_PAGE21, R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21,
-    R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC, R_PE_ADDR32NB, R_X86_64_32, R_X86_64_32S, R_X86_64_64,
-    R_X86_64_DTPOFF32, R_X86_64_DTPOFF64, R_X86_64_GOT64, R_X86_64_GOTOFF64, R_X86_64_GOTPC32,
-    R_X86_64_GOTPC32_TLSDESC, R_X86_64_GOTPC64, R_X86_64_GOTPCREL, R_X86_64_GOTTPOFF,
-    R_X86_64_PC32, R_X86_64_PC64, R_X86_64_PLT32, R_X86_64_PLTOFF64, R_X86_64_REX_GOTPCRELX,
-    R_X86_64_TLSDESC_CALL, R_X86_64_TLSGD, R_X86_64_TLSLD, TprelField, aarch64_abs_field,
-    aarch64_dtprel_field, aarch64_is_tls, aarch64_ldst_lo12_scale, aarch64_movw_field,
-    aarch64_pcrel_data_field, aarch64_pcrel_imm_field, aarch64_reloc_desc, aarch64_tprel_field,
-    x86_64_abs_field, x86_64_is_tls, x86_64_pcrel_data_field, x86_64_reloc_desc,
-    x86_64_tpoff_field,
+    R_AARCH64_ADR_PREL_LO21, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26, R_AARCH64_GOTPCREL32,
+    R_AARCH64_JUMP26, R_AARCH64_LD_PREL_LO19, R_AARCH64_LD64_GOT_LO12_NC,
+    R_AARCH64_LDST64_ABS_LO12_NC, R_AARCH64_PREL32, R_AARCH64_PREL64, R_AARCH64_TLS_DTPREL64,
+    R_AARCH64_TLSDESC_ADD_LO12, R_AARCH64_TLSDESC_ADR_PAGE21, R_AARCH64_TLSDESC_CALL,
+    R_AARCH64_TLSDESC_LD64_LO12, R_AARCH64_TLSGD_ADD_LO12_NC, R_AARCH64_TLSGD_ADR_PAGE21,
+    R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21, R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC, R_PE_ADDR32NB,
+    R_X86_64_32, R_X86_64_32S, R_X86_64_64, R_X86_64_DTPOFF32, R_X86_64_DTPOFF64, R_X86_64_GOT64,
+    R_X86_64_GOTOFF64, R_X86_64_GOTPC32, R_X86_64_GOTPC32_TLSDESC, R_X86_64_GOTPC64,
+    R_X86_64_GOTPCREL, R_X86_64_GOTTPOFF, R_X86_64_PC32, R_X86_64_PC64, R_X86_64_PLT32,
+    R_X86_64_PLTOFF64, R_X86_64_REX_GOTPCRELX, R_X86_64_TLSDESC_CALL, R_X86_64_TLSGD,
+    R_X86_64_TLSLD, TprelField, aarch64_abs_field, aarch64_dtprel_field, aarch64_is_tls,
+    aarch64_ldst_lo12_scale, aarch64_movw_field, aarch64_pcrel_data_field, aarch64_pcrel_imm_field,
+    aarch64_reloc_desc, aarch64_tprel_field, x86_64_abs_field, x86_64_is_tls,
+    x86_64_pcrel_data_field, x86_64_reloc_desc, x86_64_tpoff_field,
 };
 
 /// The tag this module's diagnostics carry.
@@ -113,6 +113,16 @@ pub(crate) const fn is_got_reloc(machine: NativeMachine, rtype: u32) -> bool {
         NativeMachine::Aarch64 => {
             matches!(rtype, R_AARCH64_ADR_GOT_PAGE | R_AARCH64_LD64_GOT_LO12_NC)
         }
+    }
+}
+
+/// A 32-bit data field holding the distance to a symbol's GOT slot. The
+/// slot holds `S` and the field `G + A - P` on x86-64; on aarch64 the slot
+/// holds `S + A` and the field `G - P`.
+const fn is_data_got_reloc(machine: NativeMachine, rtype: u32) -> bool {
+    match machine {
+        NativeMachine::X86_64 => rtype == R_X86_64_GOTPCREL,
+        NativeMachine::Aarch64 => rtype == R_AARCH64_GOTPCREL32,
     }
 }
 
@@ -539,7 +549,7 @@ pub struct DataAbsReloc {
 /// a `.rela.text` entry -- against the referencing unit's own symbol
 /// and against another unit's definition -- answer the question
 /// through [`merged_target`], so neither can drift from the other.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergedTarget {
     /// Byte offset within `MergedNative::text`.
     Text(i64),
@@ -1649,6 +1659,9 @@ struct Link<'a> {
     /// `.data` slot of each x86-64 GOT reference `allocate_got_slots`
     /// gave one, keyed by `(unit, relocation offset)`.
     got_slot_sites: BTreeMap<(usize, u64), u64>,
+    /// The slot of each GOT-relative data field, keyed by the field's
+    /// merged data offset.
+    got_data_sites: BTreeMap<u64, u64>,
     /// `(unit, symbol and addend, slot)` of each such slot, resolved as a
     /// pointer initializer.
     got_slot_relocs: Vec<(usize, SymRef, u64)>,
@@ -1786,6 +1799,7 @@ impl<'a> Link<'a> {
             host_aliases: hashbrown::HashSet::new(),
             copies: Vec::new(),
             got_slot_sites: BTreeMap::new(),
+            got_data_sites: BTreeMap::new(),
             got_slot_relocs: Vec::new(),
             unwind_slots: BTreeMap::new(),
             compact_unwind: Vec::new(),
@@ -3627,6 +3641,26 @@ impl<'a> Link<'a> {
                 }
             }
         }
+        for (i, obj) in objs.iter().enumerate() {
+            let streams = [
+                (&obj.data_relocs, SectionFamily::Data, &self.rw_map[i]),
+                (&obj.relro_relocs, SectionFamily::RelRo, &self.relro_map[i]),
+            ];
+            let mut fields = Vec::new();
+            for (relocs, family, map) in streams {
+                let gone = self.comdats.displaced(i, family);
+                for r in super::comdat::live(relocs, &gone) {
+                    if is_data_got_reloc(self.machine, r.rtype) {
+                        let in_slot = (self.machine == NativeMachine::Aarch64) as i64 * r.addend;
+                        fields.push((map.at(r.offset), (r.sym_idx, in_slot)));
+                    }
+                }
+            }
+            for (field, target) in fields {
+                let slot = self.data_slot(&mut slot_of, i, target);
+                self.got_data_sites.insert(field, slot);
+            }
+        }
         if self.got_slot_relocs.is_empty() {
             return;
         }
@@ -4661,6 +4695,18 @@ impl<'a> Link<'a> {
                 )
                 .collect();
             for (reloc, slot_offset, in_tls) in sited {
+                if let Some(&slot) = self.got_data_sites.get(&slot_offset).filter(|_| !in_tls) {
+                    let in_field = (self.machine == NativeMachine::X86_64) as i64 * reloc.addend;
+                    self.data_pcrel_relocs.push(DataPcRel {
+                        slot_offset,
+                        target: MergedTarget::Data(slot as i64 + in_field),
+                        anchor: MergedTarget::Data(slot as i64),
+                        width: 4,
+                        image_relative: false,
+                        branch26: false,
+                    });
+                    continue;
+                }
                 self.resolve_data_reloc(i, obj, reloc, slot_offset, in_tls)?;
             }
         }
@@ -8369,6 +8415,59 @@ mod tests {
             .expect("one .eh_frame");
         let table = &merged.data[eh.offset as usize..(eh.offset + eh.size) as usize];
         assert_eq!(crate::c5::object::eh_frame::count_fdes(table), 1);
+    }
+
+    /// A GOT-relative data field reads a `.data` slot holding the symbol's
+    /// address. The addend moves the field on x86-64 (`G + A - P`) and the
+    /// slot's contents on aarch64 (`G(GDAT(S + A)) - P`).
+    #[test]
+    fn a_got_relative_data_field_reads_a_slot_holding_the_address() {
+        use super::super::object::{NativeReloc, NativeSymbol};
+        let symbol = |name: &str, value| NativeSymbol {
+            name: name.to_string(),
+            section: NativeSymSection::Data,
+            value,
+            size: 8,
+            binding: u8::from(!name.is_empty()),
+            kind: 1,
+            visibility: 0,
+            input_section: None,
+        };
+        for (machine, rtype, in_field, in_slot) in [
+            (NativeMachine::X86_64, R_X86_64_GOTPCREL, 4, 0),
+            (NativeMachine::Aarch64, R_AARCH64_GOTPCREL32, 0, 4),
+        ] {
+            // The field at 0, `x` at 8.
+            let unit = NativeObject {
+                data: alloc::vec![0; 16],
+                data_align: 8,
+                data_relocs: alloc::vec![NativeReloc {
+                    offset: 0,
+                    sym_idx: 1,
+                    rtype,
+                    addend: 4,
+                }],
+                symbols: alloc::vec![symbol("", 0), symbol("x", 8)],
+                ..blank_object(machine)
+            };
+            let merged = link_native_objects(&[unit]).expect("link");
+            let [field] = merged.data_pcrel_relocs[..] else {
+                panic!("{machine:?}: one pc-relative field");
+            };
+            let MergedTarget::Data(slot) = field.anchor else {
+                panic!("{machine:?}: the field names a data slot");
+            };
+            assert_eq!(
+                field.target,
+                MergedTarget::Data(slot + in_field),
+                "{machine:?}"
+            );
+            let held = (merged.data_abs_relocs.iter())
+                .find(|r| r.slot_offset == slot as u64)
+                .expect("the slot holds an address");
+            let x = field.slot_offset as i64 + 8;
+            assert_eq!(held.target, MergedTarget::Data(x + in_slot), "{machine:?}");
+        }
     }
 
     /// The merge keeps per-input-section identity: each contribution's

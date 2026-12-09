@@ -13475,3 +13475,41 @@ long two_callee(long a, long b) {
         "two_callee should take rbx, rbp, r14 or r15 before r12 and r13: {tc:?}"
     );
 }
+
+#[test]
+fn x64_and_of_a_complement_selects_andn() {
+    const SRC: &str = "
+unsigned long andn_rr(unsigned long a, unsigned long b) { return a & ~b; }
+unsigned long andn_mem(const unsigned long *p, unsigned long b) { return *p & ~b; }
+";
+    // BMI1 andn is VEX map 0F38, opcode F2.
+    let ar = x64(SRC, "andn_rr");
+    assert!(
+        ar.iter().any(|i| i.vex && i.op == 0x38F2),
+        "andn_rr should emit andn: {ar:?}"
+    );
+    let am = x64(SRC, "andn_mem");
+    assert!(
+        am.iter().any(|i| i.vex && i.op == 0x38F2 && !i.reg_form()),
+        "andn_mem should fold the load into andn: {am:?}"
+    );
+}
+
+/// A location updated in place by an and with a complement keeps the
+/// complement: `andn` writes a register, so the update is not the
+/// memory-destination `and` (opcode 21) of the uncomplemented operand.
+#[test]
+fn x64_an_and_assign_of_a_complement_through_a_pointer_takes_andn() {
+    const SRC: &str = "
+void clear(unsigned long *p, unsigned long m) { *p &= ~m; }
+";
+    for optimize in [false, true] {
+        let c = x64_at(SRC, "clear", optimize);
+        assert!(
+            c.iter().any(|i| i.vex && i.op == 0x38F2)
+                && !c.iter().any(|i| !i.vex && i.op == 0x21 && !i.reg_form()),
+            "-O{}: {c:?}",
+            u8::from(optimize)
+        );
+    }
+}

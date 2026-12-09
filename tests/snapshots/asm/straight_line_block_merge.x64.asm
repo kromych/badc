@@ -268,8 +268,7 @@ Disassembly of section .text:
                	movzbq	%al, %rax
                	negl	%eax
                	andl	%eax, %ecx
-               	notl	%eax
-               	andl	%r15d, %eax
+               	andnl	%r15d, %eax, %eax
                	movl	%ecx, %r12d
                	orl	%eax, %r12d
                	testl	%ebx, %ebx
@@ -321,8 +320,7 @@ Disassembly of section .text:
                	movzbq	%cl, %rcx
                	negl	%ecx
                	andl	%ecx, %edx
-               	notl	%ecx
-               	andl	%esi, %ecx
+               	andnl	%esi, %ecx, %ecx
                	orl	%ecx, %edx
                	cmpl	%edx, %eax
                	je	<addr>

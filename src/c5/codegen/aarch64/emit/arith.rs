@@ -675,7 +675,7 @@ pub(super) fn emit_binop(
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
-    if let Some(&(x, y)) = alloc.selection.a64_bit_not.get(&v) {
+    if let Some(&(x, y)) = alloc.selection.bit_not.get(&v) {
         let Some(rn) = materialize_int(code, place_of(alloc, x), scratch.primary, frame) else {
             return fail("Binop bit-not: lhs not int reg / spill");
         };
@@ -1119,7 +1119,7 @@ pub(super) fn emit_binop_imm(
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
-    if let Some(&(x, y)) = alloc.selection.a64_bit_not.get(&v) {
+    if let Some(&(x, y)) = alloc.selection.bit_not.get(&v) {
         let Some(rn) = materialize_int(code, place_of(alloc, x), scratch.primary, frame) else {
             return fail("Binop bit-not: lhs not int reg / spill");
         };

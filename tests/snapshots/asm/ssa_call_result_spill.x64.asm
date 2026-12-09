@@ -27,8 +27,7 @@ Disassembly of section .text:
 
 <ch>:
                	andq	%rdi, %rsi
-               	notq	%rdi
-               	andq	%rdx, %rdi
+               	andnq	%rdx, %rdi, %rdi
                	xorq	%rdi, %rsi
                	movq	%rsi, %rax
                	retq

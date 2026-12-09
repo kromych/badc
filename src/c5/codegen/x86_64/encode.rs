@@ -1239,10 +1239,9 @@ impl Mem {
         }
     }
 
-    /// The operand as the SIMD catalog takes it.
-    fn operand(self) -> super::asm::Concrete {
+    /// The operand as the SIMD catalog takes it at `size`.
+    fn operand_sized(self, size: crate::c5::ir::AsmRegSize) -> super::asm::Concrete {
         use super::asm::Concrete;
-        let size = crate::c5::ir::AsmRegSize::Quad;
         match self {
             Self::Base { base, index, disp } => Concrete::Mem {
                 base: base.0,
@@ -1254,6 +1253,11 @@ impl Mem {
             Self::Rip => Concrete::RipRel { disp: 0, size },
             Self::Index { .. } => unreachable!("Index mem in SIMD operand"),
         }
+    }
+
+    /// The operand as the SIMD catalog takes it.
+    fn operand(self) -> super::asm::Concrete {
+        self.operand_sized(crate::c5::ir::AsmRegSize::Quad)
     }
 }
 
@@ -1688,6 +1692,54 @@ pub(crate) fn emit_vex_shift(
             t::gpr(dst.0, if w64 { 8 } else { 4 })
         )
     });
+}
+
+/// `ANDN dst, inv, other`: `dst = (~inv) & other`, setting ZF/SF (BMI1,
+/// x86-64-v3 baseline). `VEX.LZ.0F38.W0/1 F2 /r`.
+pub(crate) fn emit_andn(code: &mut CodeBuf, w64: bool, dst: Reg, inv: Reg, other: Reg) {
+    let at = code.len();
+    let (dq, iq, oq) = (vg(dst, w64), vg(inv, w64), vg(other, w64));
+    super::simd::encode_into(code, SMnem::Andn, &[dq, iq, oq]);
+    code.describe(at, || {
+        let sz = if w64 { 8 } else { 4 };
+        format!(
+            "andn{} {}, {}, {}",
+            if w64 { "q" } else { "l" },
+            t::gpr(other.0, sz),
+            t::gpr(inv.0, sz),
+            t::gpr(dst.0, sz),
+        )
+    });
+}
+
+/// `ANDN dst, inv, mem`: `dst = (~inv) & *mem` (BMI1). `mem` must be `Base`
+/// or `Rip`; returns the `disp32` offset when `mem` is `Rip`.
+pub(crate) fn emit_andn_mem(
+    code: &mut CodeBuf,
+    w64: bool,
+    dst: Reg,
+    inv: Reg,
+    mem: Mem,
+) -> Option<usize> {
+    let at = code.len();
+    let sz_enum = if w64 {
+        crate::c5::ir::AsmRegSize::Quad
+    } else {
+        crate::c5::ir::AsmRegSize::Long
+    };
+    super::simd::encode_into(
+        code,
+        SMnem::Andn,
+        &[vg(dst, w64), vg(inv, w64), mem.operand_sized(sz_enum)],
+    );
+    let field = matches!(mem, Mem::Rip).then_some(code.len() - 4);
+    code.describe(at, || {
+        let sz = if w64 { 8 } else { 4 };
+        let head = if w64 { "andnq " } else { "andnl " };
+        let tail = format!(", {}, {}", t::gpr(inv.0, sz), t::gpr(dst.0, sz));
+        mem.text(head, field.map_or(0, |f| (f - at) as u8), &tail)
+    });
+    field
 }
 
 /// `RORX dst, src, imm` -- rotate right by an immediate into another

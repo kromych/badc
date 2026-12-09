@@ -44,12 +44,10 @@ Disassembly of section .text:
                	retq
                	movq	0x8(%rsp), %rax
                	movq	0x10(%rsp), %rcx
-               	notq	%rax
-               	andq	%rcx, %rax
+               	andnq	%rcx, %rax, %rax
                	movq	0x8(%rsp), %rcx
-               	notq	%rcx
                	movq	0x10(%rsp), %rdx
-               	andq	%rdx, %rcx
+               	andnq	%rdx, %rcx, %rcx
                	cmpq	%rcx, %rax
                	je	<addr>
                	movl	$0x2, %eax
@@ -59,16 +57,14 @@ Disassembly of section .text:
                	movq	0x10(%rsp), %rcx
                	movq	0x18(%rsp), %rdx
                	andq	%rax, %rcx
-               	notq	%rax
-               	andq	%rdx, %rax
+               	andnq	%rdx, %rax, %rax
                	xorq	%rax, %rcx
                	movq	0x8(%rsp), %rax
                	movq	0x10(%rsp), %rdx
                	andq	%rdx, %rax
                	movq	0x8(%rsp), %rdx
-               	notq	%rdx
                	movq	0x18(%rsp), %rsi
-               	andq	%rsi, %rdx
+               	andnq	%rsi, %rdx, %rdx
                	xorq	%rdx, %rax
                	cmpq	%rax, %rcx
                	je	<addr>

@@ -1017,10 +1017,9 @@ Disassembly of section .text:
                	andl	%esi, %r9d
                	movq	0x18(%rsp,%rax,8), %rsi
                	movzbq	(%rsi,%rcx), %rsi
-               	notl	%esi
                	movq	0x18(%rsp,%r8,8), %r10
                	movzbq	(%r10,%rcx), %r10
-               	andl	%r10d, %esi
+               	andnl	%r10d, %esi, %esi
                	testl	%esi, %esi
                	sete	%sil
                	movzbq	%sil, %rsi

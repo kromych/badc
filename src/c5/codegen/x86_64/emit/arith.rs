@@ -1060,6 +1060,27 @@ pub(super) fn emit_binop(
     let Some(rd) = int_or_spill_dst(code, dst) else {
         return fail("Binop: dst not int reg / spill");
     };
+    if let Some(&(other, inv)) = alloc.selection.bit_not.get(&v) {
+        let Place::IntReg(ri) = place_of(alloc, inv) else {
+            return fail("Binop andn: inv not int reg");
+        };
+        let w64 = !alloc.high_dead(v);
+        match place_of(alloc, other) {
+            Place::IntReg(ro) => super::encode::emit_andn(code, w64, rd, Reg(ri), Reg(ro)),
+            Place::Spill(slot) => {
+                let (base, off) = spill_slot_addr(frame, slot);
+                match code.holding(base.0, off, SpillWidth::Int) {
+                    Some(ro) => super::encode::emit_andn(code, w64, rd, Reg(ri), Reg(ro)),
+                    None => {
+                        super::encode::emit_andn_mem(code, w64, rd, Reg(ri), Mem::at(base, off));
+                    }
+                }
+            }
+            _ => return fail("Binop andn: other not int reg / spill"),
+        }
+        spill_dst_to_slot(code, dst, rd, frame);
+        return Ok(());
+    }
     // The walker's sign-narrow pair `Binop(Shl, X, Imm(K)); Binop(Shr, _,
     // Imm(K))`: the allocator marked this Shr and stashed K (32 / 48 / 56),
     // so one movsxd / movsx replaces the two shifts.
@@ -1355,6 +1376,38 @@ pub(super) fn emit_int_binop_mem(
     let FnCtx {
         func, alloc, frame, ..
     } = *fcx;
+    if let Some(&(other, inv)) = alloc.selection.bit_not.get(&v)
+        && alloc.int_mem_operand(other)
+    {
+        let Place::IntReg(ri) = place_of(alloc, inv) else {
+            return fail("Binop mem andn: inv not int reg");
+        };
+        let Some((mem, _)) = super::inst::folded_int_operand(out.cx.code, other, fcx, S0, S1)
+        else {
+            return fail("Binop mem andn: folded load address invalid");
+        };
+        let Some(rd) = int_or_spill_dst(out.cx.code, dst) else {
+            return fail("Binop mem andn: dst not int reg / spill");
+        };
+        let w64 = !alloc.high_dead(v);
+        let field = if matches!(mem, Mem::Index { .. }) {
+            let tmp = scratch(out.cx.code, S0);
+            let f = super::encode::emit_rm_mem(
+                out.cx.code,
+                Mnem::Mov,
+                if w64 { 8 } else { 4 },
+                tmp,
+                mem,
+            );
+            super::encode::emit_andn(out.cx.code, w64, rd, Reg(ri), tmp);
+            f
+        } else {
+            super::encode::emit_andn_mem(out.cx.code, w64, rd, Reg(ri), mem)
+        };
+        super::inst::record_folded_pc_rel(out, field, other, fcx);
+        spill_dst_to_slot(out.cx.code, dst, rd, frame);
+        return Ok(());
+    }
     let mem_is_lhs = alloc.int_mem_operand(lhs);
     let (folded, held) = if mem_is_lhs { (lhs, rhs) } else { (rhs, lhs) };
     let held_place = place_of(alloc, held);
@@ -2633,6 +2686,10 @@ pub(super) fn memory_destinations(
             let Some(mnem) = alu_mnem(op).filter(|&m| m != Mnem::Imul) else {
                 continue;
             };
+            // `andn`, which takes the complement, has no memory destination.
+            if alloc.selection.bit_not.contains_key(&o) {
+                continue;
+            }
             if !range.contains(&l) || l >= o || !single(l) || !loaded(l) || !(l + 1..o).all(silent)
             {
                 continue;

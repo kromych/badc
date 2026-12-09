@@ -3284,9 +3284,9 @@ pub(crate) struct SelectionPlan {
     /// AArch64: branch-fused bit tests lowered as `tbz` / `tbnz`, mapping the
     /// condition value to `(tested_value, bit_index, invert)`.
     pub a64_bit_test: BTreeMap<ValueId, (ValueId, u8, bool)>,
-    /// AArch64: `Binop(And | Or | Xor)` whose single-use bitwise-NOT operand
-    /// folds into `bic` / `orn` / `eon`, mapping the binop to `(lhs, unnegated_rhs)`.
-    pub a64_bit_not: BTreeMap<ValueId, (ValueId, ValueId)>,
+    /// Bitwise-not folds (`bic` / `orn` / `eon` on AArch64, BMI1 `andn` on
+    /// x86-64), mapping the binop to `(lhs, unnegated_rhs)`.
+    pub bit_not: BTreeMap<ValueId, (ValueId, ValueId)>,
 }
 
 impl SelectionPlan {
@@ -3299,7 +3299,7 @@ impl SelectionPlan {
             mask_tests: alloc::vec![false; n],
             select_inc: alloc::vec![false; n],
             a64_bit_test: BTreeMap::new(),
-            a64_bit_not: BTreeMap::new(),
+            bit_not: BTreeMap::new(),
         }
     }
 }
@@ -3335,8 +3335,9 @@ pub(crate) struct FoldedOperands {
 /// Whether `tp` stays intact from `from + 1` through `to` (exclusive) on
 /// AArch64, skipping `skip`.
 #[allow(clippy::too_many_arguments)]
-fn a64_place_survives(
+fn place_survives(
     func: &FunctionSsa,
+    target: Target,
     places: &[Place],
     use_counts: &[u32],
     from: ValueId,
@@ -3348,9 +3349,12 @@ fn a64_place_survives(
     if !matches!(tp, Place::IntReg(_) | Place::Spill(_)) {
         return false;
     }
+    let is_x86 = target.is_x86_64();
     let callee_or_spill = match tp {
         Place::Spill(_) => true,
-        Place::IntReg(r) => (20..=28).contains(&r),
+        Place::IntReg(r) if target.is_aarch64() => (20..=28).contains(&r),
+        Place::IntReg(r) if target == Target::LinuxX64 => matches!(r, 3 | 5 | 12..=15),
+        Place::IntReg(r) if target == Target::WindowsX64 => matches!(r, 3 | 5 | 6 | 7 | 12..=15),
         _ => false,
     };
     for p in (from + 1)..to {
@@ -3367,8 +3371,21 @@ fn a64_place_survives(
         if places[p as usize] == tp {
             return false;
         }
-        if matches!(inst, Inst::InlineAsm { .. }) && matches!(tp, Place::IntReg(_)) {
-            return false;
+        if let Place::IntReg(r) = tp {
+            if matches!(inst, Inst::InlineAsm { .. }) {
+                return false;
+            }
+            if is_x86 {
+                if (x86_implicit_writes(inst) >> r) & 1 != 0 {
+                    return false;
+                }
+                if matches!(
+                    inst,
+                    Inst::Mcpy { .. } | Inst::Mzero { .. } | Inst::AtomicCas16 { .. }
+                ) {
+                    return false;
+                }
+            }
         }
         if !callee_or_spill && is_call_site(inst, tls) {
             return false;
@@ -3429,11 +3446,7 @@ fn plan_selection(
     let is_compare_op = crate::c5::ir::is_comparison_op;
     let is_x86 = target.is_x86_64();
     let tls = tls_addr_is_call(target, func);
-    let a64_bit_not = if is_x86 {
-        BTreeMap::new()
-    } else {
-        plan_bit_not(func, places, use_counts, tls)
-    };
+    let bit_not = plan_bit_not(func, target, places, use_counts, tls);
     let flags_survive = |inst: &Inst| flags_survive(inst, is_x86);
     // Whether the edge `pred -> succ` carries an FP-classed phi income
     // that is the integer constant zero: its predecessor-exit move
@@ -3573,8 +3586,9 @@ fn plan_selection(
                     .any(|s| !s.is_fp && Place::IntReg(s.reg) == tp);
                 if !phi_clobbers
                     && !save_clobbers
-                    && a64_place_survives(
+                    && place_survives(
                         func,
+                        target,
                         places,
                         use_counts,
                         from,
@@ -3773,7 +3787,7 @@ fn plan_selection(
         branch_fused,
         mask_tests,
         a64_bit_test,
-        a64_bit_not,
+        bit_not,
     }
 }
 
@@ -3966,30 +3980,32 @@ fn plan_sign_narrow(
     (sxtw_source, sxtw_k)
 }
 
-/// The single-use `y ^ -1` operands folded into AArch64 `bic` / `orn` /
-/// `eon`, as [`SelectionPlan::a64_bit_not`]; a folded not's use count drops
-/// to zero.
+/// The single-use `y ^ -1` operands folded into `bic` / `orn` / `eon` (AArch64)
+/// or `andn` (x86-64), as [`SelectionPlan::bit_not`]; a folded not's use count
+/// drops to zero.
 fn plan_bit_not(
     func: &FunctionSsa,
+    target: Target,
     places: &[Place],
     use_counts: &mut [u32],
     tls: bool,
 ) -> BTreeMap<ValueId, (ValueId, ValueId)> {
+    let is_x86 = target.is_x86_64();
     let mut bit_not = BTreeMap::new();
     for block in &func.blocks {
         for v in block.inst_range.clone() {
             if use_counts[v as usize] == 0 {
                 continue;
             }
-            let Inst::Binop {
-                op: BinOp::And | BinOp::Or | BinOp::Xor,
-                lhs,
-                rhs,
-            } = func.insts[v as usize]
-            else {
+            let Inst::Binop { op, lhs, rhs } = func.insts[v as usize] else {
                 continue;
             };
-            if lhs == rhs {
+            let eligible = if is_x86 {
+                op == BinOp::And
+            } else {
+                matches!(op, BinOp::And | BinOp::Or | BinOp::Xor)
+            };
+            if !eligible || lhs == rhs {
                 continue;
             }
             for (not_v, other) in [(rhs, lhs), (lhs, rhs)] {
@@ -4008,7 +4024,17 @@ fn plan_bit_not(
                     continue;
                 };
                 let tp = places[y as usize];
-                if a64_place_survives(func, places, use_counts, not_v, v, NO_VALUE, tp, tls) {
+                if is_x86 {
+                    let Place::IntReg(r) = tp else {
+                        continue;
+                    };
+                    if X86_SCRATCH_PAIR.contains(&r) {
+                        continue;
+                    }
+                }
+                if place_survives(
+                    func, target, places, use_counts, not_v, v, NO_VALUE, tp, tls,
+                ) {
                     use_counts[not_v as usize] = 0;
                     bit_not.insert(v, (other, y));
                     break;

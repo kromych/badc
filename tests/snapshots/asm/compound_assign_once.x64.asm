@@ -398,15 +398,12 @@ Disassembly of section .text:
                	movq	%rcx, %r8
                	shrq	$0x6, %r8
                	negq	%r8
-               	movq	%r8, %r11
-               	notq	%r11
-               	movq	%r11, 0x20(%rsp)
                	shrxq	%rdi, %rax, %r11
                	shlxq	%r10, %rax, %r10
                	shlq	%r10
                	shrxq	%rdi, %rsi, %rax
                	orq	%r10, %rax
-               	andq	0x20(%rsp), %rax
+               	andnq	%rax, %r8, %rax
                	andq	%r8, %r11
                	orq	%r11, %rax
                	orq	0x28(%rsp), %rax

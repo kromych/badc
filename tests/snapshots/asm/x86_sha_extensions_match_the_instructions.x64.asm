@@ -40,9 +40,7 @@ Disassembly of section .text:
                	movq	%rax, %r10
                	movl	%ecx, %r9d
                	andl	%esi, %r9d
-               	movl	%ecx, %r8d
-               	notl	%r8d
-               	andl	%edx, %r8d
+               	andnl	%edx, %ecx, %r8d
                	xorl	%r8d, %r9d
                	movl	%edi, %r8d
                	rorl	$0x1b, %r8d
@@ -58,7 +56,7 @@ Disassembly of section .text:
                	movq	%rcx, %rsi
                	movq	%rdi, %rcx
                	movq	%r8, %rdi
-               	nop
+               	nopw	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	vmovd	%edx, %xmm0

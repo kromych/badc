@@ -482,9 +482,7 @@ Disassembly of section .text:
                	movq	%r9, %rdi
                	shrq	$0x6, %rdi
                	negl	%edi
-               	movl	%edi, %r8d
-               	notl	%r8d
-               	andl	%r8d, %r10d
+               	andnl	%r10d, %edi, %r10d
                	shrxq	%r11, %rbx, %r11
                	andl	%edi, %r11d
                	orl	%r11d, %r10d
@@ -498,7 +496,7 @@ Disassembly of section .text:
                	orq	%rax, %r10
                	movq	%rcx, %rax
                	shrq	$0x3f, %rax
-               	nopl	(%rax,%rax)
+               	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
                	cmpq	%r14, %r10

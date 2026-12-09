@@ -39,9 +39,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movl	%ecx, %r8d
                	andl	%edx, %r8d
-               	movl	%ecx, %edi
-               	notl	%edi
-               	andl	%esi, %edi
+               	andnl	%esi, %ecx, %edi
                	xorl	%edi, %r8d
                	movl	%r8d, %esi
                	addl	(%rsp,%rax,4), %esi

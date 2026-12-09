@@ -321,7 +321,7 @@ build comparisons from the Linux runners.
 | `test` | all five | the test suites in a debug build, the `--no-default-features` build, and most demo smokes |
 | `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16, and on x86-64 N = 4 with the x86-64 scratch pair first in the bank and every allocation checked |
 | `feature combos` | Linux x86-64 | `scripts/feature_combos.py`: the default features, none, each feature alone, the examples, and all features; `cargo package --all-features`; the playground's crate for `wasm32-unknown-unknown` |
-| `frontends` | Linux x86-64, macOS, Windows x64 | with `--features "full modula2 hare c3"`: clippy and `cargo doc` (Linux), the frontends' unit and CLI tests, the Modula-2 suites, the Hare toolchain (Linux), and the C3 compiler and C3's suites (Linux and macOS) |
+| `frontends` | Linux x86-64, macOS, Windows x64 | with `--features "full modula2 hare c3 zig"`: clippy and `cargo doc` (Linux), the frontends' unit and CLI tests, the Modula-2 suites, the Hare toolchain (Linux), and the C3 compiler and C3's suites (Linux and macOS) |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
 | `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks and the compile-throughput check |
 | demo suites | per demo | Tcl, OpenSSL (C and assembly), SymCrypt, System Informer, libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
@@ -381,7 +381,7 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 | `cargo doc --no-deps --features full --document-private-items` with `-D warnings`, `scripts/harness_self_tests.py`, as CI's `fmt + clippy` | yes | | |
 | `scripts/feature_combos.py`, as CI's `feature combos` | yes | | |
 | release build, then `scripts/cargo_test.py` in release and in debug | yes | yes | yes |
-| the frontends' badc, unit tests, and CLI tests with `--features "full modula2 hare c3"`, as CI's `frontends` | yes | yes | yes |
+| the frontends' badc, unit tests, and CLI tests with `--features "full modula2 hare c3 zig"`, as CI's `frontends` | yes | yes | yes |
 | `scripts/shape_fuzz.py --count 20` | yes | | yes |
 | the library tests in release with `--features "codegen_test full"` under `BADC_MAX_GPR=2 BADC_MAX_FPR=2`, and under N = 4 with the x86-64 scratch pair first and every allocation checked, as CI's `pressure` jobs | yes | | |
 | the gating demos, run concurrently by `scripts/run_demos.py` | yes | yes | yes |

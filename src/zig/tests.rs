@@ -1003,6 +1003,24 @@ pub fn main() u8 {
 }
 
 #[test]
+fn orelse_and_catch_bind_tighter_than_comparisons() {
+    run_zig_both(
+        r#"
+var o: ?u8 = null;
+var e: anyerror!u8 = error.X;
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (o orelse 3 == 3) r += 1;
+    if ((e catch 4 + 1) == 5) r += 2;
+    if (o orelse 2 < 3 and true) r += 4;
+    return r;
+}
+"#,
+        7,
+    );
+}
+
+#[test]
 fn integer_types_reach_65535_bits_with_zig_layout() {
     run_zig_opt_verified(
         r#"

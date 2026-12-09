@@ -1066,7 +1066,7 @@ impl Parser {
                 }
                 TokenKind::KwOrelse => {
                     self.bump();
-                    let rhs = self.parse_expr(allow_init);
+                    let rhs = self.parse_bit_shift(allow_init);
                     let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
                     lhs = self.alloc_expr(
                         ExprKind::Binary {
@@ -1086,7 +1086,7 @@ impl Parser {
                     } else {
                         None
                     };
-                    let rhs = self.parse_expr(allow_init);
+                    let rhs = self.parse_bit_shift(allow_init);
                     let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
                     lhs = self.alloc_expr(ExprKind::Catch { lhs, capture, rhs }, span);
                 }

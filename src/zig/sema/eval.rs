@@ -390,6 +390,73 @@ impl Sema {
         result
     }
 
+    /// The type a type constructor expression `kind` names.
+    fn eval_type_ctor(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &BTreeMap<String, TypedComptime>,
+        expr_id: ExprId,
+        kind: ExprKind,
+    ) -> Option<TypeId> {
+        Some(match kind {
+            ExprKind::ErrorSet(names) => {
+                for n in &names {
+                    self.intern_error(n);
+                }
+                self.types.intern_error_set(names)
+            }
+            ExprKind::OptionalType(inner) => {
+                let child = self.eval_type_expr(file, cid, env, inner)?;
+                self.types.intern_optional(child)
+            }
+            ExprKind::PtrType(pt) => {
+                let child = self.eval_type_expr(file, cid, env, pt.child)?;
+                let align = pt
+                    .align
+                    .and_then(|e| self.eval_comptime_usize(file, cid, env, e))
+                    .map(|a| a as u32);
+                let sentinel = pt
+                    .sentinel
+                    .and_then(|e| self.eval_comptime_int(file, cid, env, e));
+                self.types.intern_ptr(PtrTypeInfo {
+                    size: pt.size,
+                    is_const: pt.is_const,
+                    is_volatile: pt.is_volatile,
+                    is_allowzero: pt.is_allowzero,
+                    align,
+                    sentinel,
+                    child,
+                })
+            }
+            ExprKind::ArrayType {
+                len,
+                sentinel,
+                child,
+            } => {
+                let child_ty = self.eval_type_expr(file, cid, env, child)?;
+                let len_val = len.map_or(0, |le| {
+                    self.eval_comptime_usize(file, cid, env, le).unwrap_or(0)
+                });
+                let sent = sentinel.and_then(|e| self.eval_comptime_int(file, cid, env, e));
+                self.types.intern_array(len_val, child_ty, sent)
+            }
+            ExprKind::ErrorUnion { err, payload } => {
+                let e_ty = self.eval_type_expr(file, cid, env, err)?;
+                let p_ty = self.eval_type_expr(file, cid, env, payload)?;
+                self.types.intern_error_union(e_ty, p_ty)
+            }
+            ExprKind::InferredErrorUnion(payload) => {
+                let p_ty = self.eval_type_expr(file, cid, env, payload)?;
+                self.types.intern_error_union(TypeId::ANYERROR, p_ty)
+            }
+            ExprKind::FnType(proto) => self.resolve_fn_proto_type(file, cid, env, &proto)?,
+            ExprKind::AnyFrameType(_) => TypeId::USIZE,
+            ExprKind::Container { .. } => self.instantiate_container(file, cid, env, expr_id),
+            _ => return None,
+        })
+    }
+
     fn eval_expr_flow(
         &mut self,
         file: FileId,
@@ -529,96 +596,22 @@ impl Sema {
                 };
                 EvalFlow::Value(out)
             }
-            ExprKind::ErrorSet(names) => {
-                for n in &names {
-                    self.intern_error(n);
+            kind @ (ExprKind::ErrorSet(_)
+            | ExprKind::OptionalType(_)
+            | ExprKind::PtrType(_)
+            | ExprKind::ArrayType { .. }
+            | ExprKind::ErrorUnion { .. }
+            | ExprKind::InferredErrorUnion(_)
+            | ExprKind::FnType(_)
+            | ExprKind::AnyFrameType(_)
+            | ExprKind::Container { .. }) => {
+                let env = frame.snapshot_env(&self.heap);
+                match self.eval_type_ctor(file, cid, &env, expr_id, kind) {
+                    Some(ty) => {
+                        EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
+                    }
+                    None => EvalFlow::Err,
                 }
-                let es = self.types.intern_error_set(names);
-                EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(es)))
-            }
-            ExprKind::OptionalType(inner) => {
-                let env = frame.snapshot_env(&self.heap);
-                let Some(child) = self.eval_type_expr(file, cid, &env, inner) else {
-                    return EvalFlow::Err;
-                };
-                let ty = self.types.intern_optional(child);
-                EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
-            }
-            ExprKind::PtrType(pt) => {
-                let env = frame.snapshot_env(&self.heap);
-                let Some(child) = self.eval_type_expr(file, cid, &env, pt.child) else {
-                    return EvalFlow::Err;
-                };
-                let align = pt
-                    .align
-                    .and_then(|e| self.eval_comptime_usize(file, cid, &env, e))
-                    .map(|a| a as u32);
-                let sentinel = pt
-                    .sentinel
-                    .and_then(|e| self.eval_comptime_int(file, cid, &env, e));
-                let ty = self.types.intern_ptr(PtrTypeInfo {
-                    size: pt.size,
-                    is_const: pt.is_const,
-                    is_volatile: pt.is_volatile,
-                    is_allowzero: pt.is_allowzero,
-                    align,
-                    sentinel,
-                    child,
-                });
-                EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
-            }
-            ExprKind::ArrayType {
-                len,
-                sentinel,
-                child,
-            } => {
-                let env = frame.snapshot_env(&self.heap);
-                let Some(child_ty) = self.eval_type_expr(file, cid, &env, child) else {
-                    return EvalFlow::Err;
-                };
-                let len_val = if let Some(le) = len {
-                    self.eval_comptime_usize(file, cid, &env, le).unwrap_or(0)
-                } else {
-                    0
-                };
-                let sent = sentinel.and_then(|e| self.eval_comptime_int(file, cid, &env, e));
-                let ty = self.types.intern_array(len_val, child_ty, sent);
-                EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
-            }
-            ExprKind::ErrorUnion { err, payload } => {
-                let env = frame.snapshot_env(&self.heap);
-                let Some(e_ty) = self.eval_type_expr(file, cid, &env, err) else {
-                    return EvalFlow::Err;
-                };
-                let Some(p_ty) = self.eval_type_expr(file, cid, &env, payload) else {
-                    return EvalFlow::Err;
-                };
-                let ty = self.types.intern_error_union(e_ty, p_ty);
-                EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
-            }
-            ExprKind::InferredErrorUnion(payload) => {
-                let env = frame.snapshot_env(&self.heap);
-                let Some(p_ty) = self.eval_type_expr(file, cid, &env, payload) else {
-                    return EvalFlow::Err;
-                };
-                let ty = self.types.intern_error_union(TypeId::ANYERROR, p_ty);
-                EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
-            }
-            ExprKind::FnType(proto) => {
-                let env = frame.snapshot_env(&self.heap);
-                let Some(ty) = self.resolve_fn_proto_type(file, cid, &env, &proto) else {
-                    return EvalFlow::Err;
-                };
-                EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
-            }
-            ExprKind::AnyFrameType(_) => EvalFlow::Value(TypedComptime::new(
-                TypeId::TYPE,
-                ComptimeVal::Type(TypeId::USIZE),
-            )),
-            ExprKind::Container { .. } => {
-                let env = frame.snapshot_env(&self.heap);
-                let ty = self.instantiate_container(file, cid, &env, expr_id);
-                EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
             }
             ExprKind::Comptime(inner) | ExprKind::NoSuspend(inner) => {
                 self.eval_expr_flow(file, cid, frame, inner, target_ty)

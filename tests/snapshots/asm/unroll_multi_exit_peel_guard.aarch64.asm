@@ -137,8 +137,9 @@ Disassembly of section .text:
                	mov	x7, #0x3e8              // =1000
                	madd	x5, x6, x7, x5
                	ldr	x6, [x3, #0x18]
-               	tbz	x6, #0x3f, <addr>
-               	mov	x1, x4
+               	cmp	x6, #0x0
+               	csel	x1, x4, x1, lt
+               	csel	x5, x5, x5, lt
                	add	x10, x5, x1
                	adrp	x7, <addr>
                	add	x7, x7, <lo12>

@@ -14,18 +14,18 @@ Disassembly of section .text:
                	brk	#0x1
 
 <fp_maybe>:
-               	cbz	w0, <addr>
                	fmov	d0, #1.50000000
+               	fmov	d1, #2.50000000
+               	cmp	w0, #0x0
+               	fcsel	d0, d0, d1, ne
                	ret
-               	fmov	d0, #2.50000000
-               	b	<addr>
 
 <f32_maybe>:
-               	cbz	w0, <addr>
                	fmov	s0, #0.25000000
+               	fmov	s1, #0.50000000
+               	cmp	w0, #0x0
+               	fcsel	s0, s0, s1, ne
                	ret
-               	fmov	s0, #0.50000000
-               	b	<addr>
 
 <probe>:
                	adrp	x3, <page>

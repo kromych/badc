@@ -7169,6 +7169,32 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
+        // `@Vector(N, A)` -> `@Vector(N, B)`: each element widens.
+        if let (TypeKind::Vector(sv), TypeKind::Vector(dv)) = (
+            self.sema.types.get(expr.ty).clone(),
+            self.sema.types.get(dst_ty).clone(),
+        ) && sv.len == dv.len
+        {
+            let t = &self.sema.types;
+            let kind = if t.is_int(sv.child) && t.is_int(dv.child) {
+                Some(HirCastKind::IntToInt)
+            } else if t.is_float(sv.child) && t.is_float(dv.child) {
+                Some(HirCastKind::FloatToFloat)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                return HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind,
+                        operand: Box::new(expr),
+                    },
+                    ty: dst_ty,
+                    span,
+                };
+            }
+        }
+
         // Numeric coercions (comptime_int -> int/float, int widening, float widening).
         if self.sema.types.is_int(expr.ty) && self.sema.types.is_int(dst_ty) {
             if let HirExprKind::Int(v) = expr.kind {

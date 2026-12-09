@@ -1306,6 +1306,23 @@ pub fn main() u8 {
 }
 
 #[test]
+fn vector_casts_and_coercions_convert_each_element() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: @Vector(2, u32) = .{ 30, 67 };
+    var a: @Vector(2, u16) = .{ 140, 40 };
+    _ = .{ &x, &a };
+    const y: @Vector(2, u8) = @intCast(x);
+    const w: @Vector(2, u32) = a;
+    return y[0] + y[1] + @as(u8, @intCast(w[0] - w[1]));
+}
+"#,
+        197,
+    );
+}
+
+#[test]
 fn comparisons_with_out_of_range_constants_fold() {
     run_zig_both(
         r#"

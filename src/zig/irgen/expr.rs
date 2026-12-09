@@ -2061,6 +2061,49 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if src_ty == dst_ty {
             return ov;
         }
+        let constant = match operand.kind {
+            HirExprKind::Int(v) => Some(v),
+            _ => None,
+        };
+        let lanes = match (self.types().get(src_ty), self.types().get(dst_ty)) {
+            (TypeKind::Vector(s), TypeKind::Vector(d)) if kind != HirCastKind::BitCast => {
+                Some((s.len, s.child, d.child))
+            }
+            _ => None,
+        };
+        let Some((len, src_elem, dst_elem)) = lanes else {
+            return self.cast_val(kind, ov, constant, src_ty, dst_ty);
+        };
+        // A value cast between vectors converts each element.
+        let src = self.as_addr(ov, src_ty);
+        let dst = self.alloc_temp_addr(dst_ty);
+        let (in_esz, out_esz) = (
+            self.types().size_of(src_elem),
+            self.types().size_of(dst_elem),
+        );
+        for i in 0..i64::from(len) {
+            let sa = self.b.binop_imm(BinOp::Add, src, i * in_esz as i64);
+            let da = self.b.binop_imm(BinOp::Add, dst, i * out_esz as i64);
+            let ev = self.load_val_from_addr(sa, src_elem);
+            let cv = self.cast_val(kind, ev, None, src_elem, dst_elem);
+            self.copy_val_to_addr(cv, da, dst_elem);
+        }
+        IrVal::Addr(dst)
+    }
+
+    /// `ov` of type `src_ty` converted to `dst_ty`; `constant` is its value when
+    /// it is an integer constant.
+    fn cast_val(
+        &mut self,
+        kind: HirCastKind,
+        ov: IrVal,
+        constant: Option<i128>,
+        src_ty: TypeId,
+        dst_ty: TypeId,
+    ) -> IrVal {
+        if src_ty == dst_ty {
+            return ov;
+        }
         match kind {
             HirCastKind::BitCast => {
                 // Store source bits into memory and load as destination type
@@ -2082,7 +2125,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirCastKind::IntToInt | HirCastKind::Truncate => {
                 // Preserve full 128-bit precision if operand is a constant `HirExprKind::Int(v)`.
-                if let HirExprKind::Int(raw_v) = operand.kind
+                if let Some(raw_v) = constant
                     && let Some(ds) = self.types().is_128bit_int(dst_ty)
                 {
                     let db = self.types().int_info(dst_ty).map(|(_, b)| b).unwrap_or(128);

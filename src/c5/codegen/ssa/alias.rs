@@ -460,6 +460,7 @@ impl<'o> Alias<'o> {
             {
                 Effect::None
             }
+            Inst::InlineAsm { asm, .. } if asm.is_pure_value() => Effect::None,
             _ => Effect::Unknown,
         }
     }

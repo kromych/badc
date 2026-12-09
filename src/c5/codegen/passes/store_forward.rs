@@ -1023,6 +1023,8 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     seg_table.clear();
                     slot_table.retain(|e| !exposed.contains(&e.off));
                 }
+                // A pure asm touches no memory, so every entry survives it.
+                Inst::InlineAsm { asm, .. } if asm.is_pure_value() => {}
                 // A call cannot write a forwardable slot either, but
                 // forwarding across one would hold the value in a
                 // register (or a spill slot) over the call, which costs
@@ -1964,6 +1966,8 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     table.clear();
                     slot_table.retain(|e| !exposed.contains(&e.off));
                 }
+                // A pure asm touches no memory, so every entry survives it.
+                Inst::InlineAsm { ref asm, .. } if asm.is_pure_value() => {}
                 // A call can write any location a pointer reaches, so
                 // the pointer table dies. A forwardable slot has no
                 // address value for a callee to write through, and an

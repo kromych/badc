@@ -3332,6 +3332,33 @@ fn x86_asm_register_operands_bind_to_their_values() {
     m.finish();
 }
 
+/// A non-volatile asm with one register output and no memory operand or
+/// clobber writes no memory, so a load past it of the location just stored
+/// takes the stored value: the store is the function's only memory access.
+#[test]
+fn load_past_a_register_only_asm_takes_the_stored_value() {
+    const X64: &str = "long f(long *p, long x) {\n\
+long y; *p = x; __asm__(\"bswap %0\" : \"=r\"(y) : \"0\"(x)); return *p + y; }\n";
+    const A64: &str = "long f(long *p, long x) {\n\
+long y; *p = x; __asm__(\"rev %0, %1\" : \"=r\"(y) : \"r\"(x)); return *p + y; }\n";
+    let x = x64(X64, "f");
+    let mem: Vec<&X64Insn> = x
+        .iter()
+        .filter(|i| i.modrm.is_some() && !i.reg_form())
+        .collect();
+    assert!(
+        matches!(mem[..], [s] if s.op == 0x89),
+        "x64: the load past the asm stays: {x:x?}"
+    );
+    // AArch64: `str` and `ldr xT, [xN, #imm]`.
+    let ws = a64(A64, "f");
+    assert!(
+        ws.iter().any(|&w| w & 0xFFC0_0000 == 0xF900_0000)
+            && !ws.iter().any(|&w| w & 0xFFC0_0000 == 0xF940_0000),
+        "a64: the load past the asm stays: {ws:08x?}"
+    );
+}
+
 /// A write of a D register or of a 64-bit arrangement clears bits 127:64, so
 /// the low lane of a zero vector set from such a value moves nothing: the
 /// fixture's `fmla .2s`, `fcvtn .2s` and `mov d, v.d[1]` results took a

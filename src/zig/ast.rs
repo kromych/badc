@@ -53,6 +53,229 @@ impl AstFile {
     pub fn decl(&self, id: DeclId) -> &Decl {
         &self.decls[id.0 as usize]
     }
+
+    /// Whether `id` refers to any of `names` by identifier, anywhere within it.
+    pub fn mentions(&self, id: ExprId, names: &[&str]) -> bool {
+        let mut work = alloc::vec![id];
+        while let Some(e) = work.pop() {
+            if let ExprKind::Ident(n) = &self.expr(e).kind
+                && names.contains(&n.as_str())
+            {
+                return true;
+            }
+            self.child_exprs(e, &mut work);
+        }
+        false
+    }
+
+    /// Append the expressions `id` contains directly, with those of its
+    /// statements, declarations and container members.
+    pub fn child_exprs(&self, id: ExprId, out: &mut Vec<ExprId>) {
+        match &self.expr(id).kind {
+            ExprKind::IntLit(_)
+            | ExprKind::BigIntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::CharLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Ident(_)
+            | ExprKind::EnumLiteral(_)
+            | ExprKind::Unreachable
+            | ExprKind::ErrorSet(_)
+            | ExprKind::ErrorValue(_) => {}
+            ExprKind::Block { stmts, .. } => {
+                for &s in stmts {
+                    self.stmt_exprs(s, out);
+                }
+            }
+            ExprKind::Unary { operand: e, .. }
+            | ExprKind::Try(e)
+            | ExprKind::Comptime(e)
+            | ExprKind::NoSuspend(e)
+            | ExprKind::Resume(e)
+            | ExprKind::InferredErrorUnion(e)
+            | ExprKind::Field { base: e, .. }
+            | ExprKind::Deref(e)
+            | ExprKind::UnwrapOptional(e)
+            | ExprKind::OptionalType(e) => out.push(*e),
+            ExprKind::Suspend(e)
+            | ExprKind::Return(e)
+            | ExprKind::Break { value: e, .. }
+            | ExprKind::Continue { value: e, .. }
+            | ExprKind::AnyFrameType(e) => out.extend(*e),
+            ExprKind::Binary { lhs: a, rhs: b, .. }
+            | ExprKind::Catch { lhs: a, rhs: b, .. }
+            | ExprKind::ErrorUnion { err: a, payload: b }
+            | ExprKind::Index { base: a, index: b } => out.extend([*a, *b]),
+            ExprKind::Slice {
+                base,
+                start,
+                end,
+                sentinel,
+            } => out.extend(
+                [Some(*base), Some(*start), *end, *sentinel]
+                    .into_iter()
+                    .flatten(),
+            ),
+            ExprKind::Call { callee, args } => {
+                out.push(*callee);
+                out.extend(args);
+            }
+            ExprKind::BuiltinCall { args, .. } => out.extend(args),
+            ExprKind::Init { ty, fields } => {
+                out.extend(*ty);
+                out.extend(fields.iter().map(|f| match f {
+                    InitField::Named { value, .. } | InitField::Positional(value) => *value,
+                }));
+            }
+            ExprKind::If {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => out.extend(
+                [Some(*cond), Some(*then_expr), *else_expr]
+                    .into_iter()
+                    .flatten(),
+            ),
+            ExprKind::While {
+                cond,
+                cont,
+                body,
+                else_expr,
+                ..
+            } => out.extend(
+                [Some(*cond), *cont, Some(*body), *else_expr]
+                    .into_iter()
+                    .flatten(),
+            ),
+            ExprKind::For {
+                inputs,
+                body,
+                else_expr,
+                ..
+            } => {
+                for input in inputs {
+                    match input {
+                        ForInput::Expr(e) => out.push(*e),
+                        ForInput::Range { start, end } => {
+                            out.extend([Some(*start), *end].into_iter().flatten())
+                        }
+                    }
+                }
+                out.extend([Some(*body), *else_expr].into_iter().flatten());
+            }
+            ExprKind::Switch { cond, prongs, .. } => {
+                out.push(*cond);
+                for p in prongs {
+                    for c in &p.cases {
+                        match c {
+                            SwitchCase::Single(e) => out.push(*e),
+                            SwitchCase::Range(a, b) => out.extend([*a, *b]),
+                            SwitchCase::Unnamed => {}
+                        }
+                    }
+                    out.push(p.body);
+                }
+            }
+            ExprKind::PtrType(pt) => {
+                let bits = pt.align_bit_range.map(|(a, b)| [a, b]);
+                out.extend(
+                    [pt.align, pt.addrspace, pt.sentinel, Some(pt.child)]
+                        .into_iter()
+                        .flatten(),
+                );
+                out.extend(bits.into_iter().flatten());
+            }
+            ExprKind::ArrayType {
+                len,
+                sentinel,
+                child,
+            } => out.extend([*len, *sentinel, Some(*child)].into_iter().flatten()),
+            ExprKind::FnType(proto) => Self::proto_exprs(proto, out),
+            ExprKind::Container {
+                backing_ty,
+                members,
+                ..
+            } => {
+                out.extend(*backing_ty);
+                for m in members {
+                    match m {
+                        ContainerMember::Decl(d) => self.decl_exprs(*d, out),
+                        ContainerMember::Field(f) => {
+                            out.extend([f.ty, f.align, f.default].into_iter().flatten());
+                        }
+                        ContainerMember::Test(t) => out.push(t.body),
+                        ContainerMember::ComptimeBlock { body, .. } => out.push(*body),
+                        ContainerMember::UsingNamespace { expr, .. } => out.push(*expr),
+                    }
+                }
+            }
+            ExprKind::Asm(a) => {
+                out.push(a.template);
+                for o in &a.outputs {
+                    out.extend([o.target, o.ret_ty].into_iter().flatten());
+                }
+                out.extend(a.inputs.iter().map(|i| i.expr));
+            }
+        }
+    }
+
+    fn stmt_exprs(&self, id: StmtId, out: &mut Vec<ExprId>) {
+        match &self.stmt(id).kind {
+            StmtKind::VarDecl(v) => Self::var_exprs(v, out),
+            StmtKind::Destructure { targets, value, .. } => {
+                for t in targets {
+                    match t {
+                        DestructureTarget::VarDecl { ty, .. } => out.extend(*ty),
+                        DestructureTarget::Expr(e) => out.push(*e),
+                    }
+                }
+                out.push(*value);
+            }
+            StmtKind::Assign { lhs, rhs, .. } => out.extend([*lhs, *rhs]),
+            StmtKind::Expr(e)
+            | StmtKind::Defer { body: e }
+            | StmtKind::ErrDefer { body: e, .. }
+            | StmtKind::Comptime(e)
+            | StmtKind::NoSuspend(e) => out.push(*e),
+        }
+    }
+
+    fn decl_exprs(&self, id: DeclId, out: &mut Vec<ExprId>) {
+        match &self.decl(id).kind {
+            DeclKind::Var(v) => Self::var_exprs(v, out),
+            DeclKind::Fn(f) => {
+                Self::proto_exprs(&f.proto, out);
+                out.extend(f.body);
+            }
+        }
+    }
+
+    fn var_exprs(v: &VarDecl, out: &mut Vec<ExprId>) {
+        out.extend(
+            [v.ty, v.align, v.addrspace, v.linksection, v.init]
+                .into_iter()
+                .flatten(),
+        );
+    }
+
+    fn proto_exprs(p: &FnProto, out: &mut Vec<ExprId>) {
+        out.extend(p.params.iter().filter_map(|p| match p.ty {
+            ParamType::Expr(e) => Some(e),
+            ParamType::Anytype => None,
+        }));
+        out.extend(
+            [
+                p.align,
+                p.addrspace,
+                p.linksection,
+                p.callconv,
+                Some(p.ret_ty),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+    }
 }
 
 #[derive(Debug, Clone)]

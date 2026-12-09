@@ -1571,13 +1571,7 @@ impl<'a> FnAnalyzer<'a> {
                 && let ComptimeVal::FnTemplate(key) = cv.val
                 && let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span))
             {
-                let f = &self.sema.hir_fns[fid.0 as usize];
-                let fty = self.sema.types.intern_fn(FnTypeInfo {
-                    params: f.params.iter().map(|&(_, t)| t).collect(),
-                    ret: f.ret,
-                    is_varargs: false,
-                    callconv: f.callconv,
-                });
+                let fty = self.sema.instance_fn_type(fid);
                 let ptr_ty = self.sema.types.intern_one_ptr(fty, true);
                 return HirExpr {
                     kind: HirExprKind::FnAddr(fid),
@@ -1781,13 +1775,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 // Otherwise instantiate directly if non-generic.
                 if let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span)) {
-                    let f = &self.sema.hir_fns[fid.0 as usize];
-                    let fty = self.sema.types.intern_fn(FnTypeInfo {
-                        params: f.params.iter().map(|&(_, t)| t).collect(),
-                        ret: f.ret,
-                        is_varargs: false,
-                        callconv: f.callconv,
-                    });
+                    let fty = self.sema.instance_fn_type(fid);
                     let pty = self.sema.types.intern_one_ptr(fty, true);
                     return HirExpr {
                         kind: HirExprKind::FnAddr(fid),

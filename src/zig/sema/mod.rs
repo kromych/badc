@@ -1045,6 +1045,10 @@ impl Sema {
         self.hir_tests.push(HirTest { name, fn_id });
     }
 
+    /// The type of a function with prototype `proto`. A parameter declared
+    /// `anytype` or whose type names an earlier parameter, and a return type
+    /// that names a parameter, are [`TypeId::GENERIC`], as Zig decides them
+    /// from the declaration alone.
     pub fn resolve_fn_proto_type(
         &mut self,
         file: FileId,
@@ -1052,25 +1056,53 @@ impl Sema {
         env: &BTreeMap<String, TypedComptime>,
         proto: &FnProto,
     ) -> Option<TypeId> {
+        let names: Vec<String> = (proto.params.iter())
+            .map(|p| p.name.clone().unwrap_or_default())
+            .collect();
         let mut params = Vec::new();
-        for p in &proto.params {
-            if p.is_comptime {
-                continue;
-            }
+        let mut comptime_params = 0u32;
+        for (i, p) in proto.params.iter().enumerate() {
+            let prior: Vec<&str> = names[..i].iter().map(String::as_str).collect();
             let pt = match p.ty {
+                ParamType::Expr(e) if self.files[file.0 as usize].ast.mentions(e, &prior) => {
+                    TypeId::GENERIC
+                }
                 ParamType::Expr(e) => self.eval_type_expr(file, cid, env, e)?,
-                ParamType::Anytype => return None,
+                ParamType::Anytype => TypeId::GENERIC,
             };
+            if i < 32 && (p.is_comptime || self.types.is_comptime_only(pt) && pt != TypeId::GENERIC)
+            {
+                comptime_params |= 1 << i;
+            }
             params.push(pt);
         }
-        let ret = self.eval_return_type(file, cid, env, proto.ret_ty)?;
+        let all: Vec<&str> = names.iter().map(String::as_str).collect();
+        let ret = if self.files[file.0 as usize].ast.mentions(proto.ret_ty, &all) {
+            TypeId::GENERIC
+        } else {
+            self.eval_return_type(file, cid, env, proto.ret_ty)?
+        };
         let cc = self.eval_callconv(file, cid, env, proto.callconv, proto.linkage);
         Some(self.types.intern_fn(FnTypeInfo {
             params,
             ret,
             is_varargs: proto.is_varargs,
             callconv: cc,
+            comptime_params,
         }))
+    }
+
+    /// The function type of instance `fid`.
+    pub fn instance_fn_type(&mut self, fid: FnId) -> TypeId {
+        let f = &self.hir_fns[fid.0 as usize];
+        let info = FnTypeInfo {
+            params: f.params.iter().map(|&(_, t)| t).collect(),
+            ret: f.ret,
+            is_varargs: false,
+            callconv: f.callconv,
+            comptime_params: 0,
+        };
+        self.types.intern_fn(info)
     }
 
     pub fn eval_callconv(

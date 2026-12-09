@@ -252,11 +252,8 @@ impl Sema {
                     ("callconv", callconv),
                     ("varargs", ComptimeVal::Bool(f.is_varargs)),
                 ];
-                let params = f
-                    .params
-                    .iter()
-                    .map(|&p| opt(Some(ComptimeVal::Type(p))))
-                    .collect();
+                let known = |t: TypeId| (t != TypeId::GENERIC).then_some(ComptimeVal::Type(t));
+                let params = f.params.iter().map(|&p| opt(known(p))).collect();
                 let pattrs = f
                     .params
                     .iter()
@@ -264,8 +261,8 @@ impl Sema {
                     .collect();
                 let fields = vec![
                     ("attrs", self.ti_struct(attrs_ty, attrs)),
-                    ("is_generic", ComptimeVal::Bool(false)),
-                    ("return_type", opt(Some(ComptimeVal::Type(f.ret)))),
+                    ("is_generic", ComptimeVal::Bool(f.is_generic())),
+                    ("return_type", opt(known(f.ret))),
                     (
                         "param_types",
                         self.ti_named_slice(pty, "param_types", params)?,
@@ -274,6 +271,7 @@ impl Sema {
                 ];
                 ("fn", fields)
             }
+            TypeKind::Generic => return None,
             TypeKind::AnyOpaque => {
                 let pty = self.ti_field_ty(tu, "opaque")?;
                 (

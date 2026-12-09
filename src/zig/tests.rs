@@ -1640,3 +1640,36 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn generic_functions_have_function_types_with_generic_slots() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn d(_: anytype) void {}
+fn g(comptime T: type, x: T) T {
+    return x;
+}
+fn h(comptime n: u8, x: anytype) [n]u8 {
+    _ = x;
+    return undefined;
+}
+fn ReturnType(comptime F: type) type {
+    return @typeInfo(F).@"fn".return_type.?;
+}
+pub fn main() u8 {
+    const fd = @typeInfo(@TypeOf(d)).@"fn";
+    const fg = @typeInfo(@TypeOf(g)).@"fn";
+    const fh = @typeInfo(@TypeOf(h)).@"fn";
+    var ok = fd.is_generic and fd.param_types[0] == null and ReturnType(@TypeOf(d)) == void;
+    ok = ok and fg.is_generic and fg.return_type == null and fg.param_types[0].? == type and fg.param_types[1] == null;
+    ok = ok and fh.is_generic and fh.param_types[0].? == u8 and !@typeInfo(@TypeOf(main)).@"fn".is_generic;
+    ok = ok and std.mem.eql(u8, @typeName(@TypeOf(g)), "fn (comptime type, anytype) anytype");
+    ok = ok and std.mem.eql(u8, @typeName(@TypeOf(h)), "fn (comptime u8, anytype) anytype");
+    ok = ok and std.mem.eql(u8, @typeName(fn (u8, ...) callconv(.c) void), "fn (u8, ...) callconv(.c) void");
+    return if (ok) 42 else 1;
+}
+"#,
+        42,
+    );
+}

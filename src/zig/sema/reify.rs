@@ -208,6 +208,7 @@ impl Sema {
                     ret,
                     is_varargs,
                     callconv,
+                    comptime_params: 0,
                 })
             }
             _ => return None,

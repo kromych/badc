@@ -1206,24 +1206,14 @@ impl Sema {
         }
     }
 
-    /// Build a `TypedComptime` for a `FnTemplateKey`, resolving its concrete `TypeKind::Fn`
-    /// type when it has no comptime/anytype/type parameters so `@TypeOf(fn_val)` works.
+    /// The value of a function declaration, typed with its function type;
+    /// `type` stands in when the prototype does not resolve.
     pub fn fn_template_value(&mut self, key: FnTemplateKey) -> TypedComptime {
         let decl = self.files[key.file.0 as usize].ast.decl(key.decl).clone();
         if let DeclKind::Fn(fdecl) = decl.kind {
-            let is_generic = fdecl.proto.params.iter().any(|p| {
-                p.is_comptime
-                    || match p.ty {
-                        ParamType::Anytype => true,
-                        ParamType::Expr(te) => matches!(
-                            &self.files[key.file.0 as usize].ast.expr(te).kind,
-                            ExprKind::Ident(n) if n == "type"
-                        ),
-                    }
-            });
-            if !is_generic && !self.fn_types_resolving.insert(key.clone()) {
+            if !self.fn_types_resolving.insert(key.clone()) {
                 self.fn_type_loops.insert(key.clone());
-            } else if !is_generic {
+            } else {
                 let env = self.containers[key.container.0 as usize].captured.clone();
                 let saved_diags = self.diagnostics.len();
                 let res = self.resolve_fn_proto_type(key.file, key.container, &env, &fdecl.proto);

@@ -57,6 +57,9 @@ impl TypeId {
     pub const C_ULONGLONG: TypeId = TypeId(35);
     pub const U0: TypeId = TypeId(36);
     pub const U1: TypeId = TypeId(37);
+    /// The type of a generic function's parameter or return value whose
+    /// type depends on its comptime arguments (`anytype`, `comptime T: type`).
+    pub const GENERIC: TypeId = TypeId(38);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -97,6 +100,17 @@ pub struct FnTypeInfo {
     pub ret: TypeId,
     pub is_varargs: bool,
     pub callconv: CallConvKind,
+    /// Bit `i` is set when parameter `i` is comptime, for the first 32.
+    pub comptime_params: u32,
+}
+
+impl FnTypeInfo {
+    /// A function with comptime or `anytype` parameters, which only a call instantiates.
+    pub fn is_generic(&self) -> bool {
+        self.comptime_params != 0
+            || self.ret == TypeId::GENERIC
+            || self.params.contains(&TypeId::GENERIC)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +188,7 @@ pub enum TypeKind {
     EnumLiteral,
     AnyError,
     AnyOpaque,
+    Generic,
     Int {
         signed: bool,
         bits: u16,
@@ -383,6 +398,7 @@ impl TypeTable {
         );
         reg_int(&mut tt, false, 0, TypeId::U0);
         reg_int(&mut tt, false, 1, TypeId::U1);
+        assert_eq!(push(&mut tt, TypeKind::Generic), TypeId::GENERIC);
         tt
     }
 
@@ -687,6 +703,7 @@ impl TypeTable {
             | TypeKind::Null
             | TypeKind::Undefined
             | TypeKind::EnumLiteral
+            | TypeKind::Generic
             | TypeKind::Fn(_) => true,
             TypeKind::Struct(s) => s
                 .fields
@@ -728,6 +745,7 @@ impl TypeTable {
             | TypeKind::Undefined
             | TypeKind::EnumLiteral
             | TypeKind::AnyOpaque
+            | TypeKind::Generic
             | TypeKind::Opaque { .. }
             | TypeKind::Fn(_) => 0,
             TypeKind::Bool => 1,
@@ -757,6 +775,7 @@ impl TypeTable {
             | TypeKind::Undefined
             | TypeKind::EnumLiteral
             | TypeKind::AnyOpaque
+            | TypeKind::Generic
             | TypeKind::Opaque { .. }
             | TypeKind::Fn(_) => 0,
             TypeKind::Bool => 1,
@@ -808,6 +827,7 @@ impl TypeTable {
             | TypeKind::Undefined
             | TypeKind::EnumLiteral
             | TypeKind::AnyOpaque
+            | TypeKind::Generic
             | TypeKind::Opaque { .. }
             | TypeKind::Fn(_) => 1,
             TypeKind::Bool => 1,
@@ -902,6 +922,7 @@ impl TypeTable {
             TypeId::ENUM_LITERAL => return String::from("@TypeOf(.enum_literal)"),
             TypeId::ANYERROR => return String::from("anyerror"),
             TypeId::ANYOPAQUE => return String::from("anyopaque"),
+            TypeId::GENERIC => return String::from("anytype"),
             TypeId::USIZE => return String::from("usize"),
             TypeId::ISIZE => return String::from("isize"),
             TypeId::C_CHAR => return String::from("c_char"),
@@ -934,8 +955,22 @@ impl TypeTable {
                 format!("{}!{}", self.type_name(*err), self.type_name(*payload))
             }
             TypeKind::Fn(f) => {
-                let ps: Vec<String> = f.params.iter().map(|&p| self.type_name(p)).collect();
-                format!("fn({}) {}", ps.join(", "), self.type_name(f.ret))
+                let mut ps: Vec<String> = (f.params.iter().enumerate())
+                    .map(|(i, &p)| {
+                        let ct = i < 32 && f.comptime_params & (1 << i) != 0;
+                        format!("{}{}", if ct { "comptime " } else { "" }, self.type_name(p))
+                    })
+                    .collect();
+                if f.is_varargs {
+                    ps.push(String::from("..."));
+                }
+                let cc = match f.callconv {
+                    CallConvKind::Auto => "",
+                    CallConvKind::C => "callconv(.c) ",
+                    CallConvKind::Inline => "callconv(.@\"inline\") ",
+                    CallConvKind::Naked => "callconv(.naked) ",
+                };
+                format!("fn ({}) {cc}{}", ps.join(", "), self.type_name(f.ret))
             }
             TypeKind::Struct(s) => s.name.clone(),
             TypeKind::Enum(e) => e.name.clone(),

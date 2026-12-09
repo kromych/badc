@@ -2080,41 +2080,23 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
-        // Comptime-only binary ops (`++`, `**`, `||`) always fold at comptime.
+        // `++`, `**` and `||` are comptime operations on comptime-known operands.
         if matches!(
             op,
             BinaryOp::ArrayCat | BinaryOp::ArrayMul | BinaryOp::ErrorMerge
         ) {
-            let env = self.current_comptime_env();
-            // Evaluate binary via a direct helper by checking both sides.
-            if let (Some(lv), Some(rv)) = (
-                self.sema
-                    .eval_comptime_expr(self.file, self.cid, &env, lhs_expr, None),
-                self.sema
-                    .eval_comptime_expr(self.file, self.cid, &env, rhs_expr, None),
-            ) && op == BinaryOp::ArrayCat
-                && let (Some(mut ba), Some(bb)) = (
-                    lv.val.as_bytes(&self.sema.heap),
-                    rv.val.as_bytes(&self.sema.heap),
-                )
-            {
-                ba.extend_from_slice(&bb);
-                let arr_ty = self
-                    .sema
-                    .types
-                    .intern_array(ba.len() as u64, TypeId::U8, Some(0));
-                let ptr_ty = self.sema.types.intern_one_ptr(arr_ty, true);
-                let cv = TypedComptime::new(
-                    ptr_ty,
-                    ComptimeVal::Ptr(ComptimePtr::Bytes {
-                        bytes: ba,
-                        offset: 0,
-                        nul_terminated: true,
-                    }),
-                );
-                return self.comptime_to_hir(cv, target_ty, span);
-            }
-            return self.void_expr(span);
+            let span_of = |s: &Self, e: ExprId| s.sema.files[s.file.0 as usize].ast.expr(e).span;
+            let (lspan, rspan) = (span_of(self, lhs_expr), span_of(self, rhs_expr));
+            let (Some(lv), Some(rv)) = (
+                self.eval_comptime_checked(lhs_expr, None, lspan),
+                self.eval_comptime_checked(rhs_expr, None, rspan),
+            ) else {
+                return self.void_expr(span);
+            };
+            return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
+                super::eval::EvalFlow::Value(cv) => self.comptime_to_hir(cv, target_ty, span),
+                _ => self.void_expr(span),
+            };
         }
 
         // Short-circuit comptime `and` / `or` so dead RHS (e.g. `@TypeOf(x) == T and x.field`) is not analyzed

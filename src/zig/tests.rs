@@ -1528,6 +1528,30 @@ pub fn main() u8 {
 }
 
 #[test]
+fn concatenating_through_a_pointer_yields_a_pointer() {
+    run_zig_both(
+        r#"
+const names: []const []const u8 = &.{ "ab", "c" };
+pub fn main() u8 {
+    const more = names ++ names;
+    const arr = [_]u8{ 1, 2 } ** 2;
+    comptime {
+        if (@TypeOf(more) != *const [4][]const u8) @compileError("type");
+        if (more[2].len != 2 or more[3][0] != 'c') @compileError("value");
+        if (@TypeOf(arr) != [4]u8) @compileError("array");
+        if (@TypeOf("ab" ++ "c") != *const [3:0]u8) @compileError("both sentinels");
+        if (@TypeOf("ab" ++ [_]u8{1}) != *const [3]u8) @compileError("one sentinel");
+        if (@TypeOf([_]u8{1} ++ [_]u8{2}) != [2]u8) @compileError("arrays");
+        if (@TypeOf("ab" ** 2) != *const [4:0]u8) @compileError("repeat");
+    }
+    return @intCast(more.len + arr[3]);
+}
+"#,
+        6,
+    );
+}
+
+#[test]
 fn stores_into_comptime_vars_run_at_comptime() {
     run_zig_both(
         r#"

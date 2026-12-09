@@ -246,6 +246,18 @@ impl Sema {
         TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr))
     }
 
+    /// The element type, sentinel and pointer-ness of a `++` or `**` operand.
+    fn seq_shape(&self, ty: TypeId) -> (TypeId, Option<i128>, bool) {
+        match self.types.get(ty) {
+            TypeKind::Array(a) => (a.child, a.sentinel, false),
+            TypeKind::Pointer(p) => match self.types.get(p.child) {
+                TypeKind::Array(a) => (a.child, a.sentinel, true),
+                _ => (p.child, p.sentinel, true),
+            },
+            _ => (TypeId::COMPTIME_INT, None, false),
+        }
+    }
+
     /// Execute `stmt` at comptime over the variables `slots`; false when it fails.
     pub(crate) fn exec_comptime_stmt(
         &mut self,
@@ -1811,86 +1823,59 @@ impl Sema {
             return EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(merged)));
         }
 
-        // Array/string concatenation `++` and repetition `**`.
-        if op == BinaryOp::ArrayCat {
-            let elem_of = |s: &Self, ty: TypeId| match s.types.get(ty) {
-                TypeKind::Array(a) => a.child,
-                TypeKind::Pointer(p) => match s.types.get(p.child) {
-                    TypeKind::Array(a) => a.child,
-                    _ => p.child,
-                },
-                _ => TypeId::COMPTIME_INT,
+        // Array concatenation `++` and repetition `**`: an array, or a constant
+        // pointer to one when an operand (`**`: the left one) is a pointer, with
+        // the sentinel both operands (`**`: the left one) have.
+        if matches!(op, BinaryOp::ArrayCat | BinaryOp::ArrayMul) {
+            let (le, ls, lp) = self.seq_shape(lv.ty);
+            let (elem_ty, sentinel, by_ptr) = if op == BinaryOp::ArrayCat {
+                let (re, rs, rp) = self.seq_shape(rv.ty);
+                let elem = if le == TypeId::COMPTIME_INT { re } else { le };
+                (elem, if ls == rs { ls } else { None }, lp || rp)
+            } else {
+                (le, ls, lp)
             };
-            let byte_elems = |s: &Self, t: &TypedComptime| {
-                matches!(elem_of(s, t.ty), TypeId::U8 | TypeId::COMPTIME_INT)
+            let count =
+                (op == BinaryOp::ArrayMul).then(|| rv.val.as_int().unwrap_or(0).max(0) as usize);
+            let bytes = match count {
+                _ if elem_ty != TypeId::U8 => None,
+                Some(k) => lv.val.as_bytes(&self.heap).map(|ba| ba.repeat(k)),
+                None => (lv.val.as_bytes(&self.heap))
+                    .zip(rv.val.as_bytes(&self.heap))
+                    .map(|(ba, bb)| [ba, bb].concat()),
             };
-            if byte_elems(self, &lv)
-                && byte_elems(self, &rv)
-                && let (Some(mut ba), Some(bb)) =
-                    (lv.val.as_bytes(&self.heap), rv.val.as_bytes(&self.heap))
-            {
-                ba.extend_from_slice(&bb);
+            if let Some(ba) = bytes {
                 let arr_ty = self
                     .types
-                    .intern_array(ba.len() as u64, TypeId::U8, Some(0));
-                let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
-                return EvalFlow::Value(TypedComptime::new(
-                    ptr_ty,
-                    ComptimeVal::Ptr(ComptimePtr::Bytes {
+                    .intern_array(ba.len() as u64, TypeId::U8, sentinel);
+                return EvalFlow::Value(if !by_ptr {
+                    TypedComptime::new(arr_ty, ComptimeVal::Bytes(ba))
+                } else if matches!(sentinel, None | Some(0)) {
+                    let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
+                    let bytes = ComptimePtr::Bytes {
                         bytes: ba,
                         offset: 0,
-                        nul_terminated: true,
-                    }),
-                ));
+                        nul_terminated: sentinel.is_some(),
+                    };
+                    TypedComptime::new(ptr_ty, ComptimeVal::Ptr(bytes))
+                } else {
+                    let elems = ba
+                        .iter()
+                        .map(|&x| ComptimeVal::Int(i128::from(x)))
+                        .collect();
+                    self.array_result(arr_ty, elems, true)
+                });
             }
-            if let (Some(mut la), Some(lb)) = (
-                self.extract_val_list(&lv.val),
-                self.extract_val_list(&rv.val),
-            ) {
-                let elem_ty = elem_of(self, lv.ty);
-                la.extend(lb);
-                let arr_ty = self.types.intern_array(la.len() as u64, elem_ty, None);
-                let is_ptr = |s: &Self, t: TypeId| matches!(s.types.get(t), TypeKind::Pointer(_));
-                let by_ptr = is_ptr(self, lv.ty) || is_ptr(self, rv.ty);
+            let elems = match count {
+                Some(k) => (self.extract_val_list(&lv.val))
+                    .map(|la| (0..k).flat_map(|_| la.iter().cloned()).collect::<Vec<_>>()),
+                None => (self.extract_val_list(&lv.val))
+                    .zip(self.extract_val_list(&rv.val))
+                    .map(|(la, lb)| [la, lb].concat()),
+            };
+            if let Some(la) = elems {
+                let arr_ty = self.types.intern_array(la.len() as u64, elem_ty, sentinel);
                 return EvalFlow::Value(self.array_result(arr_ty, la, by_ptr));
-            }
-        }
-        if op == BinaryOp::ArrayMul {
-            let count = rv.val.as_int().unwrap_or(0).max(0) as usize;
-            if let Some(ba) = lv.val.as_bytes(&self.heap) {
-                let mut out = Vec::with_capacity(ba.len() * count);
-                for _ in 0..count {
-                    out.extend_from_slice(&ba);
-                }
-                let arr_ty = self
-                    .types
-                    .intern_array(out.len() as u64, TypeId::U8, Some(0));
-                let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
-                return EvalFlow::Value(TypedComptime::new(
-                    ptr_ty,
-                    ComptimeVal::Ptr(ComptimePtr::Bytes {
-                        bytes: out,
-                        offset: 0,
-                        nul_terminated: true,
-                    }),
-                ));
-            }
-            if let Some(la) = self.extract_val_list(&lv.val) {
-                let elem_ty = match self.types.get(lv.ty) {
-                    TypeKind::Array(a) => a.child,
-                    TypeKind::Pointer(p) => match self.types.get(p.child) {
-                        TypeKind::Array(a) => a.child,
-                        _ => p.child,
-                    },
-                    _ => TypeId::COMPTIME_INT,
-                };
-                let mut out = Vec::with_capacity(la.len() * count);
-                for _ in 0..count {
-                    out.extend(la.iter().cloned());
-                }
-                let arr_ty = self.types.intern_array(out.len() as u64, elem_ty, None);
-                let by_ptr = matches!(self.types.get(lv.ty), TypeKind::Pointer(_));
-                return EvalFlow::Value(self.array_result(arr_ty, out, by_ptr));
             }
         }
 

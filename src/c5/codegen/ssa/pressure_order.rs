@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use super::liveness::BlockLiveness;
 use super::operands::{compute_use_counts, for_each_operand, operands_read};
 use super::reg_alloc::{BankCapacity, produces_fp_result, produces_pred_result, produces_value};
-use crate::c5::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
+use crate::c5::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 
 /// A bank index per value: 0 integer, 1 floating-point and vector.
 const NO_BANK: u8 = u8::MAX;
@@ -51,6 +51,7 @@ fn lower_peaks_counting(func: &mut FunctionSsa, capacity: BankCapacity) -> (bool
     let cx = Cx {
         func,
         reads: &reads,
+        use_counts: &use_counts,
         bank: &bank,
         keys: core::cell::Cell::new(0),
     };
@@ -98,8 +99,29 @@ fn lower_peaks_counting(func: &mut FunctionSsa, capacity: BankCapacity) -> (bool
 struct Cx<'a> {
     func: &'a FunctionSsa,
     reads: &'a [bool],
+    use_counts: &'a [u32],
     bank: &'a [u8],
     keys: core::cell::Cell<usize>,
+}
+
+/// Whether `inst` can set host flags that a following `Select` fuses directly.
+fn is_flag_producer(inst: &Inst) -> bool {
+    match inst {
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => {
+            crate::c5::ir::is_comparison_op(*op)
+                || matches!(inst, Inst::BinopI { op: BinOp::And, .. })
+        }
+        Inst::Load {
+            volatile: false,
+            align: 0,
+            ..
+        }
+        | Inst::LoadLocal {
+            volatile: false, ..
+        }
+        | Inst::LoadIndexed { .. } => true,
+        _ => false,
+    }
 }
 
 /// The values live at a point and their count per bank.
@@ -266,9 +288,33 @@ impl Cx<'_> {
                 });
             }
         }
+        // Flag-producing conditions read solely as `Select::cond` inside this
+        // run stay immediately ahead of their `Select` so emitters still fuse
+        // the comparison or mask test into `cmov`/`csel`.
+        let mut select_cond_uses = vec![0u32; run.len()];
+        let mut cond_selects: hashbrown::HashMap<usize, Vec<usize>> = hashbrown::HashMap::new();
+        for (k, &v) in run.iter().enumerate() {
+            if let Inst::Select { cond, a, b, .. } = self.func.insts[v as usize]
+                && cond != a
+                && cond != b
+                && let Some(c) = at(cond)
+                && is_flag_producer(&self.func.insts[cond as usize])
+            {
+                select_cond_uses[c] += 1;
+                cond_selects.entry(c).or_default().push(k);
+            }
+        }
+        let fused_cond: Vec<bool> = (0..run.len())
+            .map(|c| {
+                select_cond_uses[c] > 0
+                    && self.use_counts.get(run[c] as usize).copied().unwrap_or(0)
+                        == select_cond_uses[c]
+            })
+            .collect();
         let mut read_at = vec![0usize; run.len()];
         let mut key_now: Vec<Option<Key>> = vec![None; run.len()];
         let mut heap: BinaryHeap<Reverse<(Key, u32)>> = BinaryHeap::new();
+        let mut urgent: Vec<usize> = Vec::new();
         let key = |k: usize, live: &Live, read_at: &[usize]| -> Key {
             self.keys.set(self.keys.get() + 1);
             let v = run[k];
@@ -285,18 +331,29 @@ impl Cx<'_> {
             }
         }
         let mut time = 1usize;
-        while let Some(Reverse((kk, k))) = heap.pop() {
-            let k = k as usize;
-            if key_now[k] != Some(kk) {
-                continue;
-            }
-            key_now[k] = None;
+        loop {
+            let k = if let Some(u) = urgent.pop() {
+                u
+            } else if let Some(Reverse((kk, k))) = heap.pop() {
+                let k = k as usize;
+                if key_now[k] != Some(kk) {
+                    continue;
+                }
+                key_now[k] = None;
+                k
+            } else {
+                break;
+            };
             let v = run[k];
             out.push(v);
             // Pass `v` walking up; each operand that turns live lowers the
             // key of the ready instructions reading it.
             live.remove(v, self.bank);
             let inst = &self.func.insts[v as usize];
+            let select_cond = match *inst {
+                Inst::Select { cond, .. } => at(cond).filter(|&c| fused_cond[c]),
+                _ => None,
+            };
             if self.reads[v as usize] {
                 for_each_operand(inst, |op| {
                     if live.has(op) {
@@ -318,9 +375,24 @@ impl Cx<'_> {
                 read_at[j] = time;
                 waiting[j] -= 1;
                 if waiting[j] == 0 {
-                    let kj = key(j, live, &read_at);
-                    key_now[j] = Some(kj);
-                    heap.push(Reverse((kj, j as u32)));
+                    if select_cond == Some(j) {
+                        urgent.push(j);
+                    } else {
+                        let kj = key(j, live, &read_at);
+                        key_now[j] = Some(kj);
+                        heap.push(Reverse((kj, j as u32)));
+                    }
+                }
+            }
+            if let Some(c) = select_cond
+                && waiting[c] > 0
+                && let Some(sibs) = cond_selects.get(&c)
+            {
+                for &s in sibs {
+                    if s != k && key_now[s].is_some() {
+                        key_now[s] = None;
+                        urgent.push(s);
+                    }
                 }
             }
             time += 1;
@@ -421,5 +493,104 @@ mod tests {
         let reads = 4 * n as usize;
         assert!(keys <= 2 * (len as usize + reads), "{keys} priorities");
         super::super::verify::check(&f).expect("every value defined before it is read");
+    }
+
+    #[test]
+    fn select_keeps_its_comparison_adjacent() {
+        // High-pressure block where an arm addition (`v10 = hits + 1`) would
+        // lower apparent pressure if hoisted between `cmp` and `Select`,
+        // breaking flag fusion on x86-64.
+        let mut insts = vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64,
+            }, // 0: ptr
+            Inst::ParamRef {
+                idx: 1,
+                kind: LoadKind::I64,
+            }, // 1: hits
+        ];
+        // Four independent loads + ops to exceed a 4-register test bank.
+        for k in 0..4 {
+            insts.push(Inst::Load {
+                addr: 0,
+                disp: 8 * k,
+                kind: LoadKind::I64,
+                volatile: false,
+                align: 8,
+                pc_rel: false,
+            }); // 2..6
+        }
+        // 6: sum0 = l0 + l1, 7: sum1 = l2 + l3, 8: combined = sum0 ^ sum1
+        insts.push(Inst::Binop {
+            op: BinOp::Add,
+            lhs: 2,
+            rhs: 3,
+        }); // 6
+        insts.push(Inst::Binop {
+            op: BinOp::Add,
+            lhs: 4,
+            rhs: 5,
+        }); // 7
+        insts.push(Inst::Binop {
+            op: BinOp::Xor,
+            lhs: 6,
+            rhs: 7,
+        }); // 8
+        insts.push(Inst::BinopI {
+            op: BinOp::Add,
+            lhs: 1,
+            rhs_imm: 1,
+        }); // 9: hits + 1
+        insts.push(Inst::BinopI {
+            op: BinOp::Ugt,
+            lhs: 8,
+            rhs_imm: 100,
+        }); // 10: cmp
+        insts.push(Inst::Select {
+            cond: 10,
+            a: 9,
+            b: 1,
+            kind: LoadKind::I64,
+        }); // 11: sel
+        insts.push(Inst::Binop {
+            op: BinOp::Xor,
+            lhs: 8,
+            rhs: 11,
+        }); // 12: result
+        let len = insts.len() as u32;
+        let mut f = FunctionSsa {
+            inst_src: vec![Default::default(); len as usize],
+            f32_values: vec![false; len as usize].into(),
+            insts: insts.into(),
+            blocks: vec![Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range: 0..len,
+                terminator: Terminator::Return(Some(12)),
+            }]
+            .into(),
+            ..Default::default()
+        };
+        let capacity = BankCapacity {
+            total: [4, 4],
+            callee: [2, 2],
+        };
+        let _ = lower_peaks(&mut f, capacity);
+        super::super::verify::check(&f).expect("valid SSA");
+        let sel_pos = f
+            .insts
+            .iter()
+            .position(|i| matches!(i, Inst::Select { .. }))
+            .expect("select present");
+        let Inst::Select { cond, .. } = f.insts[sel_pos] else {
+            unreachable!();
+        };
+        assert_eq!(
+            cond as usize + 1,
+            sel_pos,
+            "Select condition must remain immediately ahead of Select: {:?}",
+            f.insts
+        );
     }
 }

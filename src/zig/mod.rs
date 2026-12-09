@@ -12,11 +12,187 @@ pub mod lexer;
 pub mod parser;
 pub mod sema;
 pub mod span;
+pub mod stdlib;
 pub mod token;
 pub mod types;
 
+use alloc::borrow::Cow;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::c5::codegen::Target;
+
 pub use diag::{Phase, ZigError};
+pub use hir::HirProgram;
 pub use parser::parse;
 pub use sema::{BuildMode, SemaConfig, SourceFile, analyze};
 pub use span::{LineCol, LineMap, Span};
 pub use types::FileId;
+
+/// Options for analyzing and compiling Zig sources.
+#[derive(Debug, Clone)]
+pub struct CompileOptions {
+    pub target: Target,
+    pub include_stdlib: bool,
+    pub test_mode: bool,
+    pub test_filter: Option<String>,
+    pub build_mode: BuildMode,
+    pub embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
+}
+
+impl Default for CompileOptions {
+    fn default() -> Self {
+        Self {
+            target: Target::host(),
+            include_stdlib: true,
+            test_mode: false,
+            test_filter: None,
+            build_mode: BuildMode::Debug,
+            embedded_files: BTreeMap::new(),
+        }
+    }
+}
+
+impl CompileOptions {
+    pub fn with_target(mut self, target: Target) -> Self {
+        self.target = target;
+        self
+    }
+
+    pub fn with_stdlib(mut self, enabled: bool) -> Self {
+        self.include_stdlib = enabled;
+        self
+    }
+
+    pub fn with_test_mode(mut self, enabled: bool) -> Self {
+        self.test_mode = enabled;
+        self
+    }
+
+    pub fn with_test_filter(mut self, filter: Option<String>) -> Self {
+        self.test_filter = filter;
+        self
+    }
+
+    pub fn with_build_mode(mut self, mode: BuildMode) -> Self {
+        self.build_mode = mode;
+        self
+    }
+
+    /// `bytes` as the contents `@embedFile(path)` names in `file`.
+    pub fn with_embedded_file(
+        mut self,
+        file: FileId,
+        path: impl Into<String>,
+        bytes: Vec<u8>,
+    ) -> Self {
+        self.embedded_files.insert((file, path.into()), bytes);
+        self
+    }
+}
+
+/// A parsed module bundle ready for semantic analysis and lowering.
+#[derive(Debug, Clone)]
+pub struct ModuleGraph {
+    pub files: Vec<SourceFile>,
+    pub named_modules: BTreeMap<String, FileId>,
+    pub relative_imports: BTreeMap<(FileId, String), FileId>,
+}
+
+/// A graph of one module, `source`, named `root`.
+pub fn root_graph(source: &str) -> Result<ModuleGraph, Vec<ZigError>> {
+    let root = SourceFile {
+        name: String::from("root"),
+        path: String::from("<zig>"),
+        ast: parse(source)?,
+        line_map: LineMap::new(source),
+    };
+    let mut named_modules = BTreeMap::new();
+    named_modules.insert(String::from("root"), FileId(0));
+    Ok(ModuleGraph {
+        files: vec![root],
+        named_modules,
+        relative_imports: BTreeMap::new(),
+    })
+}
+
+/// Analyze `graph`, adding the `builtin` module and, unless `opts` leave it
+/// out, the bundled `std` where the graph names none.
+pub fn analyze_graph(
+    mut graph: ModuleGraph,
+    opts: &CompileOptions,
+) -> Result<HirProgram, Vec<ZigError>> {
+    for name in ["builtin", "std"] {
+        if !graph.named_modules.contains_key(name)
+            && let Some((path, source)) = added_module(name, opts)
+        {
+            add_module(&mut graph, name, path, &source)?;
+        }
+    }
+    let config = SemaConfig {
+        target: opts.target,
+        test_mode: opts.test_mode,
+        test_filter: opts.test_filter.clone(),
+        build_mode: opts.build_mode,
+        named_modules: graph.named_modules,
+        relative_imports: graph.relative_imports,
+        embedded_files: opts.embedded_files.clone(),
+    };
+    analyze(graph.files, config)
+}
+
+/// The module `analyze_graph` adds as `name` to a graph that names none,
+/// with the path its diagnostics carry: `builtin` always, and the bundled
+/// `std` unless `opts` leave it out.
+pub fn added_module(
+    name: &str,
+    opts: &CompileOptions,
+) -> Option<(&'static str, Cow<'static, str>)> {
+    match name {
+        "builtin" => {
+            let source = stdlib::builtin_source(opts.target, opts.test_mode, opts.build_mode);
+            Some(("<builtin>", Cow::Owned(source)))
+        }
+        "std" if opts.include_stdlib => Some(("<std>", Cow::Borrowed(stdlib::BUNDLED_STD_SOURCE))),
+        _ => None,
+    }
+}
+
+fn add_module(
+    graph: &mut ModuleGraph,
+    name: &str,
+    path: &str,
+    source: &str,
+) -> Result<(), Vec<ZigError>> {
+    let id = FileId(graph.files.len() as u32);
+    graph.files.push(SourceFile {
+        name: String::from(name),
+        path: String::from(path),
+        ast: parse(source)?,
+        line_map: LineMap::new(source),
+    });
+    graph.named_modules.insert(String::from(name), id);
+    Ok(())
+}
+
+/// Collect literal `@import("...")` and `@embedFile("...")` string targets from a parsed AST.
+pub fn collect_ast_imports(ast: &ast::AstFile) -> (Vec<String>, Vec<String>) {
+    let mut imports = Vec::new();
+    let mut embeds = Vec::new();
+    for e in &ast.exprs {
+        if let ast::ExprKind::BuiltinCall { name, args } = &e.kind
+            && let Some(&arg0) = args.first()
+            && let ast::ExprKind::StringLit(bytes) = &ast.expr(arg0).kind
+            && let Ok(s) = core::str::from_utf8(bytes)
+        {
+            if name == "import" {
+                imports.push(String::from(s));
+            } else if name == "embedFile" {
+                embeds.push(String::from(s));
+            }
+        }
+    }
+    (imports, embeds)
+}

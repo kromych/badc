@@ -112,8 +112,8 @@ pub(crate) fn adrp_word(word: u32, pages: i32) -> Result<u32, PairError> {
 /// Second word of an `adrp` pair carrying `in_page`. Accepts
 /// `add rd, rn, #imm12` and the unsigned-offset load/store forms, whose
 /// immediate is scaled by the access size. Only the immediate field is
-/// rewritten, so operand width, shift, and opcode survive -- a foreign
-/// object's 32-bit `add` keeps its width.
+/// rewritten, so operand width and opcode survive -- a foreign object's
+/// 32-bit `add` keeps its width.
 pub(crate) fn lo12_word(word: u32, in_page: u32) -> Result<u32, PairError> {
     let imm12 = if is_add_imm(word) {
         in_page
@@ -136,7 +136,7 @@ pub(crate) fn lo12_access_size(word: u32) -> Option<u8> {
 
 /// `add rd, rn, #imm12` with no `lsl #12`.
 fn is_add_imm(word: u32) -> bool {
-    word & 0x7F80_0000 == 0x1100_0000
+    word & 0x7FC0_0000 == 0x1100_0000
 }
 
 /// Load/store with an unsigned, size-scaled 12-bit immediate offset.
@@ -471,6 +471,13 @@ mod tests {
     fn wrong_shapes_are_refused() {
         assert_eq!(adrp_word(0, 0), Err(PairError::NotAdrp(0)));
         assert_eq!(lo12_word(0, 0), Err(PairError::NotLo12(0)));
+        // `add x0, x0, #0, lsl #12`: a page offset fills an unshifted imm12.
+        assert_eq!(
+            lo12_word(0x9140_0000, 0x10),
+            Err(PairError::NotLo12(0x9140_0000))
+        );
+        assert_eq!(lo12_word(0x9100_0000, 0x10), Ok(0x9100_4000));
+        assert_eq!(lo12_word(0x1100_0000, 0x10), Ok(0x1100_4000));
         let mut pair = [0u8; 8];
         assert_eq!(
             patch_slot_load(&mut pair, 0, 0, 0, SlotWidth::W64),

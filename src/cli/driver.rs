@@ -295,6 +295,15 @@ fn dispatch(cli: Cli) {
         let stdin = StdinSource::default();
         return super::c3::run_c3(cli, inputs, &stdin);
     }
+    #[cfg(feature = "zig")]
+    if inputs
+        .sources
+        .iter()
+        .any(|s| cli.front.source_kind(s).is_zig())
+    {
+        let stdin = StdinSource::default();
+        return super::zig::run_zig(cli, inputs, &stdin);
+    }
     // The VM has no assembler: it walks SSA and never sees an assembled
     // section, so an asm unit would run as an empty program. Refuse it
     // rather than run nothing.

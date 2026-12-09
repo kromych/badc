@@ -827,4 +827,29 @@ macro_rules! c3_usage {
     };
 }
 
-pub(crate) const USAGE: &str = concat!(base_usage!(), m2_usage!(), c3_usage!());
+#[cfg(feature = "zig")]
+macro_rules! zig_usage {
+    () => {
+        "
+
+Zig options (the `zig` feature; `.zig` inputs are Zig sources):
+  -x zig                   Take the inputs after it as Zig sources.
+  --zig-no-stdlib          Load no bundled Zig `std` module.
+  --zig-std=<dir>          Load Zig `std` from <dir> instead of the bundled
+                           standard library.
+  --zig-dep=<name>=<path>  Bind `@import(\"<name>\")` to a Zig root file.
+  --zig-test               Synthesize a `main` that runs every `test` block.
+  --zig-test-filter=<pat>  Run only `test` blocks whose name matches <pat>.
+  --zig-mode=<mode>        Build mode (`debug`, `release-safe`, `release-fast`,
+                           `release-small`) exposed via `@import(\"builtin\")`."
+    };
+}
+
+#[cfg(not(feature = "zig"))]
+macro_rules! zig_usage {
+    () => {
+        ""
+    };
+}
+
+pub(crate) const USAGE: &str = concat!(base_usage!(), m2_usage!(), c3_usage!(), zig_usage!());

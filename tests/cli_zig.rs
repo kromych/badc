@@ -1,0 +1,558 @@
+//! CLI integration tests for the Zig frontend (`--features "full zig"`).
+
+use std::path::PathBuf;
+use std::process::Command;
+
+mod common;
+use common::TempDir;
+
+fn badc() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_badc"));
+    cmd.env_remove("BADC_MAX_GPR").env_remove("BADC_MAX_FPR");
+    cmd
+}
+
+fn exe_path(dir: &std::path::Path, stem: &str) -> PathBuf {
+    if cfg!(windows) {
+        dir.join(format!("{stem}.exe"))
+    } else {
+        dir.join(stem)
+    }
+}
+
+#[test]
+fn zig_native_exe_o0_and_opt() {
+    let dir = TempDir::new("badc-cli-zig-native");
+    let src = dir.join("prog.zig");
+    std::fs::write(
+        &src,
+        r#"
+const std = @import("std");
+
+const CalcErr = error{Negative};
+
+fn checkedDouble(x: i32) CalcErr!i32 {
+    if (x < 0) return error.Negative;
+    return x * 2;
+}
+
+pub fn main() u8 {
+    const a = checkedDouble(20) catch 0;
+    const b = checkedDouble(-5) catch 2;
+    var buf: [32]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "sum={}", .{a + b}) catch "";
+    return @intCast(a + b + @as(i32, @intCast(s.len)));
+}
+"#,
+    )
+    .unwrap();
+
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("prog_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "badc ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let run = Command::new(&bin).output().unwrap();
+        // a=40, b=2, s="sum=42" (len 6) => 48
+        assert_eq!(
+            run.status.code(),
+            Some(48),
+            "unexpected exit status ({tag}), stdout={}, stderr={}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+#[test]
+fn zig_interp_and_jit() {
+    let dir = TempDir::new("badc-cli-zig-jit");
+    let src = dir.join("calc.zig");
+    std::fs::write(
+        &src,
+        r#"
+fn fib(n: u32) u32 {
+    if (n <= 1) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+
+pub fn main() u8 {
+    return @intCast(fib(9));
+}
+"#,
+    )
+    .unwrap();
+
+    let interp = badc().arg("--interp").arg(&src).output().unwrap();
+    assert_eq!(
+        interp.status.code(),
+        Some(34),
+        "interp failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+
+    let jit = badc()
+        .args(["--jit", "-O", "--verify-ssa"])
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert_eq!(
+        jit.status.code(),
+        Some(34),
+        "jit failed: {}",
+        String::from_utf8_lossy(&jit.stderr)
+    );
+}
+
+#[test]
+fn zig_test_runner_and_filter() {
+    let dir = TempDir::new("badc-cli-zig-test");
+    let src = dir.join("suite.zig");
+    std::fs::write(
+        &src,
+        r#"
+const std = @import("std");
+
+test "alpha math" {
+    try std.testing.expectEqual(@as(u32, 42), 20 + 22);
+}
+
+test "beta strings" {
+    try std.testing.expectEqualStrings("hello", "he" ++ "llo");
+}
+
+test "gamma failing" {
+    try std.testing.expectEqual(@as(u32, 1), 2);
+}
+"#,
+    )
+    .unwrap();
+
+    // Filter to passing tests only.
+    let bin = exe_path(&dir, "suite_pass");
+    let out = badc()
+        .args([
+            "--zig-test",
+            "--zig-test-filter=alpha",
+            "-O",
+            "--verify-ssa",
+        ])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "compile failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("[PASS] alpha math"), "stdout={stdout:?}");
+    assert!(
+        stdout.contains("zig tests: 1/1 passed"),
+        "stdout={stdout:?}"
+    );
+
+    // Filter to failing test: runner must report failure and exit non-zero.
+    let bin_fail = exe_path(&dir, "suite_fail");
+    let out = badc()
+        .args(["--zig-test", "--zig-test-filter=gamma"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin_fail)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let run = Command::new(&bin_fail).output().unwrap();
+    assert_ne!(run.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("[FAIL] gamma failing"), "stdout={stdout:?}");
+    assert!(
+        stdout.contains("zig tests: 0/1 passed"),
+        "stdout={stdout:?}"
+    );
+}
+
+#[test]
+fn zig_deps_modes_and_no_stdlib() {
+    let dir = TempDir::new("badc-cli-zig-deps");
+    let helper = dir.join("helper.zig");
+    let dep = dir.join("ext_mod.zig");
+    let main_src = dir.join("main.zig");
+
+    std::fs::write(
+        &helper,
+        r#"
+pub fn scale(x: u32) u32 {
+    return x * 3;
+}
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        &dep,
+        r#"
+pub const OFFSET: u32 = 12;
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        &main_src,
+        r#"
+const builtin = @import("builtin");
+const helper = @import("helper.zig");
+const ext = @import("ext");
+
+pub fn main() u8 {
+    const bonus: u32 = if (builtin.mode == .ReleaseFast) 1 else 0;
+    return @intCast(helper.scale(10) + ext.OFFSET + bonus);
+}
+"#,
+    )
+    .unwrap();
+
+    let bin = exe_path(&dir, "deps_app");
+    let dep_flag = format!("--zig-dep=ext={}", dep.display());
+    let out = badc()
+        .args([
+            "--zig-no-stdlib",
+            "--zig-mode=ReleaseFast",
+            "-O",
+            "--verify-ssa",
+        ])
+        .arg(&dep_flag)
+        .arg(&main_src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "deps build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    // 10*3 + 12 + 1 = 43
+    assert_eq!(run.status.code(), Some(43));
+
+    // An explicit mode stands under -O; without one, -O builds ReleaseFast.
+    for (mode, want) in [(Some("--zig-mode=debug"), 42), (None, 43)] {
+        let out = badc()
+            .args(["--zig-no-stdlib", "-O", "--interp"])
+            .args(mode)
+            .arg(&dep_flag)
+            .arg(&main_src)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(want),
+            "{mode:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn zig_mixed_with_c() {
+    let dir = TempDir::new("badc-cli-zig-c-mix");
+    let zig_src = dir.join("math.zig");
+    let c_src = dir.join("driver.c");
+
+    std::fs::write(
+        &zig_src,
+        r#"
+extern fn c_bias() i32;
+
+export fn zig_compute(a: i32, b: i32) i32 {
+    return a * b + c_bias();
+}
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        &c_src,
+        r#"
+extern int zig_compute(int a, int b);
+
+int c_bias(void) {
+    return 7;
+}
+
+int main(void) {
+    return zig_compute(5, 7);
+}
+"#,
+    )
+    .unwrap();
+
+    let bin = exe_path(&dir, "mixed");
+    let out = badc()
+        .args(["-O", "--verify-ssa"])
+        .arg(&zig_src)
+        .arg(&c_src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "mixed C+Zig build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+}
+
+#[test]
+fn zig_syntax_only_and_diagnostics() {
+    let dir = TempDir::new("badc-cli-zig-diag");
+    let ok_src = dir.join("ok.zig");
+    let bad_src = dir.join("bad.zig");
+
+    std::fs::write(&ok_src, "pub fn main() u8 { return 0; }\n").unwrap();
+    std::fs::write(
+        &bad_src,
+        "pub fn main() u8 {\n    return missing_symbol;\n}\n",
+    )
+    .unwrap();
+
+    let ok = badc().arg("-fsyntax-only").arg(&ok_src).output().unwrap();
+    assert!(
+        ok.status.success(),
+        "-fsyntax-only failed on valid file: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let bad = badc().arg("-fsyntax-only").arg(&bad_src).output().unwrap();
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("missing_symbol") && stderr.contains("bad.zig:2:"),
+        "expected rich diagnostic with file/line, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn zig_object_asm_dwarf_archive_shared_and_cross_targets() {
+    let dir = TempDir::new("badc-cli-zig-artifacts");
+    let src = dir.join("lib.zig");
+    std::fs::write(
+        &src,
+        r#"
+const Point = struct { x: i64, y: i64 };
+
+export fn zig_dot(a: Point, b: Point) i64 {
+    return a.x * b.x + a.y * b.y;
+}
+"#,
+    )
+    .unwrap();
+
+    // Host -c with -g (DWARF) and -S assembly.
+    let obj = dir.join("lib.o");
+    let out = badc()
+        .args(["-c", "-g", "-O", "--verify-ssa"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "-c -g failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(std::fs::metadata(&obj).unwrap().len() > 0);
+
+    let asm = dir.join("lib.s");
+    let out = badc()
+        .args(["-S", "-O", "--verify-ssa"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&asm)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "-S failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let asm_txt = std::fs::read_to_string(&asm).unwrap();
+    assert!(asm_txt.contains("zig_dot"), "assembly missing zig_dot");
+
+    // Static archive (--ar) and shared library (--shared).
+    let ar = dir.join("libzig.a");
+    let out = badc()
+        .args(["--ar", "-O", "--verify-ssa"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&ar)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "--ar failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(std::fs::metadata(&ar).unwrap().len() > 8);
+
+    let shared = dir.join("libzig.dylib");
+    let out = badc()
+        .args(["--shared", "-O", "--verify-ssa"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&shared)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "--shared failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(std::fs::metadata(&shared).unwrap().len() > 0);
+
+    // Cross-target -c and -S across all 5 supported targets.
+    for target in [
+        "macos-aarch64",
+        "linux-aarch64",
+        "linux-x64",
+        "windows-x64",
+        "windows-aarch64",
+    ] {
+        let tobj = dir.join(format!("lib_{target}.o"));
+        let out = badc()
+            .args(["-c", "-O", "--verify-ssa", "--target", target])
+            .arg(&src)
+            .arg("-o")
+            .arg(&tobj)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "cross-target -c failed for {target}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(std::fs::metadata(&tobj).unwrap().len() > 0);
+
+        let tasm = dir.join(format!("lib_{target}.s"));
+        let out = badc()
+            .args(["-S", "-O", "--verify-ssa", "--target", target])
+            .arg(&src)
+            .arg("-o")
+            .arg(&tasm)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "cross-target -S failed for {target}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(std::fs::metadata(&tasm).unwrap().len() > 0);
+    }
+}
+
+/// A build has one root source; `-c -o` does not merge C and Zig inputs;
+/// `@embedFile` reads the file beside the module that embeds it, and a
+/// missing one is an error; a diagnostic in the bundled `std` shows its
+/// line there.
+#[test]
+fn zig_driver_rules() {
+    let dir = TempDir::new("badc-cli-zig-rules");
+    let root = dir.join("root.zig");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(dir.join("data.txt"), "AB").unwrap();
+    std::fs::write(sub.join("data.txt"), "XYZ").unwrap();
+    std::fs::write(
+        sub.join("mod.zig"),
+        "pub const data = @embedFile(\"data.txt\");\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &root,
+        "const sub = @import(\"sub/mod.zig\");\nconst data = @embedFile(\"data.txt\");\n\
+         pub fn main() u8 { return @intCast(data.len * 10 + sub.data.len); }\n",
+    )
+    .unwrap();
+    let run = badc().arg("--interp").arg(&root).output().unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(23),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let other = dir.join("other.zig");
+    std::fs::write(&other, "pub fn f() void {}\n").unwrap();
+    let two = badc()
+        .arg(&root)
+        .arg(&other)
+        .arg("-o")
+        .arg(exe_path(&dir, "two"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&two.stderr);
+    assert!(
+        !two.status.success() && stderr.contains("follows the root source"),
+        "{stderr}"
+    );
+
+    let c_src = dir.join("helper.c");
+    std::fs::write(&c_src, "int helper(void) { return 1; }\n").unwrap();
+    let mixed = badc()
+        .arg("-c")
+        .arg(&root)
+        .arg(&c_src)
+        .arg("-o")
+        .arg(dir.join("mixed.o"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&mixed.stderr);
+    assert!(
+        !mixed.status.success() && stderr.contains("cannot mix C and Zig inputs"),
+        "{stderr}"
+    );
+
+    let missing = dir.join("missing.zig");
+    std::fs::write(
+        &missing,
+        "const data = @embedFile(\"none.txt\");\npub fn main() u8 { return data.len; }\n",
+    )
+    .unwrap();
+    let out = badc().arg("-fsyntax-only").arg(&missing).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("cannot embed `none.txt`: no such file"),
+        "{stderr}"
+    );
+
+    let in_std = dir.join("in_std.zig");
+    std::fs::write(
+        &in_std,
+        "const std = @import(\"std\");\npub fn main() u8 { return std.math.maxInt(5); }\n",
+    )
+    .unwrap();
+    let out = badc().arg("-fsyntax-only").arg(&in_std).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("<std>:") && stderr.contains("@typeInfo(T)"),
+        "{stderr}"
+    );
+}

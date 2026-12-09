@@ -192,6 +192,24 @@ pub(crate) struct FrontEnd {
     /// `--compiler-rt-module=<name>`: override the module prefix subject to `compiler-rt` restrictions.
     #[cfg(feature = "c3")]
     pub(crate) c3_compiler_rt_module: Option<String>,
+    /// `--zig-no-stdlib`: disable bundled Zig `std` library.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_no_stdlib: bool,
+    /// `--zig-std=<dir>`: load Zig `std` from `<dir>` instead of bundled `std`.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_std: Option<String>,
+    /// `--zig-dep=<name>=<path>`: map a named `@import("<name>")` module to a `.zig` root file.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_deps: Vec<(String, String)>,
+    /// `--zig-test`: synthesize a test runner `main` executing `test` declarations.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_test: bool,
+    /// `--zig-test-filter=<substr>`: run only tests whose name contains `<substr>`.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_test_filter: Option<String>,
+    /// `--zig-mode=<debug|release-safe|release-fast|release-small>`: build mode exposed via `@import("builtin").mode`.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_mode: Option<String>,
 }
 
 /// Code-generation options for the native emitters.
@@ -1195,6 +1213,8 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         },
         #[cfg(feature = "c3")]
         "c3" | "c3i" => SourceKind::C3,
+        #[cfg(feature = "zig")]
+        "zig" => SourceKind::Zig,
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"
@@ -1899,6 +1919,63 @@ impl Parser {
             #[cfg(feature = "c3")]
             s if s.starts_with("--compiler-rt-module=") => {
                 front.c3_compiler_rt_module = Some(s["--compiler-rt-module=".len()..].to_string());
+            }
+            #[cfg(feature = "zig")]
+            "--zig-no-stdlib" => front.zig_no_stdlib = true,
+            #[cfg(feature = "zig")]
+            "--zig-std" => {
+                front.zig_std = Some(operand(
+                    iter,
+                    "badc: error: --zig-std requires a directory path",
+                )?);
+            }
+            #[cfg(feature = "zig")]
+            s if s.starts_with("--zig-std=") => {
+                front.zig_std = Some(s["--zig-std=".len()..].to_string());
+            }
+            #[cfg(feature = "zig")]
+            "--zig-dep" => {
+                let spec = operand(iter, "badc: error: --zig-dep requires <name>=<path>")?;
+                let Some((name, path)) = spec.split_once('=') else {
+                    return Err(ParseError::diag(format!(
+                        "badc: error: --zig-dep expects <name>=<path>, got `{spec}`"
+                    )));
+                };
+                front.zig_deps.push((name.to_string(), path.to_string()));
+            }
+            #[cfg(feature = "zig")]
+            s if s.starts_with("--zig-dep=") => {
+                let spec = &s["--zig-dep=".len()..];
+                let Some((name, path)) = spec.split_once('=') else {
+                    return Err(ParseError::diag(format!(
+                        "badc: error: --zig-dep expects <name>=<path>, got `{spec}`"
+                    )));
+                };
+                front.zig_deps.push((name.to_string(), path.to_string()));
+            }
+            #[cfg(feature = "zig")]
+            "--zig-test" => front.zig_test = true,
+            #[cfg(feature = "zig")]
+            "--zig-test-filter" => {
+                front.zig_test_filter = Some(operand(
+                    iter,
+                    "badc: error: --zig-test-filter requires a pattern",
+                )?);
+            }
+            #[cfg(feature = "zig")]
+            s if s.starts_with("--zig-test-filter=") => {
+                front.zig_test_filter = Some(s["--zig-test-filter=".len()..].to_string());
+            }
+            #[cfg(feature = "zig")]
+            "--zig-mode" => {
+                front.zig_mode = Some(operand(
+                    iter,
+                    "badc: error: --zig-mode requires debug|release-safe|release-fast|release-small",
+                )?);
+            }
+            #[cfg(feature = "zig")]
+            s if s.starts_with("--zig-mode=") => {
+                front.zig_mode = Some(s["--zig-mode=".len()..].to_string());
             }
             // `-fgnu89-inline`: make the GNU89 inline linkage model the
             // unit default in place of C99's.

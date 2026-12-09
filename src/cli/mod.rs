@@ -47,6 +47,8 @@ mod script_link;
 pub(crate) mod stats;
 mod usage;
 mod vm;
+#[cfg(feature = "zig")]
+mod zig;
 
 pub(crate) use compile::{DRIVER_STACKS, STACK_GRANTED};
 pub(crate) use driver::run;

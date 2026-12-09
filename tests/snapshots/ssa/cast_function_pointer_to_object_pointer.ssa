@@ -1,11 +1,3 @@
-; --- SSA dump (ok=true) ent_pc=0 ---
-; name=answer
-fn ent_pc=0 n_params=0 variadic=false locals=0
-  spill_count=0 gpr_used=[] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   Imm(42)                                          -> x0
-    terminator Return(v1)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=main
 fn ent_pc=3 n_params=0 variadic=false locals=1
@@ -86,42 +78,24 @@ fn ent_pc=3 n_params=0 variadic=false locals=1
     v103 Imm(0)                                           -> -
     v104 Imm(0)                                           -> -
     v105 Imm(0)                                           -> -
-    v106 Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v107 Extend { value=v106, kind=I32 }                  -> -
-    v108 BinopI { op=ne, lhs=v106, rhs_imm=42 }           -> x0 [cmp32]
-    terminator Bz { cond=v108, target=b4, fall=b3 }
-  block 3  start_pc=0
-    v109 Imm(10)                                          -> x0
-    v110 LifetimeEnd(-1)                                  -> -
-    v111 LifetimeEnd(0)                                   -> -
-    v112 LifetimeEnd(0)                                   -> -
-    v113 LifetimeEnd(-1)                                  -> -
-    terminator Return(v109)
-  block 4  start_pc=0
-    v114 Imm(0)                                           -> -
-    v115 Imm(0)                                           -> -
-    v116 Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v117 Extend { value=v116, kind=I32 }                  -> -
-    v118 BinopI { op=ne, lhs=v116, rhs_imm=42 }           -> x0 [cmp32]
-    terminator Bz { cond=v118, target=b6, fall=b5 }
-  block 5  start_pc=0
-    v119 Imm(11)                                          -> x0
-    v120 LifetimeEnd(-1)                                  -> -
+    v106 Imm(42)                                          -> -
+    v107 Imm(42)                                          -> -
+    v108 Imm(0)                                           -> -
+    v109 Imm(0)                                           -> -
+    v110 Imm(0)                                           -> -
+    v111 Imm(42)                                          -> -
+    v112 Imm(42)                                          -> -
+    v113 Imm(0)                                           -> -
+    v114 ImmCode(ent_pc=0)                                -> -
+    v115 Imm(42)                                          -> -
+    v116 Imm(42)                                          -> -
+    v117 Imm(0)                                           -> -
+    v118 Imm(0)                                           -> x0
+    v119 LifetimeEnd(-1)                                  -> -
+    v120 LifetimeEnd(0)                                   -> -
     v121 LifetimeEnd(0)                                   -> -
-    v122 LifetimeEnd(0)                                   -> -
-    v123 LifetimeEnd(-1)                                  -> -
-    terminator Return(v119)
-  block 6  start_pc=0
-    v124 ImmCode(ent_pc=0)                                -> -
-    v125 Imm(42)                                          -> -
-    v126 Imm(42)                                          -> -
-    v127 Imm(0)                                           -> -
-    v128 Imm(0)                                           -> x0
-    v129 LifetimeEnd(-1)                                  -> -
-    v130 LifetimeEnd(0)                                   -> -
-    v131 LifetimeEnd(0)                                   -> -
-    v132 LifetimeEnd(-1)                                  -> -
-    terminator Return(v128)
+    v122 LifetimeEnd(-1)                                  -> -
+    terminator Return(v118)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

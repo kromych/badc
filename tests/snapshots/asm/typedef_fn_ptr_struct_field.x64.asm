@@ -25,45 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<doer>:
-               	imull	%esi, %edi
-               	movq	%rdi, %rax
-               	retq
-
 <main>:
-               	pushq	%rax
-               	movl	$0x3, %edi
-               	movl	$0x7, %esi
-               	callq	<addr>
-               	cmpl	$0x15, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x4, %edi
-               	movl	$0x5, %esi
-               	callq	<addr>
-               	cmpl	$0x14, %eax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x2, %edi
-               	movl	$0x9, %esi
-               	callq	<addr>
-               	cmpl	$0x12, %eax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x6, %edi
-               	movl	$0x4, %esi
-               	callq	<addr>
-               	cmpl	$0x18, %eax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

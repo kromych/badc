@@ -25,38 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<inc>:
-               	leal	0x1(%rdi), %eax
-               	retq
-
-<dbl>:
-               	shll	%edi
-               	movq	%rdi, %rax
-               	retq
-
 <main>:
-               	pushq	%rax
-               	movl	$0xa, %edi
-               	callq	<addr>
-               	cmpl	$0xb, %eax
-               	je	<addr>
-               	movl	$0xc, %eax
-               	popq	%r11
-               	retq
-               	movl	$0xa, %edi
-               	callq	<addr>
-               	cmpl	$0x14, %eax
-               	je	<addr>
-               	movl	$0xe, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	cmpl	$0x4, %eax
-               	je	<addr>
-               	movl	$0xf, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

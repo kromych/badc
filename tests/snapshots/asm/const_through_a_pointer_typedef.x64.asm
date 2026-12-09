@@ -29,10 +29,6 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	retq
 
-<h0>:
-               	leal	0x1(%rdi), %eax
-               	retq
-
 <h1>:
                	leal	0x2(%rdi), %eax
                	retq
@@ -75,25 +71,12 @@ Disassembly of section .text:
                	callq	*%rax
                	cmpl	$0x4, %eax
                	jne	<addr>
-               	callq	<addr>
-               	movq	%rax, %rbx
-               	callq	<addr>
-               	addq	%rbx, %rax
-               	cmpq	$0x4, %rax
-               	jne	<addr>
                	movsbq	<rip>, %rax # <addr>
                	cmpl	$0x62, %eax
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x5, %eax
                	jne	<addr>
-               	movl	$0x1, %edi
-               	callq	<addr>
-               	cmpl	$0x2, %eax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%rbx
-               	retq
                	leaq	<rip>, %rax
                	movq	%rax, <rip> # <addr>
                	movsbq	<rip>, %rax
@@ -108,6 +91,9 @@ Disassembly of section .text:
                	retq
                	movl	$0x4, %eax
                	jmp	<addr>
+               	movl	$0x3, %eax
+               	popq	%rbx
+               	retq
                	movl	$0x2, %eax
                	popq	%rbx
                	retq

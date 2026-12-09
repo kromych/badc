@@ -51,25 +51,10 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpq	$0x2a, %rax
                	jne	<addr>
-               	callq	<addr>
-               	cmpq	$0x2a, %rax
-               	jne	<addr>
-               	callq	<addr>
-               	cmpq	$0x2a, %rax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	addq	$0x68, %rsp
-               	retq
-               	callq	<addr>
-               	cmpq	$0x2a, %rax
-               	jne	<addr>
-               	callq	<addr>
-               	cmpq	$0x2a, %rax
-               	je	<addr>
-               	movl	$0x5, %eax
-               	addq	$0x68, %rsp
-               	retq
                	xorl	%eax, %eax
+               	addq	$0x68, %rsp
+               	retq
+               	movl	$0x4, %eax
                	addq	$0x68, %rsp
                	retq
                	movl	$0x3, %eax

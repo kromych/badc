@@ -43,27 +43,11 @@ Disassembly of section .text:
                	bl	<addr>
                	cmp	x0, #0x2a
                	b.ne	<addr>
-               	bl	<addr>
-               	cmp	x0, #0x2a
-               	b.ne	<addr>
-               	bl	<addr>
-               	cmp	x0, #0x2a
-               	b.eq	<addr>
-               	mov	x0, #0x4                // =4
-               	add	sp, sp, #0x60
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	bl	<addr>
-               	cmp	x0, #0x2a
-               	b.ne	<addr>
-               	bl	<addr>
-               	cmp	x0, #0x2a
-               	b.eq	<addr>
-               	mov	x0, #0x5                // =5
-               	add	sp, sp, #0x60
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x0, #0x0                // =0
+               	add	sp, sp, #0x60
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+               	mov	x0, #0x4                // =4
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret

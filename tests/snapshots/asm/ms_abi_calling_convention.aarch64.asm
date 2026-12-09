@@ -13,21 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<four>:
-               	mov	x4, #0x3e8              // =1000
-               	mov	x17, #0x64              // =100
-               	mul	x1, x1, x17
-               	madd	x0, x0, x4, x1
-               	mov	x1, #0xa                // =10
-               	madd	x0, x2, x1, x0
-               	add	x0, x0, x3
-               	ret
-
-<two>:
-               	mov	x2, #0x64               // =100
-               	madd	x0, x0, x2, x1
-               	ret
-
 <rt>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
@@ -151,11 +136,13 @@ Disassembly of section .text:
                	mov	x22, x0
                	mov	x0, #0x4                // =4
                	bl	<addr>
-               	mov	x3, x0
-               	mov	x0, x20
-               	mov	x2, x22
-               	mov	x1, x21
-               	bl	<addr>
+               	mov	x1, #0x3e8              // =1000
+               	mov	x17, #0x64              // =100
+               	mul	x2, x21, x17
+               	madd	x1, x20, x1, x2
+               	mov	x2, #0xa                // =10
+               	madd	x1, x22, x2, x1
+               	add	x0, x1, x0
                	cmp	x0, #0x4d2
                	b.eq	<addr>
                	mov	x0, #0x4                // =4
@@ -169,9 +156,8 @@ Disassembly of section .text:
                	mov	x20, x0
                	mov	x0, #0x6                // =6
                	bl	<addr>
-               	mov	x1, x0
-               	mov	x0, x20
-               	bl	<addr>
+               	mov	x1, #0x64               // =100
+               	madd	x0, x20, x1, x0
                	cmp	x0, #0x1fa
                	b.eq	<addr>
                	mov	x0, #0x5                // =5
@@ -185,9 +171,8 @@ Disassembly of section .text:
                	mov	x20, x0
                	mov	x0, #0x8                // =8
                	bl	<addr>
-               	mov	x1, x0
-               	mov	x0, x20
-               	bl	<addr>
+               	mov	x1, #0x64               // =100
+               	madd	x0, x20, x1, x0
                	cmp	x0, #0x2c4
                	b.eq	<addr>
                	mov	x0, #0x6                // =6

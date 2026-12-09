@@ -30,25 +30,11 @@ Disassembly of section .text:
                	cvtss2sd	%xmm0, %xmm0
                	retq
 
-<tfi>:
-               	leal	(%rdi,%rdi,2), %eax
-               	retq
-
 <main>:
-               	pushq	%rax
                	movsbq	<rip>, %rax # <addr>
                	cmpl	$0x62, %eax
                	je	<addr>
                	movl	$0x4, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x6, %edi
-               	callq	<addr>
-               	cmpl	$0x12, %eax
-               	je	<addr>
-               	movl	$0xa, %eax
-               	popq	%r11
                	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

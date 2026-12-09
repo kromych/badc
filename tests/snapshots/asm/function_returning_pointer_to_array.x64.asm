@@ -78,13 +78,6 @@ Disassembly of section .text:
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x9, %eax
                	jne	<addr>
-               	movl	$0x4, %edi
-               	callq	<addr>
-               	cmpl	$0x8, %eax
-               	je	<addr>
-               	movl	$0x9, %eax
-               	popq	%r11
-               	retq
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x7, %eax
                	jne	<addr>

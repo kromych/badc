@@ -1,16 +1,3 @@
-; --- SSA dump (ok=true) ent_pc=0 ---
-; name=inc
-fn ent_pc=0 n_params=1 variadic=false locals=0
-  spill_count=0 gpr_used=[] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I32)                            -> x7
-    v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> -
-    v4   BinopI { op=add, lhs=v1, rhs_imm=1 }             -> x0
-    v5   Extend { value=v4, kind=I32, nsw }               -> -
-    v6   Extend { value=v4, kind=I32 }                    -> -
-    terminator Return(v4)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=main
 fn ent_pc=3 n_params=0 variadic=false locals=1
@@ -50,25 +37,25 @@ fn ent_pc=3 n_params=0 variadic=false locals=1
     v31  Imm(0)                                           -> -
     v32  Imm(0)                                           -> -
     v33  Imm(1)                                           -> -
-    v34  Call { target_pc=0, args=[v33], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v35  Extend { value=v34, kind=I32 }                   -> -
-    v36  BinopI { op=ne, lhs=v34, rhs_imm=2 }             -> x0 [cmp32]
-    v37  BinopI { op=ne, lhs=v36, rhs_imm=0 }             -> - [cmp32]
+    v34  Imm(2)                                           -> -
+    v35  Imm(2)                                           -> -
+    v36  Imm(0)                                           -> -
+    v37  Imm(0)                                           -> -
     v38  Imm(0)                                           -> -
     v39  Imm(0)                                           -> -
-    v40  BinopI { op=shl, lhs=v36, rhs_imm=1 }            -> x0
-    v41  Extend { value=v40, kind=I32 }                   -> -
-    v42  BinopI { op=or, lhs=v40, rhs_imm=0 }             -> -
+    v40  Imm(0)                                           -> -
+    v41  Imm(0)                                           -> -
+    v42  Imm(0)                                           -> -
     v43  Imm(0)                                           -> -
-    v44  Extend { value=v40, kind=I32 }                   -> -
+    v44  Imm(0)                                           -> -
     v45  Imm(7)                                           -> -
     v46  Imm(7)                                           -> -
     v47  Imm(0)                                           -> -
     v48  Imm(0)                                           -> -
     v49  Imm(0)                                           -> -
-    v50  BinopI { op=or, lhs=v40, rhs_imm=0 }             -> -
+    v50  Imm(0)                                           -> -
     v51  Imm(0)                                           -> -
-    v52  Extend { value=v40, kind=I32 }                   -> -
+    v52  Imm(0)                                           -> -
     v53  ImmCode(ent_pc=2)                                -> -
     v54  Imm(0)                                           -> -
     v55  Imm(7)                                           -> -
@@ -79,9 +66,9 @@ fn ent_pc=3 n_params=0 variadic=false locals=1
     v60  Imm(0)                                           -> -
     v61  Imm(0)                                           -> -
     v62  Imm(0)                                           -> -
-    v63  BinopI { op=or, lhs=v40, rhs_imm=0 }             -> -
+    v63  Imm(0)                                           -> -
     v64  Imm(0)                                           -> -
-    v65  Extend { value=v40, kind=I32 }                   -> -
+    v65  Imm(0)                                           -> -
     v66  ImmCode(ent_pc=1)                                -> -
     v67  Imm(0)                                           -> -
     v68  Imm(0)                                           -> -
@@ -90,12 +77,12 @@ fn ent_pc=3 n_params=0 variadic=false locals=1
     v71  Imm(0)                                           -> -
     v72  Imm(0)                                           -> -
     v73  Imm(0)                                           -> -
-    v74  BinopI { op=or, lhs=v40, rhs_imm=0 }             -> -
+    v74  Imm(0)                                           -> -
     v75  Imm(0)                                           -> -
-    v76  Extend { value=v40, kind=I32 }                   -> -
-    v77  Extend { value=v40, kind=I32 }                   -> -
+    v76  Imm(0)                                           -> -
+    v77  Imm(0)                                           -> x0
     v78  LifetimeEnd(-1)                                  -> -
-    terminator Return(v40)
+    terminator Return(v77)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

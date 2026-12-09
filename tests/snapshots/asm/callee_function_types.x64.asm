@@ -99,36 +99,15 @@ Disassembly of section .text:
 <main>:
                	subq	$0x20, %rsp
                	pushq	%rbx
+               	movq	<rip>, %rax # <addr>
                	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movl	$0x1, %ebx
+               	callq	*%rax
+               	movl	$0x20, %ebx
                	xorl	%eax, %eax
                	ucomisd	<rip>, %xmm0
                	movq	%rax, %r10
                	cmovpq	%rbx, %r10
                	cmoveq	%r10, %rbx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movq	%rbx, %rax
-               	orq	$0x4, %rax
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movq	%rbx, %rax
-               	orq	$0x8, %rax
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
-               	movq	<rip>, %rax # <addr>
-               	movsd	<rip>, %xmm0
-               	callq	*%rax
-               	movq	%rbx, %rax
-               	orq	$0x20, %rax
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
                	movq	<rip>, %rax # <addr>
                	movsd	<rip>, %xmm0
                	callq	*%rax
@@ -150,20 +129,6 @@ Disassembly of section .text:
                	callq	*%rax
                	movq	%rbx, %rax
                	orq	$0x100, %rax            # imm = 0x100
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movq	%rbx, %rax
-               	orq	$0x200, %rax            # imm = 0x200
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movq	%rbx, %rax
-               	orq	$0x400, %rax            # imm = 0x400
                	ucomisd	<rip>, %xmm0
                	cmovneq	%rax, %rbx
                	cmovpq	%rax, %rbx
@@ -253,87 +218,6 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x3, %eax
-               	popq	%rbx
-               	addq	$0x20, %rsp
-               	retq
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movl	$0x1, %ebx
-               	xorl	%eax, %eax
-               	ucomisd	<rip>, %xmm0
-               	movq	%rax, %r10
-               	cmovpq	%rbx, %r10
-               	cmoveq	%r10, %rbx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movq	%rbx, %rax
-               	orq	$0x2, %rax
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movq	%rbx, %rax
-               	orq	$0x4, %rax
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movq	%rbx, %rax
-               	orq	$0x8, %rax
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movsd	%xmm0, 0x18(%rsp)
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movsd	0x18(%rsp), %xmm14
-               	vaddsd	%xmm0, %xmm14, %xmm0
-               	movq	%rbx, %rax
-               	orq	$0x10, %rax
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movsd	%xmm0, 0x18(%rsp)
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movsd	0x18(%rsp), %xmm14
-               	vaddsd	%xmm0, %xmm14, %xmm0
-               	movq	%rbx, %rax
-               	orq	$0x20, %rax
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	jne	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	orl	$0x40, %ebx
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	jne	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	orl	$0x80, %ebx
-               	testl	%ebx, %ebx
-               	je	<addr>
-               	movl	$0x4, %eax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq

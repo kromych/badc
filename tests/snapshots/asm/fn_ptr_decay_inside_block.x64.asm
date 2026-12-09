@@ -25,20 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<adder>:
-               	leal	0x64(%rdi), %eax
-               	retq
-
 <main>:
-               	pushq	%rax
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	addl	$0xcb, %eax
-               	addl	$0x68, %eax
-               	xorl	%ecx, %ecx
-               	movl	$0x2, %edx
-               	cmpl	$0x19a, %eax            # imm = 0x19A
-               	cmovneq	%rdx, %rcx
-               	movq	%rcx, %rax
-               	popq	%r11
+               	xorl	%eax, %eax
                	retq

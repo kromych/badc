@@ -30,11 +30,6 @@ Disassembly of section .text:
                	movq	%rdx, 0x8(%rdi)
                	retq
 
-<my_realloc>:
-               	movq	%rsi, %rax
-               	movq	%rdx, <rip> # <addr>
-               	retq
-
 <inc>:
                	leal	0x1(%rdi), %eax
                	retq
@@ -75,50 +70,16 @@ Disassembly of section .text:
                	jmpq	*%rax
 
 <main>:
-               	subq	$0x18, %rsp
-               	movl	$0x5, (%rsp)
-               	xorl	%edi, %edi
-               	leaq	(%rsp), %rsi
-               	movl	$0x2a, %edx
-               	callq	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	$0x2a, %rcx
-               	jne	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x5, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	cmpl	$0x4, %eax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	movl	$0x4, %edi
-               	callq	<addr>
-               	cmpl	$0x5, %eax
-               	je	<addr>
-               	movl	$0x5, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	movl	$0x5, %edi
-               	callq	<addr>
-               	cmpl	$0x6, %eax
-               	je	<addr>
-               	movl	$0x6, %eax
-               	addq	$0x18, %rsp
-               	retq
+               	pushq	%rax
+               	movq	$0x2a, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
                	movl	$0x6, %edi
                	callq	*%rax
                	cmpl	$0x7, %eax
                	je	<addr>
                	movl	$0x7, %eax
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	xorl	%eax, %eax
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq

@@ -133,21 +133,6 @@ Disassembly of section .text:
                	movl	$0x8, %eax
                	popq	%rbx
                	retq
-               	callq	<addr>
-               	cmpl	$0x2, %eax
-               	je	<addr>
-               	movl	$0x9, %eax
-               	popq	%rbx
-               	retq
-               	callq	<addr>
-               	movq	%rax, %rbx
-               	callq	<addr>
-               	addl	%ebx, %eax
-               	cmpl	$0x3, %eax
-               	je	<addr>
-               	movl	$0xb, %eax
-               	popq	%rbx
-               	retq
                	movq	<rip>, %rax # <addr>
                	callq	*%rax
                	cmpl	$0x1, %eax

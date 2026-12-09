@@ -5093,9 +5093,10 @@ pub(crate) fn devirtualize(
     funcs: &mut [FunctionSsa],
     code_syms: &BTreeMap<u32, usize>,
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
-) {
+) -> bool {
     let sp_tainted = crate::c5::ir::sp_asm_reachers(funcs);
-    devirtualize_indirect_calls(funcs, &sp_tainted, &BTreeMap::new(), code_syms, extern_fns);
+    !devirtualize_indirect_calls(funcs, &sp_tainted, &BTreeMap::new(), code_syms, extern_fns)
+        .is_empty()
 }
 
 /// Which inline request a report covers: `always_inline` /

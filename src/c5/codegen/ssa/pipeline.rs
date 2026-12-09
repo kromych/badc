@@ -59,6 +59,8 @@ pub(crate) struct Cx<'a> {
     pub inline_baseline: BTreeMap<usize, usize>,
     /// The data liveness a probe stops at.
     pub liveness: Option<LiveSets>,
+    /// True when the early devirtualization sweep rewrote at least one indirect call.
+    pub devirtualized: bool,
     syms: OnceCell<(BTreeMap<u32, usize>, BTreeMap<usize, ExternFnTarget>)>,
 }
 
@@ -90,6 +92,7 @@ impl<'a> Cx<'a> {
             param_ranges: ParamRanges::new(),
             inline_baseline: BTreeMap::new(),
             liveness: None,
+            devirtualized: false,
             syms: OnceCell::new(),
         }
     }
@@ -684,6 +687,17 @@ pub(crate) static O: &[Pass] = &[
             passes::simplify_branches::run_with_const_data(funcs, cx.program, &cx.param_ranges);
         },
     },
+    // Devirtualize indirect calls whose targets post-inline SROA and constant
+    // folding resolved to `ImmCode`, before IPSCCP and the second inline run
+    // can specialize or inline the direct calls.
+    Pass {
+        name: "passes::inline::devirtualize early",
+        when: walked,
+        run: |cx, funcs| {
+            let (code_syms, extern_fns) = cx.syms();
+            cx.devirtualized = inline::devirtualize(funcs, code_syms, extern_fns);
+        },
+    },
     // Unified IPSCCP + purity lattice + memoized opportunistic CTFE to a
     // fixed point: subsumes post-fold `ipa_const_param` by propagating
     // parameter/return constants, ranges, `AddrConst`/`ConstData` loads,
@@ -986,12 +1000,17 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
             }
         }
     }
-    if touched.is_empty() {
+    if touched.is_empty() && !cx.devirtualized {
         return;
     }
-    passes::simplify_branches::run_with_const_data_on(funcs, cx.program, &cx.param_ranges, |f| {
-        touched.contains(&f.ent_pc)
-    });
+    if !touched.is_empty() {
+        passes::simplify_branches::run_with_const_data_on(
+            funcs,
+            cx.program,
+            &cx.param_ranges,
+            |f| touched.contains(&f.ent_pc),
+        );
+    }
     if cx.native.inline_cap > 0 {
         let before: BTreeMap<usize, crate::c5::ir::BodyKey> =
             funcs.iter().map(|f| (f.ent_pc, f.body_key())).collect();

@@ -13150,3 +13150,26 @@ fn a64_indirect_tail_call_under_bti_stays_a_call() {
         "call_long should call through blr, not jump through br: {words:08x?}"
     );
 }
+
+#[test]
+fn early_devirtualize_enables_inlining_of_const_vtable_call() {
+    const SRC: &str = "
+struct Ops { int (*add)(int, int); };
+static int add_impl(int a, int b) { return a + b; }
+static const struct Ops OPS = { add_impl };
+int run_ops(int x, int y) {
+    const struct Ops *o = &OPS;
+    return o->add(x, y);
+}
+";
+    let insns = x64(SRC, "run_ops");
+    let has_call_or_jmp = insns.iter().any(|i| {
+        i.op == 0xE8
+            || i.op == 0xE9
+            || (i.op == 0xFF && i.modrm.is_some_and(|m| matches!((m >> 3) & 7, 2 | 4)))
+    });
+    assert!(
+        !has_call_or_jmp,
+        "run_ops should devirtualize and inline add_impl: {insns:?}"
+    );
+}

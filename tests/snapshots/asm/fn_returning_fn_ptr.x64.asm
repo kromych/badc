@@ -39,31 +39,5 @@ Disassembly of section .text:
                	jmp	<addr>
 
 <main>:
-               	pushq	%rax
-               	movl	$0x7, %edi
-               	movl	$0x3, %esi
-               	callq	<addr>
-               	cmpl	$0x4, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
-               	movl	$0xa, %edi
-               	movl	$0x6, %esi
-               	callq	<addr>
-               	cmpl	$0x4, %eax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x9, %edi
-               	movl	$0x2, %esi
-               	callq	<addr>
-               	cmpl	$0x7, %eax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

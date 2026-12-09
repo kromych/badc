@@ -36,10 +36,6 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	movl	$0x5, %edi
-               	callq	<addr>
-               	cmpl	$0xa, %eax
-               	jne	<addr>
                	movq	<rip>, %rax # <addr>
                	movl	$0x7, %edi
                	callq	*%rax
@@ -48,25 +44,6 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	popq	%r11
                	retq
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	jne	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x8, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x6, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x3, %eax
                	popq	%r11
                	retq

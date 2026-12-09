@@ -51,13 +51,13 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	subq	$0x18, %rsp
+               	pushq	%rax
                	movl	$0x80000000, %eax       # imm = 0x80000000
                	movl	<rip>, %ecx # <addr>
                	cmpl	%eax, %ecx
                	je	<addr>
                	movl	$0x2, %eax
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	movq	<rip>, %rcx # <addr>
                	movl	(%rcx), %ecx
@@ -83,35 +83,22 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x6, %eax
                	jmp	<addr>
-               	movl	$0x80000000, %eax       # imm = 0x80000000
-               	movq	%rax, <rip> # <addr>
-               	movq	<rip>, %rcx # <addr>
-               	movl	(%rcx), %eax
-               	movl	$0x80000000, %edx       # imm = 0x80000000
-               	cmpl	%edx, %eax
+               	movl	$0x80000000, %ecx       # imm = 0x80000000
+               	movq	%rcx, <rip> # <addr>
+               	movq	<rip>, %rax # <addr>
+               	movl	(%rax), %edx
+               	movl	$0x80000000, %esi       # imm = 0x80000000
+               	cmpl	%esi, %edx
                	je	<addr>
                	movl	$0x9, %eax
                	jmp	<addr>
-               	movq	%rcx, 0x8(%rsp)
-               	callq	<addr>
-               	movq	0x8(%rsp), %rcx
+               	movl	(%rax), %eax
                	movl	$0x80000000, %edx       # imm = 0x80000000
-               	cmpl	%edx, %eax
-               	jne	<addr>
-               	movl	(%rcx), %eax
                	cmpl	%edx, %eax
                	je	<addr>
                	movl	$0xa, %eax
                	jmp	<addr>
-               	movq	$0x0, <rip> # <addr>
-               	movl	$0x80000000, %edi       # imm = 0x80000000
-               	callq	<addr>
-               	movq	<rip>, %rax # <addr>
-               	movl	$0x80000000, %ecx       # imm = 0x80000000
-               	cmpq	%rcx, %rax
-               	je	<addr>
-               	movl	$0xb, %eax
-               	jmp	<addr>
+               	movq	%rcx, <rip> # <addr>
                	leaq	-<rip>, %rax # <addr>
                	movq	%rax, <rip> # <addr>
                	callq	<addr>

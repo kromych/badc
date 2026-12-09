@@ -73,37 +73,6 @@ Disassembly of section .text:
                	incq	%rbx
                	cmpl	$0x2, %ebx
                	jl	<addr>
-               	callq	<addr>
-               	cmpl	$0x16, %eax
-               	jne	<addr>
-               	callq	<addr>
-               	cmpl	$0xb, %eax
-               	jne	<addr>
-               	callq	<addr>
-               	cmpl	$0xb, %eax
-               	jne	<addr>
-               	callq	<addr>
-               	cmpl	$0xb, %eax
-               	jne	<addr>
-               	xorl	%eax, %eax
-               	testq	%rax, %rax
-               	je	<addr>
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r11
-               	retq
-               	callq	<addr>
-               	cmpl	$0xb, %eax
-               	jne	<addr>
-               	callq	<addr>
-               	cmpl	$0x16, %eax
-               	jne	<addr>
-               	callq	<addr>
-               	cmpl	$0x16, %eax
-               	jne	<addr>
-               	callq	<addr>
-               	cmpl	$0x16, %eax
-               	jne	<addr>
                	xorl	%eax, %eax
                	testq	%rax, %rax
                	je	<addr>
@@ -161,13 +130,5 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r11
                	retq
-               	movl	$0x1f, %eax
-               	jmp	<addr>
-               	movl	$0x1e, %eax
-               	jmp	<addr>
-               	movl	$0x17, %eax
-               	jmp	<addr>
-               	movl	$0x16, %eax
-               	jmp	<addr>
                	leaq	0x14(%rbx), %rax
                	jmp	<addr>

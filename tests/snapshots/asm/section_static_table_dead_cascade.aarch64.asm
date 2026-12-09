@@ -17,20 +17,6 @@ Disassembly of section .text:
                	add	x0, x0, x0, lsl #1
                	ret
 
-<live_setup>:
-               	add	x0, x0, #0x7
-               	ret
-
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	mov	x0, #0x5                // =5
-               	bl	<addr>
-               	cmp	w0, #0xc
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp], #0x10
                	ret

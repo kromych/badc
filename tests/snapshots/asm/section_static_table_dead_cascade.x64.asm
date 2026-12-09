@@ -29,19 +29,6 @@ Disassembly of section .text:
                	leal	(%rdi,%rdi,2), %eax
                	retq
 
-<live_setup>:
-               	leal	0x7(%rdi), %eax
-               	retq
-
 <main>:
-               	pushq	%rax
-               	movl	$0x5, %edi
-               	callq	<addr>
-               	cmpl	$0xc, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

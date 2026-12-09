@@ -324,16 +324,18 @@ fn ent_pc=0 n_params=0 variadic=false locals=55
     v266 Imm(0)                                           -> -
     v267 Imm(0)                                           -> -
     v268 Imm(0)                                           -> -
-    v269 Imm(0)                                           -> -
-    v270 Imm(0)                                           -> -
-    v271 Imm(0)                                           -> x0
-    v272 LifetimeEnd(-55)                                 -> -
-    v273 LifetimeEnd(-34)                                 -> -
-    v274 LifetimeEnd(-50)                                 -> -
-    v275 LifetimeEnd(-18)                                 -> -
-    v276 LifetimeEnd(-52)                                 -> -
-    v277 LifetimeEnd(-54)                                 -> -
-    terminator Return(v271)
+    terminator Jmp(b28)
+  block 28  start_pc=0
+    v271 Phi { incoming=[b27:v267], kind=I64 }            -> -
+    v272 Imm(0)                                           -> -
+    v273 Imm(0)                                           -> x0
+    v274 LifetimeEnd(-55)                                 -> -
+    v275 LifetimeEnd(-34)                                 -> -
+    v276 LifetimeEnd(-50)                                 -> -
+    v277 LifetimeEnd(-18)                                 -> -
+    v278 LifetimeEnd(-52)                                 -> -
+    v279 LifetimeEnd(-54)                                 -> -
+    terminator Return(v273)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

@@ -8015,6 +8015,36 @@ fn an_out_pointer_return_ending_in_a_marker_is_built_in_place() {
     assert!(!dump.contains("LoadLocal"), "{dump}");
 }
 
+/// A helper stays out of line until IPSCCP evaluates the call guarding its
+/// large arm; the inline run after IPSCCP splices it, and the caller's local
+/// whose address the helper took is promoted, leaving no frame access.
+#[test]
+fn a_local_passed_to_a_helper_inlined_after_ipsccp_is_promoted() {
+    let arm: String = (0..32).map(|i| format!("heavy(k + {i});")).collect();
+    let src = format!(
+        "void heavy(int);\n\
+         __attribute__((noinline)) static int tri(int n) {{\n\
+             int s = 0;\n\
+             for (int i = 1; i <= n; i++) s += i;\n\
+             return s;\n\
+         }}\n\
+         static void bump(int *p) {{\n\
+             int k = tri(10);\n\
+             if (k != 55) {{ {arm} }}\n\
+             heavy(0);\n\
+             *p += k;\n\
+         }}\n\
+         int f(int a) {{ int x = a; bump(&x); return x; }}\n\
+         int g(int a) {{ int y = a; bump(&y); return y * 3; }}\n"
+    );
+    let dump = ssa_dump(&src, "f", true);
+    assert!(dump.contains("Call {"), "{dump}");
+    assert!(
+        !dump.contains("LoadLocal") && !dump.contains("StoreLocal"),
+        "{dump}"
+    );
+}
+
 /// A local far below fp is one load or store off sp where sp stays where
 /// the prologue left it; with alloca or an asm sp move the base register
 /// captured after the prologue (`mov x19, sp`) addresses it the same way,

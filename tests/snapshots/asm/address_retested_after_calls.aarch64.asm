@@ -45,9 +45,9 @@ Disassembly of section .text:
                	bl	<addr>
                	cbz	w0, <addr>
                	bl	<addr>
-               	mov	x0, #0x40               // =64
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
+               	mov	x0, #0x40               // =64
                	ldp	x29, x30, [sp], #0x10
                	b	<addr>
                	mov	x0, #0x2                // =2

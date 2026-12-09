@@ -23,19 +23,35 @@ fn ent_pc=468 n_params=2 variadic=false locals=0
     v20  Extend { value=v3, kind=I32 }                    -> -
     v21  Imm(0)                                           -> -
     v22  Imm(16)                                          -> -
-    v23  Imm(0)                                           -> -
-    v24  Imm(16)                                          -> -
-    v25  Imm(16)                                          -> -
-    v26  BinopI { op=gt, lhs=v9, rhs_imm=16 }             -> -
-    v27  Imm(16)                                          -> x1
-    v28  BinopI { op=gt, lhs=v9, rhs_imm=16 }             -> x2
-    v29  Select { cond=v28, a=v27, b=v9, kind=I64 }       -> x0
     terminator Jmp(b2)
   block 2  start_pc=0
-    v41  Copy { value=v29, fp=false }                     -> -
+    v34  Phi { incoming=[b1:v22], kind=I64 }              -> -
+    v35  Imm(16)                                          -> -
+    v36  Imm(16)                                          -> -
+    v37  BinopI { op=gt, lhs=v9, rhs_imm=16 }             -> x1
+    terminator Bz { cond=v37, target=b6, fall=b3 }
+  block 3  start_pc=0
+    v23  Imm(0)                                           -> -
+    v24  Extend { value=v3, kind=I32 }                    -> -
+    v25  Imm(0)                                           -> -
+    v26  Imm(16)                                          -> -
+    terminator Jmp(b4)
+  block 4  start_pc=0
+    v39  Phi { incoming=[b3:v26], kind=I64 }              -> -
+    v40  Imm(16)                                          -> -
+    v41  Imm(16)                                          -> x0
     v42  Imm(0)                                           -> -
-    v43  Extend { value=v29, kind=I32 }                   -> -
-    terminator Return(v29)
+    terminator Jmp(b5)
+  block 5  start_pc=0
+    v30  Phi { incoming=[b4:v41, b6:v9], kind=I64 }       -> x0
+    v31  Imm(0)                                           -> -
+    v32  Extend { value=v30, kind=I32 }                   -> -
+    terminator Return(v30)
+  block 6  start_pc=0
+    v27  Imm(0)                                           -> -
+    v28  Extend { value=v9, kind=I32 }                    -> -
+    v29  Imm(0)                                           -> -
+    terminator Jmp(b5)
 ; --- SSA dump (ok=true) ent_pc=470 ---
 ; name=__badc_str_res
 fn ent_pc=470 n_params=5 variadic=false locals=0

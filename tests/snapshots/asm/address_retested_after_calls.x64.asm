@@ -55,8 +55,8 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	je	<addr>
                	callq	<addr>
-               	movl	$0x40, %edi
                	leaq	<rip>, %rsi # <addr>
+               	movl	$0x40, %edi
                	popq	%r11
                	jmp	<addr>
                	movl	$0x2, %eax

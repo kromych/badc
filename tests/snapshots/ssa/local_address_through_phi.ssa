@@ -59,26 +59,28 @@ fn ent_pc=2 n_params=1 variadic=false locals=8
     v20  Imm(0)                                           -> -
     v21  Imm(0)                                           -> -
     v22  Imm(0)                                           -> -
-    v23  Imm(0)                                           -> -
-    v24  Imm(0)                                           -> -
-    terminator Bz { cond=v12, target=b3, fall=b1 }
+    terminator Jmp(b1)
   block 1  start_pc=0
+    v31  Phi { incoming=[b0:v12], kind=I64 }              -> x7
+    v32  Imm(0)                                           -> -
+    terminator Bz { cond=v31, target=b4, fall=b2 }
+  block 2  start_pc=0
     v33  Imm(0)                                           -> -
-    v34  Call { target_pc=1, args=[v12], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x7
+    v34  Call { target_pc=1, args=[v31], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x7
     v35  CallExt { binding_idx=30, args=[v34], fp_arg_mask=0x0 } -> x0
     v36  Extend { value=v35, kind=I32 }                   -> -
     v37  Imm(0)                                           -> -
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v40  Phi { incoming=[b1:v35, b3:v38], kind=I64 }      -> x0
+    terminator Jmp(b3)
+  block 3  start_pc=0
+    v40  Phi { incoming=[b2:v35, b4:v38], kind=I64 }      -> x0
     v41  Imm(0)                                           -> -
     v42  Extend { value=v40, kind=I32 }                   -> -
     v43  LifetimeEnd(-8)                                  -> -
     terminator Return(v40)
-  block 3  start_pc=0
+  block 4  start_pc=0
     v38  Imm(-1)                                          -> x0
     v39  Imm(0)                                           -> -
-    terminator Jmp(b2)
+    terminator Jmp(b3)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=main
 fn ent_pc=3 n_params=0 variadic=false locals=0

@@ -962,8 +962,28 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         touched.contains(&f.ent_pc)
     });
     if cx.native.inline_cap > 0 {
+        let before: BTreeMap<usize, crate::c5::ir::BodyKey> =
+            funcs.iter().map(|f| (f.ent_pc, f.body_key())).collect();
         cx.inline(funcs, false);
-        passes::constfold::run(funcs);
-        passes::simplify_branches::run_with_const_data(funcs, cx.program, &cx.param_ranges);
+        let inlined: BTreeSet<usize> = funcs
+            .iter()
+            .filter(|f| before.get(&f.ent_pc) != Some(&f.body_key()))
+            .map(|f| f.ent_pc)
+            .collect();
+        if !inlined.is_empty() {
+            for f in funcs
+                .iter_mut()
+                .filter(|f| inlined.contains(&f.ent_pc) && !f.has_seh())
+            {
+                promote(cx, f);
+                passes::constfold::run_one(f);
+            }
+            passes::simplify_branches::run_with_const_data_on(
+                funcs,
+                cx.program,
+                &cx.param_ranges,
+                |f| inlined.contains(&f.ent_pc),
+            );
+        }
     }
 }

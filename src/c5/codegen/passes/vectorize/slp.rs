@@ -356,8 +356,9 @@ fn run_block<'o>(
             &mut memo,
         );
         if nodes[root].pos > seed.pos_store {
-            nodes.truncate(mark_nodes);
-            memo.retain(|_, &mut id| id < mark_nodes);
+            for n in nodes.drain(mark_nodes..) {
+                memo.remove(&(n.lane, n.bytes, n.lanes));
+            }
             continue;
         }
         accepted.push(AcceptedSeed {
@@ -380,8 +381,9 @@ fn run_block<'o>(
             best_plan = Some(next_plan);
         } else {
             accepted.pop();
-            nodes.truncate(mark_nodes);
-            memo.retain(|_, &mut id| id < mark_nodes);
+            for n in nodes.drain(mark_nodes..) {
+                memo.remove(&(n.lane, n.bytes, n.lanes));
+            }
         }
     }
 

@@ -20465,6 +20465,47 @@ int main(void) {
     }
 }
 
+/// A C reference to an Objective-C class through an asm label links
+/// against the SDK's libobjc: TAPI lists the class under `objc-classes`,
+/// and the image exports `_OBJC_CLASS_$_` and `_OBJC_METACLASS_$_` names.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn an_objc_class_named_in_a_tbd_resolves_a_c_reference() {
+    let test = "an_objc_class_named_in_a_tbd_resolves_a_c_reference";
+    let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
+    let Some(sdk) = sdk.ok().filter(|o| o.status.success()) else {
+        eprintln!("skipping {test}: no SDK");
+        return;
+    };
+    let sdk = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+    let dir = tempdir(test);
+    write_source(
+        &dir,
+        "cls.c",
+        r#"extern char cls __asm__("_OBJC_CLASS_$_NSObject");
+extern char meta __asm__("_OBJC_METACLASS_$_NSObject");
+void *objc_getClass(const char *);
+void *object_getClass(void *);
+int main(void) {
+    void *c = objc_getClass("NSObject");
+    return c == (void *)&cls && object_getClass(c) == (void *)&meta ? 0 : 1;
+}
+"#,
+    );
+    run(
+        Command::new(badc())
+            .args(["-q", "cls.c"])
+            .arg(format!("-L{sdk}/usr/lib"))
+            .args(["-lobjc", "-o", "cls"])
+            .current_dir(&dir),
+        "link the image",
+    );
+    let out = Command::new(dir.join("cls"))
+        .output()
+        .expect("run the image");
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// A C++ exception thrown in clang++-built code runs a cleanup and lands
 /// in a catch-all of a badc-linked image: the personality routine and
 /// the LSDA reach `__unwind_info`, the routine through its import's slot.

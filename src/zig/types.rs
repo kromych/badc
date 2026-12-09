@@ -608,6 +608,57 @@ impl TypeTable {
         matches!(self.get(id), TypeKind::Int { .. } | TypeKind::ComptimeInt)
     }
 
+    /// The values of the enum `id`'s fields, or of a tagged union's tags,
+    /// in declaration order; `None` for any other type.
+    pub fn named_tag_values(&self, id: TypeId) -> Option<Vec<i128>> {
+        match self.get(id) {
+            TypeKind::Enum(e) => Some(e.fields.iter().map(|f| f.value).collect()),
+            TypeKind::Union(u) if u.tag_ty.is_some() => {
+                Some(u.fields.iter().map(|f| f.tag_val).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `v` is a value of the non-exhaustive enum `id` that names no
+    /// field.
+    pub fn is_unnamed_enum_value(&self, id: TypeId, v: i128) -> bool {
+        matches!(self.get(id), TypeKind::Enum(e) if e.non_exhaustive && e.fields.iter().all(|f| f.value != v))
+    }
+
+    /// The ranges of a non-exhaustive enum's backing values that name no
+    /// field, in ascending order; `None` for any other type.
+    pub fn unnamed_enum_ranges(&self, id: TypeId) -> Option<Vec<(i128, i128)>> {
+        let TypeKind::Enum(e) = self.get(id) else {
+            return None;
+        };
+        if !e.non_exhaustive {
+            return None;
+        }
+        let (signed, bits) = self.int_info(e.backing_ty)?;
+        let bits = u32::from(bits.min(127));
+        let (min, max) = match (signed, bits) {
+            (_, 0) => (0, 0),
+            (true, b) => (-(1i128 << (b - 1)), (1i128 << (b - 1)) - 1),
+            (false, b) => (0, (1i128 << b) - 1),
+        };
+        let mut named: Vec<i128> = e.fields.iter().map(|f| f.value).collect();
+        named.sort_unstable();
+        named.dedup();
+        let mut ranges = Vec::new();
+        let mut lo = min;
+        for v in named.into_iter().filter(|v| (min..=max).contains(v)) {
+            if v > lo {
+                ranges.push((lo, v - 1));
+            }
+            lo = v + 1;
+        }
+        if lo <= max {
+            ranges.push((lo, max));
+        }
+        Some(ranges)
+    }
+
     pub fn int_info(&self, id: TypeId) -> Option<(bool, u16)> {
         match self.get(id) {
             TypeKind::Int { signed, bits } => Some((*signed, *bits)),

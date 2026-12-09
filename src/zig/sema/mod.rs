@@ -171,6 +171,9 @@ pub struct Sema {
     pub comptime_depth: usize,
     pub eval_steps: usize,
     pub eval_quota: usize,
+    /// The labeled switches under comptime evaluation, innermost last, with
+    /// their operand types: the result type of a `continue` operand.
+    pub comptime_switches: Vec<(String, TypeId)>,
     pub type_info_types: Option<BuiltinTypeInfoTypes>,
     pub next_label_id: u32,
 }
@@ -217,6 +220,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         comptime_depth: 0,
         eval_steps: 0,
         eval_quota: 500_000,
+        comptime_switches: Vec::new(),
         type_info_types: None,
         next_label_id: 1,
     };

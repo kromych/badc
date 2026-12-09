@@ -31,6 +31,18 @@ enum LocalEntry {
     },
 }
 
+/// The switch operand an arm's captures read.
+struct SwitchArmOperand<'h> {
+    cond_ref: &'h HirExpr,
+    /// The operand's tag, or the operand itself when it has none.
+    disc: &'h HirExpr,
+    cond_ty: TypeId,
+    tag_ty: TypeId,
+}
+
+/// The most values one `inline` prong is expanded to.
+const MAX_INLINE_PRONG_VALUES: i128 = 1 << 16;
+
 struct Scope {
     bindings: BTreeMap<String, LocalEntry>,
     cleanups: Vec<DeferItem>,
@@ -5361,6 +5373,16 @@ impl<'a> FnAnalyzer<'a> {
                                 break;
                             }
                         }
+                        SwitchCase::Unnamed => {
+                            if cv
+                                .val
+                                .as_int()
+                                .is_some_and(|v| self.sema.types.is_unnamed_enum_value(cv.ty, v))
+                            {
+                                matched = Some(p);
+                                break;
+                            }
+                        }
                     }
                 }
                 if matched.is_some() {
@@ -5389,6 +5411,20 @@ impl<'a> FnAnalyzer<'a> {
                         _ => cv.clone(),
                     };
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(cap_v));
+                }
+                if let Some(ref tname) = p.tag_capture
+                    && tname != "_"
+                {
+                    let tag_v = match (&cv.val, self.sema.types.get(cv.ty)) {
+                        (ComptimeVal::Union { tag_val, .. }, TypeKind::Union(u)) => {
+                            TypedComptime::new(
+                                u.tag_ty.unwrap_or(TypeId::COMPTIME_INT),
+                                ComptimeVal::Int(*tag_val),
+                            )
+                        }
+                        _ => cv.clone(),
+                    };
+                    self.bind_local(tname.clone(), LocalEntry::Comptime(tag_v));
                 }
                 let res = self.check_expr(p.body, target_ty);
                 self.scopes.pop();
@@ -5468,192 +5504,66 @@ impl<'a> FnAnalyzer<'a> {
         let mut cases = Vec::new();
         let mut else_hir = None;
         let mut res_ty: Option<TypeId> = target_ty;
+        let mut peer = |sema: &mut Sema, b: &HirExpr| {
+            res_ty = Some(match res_ty {
+                Some(rt) => sema.peer_type(rt, b.ty),
+                None => b.ty,
+            });
+        };
 
+        let arm = SwitchArmOperand {
+            cond_ref: &cond_ref,
+            disc: &sw_disc,
+            cond_ty,
+            tag_ty,
+        };
+        let mut else_prong = None;
         for p in prongs {
             if p.is_else {
-                self.scopes.push(Scope::new());
-                if let Some(ref cap) = p.capture
-                    && cap.name != "_"
-                {
-                    let (cap_ty, cap_init) = if cap.is_ptr {
-                        let pty = self.sema.types.intern_one_ptr(cond_ty, false);
-                        (
-                            pty,
-                            HirExpr {
-                                kind: HirExprKind::AddrOf(Box::new(cond_ref.clone())),
-                                ty: pty,
-                                span: cap.span,
-                            },
-                        )
-                    } else {
-                        (cond_ty, cond_ref.clone())
-                    };
-                    let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
-                    self.bind_local(
-                        cap.name.clone(),
-                        LocalEntry::Runtime {
-                            id: cloc,
-                            ty: cap_ty,
-                            comptime_val: None,
-                        },
-                    );
-                    let b = self.check_expr(p.body, target_ty);
-                    self.scopes.pop();
-                    if res_ty.is_none() {
-                        res_ty = Some(b.ty);
-                    } else if let Some(rt) = res_ty {
-                        res_ty = Some(self.sema.peer_type(rt, b.ty));
-                    }
-                    else_hir = Some(HirExpr {
-                        kind: HirExprKind::Block(HirBlock {
-                            label: None,
-                            stmts: vec![HirStmt::InitLocal {
-                                local: cloc,
-                                value: Some(cap_init),
-                                span: cap.span,
-                            }],
-                            result: Some(Box::new(b.clone())),
-                            ty: b.ty,
-                            span: p.span,
-                        }),
-                        ty: b.ty,
-                        span: p.span,
-                    });
-                    continue;
-                }
-                let b = self.check_expr(p.body, target_ty);
-                self.scopes.pop();
-                if res_ty.is_none() {
-                    res_ty = Some(b.ty);
-                } else if let Some(rt) = res_ty {
-                    res_ty = Some(self.sema.peer_type(rt, b.ty));
-                }
-                else_hir = Some(b);
+                else_prong = Some(p);
                 continue;
             }
-
-            let mut ranges = Vec::new();
-            let mut matched_union_field: Option<(usize, TypeId)> = None;
-            for c in &p.cases {
-                match c {
-                    SwitchCase::Single(ce) => {
-                        if let Some(cv) = self.sema.eval_comptime_expr(
-                            self.file,
-                            self.cid,
-                            &env,
-                            *ce,
-                            Some(tag_ty),
-                        ) {
-                            let coerced = self.sema.coerce_comptime(self.file, p.span, cv, tag_ty);
-                            let iv = match coerced.val {
-                                ComptimeVal::Int(v) => v,
-                                ComptimeVal::Error(e) => i128::from(e),
-                                ComptimeVal::Bool(b) => i128::from(b),
-                                _ => 0,
-                            };
-                            ranges.push((iv, iv));
-                            if is_union
-                                && let TypeKind::Union(u) = self.sema.types.get(cond_ty)
-                                && let Some((idx, f)) =
-                                    u.fields.iter().enumerate().find(|(_, f)| f.tag_val == iv)
-                            {
-                                matched_union_field = Some((idx, f.ty));
-                            }
-                        }
-                    }
-                    SwitchCase::Range(lo_e, hi_e) => {
-                        let a = self
-                            .sema
-                            .eval_comptime_int(self.file, self.cid, &env, *lo_e)
-                            .unwrap_or(0);
-                        let b = self
-                            .sema
-                            .eval_comptime_int(self.file, self.cid, &env, *hi_e)
-                            .unwrap_or(a);
-                        ranges.push((a, b));
-                    }
-                }
-            }
-
-            self.scopes.push(Scope::new());
-            let mut pstmts = Vec::new();
-            if let Some(ref cap) = p.capture
-                && cap.name != "_"
-            {
-                let (cap_ty, cap_init) = if let Some((fidx, fty)) = matched_union_field {
-                    let payload = HirExpr {
-                        kind: HirExprKind::UnionPayload {
-                            base: Box::new(cond_ref.clone()),
-                            field_idx: fidx,
-                        },
-                        ty: fty,
-                        span: cap.span,
-                    };
-                    if cap.is_ptr {
-                        let pty = self.sema.types.intern_one_ptr(fty, false);
-                        (
-                            pty,
-                            HirExpr {
-                                kind: HirExprKind::AddrOf(Box::new(payload)),
-                                ty: pty,
-                                span: cap.span,
-                            },
-                        )
-                    } else {
-                        (fty, payload)
-                    }
-                } else if cap.is_ptr {
-                    let pty = self.sema.types.intern_one_ptr(cond_ty, false);
-                    (
-                        pty,
-                        HirExpr {
-                            kind: HirExprKind::AddrOf(Box::new(cond_ref.clone())),
-                            ty: pty,
-                            span: cap.span,
-                        },
-                    )
-                } else {
-                    (cond_ty, cond_ref.clone())
-                };
-                let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
-                self.bind_local(
-                    cap.name.clone(),
-                    LocalEntry::Runtime {
-                        id: cloc,
-                        ty: cap_ty,
-                        comptime_val: None,
-                    },
-                );
-                pstmts.push(HirStmt::InitLocal {
-                    local: cloc,
-                    value: Some(cap_init),
-                    span: cap.span,
-                });
-            }
-            let b = self.check_expr(p.body, target_ty);
-            self.scopes.pop();
-            if res_ty.is_none() {
-                res_ty = Some(b.ty);
-            } else if let Some(rt) = res_ty {
-                res_ty = Some(self.sema.peer_type(rt, b.ty));
-            }
-            let body = if pstmts.is_empty() {
-                b
+            let ranges = self.switch_prong_ranges(p, tag_ty, &env);
+            let arms: Vec<Vec<(i128, i128)>> = if p.is_inline {
+                self.inline_prong_values(&ranges, p.span)
+                    .into_iter()
+                    .map(|v| vec![(v, v)])
+                    .collect()
             } else {
-                let bty = b.ty;
-                HirExpr {
-                    kind: HirExprKind::Block(HirBlock {
-                        label: None,
-                        stmts: pstmts,
-                        result: Some(Box::new(b)),
-                        ty: bty,
-                        span: p.span,
-                    }),
-                    ty: bty,
-                    span: p.span,
-                }
+                vec![ranges]
             };
-            cases.push(HirSwitchCase { ranges, body });
+            for ranges in arms {
+                let field = self.union_field_for(cond_ty, &ranges);
+                let body = self.check_switch_arm(p, &arm, field, &ranges, target_ty);
+                peer(self.sema, &body);
+                cases.push(HirSwitchCase { ranges, body });
+            }
+        }
+        if let Some(p) = else_prong {
+            match self.sema.types.named_tag_values(tag_ty) {
+                Some(values) if p.is_inline => {
+                    for v in values {
+                        let covered = cases
+                            .iter()
+                            .any(|c| c.ranges.iter().any(|&(lo, hi)| lo <= v && v <= hi));
+                        if covered {
+                            continue;
+                        }
+                        let field = self.union_field_for(cond_ty, &[(v, v)]);
+                        let body = self.check_switch_arm(p, &arm, field, &[(v, v)], target_ty);
+                        peer(self.sema, &body);
+                        cases.push(HirSwitchCase {
+                            ranges: vec![(v, v)],
+                            body,
+                        });
+                    }
+                }
+                _ => {
+                    let body = self.check_switch_arm(p, &arm, None, &[], target_ty);
+                    peer(self.sema, &body);
+                    else_hir = Some(body);
+                }
+            }
         }
 
         if label.is_some() {
@@ -5696,6 +5606,202 @@ impl<'a> FnAnalyzer<'a> {
             }),
             ty: final_ty,
             span,
+        }
+    }
+
+    /// The operand values a prong's cases name, as inclusive ranges of the
+    /// tag type's integer representation.
+    fn switch_prong_ranges(
+        &mut self,
+        p: &SwitchProng,
+        tag_ty: TypeId,
+        env: &BTreeMap<String, TypedComptime>,
+    ) -> Vec<(i128, i128)> {
+        let mut ranges = Vec::new();
+        for c in &p.cases {
+            match c {
+                SwitchCase::Single(ce) => {
+                    if let Some(cv) =
+                        self.sema
+                            .eval_comptime_expr(self.file, self.cid, env, *ce, Some(tag_ty))
+                    {
+                        let coerced = self.sema.coerce_comptime(self.file, p.span, cv, tag_ty);
+                        let iv = match coerced.val {
+                            ComptimeVal::Int(v) => v,
+                            ComptimeVal::Error(e) => i128::from(e),
+                            ComptimeVal::Bool(b) => i128::from(b),
+                            _ => 0,
+                        };
+                        ranges.push((iv, iv));
+                    }
+                }
+                SwitchCase::Range(lo_e, hi_e) => {
+                    let a = self
+                        .sema
+                        .eval_comptime_int(self.file, self.cid, env, *lo_e)
+                        .unwrap_or(0);
+                    let b = self
+                        .sema
+                        .eval_comptime_int(self.file, self.cid, env, *hi_e)
+                        .unwrap_or(a);
+                    ranges.push((a, b));
+                }
+                SwitchCase::Unnamed => match self.sema.types.unnamed_enum_ranges(tag_ty) {
+                    Some(r) => ranges.extend(r),
+                    None => self.sema.err(
+                        self.file,
+                        p.span,
+                        "a `_` prong needs a non-exhaustive enum operand",
+                    ),
+                },
+            }
+        }
+        ranges
+    }
+
+    /// Each value of an `inline` prong's ranges: the prong is analyzed once
+    /// per value, as Zig instantiates it.
+    fn inline_prong_values(&mut self, ranges: &[(i128, i128)], span: Span) -> Vec<i128> {
+        let count: i128 = ranges.iter().map(|&(lo, hi)| hi - lo + 1).sum();
+        if count > MAX_INLINE_PRONG_VALUES {
+            self.sema.err(
+                self.file,
+                span,
+                format!("an inline prong names {count} values; at most {MAX_INLINE_PRONG_VALUES} are expanded"),
+            );
+            return Vec::new();
+        }
+        ranges.iter().flat_map(|&(lo, hi)| lo..=hi).collect()
+    }
+
+    /// The union field whose tag the last single value of `ranges` names.
+    fn union_field_for(&self, cond_ty: TypeId, ranges: &[(i128, i128)]) -> Option<(usize, TypeId)> {
+        let TypeKind::Union(u) = self.sema.types.get(cond_ty) else {
+            return None;
+        };
+        ranges
+            .iter()
+            .filter(|&&(lo, hi)| lo == hi)
+            .filter_map(|&(v, _)| u.fields.iter().enumerate().find(|(_, f)| f.tag_val == v))
+            .map(|(idx, f)| (idx, f.ty))
+            .next_back()
+    }
+
+    /// A prong's body for one arm: `field` is the union field the arm
+    /// selects, and `ranges` the values it matches. The value an `inline`
+    /// arm stands for is comptime-known to its captures (the payload
+    /// capture only for an integer or enum operand); a tag capture is
+    /// comptime-known when the arm matches one value, and reads the
+    /// operand's tag otherwise.
+    fn check_switch_arm(
+        &mut self,
+        p: &SwitchProng,
+        op: &SwitchArmOperand<'_>,
+        field: Option<(usize, TypeId)>,
+        ranges: &[(i128, i128)],
+        target_ty: Option<TypeId>,
+    ) -> HirExpr {
+        let single = match ranges {
+            [(lo, hi)] if lo == hi => Some(*lo),
+            _ => None,
+        };
+        let tag = single.filter(|_| p.is_inline);
+        self.scopes.push(Scope::new());
+        let mut stmts = Vec::new();
+        if let Some(ref cap) = p.capture
+            && cap.name != "_"
+        {
+            let scalar = matches!(
+                self.sema.types.get(op.cond_ty),
+                TypeKind::Int { .. } | TypeKind::Enum(_)
+            );
+            match tag {
+                Some(v) if field.is_none() && !cap.is_ptr && scalar => {
+                    let val = TypedComptime::new(op.cond_ty, ComptimeVal::Int(v));
+                    self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
+                }
+                _ => {
+                    let base = match field {
+                        Some((field_idx, fty)) => HirExpr {
+                            kind: HirExprKind::UnionPayload {
+                                base: Box::new(op.cond_ref.clone()),
+                                field_idx,
+                            },
+                            ty: fty,
+                            span: cap.span,
+                        },
+                        None => op.cond_ref.clone(),
+                    };
+                    let (cap_ty, cap_init) = if cap.is_ptr {
+                        let pty = self.sema.types.intern_one_ptr(base.ty, false);
+                        let addr = HirExpr {
+                            kind: HirExprKind::AddrOf(Box::new(base)),
+                            ty: pty,
+                            span: cap.span,
+                        };
+                        (pty, addr)
+                    } else {
+                        (base.ty, base)
+                    };
+                    let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
+                    self.bind_local(
+                        cap.name.clone(),
+                        LocalEntry::Runtime {
+                            id: cloc,
+                            ty: cap_ty,
+                            comptime_val: None,
+                        },
+                    );
+                    stmts.push(HirStmt::InitLocal {
+                        local: cloc,
+                        value: Some(cap_init),
+                        span: cap.span,
+                    });
+                }
+            }
+        }
+        if let Some(ref tname) = p.tag_capture
+            && tname != "_"
+        {
+            match single {
+                Some(v) => {
+                    let val = TypedComptime::new(op.tag_ty, ComptimeVal::Int(v));
+                    self.bind_local(tname.clone(), LocalEntry::Comptime(val));
+                }
+                None => {
+                    let tloc = self.alloc_local(tname.clone(), op.tag_ty, false, None, p.span);
+                    self.bind_local(
+                        tname.clone(),
+                        LocalEntry::Runtime {
+                            id: tloc,
+                            ty: op.tag_ty,
+                            comptime_val: None,
+                        },
+                    );
+                    stmts.push(HirStmt::InitLocal {
+                        local: tloc,
+                        value: Some(op.disc.clone()),
+                        span: p.span,
+                    });
+                }
+            }
+        }
+        let b = self.check_expr(p.body, target_ty);
+        self.scopes.pop();
+        if stmts.is_empty() {
+            return b;
+        }
+        let ty = b.ty;
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts,
+                result: Some(Box::new(b)),
+                ty,
+                span: p.span,
+            }),
+            ty,
+            span: p.span,
         }
     }
 
@@ -5910,7 +6016,11 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     });
                 }
-                None => self.sema.err(self.file, span, "only a labeled switch's `continue` takes an operand"),
+                None => self.sema.err(
+                    self.file,
+                    span,
+                    "only a labeled switch's `continue` takes an operand",
+                ),
             }
         }
         self.emit_defers_from(sidx + 1, &mut stmts);

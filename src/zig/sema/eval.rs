@@ -759,8 +759,14 @@ impl Sema {
                 EvalFlow::Break { label, value: v }
             }
             ExprKind::Continue { label, value } => {
+                let operand_ty = self
+                    .comptime_switches
+                    .iter()
+                    .rev()
+                    .find(|(l, _)| label.as_deref() == Some(l.as_str()))
+                    .map(|&(_, t)| t);
                 let v = match value {
-                    Some(e) => match self.eval_expr_flow(file, cid, frame, e, None) {
+                    Some(e) => match self.eval_expr_flow(file, cid, frame, e, operand_ty) {
                         EvalFlow::Value(v) => Some(v),
                         other => return other,
                     },
@@ -2996,104 +3002,143 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
-        loop {
-            let case_target = match self.types.get(cur_cond.ty) {
-                TypeKind::Union(u) => u.tag_ty,
-                _ => Some(cur_cond.ty),
-            };
-            let mut matched: Option<&SwitchProng> = None;
-            let mut else_prong: Option<&SwitchProng> = None;
-            for p in prongs {
-                if p.is_else {
-                    else_prong = Some(p);
-                    continue;
-                }
-                for case in &p.cases {
-                    match case {
-                        SwitchCase::Single(ce) => {
-                            if let EvalFlow::Value(cv) =
-                                self.eval_expr_flow(file, cid, frame, *ce, case_target)
-                                && self.comptime_eq(&cur_cond, &cv)
-                            {
-                                matched = Some(p);
-                                break;
-                            }
-                        }
-                        SwitchCase::Range(lo_e, hi_e) => {
-                            if let (EvalFlow::Value(lo), EvalFlow::Value(hi)) = (
-                                self.eval_expr_flow(file, cid, frame, *lo_e, None),
-                                self.eval_expr_flow(file, cid, frame, *hi_e, None),
-                            ) && let (Some(v), Some(a), Some(b)) =
-                                (cur_cond.val.as_int(), lo.val.as_int(), hi.val.as_int())
-                                && v >= a
-                                && v <= b
-                            {
-                                matched = Some(p);
-                                break;
-                            }
-                        }
-                    }
-                }
-                if matched.is_some() {
-                    break;
-                }
-            }
-            let Some(prong) = matched.or(else_prong) else {
-                let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
-                self.err(file, span, "no matching switch prong at comptime");
-                return EvalFlow::Err;
-            };
-            frame.push_scope();
-            if let Some(ref cap) = prong.capture
-                && cap.name != "_"
+        let Some(label) = label else {
+            return self
+                .eval_switch_prongs(file, cid, frame, cond_expr, prongs, cur_cond, target_ty);
+        };
+        let operand_ty = cur_cond.ty;
+        self.comptime_switches
+            .push((String::from(label), operand_ty));
+        let res = loop {
+            match self.eval_switch_prongs(file, cid, frame, cond_expr, prongs, cur_cond, target_ty)
             {
-                let cap_val = match (&cur_cond.val, self.types.get(cur_cond.ty).clone()) {
-                    (
-                        ComptimeVal::Union {
-                            field_idx, payload, ..
-                        },
-                        TypeKind::Union(u),
-                    ) => {
-                        let fty = u
-                            .fields
-                            .get(*field_idx)
-                            .map(|f| f.ty)
-                            .unwrap_or(TypeId::VOID);
-                        TypedComptime::new(fty, (**payload).clone())
-                    }
-                    _ => cur_cond.clone(),
-                };
-                frame.insert(cap.name.clone(), LocalSlot::Const(cap_val));
-            }
-            if let Some(ref tcap) = prong.tag_capture
-                && tcap != "_"
-            {
-                let tag_val = match (&cur_cond.val, self.types.get(cur_cond.ty).clone()) {
-                    (ComptimeVal::Union { tag_val, .. }, TypeKind::Union(u)) => {
-                        let tty = u.tag_ty.unwrap_or(TypeId::COMPTIME_INT);
-                        TypedComptime::new(tty, ComptimeVal::Int(*tag_val))
-                    }
-                    _ => cur_cond.clone(),
-                };
-                frame.insert(tcap.clone(), LocalSlot::Const(tag_val));
-            }
-            let res = self.eval_expr_flow(file, cid, frame, prong.body, target_ty);
-            frame.pop_scope();
-            match res {
                 EvalFlow::Continue {
                     label: cl,
                     value: Some(next_val),
-                } if label.is_some() && cl.as_deref() == label => {
-                    cur_cond = next_val;
-                    continue;
+                } if cl.as_deref() == Some(label) => {
+                    self.eval_steps += 1;
+                    if self.eval_steps > self.eval_quota {
+                        let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+                        self.err(file, span, "comptime evaluation exceeded branch quota");
+                        break EvalFlow::Err;
+                    }
+                    let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+                    cur_cond = self.coerce_comptime(file, span, next_val, operand_ty);
                 }
-                EvalFlow::Break { label: bl, value }
-                    if label.is_some() && bl.as_deref() == label =>
-                {
-                    return EvalFlow::Value(value);
+                EvalFlow::Break { label: bl, value } if bl.as_deref() == Some(label) => {
+                    break EvalFlow::Value(value);
                 }
-                other => return other,
+                other => break other,
+            }
+        };
+        self.comptime_switches.pop();
+        res
+    }
+
+    /// Evaluates the prong of `prongs` that `cur_cond` selects.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_switch_prongs(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        cond_expr: ExprId,
+        prongs: &[SwitchProng],
+        cur_cond: TypedComptime,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let case_target = match self.types.get(cur_cond.ty) {
+            TypeKind::Union(u) => u.tag_ty,
+            _ => Some(cur_cond.ty),
+        };
+        let mut matched: Option<&SwitchProng> = None;
+        let mut else_prong: Option<&SwitchProng> = None;
+        for p in prongs {
+            if p.is_else {
+                else_prong = Some(p);
+                continue;
+            }
+            for case in &p.cases {
+                match case {
+                    SwitchCase::Single(ce) => {
+                        if let EvalFlow::Value(cv) =
+                            self.eval_expr_flow(file, cid, frame, *ce, case_target)
+                            && self.comptime_eq(&cur_cond, &cv)
+                        {
+                            matched = Some(p);
+                            break;
+                        }
+                    }
+                    SwitchCase::Range(lo_e, hi_e) => {
+                        if let (EvalFlow::Value(lo), EvalFlow::Value(hi)) = (
+                            self.eval_expr_flow(file, cid, frame, *lo_e, None),
+                            self.eval_expr_flow(file, cid, frame, *hi_e, None),
+                        ) && let (Some(v), Some(a), Some(b)) =
+                            (cur_cond.val.as_int(), lo.val.as_int(), hi.val.as_int())
+                            && v >= a
+                            && v <= b
+                        {
+                            matched = Some(p);
+                            break;
+                        }
+                    }
+                    SwitchCase::Unnamed => {
+                        if cur_cond
+                            .val
+                            .as_int()
+                            .is_some_and(|v| self.types.is_unnamed_enum_value(cur_cond.ty, v))
+                        {
+                            matched = Some(p);
+                            break;
+                        }
+                    }
+                }
+            }
+            if matched.is_some() {
+                break;
             }
         }
+        let Some(prong) = matched.or(else_prong) else {
+            let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+            self.err(file, span, "no matching switch prong at comptime");
+            return EvalFlow::Err;
+        };
+        frame.push_scope();
+        if let Some(ref cap) = prong.capture
+            && cap.name != "_"
+        {
+            let cap_val = match (&cur_cond.val, self.types.get(cur_cond.ty).clone()) {
+                (
+                    ComptimeVal::Union {
+                        field_idx, payload, ..
+                    },
+                    TypeKind::Union(u),
+                ) => {
+                    let fty = u
+                        .fields
+                        .get(*field_idx)
+                        .map(|f| f.ty)
+                        .unwrap_or(TypeId::VOID);
+                    TypedComptime::new(fty, (**payload).clone())
+                }
+                _ => cur_cond.clone(),
+            };
+            frame.insert(cap.name.clone(), LocalSlot::Const(cap_val));
+        }
+        if let Some(ref tcap) = prong.tag_capture
+            && tcap != "_"
+        {
+            let tag_val = match (&cur_cond.val, self.types.get(cur_cond.ty).clone()) {
+                (ComptimeVal::Union { tag_val, .. }, TypeKind::Union(u)) => {
+                    let tty = u.tag_ty.unwrap_or(TypeId::COMPTIME_INT);
+                    TypedComptime::new(tty, ComptimeVal::Int(*tag_val))
+                }
+                _ => cur_cond.clone(),
+            };
+            frame.insert(tcap.clone(), LocalSlot::Const(tag_val));
+        }
+        let res = self.eval_expr_flow(file, cid, frame, prong.body, target_ty);
+        frame.pop_scope();
+        res
     }
 }

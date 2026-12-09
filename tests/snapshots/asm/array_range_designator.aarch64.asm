@@ -41,8 +41,8 @@ Disassembly of section .text:
                	mov	x20, #0x0               // =0
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	mov	x17, #0x18              // =24
-               	mul	x21, x20, x17
+               	add	x21, x20, x20, lsl #1
+               	lsl	x21, x21, #3
                	add	x22, x0, x21
                	ldr	x0, [x22]
                	blr	x0

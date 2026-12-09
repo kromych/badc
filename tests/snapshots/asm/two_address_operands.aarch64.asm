@@ -74,8 +74,8 @@ Disassembly of section .text:
 <all_live>:
                	asr	x2, x0, x1
                	mov	x3, #0x3e8              // =1000
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
+               	add	x0, x0, x0, lsl #2
+               	lsl	x0, x0, #1
                	madd	x0, x2, x3, x0
                	add	x0, x0, x1
                	ret

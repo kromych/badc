@@ -19,8 +19,8 @@ Disassembly of section .text:
 
 <make_s>:
                	and	x1, x0, #0xff
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
+               	lsl	x17, x0, #3
+               	sub	x0, x17, x0
                	orr	x0, x1, x0, lsl #32
                	ret
 

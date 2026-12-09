@@ -51,8 +51,8 @@ Disassembly of section .text:
                	fcmp	d1, d0
                	mov	x16, #0x1               // =1
                	csel	x0, x16, xzr, ne
-               	mov	x17, #0x14              // =20
-               	mul	x0, x0, x17
+               	add	x0, x0, x0, lsl #2
+               	lsl	x0, x0, #2
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret

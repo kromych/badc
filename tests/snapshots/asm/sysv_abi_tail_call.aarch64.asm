@@ -21,8 +21,8 @@ Disassembly of section .text:
 
 <sv_sum>:
                	mov	x3, #0x64               // =100
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
+               	add	x1, x1, x1, lsl #2
+               	lsl	x1, x1, #1
                	madd	x0, x0, x3, x1
                	add	x0, x0, x2
                	ret

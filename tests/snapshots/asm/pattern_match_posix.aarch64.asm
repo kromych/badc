@@ -44,8 +44,8 @@ Disassembly of section .text:
                	b.ge	<addr>
                	adrp	x22, <page>
                	add	x22, x22, <lo12>
-               	mov	x17, #0x30              // =48
-               	mul	x23, x20, x17
+               	add	x23, x20, x20, lsl #1
+               	lsl	x23, x23, #4
                	add	x21, x22, x23
                	ldr	x1, [x21]
                	ldrsw	x2, [x21, #0x8]

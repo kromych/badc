@@ -39,8 +39,8 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x20
                	fcvtzs	x0, d0
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
+               	add	x0, x0, x0, lsl #2
+               	lsl	x0, x0, #1
                	add	x0, x0, #0x4b0
                	add	x0, x0, #0x4
                	add	sp, sp, #0x20

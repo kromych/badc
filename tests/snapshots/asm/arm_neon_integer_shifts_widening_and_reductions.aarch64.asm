@@ -5144,8 +5144,8 @@ Disassembly of section .text:
                	b.gt	<addr>
                	mov	x0, #0x0                // =0
                	ldr	x16, [sp, #0xb8]
-               	mov	x17, #0x7               // =7
-               	mul	x3, x16, x17
+               	lsl	x17, x16, #3
+               	sub	x3, x17, x16
                	cmp	w0, w26
                	b.ge	<addr>
                	mul	x1, x0, x21

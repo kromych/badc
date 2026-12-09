@@ -169,8 +169,8 @@ Disassembly of section .text:
                	b	<addr>
                	ldur	x0, [x1, #-0x8]
                	mov	x1, #0x3e8              // =1000
-               	mov	x17, #0xa               // =10
-               	mul	x2, x5, x17
+               	add	x2, x5, x5, lsl #2
+               	lsl	x2, x2, #1
                	madd	x0, x0, x1, x2
                	add	x0, x0, x3
                	ret
@@ -314,8 +314,8 @@ Disassembly of section .text:
                	b.lo	<addr>
                	ldur	x0, [x1, #-0x8]
                	mov	x1, #0x3e8              // =1000
-               	mov	x17, #0xa               // =10
-               	mul	x2, x2, x17
+               	add	x2, x2, x2, lsl #2
+               	lsl	x2, x2, #1
                	madd	x0, x0, x1, x2
                	add	x0, x0, x5
                	ret

@@ -28,8 +28,8 @@ Disassembly of section .text:
                	lsr	x1, x0, #16
                	sxth	x0, w0
                	mov	x2, #0x3e8              // =1000
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
+               	add	x1, x1, x1, lsl #2
+               	lsl	x1, x1, #1
                	madd	x0, x0, x2, x1
                	sxtw	x0, w0
                	add	x0, x0, #0x3
@@ -39,8 +39,8 @@ Disassembly of section .text:
                	lsr	x1, x0, #16
                	and	x0, x0, #0xff
                	mov	x2, #0x3e8              // =1000
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
+               	add	x1, x1, x1, lsl #2
+               	lsl	x1, x1, #1
                	madd	x0, x0, x2, x1
                	sxtw	x0, w0
                	add	x0, x0, #0x3

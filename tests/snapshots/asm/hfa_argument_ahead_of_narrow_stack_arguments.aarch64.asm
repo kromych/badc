@@ -82,10 +82,10 @@ Disassembly of section .text:
                	add	x2, x0, x0, lsl #1
                	lsl	x3, x0, #2
                	add	x4, x0, x0, lsl #2
-               	mov	x17, #0x6               // =6
-               	mul	x5, x0, x17
-               	mov	x17, #0x7               // =7
-               	mul	x6, x0, x17
+               	add	x5, x0, x0, lsl #1
+               	lsl	x5, x5, #1
+               	lsl	x17, x0, #3
+               	sub	x6, x17, x0
                	lsl	x7, x0, #3
                	adrp	x16, <page>
                	add	x16, x16, <lo12>

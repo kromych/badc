@@ -398,8 +398,8 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x30]
                	add	x29, sp, #0x30
                	mov	x22, x0
-               	mov	x17, #0xc               // =12
-               	mul	x0, x22, x17
+               	add	x0, x22, x22, lsl #1
+               	lsl	x0, x0, #2
                	add	x17, x0, #0xf
                	and	x17, x17, #0xfffffffffffffff0
                	mov	x20, sp
@@ -558,8 +558,8 @@ Disassembly of section .text:
                	mul	x24, x20, x1
                	ldr	x0, [x0, #0x18]
                	mul	x25, x20, x0
-               	mov	x17, #0x7               // =7
-               	mul	x21, x20, x17
+               	lsl	x17, x20, #3
+               	sub	x21, x17, x20
                	mov	x0, x20
                	bl	<addr>
                	str	q0, [sp, #0x80]

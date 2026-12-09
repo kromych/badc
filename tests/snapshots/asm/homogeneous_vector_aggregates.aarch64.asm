@@ -36,8 +36,8 @@ Disassembly of section .text:
                	mov	x16, #0x42c80000        // =1120403456
                	fmov	s3, w16
                	smov	x0, v1.s[2]
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
+               	add	x0, x0, x0, lsl #2
+               	lsl	x0, x0, #1
                	sxtw	x0, w0
                	scvtf	s1, x0
                	fmadd	s0, s0, s3, s1

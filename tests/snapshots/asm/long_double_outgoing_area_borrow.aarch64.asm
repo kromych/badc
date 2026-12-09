@@ -272,11 +272,11 @@ Disassembly of section .text:
                	add	x20, x20, x4, lsl #2
                	add	x13, x13, x13, lsl #2
                	add	x20, x20, x13
-               	mov	x17, #0x6               // =6
-               	mul	x14, x14, x17
+               	add	x14, x14, x14, lsl #1
+               	lsl	x14, x14, #1
                	add	x20, x20, x14
-               	mov	x17, #0x7               // =7
-               	mul	x15, x15, x17
+               	lsl	x17, x15, #3
+               	sub	x15, x17, x15
                	add	x20, x20, x15
                	add	x20, x20, x5, lsl #3
                	add	x21, x6, x6, lsl #3

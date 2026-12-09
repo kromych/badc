@@ -164,14 +164,14 @@ Disassembly of section .text:
                	mov	x21, #-0x2              // =-2
                	mov	x20, #-0x2              // =-2
                	add	x22, x21, #0x1
-               	mov	x17, #0x7               // =7
-               	mul	x0, x21, x17
+               	lsl	x17, x21, #3
+               	sub	x0, x17, x21
                	add	x0, x0, #0x64
                	add	x23, x0, #0x1
                	mov	x0, #0xc8               // =200
                	sub	x24, x0, x21
-               	mov	x17, #0x7               // =7
-               	mul	x26, x22, x17
+               	lsl	x17, x22, #3
+               	sub	x26, x17, x22
                	add	x25, x21, #0x64
                	mov	x0, x21
                	mov	x1, x20

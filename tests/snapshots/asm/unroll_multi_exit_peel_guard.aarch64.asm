@@ -44,8 +44,8 @@ Disassembly of section .text:
                	ret
                	mov	x2, #0x1                // =1
                	ldr	x5, [x3, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x5, x5, x17
+               	add	x5, x5, x5, lsl #2
+               	lsl	x5, x5, #1
                	madd	x1, x5, x0, x1
                	ldr	x5, [x4, #0x8]
                	tbnz	x5, #0x3f, <addr>
@@ -832,8 +832,8 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x2, #0x1                // =1
                	ldr	x5, [x3, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x5, x5, x17
+               	add	x5, x5, x5, lsl #2
+               	lsl	x5, x5, #1
                	add	x1, x1, x5, lsl #1
                	ldr	x5, [x4, #0x8]
                	tbnz	x5, #0x3f, <addr>
@@ -1009,8 +1009,8 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x5, #0x1                // =1
                	ldr	x7, [x3, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x7, x7, x17
+               	add	x7, x7, x7, lsl #2
+               	lsl	x7, x7, #1
                	madd	x1, x7, x2, x1
                	ldr	x7, [x4, #0x8]
                	tbnz	x7, #0x3f, <addr>
@@ -1033,8 +1033,8 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x2, #0x1                // =1
                	ldr	x5, [x3, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x5, x5, x17
+               	add	x5, x5, x5, lsl #2
+               	lsl	x5, x5, #1
                	add	x1, x1, x5, lsl #1
                	ldr	x5, [x4, #0x8]
                	tbnz	x5, #0x3f, <addr>
@@ -1192,8 +1192,8 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x5, #0x1                // =1
                	ldr	x6, [x3, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x6, x6, x17
+               	add	x6, x6, x6, lsl #2
+               	lsl	x6, x6, #1
                	madd	x2, x6, x1, x2
                	ldr	x6, [x4, #0x8]
                	tbnz	x6, #0x3f, <addr>
@@ -1216,8 +1216,8 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x4, #0x1                // =1
                	ldr	x5, [x2, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x5, x5, x17
+               	add	x5, x5, x5, lsl #2
+               	lsl	x5, x5, #1
                	add	x1, x1, x5, lsl #1
                	ldr	x5, [x3, #0x8]
                	tbnz	x5, #0x3f, <addr>

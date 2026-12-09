@@ -71,8 +71,8 @@ Disassembly of section .text:
                	ret
 
 <later>:
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
+               	add	x0, x0, x0, lsl #2
+               	lsl	x0, x0, #1
                	ret
 
 <unproto>:

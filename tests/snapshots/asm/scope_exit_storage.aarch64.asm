@@ -48,8 +48,8 @@ Disassembly of section .text:
                	mov	x4, #0xf                // =15
                	mov	v0.b[15], w4
                	movi	v1.16b, #0x10
-               	mov	x17, #0x1f              // =31
-               	mul	x4, x1, x17
+               	lsl	x17, x1, #5
+               	sub	x4, x17, x1
                	dup	v2.16b, w4
                	movi	v3.2d, #0xffffffffffffffff
                	add	v4.16b, v2.16b, v0.16b

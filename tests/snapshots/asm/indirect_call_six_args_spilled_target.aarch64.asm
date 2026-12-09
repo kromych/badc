@@ -19,8 +19,8 @@ Disassembly of section .text:
                	ldr	x0, [x2]
                	mov	x1, #0x3e8              // =1000
                	ldr	x2, [x4]
-               	mov	x17, #0xa               // =10
-               	mul	x2, x2, x17
+               	add	x2, x2, x2, lsl #2
+               	lsl	x2, x2, #1
                	madd	x0, x0, x1, x2
                	add	x0, x0, x3
                	add	x0, x0, x5

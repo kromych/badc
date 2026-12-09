@@ -33,8 +33,8 @@ Disassembly of section .text:
                	ret
 
 <sv_ext>:
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
+               	lsl	x17, x0, #3
+               	sub	x0, x17, x0
                	sub	x0, x0, x1
                	ret
 
@@ -193,8 +193,8 @@ Disassembly of section .text:
                	ret
 
 <leading_and_trailing>:
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
+               	lsl	x17, x0, #3
+               	sub	x0, x17, x0
                	add	x2, x0, x1
                	mov	x3, #0x64               // =100
                	sub	x0, x0, x1
@@ -206,8 +206,8 @@ Disassembly of section .text:
                	ret
 
 <through_function_typedef>:
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
+               	lsl	x17, x0, #3
+               	sub	x0, x17, x0
                	add	x2, x0, x1
                	mov	x3, #0x64               // =100
                	sub	x0, x0, x1
@@ -247,8 +247,8 @@ Disassembly of section .text:
                	mov	x1, x21
                	blr	x2
                	mov	x1, #0x64               // =100
-               	mov	x17, #0x7               // =7
-               	mul	x2, x20, x17
+               	lsl	x17, x20, #3
+               	sub	x2, x17, x20
                	sub	x2, x2, x21
                	madd	x0, x0, x1, x2
                	ldp	x29, x30, [sp, #0x10]

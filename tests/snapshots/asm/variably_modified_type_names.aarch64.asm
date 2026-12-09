@@ -23,8 +23,8 @@ Disassembly of section .text:
                	stp	xzr, xzr, [x0]
                	stp	xzr, xzr, [x0, #0x10]
                	stp	xzr, xzr, [x0, #0x20]
-               	mov	x17, #0xc               // =12
-               	mul	x2, x1, x17
+               	add	x2, x1, x1, lsl #1
+               	lsl	x2, x2, #2
                	add	x1, x1, x1, lsl #1
                	sxtw	x1, w1
                	lsl	x1, x1, #2

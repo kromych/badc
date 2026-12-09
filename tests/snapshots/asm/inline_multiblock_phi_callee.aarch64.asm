@@ -16,187 +16,185 @@ Disassembly of section .text:
 <main>:
                	mov	x1, #0x0                // =0
                	mov	x0, #-0x4               // =-4
-               	mov	x3, #-0x3               // =-3
-               	mov	x4, #-0x2               // =-2
                	sub	x2, x0, #0x3
-               	neg	x5, x2
+               	neg	x3, x2
                	cmp	w2, #0x0
-               	csel	x2, x5, x2, lt
-               	and	x5, x2, #0x1
-               	add	x2, x5, x2, lsl #1
+               	csel	x2, x3, x2, lt
+               	and	x3, x2, #0x1
+               	add	x2, x3, x2, lsl #1
                	add	x2, x1, x2
                	add	x1, x0, #0x3
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
-               	mul	x1, x0, x3
-               	neg	x5, x1
+               	sub	x1, x0, x0, lsl #2
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	eor	x1, x0, #0xfffffffffffffffd
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	sub	x1, x0, #0x2
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	add	x1, x0, #0x2
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
-               	mul	x1, x0, x4
-               	neg	x5, x1
+               	neg	x1, x0, lsl #1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	eor	x1, x0, #0xfffffffffffffffe
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	sub	x1, x0, #0x1
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	add	x1, x0, #0x1
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
-               	add	x5, x2, x1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
+               	add	x3, x2, x1
                	neg	x1, x0
                	cmp	w1, #0x0
                	csel	x2, x0, x1, lt
-               	and	x6, x2, #0x1
-               	add	x2, x6, x2, lsl #1
-               	add	x5, x5, x2
+               	and	x4, x2, #0x1
+               	add	x2, x4, x2, lsl #1
+               	add	x3, x3, x2
                	mvn	x2, x0
-               	neg	x6, x2
+               	neg	x4, x2
                	cmp	w2, #0x0
-               	csel	x2, x6, x2, lt
-               	and	x6, x2, #0x1
-               	add	x2, x6, x2, lsl #1
-               	add	x5, x5, x2
+               	csel	x2, x4, x2, lt
+               	and	x4, x2, #0x1
+               	add	x2, x4, x2, lsl #1
+               	add	x3, x3, x2
                	cmp	w0, #0x0
                	csel	x2, x1, x0, lt
-               	and	x6, x2, #0x1
-               	add	x2, x6, x2, lsl #1
-               	add	x5, x5, x2
+               	and	x4, x2, #0x1
+               	add	x2, x4, x2, lsl #1
+               	add	x3, x3, x2
                	cmp	w0, #0x0
                	csel	x2, x1, x0, lt
-               	and	x6, x2, #0x1
-               	add	x2, x6, x2, lsl #1
-               	add	x5, x5, x2
+               	and	x4, x2, #0x1
+               	add	x2, x4, x2, lsl #1
+               	add	x3, x3, x2
                	cmp	w0, #0x0
                	csel	x2, x1, x0, lt
-               	and	x6, x2, #0x1
-               	add	x2, x6, x2, lsl #1
-               	add	x5, x5, x2
+               	and	x4, x2, #0x1
+               	add	x2, x4, x2, lsl #1
+               	add	x3, x3, x2
                	add	x2, x0, #0x1
-               	neg	x6, x2
+               	neg	x4, x2
                	cmp	w2, #0x0
-               	csel	x2, x6, x2, lt
-               	and	x6, x2, #0x1
-               	add	x2, x6, x2, lsl #1
-               	add	x5, x5, x2
+               	csel	x2, x4, x2, lt
+               	and	x4, x2, #0x1
+               	add	x2, x4, x2, lsl #1
+               	add	x3, x3, x2
                	sub	x2, x0, #0x1
-               	neg	x6, x2
+               	neg	x4, x2
                	cmp	w2, #0x0
-               	csel	x2, x6, x2, lt
-               	and	x6, x2, #0x1
-               	add	x2, x6, x2, lsl #1
-               	add	x2, x5, x2
+               	csel	x2, x4, x2, lt
+               	and	x4, x2, #0x1
+               	add	x2, x4, x2, lsl #1
+               	add	x2, x3, x2
                	cmp	w0, #0x0
                	csel	x1, x1, x0, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	eor	x1, x0, #0x1
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	add	x1, x0, #0x2
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	sub	x1, x0, #0x2
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	lsl	x1, x0, #1
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	eor	x1, x0, #0x2
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	add	x1, x0, #0x3
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	sub	x1, x0, #0x3
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	add	x1, x0, x0, lsl #1
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x2, x2, x1
                	eor	x1, x0, #0x3
-               	neg	x5, x1
+               	neg	x3, x1
                	cmp	w1, #0x0
-               	csel	x1, x5, x1, lt
-               	and	x5, x1, #0x1
-               	add	x1, x5, x1, lsl #1
+               	csel	x1, x3, x1, lt
+               	and	x3, x1, #0x1
+               	add	x1, x3, x1, lsl #1
                	add	x1, x2, x1
                	add	x0, x0, #0x1
                	cmp	w0, #0x4

@@ -955,13 +955,43 @@ pub(super) fn binop_imm_peephole(
         BinOp::Ror32 => shift_amount
             .filter(|&s| s < 32)
             .map(|s| super::encode::enc_ror_imm_w(rd, rn, s)),
-        // `x * (2^k + 1)` is `x + (x << k)`.
+        // `x * (2^k + 1)` is `x + (x << k)`, `x * (1 - 2^k)` is `x - (x << k)`,
+        // `x * -2^k` is `-(x << k)`, and `x * -1` is `-x`.
         BinOp::Mul => pow2_shift
             .map(|s| super::encode::enc_lsl_imm(rd, rn, s))
+            .or_else(|| (imm == -1).then(|| enc_neg(rd, rn)))
             .or_else(|| {
                 let k = (imm > 2 && (imm_u64 - 1).is_power_of_two())
                     .then(|| (imm_u64 - 1).trailing_zeros())?;
                 Some(super::encode::enc_add_reg_lsl(rd, rn, rn, k))
+            })
+            .or_else(|| {
+                let a = imm.unsigned_abs();
+                let k = (imm < -1 && a.is_power_of_two()).then(|| a.trailing_zeros())?;
+                (k < 64).then(|| {
+                    super::encode::enc_rrr_shifted(
+                        super::encode::SUB_REG,
+                        rd,
+                        Reg::SP,
+                        rn,
+                        super::encode::RegShift::Lsl,
+                        k,
+                    )
+                })
+            })
+            .or_else(|| {
+                let d = 1u64.wrapping_sub(imm_u64);
+                let k = (imm < -1 && d.is_power_of_two()).then(|| d.trailing_zeros())?;
+                (k < 64).then(|| {
+                    super::encode::enc_rrr_shifted(
+                        super::encode::SUB_REG,
+                        rd,
+                        rn,
+                        rn,
+                        super::encode::RegShift::Lsl,
+                        k,
+                    )
+                })
             }),
         BinOp::Add => imm12
             .map(|v| enc_add_imm(rd, rn, v))
@@ -1146,6 +1176,10 @@ pub(super) fn emit_binop_imm(
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
+    if op == BinOp::Mul && emit_mul_imm_pair(code, rd, rn, rhs_imm, scratch.secondary) {
+        store_spilled_int(code, frame, dst, rd);
+        return Ok(());
+    }
     // `cmp Xn, #imm12` covers 0..4095, `cmn Xn, #imm12` -4095..-1.
     let narrow_compare = narrow_cmp(func, v);
     let imm_compare = cmp_imm12(rhs_imm)
@@ -1207,4 +1241,75 @@ pub(super) fn emit_binop_imm(
     emit(code, word);
     store_spilled_int(code, frame, dst, rd);
     Ok(())
+}
+
+/// Two-instruction shift-add/sub forms for constant multiplication where
+/// `binop_imm_peephole` had no one-instruction form; `tmp` must differ from `rn`.
+fn emit_mul_imm_pair(code: &mut CodeBuf, rd: Reg, rn: Reg, imm: i64, tmp: Reg) -> bool {
+    use super::encode::{RegShift, SUB_REG, enc_add_reg_lsl, enc_lsl_imm, enc_rrr_shifted};
+    if imm > 0 {
+        let u = imm as u64;
+        let m = u.trailing_zeros();
+        let odd = u >> m;
+        // `(2^k + 1) * 2^m`: e.g. 6, 10, 12, 18, 20, 24, 36, 40, 48.
+        if m >= 1 && odd > 2 && (odd - 1).is_power_of_two() {
+            let k = (odd - 1).trailing_zeros();
+            emit(code, enc_add_reg_lsl(rd, rn, rn, k));
+            emit(code, enc_lsl_imm(rd, rd, m as u8));
+            return true;
+        }
+        // `(2^k - 1) * 2^m`: e.g. 7, 14, 15, 28, 30, 31, 56, 60, 63, 120, 127, 255.
+        if odd >= 7 && (odd + 1).is_power_of_two() {
+            let k = (odd + 1).trailing_zeros();
+            emit(code, enc_lsl_imm(tmp, rn, (k + m) as u8));
+            if m == 0 {
+                emit(code, enc_sub_reg(rd, tmp, rn));
+            } else {
+                emit(
+                    code,
+                    enc_rrr_shifted(SUB_REG, rd, tmp, rn, RegShift::Lsl, m),
+                );
+            }
+            return true;
+        }
+        // `(2^a + 1) * (2^b + 1)`: e.g. 25, 27, 45, 51, 81, 85, 99.
+        if m == 0 {
+            for a in 1u32..32 {
+                let f = (1u64 << a) + 1;
+                if f * f > u {
+                    break;
+                }
+                if u.is_multiple_of(f) {
+                    let q = u / f;
+                    if q > 2 && (q - 1).is_power_of_two() {
+                        let b = (q - 1).trailing_zeros();
+                        emit(code, enc_add_reg_lsl(rd, rn, rn, a));
+                        emit(code, enc_add_reg_lsl(rd, rd, rd, b));
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    if imm < -1 {
+        let a = imm.unsigned_abs();
+        let m = a.trailing_zeros();
+        let odd = a >> m;
+        // `-(2^k + 1)`: e.g. -5, -9, -17, -33.
+        if m == 0 && odd > 2 && (odd - 1).is_power_of_two() {
+            let k = (odd - 1).trailing_zeros();
+            emit(code, enc_add_reg_lsl(rd, rn, rn, k));
+            emit(code, enc_neg(rd, rd));
+            return true;
+        }
+        // `(1 - 2^k) * 2^m`: e.g. -6, -12, -14, -24, -28, -30.
+        if m >= 1 && odd >= 3 && (odd + 1).is_power_of_two() {
+            let k = (odd + 1).trailing_zeros();
+            emit(code, enc_rrr_shifted(SUB_REG, rd, rn, rn, RegShift::Lsl, k));
+            emit(code, enc_lsl_imm(rd, rd, m as u8));
+            return true;
+        }
+    }
+    false
 }

@@ -32,8 +32,8 @@ Disassembly of section .text:
                	ldrsw	x0, [sp]
                	mov	x0, #0x86a0             // =34464
                	movk	x0, #0x1, lsl #16
-               	mov	x17, #0xa               // =10
-               	mul	x1, x4, x17
+               	add	x1, x4, x4, lsl #2
+               	lsl	x1, x1, #1
                	madd	x0, x3, x0, x1
                	add	x0, x0, x2
                	mov	x17, #0xcd17            // =52503

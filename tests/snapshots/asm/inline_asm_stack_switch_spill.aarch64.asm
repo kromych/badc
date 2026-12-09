@@ -34,8 +34,8 @@ Disassembly of section .text:
                	mul	x23, x2, x2
                	sub	x24, x2, #0x9
                	lsl	x25, x2, #4
-               	mov	x17, #0x7               // =7
-               	mul	x0, x2, x17
+               	lsl	x17, x2, #3
+               	sub	x0, x17, x2
                	add	x26, x0, #0x2
                	mov	x17, #0x1234            // =4660
                	eor	x27, x2, x17
@@ -141,8 +141,8 @@ Disassembly of section .text:
                	mul	x23, x0, x0
                	sub	x24, x0, #0x9
                	lsl	x25, x0, #4
-               	mov	x17, #0x7               // =7
-               	mul	x1, x0, x17
+               	lsl	x17, x0, #3
+               	sub	x1, x17, x0
                	add	x26, x1, #0x2
                	mov	x17, #0x1234            // =4660
                	eor	x27, x0, x17

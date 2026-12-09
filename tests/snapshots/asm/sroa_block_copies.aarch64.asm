@@ -634,40 +634,40 @@ Disassembly of section .text:
                	str	x0, [sp, #0x140]
                	add	x0, x20, x20, lsl #2
                	str	x0, [sp, #0x148]
-               	mov	x17, #0x6               // =6
-               	mul	x0, x20, x17
+               	add	x0, x20, x20, lsl #1
+               	lsl	x0, x0, #1
                	str	x0, [sp, #0x150]
-               	mov	x17, #0x7               // =7
-               	mul	x0, x20, x17
+               	lsl	x17, x20, #3
+               	sub	x0, x17, x20
                	str	x0, [sp, #0x158]
                	lsl	x0, x20, #3
                	str	x0, [sp, #0x160]
                	add	x0, x20, x20, lsl #3
                	str	x0, [sp, #0x168]
-               	mov	x17, #0xa               // =10
-               	mul	x0, x20, x17
+               	add	x0, x20, x20, lsl #2
+               	lsl	x0, x0, #1
                	str	x0, [sp, #0x170]
                	mov	x17, #0xb               // =11
                	mul	x0, x20, x17
                	str	x0, [sp, #0x178]
-               	mov	x17, #0xc               // =12
-               	mul	x0, x20, x17
+               	add	x0, x20, x20, lsl #1
+               	lsl	x0, x0, #2
                	str	x0, [sp, #0x180]
                	mov	x17, #0xd               // =13
                	mul	x0, x20, x17
                	str	x0, [sp, #0x188]
-               	mov	x17, #0xe               // =14
-               	mul	x0, x20, x17
+               	lsl	x17, x20, #4
+               	sub	x0, x17, x20, lsl #1
                	str	x0, [sp, #0x190]
-               	mov	x17, #0xf               // =15
-               	mul	x0, x20, x17
+               	lsl	x17, x20, #4
+               	sub	x0, x17, x20
                	str	x0, [sp, #0x198]
                	add	x0, sp, #0x1a0
                	add	x1, sp, #0x120
                	mov	x2, #0x5                // =5
                	bl	<addr>
-               	mov	x17, #0xf               // =15
-               	mul	x1, x20, x17
+               	lsl	x17, x20, #4
+               	sub	x1, x17, x20
                	add	x1, x1, #0x5
                	cmp	x0, x1
                	b.ne	<addr>

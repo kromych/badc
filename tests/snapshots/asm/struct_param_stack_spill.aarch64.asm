@@ -60,8 +60,8 @@ Disassembly of section .text:
                	sxtw	x1, w1
                	add	x0, x0, x1
                	ldrsw	x1, [sp, #0x4]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
+               	add	x1, x1, x1, lsl #2
+               	lsl	x1, x1, #1
                	sxtw	x1, w1
                	add	x0, x0, x1
                	ldrsw	x1, [sp, #0x8]

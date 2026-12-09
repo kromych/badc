@@ -421,8 +421,8 @@ Disassembly of section .text:
                	cmp	w20, #0xa
                	b.hs	<addr>
                	add	x0, sp, #0x48
-               	mov	x17, #0x18              // =24
-               	mul	x21, x20, x17
+               	add	x21, x20, x20, lsl #1
+               	lsl	x21, x21, #3
                	add	x1, x0, x21
                	ldrsw	x0, [x1, #0x10]
                	cbz	x0, <addr>

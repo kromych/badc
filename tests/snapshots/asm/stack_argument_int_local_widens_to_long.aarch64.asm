@@ -43,14 +43,11 @@ Disassembly of section .text:
                	sxtw	x20, w0
                	neg	x0, x20
                	sxtw	x6, w0
-               	mov	x17, #-0x2              // =-2
-               	mul	x0, x20, x17
+               	neg	x0, x20, lsl #1
                	sxtw	x7, w0
-               	mov	x17, #-0x3              // =-3
-               	mul	x0, x20, x17
+               	sub	x0, x20, x20, lsl #2
                	sxtw	x0, w0
-               	mov	x17, #-0x4              // =-4
-               	mul	x1, x20, x17
+               	neg	x1, x20, lsl #2
                	sxtw	x1, w1
                	str	x0, [sp]
                	str	x1, [sp, #0x8]

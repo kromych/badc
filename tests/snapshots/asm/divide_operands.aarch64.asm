@@ -49,8 +49,8 @@ Disassembly of section .text:
                	sdiv	x2, x0, x1
                	mov	x3, #0x3e8              // =1000
                	msub	x4, x2, x1, x0
-               	mov	x17, #0xa               // =10
-               	mul	x4, x4, x17
+               	add	x4, x4, x4, lsl #2
+               	lsl	x4, x4, #1
                	madd	x2, x2, x3, x4
                	add	x0, x2, x0
                	sub	x0, x0, x1

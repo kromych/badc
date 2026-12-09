@@ -93,8 +93,8 @@ Disassembly of section .text:
                	stp	x4, x2, [x1]
                	str	x3, [x1, #0x10]
                	mov	x0, #0x64               // =100
-               	mov	x17, #0xa               // =10
-               	mul	x1, x2, x17
+               	add	x1, x2, x2, lsl #2
+               	lsl	x1, x1, #1
                	madd	x0, x4, x0, x1
                	add	x0, x0, x3
                	ret

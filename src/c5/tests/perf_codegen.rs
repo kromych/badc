@@ -5742,12 +5742,11 @@ fn a64_negation_takes_one_neg() {
     m.expect(ws.len() == 2 && a64_mvn(ws[0]), || {
         format!("neg_minus_one: not one mvn: {ws:08x?}")
     });
-    // The negative side keeps its multiply and its subtraction.
+    // `x * -2` lowers to a single shifted negate `sub x0, xzr, x0, lsl #1`.
     let ws = a64(NEGATES, "times_minus_two");
-    m.expect(
-        ws.iter().any(|&w| a64_mul(w)) && !ws.iter().any(|&w| a64_neg(w)),
-        || format!("times_minus_two: not a multiply: {ws:08x?}"),
-    );
+    m.expect(ws.len() == 2 && !ws.iter().any(|&w| a64_mul(w)), || {
+        format!("times_minus_two: not one shifted sub: {ws:08x?}")
+    });
     let ws = a64(NEGATES, "const_minus");
     m.expect(!ws.iter().any(|&w| a64_neg(w)), || {
         format!("const_minus: a negate: {ws:08x?}")
@@ -13729,6 +13728,43 @@ fn flags_survive_bswap_guards_16bit_rol() {
     assert!(flags_survive(&Inst::Bswap { value: 0, width: 2 }, false));
     assert!(flags_survive(&Inst::AllocaInit(0), true));
     assert!(flags_survive(&Inst::LifetimeEnd(0), true));
+}
+
+#[test]
+fn a64_small_constant_multiplies_use_shift_add_or_sub() {
+    const SRC: &str = "\
+long m6(long x) { return x * 6; }\n\
+long m7(long x) { return x * 7; }\n\
+long m10(long x) { return x * 10; }\n\
+long m12(long x) { return x * 12; }\n\
+long m14(long x) { return x * 14; }\n\
+long m15(long x) { return x * 15; }\n\
+long m25(long x) { return x * 25; }\n\
+long m120(long x) { return x * 120; }\n\
+long mn3(long x) { return x * -3; }\n\
+long mn7(long x) { return x * -7; }\n\
+long mn6(long x) { return x * -6; }\n";
+    let mut m = Misses::default();
+    for (name, max_words) in [
+        ("mn3", 2),
+        ("mn7", 2),
+        ("m6", 3),
+        ("m7", 3),
+        ("m10", 3),
+        ("m12", 3),
+        ("m14", 3),
+        ("m15", 3),
+        ("m25", 3),
+        ("m120", 3),
+        ("mn6", 3),
+    ] {
+        let ws = a64(SRC, name);
+        m.expect(
+            ws.len() <= max_words && !ws.iter().any(|&w| a64_mul(w)),
+            || format!("{name}: expected <= {max_words} words without mul, got {ws:08x?}"),
+        );
+    }
+    m.finish();
 }
 
 #[test]

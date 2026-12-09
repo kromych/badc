@@ -492,6 +492,7 @@ impl Sema {
                     }
                 });
                 let mut auto_enum_fields = Vec::new();
+                let mut next_tag: i128 = 0;
                 for (i, m) in members.iter().enumerate() {
                     if let ContainerMember::Field(f) = m {
                         let fname = f.name.clone().unwrap_or_default();
@@ -514,11 +515,18 @@ impl Sema {
                                 .map(|ef| ef.value)
                                 .unwrap_or(i as i128)
                         } else {
+                            let value = match f.default {
+                                Some(vexpr) => self
+                                    .eval_comptime_int(file, cid, &BTreeMap::new(), vexpr)
+                                    .unwrap_or(next_tag),
+                                None => next_tag,
+                            };
+                            next_tag = value + 1;
                             auto_enum_fields.push(EnumFieldInfo {
                                 name: fname.clone(),
-                                value: i as i128,
+                                value,
                             });
-                            i as i128
+                            value
                         };
                         fields.push(UnionFieldInfo {
                             name: fname,

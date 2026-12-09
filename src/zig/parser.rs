@@ -286,13 +286,18 @@ impl Parser {
                 } else {
                     None
                 };
+                let default = if self.eat(&TokenKind::Eq) {
+                    Some(self.parse_expr(true))
+                } else {
+                    None
+                };
                 let _ = self.eat(&TokenKind::Comma);
                 Some(ContainerMember::Field(FieldDef {
                     is_comptime: false,
                     name: Some(name),
                     ty,
                     align,
-                    default: None,
+                    default,
                     span: start.merge(self.prev_span()),
                 }))
             }

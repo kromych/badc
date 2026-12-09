@@ -987,6 +987,22 @@ pub fn main() u8 {
 }
 
 #[test]
+fn union_fields_take_explicit_tag_values() {
+    run_zig_opt_verified(
+        r#"
+const T = union(enum(u8)) { a: u8 = 5, b: u16, c = 9 };
+const Tag = @typeInfo(T).@"union".tag_type.?;
+pub fn main() u8 {
+    var t: T = .{ .b = 2 };
+    _ = &t;
+    return @intFromEnum(Tag.a) + @intFromEnum(Tag.b) + @intFromEnum(Tag.c) + @intFromEnum(@as(Tag, t));
+}
+"#,
+        26,
+    );
+}
+
+#[test]
 fn integer_types_reach_65535_bits_with_zig_layout() {
     run_zig_opt_verified(
         r#"

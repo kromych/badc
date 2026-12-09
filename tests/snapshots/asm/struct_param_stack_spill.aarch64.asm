@@ -116,14 +116,8 @@ Disassembly of section .text:
                	mov	x16, x1
                	ldr	x17, [x16]
                	str	x17, [sp]
-               	ldrb	w17, [x16, #0x8]
-               	strb	w17, [sp, #0x8]
-               	ldrb	w17, [x16, #0x9]
-               	strb	w17, [sp, #0x9]
-               	ldrb	w17, [x16, #0xa]
-               	strb	w17, [sp, #0xa]
-               	ldrb	w17, [x16, #0xb]
-               	strb	w17, [sp, #0xb]
+               	ldr	w17, [x16, #0x8]
+               	str	w17, [sp, #0x8]
                	mov	x1, #0x2                // =2
                	mov	x4, #0x5                // =5
                	mov	x5, #0x6                // =6

@@ -13768,6 +13768,40 @@ long mn6(long x) { return x * -6; }\n";
 }
 
 #[test]
+fn a64_stack_aggregate_tail_copies_widest_units() {
+    const SRC: &str = "\
+struct s4 { int a; };\n\
+struct s6 { short a, b, c; };\n\
+struct s12 { int a, b, c; };\n\
+void take4(long, long, long, long, long, long, long, long, struct s4);\n\
+void take6(long, long, long, long, long, long, long, long, struct s6);\n\
+void take12(long, long, long, long, long, long, long, long, struct s12);\n\
+void pass4(struct s4 *p) { take4(0, 1, 2, 3, 4, 5, 6, 7, *p); }\n\
+void pass6(struct s6 *p) { take6(0, 1, 2, 3, 4, 5, 6, 7, *p); }\n\
+void pass12(struct s12 *p) { take12(0, 1, 2, 3, 4, 5, 6, 7, *p); }\n";
+    // Unsigned-offset byte load/store: size == 0b00 (bits 31..30 == 0), bits 29..24 == 0x39.
+    let is_byte_mem = |w: u32| (w & 0xFF00_0000) == 0x3900_0000;
+    let is_half_mem = |w: u32| (w & 0xFF00_0000) == 0x7900_0000;
+    let is_word_mem = |w: u32| (w & 0xFF00_0000) == 0xB900_0000;
+    for name in ["pass4", "pass6", "pass12"] {
+        let ws = a64(SRC, name);
+        assert!(
+            !ws.iter().any(|&w| is_byte_mem(w)),
+            "{name}: used byte load/store for aligned aggregate tail: {ws:08x?}"
+        );
+        assert!(
+            ws.iter().filter(|&&w| is_word_mem(w)).count() >= 2,
+            "{name}: expected 32-bit ldr/str pair: {ws:08x?}"
+        );
+    }
+    let ws6 = a64(SRC, "pass6");
+    assert!(
+        ws6.iter().filter(|&&w| is_half_mem(w)).count() >= 2,
+        "pass6: expected 16-bit ldrh/strh pair: {ws6:08x?}"
+    );
+}
+
+#[test]
 fn early_exit_shrink_wraps_mul_and_global_load() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "

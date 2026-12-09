@@ -1606,9 +1606,13 @@ impl CallArgs<'_> {
             let (temp, sbase) = (self.scratch.secondary, self.scratch.primary);
             let whole = size - (size - from) % unit;
             let units = (from..whole).step_by(unit as usize).map(|c| (c, unit));
-            let pieces = units.chain((whole..size).map(|c| (c, 1)));
-            let reach =
-                |(c, w): (u32, u32)| int_unit_ops(w).1.offset((off + c - from).into()).is_some();
+            let tail =
+                super::super::access_pieces(whole, size - whole, align, self.abi.strict_align);
+            let pieces = units.chain(tail);
+            let reach = |(c, w): (u32, u32)| {
+                let (load, store) = int_unit_ops(w);
+                load.offset(c.into()).is_some() && store.offset((off + c - from).into()).is_some()
+            };
             if pieces.clone().all(reach) {
                 for (c, w) in pieces {
                     emit_copy_unit(code, w, temp, sbase, c, Reg(31), off + c - from);

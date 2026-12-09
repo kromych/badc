@@ -2188,6 +2188,10 @@ impl SsaBuilder {
         self.current.is_some()
     }
 
+    pub(crate) fn current_block(&self) -> Option<BlockId> {
+        self.current
+    }
+
     /// Close every block that's still open with a synthetic
     /// `return 0` terminator. Called by the AST walker at
     /// function-end to absorb dead blocks left behind by

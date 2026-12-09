@@ -280,7 +280,9 @@ impl<'a> Walker<'a> {
         blk: Option<BlockId>,
         body: StmtId,
     ) -> Result<bool, WalkError> {
-        if let Some(blk) = blk {
+        if let Some(blk) = blk
+            && b.current_block() != Some(blk)
+        {
             if b.is_block_open() {
                 b.jmp(blk);
             }
@@ -437,6 +439,16 @@ impl<'a> Walker<'a> {
         stmt_id: StmtId,
         labels: &mut SwitchLabels,
     ) {
+        self.collect_switch_cases_shared(b, stmt_id, labels, None);
+    }
+
+    fn collect_switch_cases_shared(
+        &mut self,
+        b: &mut SsaBuilder,
+        stmt_id: StmtId,
+        labels: &mut SwitchLabels,
+        shared: Option<BlockId>,
+    ) -> Option<BlockId> {
         match self.ast.stmt(stmt_id) {
             Stmt::Case { val, hi, body } => {
                 let val = *val;
@@ -445,47 +457,63 @@ impl<'a> Walker<'a> {
                 // A range `case lo ... hi` reserves one block, looked up
                 // by `lo`, and dispatches through an explicit `lo <=
                 // disc <= hi` test, so a range spanning millions of
-                // values needs no per-value expansion.
-                let blk = b.new_block();
+                // values needs no per-value expansion. Stacked labels
+                // (nested or separated by an empty body) share one block.
+                let blk = shared.unwrap_or_else(|| b.new_block());
                 if val != hi {
                     labels.ranges.push((val, hi, blk));
                 } else if let hashbrown::hash_map::Entry::Vacant(e) = labels.block_of.entry(val) {
                     e.insert(blk);
                     labels.cases.push((val, blk));
                 }
-                self.collect_switch_cases(b, body, labels);
+                if matches!(self.ast.stmt(body), Stmt::Compound(items) if items.is_empty()) {
+                    return Some(blk);
+                }
+                self.collect_switch_cases_shared(b, body, labels, Some(blk))
             }
             Stmt::Default { body } => {
                 let body = *body;
-                if labels.default.is_none() {
-                    labels.default = Some(b.new_block());
+                let blk = match labels.default {
+                    Some(existing) => existing,
+                    None => {
+                        let blk = shared.unwrap_or_else(|| b.new_block());
+                        labels.default = Some(blk);
+                        blk
+                    }
+                };
+                if matches!(self.ast.stmt(body), Stmt::Compound(items) if items.is_empty()) {
+                    return Some(blk);
                 }
-                self.collect_switch_cases(b, body, labels);
+                self.collect_switch_cases_shared(b, body, labels, Some(blk))
             }
             Stmt::Compound(items) => {
                 let items = items.clone();
+                let mut carry = None;
                 for s in items {
-                    self.collect_switch_cases(b, s, labels);
+                    carry = self.collect_switch_cases_shared(b, s, labels, carry);
                 }
+                None
             }
             Stmt::If { then_s, else_s, .. } => {
                 let then_s = *then_s;
                 let else_s = *else_s;
-                self.collect_switch_cases(b, then_s, labels);
+                self.collect_switch_cases_shared(b, then_s, labels, None);
                 if let Some(e) = else_s {
-                    self.collect_switch_cases(b, e, labels);
+                    self.collect_switch_cases_shared(b, e, labels, None);
                 }
+                None
             }
             Stmt::While { body, .. }
             | Stmt::DoWhile { body, .. }
             | Stmt::For { body, .. }
             | Stmt::Labeled { body, .. } => {
                 let body = *body;
-                self.collect_switch_cases(b, body, labels);
+                self.collect_switch_cases_shared(b, body, labels, None);
+                None
             }
             // A nested switch owns its own case labels; every other
             // statement carries none.
-            _ => {}
+            _ => None,
         }
     }
 

@@ -4069,6 +4069,41 @@ fn dense_switch_lowers_to_jump_table_sparse_keeps_tree() {
     assert!(table_of("sparse8").is_none(), "sparse set keeps the tree");
 }
 
+/// Stacked case labels, and a label whose statement is an empty compound,
+/// take the block of the label before them: the table names one block per arm.
+#[test]
+fn stacked_case_labels_share_one_jump_table_target() {
+    use crate::Target;
+    use crate::c5::ir::Terminator;
+    let program = super::compile_str_bare(
+        "int arms(int x) { switch (x) { \
+             case 0: case 1: return 1; \
+             case 2: case 3: return 2; \
+             case 4: case 5: return 3; \
+             case 6: {} case 7: return 4; \
+             default: return 0; } } \
+         int main(void) { return arms(3); }",
+    );
+    let funcs =
+        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, Target::host(), false, true)
+            .expect("produce_ssa_funcs");
+    let f = funcs.iter().find(|f| f.name == "arms").unwrap();
+    let table = f
+        .blocks
+        .iter()
+        .find_map(|blk| match blk.terminator {
+            Terminator::JumpTable { table, .. } => Some(table),
+            _ => None,
+        })
+        .expect("arms uses a jump table");
+    let entries = &f.jump_tables[table as usize];
+    let mut targets = entries.clone();
+    targets.sort_unstable();
+    targets.dedup();
+    assert_eq!(entries.len(), 8);
+    assert_eq!(targets.len(), 4, "one target per arm: {entries:?}");
+}
+
 /// C99 6.3.1.8 + 6.5p5: the post-binop sign-narrow that renormalizes an
 /// `int` result is built as `Inst::Extend { kind: I32 }`, which the
 /// aarch64 emit lowers to `SXTW Xd, Wn` (`SBFM Xd, Xn, #0, #31`) and the

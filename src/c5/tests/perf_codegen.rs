@@ -13802,6 +13802,42 @@ void pass12(struct s12 *p) { take12(0, 1, 2, 3, 4, 5, 6, 7, *p); }\n";
 }
 
 #[test]
+fn win_arm64_variadic_call_arg_hints_use_integer_bank() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "\
+struct H { float a, b; };\n\
+int vf3(int h, float g, int n, ...);\n\
+int vhfa(int h, struct H x, int n, ...);\n\
+int call_vf3(int h, float g) { return vf3(h, g, 7); }\n\
+int call_vhfa(int h, struct H x) { return vhfa(h, x, 7, 0.5); }\n";
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        Target::WindowsAarch64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..NativeOptions::new().with_optimize()
+    };
+    let obj = emit_native_with_options(&program, Target::WindowsAarch64, opts).expect("emit");
+    // `mov x2, #7` directly into x2 for both `vf3(h, g, 7)` and `vhfa(h, x, 7, 0.5)`
+    // (on Windows ARM64, variadic calls pass `float` and 8-byte `struct H` in x1).
+    let mov_x2_7 = 0xD280_00E2u32;
+    let mov_x1_7 = 0xD280_00E1u32;
+    for name in ["call_vf3", "call_vhfa"] {
+        let ws = function_words(&obj, name);
+        assert!(
+            ws.contains(&mov_x2_7) && !ws.contains(&mov_x1_7),
+            "{name}: expected direct mov x2, #7 without integer shift: {ws:08x?}"
+        );
+    }
+}
+
+#[test]
 fn early_exit_shrink_wraps_mul_and_global_load() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "

@@ -972,11 +972,6 @@ pub(super) fn emit_call(
     // as its bit pattern, a named `float` its 32 bits), Linux in both banks
     // then the stack. `fp_arg_mask` comes from the argument types, since a
     // floating-point constant rides an integer register as its bit pattern.
-    if callee_is_variadic
-        && !(abi.variadic_on_stack || abi.variadic_int_only || abi.aarch64_host_variadic())
-    {
-        return fail("Call: variadic callee not matched by a host-ABI branch");
-    }
     let plan = ops.plan(func, abi, callee_is_variadic, fixed_args);
     let lowered = frame.sp_lowering(plan.scratch_bytes);
     emit_stack_alloc(code, lowered, None);

@@ -635,6 +635,7 @@ mod tests {
             call: CallOperands {
                 args,
                 fixed_args: 1,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,

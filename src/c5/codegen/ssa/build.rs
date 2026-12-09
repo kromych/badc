@@ -824,6 +824,25 @@ impl SsaBuilder {
         }
     }
 
+    pub(crate) fn set_call_variadic(&mut self, v: ValueId, fixed: usize) {
+        match &mut self.func.insts[v as usize] {
+            Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
+                call.callee_variadic = true;
+                call.fixed_args = fixed;
+            }
+            Inst::CallIndirect {
+                callee_variadic,
+                call,
+                ..
+            } => {
+                *callee_variadic = true;
+                call.callee_variadic = true;
+                call.fixed_args = fixed;
+            }
+            _ => {}
+        }
+    }
+
     /// True when value `v` was previously marked single-precision.
     pub(crate) fn is_f32(&self, v: ValueId) -> bool {
         self.func.is_f32(v)
@@ -1774,6 +1793,7 @@ impl SsaBuilder {
             call: CallOperands {
                 args,
                 fixed_args,
+                callee_variadic: false,
                 fp_return,
                 fp_arg_mask,
                 low_word_args: 0,
@@ -1807,6 +1827,7 @@ impl SsaBuilder {
             call: CallOperands {
                 args,
                 fixed_args,
+                callee_variadic: false,
                 fp_return,
                 fp_arg_mask,
                 low_word_args: 0,
@@ -1842,6 +1863,7 @@ impl SsaBuilder {
             call: CallOperands {
                 args,
                 fixed_args,
+                callee_variadic,
                 fp_return,
                 fp_arg_mask,
                 low_word_args: 0,

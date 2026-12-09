@@ -2839,6 +2839,7 @@ mod tests {
             alloc::boxed::Box::new(CallOperands {
                 args,
                 fixed_args: n,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: Default::default(),
                 low_word_args: 0,

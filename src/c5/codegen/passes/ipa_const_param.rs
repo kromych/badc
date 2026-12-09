@@ -477,6 +477,7 @@ mod tests {
                         call: CallOperands {
                             args: alloc::vec![1],
                             fixed_args: 1,
+                            callee_variadic: false,
                             fp_return: false,
                             fp_arg_mask: FpMask::EMPTY,
                             low_word_args,

@@ -224,6 +224,7 @@ mod tests {
                     call: CallOperands {
                         args: Vec::new(),
                         fixed_args: 0,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
@@ -348,6 +349,7 @@ mod tests {
                     call: CallOperands {
                         args: Vec::new(),
                         fixed_args: 0,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,

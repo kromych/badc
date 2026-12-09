@@ -47,6 +47,10 @@ pub(crate) struct CallOperands {
     /// stride for the variadic tail) places the variadic
     /// arguments correctly.
     pub fixed_args: usize,
+    /// True when the callee is variadic (declared with `...`), recorded on
+    /// direct, import, and indirect calls so argument register hints match
+    /// the emitter's variadic placement rules.
+    pub callee_variadic: bool,
     /// True when the callee's return type is a floating-point
     /// scalar (C99 6.2.5p10). The return value lives in the FP
     /// return register (xmm0 / d0), so the call's result is

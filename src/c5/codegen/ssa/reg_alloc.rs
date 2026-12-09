@@ -6465,17 +6465,25 @@ fn call_plan<'f>(
     &'f crate::c5::ir::FpMask,
     crate::c5::codegen::CallPlan,
 )> {
-    let (args, fixed, fp_arg_mask, arg_aggs, widths) = match inst {
-        Inst::Call { call, .. } => {
+    let (args, callee_variadic, fixed_args, fp_arg_mask, arg_aggs, widths) = match inst {
+        Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
             let CallOperands {
                 arg_aggs,
                 arg_widths,
                 args,
+                callee_variadic,
                 fixed_args,
                 fp_arg_mask,
                 ..
             } = &**call;
-            (args, *fixed_args, fp_arg_mask, arg_aggs, *arg_widths)
+            (
+                args,
+                *callee_variadic,
+                *fixed_args,
+                fp_arg_mask,
+                arg_aggs,
+                *arg_widths,
+            )
         }
         Inst::CallIndirect {
             callee_variadic,
@@ -6490,26 +6498,20 @@ fn call_plan<'f>(
                 fp_arg_mask,
                 ..
             } = &**call;
-            let fixed = if *callee_variadic {
-                *fixed_args
-            } else {
-                args.len()
-            };
-            (args, fixed, fp_arg_mask, arg_aggs, *arg_widths)
-        }
-        Inst::CallExt { call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                arg_widths,
+            let variadic = *callee_variadic || call.callee_variadic;
+            (
                 args,
+                variadic,
+                *fixed_args,
                 fp_arg_mask,
-                ..
-            } = &**call;
-            (args, args.len(), fp_arg_mask, arg_aggs, *arg_widths)
+                arg_aggs,
+                *arg_widths,
+            )
         }
         _ => return None,
     };
     let abi = target.abi_for(inst.call_conv()?);
+    let fixed = crate::c5::codegen::named_args(abi, callee_variadic, fixed_args, args.len());
     let aggs = super::emit_common::build_call_aggs(func, args, arg_aggs, abi);
     let plan = crate::c5::codegen::plan_call_args_aggs(
         args.len(),
@@ -11293,6 +11295,7 @@ long f(long a, long b, long c, long d, int n) {
             call: CallOperands {
                 args: vec![1],
                 fixed_args: 1,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -11807,6 +11810,7 @@ long f(long a, long b, long c, long d, int n) {
                     call: CallOperands {
                         args: Vec::new(),
                         fixed_args: 0,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
@@ -11971,6 +11975,7 @@ long f(long a, long b, long c, long d, int n) {
                 call: CallOperands {
                     args: Vec::new(),
                     fixed_args: 0,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -12046,6 +12051,7 @@ long f(long a, long b, long c, long d, int n) {
             call: CallOperands {
                 args: Vec::new(),
                 fixed_args: 0,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,

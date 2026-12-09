@@ -291,6 +291,7 @@ impl<'a> Walker<'a> {
             let call = emit_direct_call(
                 b, target_pc, sym, args.vals, fixed_args, fp_return, fp_mask, conv,
             );
+            b.set_call_variadic(call, fixed_args);
             let params = Some(self.symbols[sym as usize].params());
             self.set_arg_widths(b, call, params, fixed_args, args.exprs, 0);
             if !arg_aggs.is_empty() {
@@ -325,6 +326,9 @@ impl<'a> Walker<'a> {
             call_fp_mask,
             conv,
         );
+        if callee_variadic {
+            b.set_call_variadic(call, fixed_args);
+        }
         let params = Some(self.symbols[sym as usize].params());
         self.set_arg_widths(b, call, params, fixed_args, args.exprs, 0);
         if !arg_aggs.is_empty() {
@@ -666,7 +670,8 @@ impl<'a> Walker<'a> {
         let ty = args.ty;
         let callee = &self.symbols[sym as usize];
         let abi = self.target.abi_for(args.conv);
-        let fp_mask = call_fp_mask(abi, callee.is_variadic(), args.fp_mask.clone());
+        let callee_variadic = callee.is_variadic();
+        let fp_mask = call_fp_mask(abi, callee_variadic, args.fp_mask.clone());
         let params = callee.params();
         // System V AMD64 MEMORY class / Win64 oversize: the caller
         // allocates the result buffer and passes its address as the
@@ -684,6 +689,9 @@ impl<'a> Walker<'a> {
             shifted.push(out_arg);
             shifted.extend_from_slice(&args.vals);
             let call = b.call_ext(val, shifted, fp_mask.shifted(1), false);
+            if callee_variadic {
+                b.set_call_variadic(call, nparams.min(args.exprs.len()) + 1);
+            }
             self.set_arg_widths(b, call, Some(params), nparams, args.exprs, 1);
             b.set_call_out_slot(call, result_slot);
             if !arg_aggs.is_empty() {
@@ -696,6 +704,9 @@ impl<'a> Walker<'a> {
         let ret_temp = self.call_ret_temp(b, args.conv, ty);
         let fp_return = self.crosses_in_fp_reg(args.conv, ty);
         let call = b.call_ext(val, args.vals, fp_mask, fp_return);
+        if callee_variadic {
+            b.set_call_variadic(call, nparams.min(args.exprs.len()));
+        }
         self.set_arg_widths(b, call, Some(params), nparams, args.exprs, 0);
         if !arg_aggs.is_empty() {
             b.set_call_arg_aggs(call, arg_aggs);

@@ -594,6 +594,49 @@ pub fn parse_native_mach_o(bytes: &[u8]) -> Result<NativeObject, C5Error> {
 
 const ARM64_RELOC_POINTER_TO_GOT: u8 = 7;
 
+/// The symbol an extern relocation's `r_symbolnum` names: Mach-O symbol
+/// `num` is entry `num + 1` of the native table, before the section symbols.
+fn extern_sym(num: u32, sect_sym_base: usize, site: &str) -> Result<usize, C5Error> {
+    let idx = num as usize + 1;
+    (idx < sect_sym_base).then_some(idx).ok_or_else(|| {
+        link_err(
+            Code::MALFORMED_INPUT,
+            MODULE,
+            &format!("{site}: relocation names symbol {num} past the symbol table"),
+        )
+    })
+}
+
+/// The section symbol and addend of a non-extern relocation, whose field
+/// holds the target's address in this object: `stored` less the address
+/// of section `num` (1-based).
+fn section_target(
+    sects: &[Sect],
+    sect_sym_base: usize,
+    num: u32,
+    stored: i64,
+    site: &str,
+) -> Result<(usize, i64), C5Error> {
+    let bad = |what: String| link_err(Code::MALFORMED_INPUT, MODULE, &format!("{site}: {what}"));
+    let tgt = (num as usize)
+        .checked_sub(1)
+        .and_then(|k| sects.get(k))
+        .ok_or_else(|| {
+            bad(format!(
+                "relocation names section {num}, which does not exist"
+            ))
+        })?;
+    let addend = i64::try_from(tgt.addr)
+        .ok()
+        .and_then(|addr| stored.checked_sub(addr))
+        .ok_or_else(|| {
+            bad(format!(
+                "stored address {stored:#x} lies outside section {num}"
+            ))
+        })?;
+    Ok((sect_sym_base + num as usize - 1, addend))
+}
+
 /// `__LD,__compact_unwind`: 32-byte entries, each the relocated addresses
 /// of a function, its personality routine and its LSDA around its length
 /// and encoding. An entry deferring to a DWARF FDE takes neither address.
@@ -697,25 +740,14 @@ fn eh_frame_input(
             sub = Some(r);
             continue;
         }
-        let symbol = |num: u32| {
-            let idx = num as usize + 1;
-            (idx < sect_sym_base)
-                .then_some(idx)
-                .ok_or_else(|| bad("relocation names a symbol past the symbol table"))
-        };
+        let symbol = |num: u32| extern_sym(num, sect_sym_base, &site);
         let field = match (r.rtype, sub.take()) {
             (ARM64_RELOC_UNSIGNED, Some(b)) if b.extern_ && b.address == r.address => {
                 let stored = stored_addend(content, r.address as usize, r.length, &site)?;
                 let (sym_idx, addend) = if r.extern_ {
                     (symbol(r.symbolnum)?, stored)
                 } else {
-                    let tgt = sects
-                        .get((r.symbolnum as usize).wrapping_sub(1))
-                        .ok_or_else(|| bad("relocation names a section that does not exist"))?;
-                    (
-                        sect_sym_base + r.symbolnum as usize - 1,
-                        stored - tgt.addr as i64,
-                    )
+                    section_target(sects, sect_sym_base, r.symbolnum, stored, &site)?
                 };
                 let label = nlist_value(bytes, symtab, b.symbolnum)?;
                 if !(sect.addr..=sect.addr + sect.size).contains(&label) {
@@ -971,19 +1003,29 @@ fn concat_families(bytes: &[u8], sects: &mut [Sect]) -> Result<FamilyBlobs, C5Er
         discarded: Vec::new(),
     };
     for s in sects.iter_mut() {
-        let align = 1usize << s.align;
         let family = s.family;
+        if family == SectionFamily::Discard {
+            blobs.discarded.push((s.label(), s.size));
+            continue;
+        }
+        // Validated against the page size for every kept section.
+        let align = 1usize << s.align;
         let base = match family {
-            SectionFamily::Discard => {
-                blobs.discarded.push((s.label(), s.size));
-                continue;
-            }
             SectionFamily::Bss => {
                 blobs.bss_align = blobs.bss_align.max(align);
-                blobs.bss_size = blobs.bss_size.next_multiple_of(align);
-                let b = blobs.bss_size as u64;
-                blobs.bss_size += s.size as usize;
-                b
+                let start = blobs.bss_size.checked_next_multiple_of(align);
+                let end = start.zip(usize::try_from(s.size).ok());
+                blobs.bss_size = end.and_then(|(a, n)| a.checked_add(n)).ok_or_else(|| {
+                    link_err(
+                        Code::LIMIT,
+                        MODULE,
+                        &format!(
+                            "zero-fill section `{}` ends past the address space",
+                            s.label()
+                        ),
+                    )
+                })?;
+                blobs.bss_size as u64 - s.size
             }
             _ => {
                 let (blob, blob_align) = match family {
@@ -1365,37 +1407,10 @@ fn translate_reloc(
     // non-extern one a section whose stored field holds the target's
     // address inside this object.
     let (sym_idx, mut addend) = if r.extern_ {
-        let idx = r.symbolnum as usize + 1;
-        if idx >= sect_sym_base {
-            return Err(link_err(
-                Code::MALFORMED_INPUT,
-                MODULE,
-                &format!(
-                    "{site}: relocation names symbol {} past the symbol table",
-                    r.symbolnum,
-                ),
-            ));
-        }
-        (idx, 0i64)
+        (extern_sym(r.symbolnum, sect_sym_base, &site)?, 0i64)
     } else {
-        let tgt = sects
-            .get((r.symbolnum as usize).wrapping_sub(1))
-            .filter(|_| r.symbolnum >= 1)
-            .ok_or_else(|| {
-                link_err(
-                    Code::MALFORMED_INPUT,
-                    MODULE,
-                    &format!(
-                        "{site}: relocation names section {}, which does not exist",
-                        r.symbolnum
-                    ),
-                )
-            })?;
         let stored = stored_addend(content, at, r.length, &site)?;
-        (
-            sect_sym_base + r.symbolnum as usize - 1,
-            stored - tgt.addr as i64,
-        )
+        section_target(sects, sect_sym_base, r.symbolnum, stored, &site)?
     };
 
     let rtype = match r.rtype {
@@ -1605,13 +1620,14 @@ mod tests {
         let mut addrs = Vec::new();
         let mut addr = 0u64;
         for s in secs {
-            let a = 1usize << s.align;
+            let a = 1usize.checked_shl(s.align).unwrap_or(1);
             content_off = content_off.next_multiple_of(a);
-            addr = (addr as usize).next_multiple_of(a) as u64;
+            // A crafted size may carry the addresses past `u64::MAX`.
+            addr = addr.checked_next_multiple_of(a as u64).unwrap_or(0);
             offs.push(content_off);
             addrs.push(addr);
             content_off += s.content.len();
-            addr += s.size_override.unwrap_or(s.content.len() as u64);
+            addr = addr.wrapping_add(s.size_override.unwrap_or(s.content.len() as u64));
         }
         let mut reloffs = Vec::new();
         for s in secs {
@@ -1849,6 +1865,40 @@ mod tests {
         assert_eq!(r.addend, 8);
         assert_eq!(o.symbols[r.sym_idx].section, NativeSymSection::Text);
         assert_eq!(o.symbols[r.sym_idx].value, 0);
+    }
+
+    /// Fields of a crafted object whose arithmetic leaves the address space
+    /// are malformed input: a section-relative pointer below its section, a
+    /// zero-fill run past `usize`, and the alignment of a dropped section.
+    #[test]
+    fn out_of_range_fields_are_refused_without_overflow() {
+        let text = || Sec::new("__TEXT", "__text", PURE_INSTRUCTIONS, insns(&[0xd503_201f]));
+        let mut slot = Sec::new("__DATA", "__data", 0, i64::MIN.to_le_bytes().to_vec());
+        slot.align = 3;
+        let data = slot.reloc(0, ARM64_RELOC_UNSIGNED, false, 3, false, 2);
+        let err = parse_native_mach_o(&build(CPU_TYPE_ARM64, MH_OBJECT, &[text(), data], &[]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("outside section 2"), "{err}");
+        let zerofill = |name, size, align| {
+            let mut s = Sec::new("__DATA", name, S_ZEROFILL, Vec::new());
+            (s.size_override, s.align) = (Some(size), align);
+            s
+        };
+        // The second run's 32-byte alignment pads the first past `u64::MAX`.
+        let secs = [
+            text(),
+            zerofill("__bss", u64::MAX - 20, 0),
+            zerofill("__common", 1, 5),
+        ];
+        let err = parse_native_mach_o(&build(CPU_TYPE_ARM64, MH_OBJECT, &secs, &[]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("past the address space"), "{err}");
+        let mut debug = Sec::new("__DWARF", "__debug_info", S_ATTR_DEBUG, vec![0; 4]);
+        debug.align = 64;
+        parse_native_mach_o(&build(CPU_TYPE_ARM64, MH_OBJECT, &[text(), debug], &[]))
+            .expect("a dropped section's alignment is not used");
     }
 
     #[test]

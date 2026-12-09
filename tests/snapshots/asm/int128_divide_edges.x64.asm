@@ -33,9 +33,7 @@ Disassembly of section .text:
                	je	<addr>
                	testq	%rcx, %rcx
                	je	<addr>
-               	movl	$0x7f, %r11d
                	bsrq	%rcx, %rax
-               	cmovel	%r11d, %eax
                	xorl	$0x3f, %eax
                	movq	%rax, %r9
                	xorq	$0x3f, %r9
@@ -116,9 +114,7 @@ Disassembly of section .text:
                	je	<addr>
                	testq	%rcx, %rcx
                	je	<addr>
-               	movl	$0x7f, %r11d
                	bsrq	%rcx, %rax
-               	cmovel	%r11d, %eax
                	xorl	$0x3f, %eax
                	movq	%rax, %r9
                	xorq	$0x3f, %r9
@@ -229,10 +225,7 @@ Disassembly of section .text:
                	je	<addr>
                	testq	%rcx, %rcx
                	je	<addr>
-               	movq	%r10, 0x18(%rsp)
-               	movl	$0x7f, %r10d
                	bsrq	%rcx, %rax
-               	cmovel	%r10d, %eax
                	xorl	$0x3f, %eax
                	movq	%rax, %r11
                	xorq	$0x3f, %r11
@@ -245,7 +238,6 @@ Disassembly of section .text:
                	shrq	%rbx
                	movq	%rdi, %rdx
                	shrq	%rdx
-               	movq	0x18(%rsp), %r10
                	movq	%r10, 0x20(%rsp)
                	movq	%rsi, %r10
                	shlq	$0x3f, %r10
@@ -355,9 +347,7 @@ Disassembly of section .text:
                	je	<addr>
                	testq	%rcx, %rcx
                	je	<addr>
-               	movl	$0x7f, %r11d
                	bsrq	%rcx, %rax
-               	cmovel	%r11d, %eax
                	xorl	$0x3f, %eax
                	movq	%rax, %r10
                	xorq	$0x3f, %r10

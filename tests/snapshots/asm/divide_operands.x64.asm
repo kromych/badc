@@ -165,9 +165,7 @@ Disassembly of section .text:
                	je	<addr>
                	testq	%rcx, %rcx
                	je	<addr>
-               	movl	$0x7f, %r11d
                	bsrq	%rcx, %rax
-               	cmovel	%r11d, %eax
                	xorl	$0x3f, %eax
                	movq	%rax, %r9
                	xorq	$0x3f, %r9

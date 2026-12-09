@@ -13838,6 +13838,29 @@ int call_vhfa(int h, struct H x) { return vhfa(h, x, 7, 0.5); }\n";
 }
 
 #[test]
+fn x64_bit_counts_guarded_by_low_word_zero_test_omit_zero_cmov() {
+    const SRC: &str = "\
+int f_u32(unsigned x) { if (x == 0) return -1; return __builtin_ctz(x); }\n\
+int f_i32(int x) { if (x == 0) return -1; return __builtin_ctz((unsigned)x); }\n\
+int f_nz(unsigned x) { if (!x) return 32; return __builtin_clz(x); }\n\
+int f_gt(int x) { if (x <= 0) return -1; return __builtin_clz((unsigned)x); }\n\
+int f_i64(long x) { if (x == 0) return -1; return __builtin_ctzl((unsigned long)x); }\n\
+int f_full_vs_32(long x) { if (x == 0) return -1; return __builtin_ctz((unsigned)x); }\n";
+    let mut m = Misses::default();
+    for name in ["f_u32", "f_i32", "f_nz", "f_gt", "f_i64"] {
+        let insns = x64(SRC, name);
+        m.expect(!insns.iter().any(|i| i.op == 0x0F44), || {
+            format!("{name}: kept cmove guard: {insns:x?}")
+        });
+    }
+    let full = x64(SRC, "f_full_vs_32");
+    m.expect(full.iter().any(|i| i.op == 0x0F44), || {
+        format!("f_full_vs_32: dropped guard when only full 64-bit value was tested: {full:x?}")
+    });
+    m.finish();
+}
+
+#[test]
 fn early_exit_shrink_wraps_mul_and_global_load() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "

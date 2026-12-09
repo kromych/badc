@@ -78,23 +78,15 @@ Disassembly of section .text:
                	jne	<addr>
                	testq	%r14, %r14
                	je	<addr>
-               	movq	%r10, 0x20(%rsp)
-               	movl	$0x7f, %r10d
                	bsrq	%r14, %rcx
-               	cmovel	%r10d, %ecx
                	xorl	$0x3f, %ecx
                	cmpl	$0x40, %ecx
-               	movq	0x20(%rsp), %r10
                	jne	<addr>
                	testq	%rax, %rax
                	je	<addr>
-               	movq	%r10, 0x20(%rsp)
-               	movl	$0x7f, %r10d
                	bsrq	%rax, %rcx
-               	cmovel	%r10d, %ecx
                	xorl	$0x3f, %ecx
                	cmpl	$0x7, %ecx
-               	movq	0x20(%rsp), %r10
                	jne	<addr>
                	testq	%r10, %r10
                	je	<addr>
@@ -209,6 +201,7 @@ Disassembly of section .text:
                	shll	%esi
                	leaq	-0x1(%rcx), %r9
                	andq	%r9, %rcx
+               	nopl	(%rax)
                	testq	%rcx, %rcx
                	je	<addr>
                	movl	%esi, %r9d
@@ -219,6 +212,7 @@ Disassembly of section .text:
                	negl	%r9d
                	andl	%ecx, %r9d
                	orl	%r9d, %edx
+               	nopl	(%rax)
                	jmp	<addr>
                	testl	%edx, %edx
                	jne	<addr>
@@ -238,6 +232,7 @@ Disassembly of section .text:
                	shlq	%rsi
                	leaq	-0x1(%rcx), %r9
                	andq	%r9, %rcx
+               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	cmpl	$0xf0f0, %edx           # imm = 0xF0F0

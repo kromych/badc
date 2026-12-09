@@ -888,9 +888,7 @@ Disassembly of section .text:
                	vzeroupper
                	shlq	%rax
                	leaq	(%rdx,%rax), %rcx
-               	movl	$0x20, %r11d
                	bsfl	%esi, %eax
-               	cmovel	%r11d, %eax
                	sarq	%rax
                	shlq	%rax
                	addq	%rcx, %rax
@@ -901,9 +899,7 @@ Disassembly of section .text:
                	vzeroupper
                	shlq	%rax
                	leaq	(%rdx,%rax), %rcx
-               	movl	$0x20, %r11d
                	bsfl	%esi, %eax
-               	cmovel	%r11d, %eax
                	sarq	%rax
                	shlq	%rax
                	addq	%rcx, %rax
@@ -914,9 +910,7 @@ Disassembly of section .text:
                	vzeroupper
                	shlq	%rax
                	leaq	(%rdx,%rax), %rcx
-               	movl	$0x20, %r11d
                	bsfl	%esi, %eax
-               	cmovel	%r11d, %eax
                	sarq	%rax
                	shlq	%rax
                	addq	%rcx, %rax

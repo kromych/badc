@@ -1673,3 +1673,20 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn reading_an_inactive_field_of_a_comptime_known_union_is_diagnosed() {
+    let want = "access of union field `fn` while field `pointer` is active";
+    for src in [
+        "pub fn main() u8 { return if (@typeInfo(*u8).@\"fn\".is_generic) 1 else 2; }",
+        "pub fn main() u8 { return if (comptime @typeInfo(*u8).@\"fn\".is_generic) 1 else 2; }",
+        "const U = union(enum) { pointer: u8, @\"fn\": u8 };\n\
+         pub fn main() u8 { const u: U = .{ .pointer = 3 }; return comptime u.@\"fn\"; }",
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}

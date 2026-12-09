@@ -1149,9 +1149,15 @@ impl Sema {
                         ref payload,
                         ..
                     } = cur_val
-                        && field_idx == idx
                     {
-                        return Some(TypedComptime::new(f.ty, (**payload).clone()));
+                        if field_idx == idx {
+                            return Some(TypedComptime::new(f.ty, (**payload).clone()));
+                        }
+                        let active = u.fields.get(field_idx).map_or("", |a| a.name.as_str());
+                        let msg = format!(
+                            "access of union field `{fname}` while field `{active}` is active"
+                        );
+                        self.err(file, span, msg);
                     }
                 }
                 None

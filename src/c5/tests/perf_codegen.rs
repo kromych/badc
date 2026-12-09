@@ -13718,3 +13718,15 @@ int entry(int a, int b) {
         "entry should inline helper after folds shrink it: {insns:?}"
     );
 }
+
+#[test]
+fn flags_survive_bswap_guards_16bit_rol() {
+    use crate::c5::codegen::ssa::reg_alloc::flags_survive;
+    use crate::c5::ir::Inst;
+    assert!(flags_survive(&Inst::Bswap { value: 0, width: 4 }, true));
+    assert!(flags_survive(&Inst::Bswap { value: 0, width: 8 }, true));
+    assert!(!flags_survive(&Inst::Bswap { value: 0, width: 2 }, true));
+    assert!(flags_survive(&Inst::Bswap { value: 0, width: 2 }, false));
+    assert!(flags_survive(&Inst::AllocaInit(0), true));
+    assert!(flags_survive(&Inst::LifetimeEnd(0), true));
+}

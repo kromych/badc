@@ -274,8 +274,8 @@ Disassembly of section .text:
                	ldrb	w0, [sp, #0x5]
                	ldur	x16, [x29, #-0x38]
                	add	x0, x16, x0
-               	sub	x0, x0, #0x3
-               	cbz	w0, <addr>
+               	subs	w0, w0, #0x3
+               	b.eq	<addr>
                	mov	x0, #0x3                // =3
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10

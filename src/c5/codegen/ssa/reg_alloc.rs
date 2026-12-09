@@ -492,19 +492,27 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
         | Inst::ImmExtCode(_)
         | Inst::BlockAddr(_)
         | Inst::LocalAddr(_)
+        | Inst::AllocaInit(_)
+        | Inst::LifetimeEnd(_)
         | Inst::ParamRef { .. }
+        | Inst::ParamPart { .. }
         | Inst::Phi { .. }
         | Inst::Load { .. }
         | Inst::LoadLocal { .. }
         | Inst::LoadIndexed { .. }
+        | Inst::SegLoad { .. }
         | Inst::Store { .. }
         | Inst::StoreLocal { .. }
         | Inst::StoreIndexed { .. }
+        | Inst::SegStore { .. }
         | Inst::Extend { .. }
         | Inst::Copy { .. }
         | Inst::AsmOut { .. }
         | Inst::Fneg(_)
         | Inst::Fma { .. } => true,
+        // 16-bit bswap lowers to `rol` on x86-64 (modifies CF/OF); 32/64-bit
+        // `bswap` and all AArch64 `rev` forms leave flags intact.
+        Inst::Bswap { width, .. } => !is_x86 || *width != 2,
         Inst::FpCast { kind, .. } => {
             !(is_x86 && matches!(kind, FpCastKind::UFpToInt | FpCastKind::UIntToFp))
         }
@@ -524,10 +532,7 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
             }
         }
         Inst::TlsAddr(_)
-        | Inst::SegLoad { .. }
-        | Inst::SegStore { .. }
         | Inst::Udiv128 { .. }
-        | Inst::Bswap { .. }
         | Inst::Call { .. }
         | Inst::CallIndirect { .. }
         | Inst::CallExt { .. }
@@ -548,9 +553,6 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
         | Inst::VecExtract { .. }
         | Inst::Select { .. }
         | Inst::InlineAsm { .. }
-        | Inst::AllocaInit(_)
-        | Inst::LifetimeEnd(_)
-        | Inst::ParamPart { .. }
         | Inst::RetPart { .. }
         | Inst::AggParts { .. } => false,
     }

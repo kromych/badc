@@ -17,10 +17,10 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
   block 2  start_pc=0
     v8   Imm(3)                                           -> -
     v9   Imm(4)                                           -> -
-    v10  Imm(3)                                           -> -
-    v11  Imm(4)                                           -> -
+    v10  Imm(3)                                           -> x2
+    v11  Imm(4)                                           -> x6
     v12  InlineAsm { template="addq %2, %0", ops=3, args=[-, v10, v11] } -> x0
-    v13  BinopI { op=ne, lhs=v12, rhs_imm=7 }             -> x0
+    v13  BinopI { op=ne, lhs=v12, rhs_imm=7 }             -> x1
     terminator Bz { cond=v13, target=b4, fall=b3 }
   block 3  start_pc=0
     v14  Imm(2)                                           -> x0
@@ -29,22 +29,22 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v15  Imm(1)                                           -> -
     v16  Imm(1)                                           -> -
     v17  InlineAsm { template="addq $7, %0", ops=2, args=[-, v16] } -> x0
-    v18  BinopI { op=ne, lhs=v17, rhs_imm=8 }             -> x0
+    v18  BinopI { op=ne, lhs=v17, rhs_imm=8 }             -> x1
     terminator Bz { cond=v18, target=b6, fall=b5 }
   block 5  start_pc=0
-    v19  Imm(3)                                           -> x0
-    terminator Return(v19)
+    v19  Imm(3)                                           -> -
+    terminator Return(v10)
   block 6  start_pc=0
     v20  Imm(10)                                          -> -
     v21  Imm(32)                                          -> -
-    v22  Imm(10)                                          -> x0
+    v22  Imm(10)                                          -> x1
     v23  Imm(32)                                          -> -
-    v24  InlineAsm { template="addq %1, %0", ops=2, args=[v22, v23] } -> x0
-    v25  BinopI { op=ne, lhs=v24, rhs_imm=42 }            -> x0
+    v24  InlineAsm { template="addq %1, %0", ops=2, args=[v22, v23] } -> x1
+    v25  BinopI { op=ne, lhs=v24, rhs_imm=42 }            -> x1
     terminator Bz { cond=v25, target=b8, fall=b7 }
   block 7  start_pc=0
-    v26  Imm(4)                                           -> x0
-    terminator Return(v26)
+    v26  Imm(4)                                           -> -
+    terminator Return(v11)
   block 8  start_pc=0
     v27  Imm(42)                                          -> x0
     terminator Return(v27)

@@ -33,6 +33,8 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	retq
+               	movl	$0x3, %edx
+               	movl	$0x4, %esi
                	movl	$0x3, %eax
                	movl	$0x4, %ecx
                	addq	%rcx, %rax
@@ -44,14 +46,14 @@ Disassembly of section .text:
                	addq	$0x7, %rax
                	cmpq	$0x8, %rax
                	je	<addr>
-               	movl	$0x3, %eax
+               	movq	%rdx, %rax
                	retq
-               	movl	$0xa, %eax
+               	movl	$0xa, %ecx
                	movl	$0x20, %r10d
-               	addq	%r10, %rax
-               	cmpq	$0x2a, %rax
+               	addq	%r10, %rcx
+               	cmpq	$0x2a, %rcx
                	je	<addr>
-               	movl	$0x4, %eax
+               	movq	%rsi, %rax
                	retq
                	movl	$0x2a, %eax
                	retq

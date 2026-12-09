@@ -359,6 +359,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     clobber_fp_regs,
                     clobber_memory,
                     basic: false,
+                    volatile: true,
                 };
                 self.b.inline_asm(Box::new(block), args);
             }

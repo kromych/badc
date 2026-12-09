@@ -2854,6 +2854,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: true,
             basic: false,
+            volatile: true,
         });
         let mut f = fresh(
             alloc::vec![
@@ -3678,6 +3679,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: true,
             basic: false,
+            volatile: true,
         });
         let plain_store = |volatile| Inst::Store {
             addr: 2,

@@ -24,6 +24,7 @@ mod asm_scratch_tests {
             clobber_fp_regs: 0,
             clobber_memory: true,
             basic: false,
+            volatile: true,
         };
         FunctionSsa {
             insts: alloc::vec![
@@ -57,6 +58,7 @@ mod asm_scratch_tests {
             clobber_fp_regs: 0,
             clobber_memory: true,
             basic: false,
+            volatile: true,
         };
         let fixed = crate::c5::codegen::FixedRegs::NONE;
         let free = asm_save_masks_and_stage(&asm, &[], fixed, (0, 0)).unwrap();
@@ -141,6 +143,7 @@ mod asm_scratch_tests {
                 clobber_fp_regs: 0,
                 clobber_memory: false,
                 basic: false,
+                volatile: true,
             };
             let parts: alloc::vec::Vec<u8> = (0..n as u8)
                 .filter(|&i| asm.operands[i as usize].is_output)
@@ -307,6 +310,7 @@ mod asm_scratch_tests {
             clobber_fp_regs: 0,
             clobber_memory: false,
             basic: false,
+            volatile: true,
         };
         let args = alloc::vec![0, 1, 2, 3];
         let mut insts: alloc::vec::Vec<Inst> = (0..4).map(Inst::Imm).collect();

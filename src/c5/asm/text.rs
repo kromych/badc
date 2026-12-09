@@ -1027,6 +1027,7 @@ mod asm_noop_tests {
             clobber_fp_regs: 0,
             clobber_memory: true,
             basic: false,
+            volatile: true,
         }
     }
 

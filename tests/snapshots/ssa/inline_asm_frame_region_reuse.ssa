@@ -7,49 +7,48 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v1   Imm(0)                                           -> x0
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> -
-    v4   InlineAsm { template="", ops=1, args=[v1] }      -> x0
-    v5   BinopI { op=add, lhs=v4, rhs_imm=1 }             -> x0
+    v4   InlineAsm { template="", ops=1, args=[v1] }      -> x1
+    v5   BinopI { op=add, lhs=v4, rhs_imm=1 }             -> x1
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   InlineAsm { template="", ops=1, args=[v5] }      -> x0
-    v9   BinopI { op=add, lhs=v8, rhs_imm=1 }             -> x0
+    v8   InlineAsm { template="", ops=1, args=[v5] }      -> x1
+    v9   BinopI { op=add, lhs=v8, rhs_imm=1 }             -> x1
     v10  Imm(0)                                           -> -
     v11  Imm(0)                                           -> -
-    v12  InlineAsm { template="", ops=1, args=[v9] }      -> x0
-    v13  BinopI { op=add, lhs=v12, rhs_imm=1 }            -> x0
+    v12  InlineAsm { template="", ops=1, args=[v9] }      -> x1
+    v13  BinopI { op=add, lhs=v12, rhs_imm=1 }            -> x1
     v14  Imm(0)                                           -> -
     v15  Imm(0)                                           -> -
-    v16  InlineAsm { template="", ops=1, args=[v13] }     -> x0
-    v17  BinopI { op=add, lhs=v16, rhs_imm=1 }            -> x0
+    v16  InlineAsm { template="", ops=1, args=[v13] }     -> x1
+    v17  BinopI { op=add, lhs=v16, rhs_imm=1 }            -> x1
     v18  Imm(0)                                           -> -
     v19  Imm(0)                                           -> -
-    v20  InlineAsm { template="", ops=1, args=[v17] }     -> x0
-    v21  BinopI { op=add, lhs=v20, rhs_imm=1 }            -> x0
+    v20  InlineAsm { template="", ops=1, args=[v17] }     -> x1
+    v21  BinopI { op=add, lhs=v20, rhs_imm=1 }            -> x1
     v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
-    v24  InlineAsm { template="", ops=1, args=[v21] }     -> x0
-    v25  BinopI { op=add, lhs=v24, rhs_imm=1 }            -> x0
+    v24  InlineAsm { template="", ops=1, args=[v21] }     -> x1
+    v25  BinopI { op=add, lhs=v24, rhs_imm=1 }            -> x1
     v26  Imm(0)                                           -> -
     v27  Imm(0)                                           -> -
-    v28  InlineAsm { template="", ops=1, args=[v25] }     -> x0
-    v29  BinopI { op=add, lhs=v28, rhs_imm=1 }            -> x0
+    v28  InlineAsm { template="", ops=1, args=[v25] }     -> x1
+    v29  BinopI { op=add, lhs=v28, rhs_imm=1 }            -> x1
     v30  Imm(0)                                           -> -
     v31  Imm(0)                                           -> -
-    v32  InlineAsm { template="", ops=1, args=[v29] }     -> x0
-    v33  BinopI { op=add, lhs=v32, rhs_imm=1 }            -> x0
+    v32  InlineAsm { template="", ops=1, args=[v29] }     -> x1
+    v33  BinopI { op=add, lhs=v32, rhs_imm=1 }            -> x1
     v34  Imm(0)                                           -> -
     v35  Imm(0)                                           -> -
     v36  BinopI { op=eq, lhs=v33, rhs_imm=8 }             -> -
-    v37  Imm(0)                                           -> x1
-    v38  Imm(1)                                           -> x2
-    v39  BinopI { op=eq, lhs=v33, rhs_imm=8 }             -> x0
-    v40  Select { cond=v39, a=v37, b=v38, kind=I64 }      -> x0
+    v37  Imm(1)                                           -> x2
+    v38  BinopI { op=eq, lhs=v33, rhs_imm=8 }             -> x1
+    v39  Select { cond=v38, a=v1, b=v37, kind=I64 }       -> x0
     terminator Jmp(b1)
   block 1  start_pc=0
-    v45  Copy { value=v40, fp=false }                     -> -
-    v46  Imm(0)                                           -> -
-    v47  Extend { value=v40, kind=I32 }                   -> -
-    terminator Return(v40)
+    v44  Copy { value=v39, fp=false }                     -> -
+    v45  Imm(0)                                           -> -
+    v46  Extend { value=v39, kind=I32 }                   -> -
+    terminator Return(v39)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

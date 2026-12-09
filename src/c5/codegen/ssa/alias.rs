@@ -1408,6 +1408,7 @@ mod tests {
                 clobber_fp_regs: 0,
                 clobber_memory,
                 basic: false,
+                volatile: true,
             }),
             args: Vec::new(),
         };

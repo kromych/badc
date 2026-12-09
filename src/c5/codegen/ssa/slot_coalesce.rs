@@ -2324,6 +2324,7 @@ mod tests {
                             clobber_fp_regs: 0,
                             clobber_memory: true,
                             basic: false,
+                            volatile: true,
                         }),
                         args: alloc::vec![],
                     },

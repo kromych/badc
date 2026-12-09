@@ -11,11 +11,11 @@ fn ent_pc=7 n_params=0 variadic=false locals=1
     v5   InlineAsm { template="", ops=0, args=[] }        -> -
     v6   InlineAsm { template="", ops=0, args=[] }        -> -
     v7   LocalAddr(-1)                                    -> -
-    v8   InlineAsm { template=" /* note */ ;\n\t", ops=1, args=[v7] } -> -
+    v8   InlineAsm { template=" /* note */ ;\n\t", ops=1, args=[v3] } -> -
     v9   LoadLocal { off=-1, kind=I32 }                   -> x0
     v10  BinopI { op=add, lhs=v9, rhs_imm=1 }             -> x0
     v11  StoreLocal { off=-1, value=v10, kind=I32 }       -> -
-    v12  ImmData(16)                                      -> -
+    v12  ImmData(16)                                      -> x1
     v13  Extend { value=v10, kind=I32 }                   -> x0
     v14  Store { addr=v12, disp=0, value=v13, kind=I32 pc_rel } -> -
     v15  Load { addr=v12, disp=0, kind=I32 pc_rel }       -> -
@@ -42,9 +42,9 @@ fn ent_pc=7 n_params=0 variadic=false locals=1
     terminator Return(v28)
   block 4  start_pc=0
     v30  ImmData(16)                                      -> -
-    v31  InlineAsm { template="", ops=2, args=[-, v30] }  -> x0
-    v32  ImmData(16)                                      -> x1
-    v33  Binop { op=ne, lhs=v31, rhs=v32 }                -> x0
+    v31  InlineAsm { template="", ops=2, args=[-, v12] }  -> x0
+    v32  ImmData(16)                                      -> -
+    v33  Binop { op=ne, lhs=v31, rhs=v12 }                -> x0
     terminator Bz { cond=v33, target=b6, fall=b5 }
   block 5  start_pc=0
     v34  Imm(3)                                           -> x0

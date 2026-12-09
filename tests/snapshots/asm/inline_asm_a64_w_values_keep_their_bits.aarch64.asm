@@ -31,8 +31,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	fmov	s0, #1.00000000
-               	stur	s0, [x29, #-0x10]
+               	fmov	s3, #1.00000000
+               	stur	s3, [x29, #-0x10]
                	ldur	s0, [x29, #-0x10]
                	fmov	s0, s0
                	stur	s0, [x29, #-0x38]
@@ -67,8 +67,7 @@ Disassembly of section .text:
                	ldr	d1, [sp]
                	ldr	d2, [sp, #0x8]
                	fmul	s0, s1, s2
-               	fmov	s1, #1.00000000
-               	fadd	s0, s0, s1
+               	fadd	s0, s0, s3
                	fmov	s2, #4.00000000
                	fcmp	s0, s2
                	b.eq	<addr>

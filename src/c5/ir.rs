@@ -813,7 +813,7 @@ impl Inst {
                 | Inst::VecConst { .. }
                 | Inst::VecExtract { .. }
                 | Inst::Select { .. }
-        )
+        ) || matches!(self, Inst::InlineAsm { asm, .. } if asm.is_pure_value())
     }
 
     /// Whether the inst may write memory, or transfer control to code that
@@ -1966,7 +1966,7 @@ impl AsmRegSize {
 }
 
 /// Constraint on one extended-asm operand (x86_64 register classes).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AsmConstraint {
     /// Any allocatable general register (`r`, or the register arm of
     /// `rm`/`g`).
@@ -2017,7 +2017,7 @@ pub(crate) enum AsmConstraint {
 /// (`__seg_gs` / `__seg_fs`): the memory reference rides a segment
 /// override prefix. `None` for an unqualified operand and on every
 /// target without segment registers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AsmSeg {
     None,
     Gs,
@@ -2025,7 +2025,7 @@ pub(crate) enum AsmSeg {
 }
 
 /// One operand of an extended-asm statement.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct AsmOperand {
     pub constraint: AsmConstraint,
     /// `=`/`+` output: the operand argument is the destination address.
@@ -2062,7 +2062,7 @@ pub(crate) struct AsmOperand {
 /// A parsed GNU C extended-asm statement (`asm(template : outputs :
 /// inputs : clobbers)`). The template's `%N` / `%<size>N` references
 /// are substituted with the operands' assigned registers at emit time.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AsmBlock {
     /// Template bytes, adjacent-literal concatenation already resolved.
     pub template: Vec<u8>,
@@ -2083,6 +2083,8 @@ pub(crate) struct AsmBlock {
     /// A basic asm statement, with no operand lists: its template reaches the
     /// assembler without substitution (`%k1` is an opmask register).
     pub basic: bool,
+    /// `asm volatile`, basic asm, `asm goto`, or extended asm with no outputs.
+    pub volatile: bool,
 }
 
 /// The register class operand `i` of `operands` takes: a matching input
@@ -2100,6 +2102,211 @@ impl AsmBlock {
     /// [`asm_operand_class`] of operand `i`.
     pub(crate) fn operand_class(&self, i: usize) -> AsmConstraint {
         asm_operand_class(&self.operands, i)
+    }
+
+    /// True when this statement is a non-volatile extended asm computing a
+    /// single register value purely from its operands and read-only machine
+    /// state, with no memory syntax, directives, labels, or side effects.
+    pub fn is_pure_value(&self) -> bool {
+        if self.volatile
+            || self.basic
+            || self.clobber_memory
+            || self.template.is_empty()
+            || self.references_sp()
+        {
+            return false;
+        }
+        let mut outputs = 0usize;
+        for o in &self.operands {
+            if o.volatile_object
+                || matches!(
+                    o.constraint,
+                    AsmConstraint::Mem | AsmConstraint::MemBase | AsmConstraint::Bound(_)
+                )
+            {
+                return false;
+            }
+            if o.is_output {
+                outputs += 1;
+                if !o.value {
+                    return false;
+                }
+            }
+        }
+        outputs == 1 && Self::template_is_register_pure(&self.template)
+    }
+
+    fn template_is_register_pure(t: &[u8]) -> bool {
+        let Ok(s) = core::str::from_utf8(t) else {
+            return false;
+        };
+        if s.bytes()
+            .any(|b| matches!(b, b'[' | b'(' | b'.' | b':' | b'"'))
+        {
+            return false;
+        }
+        let mut has_insn = false;
+        let bytes = s.as_bytes();
+        let mut cleaned = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                cleaned.push(b' ');
+            } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            } else {
+                cleaned.push(bytes[i]);
+                i += 1;
+            }
+        }
+        let Ok(clean) = core::str::from_utf8(&cleaned) else {
+            return false;
+        };
+        for stmt in clean.split(['\n', ';']) {
+            let trimmed = stmt.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut word = trimmed
+                .split(|c: char| c.is_ascii_whitespace())
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if word.is_empty() {
+                return false;
+            }
+            if matches!(word.as_str(), "rex" | "data16" | "addr32") {
+                word = trimmed
+                    .split(|c: char| c.is_ascii_whitespace())
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+            }
+            let m = word.as_str();
+            let impure = matches!(
+                m,
+                "b" | "bl"
+                    | "blr"
+                    | "br"
+                    | "brk"
+                    | "cbz"
+                    | "cbnz"
+                    | "tbz"
+                    | "tbnz"
+                    | "ret"
+                    | "retq"
+                    | "svc"
+                    | "hvc"
+                    | "smc"
+                    | "hlt"
+                    | "msr"
+                    | "rdmsr"
+                    | "wrmsr"
+                    | "cli"
+                    | "cld"
+                    | "clac"
+                    | "clts"
+                    | "clrex"
+                    | "eret"
+                    | "lock"
+                    | "dc"
+                    | "ic"
+                    | "tlbi"
+                    | "at"
+                    | "dsb"
+                    | "dmb"
+                    | "isb"
+                    | "mfence"
+                    | "lfence"
+                    | "sfence"
+                    | "pause"
+                    | "yield"
+                    | "wfi"
+                    | "wfe"
+                    | "sev"
+                    | "sevl"
+                    | "cpuid"
+                    | "xgetbv"
+                    | "xsetbv"
+                    | "rdtsc"
+                    | "rdtscp"
+                    | "rdpmc"
+                    | "rdseed"
+                    | "rdrand"
+                    | "in"
+                    | "inb"
+                    | "inw"
+                    | "inl"
+                    | "out"
+                    | "outb"
+                    | "outw"
+                    | "outl"
+                    | "sgdt"
+                    | "sidt"
+                    | "sldt"
+                    | "str"
+                    | "lgdt"
+                    | "lidt"
+                    | "lldt"
+                    | "ltr"
+            ) || m.starts_with("call")
+                || m.starts_with("jmp")
+                || m.starts_with('j')
+                || m.starts_with("int")
+                || m.starts_with("iret")
+                || m.starts_with("sys")
+                || m.starts_with("ud")
+                || m.starts_with("push")
+                || m.starts_with("pop")
+                || m.starts_with("rep")
+                || m.starts_with("movs")
+                || m.starts_with("stos")
+                || m.starts_with("lods")
+                || m.starts_with("cmps")
+                || m.starts_with("scas")
+                || m.starts_with("xchg")
+                || m.starts_with("cmpxchg")
+                || m.starts_with("ld")
+                || m.starts_with("st")
+                || m.starts_with("cas")
+                || m.starts_with("swp")
+                || m.starts_with("clflush")
+                || m.starts_with("fnst")
+                || m.starts_with("fld")
+                || m.starts_with("fxsave")
+                || m.starts_with("fxrstor")
+                || m.starts_with("nop")
+                || (m == "mrs" && Self::mrs_reads_changing_state(trimmed));
+            if impure {
+                return false;
+            }
+            has_insn = true;
+        }
+        has_insn
+    }
+
+    /// Whether the system register an `mrs` statement reads changes with no
+    /// write from software: the counter-timer, performance-monitor and
+    /// random-number registers (`rdtsc`, `rdpmc` and `rdrand` on x86-64), or
+    /// one named by its generic `s<op0>_<op1>_c<n>_c<m>_<op2>` encoding.
+    fn mrs_reads_changing_state(stmt: &str) -> bool {
+        let reg = stmt
+            .split(',')
+            .nth(1)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        reg.starts_with("cnt")
+            || reg.starts_with("pm")
+            || reg.starts_with("rndr")
+            || (reg.starts_with('s') && reg.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
     }
 
     /// True when the template names the stack pointer (a token
@@ -3601,6 +3808,35 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_template_reading_or_writing_machine_state_is_not_register_pure() {
+        for t in [
+            "add %0, %1, %2",
+            "bswap %0",
+            "rbit %w0, %w1",
+            "clz %0, %1",
+            "mrs %0, sp_el0",
+            "mrs %0, tpidr_el0",
+        ] {
+            assert!(AsmBlock::template_is_register_pure(t.as_bytes()), "{t}");
+        }
+        for t in [
+            "rdtsc",
+            "mrs %0, cntvct_el0",
+            "mrs %0, rndr",
+            "mrs %0, pmccntr_el0",
+            "mrs %0, s3_3_c14_c0_2",
+            "sysl %0, #0, c7, c14, #0",
+            "rdmsr",
+            "wrmsr",
+            "cli",
+            "iretq",
+            "sysexit",
+        ] {
+            assert!(!AsmBlock::template_is_register_pure(t.as_bytes()), "{t}");
+        }
+    }
+
     use super::*;
 
     /// The call operands live out of line and an aggregate's part mask is

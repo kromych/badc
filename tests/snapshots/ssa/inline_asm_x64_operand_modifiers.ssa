@@ -146,7 +146,7 @@ fn ent_pc=13 n_params=0 variadic=false locals=1
     v91  Imm(5)                                           -> -
     v92  Imm(5)                                           -> x0
     v93  Imm(3)                                           -> -
-    v94  InlineAsm { template="shl %b1, %0", ops=2, args=[v92, v93] } -> x0
+    v94  InlineAsm { template="shl %b1, %0", ops=2, args=[v92, v79] } -> x0
     v95  BinopI { op=ne, lhs=v94, rhs_imm=40 }            -> x0
     terminator Bz { cond=v95, target=b24, fall=b23 }
   block 23  start_pc=0

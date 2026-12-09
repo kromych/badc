@@ -24,8 +24,8 @@ Disassembly of section .text:
                	ldur	s0, [x29, #-0x18]
                	ldur	s1, [x29, #-0x10]
                	fadd	s0, s0, s1
-               	fmov	s1, #5.00000000
-               	fcmp	s0, s1
+               	fmov	s3, #5.00000000
+               	fcmp	s0, s3
                	b.eq	<addr>
                	mov	x0, #0x98               // =152
                	add	sp, sp, #0x70
@@ -57,8 +57,7 @@ Disassembly of section .text:
                	ldr	d1, [sp, #0x10]
                	ldr	d2, [sp, #0x18]
                	fadd	s0, s1, s2
-               	fmov	s1, #5.00000000
-               	fcmp	s0, s1
+               	fcmp	s0, s3
                	b.eq	<addr>
                	mov	x0, #0x9c               // =156
                	b	<addr>
@@ -82,8 +81,8 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x9f               // =159
                	b	<addr>
-               	fmov	d0, #7.50000000
-               	stur	d0, [x29, #-0x8]
+               	fmov	d3, #7.50000000
+               	stur	d3, [x29, #-0x8]
                	ldur	d1, [x29, #-0x8]
                	str	d1, [sp, #0x10]
                	mov	x16, #0x4002000000000000 // =4612248968380809216
@@ -99,8 +98,7 @@ Disassembly of section .text:
                	ldur	d0, [x29, #-0x8]
                	fneg	d0, d0
                	fabs	d0, d0
-               	fmov	d1, #7.50000000
-               	fcmp	d0, d1
+               	fcmp	d0, d3
                	b.eq	<addr>
                	mov	x0, #0xa2               // =162
                	b	<addr>

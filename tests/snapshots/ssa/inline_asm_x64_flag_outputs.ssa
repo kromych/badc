@@ -120,7 +120,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v90  Imm(9223372036854775807)                         -> -
     v91  Imm(1)                                           -> -
     v92  Imm(1)                                           -> -
-    v93  InlineAsm { template="addq %3, %0", ops=4, args=[-, -, v90, v92] } -> x0
+    v93  InlineAsm { template="addq %3, %0", ops=4, args=[-, -, v90, v79] } -> x0
     v94  AsmOut(1, kind=U8)                               -> x1
     v95  BinopI { op=and, lhs=v94, rhs_imm=255 }          -> -
     v96  BinopI { op=and, lhs=v94, rhs_imm=255 }          -> -
@@ -160,7 +160,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
   block 16  start_pc=0
     v123 Imm(7)                                           -> -
     v124 Imm(7)                                           -> -
-    v125 InlineAsm { template="cmpq %2, %1", ops=3, args=[-, v123, v123] } -> x0
+    v125 InlineAsm { template="cmpq %2, %1", ops=3, args=[-, v116, v116] } -> x0
     v126 Extend { value=v125, kind=I32 }                  -> -
     v127 Extend { value=v125, kind=I32 }                  -> -
     v128 Extend { value=v125, kind=I32 }                  -> -

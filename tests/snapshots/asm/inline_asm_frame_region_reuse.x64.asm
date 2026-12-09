@@ -27,17 +27,16 @@ Disassembly of section .text:
 
 <main>:
                	xorl	%eax, %eax
-               	incq	%rax
-               	incq	%rax
-               	incq	%rax
-               	incq	%rax
-               	incq	%rax
-               	incq	%rax
-               	incq	%rax
-               	incq	%rax
-               	xorl	%ecx, %ecx
+               	movq	%rax, %rcx
+               	incq	%rcx
+               	incq	%rcx
+               	incq	%rcx
+               	incq	%rcx
+               	incq	%rcx
+               	incq	%rcx
+               	incq	%rcx
+               	incq	%rcx
                	movl	$0x1, %edx
-               	cmpq	$0x8, %rax
-               	movq	%rdx, %rax
-               	cmoveq	%rcx, %rax
+               	cmpq	$0x8, %rcx
+               	cmovneq	%rdx, %rax
                	retq

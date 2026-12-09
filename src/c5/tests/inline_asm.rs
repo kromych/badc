@@ -231,6 +231,7 @@ fn sp_block(template: &str) -> crate::c5::ir::AsmBlock {
         clobber_fp_regs: 0,
         clobber_memory: true,
         basic: false,
+        volatile: true,
     }
 }
 

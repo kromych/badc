@@ -5232,6 +5232,7 @@ mod tests {
                     clobber_fp_regs: 0,
                     clobber_memory: false,
                     basic: false,
+                    volatile: true,
                 }),
                 args: alloc::vec![0],
             },
@@ -6038,6 +6039,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: false,
             basic: false,
+            volatile: true,
         };
         for t in [
             b"mov %%rsp, 24(%%rdx)".as_slice(),
@@ -6805,6 +6807,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: false,
             basic: false,
+            volatile: true,
         };
         // Spill (params only): v0 ParamRef, v1 StoreLocal; then v2
         // LocalAddr(slot); v3 asm writes the output through v2; v4 reads
@@ -6894,6 +6897,7 @@ mod tests {
                         clobber_fp_regs: 0,
                         clobber_memory: true,
                         basic: false,
+                        volatile: true,
                     }),
                     args: alloc::vec![0],
                 },
@@ -7047,6 +7051,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: false,
             basic: false,
+            volatile: true,
         };
         let f = FunctionSsa {
             is_naked: true,

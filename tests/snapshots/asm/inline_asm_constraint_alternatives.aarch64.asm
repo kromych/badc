@@ -21,25 +21,26 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
                	ret
+               	mov	x0, #0x3                // =3
+               	mov	x2, #0x4                // =4
                	mov	x16, #0x3               // =3
                	mov	x17, #0x4               // =4
-               	add	x0, x16, x17
-               	cmp	x0, #0x7
+               	add	x1, x16, x17
+               	cmp	x1, #0x7
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	ret
                	mov	x16, #0x1               // =1
-               	add	x0, x16, #0x7
-               	cmp	x0, #0x8
+               	add	x1, x16, #0x7
+               	cmp	x1, #0x8
                	b.eq	<addr>
-               	mov	x0, #0x3                // =3
                	ret
-               	mov	x0, #0xa                // =10
+               	mov	x1, #0xa                // =10
                	mov	x16, #0x20              // =32
-               	add	x0, x0, x16
-               	cmp	x0, #0x2a
+               	add	x1, x1, x16
+               	cmp	x1, #0x2a
                	b.eq	<addr>
-               	mov	x0, #0x4                // =4
+               	mov	x0, x2
                	ret
                	mov	x0, #0x2a               // =42
                	ret

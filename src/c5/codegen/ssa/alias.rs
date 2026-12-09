@@ -1058,7 +1058,7 @@ pub(crate) struct Alias<'o> {
     dom: Option<(Vec<BlockId>, Vec<BlockId>)>,
     summaries: Option<&'o CallSummaries>,
     call_syms: BTreeMap<u32, u32>,
-    private_slots: BTreeSet<i64>,
+    private_slots: Option<BTreeSet<i64>>,
 }
 
 impl<'o> Alias<'o> {
@@ -1085,27 +1085,6 @@ impl<'o> Alias<'o> {
                 *b = true;
             }
         }
-        let mut private_slots = if summaries.is_some() {
-            super::mem2reg::address_free_slots(func)
-        } else {
-            BTreeSet::new()
-        };
-        if !private_slots.is_empty() {
-            for inst in &func.insts {
-                if let Inst::Call { call, .. }
-                | Inst::CallExt { call, .. }
-                | Inst::CallIndirect { call, .. } = inst
-                    && call.ret_slot_local != 0
-                {
-                    private_slots.remove(&call.ret_slot_local);
-                }
-            }
-            for &(base, cells) in &func.multi_cell_slots {
-                for off in base..base.saturating_add(cells) {
-                    private_slots.remove(&off);
-                }
-            }
-        }
         let call_syms = if summaries.is_some() {
             func.extern_call_refs.iter().copied().collect()
         } else {
@@ -1120,7 +1099,7 @@ impl<'o> Alias<'o> {
             dom: None,
             summaries,
             call_syms,
-            private_slots,
+            private_slots: None,
         }
     }
 
@@ -1500,10 +1479,30 @@ impl<'o> Alias<'o> {
         }
         // A non-escaped scalar frame slot cannot be reached through any
         // pointer or global written by a callee.
-        if let Some(s) = acc_slot
-            && self.private_slots.contains(&s)
-        {
-            return false;
+        if let Some(s) = acc_slot {
+            let private = self.private_slots.get_or_insert_with(|| {
+                let mut slots = super::mem2reg::address_free_slots(func);
+                if !slots.is_empty() {
+                    for inst in &func.insts {
+                        if let Inst::Call { call, .. }
+                        | Inst::CallExt { call, .. }
+                        | Inst::CallIndirect { call, .. } = inst
+                            && call.ret_slot_local != 0
+                        {
+                            slots.remove(&call.ret_slot_local);
+                        }
+                    }
+                    for &(base, cells) in &func.multi_cell_slots {
+                        for off in base..base.saturating_add(cells) {
+                            slots.remove(&off);
+                        }
+                    }
+                }
+                slots
+            });
+            if private.contains(&s) {
+                return false;
+            }
         }
         if sum.extern_globals && acc_slot.is_none() && acc_obj.is_none() {
             return true;

@@ -1003,6 +1003,33 @@ pub fn main() u8 {
 }
 
 #[test]
+fn return_and_break_take_no_operand_before_a_token_that_starts_none() {
+    run_zig_opt_verified(
+        r#"
+fn early(c: bool, out: *u8) void {
+    out.* = if (c) return else 7;
+}
+fn probe(o: ?(anyerror!u8)) u8 {
+    var r: u8 = 50;
+    done: {
+        const v = (o orelse break :done catch break :done);
+        r = v;
+    }
+    return r;
+}
+pub fn main() u8 {
+    var a: u8 = 1;
+    var b: u8 = 1;
+    early(true, &a);
+    early(false, &b);
+    return a + b + probe(null) + probe(error.Fail) + probe(7);
+}
+"#,
+        115,
+    );
+}
+
+#[test]
 fn orelse_and_catch_bind_tighter_than_comparisons() {
     run_zig_both(
         r#"

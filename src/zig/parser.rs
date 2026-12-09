@@ -1585,6 +1585,58 @@ impl Parser {
         fields
     }
 
+    /// Whether the next token ends the optional operand of `return`,
+    /// `break` and `continue`: it cannot begin an expression.
+    fn at_operand_end(&self) -> bool {
+        !matches!(
+            self.peek(),
+            TokenKind::Ident(_)
+                | TokenKind::Builtin(_)
+                | TokenKind::IntLit(_)
+                | TokenKind::BigIntLit(_)
+                | TokenKind::FloatLit(_)
+                | TokenKind::CharLit(_)
+                | TokenKind::StringLit(_)
+                | TokenKind::MultilineStringLine(_)
+                | TokenKind::KwAnyframe
+                | TokenKind::KwAsm
+                | TokenKind::KwBreak
+                | TokenKind::KwComptime
+                | TokenKind::KwContinue
+                | TokenKind::KwEnum
+                | TokenKind::KwError
+                | TokenKind::KwExtern
+                | TokenKind::KwFn
+                | TokenKind::KwFor
+                | TokenKind::KwIf
+                | TokenKind::KwInline
+                | TokenKind::KwNosuspend
+                | TokenKind::KwOpaque
+                | TokenKind::KwPacked
+                | TokenKind::KwResume
+                | TokenKind::KwReturn
+                | TokenKind::KwStruct
+                | TokenKind::KwSuspend
+                | TokenKind::KwSwitch
+                | TokenKind::KwTry
+                | TokenKind::KwUnion
+                | TokenKind::KwUnreachable
+                | TokenKind::KwWhile
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::Dot
+                | TokenKind::Question
+                | TokenKind::Bang
+                | TokenKind::Tilde
+                | TokenKind::Minus
+                | TokenKind::MinusPercent
+                | TokenKind::Star
+                | TokenKind::StarStar
+                | TokenKind::Amp
+        )
+    }
+
     fn parse_primary(&mut self, allow_init: bool) -> ExprId {
         let start = self.span();
         match self.peek().clone() {
@@ -1688,18 +1740,7 @@ impl Parser {
             TokenKind::KwSwitch => self.parse_switch(start, None),
             TokenKind::KwReturn => {
                 self.bump();
-                let val = if !matches!(
-                    self.peek(),
-                    TokenKind::Semi
-                        | TokenKind::RBrace
-                        | TokenKind::RParen
-                        | TokenKind::Comma
-                        | TokenKind::Eof
-                ) {
-                    Some(self.parse_expr(true))
-                } else {
-                    None
-                };
+                let val = (!self.at_operand_end()).then(|| self.parse_expr(true));
                 self.alloc_expr(ExprKind::Return(val), start.merge(self.prev_span()))
             }
             TokenKind::KwBreak => {
@@ -1709,19 +1750,7 @@ impl Parser {
                 } else {
                     None
                 };
-                let value = if !matches!(
-                    self.peek(),
-                    TokenKind::Semi
-                        | TokenKind::RBrace
-                        | TokenKind::RParen
-                        | TokenKind::Comma
-                        | TokenKind::KwElse
-                        | TokenKind::Eof
-                ) {
-                    Some(self.parse_expr(true))
-                } else {
-                    None
-                };
+                let value = (!self.at_operand_end()).then(|| self.parse_expr(true));
                 self.alloc_expr(
                     ExprKind::Break { label, value },
                     start.merge(self.prev_span()),
@@ -1734,20 +1763,8 @@ impl Parser {
                 } else {
                     None
                 };
-                let value = if label.is_some()
-                    && !matches!(
-                        self.peek(),
-                        TokenKind::Semi
-                            | TokenKind::RBrace
-                            | TokenKind::RParen
-                            | TokenKind::Comma
-                            | TokenKind::KwElse
-                            | TokenKind::Eof
-                    ) {
-                    Some(self.parse_expr(true))
-                } else {
-                    None
-                };
+                let value =
+                    (label.is_some() && !self.at_operand_end()).then(|| self.parse_expr(true));
                 self.alloc_expr(
                     ExprKind::Continue { label, value },
                     start.merge(self.prev_span()),

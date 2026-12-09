@@ -993,7 +993,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=5
     v454 BinopI { op=add, lhs=v451, rhs_imm=160 }         -> x7
     v455 Imm(11)                                          -> -
     v456 Imm(4622382067542392832)                         -> d0
-    v457 Store { addr=v454, disp=0, value=v456, kind=F64 } -> -
+    v457 Store { addr=v454, disp=0, value=v456, kind=F64 pc_rel } -> -
     v458 Imm(4)                                           -> -
     v459 Call { target_pc=5, args=[v454, v458], fixed_args=2, fp_return=true, fp_arg_mask=0x0 } -> d0
     v460 Imm(11)                                          -> -

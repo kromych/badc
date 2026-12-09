@@ -38,7 +38,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v28  Mcpy { dst=v20, src=v9, size=12, align=4 }       -> -
     v29  Store { addr=v20, disp=0, value=v25, kind=I8 pc_rel } -> -
     v30  BinopI { op=add, lhs=v20, rhs_imm=4 }            -> -
-    v31  Load { addr=v30, disp=0, kind=I32 }              -> -
+    v31  Load { addr=v30, disp=0, kind=I32 pc_rel }       -> -
     v32  Extend { value=v31, kind=I32 }                   -> -
     v33  Extend { value=v31, kind=I32 }                   -> -
     v34  ImmData(28)                                      -> -

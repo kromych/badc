@@ -3522,7 +3522,11 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             super::super::passes::index_fold::mark_abs_bases(f, extern_abs);
         }
         if target.is_x86_64() {
-            super::super::passes::index_fold::mark_pc_rel_accesses(f, native.strict_align);
+            super::super::passes::index_fold::mark_pc_rel_accesses(
+                f,
+                native.strict_align,
+                extern_abs,
+            );
             if native.optimizes() {
                 super::super::passes::index_fold::fold_indexed_disp(f);
             }

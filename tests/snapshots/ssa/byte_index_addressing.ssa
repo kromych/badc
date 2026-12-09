@@ -1292,7 +1292,7 @@ fn ent_pc=19 n_params=0 variadic=false locals=3
     v700 Imm(4)                                           -> -
     v701 BinopI { op=add, lhs=v687, rhs_imm=4 }           -> x2
     v702 Imm(50)                                          -> -
-    v703 Store { addr=v701, disp=0, value=v702, kind=I8 } -> -
+    v703 Store { addr=v701, disp=0, value=v702, kind=I8 pc_rel } -> -
     v704 ImmData(32)                                      -> -
     v705 Load { addr=v704, disp=0, kind=I32, volatile pc_rel } -> x0
     v706 BinopI { op=add, lhs=v705, rhs_imm=4 }           -> x6
@@ -1314,7 +1314,7 @@ fn ent_pc=19 n_params=0 variadic=false locals=3
     v718 Imm(4)                                           -> -
     v719 BinopI { op=add, lhs=v717, rhs_imm=4 }           -> x2
     v720 Imm(50)                                          -> -
-    v721 Store { addr=v719, disp=0, value=v720, kind=I8 } -> -
+    v721 Store { addr=v719, disp=0, value=v720, kind=I8 pc_rel } -> -
     v722 BinopI { op=add, lhs=v717, rhs_imm=8 }           -> x7
     v723 Imm(-4)                                          -> -
     v724 ImmData(32)                                      -> -
@@ -1489,7 +1489,7 @@ fn ent_pc=19 n_params=0 variadic=false locals=3
     v865 Imm(6)                                           -> -
     v866 BinopI { op=add, lhs=v864, rhs_imm=6 }           -> x2
     v867 Imm(60)                                          -> -
-    v868 Store { addr=v866, disp=0, value=v867, kind=I8 } -> -
+    v868 Store { addr=v866, disp=0, value=v867, kind=I8 pc_rel } -> -
     v869 ImmData(32)                                      -> -
     v870 Load { addr=v869, disp=0, kind=I32, volatile pc_rel } -> x0
     v871 BinopI { op=add, lhs=v870, rhs_imm=6 }           -> x6

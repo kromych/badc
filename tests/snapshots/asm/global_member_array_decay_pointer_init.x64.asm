@@ -43,12 +43,12 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	retq
                	leaq	<rip>, %rax # <addr>
-               	addq	$0x8, %rax
-               	movl	$0x21, (%rax)
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rax, %rcx
+               	leaq	0x8(%rax), %rcx
+               	movl	$0x21, <rip> # <addr>
+               	movq	<rip>, %rax # <addr>
+               	cmpq	%rcx, %rax
                	jne	<addr>
-               	movl	(%rcx), %eax
+               	movl	(%rax), %eax
                	cmpl	$0x21, %eax
                	je	<addr>
                	movl	$0x3, %eax

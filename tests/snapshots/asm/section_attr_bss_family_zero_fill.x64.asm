@@ -85,14 +85,12 @@ Disassembly of section .text:
                	retq
                	movq	$0x9, <rip> # <addr>
                	movq	$0x1, <rip> # <addr>
-               	leaq	<rip>, %rax # <addr>
-               	addq	$0x3fff, %rax           # imm = 0x3FFF
-               	movb	$0x7, (%rax)
+               	movb	$0x7, <rip> # <addr>
                	movq	$0x5, <rip> # <addr>
+               	movq	<rip>, %rax # <addr>
                	movq	<rip>, %rcx # <addr>
-               	movq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
-               	movsbq	(%rax), %rax
+               	addq	%rcx, %rax
+               	movsbq	<rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	addq	$0x5, %rax
                	cmpq	$0x16, %rax

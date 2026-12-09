@@ -671,6 +671,13 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
             kind,
             pc_rel,
             ..
+        }
+        | Inst::SegStore {
+            addr,
+            value,
+            kind,
+            pc_rel,
+            ..
         } => {
             if !pc_rel {
                 f(*addr, false);
@@ -8769,6 +8776,7 @@ int main(void) { return 0; }
                     kind: LoadKind::I64,
                     volatile: false,
                     seg: AsmSeg::Gs,
+                    pc_rel: false,
                 },
                 Inst::Imm(0),
                 Inst::Fma {

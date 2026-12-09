@@ -74,7 +74,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v48  Imm(65536)                                       -> -
     v49  Imm(65536)                                       -> -
     v50  Imm(65535)                                       -> -
-    v51  BinopI { op=and, lhs=v47, rhs_imm=65535 }        -> x2
+    v51  BinopI { op=and, lhs=v47, rhs_imm=65535 }        -> x1
     v52  Extend { value=v51, kind=I32 }                   -> -
     v53  Extend { value=v51, kind=I32 }                   -> -
     v54  Extend { value=v51, kind=I32 }                   -> -
@@ -84,11 +84,11 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Return(v55)
   block 12  start_pc=0
     v56  ImmData(196608)                                  -> -
-    v57  BinopI { op=add, lhs=v1, rhs_imm=1 }             -> x2
+    v57  BinopI { op=add, lhs=v1, rhs_imm=1 }             -> x1
     v58  Imm(65536)                                       -> -
     v59  Imm(65536)                                       -> -
     v60  Imm(65535)                                       -> -
-    v61  BinopI { op=and, lhs=v57, rhs_imm=65535 }        -> x2
+    v61  BinopI { op=and, lhs=v57, rhs_imm=65535 }        -> x1
     v62  Extend { value=v61, kind=I32 }                   -> -
     v63  Extend { value=v61, kind=I32 }                   -> -
     v64  Extend { value=v61, kind=I32 }                   -> -
@@ -122,7 +122,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v84  ImmData(262144)                                  -> -
     v85  BinopI { op=add, lhs=v37, rhs_imm=65536 }        -> -
     v86  Imm(33)                                          -> -
-    v87  Store { addr=v47, disp=0, value=v86, kind=I64 }  -> -
+    v87  Store { addr=v47, disp=0, value=v86, kind=I64 pc_rel } -> -
     v88  Load { addr=v10, disp=0, kind=I64 pc_rel }       -> x0
     v89  BinopI { op=ne, lhs=v88, rhs_imm=11 }            -> x0
     v90  Imm(1)                                           -> -
@@ -141,7 +141,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
   block 18  start_pc=0
     v100 ImmData(262144)                                  -> -
     v101 BinopI { op=add, lhs=v37, rhs_imm=65536 }        -> -
-    v102 Load { addr=v47, disp=0, kind=I64 }              -> -
+    v102 Load { addr=v47, disp=0, kind=I64 pc_rel }       -> -
     v103 Imm(0)                                           -> -
     v104 Imm(0)                                           -> -
     v105 Imm(0)                                           -> -

@@ -32,30 +32,30 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	leaq	<rip>, %rcx # <addr>
-               	leaq	0x10(%rcx), %rax
-               	movq	(%rax), %rdx
-               	cmpq	%rax, %rdx
+               	leaq	<rip>, %rax # <addr>
+               	leaq	0x10(%rax), %rcx
+               	movq	<rip>, %rdx # <addr>
+               	cmpq	%rcx, %rdx
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
                	movq	<rip>, %rdx # <addr>
-               	cmpq	%rax, %rdx
+               	cmpq	%rcx, %rdx
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11
                	retq
-               	leaq	0x30(%rcx), %rax
-               	movq	(%rax), %rdx
-               	cmpq	%rax, %rdx
+               	leaq	0x30(%rax), %rcx
+               	movq	<rip>, %rdx # <addr>
+               	cmpq	%rcx, %rdx
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
-               	leaq	0x50(%rcx), %rdx
-               	cmpq	%rdx, %rax
+               	movq	<rip>, %rcx # <addr>
+               	leaq	0x50(%rax), %rdx
+               	cmpq	%rdx, %rcx
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%r11
@@ -66,7 +66,7 @@ Disassembly of section .text:
                	movl	$0x5, %eax
                	popq	%r11
                	retq
-               	subq	%rcx, %rax
+               	subq	%rax, %rcx
                	addq	%rcx, %rax
                	movl	(%rax), %eax
                	cmpl	$0x7, %eax

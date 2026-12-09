@@ -26,30 +26,25 @@ Disassembly of section .text:
                	int3
 
 <rd_direct>:
-               	leaq	<rip>, %rax # <addr>
-               	movl	%gs:(%rax), %eax
+               	movl	%gs:<rip>, %eax
                	retq
 
 <wr_direct>:
-               	leaq	<rip>, %rax # <addr>
-               	movl	%edi, %gs:(%rax)
+               	movl	%edi, %gs:<rip>
                	retq
 
 <rmw_direct>:
-               	leaq	<rip>, %rax # <addr>
-               	movl	%gs:(%rax), %ecx
-               	addq	%rdi, %rcx
-               	movl	%ecx, %gs:(%rax)
+               	movl	%gs:<rip>, %eax
+               	addq	%rdi, %rax
+               	movl	%eax, %gs:<rip>
                	retq
 
 <rd_dot>:
-               	leaq	<rip>, %rax # <addr>
-               	movq	%gs:(%rax), %rax
+               	movq	%gs:<rip>, %rax
                	retq
 
 <wr_dot>:
-               	leaq	<rip>, %rax # <addr>
-               	movq	%rdi, %gs:(%rax)
+               	movq	%rdi, %gs:<rip>
                	retq
 
 <rd_arrow>:
@@ -104,20 +99,18 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	leaq	<rip>, %rax # <addr>
-               	movl	$0x28, %gs:(%rax)
-               	movl	%gs:(%rax), %ecx
-               	addq	$0x2, %rcx
-               	movl	%ecx, %gs:(%rax)
-               	movl	%gs:(%rax), %eax
+               	movl	$0x28, %gs:<rip>
+               	movl	%gs:<rip>, %eax
+               	addq	$0x2, %rax
+               	movl	%eax, %gs:<rip>
+               	movl	%gs:<rip>, %eax
                	cmpl	$0x2a, %eax
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	movabsq	$0x1122334455667788, %rcx # imm = 0x1122334455667788
-               	leaq	<rip>, %rax # <addr>
-               	movq	%rcx, %gs:(%rax)
-               	movq	%gs:(%rax), %rax
+               	movabsq	$0x1122334455667788, %rax # imm = 0x1122334455667788
+               	movq	%rax, %gs:<rip>
+               	movq	%gs:<rip>, %rax
                	movabsq	$0x1122334455667788, %r11 # imm = 0x1122334455667788
                	cmpq	%r11, %rax
                	je	<addr>

@@ -30,8 +30,6 @@ Disassembly of section .text:
                	movq	%rsp, %rbp
                	pushq	%r13
                	pushq	%r12
-               	leaq	<rip>, %rax # <addr>
-               	addq	$0x40, %rax
                	leaq	<rip>, %rdx # <addr>
                	leaq	0x40(%rdx), %rdx
                	movabsq	$0x1122334455667788, %rcx # imm = 0x1122334455667788
@@ -39,7 +37,7 @@ Disassembly of section .text:
                	movq	%rcx, 0x8(%rdx)
                	movq	%rcx, -0x10(%rdx)
                	movq	%rcx, 0x100(%rdx)
-               	movq	(%rax), %rax
+               	movq	<rip>, %rax # <addr>
                	movabsq	$0x1122334455667788, %r11 # imm = 0x1122334455667788
                	cmpq	%r11, %rax
                	je	<addr>
@@ -86,15 +84,13 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%rbp
                	retq
-               	leaq	<rip>, %rax # <addr>
-               	addq	$0x80, %rax
                	leaq	<rip>, %rdx # <addr>
                	leaq	0x80(%rdx), %rdx
                	movabsq	$-0x5544332211663502, %rcx # imm = 0xAABBCCDDEE99CAFE
                	movl	%ecx, (%rdx)
                	movw	%cx, 0x8(%rdx)
                	movb	%cl, 0x10(%rdx)
-               	movq	(%rax), %rax
+               	movq	<rip>, %rax # <addr>
                	movl	$0xee99cafe, %r11d      # imm = 0xEE99CAFE
                	cmpq	%r11, %rax
                	je	<addr>
@@ -103,7 +99,6 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%rbp
                	retq
-               	leaq	<rip>, %rcx # <addr>
                	movq	<rip>, %rax # <addr>
                	cmpq	$0xcafe, %rax           # imm = 0xCAFE
                	je	<addr>
@@ -120,7 +115,6 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%rbp
                	retq
-               	leaq	0x100(%rcx), %rax
                	leaq	<rip>, %r10 # <addr>
                	leaq	0x100(%r10), %r10
                	movabsq	$-0xff20ff20ff20ff3, %r11 # imm = 0xF00DF00DF00DF00D
@@ -130,7 +124,7 @@ Disassembly of section .text:
                	movq	%r11, 0x8(%r12)
                	movq	%r11, 0x10(%r13)
                	movq	%r11, -0x8(%r13)
-               	movq	(%rax), %rax
+               	movq	<rip>, %rax # <addr>
                	movabsq	$-0xff20ff20ff20ff3, %r11 # imm = 0xF00DF00DF00DF00D
                	cmpq	%r11, %rax
                	je	<addr>
@@ -139,39 +133,37 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%rbp
                	retq
-               	leaq	<rip>, %rax # <addr>
-               	movq	<rip>, %rcx # <addr>
+               	movq	<rip>, %rax # <addr>
                	movabsq	$-0xff20ff20ff20ff3, %r11 # imm = 0xF00DF00DF00DF00D
-               	cmpq	%r11, %rcx
+               	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0xa, %eax
                	popq	%r12
                	popq	%r13
                	popq	%rbp
                	retq
-               	movq	<rip>, %rcx # <addr>
+               	movq	<rip>, %rax # <addr>
                	movabsq	$-0xff20ff20ff20ff3, %r11 # imm = 0xF00DF00DF00DF00D
-               	cmpq	%r11, %rcx
+               	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0xb, %eax
                	popq	%r12
                	popq	%r13
                	popq	%rbp
                	retq
-               	movq	<rip>, %rcx # <addr>
+               	movq	<rip>, %rax # <addr>
                	movabsq	$-0xff20ff20ff20ff3, %r11 # imm = 0xF00DF00DF00DF00D
-               	cmpq	%r11, %rcx
+               	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0xc, %eax
                	popq	%r12
                	popq	%r13
                	popq	%rbp
                	retq
-               	addq	$0x40, %rax
                	leaq	<rip>, %rdx # <addr>
                	leaq	0x40(%rdx), %rdx
                	addq	$0x5, (%rdx)
-               	movq	(%rax), %rax
+               	movq	<rip>, %rax # <addr>
                	movabsq	$0x112233445566778d, %r11 # imm = 0x112233445566778D
                	cmpq	%r11, %rax
                	je	<addr>

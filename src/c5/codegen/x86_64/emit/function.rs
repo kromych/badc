@@ -1737,6 +1737,8 @@ impl FnEmit<'_, '_> {
                     out.abs_addr_refs.push(super::AbsAddrRef {
                         field_offset: site,
                         target: super::AbsAddrTarget::Rodata(base),
+                        addend: 0,
+                        pc_rel: false,
                     });
                 } else {
                     super::ssa::emit_common::rodata_site_fixup(rodata, site, base);

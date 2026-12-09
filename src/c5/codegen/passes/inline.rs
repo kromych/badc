@@ -6949,6 +6949,7 @@ mod tests {
                     kind: LoadKind::I64,
                     volatile: false,
                     seg: AsmSeg::Gs,
+                    pc_rel: false,
                 },
             ]
             .into(),
@@ -6995,6 +6996,7 @@ mod tests {
                     kind: StoreKind::I64,
                     volatile: false,
                     seg: AsmSeg::Fs,
+                    pc_rel: false,
                 },
             ]
             .into(),

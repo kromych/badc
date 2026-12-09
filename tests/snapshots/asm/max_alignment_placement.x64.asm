@@ -56,8 +56,8 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	leaq	0x1(%rax), %rdx
-               	testl	$0xffff, %edx           # imm = 0xFFFF
+               	leaq	0x1(%rax), %rcx
+               	testl	$0xffff, %ecx           # imm = 0xFFFF
                	jne	<addr>
                	movl	$0x14, %eax
                	retq
@@ -68,7 +68,7 @@ Disassembly of section .text:
                	retq
                	movq	$0xb, <rip> # <addr>
                	movq	$0x16, <rip> # <addr>
-               	movq	$0x21, (%rcx)
+               	movq	$0x21, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
                	cmpq	$0xb, %rax
                	jne	<addr>

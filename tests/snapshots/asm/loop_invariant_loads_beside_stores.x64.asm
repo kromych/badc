@@ -310,7 +310,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rax # <addr>
                	leaq	0xa0(%rax), %rdi
                	movsd	<rip>, %xmm0 # <addr>
-               	movsd	%xmm0, (%rdi)
+               	movsd	%xmm0, <rip> # <addr>
                	movl	$0x4, %esi
                	callq	<addr>
                	ucomisd	<rip>, %xmm0 # <addr>

@@ -198,23 +198,61 @@ pub(crate) fn mark_abs_bases(func: &mut FunctionSsa, extern_bases: bool) {
     }
 }
 
+/// Resolve `v` plus `disp` through copies and constant offsets to an
+/// `Inst::ImmData` value and a total signed 32-bit displacement.
+pub(crate) fn pc_rel_data(
+    func: &FunctionSsa,
+    mut v: ValueId,
+    mut disp: i64,
+) -> Option<(ValueId, i32)> {
+    for _ in 0..func.insts.len().min(16) {
+        match func.insts.get(v as usize)? {
+            Inst::ImmData(_) => return i32::try_from(disp).ok().map(|d| (v, d)),
+            Inst::Copy { value, .. } => v = *value,
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm,
+            } => {
+                disp = disp.checked_add(*rhs_imm)?;
+                v = *lhs;
+            }
+            Inst::BinopI {
+                op: BinOp::Sub,
+                lhs,
+                rhs_imm,
+            } => {
+                disp = disp.checked_sub(*rhs_imm)?;
+                v = *lhs;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Mark the loads and stores of an x86-64 function whose address is a data
-/// address the unit itself places to form it PC-relative (`pc_rel`). A
-/// wider float, a vector and, under `strict_align`, an access of proven
-/// lower alignment, which is split into pieces, keep the address in a
-/// register.
-pub(crate) fn mark_pc_rel_accesses(func: &mut FunctionSsa, strict_align: bool) {
+/// address the unit places (or, under `extern_abs`, an external data symbol
+/// within PC-relative range) to form it PC-relative (`pc_rel`). A wider float,
+/// a vector and, under `strict_align`, an access of proven lower alignment,
+/// which is split into pieces, keep the address in a register.
+pub(crate) fn mark_pc_rel_accesses(func: &mut FunctionSsa, strict_align: bool, extern_abs: bool) {
     let foreign: alloc::collections::BTreeSet<ValueId> =
         func.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
-    let data = |a: ValueId| {
-        matches!(func.insts.get(a as usize), Some(Inst::ImmData(_))) && !foreign.contains(&a)
+    let data = |a: ValueId, disp: i32| {
+        pc_rel_data(func, a, i64::from(disp))
+            .is_some_and(|(d, _)| extern_abs || !foreign.contains(&d))
     };
     let marks: Vec<usize> = (func.insts.iter().enumerate())
         .filter(|(_, inst)| match inst {
             Inst::Load {
-                addr, kind, align, ..
+                addr,
+                disp,
+                kind,
+                align,
+                ..
             } => {
-                data(*addr)
+                data(*addr, *disp)
                     && (*align == 0 || !strict_align)
                     && !matches!(
                         kind,
@@ -226,10 +264,36 @@ pub(crate) fn mark_pc_rel_accesses(func: &mut FunctionSsa, strict_align: bool) {
                     )
             }
             Inst::Store {
-                addr, kind, align, ..
+                addr,
+                disp,
+                kind,
+                align,
+                ..
             } => {
-                data(*addr)
+                data(*addr, *disp)
                     && (*align == 0 || !strict_align)
+                    && !matches!(
+                        kind,
+                        StoreKind::F80
+                            | StoreKind::F128
+                            | StoreKind::V128
+                            | StoreKind::V256
+                            | StoreKind::V512
+                    )
+            }
+            Inst::SegLoad { addr, kind, .. } => {
+                data(*addr, 0)
+                    && !matches!(
+                        kind,
+                        LoadKind::F80
+                            | LoadKind::F128
+                            | LoadKind::V128
+                            | LoadKind::V256
+                            | LoadKind::V512
+                    )
+            }
+            Inst::SegStore { addr, kind, .. } => {
+                data(*addr, 0)
                     && !matches!(
                         kind,
                         StoreKind::F80
@@ -244,7 +308,11 @@ pub(crate) fn mark_pc_rel_accesses(func: &mut FunctionSsa, strict_align: bool) {
         .map(|(i, _)| i)
         .collect();
     for i in marks {
-        if let Inst::Load { pc_rel, .. } | Inst::Store { pc_rel, .. } = &mut func.insts[i] {
+        if let Inst::Load { pc_rel, .. }
+        | Inst::Store { pc_rel, .. }
+        | Inst::SegLoad { pc_rel, .. }
+        | Inst::SegStore { pc_rel, .. } = &mut func.insts[i]
+        {
             *pc_rel = true;
         }
     }

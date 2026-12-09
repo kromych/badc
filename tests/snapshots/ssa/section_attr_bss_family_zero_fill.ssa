@@ -219,20 +219,20 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v165 BinopI { op=add, lhs=v160, rhs_imm=4088 }        -> -
     v166 Imm(1)                                           -> -
     v167 Store { addr=v160, disp=4088, value=v166, kind=I64 pc_rel } -> -
-    v168 ImmData(12288)                                   -> x0
+    v168 ImmData(12288)                                   -> -
     v169 Imm(16383)                                       -> -
-    v170 BinopI { op=add, lhs=v168, rhs_imm=16383 }       -> x0
+    v170 BinopI { op=add, lhs=v168, rhs_imm=16383 }       -> -
     v171 Imm(7)                                           -> -
-    v172 Store { addr=v170, disp=0, value=v171, kind=I8 } -> -
+    v172 Store { addr=v170, disp=0, value=v171, kind=I8 pc_rel } -> -
     v173 ImmData(28672)                                   -> -
     v174 Imm(56)                                          -> -
     v175 BinopI { op=add, lhs=v58, rhs_imm=56 }           -> -
     v176 Imm(5)                                           -> -
     v177 Store { addr=v58, disp=56, value=v176, kind=I64 pc_rel } -> -
-    v178 Load { addr=v160, disp=0, kind=I64 pc_rel }      -> x1
-    v179 Load { addr=v160, disp=4088, kind=I64 pc_rel }   -> x2
-    v180 Binop { op=add, lhs=v178, rhs=v179 }             -> x1
-    v181 Load { addr=v170, disp=0, kind=I8 }              -> x0
+    v178 Load { addr=v160, disp=0, kind=I64 pc_rel }      -> x0
+    v179 Load { addr=v160, disp=4088, kind=I64 pc_rel }   -> x1
+    v180 Binop { op=add, lhs=v178, rhs=v179 }             -> x0
+    v181 Load { addr=v170, disp=0, kind=I8 pc_rel }       -> x1
     v182 Binop { op=add, lhs=v180, rhs=v181 }             -> x0
     v183 Imm(5)                                           -> -
     v184 BinopI { op=add, lhs=v182, rhs_imm=5 }           -> x0

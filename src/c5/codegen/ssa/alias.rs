@@ -1218,6 +1218,7 @@ mod tests {
                 kind: LoadKind::I64,
                 volatile: true,
                 seg: crate::c5::ir::AsmSeg::Gs,
+                pc_rel: false,
             },
             Inst::AtomicLoad {
                 addr: 0,
@@ -1276,6 +1277,7 @@ mod tests {
             kind: LoadKind::I64,
             volatile: false,
             seg: crate::c5::ir::AsmSeg::Gs,
+            pc_rel: false,
         });
         let f = func(insts);
         let q = Alias::new(&f, &[]);

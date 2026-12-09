@@ -17042,6 +17042,7 @@ fn x86_kernel_model_extern_addresses_are_sign_extended_abs32() {
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
 
+    const R_X86_64_PC32: u32 = 2;
     const R_X86_64_GOTPCREL: u32 = 9;
     const R_X86_64_32S: u32 = 11;
     const R_X86_64_REX_GOTPCRELX: u32 = 42;
@@ -17067,6 +17068,8 @@ fn x86_kernel_model_extern_addresses_are_sign_extended_abs32() {
             .any(|r| r.rtype == R_X86_64_REX_GOTPCRELX || r.rtype == R_X86_64_GOTPCREL),
         "the kernel model must not address anything through the GOT"
     );
+    let mut saw_abs32 = false;
+    let mut saw_pcrel = false;
     for name in X86_CODE_MODEL_EXTERN_SYMS {
         let relocs: alloc::vec::Vec<_> = obj
             .text_relocs
@@ -17075,16 +17078,86 @@ fn x86_kernel_model_extern_addresses_are_sign_extended_abs32() {
             .collect();
         assert!(!relocs.is_empty(), "no text reloc against `{name}`");
         for r in relocs {
-            assert_eq!(r.rtype, R_X86_64_32S, "`{name}` reloc type");
-            assert_eq!(r.addend, 0, "`{name}` addend");
-            // The imm32 follows `REX.W c7 /0` with mod=11: REX is
-            // 0x48/0x49 (B extends the destination), modrm reg field 0.
-            let i = r.offset as usize - 3;
-            assert_eq!(obj.text[i] & 0xfe, 0x48, "`{name}` REX prefix");
-            assert_eq!(obj.text[i + 1], 0xc7, "`{name}` opcode");
-            assert_eq!(obj.text[i + 2] & 0xf8, 0xc0, "`{name}` modrm");
+            if r.rtype == R_X86_64_PC32 {
+                assert_eq!(r.addend, -4, "`{name}` pc-rel addend");
+                saw_pcrel = true;
+            } else {
+                assert_eq!(r.rtype, R_X86_64_32S, "`{name}` reloc type");
+                assert_eq!(r.addend, 0, "`{name}` addend");
+                // The imm32 follows `REX.W c7 /0` with mod=11: REX is
+                // 0x48/0x49 (B extends the destination), modrm reg field 0.
+                let i = r.offset as usize - 3;
+                assert_eq!(obj.text[i] & 0xfe, 0x48, "`{name}` REX prefix");
+                assert_eq!(obj.text[i + 1], 0xc7, "`{name}` opcode");
+                assert_eq!(obj.text[i + 2] & 0xf8, 0xc0, "`{name}` modrm");
+                saw_abs32 = true;
+            }
         }
     }
+    assert!(
+        saw_abs32,
+        "expected abs32 relocs for address-of/indexed forms"
+    );
+    assert!(saw_pcrel, "expected pc32 relocs for direct scalar loads");
+}
+
+#[test]
+fn x86_kernel_model_seg_access_uses_pc_rel() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
+
+    const R_X86_64_PC32: u32 = 2;
+
+    let src = "\
+        struct per_slot { long a; long b; long cur; };\n\
+        extern struct per_slot slot0;\n\
+        long read_cur(void) {\n\
+            return *(long __seg_gs *)&slot0.cur;\n\
+        }\n\
+        void inc_a(void) {\n\
+            __asm__ volatile(\"incq %0\" : \"+m\"(*(long __seg_gs *)&slot0.a));\n\
+        }\n";
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        code_model: CodeModel::Kernel,
+        ..Default::default()
+    };
+    let program = Compiler::with_options(
+        src.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default().with_no_entry_point(true),
+    )
+    .compile()
+    .expect("compile");
+    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let obj = parse_native_elf(&bytes).expect("parse");
+
+    let relocs: alloc::vec::Vec<_> = obj
+        .text_relocs
+        .iter()
+        .filter(|r| obj.symbols[r.sym_idx].name == "slot0")
+        .collect();
+    assert_eq!(
+        relocs.len(),
+        2,
+        "expected 2 relocs against slot0: {relocs:?}"
+    );
+    for r in &relocs {
+        assert_eq!(r.rtype, R_X86_64_PC32, "expected R_X86_64_PC32: {r:?}");
+    }
+    assert!(
+        relocs.iter().any(|r| r.addend == 12),
+        "expected slot0.cur (offset 16 - 4 = 12): {relocs:?}"
+    );
+    assert!(
+        relocs.iter().any(|r| r.addend == -4),
+        "expected slot0.a (offset 0 - 4 = -4): {relocs:?}"
+    );
+    assert!(
+        obj.text.iter().filter(|&&b| b == 0x65).count() >= 2,
+        "expected %gs: (0x65) prefix on both instructions"
+    );
 }
 
 #[test]

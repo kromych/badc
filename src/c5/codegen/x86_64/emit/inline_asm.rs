@@ -1141,6 +1141,11 @@ impl SectionInsn<'_> {
             })?;
             let size = asm_mem_size(size, self.insn, refs.operands, refs.op_reg)
                 .unwrap_or(AsmRegSize::from_width(width));
+            ops.operand_seg = match op.map(|o| o.seg) {
+                Some(AsmSeg::Gs) => Some(0x65),
+                Some(AsmSeg::Fs) => Some(0x64),
+                _ => ops.operand_seg,
+            };
             ops.set_sym_disp(self, Ok(target), off, true)?;
             return Ok(super::asm::Concrete::RipRel { disp: 0, size });
         }
@@ -3627,6 +3632,11 @@ impl AsmPass<'_> {
                     .unwrap_or(AsmRegSize::from_width(width));
                 let Some(sym) = stmt.riprel_target(idx) else {
                     return fail("inline asm: memory operand without an address register");
+                };
+                r.operand_seg = match op.seg {
+                    AsmSeg::Gs => Some(0x65),
+                    AsmSeg::Fs => Some(0x64),
+                    AsmSeg::None => r.operand_seg,
                 };
                 r.riprel_reloc = Some((sym, 0));
                 Concrete::RipRel { disp: 0, size }

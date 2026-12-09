@@ -278,6 +278,9 @@ pub(crate) enum Inst {
         kind: LoadKind,
         volatile: bool,
         seg: AsmSeg,
+        /// `addr` is an `ImmData` offset the x86-64 emitter forms PC-relative
+        /// (`%seg:disp32(%rip)`).
+        pc_rel: bool,
     },
     /// Store through an x86 named-address-space pointer. Companion to
     /// [`Self::SegLoad`]; leaves the stored value in the accumulator like
@@ -288,6 +291,9 @@ pub(crate) enum Inst {
         kind: StoreKind,
         volatile: bool,
         seg: AsmSeg,
+        /// `addr` is an `ImmData` offset the x86-64 emitter forms PC-relative
+        /// (`%seg:disp32(%rip)`).
+        pc_rel: bool,
     },
     /// Binary arithmetic / comparison / shift. `lhs` is the value
     /// that was on top of the c5 stack at the op; `rhs` is the
@@ -3641,7 +3647,8 @@ mod tests {
                     addr: 1,
                     kind: LoadKind::I64,
                     volatile: false,
-                    seg: AsmSeg::Gs
+                    seg: AsmSeg::Gs,
+                    pc_rel: false,
                 },
                 alloc::vec![1]
             ),
@@ -3652,6 +3659,7 @@ mod tests {
                     kind: StoreKind::I64,
                     volatile: false,
                     seg: AsmSeg::Fs,
+                    pc_rel: false,
                 },
                 alloc::vec![1, 2]
             ),
@@ -3868,6 +3876,7 @@ mod tests {
             kind: LoadKind::I64,
             volatile: false,
             seg: AsmSeg::Gs,
+            pc_rel: false,
         };
         load.for_each_operand_mut(|v| *v += 100);
         assert!(matches!(load, Inst::SegLoad { addr: 101, .. }));
@@ -3878,6 +3887,7 @@ mod tests {
             kind: StoreKind::I64,
             volatile: false,
             seg: AsmSeg::Gs,
+            pc_rel: false,
         };
         store.for_each_operand_mut(|v| *v += 100);
         assert!(matches!(

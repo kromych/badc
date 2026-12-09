@@ -36,44 +36,43 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	leaq	<rip>, %rcx # <addr>
-               	testb	$0x3f, %cl
+               	leaq	<rip>, %rax # <addr>
+               	testb	$0x3f, %al
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	leaq	<rip>, %rcx # <addr>
-               	testb	$0x3f, %cl
+               	leaq	<rip>, %rax # <addr>
+               	testb	$0x3f, %al
                	je	<addr>
                	movl	$0x3, %eax
                	retq
-               	leaq	<rip>, %rcx # <addr>
-               	testb	$0xf, %cl
+               	leaq	<rip>, %rax # <addr>
+               	testb	$0xf, %al
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	leaq	<rip>, %rcx # <addr>
-               	testl	$0xfff, %ecx            # imm = 0xFFF
+               	leaq	<rip>, %rax # <addr>
+               	testl	$0xfff, %eax            # imm = 0xFFF
                	je	<addr>
                	movl	$0x5, %eax
                	retq
-               	leaq	<rip>, %rcx # <addr>
-               	testb	$0x1f, %cl
+               	leaq	<rip>, %rax # <addr>
+               	testb	$0x1f, %al
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	leaq	<rip>, %rcx # <addr>
-               	testb	$0x7f, %cl
+               	leaq	<rip>, %rax # <addr>
+               	testb	$0x7f, %al
                	je	<addr>
                	movl	$0x7, %eax
                	retq
                	movb	$0x1, <rip> # <addr>
-               	addq	$0x1fff, %rax           # imm = 0x1FFF
-               	movb	$0x2, (%rax)
+               	movb	$0x2, <rip> # <addr>
                	movl	$0x15, <rip> # <addr>
                	movb	$0x3, <rip> # <addr>
                	movb	$0x4, <rip> # <addr>
+               	movsbq	<rip>, %rax # <addr>
                	movsbq	<rip>, %rcx # <addr>
-               	movsbq	(%rax), %rax
                	addq	%rcx, %rax
                	cmpl	$0x3, %eax
                	je	<addr>

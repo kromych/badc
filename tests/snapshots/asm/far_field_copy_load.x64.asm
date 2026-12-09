@@ -52,21 +52,19 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	leaq	<rip>, %rdi # <addr>
                	movw	$0x209, <rip> # imm = 0x209
                                                 # <addr>
                	movb	$0x3, <rip> # <addr>
                	movb	$0x5, <rip> # <addr>
                	movb	$0x7, <rip> # <addr>
-               	leaq	0x2000(%rdi), %rax
-               	movb	$0x28, (%rax)
-               	leaq	0x9c40(%rdi), %rax
-               	movw	$0x1234, (%rax)         # imm = 0x1234
-               	leaq	0x9c44(%rdi), %rax
-               	movl	$0x12345678, (%rax)     # imm = 0x12345678
-               	leaq	0x9c48(%rdi), %rax
-               	movabsq	$0x123456789a, %rcx     # imm = 0x123456789A
-               	movq	%rcx, (%rax)
+               	movb	$0x28, <rip> # <addr>
+               	movw	$0x1234, <rip> # imm = 0x1234
+                                                # <addr>
+               	movl	$0x12345678, <rip> # imm = 0x12345678
+                                                # <addr>
+               	movabsq	$0x123456789a, %rax     # imm = 0x123456789A
+               	movq	%rax, <rip> # <addr>
+               	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	cmpl	$0x2a, %eax
                	je	<addr>

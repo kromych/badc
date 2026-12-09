@@ -1280,63 +1280,101 @@ pub(super) fn emit_abs_indexed(
     refs.push(super::AbsAddrRef {
         field_offset: field,
         target,
+        addend: 0,
+        pc_rel: false,
     });
     Ok(())
 }
 
 /// Lower an access marked `pc_rel`: `disp32(%rip)` names the object of its
-/// `ImmData`, recorded as an [`AddrPart::Disp32`] data fixup. The
-/// allocator's fused forms apply as to the register-based access.
+/// `ImmData` (with optional segment override for `SegLoad`/`SegStore`),
+/// recorded as an [`AddrPart::Disp32`] data fixup or a PC-relative external
+/// relocation. The allocator's fused forms apply as to the register-based
+/// access.
 pub(super) fn emit_pc_rel(
     code: &mut CodeBuf,
     data_fixups: &mut Vec<DataFixup>,
+    abs_addr_refs: &mut Vec<super::AbsAddrRef>,
     inst: &Inst,
     v: u32,
     dst: Place,
     fcx: &FnCtx,
 ) -> Emit {
     let FnCtx {
-        func, alloc, frame, ..
+        func,
+        alloc,
+        frame,
+        extern_data_names,
+        ..
     } = *fcx;
-    let (Inst::Load { addr, disp, .. } | Inst::Store { addr, disp, .. }) = inst else {
-        unreachable!()
+    let (addr, disp, seg) = match inst {
+        Inst::Load { addr, disp, .. } | Inst::Store { addr, disp, .. } => {
+            (*addr, *disp, AsmSeg::None)
+        }
+        Inst::SegLoad { addr, seg, .. } | Inst::SegStore { addr, seg, .. } => (*addr, 0, *seg),
+        _ => unreachable!(),
     };
-    let Some(Inst::ImmData(off)) = abs_base_data(func, *addr).map(|d| &func.insts[d as usize])
+    let Some((d, total_disp)) =
+        super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))
     else {
         return fail("pc_rel access: address not a data address");
     };
+    let Some(Inst::ImmData(off)) = func.insts.get(d as usize) else {
+        return fail("pc_rel access: address not a data address");
+    };
+    let ext_name = extern_data_names.get(&d);
     let mut record = |code: &mut CodeBuf, field: usize| {
         let trailing = (code.len() - field - 4) as i64;
-        data_fixups.push(DataFixup {
-            instr_offset: field,
-            data_offset: *off as u64,
-            addend: i64::from(*disp) - trailing,
-            part: AddrPart::Disp32,
-        });
-        code.name_last(|| t::Operand::Data(*off + i64::from(*disp)));
+        if let Some(name) = ext_name {
+            abs_addr_refs.push(super::AbsAddrRef {
+                field_offset: field,
+                target: super::AbsAddrTarget::Extern(name.clone()),
+                addend: i64::from(total_disp) - 4 - trailing,
+                pc_rel: true,
+            });
+            code.name_last(|| t::Operand::Name(name.clone()));
+        } else {
+            data_fixups.push(DataFixup {
+                instr_offset: field,
+                data_offset: *off as u64,
+                addend: i64::from(total_disp) - trailing,
+                part: AddrPart::Disp32,
+            });
+            code.name_last(|| t::Operand::Data(*off + i64::from(total_disp)));
+        }
+    };
+    let push_seg = |code: &mut CodeBuf| {
+        if let Some(p) = seg_prefix(seg) {
+            emit_seg(code, p);
+        }
     };
     let marked = |set: &[bool]| set.get(v as usize).copied().unwrap_or(false);
     if marked(&alloc.selection.branch_fused) {
-        let Inst::Load { kind, .. } = inst else {
+        let (Inst::Load { kind, .. } | Inst::SegLoad { kind, .. }) = inst else {
             return fail("zero test: not a load");
         };
         let width = kind.int_shape().0 as u8;
+        push_seg(code);
         let field = super::encode::emit_mi_disp32(code, Mnem::Cmp, width, Disp32Mem::Rip, 0);
         record(code, field);
         return Ok(());
     }
     if marked(&alloc.folded.imm_store) {
         let (width, imm) = store_imm_operand(inst, func)?;
+        push_seg(code);
         let field = super::encode::emit_mi_disp32(code, Mnem::Mov, width, Disp32Mem::Rip, imm);
         record(code, field);
         return Ok(());
     }
     match inst {
-        Inst::Load { kind, .. } if matches!(kind, LoadKind::F32 | LoadKind::F64) => {
+        Inst::Load { kind, .. } | Inst::SegLoad { kind, .. }
+            if matches!(kind, LoadKind::F32 | LoadKind::F64) =>
+        {
             let Some(dd) = fp_or_spill_dst(dst, frame) else {
                 return fail("Load: dst not fp reg / spill");
             };
             let single = *kind == LoadKind::F32;
+            push_seg(code);
             let field = super::encode::emit_fp_mov_rip(
                 code,
                 if single { 0xF3 } else { 0xF2 },
@@ -1350,16 +1388,19 @@ pub(super) fn emit_pc_rel(
             }
             fp_spill_dst_to_slot(code, dst, dd, frame);
         }
-        Inst::Load { kind, .. } => {
+        Inst::Load { kind, .. } | Inst::SegLoad { kind, .. } => {
             let Some(rd) = int_or_spill_dst(code, dst) else {
                 return fail("Load: dst not int reg / spill");
             };
             let hi = !alloc.high_dead(v);
+            push_seg(code);
             let field = super::encode::emit_load_disp32(code, *kind, rd, Disp32Mem::Rip, hi);
             record(code, field);
             spill_dst_to_slot(code, dst, rd, frame);
         }
-        Inst::Store { value, kind, .. } if matches!(kind, StoreKind::F32 | StoreKind::F64) => {
+        Inst::Store { value, kind, .. } | Inst::SegStore { value, kind, .. }
+            if matches!(kind, StoreKind::F32 | StoreKind::F64) =>
+        {
             let Some(dn) = materialize_fp(
                 code,
                 place_of(alloc, *value),
@@ -1375,6 +1416,7 @@ pub(super) fn emit_pc_rel(
             } else {
                 dn
             };
+            push_seg(code);
             let field = super::encode::emit_fp_mov_rip(
                 code,
                 if single { 0xF3 } else { 0xF2 },
@@ -1385,11 +1427,12 @@ pub(super) fn emit_pc_rel(
             record(code, field);
             mirror_fp_dst(code, dst, dn, frame);
         }
-        Inst::Store { value, kind, .. } => {
+        Inst::Store { value, kind, .. } | Inst::SegStore { value, kind, .. } => {
             let Some(rs) = materialize_int(code, place_of(alloc, *value), S1, frame) else {
                 return fail("Store: value Place not int reg / spill");
             };
             let width = kind.int_bytes().unwrap_or(0);
+            push_seg(code);
             let field = super::encode::emit_store_disp32(code, width, Disp32Mem::Rip, rs);
             record(code, field);
             mirror_int_dst(code, dst, rs, frame);

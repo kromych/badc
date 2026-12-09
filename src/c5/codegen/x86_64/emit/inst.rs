@@ -389,9 +389,18 @@ pub(super) fn emit_inst(
         }
         // Read by the next instruction as its memory operand.
         Inst::Load { pc_rel: true, .. } if alloc.fp_mem_operand(v) => Ok(()),
-        Inst::Load { pc_rel: true, .. } | Inst::Store { pc_rel: true, .. } => {
-            emit_pc_rel(code, data_fixups, inst, v, dst, fcx)
-        }
+        Inst::Load { pc_rel: true, .. }
+        | Inst::Store { pc_rel: true, .. }
+        | Inst::SegLoad { pc_rel: true, .. }
+        | Inst::SegStore { pc_rel: true, .. } => emit_pc_rel(
+            code,
+            data_fixups,
+            &mut *out.abs_addr_refs,
+            inst,
+            v,
+            dst,
+            fcx,
+        ),
         Inst::Load { .. }
         | Inst::Store { .. }
         | Inst::SegLoad { .. }
@@ -433,7 +442,7 @@ pub(super) fn emit_inst(
             let held = place_of(alloc, held);
             let end =
                 super::arith::emit_fp_binop_mem(code, *op, func.is_f32(v), dst, held, mem, frame)?;
-            note_folded(out, end, func, folded, func.is_f32(v));
+            note_folded(out, end, fcx, folded, func.is_f32(v));
             Ok(())
         }
         Inst::Binop { op, lhs, rhs } => {
@@ -613,7 +622,7 @@ pub(super) fn emit_inst(
             let negate = (*neg_product, *neg_addend);
             let end = emit_fma(code, dst, v, *a, *b, *c, negate, mem, func, alloc, frame)?;
             if let (Some(f), Some(end)) = (folded, end) {
-                note_folded(out, end, func, f, func.is_f32(v));
+                note_folded(out, end, fcx, f, func.is_f32(v));
             }
             Ok(())
         }
@@ -882,12 +891,12 @@ fn folded_operand(
     } = *fcx;
     match func.insts[load as usize] {
         Inst::Load {
-            pc_rel: true, addr, ..
-        } => {
-            let data = super::mem::abs_base_data(func, addr)?;
-            matches!(func.insts[data as usize], Inst::ImmData(_))
-                .then_some(super::super::encode::Mem::Rip)
-        }
+            pc_rel: true,
+            addr,
+            disp,
+            ..
+        } => super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))
+            .map(|_| super::super::encode::Mem::Rip),
         Inst::Load { addr, disp, .. } => {
             let base = materialize_int(code, place_of(alloc, addr), S0, frame)?;
             Some(super::super::encode::Mem::at(base, disp))
@@ -936,10 +945,11 @@ fn note_literal(
 fn note_folded(
     out: &mut Out,
     end: usize,
-    func: &FunctionSsa,
+    fcx: &FnCtx,
     folded: super::super::ir::ValueId,
     single: bool,
 ) {
+    let func = fcx.func;
     let Inst::Load {
         pc_rel: true,
         addr,
@@ -949,12 +959,23 @@ fn note_folded(
     else {
         return note_literal(&mut out.fp_literals, end, func, folded, single);
     };
-    let data = super::mem::abs_base_data(func, addr).map(|d| &func.insts[d as usize]);
-    if let Some(Inst::ImmData(off)) = data {
+    let Some((d, total_disp)) =
+        super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))
+    else {
+        return;
+    };
+    if let Some(name) = fcx.extern_data_names.get(&d) {
+        out.abs_addr_refs.push(super::AbsAddrRef {
+            field_offset: end - 4,
+            target: super::AbsAddrTarget::Extern(name.clone()),
+            addend: i64::from(total_disp) - 4,
+            pc_rel: true,
+        });
+    } else if let Some(Inst::ImmData(off)) = func.insts.get(d as usize) {
         out.cx.data_fixups.push(DataFixup {
             instr_offset: end - 4,
             data_offset: *off as u64,
-            addend: i64::from(disp),
+            addend: i64::from(total_disp),
             part: AddrPart::Disp32,
         });
     }

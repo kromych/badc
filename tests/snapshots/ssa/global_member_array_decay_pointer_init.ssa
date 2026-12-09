@@ -45,13 +45,13 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     terminator Return(v30)
   block 5  start_pc=0
     v31  ImmData(96)                                      -> x0
-    v32  BinopI { op=add, lhs=v31, rhs_imm=8 }            -> x0
+    v32  BinopI { op=add, lhs=v31, rhs_imm=8 }            -> x1
     v33  Imm(0)                                           -> -
     v34  Imm(33)                                          -> -
-    v35  Store { addr=v32, disp=0, value=v34, kind=I32 }  -> -
+    v35  Store { addr=v32, disp=0, value=v34, kind=I32 pc_rel } -> -
     v36  ImmData(16)                                      -> -
-    v37  Load { addr=v36, disp=0, kind=I64 pc_rel }       -> x1
-    v38  Binop { op=ne, lhs=v37, rhs=v32 }                -> x0
+    v37  Load { addr=v36, disp=0, kind=I64 pc_rel }       -> x0
+    v38  Binop { op=ne, lhs=v37, rhs=v32 }                -> x1
     v39  Imm(0)                                           -> -
     terminator Bnz { cond=v38, target=b7, fall=b6 }
   block 6  start_pc=0

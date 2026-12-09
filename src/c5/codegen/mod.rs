@@ -3671,6 +3671,11 @@ pub(crate) struct AbsAddrRef {
     /// Byte offset within `Build::text` of the 4-byte field.
     pub field_offset: usize,
     pub target: AbsAddrTarget,
+    /// Signed addend applied to the resolved target (for `pc_rel`, includes
+    /// `disp - 4 - trailing`).
+    pub addend: i64,
+    /// Emit `R_X86_64_PC32` when true, `R_X86_64_32S` when false.
+    pub pc_rel: bool,
 }
 
 /// What an [`AbsAddrRef`] addresses.

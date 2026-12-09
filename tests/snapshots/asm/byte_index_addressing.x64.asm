@@ -426,7 +426,7 @@ Disassembly of section .text:
                	addq	$0x38, %rsp
                	retq
                	leaq	0x4(%rdi), %rdx
-               	movb	$0x32, (%rdx)
+               	movb	$0x32, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
                	leaq	0x4(%rax), %rsi
                	callq	<addr>
@@ -437,7 +437,7 @@ Disassembly of section .text:
                	retq
                	leaq	<rip>, %rax # <addr>
                	leaq	0x4(%rax), %rdx
-               	movb	$0x32, (%rdx)
+               	movb	$0x32, <rip> # <addr>
                	leaq	0x8(%rax), %rdi
                	movl	<rip>, %eax # <addr>
                	leaq	-0x4(%rax), %rsi
@@ -525,7 +525,7 @@ Disassembly of section .text:
                	retq
                	leaq	<rip>, %rdi # <addr>
                	leaq	0x6(%rdi), %rdx
-               	movb	$0x3c, (%rdx)
+               	movb	$0x3c, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
                	leaq	0x6(%rax), %rsi
                	callq	<addr>
@@ -552,10 +552,10 @@ Disassembly of section .text:
                	incq	%rcx
                	movq	%rcx, %rax
                	imulq	%rcx, %rax
+               	nopl	(%rax)
                	cmpl	$0x40, %eax
                	jge	<addr>
                	leaq	<rip>, %rdi # <addr>
-               	nopl	(%rax)
                	cmpb	$0x0, (%rdi,%rcx)
                	jne	<addr>
                	movl	<rip>, %eax # <addr>

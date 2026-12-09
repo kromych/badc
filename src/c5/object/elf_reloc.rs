@@ -3818,7 +3818,18 @@ impl<'a> RelocWriter<'a> {
                 AbsAddrTarget::Extern(name) => self.extern_data_ref(name),
                 AbsAddrTarget::Rodata(off) => self.rodata_ref(*off)?,
             };
-            Self::push_rela(&mut table, r.field_offset as u64, sym, R_X86_64_32S, addend);
+            let rtype = if r.pc_rel {
+                R_X86_64_PC32
+            } else {
+                R_X86_64_32S
+            };
+            Self::push_rela(
+                &mut table,
+                r.field_offset as u64,
+                sym,
+                rtype,
+                addend + r.addend,
+            );
         }
         self.relocs.text = table;
         Ok(())

@@ -52,22 +52,22 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x40
                	mov	x0, #0x7                // =7
-               	stur	x0, [x29, #-0x40]
+               	str	x0, [sp]
                	mov	x0, #0x1118             // =4376
-               	stur	x0, [x29, #-0x38]
+               	str	x0, [sp, #0x8]
                	mov	x0, #0x2229             // =8745
-               	stur	x0, [x29, #-0x30]
+               	str	x0, [sp, #0x10]
                	mov	x0, #0x333a             // =13114
-               	stur	x0, [x29, #-0x28]
+               	str	x0, [sp, #0x18]
                	mov	x0, #0x444b             // =17483
-               	stur	x0, [x29, #-0x20]
+               	str	x0, [sp, #0x20]
                	mov	x0, #0x555c             // =21852
-               	stur	x0, [x29, #-0x18]
+               	str	x0, [sp, #0x28]
                	mov	x0, #0x666d             // =26221
-               	stur	x0, [x29, #-0x10]
+               	str	x0, [sp, #0x30]
                	mov	x0, #0x777e             // =30590
-               	stur	x0, [x29, #-0x8]
-               	sub	x0, x29, #0x40
+               	str	x0, [sp, #0x38]
+               	mov	x0, sp
                	mov	x1, #0x5                // =5
                	bl	<addr>
                	mov	x17, #0xbf84            // =49028

@@ -171,8 +171,8 @@ Disassembly of section .text:
                	fmov	d1, x1
                	fmul	d0, d0, d1
                	fcvt	s0, d0
-               	stur	s0, [x29, #-0x8]
-               	ldur	w1, [x29, #-0x8]
+               	str	s0, [sp, #0x28]
+               	ldr	w1, [sp, #0x28]
                	cmp	w1, w20
                	b.eq	<addr>
                	add	x0, x0, #0x1
@@ -345,8 +345,8 @@ Disassembly of section .text:
                	fmov	d1, x1
                	fmul	d0, d0, d1
                	fcvt	s0, d0
-               	stur	s0, [x29, #-0x8]
-               	ldur	w1, [x29, #-0x8]
+               	str	s0, [sp, #0x28]
+               	ldr	w1, [sp, #0x28]
                	cmp	w1, w22
                	b.eq	<addr>
                	add	x0, x0, #0x3

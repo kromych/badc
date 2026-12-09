@@ -17128,16 +17128,26 @@ fn stack_protector_canary_sits_between_the_locals_and_the_return_address() {
             .any(|w| w[0] == 0x8D && w[1] & 0xC7 == 0x45 && (w[2] as i8) > -16),
         "no `lea` names a frame byte inside the canary region"
     );
-    // aarch64: `stur x16, [x29, #-8]` -- the unscaled signed form with
-    // imm9 = -8, Rn = x29, Rt = x16.
+    // aarch64: `stur x16, [x29, #-8]` or `str x16, [sp, #(frame - 8)]`, both
+    // addressing the slot directly below the saved fp/lr record.
     let a64 = elf_text(&emit_ssp(src, Target::LinuxAarch64, ssp));
+    let a64_words: alloc::vec::Vec<u32> = a64
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    let frame_size = a64_words
+        .iter()
+        .find_map(|&w| ((w >> 22) == 0x344 && (w & 0x3FF) == 0x3FF).then_some((w >> 10) & 0xFFF))
+        .expect("sub sp, sp, #frame");
     let stur_canary = 0xF800_0000u32 | ((-8i32 as u32 & 0x1FF) << 12) | (29 << 5) | 16;
+    let str_sp_canary = 0xF900_0000u32 | (((frame_size - 8) / 8) << 10) | (31 << 5) | 16;
     assert!(
-        a64.as_chunks::<4>()
-            .0
+        a64_words
             .iter()
-            .any(|w| u32::from_le_bytes(*w) == stur_canary),
-        "the canary store addresses [x29, #-8]"
+            .any(|&w| w == stur_canary || w == str_sp_canary),
+        "the canary store addresses [fp - 8]"
     );
 }
 
@@ -17151,16 +17161,36 @@ fn rbp_lea_disps(code: &[u8]) -> alloc::vec::Vec<i32> {
         .collect()
 }
 
-/// aarch64 `sub xD, x29, #imm` immediates: SUB (immediate), 64-bit, no
-/// shift, base x29. The counterpart of [`rbp_lea_disps`].
+/// aarch64 fp-relative frame address displacements materialized by the body,
+/// whether as `sub xD, x29, #imm` (`-imm`) or `add xD, sp, #imm` (`imm - frame`).
 #[cfg(feature = "linker")]
-fn fp_sub_imms(code: &[u8]) -> alloc::vec::Vec<i32> {
-    code.as_chunks::<4>()
+fn a64_frame_addr_disps(code: &[u8]) -> alloc::vec::Vec<i32> {
+    let words: alloc::vec::Vec<u32> = code
+        .as_chunks::<4>()
         .0
         .iter()
         .map(|w| u32::from_le_bytes(*w))
-        .filter(|w| w >> 22 == 0x344 && (w >> 5) & 0x1F == 29)
-        .map(|w| ((w >> 10) & 0xFFF) as i32)
+        .collect();
+    let frame = words
+        .iter()
+        .find_map(|&w| {
+            ((w >> 22) == 0x344 && (w & 0x3FF) == 0x3FF).then_some(((w >> 10) & 0xFFF) as i32)
+        })
+        .unwrap_or(0);
+    words
+        .into_iter()
+        .filter_map(|w| {
+            let rd = w & 0x1F;
+            let rn = (w >> 5) & 0x1F;
+            let imm = ((w >> 10) & 0xFFF) as i32;
+            if w >> 22 == 0x344 && rn == 29 {
+                Some(-imm)
+            } else if w >> 22 == 0x244 && rn == 31 && rd != 29 && rd != 31 {
+                Some(imm - frame)
+            } else {
+                None
+            }
+        })
         .collect()
 }
 
@@ -17198,9 +17228,9 @@ fn stack_protector_orders_arrays_above_the_other_locals() {
         "x86-64: unprotected, another local keeps the top of the frame"
     );
     let a64_base = |ssp| {
-        -*fp_sub_imms(&elf_text(&emit_ssp(src, Target::LinuxAarch64, ssp)))
+        *a64_frame_addr_disps(&elf_text(&emit_ssp(src, Target::LinuxAarch64, ssp)))
             .iter()
-            .min()
+            .max()
             .expect("a frame address")
     };
     assert_eq!(
@@ -19141,25 +19171,52 @@ fn a64_page_multiple_add_takes_the_shifted_immediate() {
     }
 }
 
-/// A `double` slot below fp is stored and read without a built address.
+/// A `double` slot in the frame is stored and read in one instruction
+/// without a built address: scaled `str`/`ldr` off `sp` in a static frame,
+/// and `stur`/`ldur` off `x29` when sp moves dynamically.
 #[test]
 fn a64_fp_slot_below_the_frame_pointer_takes_one_instruction() {
-    const SRC: &str = "double keep(double x) { volatile double y = x; return y + 1.0; }\n";
-    let words = a64_opt_function_words(SRC, "keep");
-    // STUR / LDUR D at [x29, #-imm]: opc 00 / 01, the imm9 sign bit set.
-    let slot = |w: u32, opc: u32| {
+    const STATIC_SRC: &str = "double keep(double x) { volatile double y = x; return y + 1.0; }\n";
+    let words = a64_opt_function_words(STATIC_SRC, "keep");
+    // STR / LDR D at [sp, #imm] (unsigned scaled offset) or STUR / LDUR D at [x29, #-imm].
+    let sp_slot = |w: u32, opc: u32| (w & 0xFFC0_03E0) == (0xFD00_03E0 | (opc << 22));
+    let fp_slot = |w: u32, opc: u32| {
         (w & 0xFFE0_0FE0) == (0xFC00_03A0 | (opc << 22)) && ((w >> 12) & 0x1FF) >= 0x100
     };
-    assert!(words.iter().any(|&w| slot(w, 0)), "stur d: {words:08x?}");
-    assert!(words.iter().any(|&w| slot(w, 1)), "ldur d: {words:08x?}");
-    for pair in words.windows(2) {
-        let sub_fp = (pair[0] & 0xFF80_03E0) == 0xD100_03A0;
-        let simd_via =
-            (pair[1] & 0x3F00_0000) == 0x3D00_0000 && ((pair[1] >> 5) & 31) == (pair[0] & 31);
-        assert!(
-            !(sub_fp && simd_via),
-            "an FP slot access through a built address: {words:08x?}"
-        );
+    assert!(
+        words.iter().any(|&w| sp_slot(w, 0) || fp_slot(w, 0)),
+        "str/stur d: {words:08x?}"
+    );
+    assert!(
+        words.iter().any(|&w| sp_slot(w, 1) || fp_slot(w, 1)),
+        "ldr/ldur d: {words:08x?}"
+    );
+    const DYN_SRC: &str = "void use(void *);\n\
+        double keep_dyn(double x, int n) {\n\
+            volatile double y = x;\n\
+            char buf[n];\n\
+            use(buf);\n\
+            return y + 1.0;\n\
+        }\n";
+    let dyn_words = a64_opt_function_words(DYN_SRC, "keep_dyn");
+    assert!(
+        dyn_words.iter().any(|&w| fp_slot(w, 0)),
+        "dynamic stur d: {dyn_words:08x?}"
+    );
+    assert!(
+        dyn_words.iter().any(|&w| fp_slot(w, 1)),
+        "dynamic ldur d: {dyn_words:08x?}"
+    );
+    for ws in [&words, &dyn_words] {
+        for pair in ws.windows(2) {
+            let sub_fp = (pair[0] & 0xFF80_03E0) == 0xD100_03A0;
+            let simd_via =
+                (pair[1] & 0x3F00_0000) == 0x3D00_0000 && ((pair[1] >> 5) & 31) == (pair[0] & 31);
+            assert!(
+                !(sub_fp && simd_via),
+                "an FP slot access through a built address: {ws:08x?}"
+            );
+        }
     }
 }
 

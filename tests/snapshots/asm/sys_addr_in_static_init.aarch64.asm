@@ -47,7 +47,7 @@ Disassembly of section .text:
                	add	x1, x1, <lo12>
                	ldr	x3, [x1, #0x68]
                	str	x0, [sp]
-               	sub	x1, x29, #0x8
+               	add	x1, sp, #0x18
                	mov	x2, #0x4                // =4
                	blr	x3
                	str	x0, [sp, #0x8]

@@ -65,18 +65,18 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x30
                	fmov	s0, #1.00000000
-               	stur	s0, [x29, #-0x8]
-               	ldur	s0, [x29, #-0x8]
+               	str	s0, [sp, #0x28]
+               	ldr	s0, [sp, #0x28]
                	fmov	s1, #2.00000000
-               	ldur	s2, [x29, #-0x8]
+               	ldr	s2, [sp, #0x28]
                	fmul	s1, s1, s2
                	fmov	s2, #3.00000000
-               	ldur	s3, [x29, #-0x8]
+               	ldr	s3, [sp, #0x28]
                	fmul	s2, s2, s3
                	fmov	s3, #4.00000000
-               	ldur	s4, [x29, #-0x8]
+               	ldr	s4, [sp, #0x28]
                	fmul	s3, s3, s4
-               	ldur	s4, [x29, #-0x8]
+               	ldr	s4, [sp, #0x28]
                	fcvtzs	x0, s4
                	lsl	x1, x0, #1
                	add	x2, x0, x0, lsl #1

@@ -3583,6 +3583,7 @@ pub(crate) fn enc_ldur(rt: Reg, rn: Reg, imm: i32) -> Insn {
 
 /// `STUR <Xt>, [<Xn|SP>, #imm]` -- unscaled 9-bit signed offset.
 /// Mirror of [`enc_ldur`].
+#[cfg(test)]
 pub(crate) fn enc_stur(rt: Reg, rn: Reg, imm: i32) -> Insn {
     enc_mem(STR_X, rt.0, rn, STR_X.unscaled(imm))
 }

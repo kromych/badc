@@ -121,7 +121,7 @@ Disassembly of section .text:
                	ldr	x20, [x0, #0x10]
                	adrp	x0, <page>
                	ldr	d8, [x0, #0x50]
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x20
                	add	x1, x29, #0x10
                	mov	x16, x0
                	add	x17, x29, #0xd0
@@ -134,7 +134,7 @@ Disassembly of section .text:
                	str	w17, [x16, #0x18]
                	mov	x17, #-0x80             // =-128
                	str	w17, [x16, #0x1c]
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x20
                	mov	x17, x0
                	str	x9, [sp, #-0x10]!
                	ldrsw	x16, [x17, #0x18]
@@ -157,7 +157,7 @@ Disassembly of section .text:
                	fmov	d0, #0.75000000
                	fmov	d1, #0.50000000
                	blr	x0
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x20
                	fmov	d1, #2.00000000
                	fmul	d1, d8, d1
                	fcvtzs	x0, d1

@@ -18,14 +18,14 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x20
                	mov	x0, #0x3344             // =13124
-               	stur	wzr, [x29, #-0x8]
-               	stur	w0, [x29, #-0x10]
+               	str	wzr, [sp, #0x18]
+               	str	w0, [sp, #0x10]
                	mov	x0, #0x44               // =68
-               	sturb	w0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x10]
+               	strb	w0, [sp, #0x18]
+               	ldr	w0, [sp, #0x10]
                	mov	x17, #0x3344            // =13124
                	eor	x0, x0, x17
-               	ldur	w1, [x29, #-0x8]
+               	ldr	w1, [sp, #0x18]
                	mov	x17, #0x44              // =68
                	eor	x1, x1, x17
                	orr	x0, x0, x1

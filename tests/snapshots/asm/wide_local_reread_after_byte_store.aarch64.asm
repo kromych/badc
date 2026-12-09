@@ -30,7 +30,7 @@ Disassembly of section .text:
                	add	x16, sp, #0x40
                	fmov	x17, d0
                	bl	<addr>
-               	sub	x0, x29, #0x40
+               	add	x0, sp, #0x40
                	bl	<addr>
                	add	x16, sp, #0x40
                	bl	<addr>
@@ -38,9 +38,9 @@ Disassembly of section .text:
                	add	x16, sp, #0x50
                	fmov	x17, d0
                	bl	<addr>
-               	ldurb	w0, [x29, #-0x31]
+               	ldrb	w0, [sp, #0x4f]
                	eor	x0, x0, #0x1
-               	sturb	w0, [x29, #-0x31]
+               	strb	w0, [sp, #0x4f]
                	add	x16, sp, #0x40
                	bl	<addr>
                	fmov	d0, x16
@@ -53,9 +53,9 @@ Disassembly of section .text:
                	add	x16, sp, #0x70
                	fmov	x17, d0
                	bl	<addr>
-               	ldurb	w0, [x29, #-0x1]
+               	ldrb	w0, [sp, #0x7f]
                	eor	x0, x0, #0x1
-               	sturb	w0, [x29, #-0x1]
+               	strb	w0, [sp, #0x7f]
                	add	x16, sp, #0x60
                	bl	<addr>
                	fmov	d1, x16
@@ -194,13 +194,13 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	ldrb	w0, [x0, #0x30]
                	dup	v0.16b, w0
-               	stur	q0, [x29, #-0x10]
-               	sub	x0, x29, #0x10
+               	str	q0, [sp]
+               	mov	x0, sp
                	bl	<addr>
-               	ldur	q0, [x29, #-0x10]
+               	ldr	q0, [sp]
                	mov	x0, #0x60               // =96
-               	sturb	w0, [x29, #-0x7]
-               	ldur	q1, [x29, #-0x10]
+               	strb	w0, [sp, #0x9]
+               	ldr	q1, [sp]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	shl	v0.16b, v0.16b, #0x1

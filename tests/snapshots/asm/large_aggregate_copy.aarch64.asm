@@ -77,9 +77,9 @@ Disassembly of section .text:
                	cmp	w0, w2
                	b.lt	<addr>
                	mov	x0, #0x4d2              // =1234
-               	stur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x2328]
                	ldrb	w0, [sp]
-               	sub	x16, x29, #0x330
+               	add	x16, sp, #0x2, lsl #12  // =0x2000
                	ldrb	w1, [x16]
                	cbnz	w0, <addr>
                	cbz	w1, <addr>

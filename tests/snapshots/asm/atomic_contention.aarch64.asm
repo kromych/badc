@@ -95,14 +95,14 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0x30]
                	ldp	x20, x21, [sp], #0x40
                	ret
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x10
                	mov	x1, #0x0                // =0
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
                	mov	x3, #0x0                // =0
                	blr	x20
                	cbnz	w0, <addr>
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x10
                	add	x0, x0, #0x8
                	mov	x1, #0x0                // =0
                	adrp	x2, <page>
@@ -110,7 +110,7 @@ Disassembly of section .text:
                	mov	x3, #0x1                // =1
                	blr	x20
                	cbnz	w0, <addr>
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x10
                	add	x0, x0, #0x10
                	mov	x1, #0x0                // =0
                	adrp	x2, <page>
@@ -118,7 +118,7 @@ Disassembly of section .text:
                	mov	x3, #0x2                // =2
                	blr	x20
                	cbnz	w0, <addr>
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x10
                	add	x0, x0, #0x18
                	mov	x1, #0x0                // =0
                	adrp	x2, <page>
@@ -126,16 +126,16 @@ Disassembly of section .text:
                	mov	x3, #0x3                // =3
                	blr	x20
                	cbnz	w0, <addr>
-               	ldur	x0, [x29, #-0x20]
+               	ldr	x0, [sp, #0x10]
                	mov	x1, #0x0                // =0
                	blr	x21
-               	ldur	x0, [x29, #-0x18]
+               	ldr	x0, [sp, #0x18]
                	mov	x1, #0x0                // =0
                	blr	x21
-               	ldur	x0, [x29, #-0x10]
+               	ldr	x0, [sp, #0x20]
                	mov	x1, #0x0                // =0
                	blr	x21
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x28]
                	mov	x1, #0x0                // =0
                	blr	x21
                	adrp	x0, <page>

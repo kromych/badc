@@ -31,15 +31,15 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	sub	x2, x29, #0x18
+               	add	x2, sp, #0x8
                	mov	x0, #0xc                // =12
                	movk	x0, #0x7, lsl #32
-               	stur	x0, [x29, #-0x18]
+               	str	x0, [sp, #0x8]
                	mov	x0, #0xf                // =15
                	movk	x0, #0x5, lsl #32
-               	stur	x0, [x29, #-0x10]
+               	str	x0, [sp, #0x10]
                	mov	x0, #0xa                // =10
-               	stur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x18]
                	mov	x0, #0x0                // =0
                	mov	x1, x0
                	ldrsw	x3, [x2, x1, lsl #2]

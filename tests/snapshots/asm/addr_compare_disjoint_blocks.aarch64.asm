@@ -19,9 +19,9 @@ Disassembly of section .text:
                	sub	sp, sp, #0x20
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0x20]
-               	stur	w0, [x29, #-0x18]
-               	sub	x2, x29, #0x18
-               	sub	x3, x29, #0x8
+               	str	w0, [sp, #0x8]
+               	add	x2, sp, #0x8
+               	add	x3, sp, #0x18
                	adrp	x1, <page>
                	cmp	x3, x2
                	cset	x0, eq
@@ -47,10 +47,10 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x4                // =4
-               	stur	w0, [x29, #-0x18]
-               	sub	x1, x29, #0x10
+               	str	w0, [sp, #0x8]
+               	add	x1, sp, #0x10
                	add	x2, x1, #0x8
-               	sub	x1, x29, #0x18
+               	add	x1, sp, #0x8
                	cmp	x2, x1
                	cset	x2, ne
                	cmp	w2, #0x1
@@ -60,8 +60,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x2, #0x0                // =0
-               	sturb	w2, [x29, #-0x18]
-               	sub	x3, x29, #0x8
+               	strb	w2, [sp, #0x8]
+               	add	x3, sp, #0x18
                	cmp	x3, x1
                	cset	x1, ne
                	cmp	w1, #0x1

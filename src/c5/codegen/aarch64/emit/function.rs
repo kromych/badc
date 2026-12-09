@@ -2143,9 +2143,12 @@ fn emit_canary_store(
         return;
     }
     emit_load_stack_guard(code, CANARY_SCRATCH, abi, extern_data_refs);
-    emit(
+    super::mem::emit_frame_mem(
         code,
-        super::encode::enc_stur(CANARY_SCRATCH, Reg(29), frame.canary_slot_off()),
+        super::encode::STR_X,
+        CANARY_SCRATCH.0,
+        super::mem::FrameLoc::at_fp(frame, frame.canary_slot_off().into()),
+        CANARY_SCRATCH2,
     );
     emit(code, enc_movz(CANARY_SCRATCH, 0, 0));
 }
@@ -2164,9 +2167,12 @@ fn emit_canary_check(
         return;
     }
     emit_load_stack_guard(code, CANARY_SCRATCH, abi, extern_data_refs);
-    emit(
+    super::mem::emit_frame_mem(
         code,
-        super::encode::enc_ldur(CANARY_SCRATCH2, Reg(29), frame.canary_slot_off()),
+        super::encode::LDR_X,
+        CANARY_SCRATCH2.0,
+        super::mem::FrameLoc::at_fp(frame, frame.canary_slot_off().into()),
+        CANARY_SCRATCH2,
     );
     emit(
         code,

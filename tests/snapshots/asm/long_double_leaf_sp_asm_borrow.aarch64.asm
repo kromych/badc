@@ -148,7 +148,7 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x80
                	mov	x0, #0x0                // =0
-               	sub	x1, x29, #0x80
+               	mov	x1, sp
                	add	x2, x1, x0, lsl #3
                	add	x3, x0, #0xb
                	str	x3, [x2]
@@ -165,7 +165,7 @@ Disassembly of section .text:
                	bl	<addr>
                	adrp	x0, <page>
                	str	d0, [x0, #0x50]
-               	sub	x2, x29, #0x80
+               	mov	x2, sp
                	mov	x0, #0x0                // =0
                	mov	x1, x0
                	add	x3, x2, x0, lsl #3
@@ -184,7 +184,7 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x80
                	mov	x0, #0x0                // =0
-               	sub	x1, x29, #0x80
+               	mov	x1, sp
                	add	x2, x1, x0, lsl #3
                	add	x3, x0, #0xb
                	str	x3, [x2]
@@ -199,7 +199,7 @@ Disassembly of section .text:
                	mov	x14, #0x60              // =96
                	mov	x15, #0x61              // =97
                	bl	<addr>
-               	sub	x2, x29, #0x80
+               	mov	x2, sp
                	mov	x0, #0x0                // =0
                	mov	x1, x0
                	add	x3, x2, x0, lsl #3

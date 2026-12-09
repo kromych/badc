@@ -137,7 +137,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
@@ -149,7 +149,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10
+               	mov	x0, sp
                	bl	<addr>
                	cmp	x0, #0x59
                	b.eq	<addr>
@@ -157,7 +157,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10
+               	mov	x0, sp
                	mov	x1, #0x1                // =1
                	bl	<addr>
                	cmp	x0, #0x59
@@ -166,7 +166,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10
+               	mov	x0, sp
                	mov	x1, #0x0                // =0
                	bl	<addr>
                	cmp	x0, #0x62

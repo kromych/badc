@@ -35,7 +35,7 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x20
                	mov	x0, #0x0                // =0
-               	sub	x2, x29, #0x20
+               	mov	x2, sp
                	add	x1, x29, #0x10
                	mov	x16, x2
                	add	x17, x29, #0xd0
@@ -76,7 +76,7 @@ Disassembly of section .text:
                	ldrsw	x3, [x29, #0x10]
                	cmp	w0, w3
                	b.lt	<addr>
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	mov	x0, x1
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
@@ -91,7 +91,7 @@ Disassembly of section .text:
                	mov	x16, #0x14              // =20
                	csel	x1, x16, xzr, gt
                	mov	x0, #0x0                // =0
-               	sub	x2, x29, #0xa0
+               	add	x2, sp, #0x70
                	cmp	w0, w1
                	b.ge	<addr>
                	add	x3, x0, x0, lsl #1
@@ -101,39 +101,39 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, w1
                	b.lt	<addr>
-               	ldur	x0, [x29, #-0xa0]
+               	ldr	x0, [sp, #0x70]
                	mov	x1, #0x3e8              // =1000
-               	stur	x1, [x29, #-0xa0]
-               	ldur	x1, [x29, #-0x98]
-               	ldur	x2, [x29, #-0x90]
-               	ldur	x3, [x29, #-0x88]
-               	ldur	x4, [x29, #-0x80]
-               	ldur	x5, [x29, #-0x78]
-               	ldur	x6, [x29, #-0x70]
-               	ldur	x7, [x29, #-0x68]
-               	ldur	x16, [x29, #-0x60]
+               	str	x1, [sp, #0x70]
+               	ldr	x1, [sp, #0x78]
+               	ldr	x2, [sp, #0x80]
+               	ldr	x3, [sp, #0x88]
+               	ldr	x4, [sp, #0x90]
+               	ldr	x5, [sp, #0x98]
+               	ldr	x6, [sp, #0xa0]
+               	ldr	x7, [sp, #0xa8]
+               	ldr	x16, [sp, #0xb0]
                	str	x16, [sp]
-               	ldur	x16, [x29, #-0x58]
+               	ldr	x16, [sp, #0xb8]
                	str	x16, [sp, #0x8]
-               	ldur	x16, [x29, #-0x50]
+               	ldr	x16, [sp, #0xc0]
                	str	x16, [sp, #0x10]
-               	ldur	x16, [x29, #-0x48]
+               	ldr	x16, [sp, #0xc8]
                	str	x16, [sp, #0x18]
-               	ldur	x16, [x29, #-0x40]
+               	ldr	x16, [sp, #0xd0]
                	str	x16, [sp, #0x20]
-               	ldur	x16, [x29, #-0x38]
+               	ldr	x16, [sp, #0xd8]
                	str	x16, [sp, #0x28]
-               	ldur	x16, [x29, #-0x30]
+               	ldr	x16, [sp, #0xe0]
                	str	x16, [sp, #0x30]
-               	ldur	x16, [x29, #-0x28]
+               	ldr	x16, [sp, #0xe8]
                	str	x16, [sp, #0x38]
-               	ldur	x16, [x29, #-0x20]
+               	ldr	x16, [sp, #0xf0]
                	str	x16, [sp, #0x40]
-               	ldur	x16, [x29, #-0x18]
+               	ldr	x16, [sp, #0xf8]
                	str	x16, [sp, #0x48]
-               	ldur	x16, [x29, #-0x10]
+               	ldr	x16, [sp, #0x100]
                	str	x16, [sp, #0x50]
-               	ldur	x16, [x29, #-0x8]
+               	ldr	x16, [sp, #0x108]
                	str	x16, [sp, #0x58]
                	str	x0, [sp, #0x60]
                	mov	x16, #0x3e8             // =1000

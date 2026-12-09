@@ -101,49 +101,49 @@ Disassembly of section .text:
                	str	x20, [sp, #-0x50]!
                	stp	x29, x30, [sp, #0x40]
                	add	x29, sp, #0x40
-               	sub	x1, x29, #0x28
+               	add	x1, sp, #0x18
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	w16, [x0]
                	str	w16, [x1]
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x20
                	stp	xzr, xzr, [x0]
-               	stur	wzr, [x29, #-0x20]
-               	stur	x1, [x29, #-0x18]
-               	sub	x1, x29, #0x10
+               	str	wzr, [sp, #0x20]
+               	str	x1, [sp, #0x28]
+               	add	x1, sp, #0x30
                	stp	xzr, xzr, [x1]
                	bl	<addr>
-               	ldur	x20, [x29, #-0x18]
+               	ldr	x20, [sp, #0x28]
                	cbz	x20, <addr>
                	ldrsw	x0, [x20]
                	add	x0, x0, #0x1
                	str	w0, [x20]
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x20
                	bl	<addr>
                	cbz	x20, <addr>
                	ldrsw	x0, [x20]
                	add	x0, x0, #0x1
                	str	w0, [x20]
                	mov	x1, x20
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x30
                	bl	<addr>
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
-               	sub	x1, x29, #0x28
+               	add	x1, sp, #0x18
                	cmp	x0, x1
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0x8]
-               	sub	x1, x29, #0x28
+               	ldr	x0, [sp, #0x38]
+               	add	x1, sp, #0x18
                	cmp	x0, x1
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	ldp	x29, x30, [sp, #0x40]
                	ldr	x20, [sp], #0x50
                	ret
-               	ldursw	x0, [x29, #-0x28]
+               	ldrsw	x0, [sp, #0x18]
                	cmp	w0, #0x3
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x20]
+               	ldrsw	x0, [sp, #0x20]
                	cbnz	w0, <addr>
                	mov	x0, #0x0                // =0
                	ldp	x29, x30, [sp, #0x40]

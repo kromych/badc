@@ -98,9 +98,9 @@ Disassembly of section .text:
                	sub	sp, sp, #0x20
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	sub	x1, x29, #0x20
+               	mov	x1, sp
                	bl	<addr>
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldrb	w2, [x0]
@@ -122,9 +122,9 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	sub	x1, x29, #0x20
+               	mov	x1, sp
                	bl	<addr>
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldrb	w2, [x0]
@@ -146,9 +146,9 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	sub	x1, x29, #0x20
+               	mov	x1, sp
                	bl	<addr>
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldrb	w2, [x0]

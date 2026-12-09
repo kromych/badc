@@ -19,10 +19,10 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x16, #0x4045000000000000 // =4631107791820423168
                	fmov	d0, x16
-               	stur	d0, [x29, #-0x10]
-               	stur	xzr, [x29, #-0x8]
-               	sub	x16, x29, #0x10
-               	sub	x17, x29, #0x8
+               	str	d0, [sp]
+               	str	xzr, [sp, #0x8]
+               	mov	x16, sp
+               	add	x17, sp, #0x8
                	ldr	d0, [x16]
                	str	d0, [x17]
                	ldr	d0, [x17]
@@ -30,7 +30,7 @@ Disassembly of section .text:
                	mov	x17, #0x4045000000000000 // =4631107791820423168
                	cmp	x0, x17
                	b.ne	<addr>
-               	ldur	d0, [x29, #-0x8]
+               	ldr	d0, [sp, #0x8]
                	mov	x16, #0x4045000000000000 // =4631107791820423168
                	fmov	d1, x16
                	fcmp	d0, d1

@@ -18,11 +18,11 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	add	v0.8b, v0.8b, v1.8b
-               	sub	x1, x29, #0x8
-               	stur	d0, [x29, #-0x8]
+               	add	x1, sp, #0x8
+               	str	d0, [sp, #0x8]
                	and	x0, x0, #0x7
                	ldrsb	x0, [x1, x0]
-               	ldursb	x1, [x29, #-0x1]
+               	ldrsb	x1, [sp, #0xf]
                	add	x0, x0, x1
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
@@ -47,12 +47,12 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	sub	x7, x29, #0x10
+               	add	x7, sp, #0x10
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	x16, [x0]
                	str	x16, [x7]
-               	sub	x0, x29, #0x8
+               	add	x0, sp, #0x18
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	x16, [x1]
@@ -67,8 +67,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x7, x29, #0x10
-               	sub	x0, x29, #0x8
+               	add	x7, sp, #0x10
+               	add	x0, sp, #0x18
                	ldr	d0, [x7]
                	ldr	d1, [x0]
                	mov	x0, #0x0                // =0
@@ -79,12 +79,12 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x7, x29, #0x10
+               	add	x7, sp, #0x10
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	x16, [x0]
                	str	x16, [x7]
-               	sub	x0, x29, #0x8
+               	add	x0, sp, #0x18
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	x16, [x1]
@@ -109,7 +109,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x7, x29, #0x8
+               	add	x7, sp, #0x18
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	x16, [x0]

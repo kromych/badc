@@ -563,9 +563,9 @@ Disassembly of section .text:
                	mul	x21, x20, x17
                	mov	x0, x20
                	bl	<addr>
-               	stur	q0, [x29, #-0x20]
-               	sub	x0, x29, #0x20
-               	sub	x1, x29, #0x30
+               	str	q0, [sp, #0x80]
+               	add	x0, sp, #0x80
+               	add	x1, sp, #0x70
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x1]
                	add	x16, sp, #0x70
@@ -610,12 +610,12 @@ Disassembly of section .text:
                	ret
                	mov	x0, x20
                	bl	<addr>
-               	stur	x0, [x29, #-0x8]
-               	ldur	s0, [x29, #-0x8]
+               	str	x0, [sp, #0x98]
+               	ldr	s0, [sp, #0x98]
                	scvtf	s1, x21
                	fcmp	s0, s1
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x4]
+               	ldrsw	x0, [sp, #0x9c]
                	add	x1, x21, #0x1
                	cmp	w0, w1
                	b.eq	<addr>

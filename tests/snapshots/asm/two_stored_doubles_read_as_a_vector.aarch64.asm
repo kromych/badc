@@ -553,7 +553,7 @@ Disassembly of section .text:
                	str	d8, [sp]
                	mov	x1, #0x0                // =0
                	fmov	d1, #0.25000000
-               	sub	x2, x29, #0x468
+               	add	x2, sp, #0x18
                	mov	x0, x1
                	movi	d8, #0000000000000000
                	scvtf	d0, x0
@@ -566,7 +566,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8d
                	b.lt	<addr>
-               	sub	x0, x29, #0x468
+               	add	x0, sp, #0x18
                	bl	<addr>
                	mov	x0, #0x0                // =0
                	fmov	d1, d0

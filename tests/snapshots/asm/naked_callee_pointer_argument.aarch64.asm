@@ -23,11 +23,11 @@ Disassembly of section .text:
                	sub	sp, sp, #0x30
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
-               	stur	x0, [x29, #-0x30]
+               	str	x0, [sp]
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
-               	stur	x0, [x29, #-0x28]
-               	sub	x0, x29, #0x30
+               	str	x0, [sp, #0x8]
+               	mov	x0, sp
                	bl	<addr>
                	mov	x17, #0x2222            // =8738
                	cmp	x0, x17
@@ -36,15 +36,15 @@ Disassembly of section .text:
                	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x10
                	adrp	x1, <page>
                	ldr	x1, [x1, <lo12>]
                	add	x1, x1, x1, lsl #2
-               	stur	x1, [x29, #-0x10]
+               	str	x1, [sp, #0x20]
                	adrp	x1, <page>
                	ldr	x1, [x1, <lo12>]
                	add	x1, x1, x1, lsl #1
-               	stur	x1, [x29, #-0x8]
+               	str	x1, [sp, #0x28]
                	add	x0, x0, #0x10
                	bl	<addr>
                	mov	x17, #0x3333            // =13107

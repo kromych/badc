@@ -19,8 +19,8 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x0, #0x7                // =7
                	adr	x1, <addr>
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldrsw	x0, [sp, #0x8]
                	br	x1
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10

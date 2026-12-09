@@ -34,7 +34,7 @@ Disassembly of section .text:
                	stp	x20, x21, [sp, #-0x40]!
                	stp	x29, x30, [sp, #0x30]
                	add	x29, sp, #0x30
-               	sub	x21, x29, #0x20
+               	add	x21, sp, #0x10
                	add	x0, x29, #0x18
                	mov	x16, x21
                	add	x17, x29, #0xd0
@@ -83,7 +83,7 @@ Disassembly of section .text:
                	ldrsw	x0, [x29, #0x18]
                	cmp	w20, w0
                	b.lt	<addr>
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x10
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	bl	<addr>

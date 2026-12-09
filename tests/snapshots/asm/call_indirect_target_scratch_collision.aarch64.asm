@@ -26,23 +26,23 @@ Disassembly of section .text:
                	add	x29, sp, #0x20
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x10]
+               	str	x0, [sp, #0x10]
                	mov	x2, #0x0                // =0
-               	stur	w2, [x29, #-0x8]
-               	sub	x0, x29, #0x10
+               	str	w2, [sp, #0x18]
+               	add	x0, sp, #0x10
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	mov	x3, #0xffff             // =65535
-               	sub	x4, x29, #0x8
+               	add	x4, sp, #0x18
                	bl	<addr>
                	mov	x20, x0
-               	ldursw	x2, [x29, #-0x8]
+               	ldrsw	x2, [sp, #0x18]
                	mov	x1, x20
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	bl	<addr>
                	cbnz	w20, <addr>
-               	ldursw	x0, [x29, #-0x8]
+               	ldrsw	x0, [sp, #0x18]
                	mov	x17, #0x40              // =64
                	movk	x17, #0x1, lsl #16
                	cmp	w0, w17

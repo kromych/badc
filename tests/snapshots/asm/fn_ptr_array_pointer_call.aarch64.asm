@@ -109,7 +109,7 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x8]
+               	str	x0, [sp, #0x8]
                	ldr	x2, [x0, #0x8]
                	mov	x0, #0x2                // =2
                	mov	x1, #0x1                // =1
@@ -120,7 +120,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x8]
                	ldr	x2, [x0, #0x8]
                	mov	x0, #0x2                // =2
                	mov	x1, #0x1                // =1
@@ -177,7 +177,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x8]
                	ldr	x2, [x0, #0x8]
                	mov	x0, #0x2                // =2
                	mov	x1, #0x1                // =1
@@ -188,7 +188,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x8]
                	ldr	x2, [x0, #0x8]
                	mov	x0, #0x2                // =2
                	mov	x1, #0x1                // =1
@@ -199,7 +199,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x8]
                	ldr	x2, [x0]
                	mov	x0, #0x2                // =2
                	mov	x1, #0x1                // =1

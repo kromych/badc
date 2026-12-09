@@ -389,12 +389,12 @@ Disassembly of section .text:
                	add	x29, sp, #0x90
                	adrp	x0, <addr>
                	add	x0, x0, <lo12>
-               	sub	x1, x29, #0x80
+               	add	x1, sp, #0x10
                	bl	<addr>
                	mov	x20, x0
                	adrp	x0, <addr>
                	add	x0, x0, <lo12>
-               	sub	x1, x29, #0x80
+               	add	x1, sp, #0x10
                	bl	<addr>
                	cmp	x20, x0
                	b.eq	<addr>

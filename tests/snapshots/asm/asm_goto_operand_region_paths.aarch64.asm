@@ -88,10 +88,10 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x4                // =4
-               	sub	x1, x29, #0x10
-               	stur	x0, [x29, #-0x10]
+               	mov	x1, sp
+               	str	x0, [sp]
                	mov	x0, #0x2                // =2
-               	stur	x0, [x29, #-0x8]
+               	str	x0, [sp, #0x8]
                	and	x0, x1, #0xf
                	cbz	w0, <addr>
                	mov	x0, #0x6                // =6
@@ -100,21 +100,21 @@ Disassembly of section .text:
                	ret
                	mov	x16, #0x4               // =4
                	cbnz	w16, <addr>
-               	ldur	x0, [x29, #-0x10]
-               	ldur	x1, [x29, #-0x8]
+               	ldr	x0, [sp]
+               	ldr	x1, [sp, #0x8]
                	add	x0, x0, x1
                	cmp	w0, #0x2
                	b.ne	<addr>
-               	sub	x0, x29, #0x10
-               	stur	xzr, [x29, #-0x10]
+               	mov	x0, sp
+               	str	xzr, [sp]
                	mov	x1, #0x2                // =2
-               	stur	x1, [x29, #-0x8]
+               	str	x1, [sp, #0x8]
                	and	x0, x0, #0xf
                	cbnz	w0, <addr>
                	mov	x16, #0x0               // =0
                	cbnz	w16, <addr>
-               	ldur	x0, [x29, #-0x10]
-               	ldur	x1, [x29, #-0x8]
+               	ldr	x0, [sp]
+               	ldr	x1, [sp, #0x8]
                	add	x0, x0, x1
                	cmp	w0, #0x2
                	b.ne	<addr>
@@ -141,12 +141,12 @@ Disassembly of section .text:
                	b	<addr>
                	add	x0, x0, #0x2
                	b	<addr>
-               	ldur	x0, [x29, #-0x10]
-               	ldur	x1, [x29, #-0x8]
+               	ldr	x0, [sp]
+               	ldr	x1, [sp, #0x8]
                	sub	x0, x0, x1
                	b	<addr>
-               	ldur	x0, [x29, #-0x10]
-               	ldur	x1, [x29, #-0x8]
+               	ldr	x0, [sp]
+               	ldr	x1, [sp, #0x8]
                	sub	x0, x0, x1
                	b	<addr>
                	mov	x0, #0x2                // =2

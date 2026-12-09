@@ -130,25 +130,25 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x63               // =99
-               	stur	x0, [x29, #-0x48]
-               	stur	w0, [x29, #-0x4]
+               	str	x0, [sp, #0x18]
+               	str	w0, [sp, #0x5c]
                	adrp	x0, <page>
                	ldrsw	x1, [x0, #0x18]
-               	sub	x0, x29, #0x58
+               	add	x0, sp, #0x8
                	bl	<addr>
-               	ldur	x0, [x29, #-0x48]
+               	ldr	x0, [sp, #0x18]
                	cbz	x0, <addr>
                	mov	x0, #0x5                // =5
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldursw	x0, [x29, #-0x4]
+               	ldrsw	x0, [sp, #0x5c]
                	cmp	w0, #0x7
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x14]
+               	ldrsw	x0, [sp, #0x4c]
                	cmp	w0, #0x8
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x28]
+               	ldrsw	x0, [sp, #0x38]
                	cbz	w0, <addr>
                	mov	x0, #0x6                // =6
                	add	sp, sp, #0x60

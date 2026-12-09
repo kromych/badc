@@ -48,7 +48,7 @@ Disassembly of section .text:
                	add	x11, x0, #0x3d
                	mov	x12, #0xf               // =15
                	add	x13, x0, #0x3
-               	sub	x14, x29, #0x40
+               	add	x14, sp, #0x10
                	add	x15, x29, #0x10
                	mov	x16, x14
                	add	x17, x29, #0xd0
@@ -61,8 +61,8 @@ Disassembly of section .text:
                	str	w17, [x16, #0x18]
                	mov	x17, #-0x80             // =-128
                	str	w17, [x16, #0x1c]
-               	sub	x14, x29, #0x20
-               	sub	x15, x29, #0x40
+               	add	x14, sp, #0x30
+               	add	x15, sp, #0x10
                	str	x9, [sp, #-0x10]!
                	ldr	x9, [x15]
                	str	x9, [x14]
@@ -73,7 +73,7 @@ Disassembly of section .text:
                	ldr	x9, [x15, #0x18]
                	str	x9, [x14, #0x18]
                	ldr	x9, [sp], #0x10
-               	sub	x14, x29, #0x20
+               	add	x14, sp, #0x30
                	mov	x17, x14
                	str	x9, [sp, #-0x10]!
                	ldrsw	x16, [x17, #0x18]
@@ -93,7 +93,7 @@ Disassembly of section .text:
                	ldr	x9, [sp], #0x10
                	mov	x14, x16
                	ldr	x14, [x14]
-               	sub	x15, x29, #0x20
+               	add	x15, sp, #0x30
                	mov	x17, x15
                	str	x9, [sp, #-0x10]!
                	ldrsw	x16, [x17, #0x18]
@@ -113,8 +113,8 @@ Disassembly of section .text:
                	ldr	x9, [sp], #0x10
                	mov	x15, x16
                	ldr	x15, [x15]
-               	sub	x20, x29, #0x20
-               	sub	x20, x29, #0x40
+               	add	x20, sp, #0x30
+               	add	x20, sp, #0x10
                	add	x1, x1, x2
                	madd	x1, x0, x3, x1
                	add	x1, x1, x4

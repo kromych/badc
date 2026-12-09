@@ -147,7 +147,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x50
-               	sub	x0, x29, #0x38
+               	add	x0, sp, #0x18
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	x16, [x1]
@@ -159,7 +159,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x38
+               	add	x0, sp, #0x18
                	mov	x1, #0x8                // =8
                	bl	<addr>
                	cmp	x0, #0x5
@@ -168,7 +168,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x1, x29, #0x28
+               	add	x1, sp, #0x28
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldp	x16, x17, [x0]
@@ -199,13 +199,13 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x9
                	b.lt	<addr>
-               	stur	xzr, [x29, #-0x30]
+               	str	xzr, [sp, #0x20]
                	mov	x0, #0xfa0              // =4000
-               	sub	x1, x29, #0x30
+               	add	x1, sp, #0x20
                	bl	<addr>
                	cmp	x0, #0x3
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0x30]
+               	ldr	x0, [sp, #0x20]
                	cmp	x0, #0xd6c
                	b.eq	<addr>
                	mov	x0, #0x5                // =5
@@ -222,17 +222,17 @@ Disassembly of section .text:
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x28
+               	add	x0, sp, #0x28
                	mov	x1, #0x0                // =0
                	bl	<addr>
-               	ldursw	x1, [x29, #-0x28]
+               	ldrsw	x1, [sp, #0x28]
                	mul	x1, x1, x1
                	cmp	x0, x1
                	b.ne	<addr>
-               	sub	x0, x29, #0x28
+               	add	x0, sp, #0x28
                	mov	x1, #0x8                // =8
                	bl	<addr>
-               	ldursw	x1, [x29, #-0x8]
+               	ldrsw	x1, [sp, #0x48]
                	mul	x1, x1, x1
                	cmp	x0, x1
                	b.eq	<addr>

@@ -179,7 +179,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10
+               	mov	x0, sp
                	mov	x1, #0x0                // =0
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
@@ -191,10 +191,10 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x10]
-               	sub	x1, x29, #0x8
+               	ldr	x0, [sp]
+               	add	x1, sp, #0x8
                	bl	<addr>
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x8]
                	sxtw	x0, w0
                	cbz	x0, <addr>
                	add	x0, x0, #0xa

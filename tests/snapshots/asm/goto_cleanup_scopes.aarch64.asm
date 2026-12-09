@@ -250,7 +250,7 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x20
                	mov	x3, #0x0                // =0
-               	sub	x5, x29, #0x18
+               	add	x5, sp, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]

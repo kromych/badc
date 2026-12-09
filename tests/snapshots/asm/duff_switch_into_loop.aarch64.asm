@@ -65,13 +65,13 @@ Disassembly of section .text:
                	add	x29, sp, #0x60
                	mov	x2, #0x0                // =0
                	mov	x0, #0x27               // =39
-               	sub	x3, x29, #0x50
-               	sub	x4, x29, #0x28
+               	add	x3, sp, #0x10
+               	add	x4, sp, #0x38
                	cmp	w0, #0x20
                	b.lt	<addr>
                	and	x0, x0, #0xfffffffffffffff0
-               	sub	x5, x29, #0x50
-               	sub	x6, x29, #0x28
+               	add	x5, sp, #0x10
+               	add	x6, sp, #0x38
                	mov	x1, #0x0                // =0
                	movi	v0.2d, #0000000000000000
                	mov	x7, #0x1                // =1
@@ -121,8 +121,8 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x27
                	b.lt	<addr>
-               	sub	x20, x29, #0x28
-               	sub	x21, x29, #0x50
+               	add	x20, sp, #0x38
+               	add	x21, sp, #0x10
                	mov	x0, x20
                	mov	x1, x21
                	mov	x2, #0x27               // =39

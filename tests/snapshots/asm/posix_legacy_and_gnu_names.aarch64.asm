@@ -86,13 +86,13 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x10]
-               	stur	xzr, [x29, #-0x8]
-               	stur	xzr, [x29, #-0x18]
+               	str	x0, [sp, #0x20]
+               	str	xzr, [sp, #0x28]
+               	str	xzr, [sp, #0x18]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	sub	x1, x29, #0x10
-               	sub	x2, x29, #0x18
+               	add	x1, sp, #0x20
+               	add	x2, sp, #0x18
                	bl	<addr>
                	sxtw	x0, w0
                	cmn	x0, #0x1

@@ -29,7 +29,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x18
                	b.lo	<addr>
-               	sub	x0, x29, #0x10
+               	mov	x0, sp
                	add	x1, x0, #0x8
                	sub	x0, x1, x0
                	cmp	x0, #0x8

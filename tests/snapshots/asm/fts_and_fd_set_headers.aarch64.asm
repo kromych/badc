@@ -18,14 +18,14 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x40]
                	add	x29, sp, #0x40
                	mov	x2, #0x0                // =0
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x28
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldrh	w16, [x1]
                	strh	w16, [x0]
-               	stur	x0, [x29, #-0x10]
-               	stur	x2, [x29, #-0x8]
-               	sub	x0, x29, #0x10
+               	str	x0, [sp, #0x30]
+               	str	x2, [sp, #0x38]
+               	add	x0, sp, #0x30
                	mov	x1, #0x14               // =20
                	bl	<addr>
                	mov	x20, x0

@@ -299,19 +299,19 @@ Disassembly of section .text:
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x38
+               	add	x0, sp, #0x18
                	adrp	x1, <addr>
                	add	x1, x1, <lo12>
                	ldr	x16, [x1]
                	str	x16, [x0]
-               	sub	x0, x29, #0x48
+               	add	x0, sp, #0x8
                	adrp	x1, <addr>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
                	ldr	x16, [x1, #0x10]
                	str	x16, [x0, #0x10]
-               	sub	x1, x29, #0x40
+               	add	x1, sp, #0x10
                	adrp	x2, <addr>
                	add	x2, x2, <lo12>
                	ldp	x16, x17, [x2]
@@ -332,7 +332,7 @@ Disassembly of section .text:
                	stp	x16, x17, [x0]
                	ldr	x16, [x1, #0x10]
                	str	x16, [x0, #0x10]
-               	sub	x1, x29, #0x50
+               	mov	x1, sp
                	adrp	x2, <addr>
                	add	x2, x2, <lo12>
                	ldp	x16, x17, [x2]
@@ -357,13 +357,13 @@ Disassembly of section .text:
                	stp	x16, x17, [x1]
                	ldp	x16, x17, [x0, #0x10]
                	stp	x16, x17, [x1, #0x10]
-               	sub	x3, x29, #0x30
+               	add	x3, sp, #0x20
                	mov	x0, #0x3                // =3
                	movk	x0, #0x4, lsl #32
-               	stur	x0, [x29, #-0x30]
+               	str	x0, [sp, #0x20]
                	mov	x0, #0x5                // =5
                	movk	x0, #0x6, lsl #32
-               	stur	x0, [x29, #-0x28]
+               	str	x0, [sp, #0x28]
                	mov	x4, #0xa                // =10
                	mov	x0, #0x0                // =0
                	mov	x1, x0
@@ -381,7 +381,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x3, x29, #0x18
+               	add	x3, sp, #0x38
                	adrp	x0, <addr>
                	add	x0, x0, <lo12>
                	ldp	x16, x17, [x0]

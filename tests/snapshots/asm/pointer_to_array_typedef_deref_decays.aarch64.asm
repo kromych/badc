@@ -18,27 +18,27 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x50
                	mov	x0, #-0x1               // =-1
-               	stur	x0, [x29, #-0x10]
-               	sub	x0, x29, #0x50
-               	stur	x0, [x29, #-0x8]
-               	ldur	x0, [x29, #-0x10]
-               	stur	x0, [x29, #-0x50]
-               	ldur	x0, [x29, #-0x10]
-               	stur	x0, [x29, #-0x18]
-               	ldur	x1, [x29, #-0x8]
-               	ldur	x0, [x29, #-0x10]
+               	str	x0, [sp, #0x40]
+               	mov	x0, sp
+               	str	x0, [sp, #0x48]
+               	ldr	x0, [sp, #0x40]
+               	str	x0, [sp]
+               	ldr	x0, [sp, #0x40]
+               	str	x0, [sp, #0x38]
+               	ldr	x1, [sp, #0x48]
+               	ldr	x0, [sp, #0x40]
                	mov	x17, #0x4568            // =17768
                	movk	x17, #0x123, lsl #16
                	add	x0, x0, x17
                	str	x0, [x1]
                	add	x2, x0, #0x1
                	str	x2, [x1, #0x38]
-               	ldur	x1, [x29, #-0x50]
+               	ldr	x1, [sp]
                	mov	x17, #0x4567            // =17767
                	movk	x17, #0x123, lsl #16
                	cmp	x1, x17
                	b.ne	<addr>
-               	ldur	x1, [x29, #-0x18]
+               	ldr	x1, [sp, #0x38]
                	mov	x17, #0x4568            // =17768
                	movk	x17, #0x123, lsl #16
                	cmp	x1, x17

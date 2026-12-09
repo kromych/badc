@@ -39,15 +39,15 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x70]
                	add	x29, sp, #0x70
                	mov	x0, #0x100000000000     // =17592186044416
-               	stur	x0, [x29, #-0x8]
-               	ldur	x20, [x29, #-0x8]
+               	str	x0, [sp, #0x68]
+               	ldr	x20, [sp, #0x68]
                	mov	x17, #0x600000000       // =25769803776
                	add	x3, x20, x17
                	mov	x17, #0x800000000       // =34359738368
                	add	x21, x20, x17
                	mov	x17, #0x3ffffffffc      // =274877906940
                	add	x22, x20, x17
-               	sub	x0, x29, #0x38
+               	add	x0, sp, #0x38
                	add	x1, x0, #0x24
                	sub	x2, x1, x0
                	asr	x2, x2, #2

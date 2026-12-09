@@ -18,10 +18,10 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x20
                	mov	x0, #0x29               // =41
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x0, [x29, #-0x8]
+               	str	w0, [sp, #0x18]
+               	ldrsw	x0, [sp, #0x18]
                	add	x0, x0, #0x1
-               	stur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x18]
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	str	w0, [x1]

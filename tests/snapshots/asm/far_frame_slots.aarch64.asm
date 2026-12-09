@@ -81,22 +81,22 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x30
-               	stur	x8, [x29, #-0x30]
+               	str	x8, [sp]
                	add	x1, x0, x1
-               	sub	x0, x29, #0x28
-               	stur	x1, [x29, #-0x28]
+               	add	x0, sp, #0x8
+               	str	x1, [sp, #0x8]
                	add	x1, x2, x3
-               	stur	x1, [x29, #-0x20]
+               	str	x1, [sp, #0x10]
                	add	x1, x4, x5
-               	stur	x1, [x29, #-0x18]
+               	str	x1, [sp, #0x18]
                	add	x1, x6, x7
-               	stur	x1, [x29, #-0x10]
+               	str	x1, [sp, #0x20]
                	ldr	x1, [x29, #0x10]
                	ldr	x2, [x29, #0x18]
                	add	x1, x1, x2
-               	stur	x1, [x29, #-0x8]
+               	str	x1, [sp, #0x28]
                	mov	x16, x0
-               	ldur	x17, [x29, #-0x30]
+               	ldr	x17, [sp]
                	ldp	x0, x1, [x16]
                	stp	x0, x1, [x17]
                	ldp	x0, x1, [x16, #0x10]
@@ -126,21 +126,21 @@ Disassembly of section .text:
                	mov	x17, #-0x12c            // =-300
                	mul	x0, x20, x17
                	sxth	x0, w0
-               	sturh	w0, [x29, #-0x28]
+               	strh	w0, [sp, #0x1078]
                	mov	x17, #0x86a0            // =34464
                	movk	x17, #0x1, lsl #16
                	mul	x0, x20, x17
-               	stur	w0, [x29, #-0x20]
+               	str	w0, [sp, #0x1080]
                	add	x0, x20, x20, lsl #32
-               	stur	x0, [x29, #-0x18]
+               	str	x0, [sp, #0x1088]
                	scvtf	s0, x20
                	fmov	s1, #0.50000000
                	fmul	s0, s0, s1
-               	stur	s0, [x29, #-0x10]
+               	str	s0, [sp, #0x1090]
                	scvtf	d0, x20
                	fmov	d1, #0.25000000
                	fmul	d1, d0, d1
-               	stur	d1, [x29, #-0x8]
+               	str	d1, [sp, #0x1098]
                	fmov	d1, #1.50000000
                	fmul	d0, d0, d1
                	add	x16, sp, #0x50
@@ -156,14 +156,14 @@ Disassembly of section .text:
                	ldursb	x0, [x29, #-0x30]
                	add	x0, x0, #0x1
                	sturb	w0, [x29, #-0x30]
-               	ldursh	x0, [x29, #-0x28]
+               	ldrsh	x0, [sp, #0x1078]
                	sub	x0, x0, #0x2
-               	sturh	w0, [x29, #-0x28]
-               	ldursw	x0, [x29, #-0x20]
+               	strh	w0, [sp, #0x1078]
+               	ldrsw	x0, [sp, #0x1080]
                	mov	x17, #0x55              // =85
                	eor	x0, x0, x17
-               	stur	w0, [x29, #-0x20]
-               	ldur	x0, [x29, #-0x18]
+               	str	w0, [sp, #0x1080]
+               	ldr	x0, [sp, #0x1088]
                	add	x3, sp, #0x70
                	ldr	x1, [sp, #0x7b0]
                	ldr	x2, [sp, #0x7b8]
@@ -181,15 +181,15 @@ Disassembly of section .text:
                	ldr	x2, [sp, #0x7e8]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	stur	x0, [x29, #-0x18]
-               	ldur	s0, [x29, #-0x10]
+               	str	x0, [sp, #0x1088]
+               	ldr	s0, [sp, #0x1090]
                	fmov	s1, #1.00000000
                	fadd	s0, s0, s1
-               	stur	s0, [x29, #-0x10]
-               	ldur	d0, [x29, #-0x8]
+               	str	s0, [sp, #0x1090]
+               	ldr	d0, [sp, #0x1098]
                	fmov	d1, #3.00000000
                	fmul	d0, d0, d1
-               	stur	d0, [x29, #-0x8]
+               	str	d0, [sp, #0x1098]
                	add	x16, sp, #0x50
                	bl	<addr>
                	fmov	d0, x16
@@ -209,7 +209,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xa0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldursh	x0, [x29, #-0x28]
+               	ldrsh	x0, [sp, #0x1078]
                	mov	x17, #-0x12c            // =-300
                	mul	x1, x20, x17
                	sub	x1, x1, #0x2
@@ -222,7 +222,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xa0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldursw	x0, [x29, #-0x20]
+               	ldrsw	x0, [sp, #0x1080]
                	mov	x17, #0x86a0            // =34464
                	movk	x17, #0x1, lsl #16
                	mul	x1, x20, x17
@@ -266,7 +266,7 @@ Disassembly of section .text:
                	add	x2, x2, #0x1
                	cmp	w2, #0x8
                	b.lt	<addr>
-               	ldur	x0, [x29, #-0x18]
+               	ldr	x0, [sp, #0x1088]
                	add	x1, x20, x20, lsl #32
                	add	x1, x1, x3
                	cmp	x0, x1
@@ -277,7 +277,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xa0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	s0, [x29, #-0x10]
+               	ldr	s0, [sp, #0x1090]
                	scvtf	s1, x20
                	fmov	s2, #0.50000000
                	fmov	s3, #1.00000000
@@ -290,7 +290,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xa0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	d1, [x29, #-0x8]
+               	ldr	d1, [sp, #0x1098]
                	scvtf	d0, x20
                	fmov	d2, #0.75000000
                	fmul	d2, d0, d2
@@ -594,8 +594,8 @@ Disassembly of section .text:
                	fmov	x17, d0
                	bl	<addr>
                	mov	x2, x20
-               	sub	x0, x29, #0x8, lsl #12  // =0x8000
-               	sub	x0, x0, #0x100
+               	add	x0, sp, #0x11, lsl #12  // =0x11000
+               	add	x0, x0, #0xca0
                	mov	x1, #0x80e8             // =33000
                	bl	<addr>
                	add	x2, x20, #0x1
@@ -603,13 +603,13 @@ Disassembly of section .text:
                	mov	x1, #0x9c40             // =40000
                	bl	<addr>
                	add	x2, x20, #0x2
-               	sub	x0, x29, #0x10, lsl #12 // =0x10000
-               	sub	x0, x0, #0x100
+               	add	x0, sp, #0x9, lsl #12   // =0x9000
+               	add	x0, x0, #0xca0
                	mov	x1, #0x8000             // =32768
                	bl	<addr>
                	ldur	x0, [x29, #-0x18]
-               	sub	x1, x29, #0x8, lsl #12  // =0x8000
-               	sub	x1, x1, #0x100
+               	add	x1, sp, #0x11, lsl #12  // =0x11000
+               	add	x1, x1, #0xca0
                	mov	x17, #0x80e7            // =32999
                	add	x1, x1, x17
                	ldrb	w1, [x1]
@@ -688,8 +688,8 @@ Disassembly of section .text:
                	add	sp, sp, #0xda0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10, lsl #12 // =0x10000
-               	sub	x0, x0, #0x100
+               	add	x0, sp, #0x9, lsl #12   // =0x9000
+               	add	x0, x0, #0xca0
                	mov	x17, #0x6458            // =25688
                	add	x1, x0, x17
                	ldrb	w2, [x1]
@@ -837,7 +837,7 @@ Disassembly of section .text:
                	stp	x24, x25, [sp, #0x30]
                	sxtw	x20, w0
                	mov	x2, x20
-               	sub	x0, x29, #0x1, lsl #12  // =0x1000
+               	add	x0, sp, #0x70
                	mov	x1, #0x1000             // =4096
                	bl	<addr>
                	add	x1, x20, #0x1

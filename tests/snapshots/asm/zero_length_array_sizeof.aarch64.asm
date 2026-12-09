@@ -20,7 +20,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	adrp	x6, <page>
                	add	x6, x6, <lo12>
-               	sub	x4, x29, #0x10
+               	mov	x4, sp
                	mov	x2, x0
                	cmp	w0, #0x4
                	cset	x3, eq
@@ -53,16 +53,16 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldurb	w1, [x29, #-0x10]
+               	ldrb	w1, [sp]
                	cmp	w1, #0x42
                	b.ne	<addr>
-               	ldurb	w1, [x29, #-0xf]
+               	ldrb	w1, [sp, #0x1]
                	cmp	w1, #0x41
                	b.ne	<addr>
-               	ldurb	w1, [x29, #-0xe]
+               	ldrb	w1, [sp, #0x2]
                	cmp	w1, #0x44
                	b.ne	<addr>
-               	ldurb	w1, [x29, #-0xd]
+               	ldrb	w1, [sp, #0x3]
                	cmp	w1, #0x43
                	b.eq	<addr>
                	mov	x0, #0xa                // =10

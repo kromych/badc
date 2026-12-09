@@ -21,23 +21,23 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x60
-               	sub	x0, x29, #0x60
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	w16, [x1]
                	str	w16, [x0]
-               	stur	x0, [x29, #-0x58]
-               	sub	x1, x29, #0x58
+               	str	x0, [sp, #0x8]
+               	add	x1, sp, #0x8
                	cmp	x1, x0
                	b.eq	<addr>
                	add	x0, x0, #0x2
-               	stur	x0, [x29, #-0x58]
+               	str	x0, [sp, #0x8]
                	ldrb	w0, [x0]
                	cmp	w0, #0x74
                	b.ne	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x58]
+               	str	x0, [sp, #0x8]
                	cmp	x1, x0
                	b.eq	<addr>
                	bl	<addr>

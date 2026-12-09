@@ -19,8 +19,8 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x0, #0xccdd             // =52445
                	movk	x0, #0xaabb, lsl #16
-               	stur	w0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldr	w0, [sp, #0x8]
                	rev	w0, w0
                	mov	x17, #0xbbaa            // =48042
                	movk	x17, #0xddcc, lsl #16

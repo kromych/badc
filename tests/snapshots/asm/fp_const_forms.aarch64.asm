@@ -164,8 +164,8 @@ Disassembly of section .text:
                	mov	x16, #0x80000000        // =2147483648
                	fmov	s0, w16
                	fmul	s0, s9, s0
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x18]
+               	ldr	w0, [sp, #0x18]
                	mov	x17, #0x80000000        // =2147483648
                	cmp	w0, w17
                	b.eq	<addr>
@@ -204,8 +204,8 @@ Disassembly of section .text:
                	b.ne	<addr>
                	fmov	s0, #-0.25000000
                	fmul	s0, s9, s0
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x18]
+               	ldr	w0, [sp, #0x18]
                	mov	x17, #0xbe800000        // =3196059648
                	cmp	w0, w17
                	b.eq	<addr>
@@ -273,8 +273,8 @@ Disassembly of section .text:
                	ldp	d8, d9, [sp], #0x30
                	ret
                	bl	<addr>
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x18]
+               	ldr	w0, [sp, #0x18]
                	mov	x17, #0xcccd            // =52429
                	movk	x17, #0x3dcc, lsl #16
                	cmp	w0, w17
@@ -307,8 +307,8 @@ Disassembly of section .text:
                	adrp	x16, <page>
                	ldr	s0, [x16, #0x3c]
                	fmul	s0, s9, s0
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x18]
+               	ldr	w0, [sp, #0x18]
                	mov	x17, #0xfd0             // =4048
                	movk	x17, #0x4049, lsl #16
                	cmp	w0, w17
@@ -320,8 +320,8 @@ Disassembly of section .text:
                	adrp	x16, <page>
                	ldr	s0, [x16, #0x40]
                	fmul	s0, s9, s0
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x18]
+               	ldr	w0, [sp, #0x18]
                	mov	x17, #0x2400            // =9216
                	movk	x17, #0x4974, lsl #16
                	cmp	w0, w17
@@ -349,8 +349,8 @@ Disassembly of section .text:
                	adrp	x16, <page>
                	ldr	s0, [x16, #0x38]
                	bl	<addr>
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x18]
+               	ldr	w0, [sp, #0x18]
                	mov	x17, #0xcccd            // =52429
                	movk	x17, #0x3dcc, lsl #16
                	cmp	w0, w17
@@ -389,8 +389,8 @@ Disassembly of section .text:
                	cmp	w0, #0x0
                	cset	x0, eq
                	bl	<addr>
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x18]
+               	ldr	w0, [sp, #0x18]
                	mov	x17, #0xfd0             // =4048
                	movk	x17, #0x4049, lsl #16
                	cmp	w0, w17
@@ -463,8 +463,8 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	s0, [x0]
-               	stur	s0, [x29, #-0x8]
-               	ldur	w1, [x29, #-0x8]
+               	str	s0, [sp, #0x18]
+               	ldr	w1, [sp, #0x18]
                	cbnz	w1, <addr>
                	ldr	s0, [x0, #0x4]
                	fmov	s1, #-2.50000000
@@ -475,15 +475,15 @@ Disassembly of section .text:
                	ldp	d8, d9, [sp], #0x30
                	ret
                	ldr	s0, [x0, #0x8]
-               	stur	s0, [x29, #-0x8]
-               	ldur	w1, [x29, #-0x8]
+               	str	s0, [sp, #0x18]
+               	ldr	w1, [sp, #0x18]
                	mov	x17, #0x2400            // =9216
                	movk	x17, #0x4974, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	ldr	s0, [x0, #0xc]
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x18]
+               	ldr	w0, [sp, #0x18]
                	mov	x17, #0xcccd            // =52429
                	movk	x17, #0x3dcc, lsl #16
                	cmp	w0, w17

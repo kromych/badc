@@ -18,7 +18,7 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x400
                	mov	x0, #0x0                // =0
-               	sub	x1, x29, #0x400
+               	mov	x1, sp
                	add	x2, x1, x0, lsl #2
                	str	wzr, [x2]
                	add	x2, x0, #0x1
@@ -39,7 +39,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x3, #0xc                // =12
                	mov	x4, #0x64               // =100
-               	sub	x5, x29, #0x78
+               	add	x5, sp, #0x388
                	madd	x1, x0, x3, x5
                	mul	x2, x0, x4
                	str	w2, [x1]
@@ -50,10 +50,10 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0xa
                	b.lt	<addr>
-               	ldursw	x0, [x29, #-0x24]
-               	ldursw	x1, [x29, #-0x20]
+               	ldrsw	x0, [sp, #0x3dc]
+               	ldrsw	x1, [sp, #0x3e0]
                	add	x0, x0, x1
-               	ldursw	x1, [x29, #-0x1c]
+               	ldrsw	x1, [sp, #0x3e4]
                	add	x0, x0, x1
                	cmp	w0, #0x837
                	b.eq	<addr>
@@ -62,7 +62,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
-               	sub	x2, x29, #0x20
+               	add	x2, sp, #0x3e0
                	lsl	x1, x0, #2
                	add	x3, x0, #0x41
                	strb	w3, [x2, x1]
@@ -76,12 +76,12 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lt	<addr>
-               	ldurb	w0, [x29, #-0x14]
-               	ldurb	w1, [x29, #-0x13]
+               	ldrb	w0, [sp, #0x3ec]
+               	ldrb	w1, [sp, #0x3ed]
                	add	x0, x0, x1
-               	ldurb	w1, [x29, #-0x12]
+               	ldrb	w1, [sp, #0x3ee]
                	add	x0, x0, x1
-               	ldurb	w1, [x29, #-0x11]
+               	ldrb	w1, [sp, #0x3ef]
                	add	x0, x0, x1
                	cmp	w0, #0x116
                	b.eq	<addr>

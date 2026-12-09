@@ -25,29 +25,29 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x100
                	and	x1, x0, #0xff
-               	sturb	w1, [x29, #-0x100]
+               	strb	w1, [sp]
                	cbz	w0, <addr>
                	subs	w0, w0, #0x1
                	and	x1, x0, #0xff
-               	sturb	w1, [x29, #-0xc0]
+               	strb	w1, [sp, #0x40]
                	b.eq	<addr>
                	subs	w0, w0, #0x1
                	and	x1, x0, #0xff
-               	sturb	w1, [x29, #-0x80]
+               	strb	w1, [sp, #0x80]
                	b.eq	<addr>
                	subs	w0, w0, #0x1
                	and	x1, x0, #0xff
-               	sturb	w1, [x29, #-0x40]
+               	strb	w1, [sp, #0xc0]
                	b.eq	<addr>
                	sub	x0, x0, #0x1
                	bl	<addr>
-               	ldurb	w1, [x29, #-0x40]
+               	ldrb	w1, [sp, #0xc0]
                	add	x0, x0, x1
-               	ldurb	w1, [x29, #-0x80]
+               	ldrb	w1, [sp, #0x80]
                	add	x0, x0, x1
-               	ldurb	w1, [x29, #-0xc0]
+               	ldrb	w1, [sp, #0x40]
                	add	x0, x0, x1
-               	ldurb	w1, [x29, #-0x100]
+               	ldrb	w1, [sp]
                	add	x0, x0, x1
                	add	sp, sp, #0x100
                	ldp	x29, x30, [sp], #0x10

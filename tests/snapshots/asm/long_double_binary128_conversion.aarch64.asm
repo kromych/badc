@@ -225,9 +225,9 @@ Disassembly of section .text:
                	ldr	x1, [x1, x23, lsl #3]
                	orr	x1, x24, x1, lsl #48
                	orr	x22, x1, x0
-               	stur	x21, [x29, #-0x10]
-               	stur	x22, [x29, #-0x8]
-               	sub	x0, x29, #0x10
+               	str	x21, [sp, #0x40]
+               	str	x22, [sp, #0x48]
+               	add	x0, sp, #0x40
                	bl	<addr>
                	fmov	x25, d0
                	and	x0, x22, #0x8000000000000000
@@ -292,9 +292,9 @@ Disassembly of section .text:
                	eor	x1, x1, x1, lsr #7
                	eor	x22, x1, x1, lsl #17
                	str	x22, [x0, #0x10]
-               	stur	x22, [x29, #-0x10]
-               	stur	x20, [x29, #-0x8]
-               	sub	x0, x29, #0x10
+               	str	x22, [sp, #0x40]
+               	str	x20, [sp, #0x48]
+               	add	x0, sp, #0x40
                	bl	<addr>
                	fmov	x23, d0
                	and	x0, x20, #0x8000000000000000
@@ -341,10 +341,10 @@ Disassembly of section .text:
                	tst	x20, #0x1
                	csel	x21, x1, x0, ne
                	fmov	d0, x21
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x40
                	bl	<addr>
-               	ldur	x4, [x29, #-0x10]
-               	ldur	x5, [x29, #-0x8]
+               	ldr	x4, [sp, #0x40]
+               	ldr	x5, [sp, #0x48]
                	and	x2, x21, #0x8000000000000000
                	ubfx	x1, x21, #52, #11
                	and	x0, x21, #0xfffffffffffff

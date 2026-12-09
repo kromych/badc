@@ -60,7 +60,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x40
-               	sub	x4, x29, #0x40
+               	mov	x4, sp
                	stp	xzr, xzr, [x4]
                	stp	xzr, xzr, [x4, #0x10]
                	stp	xzr, xzr, [x4, #0x20]
@@ -82,7 +82,7 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x3, x1
                	b	<addr>
-               	sub	x0, x29, #0x40
+               	mov	x0, sp
                	bl	<addr>
                	cmp	w0, #0x68
                	b.eq	<addr>

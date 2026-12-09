@@ -318,7 +318,7 @@ Disassembly of section .text:
                	b	<addr>
                	cbnz	w20, <addr>
                	add	x1, x23, #0x13
-               	sub	x0, x29, #0x108
+               	add	x0, sp, #0x48
                	bl	<addr>
                	mov	x0, x21
                	mov	x1, x22
@@ -327,7 +327,7 @@ Disassembly of section .text:
                	bl	<addr>
                	cbz	x0, <addr>
                	add	x0, x0, #0x13
-               	sub	x1, x29, #0x108
+               	add	x1, sp, #0x48
                	bl	<addr>
                	sxtw	x0, w0
                	cbz	x0, <addr>

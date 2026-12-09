@@ -17,8 +17,8 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x50
-               	stur	wzr, [x29, #-0x48]
-               	sub	x1, x29, #0x48
+               	str	wzr, [sp, #0x8]
+               	add	x1, sp, #0x8
                	mov	x0, #0x5                // =5
                	str	w0, [x1]
                	ldapr	w2, [x1]
@@ -58,8 +58,8 @@ Disassembly of section .text:
                	dmb	ishld
                	dmb	ish
                	mov	x0, #0x0                // =0
-               	stur	x0, [x29, #-0x40]
-               	sub	x1, x29, #0x40
+               	str	x0, [sp, #0x10]
+               	add	x1, sp, #0x10
                	mov	x2, #0x4004000000000000 // =4612811918334230528
                	stlr	x2, [x1]
                	ldapr	x1, [x1]
@@ -71,12 +71,12 @@ Disassembly of section .text:
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x1, x29, #0x38
+               	add	x1, sp, #0x18
                	fmov	s0, #-1.25000000
-               	stur	s0, [x29, #-0x38]
+               	str	s0, [sp, #0x18]
                	ldar	w2, [x1]
-               	stur	w2, [x29, #-0x18]
-               	ldur	s1, [x29, #-0x18]
+               	str	w2, [sp, #0x38]
+               	ldr	s1, [sp, #0x38]
                	fcmp	s1, s0
                	b.eq	<addr>
                	mov	x0, #0xe                // =14
@@ -84,19 +84,19 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	fmov	s0, #3.00000000
-               	stur	s0, [x29, #-0x18]
-               	ldur	w2, [x29, #-0x18]
+               	str	s0, [sp, #0x38]
+               	ldr	w2, [sp, #0x38]
                	stlr	w2, [x1]
                	ldar	w1, [x1]
-               	stur	w1, [x29, #-0x18]
-               	ldur	s1, [x29, #-0x18]
+               	str	w1, [sp, #0x38]
+               	ldr	s1, [sp, #0x38]
                	fcmp	s1, s0
                	b.eq	<addr>
                	mov	x0, #0xf                // =15
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x1, x29, #0x30
+               	add	x1, sp, #0x20
                	strb	wzr, [x1]
                	mov	x2, #0x1                // =1
                	swpalb	w2, w3, [x1]
@@ -107,8 +107,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	stlrb	w0, [x1]
-               	stur	w0, [x29, #-0x28]
-               	sub	x1, x29, #0x28
+               	str	w0, [sp, #0x28]
+               	add	x1, sp, #0x28
                	mov	x3, #0x2a               // =42
                	stlr	w3, [x1]
                	ldar	w1, [x1]
@@ -118,7 +118,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x1, x29, #0x20
+               	add	x1, sp, #0x30
                	mov	x3, #0x64               // =100
                	stlr	x3, [x1]
                	ldaddal	x2, x16, [x1]

@@ -80,14 +80,14 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	stur	x1, [x29, #-0x18]
+               	str	x1, [sp, #0x8]
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
-               	stur	x2, [x29, #-0x10]
-               	stur	x1, [x29, #-0x8]
+               	str	x2, [sp, #0x10]
+               	str	x1, [sp, #0x18]
                	add	x1, x0, #0x10
                	sub	x2, x1, x0
                	asr	x2, x2, #3
@@ -117,7 +117,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x10
                	add	x1, x0, #0xc
                	sub	x2, x1, x0
                	asr	x3, x2, #2

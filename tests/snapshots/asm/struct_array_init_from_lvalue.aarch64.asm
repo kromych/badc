@@ -19,15 +19,15 @@ Disassembly of section .text:
                	sub	sp, sp, #0x30
                	mov	x0, #0x0                // =0
                	mov	x1, #0x8                // =8
-               	sub	x3, x29, #0x30
-               	stur	x1, [x29, #-0x30]
+               	mov	x3, sp
+               	str	x1, [sp]
                	mov	x1, #0x3                // =3
-               	stur	x1, [x29, #-0x28]
+               	str	x1, [sp, #0x8]
                	mov	x1, #0x2                // =2
-               	sub	x2, x29, #0x20
-               	stur	x1, [x29, #-0x20]
+               	add	x2, sp, #0x10
+               	str	x1, [sp, #0x10]
                	mov	x1, #0x1                // =1
-               	stur	x1, [x29, #-0x18]
+               	str	x1, [sp, #0x18]
                	add	x1, x2, #0x10
                	ldp	x16, x17, [x3]
                	stp	x16, x17, [x1]

@@ -7318,7 +7318,9 @@ fn register_arguments_the_call_sets_take_no_slot() {
     let before = &words[..call];
     for rd in 0..3u32 {
         assert!(
-            before.iter().any(|&w| w & 0xFF80_03FF == 0xD100_03A0 | rd),
+            before.iter().any(|&w| {
+                w & 0xFF80_03FF == 0xD100_03A0 | rd || w & 0xFF80_03FF == 0x9100_03E0 | rd
+            }),
             "aarch64: address set into x{rd}: {before:08x?}"
         );
     }
@@ -7399,8 +7401,11 @@ fn a_near_local_address_is_set_by_each_call() {
     const SRC: &str = "void use(char *p, int i);\nvoid init(char *p);\n\
         void f(int n) { char buf[32]; init(buf); for (int i = 0; i < n; i++) use(buf, i); }\n";
     let words = function_words(&object_at(SRC, Target::LinuxAarch64, true), "f");
-    // `sub xd, x29, #imm12`.
-    let from_fp = |w: u32| w & 0xFFC0_03E0 == 0xD100_03A0;
+    // `sub xd, x29, #imm12` or `add xd, sp, #imm12` (excluding `mov x29, sp`).
+    let from_fp = |w: u32| {
+        w & 0xFFC0_03E0 == 0xD100_03A0
+            || (w & 0xFFC0_03E0 == 0x9100_03E0 && !matches!(w & 31, 29 | 31))
+    };
     let calls: Vec<usize> = (words.iter().enumerate())
         .filter(|&(_, &w)| w & 0xFC00_0000 == 0x9400_0000)
         .map(|(i, _)| i)
@@ -7844,11 +7849,13 @@ fn a64_mem_imm(w: u32) -> Option<(u32, bool, bool)> {
     Some(((w >> 5) & 31, opc == 0 || (fp && opc == 2), fp))
 }
 
-/// `add` / `sub` of an immediate off x29 into a general register: a frame
+/// `add` / `sub` of an immediate off x29 or sp into a general register: a frame
 /// address materialized instead of folded into the access that reads it.
-/// `sp` as the destination is the frame mechanism, not an access address.
+/// `sp` / `x29` as the destination is the frame mechanism, not an access address.
 fn a64_frame_address(w: u32) -> bool {
-    matches!(w & 0xFF80_0000, 0x9100_0000 | 0xD100_0000) && (w >> 5) & 31 == 29 && w & 31 != 31
+    matches!(w & 0xFF80_0000, 0x9100_0000 | 0xD100_0000)
+        && matches!((w >> 5) & 31, 29 | 31)
+        && !matches!(w & 31, 29 | 31)
 }
 
 /// `fmov <Xd>, <Dn>`: the 64-bit vector-to-general transfer.
@@ -7935,7 +7942,7 @@ fn an_address_taken_parameter_is_homed_once() {
     let ws = a64(BITS, "bits");
     let stores = ws
         .iter()
-        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| rn == 29 && st))
+        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| matches!(rn, 29 | 31) && st))
         .count();
     m.expect(stores == 1, || {
         format!("aarch64 bits: {stores} stores into the frame: {ws:08x?}")
@@ -7954,7 +7961,7 @@ fn an_address_taken_parameter_is_homed_once() {
     let ws = a64(KEEP, "keep");
     let stores = ws
         .iter()
-        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| rn == 29 && st))
+        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| matches!(rn, 29 | 31) && st))
         .count();
     m.expect(stores == 1, || {
         format!("aarch64 keep: {stores} stores into the frame: {ws:08x?}")
@@ -7985,7 +7992,7 @@ fn a_floating_parameter_homes_from_its_own_bank() {
     let ws = a64(WIDE, "wide");
     let home = ws
         .iter()
-        .position(|&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| rn == 29 && st));
+        .position(|&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| matches!(rn, 29 | 31) && st));
     m.expect(
         match home {
             Some(h) => {
@@ -8030,7 +8037,7 @@ fn a_local_access_folds_only_where_the_slot_form_says_the_same_thing() {
     let ws = a64(NARROW, "narrow");
     let stores = ws
         .iter()
-        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| rn == 29 && st))
+        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| matches!(rn, 29 | 31) && st))
         .count();
     m.expect(stores == 2, || {
         format!("aarch64 narrow: {stores} stores into the frame: {ws:08x?}")
@@ -8047,8 +8054,8 @@ fn a_local_access_folds_only_where_the_slot_form_says_the_same_thing() {
 
     let ws = a64(VOL, "vol");
     let (stores, loads) = ws.iter().fold((0, 0), |(s, l), &w| match a64_mem_imm(w) {
-        Some((29, true, _)) => (s + 1, l),
-        Some((29, false, _)) => (s, l + 1),
+        Some((29 | 31, true, _)) => (s + 1, l),
+        Some((29 | 31, false, _)) => (s, l + 1),
         _ => (s, l),
     });
     m.expect((stores, loads) == (1, 2), || {
@@ -8072,10 +8079,12 @@ fn a_local_access_folds_only_where_the_slot_form_says_the_same_thing() {
         .iter()
         .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, _, _)| rn == 31))
         .count();
-    m.expect(
-        region == 2 && !ws.iter().any(|&w| a64_frame_address(w)),
-        || format!("aarch64 over: {region} accesses off sp: {ws:08x?}"),
-    );
+    let fp_addr = |w: u32| {
+        matches!(w & 0xFF80_0000, 0x9100_0000 | 0xD100_0000) && (w >> 5) & 31 == 29 && w & 31 != 31
+    };
+    m.expect(region == 2 && !ws.iter().any(|&w| fp_addr(w)), || {
+        format!("aarch64 over: {region} accesses off sp: {ws:08x?}")
+    });
     m.finish();
 }
 
@@ -9411,14 +9420,17 @@ fn call_results_land_in_their_destination() {
     // In place: the frame address set into x8 is the one passed to `use`.
     for name in ["init_fresh", "assign_local"] {
         let ws = a64(CALL_RESULTS, name);
-        let sub_fp = |rd: u32| {
+        let frame_off = |rd: u32| {
             ws.iter()
-                .find(|&&w| w & 0xFF80_03FF == 0xD100_03A0 | rd)
-                .map(|&w| (w >> 10) & 0xFFF)
+                .find(|&&w| {
+                    w & 0xFF80_03FF == 0xD100_03A0 | rd || w & 0xFF80_03FF == 0x9100_03E0 | rd
+                })
+                .map(|&w| (w >> 22 & 1, (w >> 10) & 0xFFF))
         };
-        m.expect(sub_fp(8).is_some() && sub_fp(8) == sub_fp(0), || {
-            format!("aarch64 {name}: x8 is not the object passed on: {ws:08x?}")
-        });
+        m.expect(
+            frame_off(8).is_some() && frame_off(8) == frame_off(0),
+            || format!("aarch64 {name}: x8 is not the object passed on: {ws:08x?}"),
+        );
         let insns = x64(CALL_RESULTS, name);
         let rdi_lea: Vec<i64> = insns
             .iter()
@@ -13312,5 +13324,26 @@ op_end:
     assert!(
         insns.iter().filter(|i| jmp(i, false)).count() >= 3 && !insns.iter().any(|i| jmp(i, true)),
         "every computed goto should jump through memory, with no merge block left: {insns:x?}"
+    );
+}
+
+#[test]
+fn a64_frame_slots_take_sp_offsets() {
+    const SRC: &str = "
+void sink_ptr(long *p);
+long local_sp_slots(long x) {
+    long buf[4];
+    buf[0] = x;
+    buf[1] = x + 1;
+    sink_ptr(buf);
+    return buf[0] + buf[1];
+}
+";
+    let is_ldur_stur_fp =
+        |w: u32| matches!(w & 0xFFE0_0C00, 0xF840_0000 | 0xF800_0000) && ((w >> 5) & 31) == 29;
+    let loc = a64(SRC, "local_sp_slots");
+    assert!(
+        !loc.iter().any(|&w| is_ldur_stur_fp(w)),
+        "local_sp_slots should address static-SP slots off sp, not ldur/stur x29: {loc:08x?}"
     );
 }

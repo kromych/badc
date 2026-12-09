@@ -51,7 +51,7 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0xc0
                	ret
                	mov	x0, x20
-               	sub	x1, x29, #0x80
+               	add	x1, sp, #0x30
                	blr	x22
                	cbz	w0, <addr>
                	mov	x0, #0x3                // =3

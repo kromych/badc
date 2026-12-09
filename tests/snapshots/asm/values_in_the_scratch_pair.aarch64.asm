@@ -153,7 +153,7 @@ Disassembly of section .text:
                	mov	x22, x0
                	mov	x23, x2
                	mov	x3, #0x0                // =0
-               	sub	x0, x29, #0x80
+               	add	x0, sp, #0x20
                	lsl	x4, x3, #3
                	add	x2, x0, x4
                	add	x4, x1, x4
@@ -164,86 +164,86 @@ Disassembly of section .text:
                	b.lt	<addr>
                	mov	x20, #0x0               // =0
                	b	<addr>
-               	ldur	x0, [x29, #-0x58]
-               	ldur	x1, [x29, #-0x20]
+               	ldr	x0, [sp, #0x48]
+               	ldr	x1, [sp, #0x80]
                	add	x0, x0, x1
-               	stur	x0, [x29, #-0x60]
-               	ldur	x0, [x29, #-0x50]
-               	ldur	x1, [x29, #-0x18]
+               	str	x0, [sp, #0x40]
+               	ldr	x0, [sp, #0x50]
+               	ldr	x1, [sp, #0x88]
                	eor	x0, x0, x1
-               	stur	x0, [x29, #-0x58]
-               	ldur	x0, [x29, #-0x48]
-               	ldur	x1, [x29, #-0x10]
+               	str	x0, [sp, #0x48]
+               	ldr	x0, [sp, #0x58]
+               	ldr	x1, [sp, #0x90]
                	add	x0, x0, x1
-               	stur	x0, [x29, #-0x50]
-               	ldur	x0, [x29, #-0x40]
-               	ldur	x1, [x29, #-0x8]
+               	str	x0, [sp, #0x50]
+               	ldr	x0, [sp, #0x60]
+               	ldr	x1, [sp, #0x98]
                	eor	x0, x0, x1
-               	stur	x0, [x29, #-0x48]
-               	ldur	x0, [x29, #-0x38]
-               	ldur	x1, [x29, #-0x80]
+               	str	x0, [sp, #0x58]
+               	ldr	x0, [sp, #0x68]
+               	ldr	x1, [sp, #0x20]
                	add	x0, x0, x1
-               	stur	x0, [x29, #-0x40]
-               	ldur	x0, [x29, #-0x30]
-               	ldur	x1, [x29, #-0x78]
+               	str	x0, [sp, #0x60]
+               	ldr	x0, [sp, #0x70]
+               	ldr	x1, [sp, #0x28]
                	eor	x0, x0, x1
-               	stur	x0, [x29, #-0x38]
-               	ldur	x0, [x29, #-0x28]
-               	ldur	x1, [x29, #-0x70]
+               	str	x0, [sp, #0x68]
+               	ldr	x0, [sp, #0x78]
+               	ldr	x1, [sp, #0x30]
                	add	x0, x0, x1
-               	stur	x0, [x29, #-0x30]
-               	ldur	x0, [x29, #-0x20]
-               	ldur	x1, [x29, #-0x68]
+               	str	x0, [sp, #0x70]
+               	ldr	x0, [sp, #0x80]
+               	ldr	x1, [sp, #0x38]
                	eor	x0, x0, x1
-               	stur	x0, [x29, #-0x28]
-               	ldur	x0, [x29, #-0x18]
-               	ldur	x1, [x29, #-0x60]
+               	str	x0, [sp, #0x78]
+               	ldr	x0, [sp, #0x88]
+               	ldr	x1, [sp, #0x40]
                	add	x0, x0, x1
-               	stur	x0, [x29, #-0x20]
-               	ldur	x0, [x29, #-0x10]
-               	ldur	x1, [x29, #-0x58]
+               	str	x0, [sp, #0x80]
+               	ldr	x0, [sp, #0x90]
+               	ldr	x1, [sp, #0x48]
                	eor	x0, x0, x1
-               	stur	x0, [x29, #-0x18]
-               	ldur	x0, [x29, #-0x8]
-               	ldur	x1, [x29, #-0x50]
+               	str	x0, [sp, #0x88]
+               	ldr	x0, [sp, #0x98]
+               	ldr	x1, [sp, #0x50]
                	add	x0, x0, x1
-               	stur	x0, [x29, #-0x10]
-               	ldur	x0, [x29, #-0x48]
+               	str	x0, [sp, #0x90]
+               	ldr	x0, [sp, #0x58]
                	eor	x0, x21, x0
-               	stur	x0, [x29, #-0x8]
+               	str	x0, [sp, #0x98]
                	add	x20, x20, #0x1
                	cmp	x20, x23
                	b.ge	<addr>
-               	ldur	x0, [x29, #-0x80]
+               	ldr	x0, [sp, #0x20]
                	mov	x17, #0x7c15            // =31765
                	movk	x17, #0x7f4a, lsl #16
                	movk	x17, #0x79b9, lsl #32
                	movk	x17, #0x9e37, lsl #48
                	mul	x21, x0, x17
-               	ldur	x0, [x29, #-0x78]
-               	ldur	x1, [x29, #-0x70]
-               	ldur	x2, [x29, #-0x68]
+               	ldr	x0, [sp, #0x28]
+               	ldr	x1, [sp, #0x30]
+               	ldr	x2, [sp, #0x38]
                	and	x2, x2, #0x3f
                	lsr	x1, x1, x2
                	add	x0, x0, x1
-               	stur	x0, [x29, #-0x80]
-               	ldur	x0, [x29, #-0x70]
-               	ldur	x1, [x29, #-0x60]
+               	str	x0, [sp, #0x20]
+               	ldr	x0, [sp, #0x30]
+               	ldr	x1, [sp, #0x40]
                	orr	x1, x1, #0x1
                	udiv	x1, x21, x1
                	eor	x0, x0, x1
-               	stur	x0, [x29, #-0x78]
-               	ldur	x0, [x29, #-0x68]
-               	ldur	x1, [x29, #-0x58]
-               	ldur	x2, [x29, #-0x50]
+               	str	x0, [sp, #0x28]
+               	ldr	x0, [sp, #0x38]
+               	ldr	x1, [sp, #0x48]
+               	ldr	x2, [sp, #0x50]
                	cmp	x1, x2
                	b.hs	<addr>
-               	ldur	x1, [x29, #-0x48]
+               	ldr	x1, [sp, #0x58]
                	add	x0, x0, x1
-               	stur	x0, [x29, #-0x70]
+               	str	x0, [sp, #0x30]
                	and	x0, x20, #0x7
-               	ldur	x1, [x29, #-0x38]
-               	ldur	x2, [x29, #-0x30]
+               	ldr	x1, [sp, #0x68]
+               	ldr	x2, [sp, #0x70]
                	add	x1, x1, x2
                	str	x1, [x22, x0, lsl #3]
                	and	x1, x20, #0x3
@@ -253,37 +253,37 @@ Disassembly of section .text:
                	b.lt	<addr>
                	cmp	w1, #0x2
                	b.eq	<addr>
-               	ldur	x0, [x29, #-0x60]
+               	ldr	x0, [sp, #0x40]
                	orr	x0, x0, #0x1
-               	ldur	x1, [x29, #-0x28]
+               	ldr	x1, [sp, #0x78]
                	mul	x0, x0, x1
-               	stur	x0, [x29, #-0x68]
+               	str	x0, [sp, #0x38]
                	and	x0, x20, #0xf
                	cbnz	w0, <addr>
-               	ldur	x0, [x29, #-0x80]
-               	ldur	x1, [x29, #-0x78]
+               	ldr	x0, [sp, #0x20]
+               	ldr	x1, [sp, #0x28]
                	bl	<addr>
                	eor	x21, x21, x0
                	b	<addr>
-               	ldur	x0, [x29, #-0x60]
-               	ldur	x1, [x29, #-0x28]
+               	ldr	x0, [sp, #0x40]
+               	ldr	x1, [sp, #0x78]
                	sub	x0, x0, x1
-               	stur	x0, [x29, #-0x68]
+               	str	x0, [sp, #0x38]
                	b	<addr>
-               	ldur	x0, [x29, #-0x60]
-               	ldur	x1, [x29, #-0x28]
+               	ldr	x0, [sp, #0x40]
+               	ldr	x1, [sp, #0x78]
                	add	x0, x0, x1, lsl #3
-               	stur	x0, [x29, #-0x68]
+               	str	x0, [sp, #0x38]
                	b	<addr>
-               	ldur	x0, [x29, #-0x60]
-               	ldur	x1, [x29, #-0x28]
+               	ldr	x0, [sp, #0x40]
+               	ldr	x1, [sp, #0x78]
                	eor	x0, x0, x1
-               	stur	x0, [x29, #-0x68]
+               	str	x0, [sp, #0x38]
                	b	<addr>
-               	ldur	x1, [x29, #-0x40]
+               	ldr	x1, [sp, #0x60]
                	b	<addr>
                	mov	x0, #0x0                // =0
-               	sub	x2, x29, #0x80
+               	add	x2, sp, #0x20
                	mov	x1, x0
                	add	x3, x2, x0, lsl #3
                	ldr	x3, [x3]
@@ -303,93 +303,93 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x150]
                	add	x29, sp, #0x150
                	mov	x20, #0x0               // =0
-               	stur	x20, [x29, #-0x80]
+               	str	x20, [sp, #0xd0]
                	mov	x0, #0x2c86             // =11398
                	movk	x0, #0x1ba3, lsl #16
                	movk	x0, #0x2dfe, lsl #32
                	movk	x0, #0x6e5c, lsl #48
-               	stur	x0, [x29, #-0x78]
+               	str	x0, [sp, #0xd8]
                	mov	x0, #0xcd4b             // =52555
                	movk	x0, #0xb525, lsl #16
                	movk	x0, #0xc928, lsl #32
                	movk	x0, #0xb75e, lsl #48
-               	stur	x0, [x29, #-0x70]
+               	str	x0, [sp, #0xe0]
                	mov	x0, #0x7dbc             // =32188
                	movk	x0, #0x517e, lsl #16
                	movk	x0, #0x7d6d, lsl #32
                	movk	x0, #0x8783, lsl #48
-               	stur	x0, [x29, #-0x68]
+               	str	x0, [sp, #0xe8]
                	mov	x0, #0x1e81             // =7809
                	movk	x0, #0xeb01, lsl #16
                	movk	x0, #0x1897, lsl #32
                	movk	x0, #0xd086, lsl #48
-               	stur	x0, [x29, #-0x60]
+               	str	x0, [sp, #0xf0]
                	mov	x0, #0xcef2             // =52978
                	movk	x0, #0x8759, lsl #16
                	movk	x0, #0xccdc, lsl #32
                	movk	x0, #0xa0aa, lsl #48
-               	stur	x0, [x29, #-0x58]
+               	str	x0, [sp, #0xf8]
                	mov	x0, #0x6fb7             // =28599
                	movk	x0, #0x20dc, lsl #16
                	movk	x0, #0x6807, lsl #32
                	movk	x0, #0xe9ad, lsl #48
-               	stur	x0, [x29, #-0x50]
+               	str	x0, [sp, #0x100]
                	mov	x0, #0x2028             // =8232
                	movk	x0, #0xbd35, lsl #16
                	movk	x0, #0x1c4b, lsl #32
                	movk	x0, #0xb9d2, lsl #48
-               	stur	x0, [x29, #-0x48]
+               	str	x0, [sp, #0x108]
                	mov	x0, #0xc0ed             // =49389
                	movk	x0, #0x56b7, lsl #16
                	movk	x0, #0xb776, lsl #32
                	movk	x0, #0x2d4, lsl #48
-               	stur	x0, [x29, #-0x40]
+               	str	x0, [sp, #0x110]
                	mov	x0, #0xf549             // =62793
                	movk	x0, #0x73c5, lsl #16
                	movk	x0, #0xf201, lsl #32
                	movk	x0, #0x34c1, lsl #48
-               	stur	x0, [x29, #-0x38]
+               	str	x0, [sp, #0x118]
                	mov	x0, #0x9de4             // =40420
                	movk	x0, #0xeb3, lsl #16
                	movk	x0, #0x99b9, lsl #32
                	movk	x0, #0x4155, lsl #48
-               	stur	x0, [x29, #-0x30]
+               	str	x0, [sp, #0x120]
                	mov	x0, #0x36d3             // =14035
                	movk	x0, #0xa6cb, lsl #16
                	movk	x0, #0x2856, lsl #32
                	movk	x0, #0xc6c7, lsl #48
-               	stur	x0, [x29, #-0x28]
+               	str	x0, [sp, #0x128]
                	mov	x0, #0xdf6e             // =57198
                	movk	x0, #0x41b8, lsl #16
                	movk	x0, #0xd00e, lsl #32
                	movk	x0, #0xd35a, lsl #48
-               	stur	x0, [x29, #-0x20]
+               	str	x0, [sp, #0x130]
                	mov	x0, #0x97b5             // =38837
                	movk	x0, #0xdf7c, lsl #16
                	movk	x0, #0x90df, lsl #32
                	movk	x0, #0x6710, lsl #48
-               	stur	x0, [x29, #-0x18]
+               	str	x0, [sp, #0x138]
                	mov	x0, #0x4050             // =16464
                	movk	x0, #0x7a6a, lsl #16
                	movk	x0, #0x3897, lsl #32
                	movk	x0, #0x73a4, lsl #48
-               	stur	x0, [x29, #-0x10]
+               	str	x0, [sp, #0x140]
                	mov	x0, #0xd93f             // =55615
                	movk	x0, #0x1281, lsl #16
                	movk	x0, #0xc735, lsl #32
                	movk	x0, #0xf915, lsl #48
-               	stur	x0, [x29, #-0x8]
-               	sub	x22, x29, #0x100
+               	str	x0, [sp, #0x148]
+               	add	x22, sp, #0x50
                	stp	xzr, xzr, [x22]
                	stp	xzr, xzr, [x22, #0x10]
                	stp	xzr, xzr, [x22, #0x20]
                	stp	xzr, xzr, [x22, #0x30]
-               	sub	x0, x29, #0xc0
+               	add	x0, sp, #0x90
                	stp	xzr, xzr, [x0]
                	stp	xzr, xzr, [x0, #0x10]
                	stp	xzr, xzr, [x0, #0x20]
                	stp	xzr, xzr, [x0, #0x30]
-               	sub	x0, x29, #0x130
+               	add	x0, sp, #0x20
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
@@ -398,48 +398,48 @@ Disassembly of section .text:
                	stp	x16, x17, [x0, #0x10]
                	ldp	x16, x17, [x1, #0x20]
                	stp	x16, x17, [x0, #0x20]
-               	sub	x21, x29, #0x130
+               	add	x21, sp, #0x20
                	ldr	x2, [x21, x20, lsl #3]
                	mov	x0, x22
-               	sub	x1, x29, #0x80
+               	add	x1, sp, #0xd0
                	bl	<addr>
                	mov	x23, x0
                	ldr	x2, [x21, x20, lsl #3]
-               	sub	x0, x29, #0xc0
-               	sub	x1, x29, #0x80
+               	add	x0, sp, #0x90
+               	add	x1, sp, #0xd0
                	bl	<addr>
                	cmp	x23, x0
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0x100]
-               	ldur	x1, [x29, #-0xc0]
+               	ldr	x0, [sp, #0x50]
+               	ldr	x1, [sp, #0x90]
                	cmp	x0, x1
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0xf8]
-               	ldur	x1, [x29, #-0xb8]
+               	ldr	x0, [sp, #0x58]
+               	ldr	x1, [sp, #0x98]
                	cmp	x0, x1
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0xf0]
-               	ldur	x1, [x29, #-0xb0]
+               	ldr	x0, [sp, #0x60]
+               	ldr	x1, [sp, #0xa0]
                	cmp	x0, x1
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0xe8]
-               	ldur	x1, [x29, #-0xa8]
+               	ldr	x0, [sp, #0x68]
+               	ldr	x1, [sp, #0xa8]
                	cmp	x0, x1
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0xe0]
-               	ldur	x1, [x29, #-0xa0]
+               	ldr	x0, [sp, #0x70]
+               	ldr	x1, [sp, #0xb0]
                	cmp	x0, x1
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0xd8]
-               	ldur	x1, [x29, #-0x98]
+               	ldr	x0, [sp, #0x78]
+               	ldr	x1, [sp, #0xb8]
                	cmp	x0, x1
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0xd0]
-               	ldur	x1, [x29, #-0x90]
+               	ldr	x0, [sp, #0x80]
+               	ldr	x1, [sp, #0xc0]
                	cmp	x0, x1
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0xc8]
-               	ldur	x1, [x29, #-0x88]
+               	ldr	x0, [sp, #0x88]
+               	ldr	x1, [sp, #0xc8]
                	cmp	x0, x1
                	b.ne	<addr>
                	add	x20, x20, #0x1

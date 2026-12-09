@@ -47,14 +47,14 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	bl	<addr>
-               	stur	xzr, [x29, #-0x8]
-               	sub	x0, x29, #0x8
+               	str	xzr, [sp, #0x28]
+               	add	x0, sp, #0x28
                	bl	<addr>
                	mov	x17, #0x1000            // =4096
                	movk	x17, #0x5f5e, lsl #16
                	cmp	x0, x17
                	cset	x20, gt
-               	ldur	x1, [x29, #-0x8]
+               	ldr	x1, [sp, #0x28]
                	cmp	x0, x1
                	cset	x21, eq
                	bl	<addr>

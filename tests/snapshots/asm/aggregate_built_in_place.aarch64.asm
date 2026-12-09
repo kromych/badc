@@ -19,14 +19,14 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x0, #0x7                // =7
                	mov	x1, #0x8                // =8
-               	sub	x2, x29, #0x10
-               	stur	x0, [x29, #-0x10]
-               	stur	x1, [x29, #-0x8]
+               	mov	x2, sp
+               	str	x0, [sp]
+               	str	x1, [sp, #0x8]
                	add	x0, x2, #0x8
                	adrp	x1, <page>
                	str	x0, [x1, #0x20]
                	ldr	x0, [x0]
-               	ldur	x1, [x29, #-0x10]
+               	ldr	x1, [sp]
                	add	x0, x0, x1
                	cmp	x0, #0xf
                	b.eq	<addr>

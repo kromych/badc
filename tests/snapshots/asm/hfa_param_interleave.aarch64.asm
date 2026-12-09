@@ -41,40 +41,40 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x40
-               	sub	x0, x29, #0x28
+               	add	x0, sp, #0x18
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	x16, [x1]
                	str	x16, [x0]
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x20
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	x16, [x1]
                	str	x16, [x0]
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x28
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	x16, [x1]
                	str	x16, [x0]
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x30
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	x16, [x1]
                	str	x16, [x0]
-               	sub	x0, x29, #0x8
+               	add	x0, sp, #0x38
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	w16, [x1]
                	str	w16, [x0]
                	fmov	s19, #9.50000000
-               	ldur	s0, [x29, #-0x28]
-               	ldur	s1, [x29, #-0x24]
-               	ldur	s2, [x29, #-0x20]
-               	ldur	s3, [x29, #-0x1c]
-               	ldur	s4, [x29, #-0x18]
-               	ldur	s5, [x29, #-0x14]
-               	ldur	s6, [x29, #-0x10]
-               	ldur	s7, [x29, #-0xc]
+               	ldr	s0, [sp, #0x18]
+               	ldr	s1, [sp, #0x1c]
+               	ldr	s2, [sp, #0x20]
+               	ldr	s3, [sp, #0x24]
+               	ldr	s4, [sp, #0x28]
+               	ldr	s5, [sp, #0x2c]
+               	ldr	s6, [sp, #0x30]
+               	ldr	s7, [sp, #0x34]
                	str	d19, [sp]
                	ldr	w0, [x0]
                	bl	<addr>
@@ -88,7 +88,7 @@ Disassembly of section .text:
                	ret
                	movi	d0, #0000000000000000
                	fmov	s1, #0.25000000
-               	sub	x0, x29, #0x8
+               	add	x0, sp, #0x38
                	str	d1, [sp]
                	fmov	d1, d0
                	fmov	d7, d0

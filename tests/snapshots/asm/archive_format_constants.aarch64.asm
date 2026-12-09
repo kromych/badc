@@ -17,7 +17,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x200
-               	sub	x1, x29, #0x200
+               	mov	x1, sp
                	stp	xzr, xzr, [x1]
                	stp	xzr, xzr, [x1, #0x10]
                	stp	xzr, xzr, [x1, #0x20]
@@ -70,7 +70,7 @@ Disassembly of section .text:
                	bl	<addr>
                	sxtw	x0, w0
                	cbnz	x0, <addr>
-               	ldurb	w0, [x29, #-0xf9]
+               	ldrb	w0, [sp, #0x107]
                	cmp	w0, #0x30
                	b.eq	<addr>
                	mov	x0, #0x1                // =1

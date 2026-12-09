@@ -18,16 +18,16 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x20
                	mov	x0, #-0x56              // =-86
-               	sturb	w0, [x29, #-0x20]
-               	sturh	w0, [x29, #-0x18]
-               	stur	w0, [x29, #-0x10]
+               	strb	w0, [sp]
+               	strh	w0, [sp, #0x8]
+               	str	w0, [sp, #0x10]
                	mov	x0, #0xffaa             // =65450
                	movk	x0, #0xffff, lsl #16
-               	stur	w0, [x29, #-0x8]
-               	ldursb	x1, [x29, #-0x20]
-               	ldursh	x0, [x29, #-0x18]
-               	ldursw	x3, [x29, #-0x10]
-               	ldur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x18]
+               	ldrsb	x1, [sp]
+               	ldrsh	x0, [sp, #0x8]
+               	ldrsw	x3, [sp, #0x10]
+               	ldr	w0, [sp, #0x18]
                	cmp	w0, w1
                	b.eq	<addr>
                	mov	x0, #0x1                // =1

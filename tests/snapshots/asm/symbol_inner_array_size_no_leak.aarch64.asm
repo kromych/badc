@@ -17,23 +17,23 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	sub	x1, x29, #0x10
+               	mov	x1, sp
                	mov	x0, #0x0                // =0
                	add	x2, x0, x0, lsl #1
                	strh	w2, [x1, x0, lsl #1]
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lt	<addr>
-               	ldursh	x0, [x29, #-0x2]
+               	ldrsh	x0, [sp, #0xe]
                	cmp	w0, #0x15
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldursh	x0, [x29, #-0x10]
+               	ldrsh	x0, [sp]
                	cbnz	w0, <addr>
-               	ldursh	x0, [x29, #-0x2]
+               	ldrsh	x0, [sp, #0xe]
                	cmp	w0, #0x15
                	b.eq	<addr>
                	mov	x0, #0x2                // =2

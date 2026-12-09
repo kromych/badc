@@ -17,12 +17,12 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x10
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	x16, [x1]
@@ -35,22 +35,22 @@ Disassembly of section .text:
                	ldr	q1, [x0]
                	fadd	v1.4s, v0.4s, v1.4s
                	fmov	d0, #8.00000000
-               	stur	d0, [x29, #-0x10]
-               	ldur	d2, [x29, #-0x10]
+               	str	d0, [sp, #0x10]
+               	ldr	d2, [sp, #0x10]
                	fcmp	d2, d0
                	mov	x1, #0x1                // =1
                	b.ne	<addr>
-               	ldur	d0, [x29, #-0x8]
+               	ldr	d0, [sp, #0x18]
                	fmov	d2, #2.00000000
                	fcmp	d0, d2
                	cset	x1, ne
                	fmov	s0, #8.00000000
-               	stur	s0, [x29, #-0x18]
-               	ldur	s2, [x29, #-0x18]
+               	str	s0, [sp, #0x8]
+               	ldr	s2, [sp, #0x8]
                	fcmp	s2, s0
                	mov	x0, #0x1                // =1
                	b.ne	<addr>
-               	ldur	s0, [x29, #-0x14]
+               	ldr	s0, [sp, #0xc]
                	fmov	s2, #2.00000000
                	fcmp	s0, s2
                	cset	x2, ne

@@ -18,17 +18,17 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #0xffffffff         // =4294967295
-               	stur	w0, [x29, #-0x10]
+               	str	w0, [sp]
                	mov	x0, #-0x2               // =-2
-               	stur	w0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x10]
-               	ldursw	x1, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldr	w0, [sp]
+               	ldrsw	x1, [sp, #0x8]
                	cmp	w0, w1
                	cset	x0, hs
                	cmp	w0, #0x1
                	b.ne	<addr>
-               	ldur	w0, [x29, #-0x10]
-               	ldursw	x1, [x29, #-0x8]
+               	ldr	w0, [sp]
+               	ldrsw	x1, [sp, #0x8]
                	udiv	w17, w0, w1
                	msub	w0, w17, w1, w0
                	cmp	w0, #0x1

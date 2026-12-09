@@ -969,13 +969,15 @@ impl FrameLoc {
         }
     }
 
-    /// The form whose base costs the fewest instructions ([`base_len`]), fp on a tie.
+    /// The form whose base costs the fewest instructions ([`base_len`]),
+    /// preferring non-negative offsets (scaled unsigned `ldr` / `str` off `sp`
+    /// over negative unscaled `ldur` / `stur` off `x29`) on a tie.
     fn pick(self, fits: impl Fn(i64) -> bool) -> (Reg, i64) {
         let (fp, sp) = (self.fp.map(|d| (Reg(29), d)), self.sp.map(|d| (Reg(31), d)));
-        [fp, self.base, sp]
+        [self.base, fp, sp]
             .into_iter()
             .flatten()
-            .min_by_key(|&(_, disp)| base_len(disp, &fits))
+            .min_by_key(|&(_, disp)| (base_len(disp, &fits), disp < 0))
             .expect("a frame location has an address")
     }
 }

@@ -160,16 +160,16 @@ Disassembly of section .text:
                	bl	<addr>
                	ldur	q1, [sp, #0x68]
                	ldur	q2, [sp, #0x58]
-               	stur	wzr, [x29, #-0x10]
+               	str	wzr, [sp, #0xa0]
                	b	<addr>
-               	ldursw	x0, [x29, #-0x10]
-               	ldursw	x1, [x29, #-0x10]
+               	ldrsw	x0, [sp, #0xa0]
+               	ldrsw	x1, [sp, #0xa0]
                	ldrb	w1, [x24, x1]
                	strb	w1, [x22, x0]
-               	ldursw	x0, [x29, #-0x10]
+               	ldrsw	x0, [sp, #0xa0]
                	add	x0, x0, #0x1
-               	stur	w0, [x29, #-0x10]
-               	ldursw	x0, [x29, #-0x10]
+               	str	w0, [sp, #0xa0]
+               	ldrsw	x0, [sp, #0xa0]
                	cmp	w0, w20
                	b.lt	<addr>
                	adrp	x21, <page>
@@ -238,16 +238,16 @@ Disassembly of section .text:
                	bl	<addr>
                	ldur	q1, [sp, #0x68]
                	ldur	q2, [sp, #0x58]
-               	stur	wzr, [x29, #-0x8]
+               	str	wzr, [sp, #0xa8]
                	b	<addr>
-               	ldursw	x0, [x29, #-0x8]
-               	ldursw	x1, [x29, #-0x8]
+               	ldrsw	x0, [sp, #0xa8]
+               	ldrsw	x1, [sp, #0xa8]
                	ldrb	w1, [x25, x1]
                	strb	w1, [x23, x0]
-               	ldursw	x0, [x29, #-0x8]
+               	ldrsw	x0, [sp, #0xa8]
                	add	x0, x0, #0x1
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x0, [x29, #-0x8]
+               	str	w0, [sp, #0xa8]
+               	ldrsw	x0, [sp, #0xa8]
                	cmp	w0, w20
                	b.lt	<addr>
                	adrp	x0, <page>
@@ -363,16 +363,16 @@ Disassembly of section .text:
                	bl	<addr>
                	ldur	q2, [sp, #0x68]
                	ldur	q3, [sp, #0x58]
-               	stur	wzr, [x29, #-0x28]
+               	str	wzr, [sp, #0x88]
                	b	<addr>
-               	ldursw	x0, [x29, #-0x28]
-               	ldursw	x1, [x29, #-0x28]
+               	ldrsw	x0, [sp, #0x88]
+               	ldrsw	x1, [sp, #0x88]
                	ldrb	w1, [x22, x1]
                	strb	w1, [x21, x0]
-               	ldursw	x0, [x29, #-0x28]
+               	ldrsw	x0, [sp, #0x88]
                	add	x0, x0, #0x1
-               	stur	w0, [x29, #-0x28]
-               	ldursw	x0, [x29, #-0x28]
+               	str	w0, [sp, #0x88]
+               	ldrsw	x0, [sp, #0x88]
                	cmp	w0, w20
                	b.lt	<addr>
                	adrp	x0, <page>
@@ -545,16 +545,16 @@ Disassembly of section .text:
                	ldur	q2, [sp, #0x58]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	wzr, [x29, #-0x20]
+               	str	wzr, [sp, #0x90]
                	b	<addr>
-               	ldursw	x1, [x29, #-0x20]
-               	ldursw	x2, [x29, #-0x20]
+               	ldrsw	x1, [sp, #0x90]
+               	ldrsw	x2, [sp, #0x90]
                	ldrb	w2, [x23, x2]
                	strb	w2, [x0, x1]
-               	ldursw	x1, [x29, #-0x20]
+               	ldrsw	x1, [sp, #0x90]
                	add	x1, x1, #0x1
-               	stur	w1, [x29, #-0x20]
-               	ldursw	x1, [x29, #-0x20]
+               	str	w1, [sp, #0x90]
+               	ldrsw	x1, [sp, #0x90]
                	cmp	w1, w20
                	b.lt	<addr>
                	adrp	x21, <page>
@@ -626,16 +626,16 @@ Disassembly of section .text:
                	ldur	q2, [sp, #0x58]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	wzr, [x29, #-0x18]
+               	str	wzr, [sp, #0x98]
                	b	<addr>
-               	ldursw	x1, [x29, #-0x18]
-               	ldursw	x2, [x29, #-0x18]
+               	ldrsw	x1, [sp, #0x98]
+               	ldrsw	x2, [sp, #0x98]
                	ldrb	w2, [x0, x2]
                	strb	w2, [x24, x1]
-               	ldursw	x1, [x29, #-0x18]
+               	ldrsw	x1, [sp, #0x98]
                	add	x1, x1, #0x1
-               	stur	w1, [x29, #-0x18]
-               	ldursw	x1, [x29, #-0x18]
+               	str	w1, [sp, #0x98]
+               	ldrsw	x1, [sp, #0x98]
                	cmp	w1, w20
                	b.lt	<addr>
                	adrp	x0, <page>

@@ -114,7 +114,7 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x8]
+               	str	x0, [sp, #0x28]
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
@@ -260,7 +260,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0x30]
                	ldp	x20, x21, [sp], #0x40
                	ret
-               	ldur	x2, [x29, #-0x8]
+               	ldr	x2, [sp, #0x28]
                	mov	x0, x20
                	mov	x1, x21
                	blr	x2

@@ -154,7 +154,7 @@ Disassembly of section .text:
                	str	x20, [sp]
                	mov	x20, x0
                	mov	x1, #0x0                // =0
-               	sub	x2, x29, #0x130
+               	add	x2, sp, #0x20
                	add	x3, x2, x1
                	and	x4, x1, #0x7
                	strb	w4, [x3]
@@ -166,7 +166,7 @@ Disassembly of section .text:
                	mov	x29, xzr
                	ldr	x29, [sp, #0x10]
                	bl	<addr>
-               	ldurb	w0, [x29, #-0x5]
+               	ldrb	w0, [sp, #0x14b]
                	ldrb	w1, [sp, #0x21]
                	add	x0, x0, x1
                	add	x0, x0, x20

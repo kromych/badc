@@ -37,14 +37,14 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldr	x16, [x1]
                	str	x16, [x0]
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x8
                	str	xzr, [x0]
-               	sub	x1, x29, #0x10
+               	add	x1, sp, #0x10
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
                	ldp	x16, x17, [x2]
@@ -66,7 +66,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	bl	<addr>
                	cmp	x0, #0x3
                	b.eq	<addr>
@@ -74,7 +74,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x10
                	bl	<addr>
                	cmp	x0, #0x9
                	b.eq	<addr>
@@ -82,7 +82,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x18]
+               	ldr	x0, [sp, #0x8]
                	cmp	x0, #0x3
                	b.eq	<addr>
                	mov	x0, #0x5                // =5

@@ -62,8 +62,8 @@ Disassembly of section .text:
                	bl	<addr>
                	mov	x0, #0xa                // =10
                	fmov	s0, #1.00000000
-               	stur	s0, [x29, #-0x8]
-               	ldur	w1, [x29, #-0x8]
+               	str	s0, [sp, #0x8]
+               	ldr	w1, [sp, #0x8]
                	eor	x2, x1, #0x3f800000
                	cbz	w2, <addr>
                	adrp	x0, <page>

@@ -57,7 +57,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x40
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x40
+               	mov	x0, sp
                	and	x0, x0, #0x7
                	cbz	w0, <addr>
                	mov	x0, #0x6                // =6
@@ -66,8 +66,8 @@ Disassembly of section .text:
                	ret
                	mov	x6, #0x7                // =7
                	mov	x0, #0x0                // =0
-               	stur	x6, [x29, #-0x40]
-               	stur	x0, [x29, #-0x38]
+               	str	x6, [sp]
+               	str	x0, [sp, #0x8]
                	ldr	x1, [x1]
                	cmp	w1, #0x1
                	b.ne	<addr>

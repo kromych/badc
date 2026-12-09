@@ -207,12 +207,12 @@ Disassembly of section .text:
                	mov	x25, x4
                	mov	x24, x3
                	mov	x23, x2
-               	stur	x0, [x29, #-0x70]
+               	str	x0, [sp, #0x50]
                	mov	x20, #0x0               // =0
                	lsl	x27, x6, #1
                	mul	x28, x22, x23
                	mov	x21, x20
-               	ldur	x0, [x29, #-0x70]
+               	ldr	x0, [sp, #0x50]
                	and	x1, x20, #0x1
                	add	x0, x0, x1, lsl #3
                	ldr	x6, [x0]
@@ -484,13 +484,13 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x30
-               	sub	x8, x29, #0x30
-               	stur	x0, [x29, #-0x30]
-               	stur	x1, [x29, #-0x28]
-               	stur	x2, [x29, #-0x20]
-               	stur	x3, [x29, #-0x18]
-               	stur	x4, [x29, #-0x10]
-               	stur	x5, [x29, #-0x8]
+               	mov	x8, sp
+               	str	x0, [sp]
+               	str	x1, [sp, #0x8]
+               	str	x2, [sp, #0x10]
+               	str	x3, [sp, #0x18]
+               	str	x4, [sp, #0x20]
+               	str	x5, [sp, #0x28]
                	sxtw	x0, w6
                	mov	x17, #0xaaab            // =43691
                	movk	x17, #0x2aaa, lsl #16

@@ -5,6 +5,8 @@ pub mod body;
 pub mod builtins;
 pub mod comptime_val;
 pub mod eval;
+mod reify;
+mod type_info;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -132,34 +134,6 @@ pub struct ContainerData {
 }
 
 /// Cached `std.builtin.Type` layout built once on demand by `@typeInfo`.
-#[derive(Debug, Clone)]
-pub struct BuiltinTypeInfoTypes {
-    pub type_union: TypeId,
-    pub type_id_enum: TypeId,
-    pub signedness_enum: TypeId,
-    pub ptr_size_enum: TypeId,
-    pub container_layout_enum: TypeId,
-    pub callconv_enum: TypeId,
-    pub int_struct: TypeId,
-    pub float_struct: TypeId,
-    pub ptr_struct: TypeId,
-    pub array_struct: TypeId,
-    pub vec_struct: TypeId,
-    pub opt_struct: TypeId,
-    pub err_union_struct: TypeId,
-    pub error_struct: TypeId,
-    pub decl_struct: TypeId,
-    pub struct_field_struct: TypeId,
-    pub struct_struct: TypeId,
-    pub enum_field_struct: TypeId,
-    pub enum_struct: TypeId,
-    pub union_field_struct: TypeId,
-    pub union_struct: TypeId,
-    pub fn_param_struct: TypeId,
-    pub fn_struct: TypeId,
-    pub opaque_struct: TypeId,
-}
-
 pub type ContainerMemoKey = (
     FileId,
     ContainerId,
@@ -203,7 +177,8 @@ pub struct Sema {
     /// The labeled switches under comptime evaluation, innermost last, with
     /// their operand types: the result type of a `continue` operand.
     pub comptime_switches: Vec<(String, TypeId)>,
-    pub type_info_types: Option<BuiltinTypeInfoTypes>,
+    /// `std.lang.Type`, once `@typeInfo` has looked it up.
+    pub type_info_ty: Option<TypeId>,
     pub next_label_id: u32,
 }
 
@@ -256,7 +231,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         eval_quota: 500_000,
         call_stack: Vec::new(),
         comptime_switches: Vec::new(),
-        type_info_types: None,
+        type_info_ty: None,
         next_label_id: 1,
     };
 
@@ -1082,14 +1057,9 @@ impl Sema {
     ) -> CallConvKind {
         if let Some(e) = cc_expr
             && let Some(cv) = self.eval_comptime_expr(file, cid, env, e, None)
-            && let ComptimeVal::EnumLiteral(s) = cv.val
+            && let Some(name) = self.tag_name(&cv)
         {
-            return match s.as_str() {
-                "c" | "C" => CallConvKind::C,
-                "inline" | "Inline" => CallConvKind::Inline,
-                "naked" | "Naked" => CallConvKind::Naked,
-                _ => CallConvKind::Auto,
-            };
+            return reify::callconv_kind(&name);
         }
         if matches!(linkage, LinkageKind::Extern | LinkageKind::Export) {
             CallConvKind::C

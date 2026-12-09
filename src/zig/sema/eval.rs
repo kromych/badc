@@ -2084,43 +2084,6 @@ impl Sema {
                         None => EvalFlow::Err,
                     };
                 }
-                // Special comptime method `defaultValue()` on `std.builtin.Type.StructField` or `sentinel()` on Pointer/Array.
-                if name == "defaultValue"
-                    && let ComptimeVal::Struct(ref fs) = base_val.val
-                {
-                    let fty = fs.get(1).and_then(|v| v.as_type()).unwrap_or(TypeId::VOID);
-                    let opt_ty = self.types.intern_optional(fty);
-                    if let Some(ComptimeVal::Optional(Some(p))) = fs.get(2)
-                        && let Some(dv) = self.read_comptime_ptr(p, fty)
-                    {
-                        return EvalFlow::Value(TypedComptime::new(
-                            opt_ty,
-                            ComptimeVal::Optional(Some(Box::new(dv))),
-                        ));
-                    }
-                    return EvalFlow::Value(TypedComptime::new(
-                        opt_ty,
-                        ComptimeVal::Optional(None),
-                    ));
-                }
-                if name == "sentinel"
-                    && let ComptimeVal::Struct(ref fs) = base_val.val
-                {
-                    let child = fs.iter().find_map(|v| v.as_type()).unwrap_or(TypeId::U8);
-                    let opt_ty = self.types.intern_optional(child);
-                    if let Some(ComptimeVal::Optional(Some(p))) = fs.last()
-                        && let Some(sv) = self.read_comptime_ptr(p, child)
-                    {
-                        return EvalFlow::Value(TypedComptime::new(
-                            opt_ty,
-                            ComptimeVal::Optional(Some(Box::new(sv))),
-                        ));
-                    }
-                    return EvalFlow::Value(TypedComptime::new(
-                        opt_ty,
-                        ComptimeVal::Optional(None),
-                    ));
-                }
             }
         }
 

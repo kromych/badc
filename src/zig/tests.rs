@@ -223,8 +223,8 @@ const S = struct {
 
 fn sumFields(s: anytype) u32 {
     var total: u32 = 0;
-    inline for (@typeInfo(@TypeOf(s)).@"struct".fields) |f| {
-        total += @field(s, f.name);
+    inline for (@typeInfo(@TypeOf(s)).@"struct".field_names) |name| {
+        total += @field(s, name);
     }
     return total;
 }
@@ -987,6 +987,41 @@ pub fn main() u8 {
 }
 
 #[test]
+fn type_builtins_construct_the_types_their_arguments_name() {
+    run_zig_opt_verified(
+        r#"
+const E = @Enum(u8, .exhaustive, &.{ "x", "y" }, &.{ 4, 9 });
+const N = @Enum(u4, .nonexhaustive, &.{"z"}, &.{1});
+const U = @Union(.auto, E, &.{ "x", "y" }, &.{ u32, void }, &.{ .{}, .{} });
+const P = @Pointer(.many, .{ .@"const" = true }, u16, null);
+const F = @Fn(&.{ u8, u8 }, &.{ .{}, .{} }, u8, .{});
+fn add(a: u8, b: u8) u8 {
+    return a + b;
+}
+comptime {
+    if (@Int(.unsigned, 8) != u8) @compileError("unsigned");
+    if (@Int(.signed, 3) != i3) @compileError("signed");
+    if (P != [*]const u16) @compileError("pointer");
+    if (F != fn (u8, u8) u8) @compileError("fn");
+    if (@EnumLiteral() != @TypeOf(.foo)) @compileError("enum literal");
+}
+pub fn main() u8 {
+    const f: *const F = &add;
+    var u: U = .{ .x = 30 };
+    _ = &u;
+    const n: N = @enumFromInt(5);
+    const payload: u8 = switch (u) {
+        .x => |v| @intCast(v),
+        .y => 0,
+    };
+    return @intFromEnum(E.y) + @intFromEnum(n) + payload + f(1, 2);
+}
+"#,
+        47,
+    );
+}
+
+#[test]
 fn union_fields_take_explicit_tag_values() {
     run_zig_opt_verified(
         r#"
@@ -1084,6 +1119,53 @@ pub fn main() u8 {
 }
 "#,
         42,
+    );
+}
+
+#[test]
+fn std_meta_reads_fields_tags_and_declarations() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const S = struct { a: u8 = 3, b: u16, pub const k = 1; pub fn m() void {} };
+const E = enum(u8) { x = 4, y = 9 };
+pub fn main() u8 {
+    const fe = std.meta.FieldEnum(S);
+    const de = std.meta.DeclEnum(S);
+    const fi = comptime std.meta.fieldInfo(S, .b);
+    const ei = comptime std.meta.fieldInfo(E, .y);
+    const t = comptime std.meta.tags(E);
+    var r: u8 = 0;
+    if (@typeInfo(fe).@"enum".field_names.len == 2) r += 1;
+    if (@intFromEnum(de.m) == 1) r += 2;
+    if (@bitSizeOf(fi.type) == 16) r += 4;
+    if (ei.value == 9) r += 8;
+    if (t[0] == .x) r += 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn reified_structs_take_arguments_of_their_declared_types() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    comptime {
+        var names: []const []const u8 = &.{};
+        var it = std.mem.tokenizeScalar(u8, "f1\nf2\nf3", '\n');
+        while (it.next()) |name| names = names ++ @as([]const []const u8, &.{name});
+        const T = @Struct(.auto, null, names, &@splat(usize), &@splat(.{}));
+        const got = @typeInfo(T).@"struct".field_names;
+        if (got.len != 3 or !std.mem.eql(u8, got[1], "f2")) @compileError("fields");
+    }
+    return 0;
+}
+"#,
+        0,
     );
 }
 

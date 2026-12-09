@@ -160,13 +160,153 @@ pub const BUNDLED_STD_SOURCE: &str = r#"
 const _builtin = @import("builtin");
 
 pub const builtin = struct {
-    pub const Type = @TypeOf(@typeInfo(void));
+    pub const Type = union(enum) {
+        type,
+        void,
+        bool,
+        noreturn,
+        int: Int,
+        float: Float,
+        pointer: Pointer,
+        array: Array,
+        @"struct": Struct,
+        comptime_float,
+        comptime_int,
+        undefined,
+        null,
+        optional: Optional,
+        error_union: ErrorUnion,
+        error_set: ErrorSet,
+        @"enum": Enum,
+        @"union": Union,
+        @"fn": Fn,
+        @"opaque": Opaque,
+        frame: Frame,
+        @"anyframe": AnyFrame,
+        vector: Vector,
+        enum_literal,
+
+        pub const Int = struct { signedness: Signedness, bits: u16 };
+        pub const Float = struct { bits: u16 };
+        pub const Pointer = struct {
+            size: Size,
+            attrs: Attributes,
+            child: type,
+            sentinel_ptr: ?*const anyopaque,
+
+            pub inline fn sentinel(comptime ptr: Pointer) ?ptr.child {
+                const sp: *const ptr.child = @ptrCast(@alignCast(ptr.sentinel_ptr orelse return null));
+                return sp.*;
+            }
+
+            pub const Size = enum(u2) { one, many, slice, c };
+            pub const Attributes = struct {
+                @"const": bool = false,
+                @"volatile": bool = false,
+                @"allowzero": bool = false,
+                @"addrspace": ?AddressSpace = null,
+                @"align": ?usize = null,
+            };
+        };
+        pub const Array = struct {
+            len: comptime_int,
+            child: type,
+            sentinel_ptr: ?*const anyopaque,
+
+            pub inline fn sentinel(comptime arr: Array) ?arr.child {
+                const sp: *const arr.child = @ptrCast(@alignCast(arr.sentinel_ptr orelse return null));
+                return sp.*;
+            }
+        };
+        pub const ContainerLayout = enum(u2) { auto, @"extern", @"packed" };
+        pub const Struct = struct {
+            is_tuple: bool,
+            layout: ContainerLayout,
+            backing_integer: ?type,
+            field_names: []const [:0]const u8,
+            field_types: []const type,
+            field_attrs: []const FieldAttributes,
+            decl_names: []const [:0]const u8,
+
+            pub const FieldAttributes = struct {
+                @"comptime": bool = false,
+                @"align": ?usize = null,
+                default_value_ptr: ?*const anyopaque = null,
+
+                pub inline fn defaultValue(comptime attrs: FieldAttributes, comptime FieldType: type) ?FieldType {
+                    const dp: *const FieldType = @ptrCast(@alignCast(attrs.default_value_ptr orelse return null));
+                    return dp.*;
+                }
+            };
+        };
+        pub const Optional = struct { child: type };
+        pub const ErrorUnion = struct { error_set: type, payload: type };
+        pub const ErrorSet = struct { error_names: ?[]const [:0]const u8 };
+        pub const Enum = struct {
+            tag_type: type,
+            mode: Mode,
+            field_names: []const [:0]const u8,
+            field_values: []const comptime_int,
+            decl_names: []const [:0]const u8,
+
+            pub const Mode = enum { exhaustive, nonexhaustive };
+        };
+        pub const Union = struct {
+            layout: ContainerLayout,
+            tag_type: ?type,
+            backing_integer: ?type,
+            field_names: []const [:0]const u8,
+            field_types: []const type,
+            field_attrs: []const FieldAttributes,
+            decl_names: []const [:0]const u8,
+
+            pub const FieldAttributes = struct { @"align": ?usize = null };
+        };
+        pub const Fn = struct {
+            attrs: Attributes,
+            is_generic: bool,
+            return_type: ?type,
+            param_types: []const ?type,
+            param_attrs: []const ParamAttributes,
+
+            pub const ParamAttributes = struct { @"noalias": bool = false };
+            pub const Attributes = struct {
+                @"callconv": CallingConvention = .auto,
+                varargs: bool = false,
+            };
+        };
+        pub const Opaque = struct { decl_names: []const [:0]const u8 };
+        pub const Frame = struct { function: *const anyopaque };
+        pub const AnyFrame = struct { child: ?type };
+        pub const Vector = struct { len: comptime_int, child: type };
+    };
     pub const TypeId = @typeInfo(Type).@"union".tag_type.?;
+    pub const AddressSpace = enum(u5) { generic, gs, fs, ss, _ };
     pub const Endian = _builtin.Endian;
     pub const OptimizeMode = _builtin.OptimizeMode;
     pub const CompilerBackend = _builtin.CompilerBackend;
-    pub const Signedness = enum { signed, unsigned };
-    pub const CallingConvention = enum { auto, c, @"inline", naked };
+    pub const Signedness = enum(u1) { signed, unsigned };
+    pub const CallingConvention = union(enum(u8)) {
+        auto,
+        @"async",
+        naked,
+        @"inline",
+        x86_64_sysv: CommonOptions,
+        x86_64_win: CommonOptions,
+        aarch64_aapcs: CommonOptions,
+        aarch64_aapcs_darwin: CommonOptions,
+        aarch64_aapcs_win: CommonOptions,
+
+        pub const c: CallingConvention = switch (_builtin.cpu.arch) {
+            .x86_64 => if (_builtin.os.tag == .windows) .{ .x86_64_win = .{} } else .{ .x86_64_sysv = .{} },
+            else => switch (_builtin.os.tag) {
+                .windows => .{ .aarch64_aapcs_win = .{} },
+                .macos => .{ .aarch64_aapcs_darwin = .{} },
+                else => .{ .aarch64_aapcs = .{} },
+            },
+        };
+        pub const CommonOptions = struct { incoming_stack_alignment: ?u64 = null };
+    };
     pub const SourceLocation = struct {
         module: [:0]const u8 = "root",
         file: [:0]const u8 = "",
@@ -1887,46 +2027,91 @@ pub const meta = struct {
         return @as(Tag(@TypeOf(u)), u);
     }
 
-    pub fn fields(comptime T: type) switch (@typeInfo(T)) {
-        .@"struct" => []const builtin.Type.StructField,
-        .@"union" => []const builtin.Type.UnionField,
-        .@"enum" => []const builtin.Type.EnumField,
-        else => @compileError("expected container type"),
+    pub const declarationInfo = @compileError("deprecated in favor of @hasDecl");
+    pub const fields = @compileError("deprecated in favor of @typeInfo");
+
+    pub fn fieldInfo(comptime T: type, comptime field: FieldEnum(T)) switch (@typeInfo(T)) {
+        .@"struct" => struct { name: [:0]const u8, type: type, attrs: builtin.Type.Struct.FieldAttributes },
+        .@"union" => struct { name: [:0]const u8, type: type, attrs: builtin.Type.Union.FieldAttributes },
+        .@"enum" => struct { name: [:0]const u8, value: comptime_int },
+        .error_set => struct { name: [:0]const u8 },
+        else => @compileError("expected struct, union, error set or enum type"),
     } {
+        const idx = @intFromEnum(field);
         return switch (@typeInfo(T)) {
-            .@"struct" => |s| s.fields,
-            .@"union" => |u| u.fields,
-            .@"enum" => |e| e.fields,
+            .@"struct" => |info| .{ .name = info.field_names[idx], .type = info.field_types[idx], .attrs = info.field_attrs[idx] },
+            .@"union" => |info| .{ .name = info.field_names[idx], .type = info.field_types[idx], .attrs = info.field_attrs[idx] },
+            .@"enum" => |info| .{ .name = info.field_names[idx], .value = info.field_values[idx] },
+            .error_set => |info| .{ .name = info.error_names.?[idx] },
             else => unreachable,
         };
     }
 
-    pub fn fieldTypes(comptime T: type) []const type {
-        const fs = fields(T);
-        comptime var out: [fs.len]type = undefined;
-        inline for (fs, 0..) |f, i| {
-            out[i] = f.type;
-        }
-        const final = out;
-        return &final;
+    pub fn tags(comptime T: type) *const [fieldNames(T).len]T {
+        return comptime blk: {
+            const names = fieldNames(T);
+            var res: [names.len]T = undefined;
+            for (names, 0..) |name, i| {
+                res[i] = @field(T, name);
+            }
+            const final = res;
+            break :blk &final;
+        };
     }
 
-    pub fn fieldNames(comptime T: type) []const []const u8 {
-        const fs = fields(T);
-        comptime var out: [fs.len][]const u8 = undefined;
-        inline for (fs, 0..) |f, i| {
-            out[i] = f.name;
-        }
-        const final = out;
-        return &final;
+    /// An exhaustive enum with one tag per field of `T`, valued by position.
+    pub fn FieldEnum(comptime T: type) type {
+        return IndexEnum(fieldNames(T));
+    }
+
+    /// An exhaustive enum with one tag per public declaration of `T`.
+    pub fn DeclEnum(comptime T: type) type {
+        return IndexEnum(declarations(T));
+    }
+
+    fn IndexEnum(comptime names: []const [:0]const u8) type {
+        comptime var bits: u16 = 0;
+        while ((@as(usize, 1) << bits) < names.len) bits += 1;
+        comptime var values: [names.len]comptime_int = undefined;
+        for (0..names.len) |i| values[i] = i;
+        const final = values;
+        return @Enum(@Int(.unsigned, bits), .exhaustive, names, &final);
+    }
+
+    pub fn fieldTypes(comptime T: type) []const type {
+        return switch (@typeInfo(T)) {
+            .@"struct" => |s| s.field_types,
+            .@"union" => |u| u.field_types,
+            else => @compileError("expected struct or union"),
+        };
+    }
+
+    pub fn fieldNames(comptime T: type) []const [:0]const u8 {
+        return switch (@typeInfo(T)) {
+            .@"struct" => |s| s.field_names,
+            .@"union" => |u| u.field_names,
+            .@"enum" => |e| e.field_names,
+            .error_set => |es| es.error_names.?,
+            else => @compileError("expected container or error set type"),
+        };
+    }
+
+    pub fn declarations(comptime T: type) []const [:0]const u8 {
+        return switch (@typeInfo(T)) {
+            .@"struct" => |s| s.decl_names,
+            .@"union" => |u| u.decl_names,
+            .@"enum" => |e| e.decl_names,
+            .@"opaque" => |o| o.decl_names,
+            else => @compileError("expected container type"),
+        };
     }
 
     pub fn eql(a: anytype, b: @TypeOf(a)) bool {
         const T = @TypeOf(a);
         switch (@typeInfo(T)) {
             .@"struct" => |info| {
-                inline for (info.fields) |f| {
-                    if (!eql(@field(a, f.name), @field(b, f.name))) return false;
+                inline for (info.field_names) |name| {
+                    if (!eql(@field(a, name), @field(b, name))) return false;
                 }
                 return true;
             },
@@ -1947,10 +2132,10 @@ pub const meta = struct {
                     const ta = activeTag(a);
                     const tb = activeTag(b);
                     if (ta != tb) return false;
-                    inline for (info.fields) |f| {
-                        if (ta == @field(Tag(T), f.name)) {
-                            if (f.type == void) return true;
-                            return eql(@field(a, f.name), @field(b, f.name));
+                    inline for (info.field_names, info.field_types) |name, FT| {
+                        if (ta == @field(Tag(T), name)) {
+                            if (FT == void) return true;
+                            return eql(@field(a, name), @field(b, name));
                         }
                     }
                     return true;
@@ -1962,8 +2147,8 @@ pub const meta = struct {
     }
 
     pub fn stringToEnum(comptime T: type, str: []const u8) ?T {
-        inline for (@typeInfo(T).@"enum".fields) |f| {
-            if (mem.eql(u8, str, f.name)) return @field(T, f.name);
+        inline for (@typeInfo(T).@"enum".field_names) |name| {
+            if (mem.eql(u8, str, name)) return @field(T, name);
         }
         return null;
     }
@@ -2120,7 +2305,7 @@ pub const fmt = struct {
         var pos: usize = 0;
         var fi: usize = 0;
         var arg_i: usize = 0;
-        const args_fields = @typeInfo(@TypeOf(args)).@"struct".fields;
+        const arg_names = @typeInfo(@TypeOf(args)).@"struct".field_names;
         while (fi < fmt_str.len) {
             if (fmt_str[fi] == '{' and fi + 1 < fmt_str.len and fmt_str[fi + 1] == '{') {
                 if (pos >= buf.len) return error.NoSpaceLeft;
@@ -2142,9 +2327,9 @@ pub const fmt = struct {
                 while (end < fmt_str.len and fmt_str[end] != '}') : (end += 1) {}
                 const spec = fmt_str[start..end];
                 fi = if (end < fmt_str.len) end + 1 else end;
-                inline for (args_fields, 0..) |f, idx| {
+                inline for (arg_names, 0..) |name, idx| {
                     if (idx == arg_i) {
-                        const val = @field(args, f.name);
+                        const val = @field(args, name);
                         pos += try formatOne(buf[pos..], spec, val);
                     }
                 }
@@ -2166,7 +2351,7 @@ pub const fmt = struct {
         return buf[0..s.len :0];
     }
 
-    pub fn comptimePrint(comptime fmt_str: []const u8, args: anytype) []const u8 {
+    pub inline fn comptimePrint(comptime fmt_str: []const u8, args: anytype) []const u8 {
         return comptime blk: {
             var buf: [4096]u8 = undefined;
             const s = bufPrint(&buf, fmt_str, args) catch @compileError("comptimePrint overflow");

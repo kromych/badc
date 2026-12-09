@@ -377,25 +377,7 @@ impl<'a> FnAnalyzer<'a> {
                     || args.iter().any(|&a| self.expr_references_runtime_local(a))
             }
             ExprKind::BuiltinCall { name, args } => {
-                if matches!(
-                    name.as_str(),
-                    "TypeOf"
-                        | "typeInfo"
-                        | "typeName"
-                        | "sizeOf"
-                        | "bitSizeOf"
-                        | "alignOf"
-                        | "offsetOf"
-                        | "bitOffsetOf"
-                        | "hasDecl"
-                        | "hasField"
-                        | "This"
-                        | "import"
-                        | "Vector"
-                        | "Struct"
-                        | "Tuple"
-                        | "Type"
-                ) {
+                if super::reify::is_reflection_builtin(name) {
                     false
                 } else {
                     args.iter().any(|&a| self.expr_references_runtime_local(a))
@@ -6117,11 +6099,22 @@ impl<'a> FnAnalyzer<'a> {
         let env = self.current_comptime_env();
         // Purely comptime builtins:
         match name {
-            "import" | "This" | "typeInfo" | "typeName" | "sizeOf" | "bitSizeOf" | "alignOf"
-            | "offsetOf" | "bitOffsetOf" | "hasDecl" | "hasField" | "Vector" | "Struct"
-            | "Tuple" | "Type" | "embedFile" | "compileError" | "compileLog"
-            | "setEvalBranchQuota" | "setRuntimeSafety" | "setFloatMode" | "branchHint"
-            | "prefetch" | "src" => {
+            _ if (name != "TypeOf" && super::reify::is_reflection_builtin(name))
+                || matches!(
+                    name,
+                    "embedFile"
+                        | "compileError"
+                        | "compileLog"
+                        | "setEvalBranchQuota"
+                        | "setRuntimeSafety"
+                        | "setFloatMode"
+                        | "branchHint"
+                        | "prefetch"
+                        | "src"
+                        | "disableInstrumentation"
+                        | "disableIntrinsics"
+                ) =>
+            {
                 let mut frame = super::eval::EvalFrame::new(&env);
                 if let Some(cv) = self.sema.eval_comptime_builtin(
                     EvalSite {

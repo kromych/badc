@@ -77,19 +77,41 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
     }) {
         return false;
     }
-    let mut block_of = block_index(func);
-    let mut readers = repair::Readers::of_function(func);
     let mut preds = predecessors(func).to_lists();
-    let mut succs = successor_lists(&preds);
-    let mut reach = Reach::new(func, &succs);
+    let has_candidate = func.blocks.iter().enumerate().any(|(b, blk)| {
+        let cond = match blk.terminator {
+            Terminator::Bz {
+                cond,
+                target,
+                fall_through,
+            }
+            | Terminator::Bnz {
+                cond,
+                target,
+                fall_through,
+            } if target != fall_through => cond,
+            _ => return false,
+        };
+        phi_condition(func, cond).is_some()
+            || preds[b].len() >= 2
+            || takes_constant(func, pending, b as BlockId, None)
+    });
+    if !has_candidate {
+        return false;
+    }
+    let mut block_of = block_index(func);
+    struct State {
+        readers: repair::Readers,
+        succs: Vec<Vec<BlockId>>,
+        reach: Reach,
+        // Blocks a retired line left unreachable: their edges are gone from
+        // the lists, as the prune that follows the pass removes the blocks.
+        dead: Vec<bool>,
+        // Blocks no root reaches that are not `dead`: a line retires with them.
+        cut: BTreeSet<BlockId>,
+    }
+    let mut state: Option<State> = None;
     let mut changed = false;
-    // Blocks a retired line left unreachable: their edges are gone from
-    // the lists, as the prune that follows the pass removes the blocks.
-    let mut dead = alloc::vec![false; func.blocks.len()];
-    // Blocks no root reaches that are not `dead`: a line retires with them.
-    let mut cut: BTreeSet<BlockId> = (0..func.blocks.len() as BlockId)
-        .filter(|&b| !reach.live[b as usize])
-        .collect();
     // The scan resumes at a rethread's block rather than restarting,
     // bounded by the block count.
     let mut rethreads = func.blocks.len();
@@ -100,7 +122,7 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
     let mut returns = func.blocks.len();
     let mut b = 0;
     'blocks: while b < func.blocks.len() {
-        if dead[b] {
+        if state.as_ref().is_some_and(|st| st.dead[b]) {
             b += 1;
             continue;
         }
@@ -120,14 +142,31 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
             b += 1;
             continue;
         }
-        let escaping = escaping_phis(func, pending, &block_of, &readers, &site);
+        let st = state.get_or_insert_with(|| {
+            let readers = repair::Readers::of_function(func);
+            let succs = successor_lists(&preds);
+            let reach = Reach::new(func, &succs);
+            let dead = alloc::vec![false; func.blocks.len()];
+            let cut: BTreeSet<BlockId> = (0..func.blocks.len() as BlockId)
+                .filter(|&b| !reach.live[b as usize])
+                .collect();
+            State {
+                readers,
+                succs,
+                reach,
+                dead,
+                cut,
+            }
+        });
+        let escaping = escaping_phis(func, pending, &block_of, &st.readers, &site);
         let contained = escaping.as_ref().is_some_and(BTreeSet::is_empty);
         let mut next = b + 1;
         for (p, succ) in decided {
             if contained {
-                if thread(func, pending, &block_of, &mut readers, &site, p, succ) {
-                    cut.extend(reach.moved((&preds, &succs), (p, site.head, succ)));
-                    move_edge(&mut preds, &mut succs, p, site.head, succ);
+                if thread(func, pending, &block_of, &mut st.readers, &site, p, succ) {
+                    st.cut
+                        .extend(st.reach.moved((&preds, &st.succs), (p, site.head, succ)));
+                    move_edge(&mut preds, &mut st.succs, p, site.head, succ);
                     changed = true;
                     if (p as usize) < next && returns > 0 {
                         returns -= 1;
@@ -136,35 +175,35 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
                 }
                 continue;
             }
-            let died = reach.moved((&preds, &succs), (p, site.head, succ));
+            let died = st.reach.moved((&preds, &st.succs), (p, site.head, succ));
             let dying = || -> Vec<BlockId> {
-                let mut all: Vec<BlockId> = cut.iter().chain(&died).copied().collect();
+                let mut all: Vec<BlockId> = st.cut.iter().chain(&died).copied().collect();
                 all.sort_unstable();
                 all
             };
             // The line dies with the edge: its phis' readers read the values
             // `p` fed them, and the scan goes on past it.
-            if !reach.live[site.head as usize]
+            if !st.reach.live[site.head as usize]
                 && let dying = dying()
                 && let Some(to) = dying_line(
                     func,
                     pending,
-                    (&block_of, &readers),
+                    (&block_of, &st.readers),
                     &site,
                     (p, succ),
-                    (&reach.live, &dying),
+                    (&st.reach.live, &dying),
                 )
-                && thread(func, pending, &block_of, &mut readers, &site, p, succ)
+                && thread(func, pending, &block_of, &mut st.readers, &site, p, succ)
             {
-                forward(func, &mut readers, &to);
-                move_edge(&mut preds, &mut succs, p, site.head, succ);
+                forward(func, &mut st.readers, &to);
+                move_edge(&mut preds, &mut st.succs, p, site.head, succ);
                 for d in dying {
-                    dead[d as usize] = true;
-                    for s in core::mem::take(&mut succs[d as usize]) {
+                    st.dead[d as usize] = true;
+                    for s in core::mem::take(&mut st.succs[d as usize]) {
                         preds[s as usize].retain(|&q| q != d);
                     }
                 }
-                cut.clear();
+                st.cut.clear();
                 changed = true;
                 b += 1;
                 continue 'blocks;
@@ -172,15 +211,15 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
             if let Some(phis) = &escaping
                 && let Some(homes) = rethread(
                     func,
-                    (&block_of, &mut readers, &mut *pending),
-                    (&mut preds, &mut succs),
-                    &mut reach,
+                    (&block_of, &mut st.readers, &mut *pending),
+                    (&mut preds, &mut st.succs),
+                    &mut st.reach,
                     &site,
                     (p, succ),
                     phis,
                 )
             {
-                cut.extend(died);
+                st.cut.extend(died);
                 rethreads -= 1;
                 if rethreads == 0 {
                     return true;
@@ -189,7 +228,7 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
                 changed = true;
                 continue 'blocks;
             }
-            reach.restore(&died);
+            st.reach.restore(&died);
         }
         b = next;
     }

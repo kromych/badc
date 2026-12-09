@@ -427,6 +427,37 @@ pub fn int_fits(v: i128, signed: bool, bits: u16) -> bool {
     }
 }
 
+/// The value of a type with one possible value, which every value of it is
+/// known to be: `void`, `u0`, a one-tag enum, and aggregates of such types.
+pub fn one_possible_value(types: &TypeTable, ty: TypeId) -> Option<ComptimeVal> {
+    match types.get(ty) {
+        TypeKind::Void => Some(ComptimeVal::Void),
+        TypeKind::Int { bits: 0, .. } => Some(ComptimeVal::Int(0)),
+        TypeKind::Enum(e) if !e.non_exhaustive && e.fields.len() == 1 => {
+            Some(ComptimeVal::Int(e.fields[0].value))
+        }
+        TypeKind::Array(a) => {
+            let elem = if a.len == 0 {
+                ComptimeVal::Void
+            } else {
+                one_possible_value(types, a.child)?
+            };
+            Some(ComptimeVal::Array(alloc::vec![elem; a.len as usize]))
+        }
+        TypeKind::Vector(v) => {
+            let elem = one_possible_value(types, v.child)?;
+            Some(ComptimeVal::Vector(alloc::vec![elem; v.len as usize]))
+        }
+        TypeKind::Struct(s) if s.fields.iter().all(|f| !f.is_comptime) => s
+            .fields
+            .iter()
+            .map(|f| one_possible_value(types, f.ty))
+            .collect::<Option<Vec<_>>>()
+            .map(ComptimeVal::Struct),
+        _ => None,
+    }
+}
+
 /// Mask or sign-extend an integer value to fit `(signed, bits)`.
 pub fn wrap_int(v: i128, signed: bool, bits: u16) -> i128 {
     if bits == 0 {

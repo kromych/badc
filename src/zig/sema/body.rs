@@ -240,6 +240,13 @@ impl<'a> FnAnalyzer<'a> {
         None
     }
 
+    /// A runtime local of type `ty` as the evaluator sees it: its value when the
+    /// type has only one.
+    fn runtime_value(&self, ty: TypeId) -> TypedComptime {
+        let v = one_possible_value(&self.sema.types, ty).unwrap_or(ComptimeVal::RuntimeValue);
+        TypedComptime::new(ty, v)
+    }
+
     fn current_comptime_env(&self) -> BTreeMap<String, TypedComptime> {
         let mut env = BTreeMap::new();
         for s in &self.scopes {
@@ -268,10 +275,7 @@ impl<'a> FnAnalyzer<'a> {
                         comptime_val: None,
                         ..
                     } => {
-                        env.insert(
-                            k.clone(),
-                            TypedComptime::new(*ty, ComptimeVal::RuntimeValue),
-                        );
+                        env.insert(k.clone(), self.runtime_value(*ty));
                     }
                 }
             }
@@ -307,10 +311,7 @@ impl<'a> FnAnalyzer<'a> {
                         comptime_val: None,
                         ..
                     } => {
-                        slots.insert(
-                            k.clone(),
-                            LocalSlot::Const(TypedComptime::new(*ty, ComptimeVal::RuntimeValue)),
-                        );
+                        slots.insert(k.clone(), LocalSlot::Const(self.runtime_value(*ty)));
                     }
                 }
             }

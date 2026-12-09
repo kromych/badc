@@ -1363,6 +1363,22 @@ pub fn main() u8 {
 }
 
 #[test]
+fn values_of_one_possible_value_types_are_comptime_known() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var v: @Vector(4, u0) = @splat(0);
+    var e: enum { only } = .only;
+    _ = .{ &v, &e };
+    comptime if (v[2] != 0 or e != .only) unreachable;
+    return 3;
+}
+"#,
+        3,
+    );
+}
+
+#[test]
 fn comptime_conditions_that_are_not_known_are_errors() {
     for src in [
         "var rt: u8 = 3;\ncomptime { if (rt == 3) @compileError(\"read\"); }\npub fn main() void {}",

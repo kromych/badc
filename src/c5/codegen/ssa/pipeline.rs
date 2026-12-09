@@ -891,7 +891,16 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::drop_redundant_extend::run_late",
         when: always,
-        run: |_, funcs| passes::drop_redundant_extend::run_late(funcs),
+        run: |_, funcs| {
+            for f in funcs.iter_mut() {
+                super::settled::unless_settled(
+                    f,
+                    "drop_redundant_extend_late",
+                    &[],
+                    passes::drop_redundant_extend::run_late_one,
+                );
+            }
+        },
     },
 ];
 

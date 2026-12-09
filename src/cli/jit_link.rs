@@ -11,9 +11,12 @@ use super::diag::{eprint_diagnostic, eprint_error};
 use super::inputs::{Inputs, StdinSource};
 use super::options::Mode;
 
-/// The entry of a Mach-O or PE image: the host loader does not run the
-/// arrays the badc link places, so the entry runs the `.init_array`,
-/// registers the `.fini_array` to run at exit, and calls `main`.
+/// The entry of a Mach-O or PE image. Its constructor, of an implementation
+/// priority, registers the `.fini_array` with `atexit` before any other
+/// constructor runs, so a handler a constructor or `main` installs runs
+/// before the destructors, as the C library orders them. dyld runs the
+/// `.init_array` when it loads a Mach-O image; the PE loader does not, so
+/// the entry runs it when that constructor has not run.
 const INIT_ENTRY_SRC: &str = "\
 typedef void (*__badc_fn)(void);\n\
 extern __badc_fn __init_array_start[];\n\
@@ -22,23 +25,24 @@ extern __badc_fn __fini_array_start[];\n\
 extern __badc_fn __fini_array_end[];\n\
 extern int atexit(void (*)(void));\n\
 extern int main(int argc, char **argv, char **envp);\n\
-static int __badc_fini_ran = 0;\n\
+static int __badc_init_ran = 0;\n\
 static void __badc_run_fini(void) {\n\
-    if (__badc_fini_ran) return;\n\
-    __badc_fini_ran = 1;\n\
     for (__badc_fn *p = __fini_array_end; p > __fini_array_start; ) {\n\
         --p;\n\
         if (*p) (*p)();\n\
     }\n\
 }\n\
-int __badc_jit_entry(int argc, char **argv, char **envp) {\n\
+__attribute__((constructor(100))) static void __badc_register_fini(void) {\n\
+    __badc_init_ran = 1;\n\
     atexit(__badc_run_fini);\n\
-    for (__badc_fn *p = __init_array_start; p < __init_array_end; ++p) {\n\
-        if (*p) (*p)();\n\
+}\n\
+int __badc_jit_entry(int argc, char **argv, char **envp) {\n\
+    if (!__badc_init_ran) {\n\
+        for (__badc_fn *p = __init_array_start; p < __init_array_end; ++p) {\n\
+            if (*p) (*p)();\n\
+        }\n\
     }\n\
-    int rc = main(argc, argv, envp);\n\
-    __badc_run_fini();\n\
-    return rc;\n\
+    return main(argc, argv, envp);\n\
 }\n";
 
 /// `program` as a position-independent relocatable object named `name`.

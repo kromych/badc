@@ -25778,3 +25778,53 @@ fn a_script_link_pulls_members_for_strong_and_command_line_references_only() {
         );
     }
 }
+
+/// A shared library's constructors run when the loader maps it, before
+/// `dlopen` returns: the ELF loader runs its `DT_INIT_ARRAY`, and dyld the
+/// functions a Mach-O image names in `__init_offsets`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_shared_library_runs_its_constructors_when_it_is_loaded() {
+    let dir = tempdir("shared-library-constructors");
+    write_source(
+        &dir,
+        "lib.c",
+        "static int value;\n\
+         __attribute__((constructor)) static void init(void) { value += 40; }\n\
+         __attribute__((constructor)) static void more(void) { value += 2; }\n\
+         int lib_value(void) { return value; }\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <dlfcn.h>\n\
+         int main(int argc, char **argv) {\n\
+         \x20   void *h = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;\n\
+         \x20   int (*f)(void) = h ? (int (*)(void))dlsym(h, \"lib_value\") : 0;\n\
+         \x20   return f ? f() : 1;\n\
+         }\n",
+    );
+    let lib = dir.join(if cfg!(target_os = "macos") {
+        "libctor.dylib"
+    } else {
+        "libctor.so"
+    });
+    run(
+        Command::new(badc())
+            .args(["-shared", "-fPIC", "lib.c", "-o"])
+            .arg(&lib)
+            .current_dir(&dir),
+        "link the library",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "-o", "main"])
+            .current_dir(&dir),
+        "link the program",
+    );
+    let out = Command::new(dir.join("main"))
+        .arg(&lib)
+        .output()
+        .expect("run the program");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+}

@@ -63,6 +63,8 @@ const PAGE_SIZE: u64 = crate::c5::layout::MACHO_PAGE_SIZE as u64;
 const PAGEZERO_VMSIZE: u64 = 0x1_0000_0000;
 
 const MIN_MACOS: u32 = 11 << 16;
+/// The first release whose dyld reads `S_INIT_FUNC_OFFSETS`.
+const MIN_MACOS_INIT_OFFSETS: u32 = 12 << 16;
 /// The SDK an image claims when the link declares none: libSystem gives
 /// an image the behaviors of the SDK it was built against (the allocator
 /// among them), and this is the current one.
@@ -143,6 +145,8 @@ const SG_READ_ONLY: u32 = 0x10;
 const S_ATTR_DEBUG: u32 = 0x0200_0000;
 /// ld64's `__eh_frame` type: `S_COALESCED` and three attributes.
 const S_EH_FRAME_FLAGS: u32 = 0x6800_000B;
+/// `S_INIT_FUNC_OFFSETS`: 32-bit offsets from `__TEXT` to initializer functions.
+const S_INIT_FUNC_OFFSETS: u32 = 0x16;
 
 /// Mach-O section type bits used by the TLV layout.
 #[allow(dead_code)]
@@ -628,16 +632,15 @@ fn segment(
 /// `__TEXT`: `__text`, then `__const` (the read-only data prefix, the
 /// producer fingerprint and the switch tables; no relocated slot, so the
 /// segment's R+X mapping serves it, and no instruction attribute so tools
-/// do not decode it), then the read-only named sections, then the unwind
-/// tables dyld finds by name, `__unwind_info` and `__eh_frame`.
+/// do not decode it), then the read-only named sections, then optional
+/// trailing metadata (`__unwind_info`, `__eh_frame`, `__init_offsets`).
 fn segment_text(
     place: SegmentPlacement,
     text: SectionPlacement,
     konst: SectionPlacement,
     const_align: u32,
     named: &[&NamedOut<'_>],
-    unwind: Option<SectionPlacement>,
-    eh_frame: Option<SectionPlacement>,
+    trailing: &[(&str, Option<SectionPlacement>, u32, u32)],
 ) -> Vec<u8> {
     let mut sections = alloc::vec![
         section64(
@@ -660,27 +663,12 @@ fn segment_text(
         ),
     ];
     sections.extend(named.iter().map(|n| named_section64(n, "__TEXT", false)));
-    if let Some(u) = unwind {
-        sections.push(section64(
-            "__unwind_info",
-            "__TEXT",
-            u.addr,
-            u.size,
-            u.offset,
-            2,
-            0,
-        ));
-    }
-    if let Some(e) = eh_frame {
-        sections.push(section64(
-            "__eh_frame",
-            "__TEXT",
-            e.addr,
-            e.size,
-            e.offset,
-            3,
-            S_EH_FRAME_FLAGS,
-        ));
+    for &(name, sect, align, flags) in trailing {
+        if let Some(s) = sect {
+            sections.push(section64(
+                name, "__TEXT", s.addr, s.size, s.offset, align, flags,
+            ));
+        }
     }
     segment(
         "__TEXT",
@@ -982,6 +970,55 @@ fn c5_entry_native_offset(build: &Build) -> Option<u64> {
         .copied()
         .filter(|&o| o != usize::MAX)
         .map(|o| o as u64)
+}
+
+/// The `.text` offsets of the `.init_array` functions, for
+/// `__TEXT,__init_offsets`, when dyld runs them: in a shared library and in
+/// an executable without `__c5_entry`, which otherwise walks the array.
+/// Each slot names a function of the image.
+fn collect_init_offsets(build: &Build, c5_entry: Option<u64>) -> Result<Vec<u64>, C5Error> {
+    let Some((start, len)) = build.init_fini_arrays.init.filter(|_| c5_entry.is_none()) else {
+        return Ok(Vec::new());
+    };
+    let slots = start..start + len;
+    let mut targets = alloc::collections::BTreeMap::new();
+    for r in build
+        .code_relocs
+        .iter()
+        .filter(|r| slots.contains(&r.data_offset))
+    {
+        let native = build
+            .native_entry(r.target_ent_pc as usize)
+            .ok_or_else(|| {
+                MachOWriter::internal(format!(
+                    "Mach-O writer: `.init_array` slot {:#x} names ent_pc {} with no code",
+                    r.data_offset, r.target_ent_pc
+                ))
+            })?;
+        targets.insert(r.data_offset, (native as u64).checked_add_signed(r.addend));
+    }
+    for r in build
+        .label_relocs
+        .iter()
+        .filter(|r| slots.contains(&r.data_offset))
+    {
+        targets.insert(r.data_offset, Some(r.text_offset));
+    }
+    let text_len = build.text.len() as u64;
+    slots
+        .step_by(8)
+        .map(|slot| match targets.get(&slot) {
+            Some(&Some(off)) if off < text_len => Ok(off),
+            _ => Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                format!(
+                    "the `.init_array` slot at {:#x} names no function of the image: dyld \
+                     runs a Mach-O image's initializers from offsets into its `__TEXT`",
+                    slot - start
+                ),
+            )),
+        })
+        .collect()
 }
 
 /// `LC_DYLD_INFO_ONLY` -- pointers into __LINKEDIT for dyld's rebase / bind
@@ -1520,11 +1557,13 @@ struct Layout {
     named_ro_shift: u64,
     named_ro_size: u64,
     const_region_size: u64,
-    /// The unwind tables past the read-only run; no table, no size.
+    /// The unwind tables and initializer offsets past the read-only run; no table, no size.
     unwind_fileoff: u64,
     unwind_size: u64,
     eh_frame_fileoff: u64,
     eh_frame_size: u64,
+    init_offsets_fileoff: u64,
+    init_offsets_size: u64,
     counts: NamedCounts,
     has_bss_section: bool,
     header_plus_lcs: u64,
@@ -1580,9 +1619,11 @@ impl Layout {
         self.text_base() + self.const_fileoff
     }
 
-    /// The unwind tables' sections, shifting every section index past them.
-    fn unwind_sections(&self) -> u8 {
-        u8::from(self.unwind_size > 0) + u8::from(self.eh_frame_size > 0)
+    /// Trailing `__TEXT` metadata sections, shifting every subsequent section index.
+    fn trailing_text_sections(&self) -> u8 {
+        u8::from(self.unwind_size > 0)
+            + u8::from(self.eh_frame_size > 0)
+            + u8::from(self.init_offsets_size > 0)
     }
 
     fn data_const_vmaddr(&self) -> u64 {
@@ -1942,6 +1983,8 @@ struct MachOWriter<'a> {
     named: Vec<&'a crate::c5::codegen::NamedSection>,
     named_out: Vec<NamedOut<'a>>,
     unwind: UnwindTables,
+    c5_entry: Option<u64>,
+    init_func_offsets: Vec<u64>,
     commands: Commands,
     layout: Layout,
     linkedit: LinkEdit,
@@ -2001,16 +2044,34 @@ impl<'a> MachOWriter<'a> {
                 "Mach-O writer: absolute table slots reached an image build",
             )));
         }
+        let is_dylib = build.output_kind == super::OutputKind::SharedLibrary;
+        let c5_entry = (!is_dylib).then(|| c5_entry_native_offset(build)).flatten();
+        let init_func_offsets = collect_init_offsets(build, c5_entry)?;
+        if let Some(v) = build.mach_o.min_os.filter(|&v| v < MIN_MACOS_INIT_OFFSETS)
+            && !init_func_offsets.is_empty()
+        {
+            return Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                format!(
+                    "the image's initializers run from `__init_offsets`, which dyld reads from \
+                     macOS 12 on; the deployment target is macOS {}.{}",
+                    v >> 16,
+                    (v >> 8) & 0xFF
+                ),
+            ));
+        }
         Ok(MachOWriter {
             program,
             build,
-            is_dylib: build.output_kind == super::OutputKind::SharedLibrary,
+            is_dylib,
             tls_present: !build.macho_tlv_descriptors.is_empty(),
             n_tlv: build.macho_tlv_descriptors.len(),
             emit_dwarf: cfg!(feature = "debuginfo") && build.debug_info,
             named: build.named_sections.iter().collect(),
             named_out: Vec::new(),
             unwind: UnwindTables::of(build)?,
+            c5_entry,
+            init_func_offsets,
             commands: Commands::default(),
             layout: Layout::default(),
             linkedit: LinkEdit::default(),
@@ -2109,7 +2170,8 @@ impl<'a> MachOWriter<'a> {
         l.counts = counts;
         l.unwind_size = self.unwind.unwind_info_size();
         l.eh_frame_size = self.unwind.eh_frame.len() as u64;
-        let text_sections = 2 + l.counts.konst as usize + l.unwind_sections() as usize;
+        l.init_offsets_size = (self.init_func_offsets.len() * 4) as u64;
+        let text_sections = 2 + l.counts.konst as usize + l.trailing_text_sections() as usize;
         let c = &mut self.commands;
         c.text_seg_size = (SEGMENT_COMMAND_64_SIZE + text_sections * SECTION_64_SIZE) as u64;
         c.data_const_seg_size = if l.data_const_present {
@@ -2148,7 +2210,15 @@ impl<'a> MachOWriter<'a> {
                 crate::c5::codegen::ResolvedDylib::runtime_default(crate::c5::Target::MacOSAarch64);
             c.dylib_lcs.push(load_dylib(&runtime.path));
         }
-        let minos = build.mach_o.min_os.map_or(MIN_MACOS, |v| v.max(MIN_MACOS));
+        let default_minos = if self.init_func_offsets.is_empty() {
+            MIN_MACOS
+        } else {
+            MIN_MACOS_INIT_OFFSETS
+        };
+        let minos = build
+            .mach_o
+            .min_os
+            .map_or(default_minos, |v| v.max(MIN_MACOS));
         c.build_version = build_version(minos, build.mach_o.sdk.unwrap_or(SDK_MACOS));
         c.uuid = uuid_command(&build.text, &build.data, &build.rodata);
         // The install name is `@rpath/<name>`, so a consumer linking by
@@ -2214,7 +2284,8 @@ impl<'a> MachOWriter<'a> {
         l.const_fileoff = round_up(l.entry_file_offset + code_size, l.ro_align);
         l.unwind_fileoff = round_up(l.const_fileoff + l.const_region_size, 4);
         l.eh_frame_fileoff = round_up(l.unwind_fileoff + l.unwind_size, 8);
-        l.text_filesize = round_up(l.eh_frame_fileoff + l.eh_frame_size, PAGE_SIZE);
+        l.init_offsets_fileoff = round_up(l.eh_frame_fileoff + l.eh_frame_size, 4);
+        l.text_filesize = round_up(l.init_offsets_fileoff + l.init_offsets_size, PAGE_SIZE);
         l.data_const_fileoff = l.text_filesize;
         l.data_const_size = if l.data_const_present {
             round_up(l.relro_size, PAGE_SIZE)
@@ -2310,7 +2381,7 @@ impl<'a> MachOWriter<'a> {
         self.named_out = named_out;
         let l = &mut self.layout;
         l.idx_named_const = SECT_INDEX_CONST + 1;
-        l.idx_data_const = l.idx_named_const + l.counts.konst + l.unwind_sections();
+        l.idx_data_const = l.idx_named_const + l.counts.konst + l.trailing_text_sections();
         l.idx_named_data_const = l.idx_data_const + 1;
         l.idx_got = if l.data_const_present {
             l.idx_named_data_const + l.counts.data_const
@@ -2663,6 +2734,7 @@ impl<'a> MachOWriter<'a> {
                 0,
             ));
         }
+        let text_opt = |off, size| (size > 0).then(|| section(l.text_base() + off, size, off));
         let text_segment = segment_text(
             place(l.text_base(), l.text_filesize, 0, l.text_filesize),
             section(
@@ -2673,20 +2745,26 @@ impl<'a> MachOWriter<'a> {
             section(l.const_vmaddr(), l.const_size, l.const_fileoff),
             l.ro_align.trailing_zeros(),
             &named_const_out,
-            (l.unwind_size > 0).then(|| {
-                section(
-                    l.text_base() + l.unwind_fileoff,
-                    l.unwind_size,
-                    l.unwind_fileoff,
-                )
-            }),
-            (l.eh_frame_size > 0).then(|| {
-                section(
-                    l.text_base() + l.eh_frame_fileoff,
-                    l.eh_frame_size,
-                    l.eh_frame_fileoff,
-                )
-            }),
+            &[
+                (
+                    "__unwind_info",
+                    text_opt(l.unwind_fileoff, l.unwind_size),
+                    2,
+                    0,
+                ),
+                (
+                    "__eh_frame",
+                    text_opt(l.eh_frame_fileoff, l.eh_frame_size),
+                    3,
+                    S_EH_FRAME_FLAGS,
+                ),
+                (
+                    "__init_offsets",
+                    text_opt(l.init_offsets_fileoff, l.init_offsets_size),
+                    2,
+                    S_INIT_FUNC_OFFSETS,
+                ),
+            ],
         );
         debug_assert_eq!(text_segment.len() as u64, c.text_seg_size);
         lcs.push(text_segment);
@@ -2818,8 +2896,7 @@ impl<'a> MachOWriter<'a> {
             // A bundle names itself by its path and enters nowhere.
             None if self.is_dylib => {}
             None => {
-                let entry_native =
-                    c5_entry_native_offset(build).unwrap_or(build.entry_offset as u64);
+                let entry_native = self.c5_entry.unwrap_or(build.entry_offset as u64);
                 lcs.push(main_command(l.entry_file_offset + entry_native));
             }
         }
@@ -2989,6 +3066,25 @@ impl<'a> MachOWriter<'a> {
         if l.eh_frame_size > 0 {
             out.resize(l.eh_frame_fileoff as usize, 0);
             out.extend_from_slice(&self.unwind.eh_frame_at(l, build)?);
+        }
+        if l.init_offsets_size > 0 {
+            out.resize(l.init_offsets_fileoff as usize, 0);
+            for &func_off in &self.init_func_offsets {
+                let rel = l
+                    .entry_file_offset
+                    .checked_add(func_off)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| {
+                        C5Error::hard(
+                            Code::LIMIT,
+                            format!(
+                                "the initializer at {func_off:#x} lies past the 4 GiB an \
+                                 `__init_offsets` entry reaches"
+                            ),
+                        )
+                    })?;
+                out.extend_from_slice(&rel.to_le_bytes());
+            }
         }
         out.resize(l.text_filesize as usize, 0);
         Ok(())
@@ -4192,5 +4288,67 @@ mod tests {
             size, build.bss_size as u64,
             "__bss size must equal bss_size"
         );
+    }
+
+    /// A shared library whose `.init_array` has `slots` entries, of which
+    /// those in `relocated` name the function at `.text` offset 0, linked
+    /// for the deployment target `min_os`: its `__init_offsets` and `minos`.
+    fn dylib_init_offsets(
+        slots: u64,
+        relocated: &[u64],
+        min_os: Option<u32>,
+    ) -> Result<(Vec<u32>, u32), String> {
+        let mut build = tiny_build();
+        build.output_kind = crate::c5::object::OutputKind::SharedLibrary;
+        build.shared_lib_name = Some("libinit_test.dylib".into());
+        build.mach_o.min_os = min_os;
+        build.pc_to_native = vec![0, 8].into();
+        let start = build.data.len() as u64;
+        build.data.resize(build.data.len() + 8 * slots as usize, 0);
+        build.init_fini_arrays.init = Some((start, 8 * slots));
+        for &k in relocated {
+            build.code_relocs.push(crate::c5::program::CodeReloc {
+                data_offset: start + 8 * k,
+                target_ent_pc: 0,
+                addend: 0,
+            });
+        }
+        let bytes = write(&tiny_program(), &build)
+            .map_err(|e| e.to_string())?
+            .image;
+        let (addr, off, size) = section_header(&bytes, "__TEXT", "__init_offsets");
+        assert_eq!(addr, off as u64);
+        let (_, text_off, _) = section_header(&bytes, "__TEXT", "__text");
+        let offsets = (0..size as usize / 4)
+            .map(|k| read_u32(&bytes, off + 4 * k) - text_off as u32)
+            .collect();
+        let mut lc = 32usize;
+        while read_u32(&bytes, lc) != LC_BUILD_VERSION {
+            lc += read_u32(&bytes, lc + 4) as usize;
+        }
+        Ok((offsets, read_u32(&bytes, lc + 12)))
+    }
+
+    /// dyld runs a shared library's initializers from `__TEXT,__init_offsets`,
+    /// which it reads from macOS 12 on: the deployment target defaults to 12,
+    /// an earlier one is refused, and every slot names a function.
+    #[test]
+    fn a_shared_library_names_its_initializers_in_init_offsets() {
+        let v = |major: u32| major << 16;
+        assert_eq!(
+            dylib_init_offsets(2, &[0, 1], None),
+            Ok((vec![0, 0], v(12)))
+        );
+        assert_eq!(
+            dylib_init_offsets(1, &[0], Some(v(13))),
+            Ok((vec![0], v(13)))
+        );
+        let early = dylib_init_offsets(1, &[0], Some(v(11))).unwrap_err();
+        assert!(
+            early.contains("macOS 12") && early.contains("11.0"),
+            "{early}"
+        );
+        let bare = dylib_init_offsets(2, &[0], None).unwrap_err();
+        assert!(bare.contains("slot at 0x8"), "{bare}");
     }
 }

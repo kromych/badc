@@ -2050,6 +2050,53 @@ fn main_receives_envp_in_an_image_and_under_the_jit() {
     }
 }
 
+/// A handler a constructor installs with `atexit` runs before the
+/// destructors, as the C library orders them: in a linked image, under
+/// `--jit`, and under `--jit` with the constructor in an object input, where
+/// the loader of the shared library the link makes may run the constructors.
+#[test]
+fn an_atexit_handler_a_constructor_installs_runs_before_the_destructors() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-atexit-order");
+    let ctor = "#include <stdio.h>\n#include <stdlib.h>\n\
+                static void handler(void) { puts(\"handler\"); }\n\
+                __attribute__((constructor)) static void ctor(void) { atexit(handler); }\n\
+                __attribute__((destructor)) static void dtor(void) { puts(\"dtor\"); }\n";
+    let main = "int puts(const char *);\nint main(void) { puts(\"main\"); return 0; }\n";
+    let write = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).expect("write source");
+        p
+    };
+    let (main_src, ctor_src) = (write("main.c", main), write("ctor.c", ctor));
+    // `--jit` compiles one source; the words after it are the program's.
+    let all_src = write("all.c", &format!("{ctor}{main}"));
+    let object = dir.join("ctor.o");
+    let exe = dir.join(format!("order{}", std::env::consts::EXE_SUFFIX));
+    let run = |args: &[&std::path::Path], what: &str| {
+        let program = if what == "image" {
+            exe.as_path()
+        } else {
+            badc.as_ref()
+        };
+        let out = Command::new(program).args(args).output().expect("run");
+        assert!(
+            out.status.success(),
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+    };
+    let flag = |f: &'static str| std::path::Path::new(f);
+    run(&[flag("-c"), &ctor_src, flag("-o"), &object], "compile");
+    run(&[&main_src, &ctor_src, flag("-o"), &exe], "link");
+    let expected = "main\nhandler\ndtor\n";
+    assert_eq!(run(&[], "image"), expected, "image");
+    assert_eq!(run(&[flag("--jit"), &all_src], "--jit"), expected, "--jit");
+    let linked = run(&[flag("--jit"), &main_src, &object], "--jit object");
+    assert_eq!(linked, expected, "--jit object");
+}
+
 // A `--jit` / `--interp` program receives the arguments after its input,
 // options and `--` included, and a shebang script without an extension
 // receives its own.
@@ -6091,7 +6138,7 @@ fn jit_links_object_and_archive_inputs() {
     let obj_src = write(
         "h.c",
         "static int base;\n\
-         __attribute__((constructor)) static void init(void) { base = 40; }\n\
+         __attribute__((constructor)) static void init(void) { base += 40; }\n\
          int helper(int x) { return base + x; }\n",
     );
     let lib_src = write("l.c", "int twice(int x) { return 2 * x; }\n");

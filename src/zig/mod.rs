@@ -5,10 +5,13 @@
 //!
 //! Runs under `no_std + alloc` (`--no-default-features --features zig`) as well as with `full`.
 
+pub mod ast;
 pub mod diag;
 pub mod lexer;
+pub mod parser;
 pub mod span;
 pub mod token;
 
 pub use diag::{Phase, ZigError};
+pub use parser::parse;
 pub use span::{LineCol, LineMap, Span};

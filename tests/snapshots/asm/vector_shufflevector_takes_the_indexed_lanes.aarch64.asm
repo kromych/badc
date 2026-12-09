@@ -224,14 +224,10 @@ Disassembly of section .text:
                	add	x8, sp, #0x60
                	bl	<addr>
                	ldr	q1, [sp, #0x90]
-               	ldr	w21, [sp, #0x60]
-               	ldr	w22, [sp, #0x64]
-               	ldr	w23, [sp, #0x68]
-               	ldr	w24, [sp, #0x6c]
-               	ldr	w25, [sp, #0x70]
-               	ldr	w26, [sp, #0x74]
-               	ldr	w27, [sp, #0x78]
-               	ldr	w28, [sp, #0x7c]
+               	ldp	w21, w22, [sp, #0x60]
+               	ldp	w23, w24, [sp, #0x68]
+               	ldp	w25, w26, [sp, #0x70]
+               	ldp	w27, w28, [sp, #0x78]
                	add	x7, sp, #0x80
                	add	x0, sp, #0x50
                	str	q1, [sp, #0x90]
@@ -282,15 +278,13 @@ Disassembly of section .text:
                	add	x7, sp, #0x50
                	str	s0, [sp, #0x50]
                	ldr	s0, [sp, #0xa8]
-               	str	s0, [sp, #0x54]
                	fmov	s1, #3.50000000
-               	str	s1, [sp, #0x58]
+               	stp	s0, s1, [sp, #0x54]
                	fmov	s1, #4.50000000
-               	str	s1, [sp, #0x5c]
                	add	x0, sp, #0x60
-               	str	s0, [sp, #0x60]
-               	fmov	s0, #-2.00000000
-               	str	s0, [sp, #0x64]
+               	stp	s1, s0, [sp, #0x5c]
+               	fmov	s1, #-2.00000000
+               	str	s1, [sp, #0x64]
                	str	wzr, [sp, #0x68]
                	fmov	s0, #9.00000000
                	str	s0, [sp, #0x6c]

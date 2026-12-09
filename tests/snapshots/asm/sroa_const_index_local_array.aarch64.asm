@@ -14,14 +14,10 @@ Disassembly of section .text:
                	brk	#0x1
 
 <rounds>:
-               	ldr	x2, [x0]
-               	ldr	x3, [x0, #0x8]
-               	ldr	x4, [x0, #0x10]
-               	ldr	x5, [x0, #0x18]
-               	ldr	x6, [x0, #0x20]
-               	ldr	x7, [x0, #0x28]
-               	ldr	x8, [x0, #0x30]
-               	ldr	x0, [x0, #0x38]
+               	ldp	x2, x3, [x0]
+               	ldp	x4, x5, [x0, #0x10]
+               	ldp	x6, x7, [x0, #0x20]
+               	ldp	x8, x0, [x0, #0x30]
                	sub	x9, x1, #0x1
                	cmp	w1, #0x0
                	b.le	<addr>

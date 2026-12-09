@@ -48,8 +48,7 @@ Disassembly of section .text:
                	ldr	x1, [x1, <lo12>]
                	blr	x1
                	add	x0, sp, #0x10
-               	ldr	x1, [sp, #0x10]
-               	ldr	x2, [sp, #0x18]
+               	ldp	x1, x2, [sp, #0x10]
                	add	x1, x1, x2
                	ldr	x2, [sp, #0x20]
                	add	x1, x1, x2
@@ -75,8 +74,7 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	ldr	x1, [x1, <lo12>]
                	blr	x1
-               	ldr	x0, [sp, #0x10]
-               	ldr	x1, [sp, #0x18]
+               	ldp	x0, x1, [sp, #0x10]
                	add	x0, x0, x1
                	ldr	x1, [sp, #0x20]
                	add	x0, x0, x1

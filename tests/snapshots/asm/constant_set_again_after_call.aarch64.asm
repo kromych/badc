@@ -126,8 +126,7 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	add	x1, x1, #0x8
-               	ldr	x2, [x1]
-               	ldr	x3, [x1, #0x8]
+               	ldp	x2, x3, [x1]
                	add	x2, x2, x3
                	add	x2, x2, x20
                	add	x0, x2, x0

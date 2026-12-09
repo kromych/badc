@@ -50,8 +50,7 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	mov	x2, #0x1                // =1
                	str	w2, [x1, #0x20]
-               	ldr	w1, [x0]
-               	ldr	w2, [x0, #0x4]
+               	ldp	w1, w2, [x0]
                	ldrh	w4, [x0, #0x8]
                	ldrb	w5, [x0, #0xa]
                	ldrb	w6, [x0, #0xb]

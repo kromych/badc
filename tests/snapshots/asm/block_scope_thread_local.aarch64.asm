@@ -32,9 +32,8 @@ Disassembly of section .text:
                	add	x1, x1, #0x0, lsl #12   // =0x0
                	add	x1, x1, #0x58
                	mov	x2, #0x9                // =9
-               	str	x2, [x1]
-               	mov	x2, #0xb                // =11
-               	str	x2, [x1, #0x8]
+               	mov	x3, #0xb                // =11
+               	stp	x2, x3, [x1]
                	ldrb	w0, [x0, #0x3]
                	add	x0, x0, #0x9
                	add	x0, x0, #0xb

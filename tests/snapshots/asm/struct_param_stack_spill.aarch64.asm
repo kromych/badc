@@ -106,9 +106,8 @@ Disassembly of section .text:
                	ret
                	ldrsw	x0, [sp, #0x28]
                	add	x1, sp, #0x10
-               	str	w0, [sp, #0x10]
                	mov	x2, #0x3                // =3
-               	str	w2, [sp, #0x14]
+               	stp	w0, w2, [sp, #0x10]
                	mov	x3, #0x4                // =4
                	str	w3, [sp, #0x18]
                	ldr	x0, [sp, #0x20]

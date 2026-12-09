@@ -14,15 +14,13 @@ Disassembly of section .text:
                	brk	#0x1
 
 <use_pair>:
-               	ldr	d0, [x0]
-               	ldr	d1, [x0, #0x8]
+               	ldp	d0, d1, [x0]
                	fmov	d2, #2.00000000
                	fmadd	d0, d1, d2, d0
                	ret
 
 <use_quad>:
-               	ldr	d0, [x0]
-               	ldr	d1, [x0, #0x8]
+               	ldp	d0, d1, [x0]
                	fmov	d2, #2.00000000
                	fmadd	d0, d1, d2, d0
                	ldr	d1, [x0, #0x10]
@@ -51,10 +49,9 @@ Disassembly of section .text:
                	stp	x16, x17, [x1]
                	mov	x16, #0x4059000000000000 // =4636737291354636288
                	fmov	d0, x16
-               	str	d0, [x0]
                	mov	x16, #0x4069000000000000 // =4641240890982006784
-               	fmov	d0, x16
-               	str	d0, [x0, #0x8]
+               	fmov	d1, x16
+               	stp	d0, d1, [x0]
                	ldr	d0, [sp]
                	fmov	d1, #10.00000000
                	ldr	d2, [sp, #0x8]

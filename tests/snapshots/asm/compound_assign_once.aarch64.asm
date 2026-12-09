@@ -387,8 +387,7 @@ Disassembly of section .text:
                	and	x5, x1, #0xfffffff000000000
                	orr	x1, x0, x4
                	orr	x3, x5, x3
-               	str	x1, [x2]
-               	str	x3, [x2, #0x8]
+               	stp	x1, x3, [x2]
                	lsl	x2, x3, #28
                	orr	x2, x2, x1, lsr #36
                	ubfx	x1, x1, #0, #36

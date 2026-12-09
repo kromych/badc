@@ -14,8 +14,7 @@ Disassembly of section .text:
                	brk	#0x1
 
 <neon8_gen_syndrome>:
-               	ldr	x12, [x2, #0x28]
-               	ldr	x13, [x2, #0x30]
+               	ldp	x12, x13, [x2, #0x28]
                	movi	v0.16b, #0x1d
                	mov	x3, #0x0                // =0
                	ldr	x0, [x2, #0x20]

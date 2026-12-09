@@ -251,8 +251,7 @@ Disassembly of section .text:
                	add	x3, sp, #0xe0
                	ldr	x16, [x0]
                	str	x16, [x3]
-               	ldr	d1, [sp, #0xd0]
-               	ldr	d0, [sp, #0xd8]
+               	ldp	d1, d0, [sp, #0xd0]
                	cmhi	v1.4h, v1.4h, v0.4h
                	add	x4, sp, #0xe8
                	str	d1, [sp, #0xe8]

@@ -213,8 +213,7 @@ Disassembly of section .text:
                	scvtf	s0, x3
                	add	x0, x3, #0x1
                	scvtf	s1, x0
-               	str	s0, [x2]
-               	str	s1, [x2, #0x4]
+               	stp	s0, s1, [x2]
                	add	x1, x1, #0x1
                	cmp	x1, x21
                	b.lt	<addr>

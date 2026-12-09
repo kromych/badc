@@ -75,8 +75,7 @@ Disassembly of section .text:
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x1]
                	add	x0, sp, #0x20
-               	ldr	d0, [sp, #0x10]
-               	ldr	d1, [sp, #0x18]
+               	ldp	d0, d1, [sp, #0x10]
                	fadd	d0, d0, d1
                	add	sp, sp, #0x40
                	ldp	x29, x30, [sp], #0x10

@@ -21,11 +21,9 @@ Disassembly of section .text:
                	add	x29, sp, #0xb0
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x3, [x0]
-               	ldr	x24, [x0, #0x8]
+               	ldp	x3, x24, [x0]
                	ldr	x23, [x0, #0x10]
-               	ldr	x22, [x0, #0x20]
-               	ldr	x21, [x0, #0x28]
+               	ldp	x22, x21, [x0, #0x20]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	mov	x1, #0x42               // =66

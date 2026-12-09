@@ -67,14 +67,10 @@ Disassembly of section .text:
                	ldr	w16, [x1]
                	str	w16, [x0]
                	fmov	s19, #9.50000000
-               	ldr	s0, [sp, #0x18]
-               	ldr	s1, [sp, #0x1c]
-               	ldr	s2, [sp, #0x20]
-               	ldr	s3, [sp, #0x24]
-               	ldr	s4, [sp, #0x28]
-               	ldr	s5, [sp, #0x2c]
-               	ldr	s6, [sp, #0x30]
-               	ldr	s7, [sp, #0x34]
+               	ldp	s0, s1, [sp, #0x18]
+               	ldp	s2, s3, [sp, #0x20]
+               	ldp	s4, s5, [sp, #0x28]
+               	ldp	s6, s7, [sp, #0x30]
                	str	d19, [sp]
                	ldr	w0, [x0]
                	bl	<addr>

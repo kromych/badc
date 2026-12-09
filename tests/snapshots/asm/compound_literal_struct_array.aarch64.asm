@@ -368,8 +368,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x1, x0
                	add	x2, x3, x0, lsl #3
-               	ldrsw	x5, [x2]
-               	ldrsw	x2, [x2, #0x4]
+               	ldpsw	x5, x2, [x2]
                	madd	x2, x5, x4, x2
                	add	x1, x1, x2
                	add	x0, x0, #0x1
@@ -392,8 +391,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x1, x0
                	add	x2, x3, x0, lsl #3
-               	ldrsw	x5, [x2]
-               	ldrsw	x2, [x2, #0x4]
+               	ldpsw	x5, x2, [x2]
                	madd	x2, x5, x4, x2
                	add	x1, x1, x2
                	add	x0, x0, #0x1

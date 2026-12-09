@@ -36,8 +36,7 @@ Disassembly of section .text:
                	str	x16, [x1, #0x10]
                	ldr	w16, [x2, #0x18]
                	str	w16, [x1, #0x18]
-               	str	xzr, [sp, #0x10]
-               	str	xzr, [sp, #0x18]
+               	stp	xzr, xzr, [sp, #0x10]
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	add	x2, sp, #0x10
@@ -206,8 +205,7 @@ Disassembly of section .text:
                	strh	w16, [x1, #0x4]
                	ldrb	w16, [x2, #0x6]
                	strb	w16, [x1, #0x6]
-               	str	xzr, [sp, #0x10]
-               	str	xzr, [sp, #0x18]
+               	stp	xzr, xzr, [sp, #0x10]
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	add	x2, sp, #0x10

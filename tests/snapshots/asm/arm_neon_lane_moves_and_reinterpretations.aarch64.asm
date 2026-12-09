@@ -2217,8 +2217,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_s8_p128>:
@@ -2450,8 +2449,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_u8_p128>:
@@ -2663,8 +2661,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_p8_p128>:
@@ -2856,8 +2853,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_s16_p128>:
@@ -3029,8 +3025,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_u16_p128>:
@@ -3182,8 +3177,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_p16_p128>:
@@ -3315,8 +3309,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_s32_p128>:
@@ -3428,8 +3421,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_u32_p128>:
@@ -3521,8 +3513,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_f32_p128>:
@@ -3594,8 +3585,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_s64_p128>:
@@ -3647,8 +3637,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_u64_p128>:
@@ -3680,8 +3669,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_p64_p128>:
@@ -3693,8 +3681,7 @@ Disassembly of section .text:
                	ldr	q0, [x1]
                	mov	x1, v0.d[0]
                	mov	x2, v0.d[1]
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <w_vreinterpretq_f64_p128>:
@@ -3791,8 +3778,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	zip1	v2.8b, v0.8b, v1.8b
                	zip2	v0.8b, v0.8b, v1.8b
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vzipq_s8>:
@@ -3821,8 +3807,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	uzp1	v2.8b, v0.8b, v1.8b
                	uzp2	v0.8b, v0.8b, v1.8b
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vuzpq_s8>:
@@ -3851,8 +3836,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	trn1	v2.8b, v0.8b, v1.8b
                	trn2	v0.8b, v0.8b, v1.8b
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vtrnq_s8>:
@@ -3965,8 +3949,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	zip1	v2.8b, v0.8b, v1.8b
                	zip2	v0.8b, v0.8b, v1.8b
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vzipq_u8>:
@@ -3995,8 +3978,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	uzp1	v2.8b, v0.8b, v1.8b
                	uzp2	v0.8b, v0.8b, v1.8b
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vuzpq_u8>:
@@ -4025,8 +4007,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	trn1	v2.8b, v0.8b, v1.8b
                	trn2	v0.8b, v0.8b, v1.8b
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vtrnq_u8>:
@@ -4139,8 +4120,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	zip1	v2.8b, v0.8b, v1.8b
                	zip2	v0.8b, v0.8b, v1.8b
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vzipq_p8>:
@@ -4169,8 +4149,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	uzp1	v2.8b, v0.8b, v1.8b
                	uzp2	v0.8b, v0.8b, v1.8b
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vuzpq_p8>:
@@ -4199,8 +4178,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	trn1	v2.8b, v0.8b, v1.8b
                	trn2	v0.8b, v0.8b, v1.8b
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vtrnq_p8>:
@@ -4313,8 +4291,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	zip1	v2.4h, v0.4h, v1.4h
                	zip2	v0.4h, v0.4h, v1.4h
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vzipq_s16>:
@@ -4343,8 +4320,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	uzp1	v2.4h, v0.4h, v1.4h
                	uzp2	v0.4h, v0.4h, v1.4h
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vuzpq_s16>:
@@ -4373,8 +4349,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	trn1	v2.4h, v0.4h, v1.4h
                	trn2	v0.4h, v0.4h, v1.4h
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vtrnq_s16>:
@@ -4487,8 +4462,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	zip1	v2.4h, v0.4h, v1.4h
                	zip2	v0.4h, v0.4h, v1.4h
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vzipq_u16>:
@@ -4517,8 +4491,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	uzp1	v2.4h, v0.4h, v1.4h
                	uzp2	v0.4h, v0.4h, v1.4h
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vuzpq_u16>:
@@ -4547,8 +4520,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	trn1	v2.4h, v0.4h, v1.4h
                	trn2	v0.4h, v0.4h, v1.4h
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vtrnq_u16>:
@@ -4661,8 +4633,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	zip1	v2.4h, v0.4h, v1.4h
                	zip2	v0.4h, v0.4h, v1.4h
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vzipq_p16>:
@@ -4691,8 +4662,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	uzp1	v2.4h, v0.4h, v1.4h
                	uzp2	v0.4h, v0.4h, v1.4h
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vuzpq_p16>:
@@ -4721,8 +4691,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	trn1	v2.4h, v0.4h, v1.4h
                	trn2	v0.4h, v0.4h, v1.4h
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vtrnq_p16>:
@@ -4835,8 +4804,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	zip1	v2.2s, v0.2s, v1.2s
                	zip2	v0.2s, v0.2s, v1.2s
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vzipq_s32>:
@@ -4865,8 +4833,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	uzp1	v2.2s, v0.2s, v1.2s
                	uzp2	v0.2s, v0.2s, v1.2s
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vuzpq_s32>:
@@ -4895,8 +4862,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	trn1	v2.2s, v0.2s, v1.2s
                	trn2	v0.2s, v0.2s, v1.2s
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vtrnq_s32>:
@@ -5009,8 +4975,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	zip1	v2.2s, v0.2s, v1.2s
                	zip2	v0.2s, v0.2s, v1.2s
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vzipq_u32>:
@@ -5039,8 +5004,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	uzp1	v2.2s, v0.2s, v1.2s
                	uzp2	v0.2s, v0.2s, v1.2s
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vuzpq_u32>:
@@ -5069,8 +5033,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	trn1	v2.2s, v0.2s, v1.2s
                	trn2	v0.2s, v0.2s, v1.2s
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vtrnq_u32>:
@@ -5183,8 +5146,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	zip1	v2.2s, v0.2s, v1.2s
                	zip2	v0.2s, v0.2s, v1.2s
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vzipq_f32>:
@@ -5213,8 +5175,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	uzp1	v2.2s, v0.2s, v1.2s
                	uzp2	v0.2s, v0.2s, v1.2s
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vuzpq_f32>:
@@ -5243,8 +5204,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	trn1	v2.2s, v0.2s, v1.2s
                	trn2	v0.2s, v0.2s, v1.2s
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <w_vtrnq_f32>:
@@ -6114,15 +6074,13 @@ Disassembly of section .text:
                	mov	x3, x27
                	mov	x2, x26
                	blr	x4
-               	ldrsw	x0, [x21, #0x1c]
-               	ldrsw	x1, [x21, #0x20]
+               	ldpsw	x0, x1, [x21, #0x1c]
                	mul	x0, x0, x1
                	sxtw	x2, w0
                	mov	x0, x24
                	mov	x1, x25
                	bl	<addr>
-               	ldrsw	x1, [x21, #0x1c]
-               	ldrsw	x2, [x21, #0x20]
+               	ldpsw	x1, x2, [x21, #0x1c]
                	mul	x0, x1, x2
                	sxtw	x0, w0
                	add	x0, x24, x0

@@ -213,14 +213,10 @@ Disassembly of section .text:
                	add	x21, x7, #0xd0
                	add	x22, x7, #0xe0
                	add	x23, x7, #0xf0
-               	ldr	x0, [x7]
-               	ldr	x1, [x7, #0x8]
-               	ldr	x2, [x7, #0x10]
-               	ldr	x3, [x7, #0x18]
-               	ldr	x4, [x7, #0x20]
-               	ldr	x5, [x7, #0x28]
-               	ldr	x6, [x7, #0x30]
-               	ldr	x7, [x7, #0x38]
+               	ldp	x0, x1, [x7]
+               	ldp	x2, x3, [x7, #0x10]
+               	ldp	x4, x5, [x7, #0x20]
+               	ldp	x6, x7, [x7, #0x30]
                	mov	x16, x8
                	ldr	x17, [x16]
                	str	x17, [sp]

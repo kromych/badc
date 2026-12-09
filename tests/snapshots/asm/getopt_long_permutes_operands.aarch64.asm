@@ -92,18 +92,12 @@ Disassembly of section .text:
                	strh	w16, [x10]
                	ldrb	w16, [x11, #0x2]
                	strb	w16, [x10, #0x2]
-               	str	x0, [sp, #0x140]
-               	str	x1, [sp, #0x148]
-               	str	x2, [sp, #0x150]
-               	str	x3, [sp, #0x158]
-               	str	x4, [sp, #0x160]
-               	str	x5, [sp, #0x168]
-               	str	x6, [sp, #0x170]
-               	str	x7, [sp, #0x178]
-               	str	x8, [sp, #0x180]
-               	str	x9, [sp, #0x188]
-               	str	x10, [sp, #0x190]
-               	str	xzr, [sp, #0x198]
+               	stp	x0, x1, [sp, #0x140]
+               	stp	x2, x3, [sp, #0x150]
+               	stp	x4, x5, [sp, #0x160]
+               	stp	x6, x7, [sp, #0x170]
+               	stp	x8, x9, [sp, #0x180]
+               	stp	x10, xzr, [sp, #0x190]
                	add	x0, sp, #0x50
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
@@ -125,10 +119,8 @@ Disassembly of section .text:
                	strh	w16, [x2]
                	ldrb	w16, [x3, #0x2]
                	strb	w16, [x2, #0x2]
-               	str	x0, [sp, #0xc8]
-               	str	x1, [sp, #0xd0]
-               	str	x2, [sp, #0xd8]
-               	str	xzr, [sp, #0xe0]
+               	stp	x0, x1, [sp, #0xc8]
+               	stp	x2, xzr, [sp, #0xd8]
                	add	x0, sp, #0x68
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
@@ -157,10 +149,8 @@ Disassembly of section .text:
                	strh	w16, [x3]
                	ldrb	w16, [x4, #0x2]
                	strb	w16, [x3, #0x2]
-               	str	x0, [sp, #0xe8]
-               	str	x1, [sp, #0xf0]
-               	str	x2, [sp, #0xf8]
-               	str	x3, [sp, #0x100]
+               	stp	x0, x1, [sp, #0xe8]
+               	stp	x2, x3, [sp, #0xf8]
                	str	xzr, [sp, #0x108]
                	add	x0, sp, #0x88
                	adrp	x1, <page>
@@ -195,12 +185,9 @@ Disassembly of section .text:
                	strh	w16, [x4]
                	ldrb	w16, [x5, #0x2]
                	strb	w16, [x4, #0x2]
-               	str	x0, [sp, #0x110]
-               	str	x1, [sp, #0x118]
-               	str	x2, [sp, #0x120]
-               	str	x3, [sp, #0x128]
-               	str	x4, [sp, #0x130]
-               	str	xzr, [sp, #0x138]
+               	stp	x0, x1, [sp, #0x110]
+               	stp	x2, x3, [sp, #0x120]
+               	stp	x4, xzr, [sp, #0x130]
                	mov	x0, #-0x1               // =-1
                	str	w0, [sp, #0xb0]
                	adrp	x0, <page>

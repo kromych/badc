@@ -245,9 +245,8 @@ Disassembly of section .text:
                	ldr	x16, [x1, #0x10]
                	str	x16, [x0, #0x10]
                	fmov	s0, #1.00000000
-               	str	s0, [sp]
-               	fmov	s0, #2.00000000
-               	str	s0, [sp, #0x4]
+               	fmov	s1, #2.00000000
+               	stp	s0, s1, [sp]
                	fmov	d1, #0.50000000
                	ldr	d0, [sp, #0x58]
                	bl	<addr>

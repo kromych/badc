@@ -623,10 +623,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x70
                	fmov	x17, d0
                	bl	<addr>
-               	ldr	x0, [sp, #0x70]
-               	ldr	x1, [sp, #0x78]
-               	str	x0, [sp, #0x80]
-               	str	x1, [sp, #0x88]
+               	ldp	x0, x1, [sp, #0x70]
+               	stp	x0, x1, [sp, #0x80]
                	add	x16, sp, #0x80
                	bl	<addr>
                	fmov	d0, x16
@@ -645,10 +643,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x70
                	fmov	x17, d0
                	bl	<addr>
-               	ldr	x0, [sp, #0x70]
-               	ldr	x1, [sp, #0x78]
-               	str	x0, [sp, #0x80]
-               	str	x1, [sp, #0x88]
+               	ldp	x0, x1, [sp, #0x70]
+               	stp	x0, x1, [sp, #0x80]
                	add	x16, sp, #0x80
                	bl	<addr>
                	fmov	d0, x16

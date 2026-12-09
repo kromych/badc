@@ -58,8 +58,7 @@ Disassembly of section .text:
                	ret
 
 <quarter>:
-               	ldr	w1, [x0]
-               	ldr	w2, [x0, #0x4]
+               	ldp	w1, w2, [x0]
                	add	x1, x1, x2
                	str	w1, [x0]
                	mov	w1, w1

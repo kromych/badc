@@ -168,8 +168,7 @@ Disassembly of section .text:
                	movk	x0, #0xa5a5, lsl #16
                	movk	x0, #0xa5a5, lsl #32
                	movk	x0, #0xa5a5, lsl #48
-               	str	x0, [sp, #0x48]
-               	str	x0, [sp, #0x50]
+               	stp	x0, x0, [sp, #0x48]
                	add	x16, sp, #0x48
                	str	x16, [sp, #0x10]
                	mov	x16, #0x5a              // =90

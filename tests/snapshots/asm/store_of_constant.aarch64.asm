@@ -28,12 +28,10 @@ Disassembly of section .text:
 
 <put_q>:
                	mov	x1, #0x7fffffff         // =2147483647
-               	str	x1, [x0]
-               	mov	x1, #0x80000000         // =2147483648
-               	str	x1, [x0, #0x8]
+               	mov	x2, #0x80000000         // =2147483648
+               	stp	x1, x2, [x0]
                	mov	x1, #-0x80000001        // =-2147483649
-               	str	x1, [x0, #0x10]
-               	str	xzr, [x0, #0x18]
+               	stp	x1, xzr, [x0, #0x10]
                	ret
 
 <put_at>:
@@ -72,10 +70,9 @@ Disassembly of section .text:
 
 <put_float>:
                	fmov	s0, #1.50000000
-               	str	s0, [x0]
                	mov	x16, #0x80000000        // =2147483648
-               	fmov	s0, w16
-               	str	s0, [x0, #0x4]
+               	fmov	s1, w16
+               	stp	s0, s1, [x0]
                	str	xzr, [x1]
                	mov	x16, #-0x8000000000000000 // =-9223372036854775808
                	fmov	d0, x16
@@ -338,8 +335,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xe0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	str	xzr, [sp, #0x10]
-               	str	xzr, [sp, #0x18]
+               	stp	xzr, xzr, [sp, #0x10]
                	add	x0, sp, #0x10
                	add	x1, sp, #0x18
                	bl	<addr>

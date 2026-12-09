@@ -195,8 +195,7 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x40
                	ret
                	mov	x0, #0x5                // =5
-               	str	x0, [sp, #0x20]
-               	str	x0, [sp, #0x28]
+               	stp	x0, x0, [sp, #0x20]
                	add	x0, sp, #0x20
                	add	x1, sp, #0x28
                	mov	x2, #0x9                // =9

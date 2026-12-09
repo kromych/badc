@@ -49,8 +49,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x2, #0x2211             // =8721
                	movk	x2, #0x4433, lsl #16
-               	str	x0, [sp, #0x8]
-               	str	x2, [sp]
+               	stp	x2, x0, [sp]
                	adrp	x2, <addr>
                	add	x2, x2, <lo12>
                	ldrb	w3, [x1, x0]

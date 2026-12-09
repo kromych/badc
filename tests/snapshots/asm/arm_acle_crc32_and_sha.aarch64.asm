@@ -357,10 +357,8 @@ Disassembly of section .text:
                	mov	x0, #0x6380             // =25472
                	movk	x0, #0x6162, lsl #16
                	str	xzr, [sp, #0x1f8]
-               	str	xzr, [sp, #0x200]
-               	str	xzr, [sp, #0x208]
-               	str	xzr, [sp, #0x210]
-               	str	xzr, [sp, #0x218]
+               	stp	xzr, xzr, [x29, #-0x30]
+               	stp	xzr, xzr, [x29, #-0x20]
                	str	xzr, [sp, #0x220]
                	mov	x1, #0x1800000000       // =103079215104
                	str	x0, [sp, #0x1f0]
@@ -470,10 +468,8 @@ Disassembly of section .text:
                	mov	x1, #0x6380             // =25472
                	movk	x1, #0x6162, lsl #16
                	str	xzr, [sp, #0x1f8]
-               	str	xzr, [sp, #0x200]
-               	str	xzr, [sp, #0x208]
-               	str	xzr, [sp, #0x210]
-               	str	xzr, [sp, #0x218]
+               	stp	xzr, xzr, [x29, #-0x30]
+               	stp	xzr, xzr, [x29, #-0x20]
                	str	xzr, [sp, #0x220]
                	mov	x2, #0x1800000000       // =103079215104
                	str	x1, [sp, #0x1f0]

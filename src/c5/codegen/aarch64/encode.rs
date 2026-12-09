@@ -335,6 +335,9 @@ const PAIRS: [[[&Form; 3]; 2]; 2] = [
 /// The SIMD&FP `STP` then `LDP` forms of D registers, by [`PairForm`].
 const D_PAIRS: [[&Form; 3]; 2] = [pair_forms("stp", Fpr(3)), pair_forms("ldp", Fpr(3))];
 
+/// The SIMD&FP `STP` then `LDP` forms of S registers, by [`PairForm`].
+const S_PAIRS: [[&Form; 3]; 2] = [pair_forms("stp", Fpr(2)), pair_forms("ldp", Fpr(2))];
+
 const fn pair_forms(m: &str, r: tb::A64Op) -> [&'static Form; 3] {
     [
         tb::form(m, &[r, r, Mem]),
@@ -472,6 +475,40 @@ pub(crate) fn enc_stp_unit_post(width: u32, rt: Reg, rt2: Reg, rn: Reg, imm: i32
             t::mem(rn, 0),
             t::imm(imm.into()),
         ]
+    )
+}
+
+/// `LDPSW <Xt1>, <Xt2>, [<Xn|SP>, #imm]` -- signed-word load-pair, 4-byte scaled.
+pub(crate) fn enc_ldpsw_off(rt: Reg, rt2: Reg, rn: Reg, imm: i32) -> Insn {
+    insn!(
+        pair(
+            const { pair_forms("ldpsw", X) },
+            PairForm::Offset,
+            rt.0,
+            rt2.0,
+            rn,
+            imm
+        ),
+        "ldpsw",
+        [t::x(rt), t::x(rt2), t::mem(rn, imm.into())]
+    )
+}
+
+/// `STP <St1>, <St2>, [<Xn|SP>, #imm]` -- single-precision store-pair.
+pub(crate) fn enc_stp_s_off(st: u8, st2: u8, rn: Reg, imm: i32) -> Insn {
+    insn!(
+        pair(S_PAIRS[0], PairForm::Offset, st, st2, rn, imm),
+        "stp",
+        [t::s(st), t::s(st2), t::mem(rn, imm.into())]
+    )
+}
+
+/// `LDP <St1>, <St2>, [<Xn|SP>, #imm]` -- single-precision load-pair.
+pub(crate) fn enc_ldp_s_off(st: u8, st2: u8, rn: Reg, imm: i32) -> Insn {
+    insn!(
+        pair(S_PAIRS[1], PairForm::Offset, st, st2, rn, imm),
+        "ldp",
+        [t::s(st), t::s(st2), t::mem(rn, imm.into())]
     )
 }
 

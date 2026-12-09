@@ -19761,12 +19761,22 @@ fn attribute_aligned_aggregate_is_placed_per_arm64_platform() {
         } else {
             0
         };
-        let caller = [
+        let pair_load =
+            crate::c5::codegen::aarch64::encode::enc_ldp_off(x(pair), x(pair + 1), x(base), 0).word;
+        let single_loads = [
             enc_ldr_imm(x(pair + 1), x(base), 8).word,
             enc_ldr_imm(x(pair), x(base), 0).word,
-            enc_movz(x(pair + 2), 3, 0).word,
         ];
-        expect_words(&call_reg, &caller, &what("call_reg"));
+        assert!(
+            call_reg.contains(&pair_load) || single_loads.iter().all(|w| call_reg.contains(w)),
+            "{}: neither paired nor single loads for struct halves: {call_reg:08x?}",
+            what("call_reg")
+        );
+        expect_words(
+            &call_reg,
+            &[enc_movz(x(pair + 2), 3, 0).word],
+            &what("call_reg"),
+        );
         let stack = function_words(&obj, "call_stack");
         let copy = [
             enc_str_imm(x(17), sp, slot).word,

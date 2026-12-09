@@ -982,6 +982,368 @@ impl FrameLoc {
     }
 }
 
+/// Element kind of an AArch64 paired load or store (`ldp` / `ldpsw` / `stp`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PairKind {
+    Int64,
+    Uint32,
+    Int32Signed,
+    Fp64,
+    Fp32,
+}
+
+impl PairKind {
+    fn width(self) -> i64 {
+        match self {
+            Self::Int64 | Self::Fp64 => 8,
+            Self::Uint32 | Self::Int32Signed | Self::Fp32 => 4,
+        }
+    }
+}
+
+/// Pair-combining plan for an instruction (`memory_pairs`).
+#[derive(Clone, Copy)]
+pub(super) enum MemPair {
+    Emit {
+        is_load: bool,
+        kind: PairKind,
+        base: Reg,
+        off: i32,
+        r1: u8,
+        r2: u8,
+    },
+    Folded,
+}
+
+struct PairAccess {
+    is_load: bool,
+    kind: PairKind,
+    base: Reg,
+    off: i64,
+    reg: u8,
+    reg_place: Place,
+}
+
+fn pair_access(
+    v: u32,
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    frame: Frame,
+    abi: super::Abi,
+) -> Option<PairAccess> {
+    let pick_local = |off: i64, disp: i32, w: i64| -> (Reg, i64) {
+        local_slot(off, func, frame)
+            .shifted(disp)
+            .pick(|d| d % w == 0 && (-64..64).contains(&(d / w)))
+    };
+    let load_kind_reg = |kind: LoadKind| -> Option<(PairKind, u8)> {
+        match (kind, place_of(alloc, v)) {
+            (LoadKind::I64, Place::IntReg(r)) => Some((PairKind::Int64, r)),
+            (LoadKind::U32, Place::IntReg(r)) => Some((PairKind::Uint32, r)),
+            (LoadKind::I32, Place::IntReg(r)) => Some((PairKind::Int32Signed, r)),
+            (LoadKind::F64, Place::FpReg(r)) => Some((PairKind::Fp64, r)),
+            (LoadKind::F32, Place::FpReg(r)) if func.is_f32(v) => Some((PairKind::Fp32, r)),
+            _ => None,
+        }
+    };
+    let store_kind_reg = |kind: StoreKind, value: u32| -> Option<(PairKind, u8, Place)> {
+        if place_of(alloc, v) != Place::None {
+            return None;
+        }
+        let imm_zero = alloc.folded.imm_store.get(v as usize) == Some(&true);
+        let vp = place_of(alloc, value);
+        match kind {
+            StoreKind::I64 if imm_zero => Some((PairKind::Int64, 31, Place::None)),
+            StoreKind::I64 => match vp {
+                Place::IntReg(r) => Some((PairKind::Int64, r, vp)),
+                _ => None,
+            },
+            StoreKind::I32 if imm_zero => Some((PairKind::Uint32, 31, Place::None)),
+            StoreKind::I32 => match vp {
+                Place::IntReg(r) => Some((PairKind::Uint32, r, vp)),
+                _ => None,
+            },
+            StoreKind::F64 => match vp {
+                Place::FpReg(r) => Some((PairKind::Fp64, r, vp)),
+                _ => None,
+            },
+            StoreKind::F32 if func.is_f32(value) => match vp {
+                Place::FpReg(r) => Some((PairKind::Fp32, r, vp)),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    match func.insts[v as usize] {
+        Inst::Load {
+            addr,
+            disp,
+            kind,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        } if !abi.strict_align => {
+            let Place::IntReg(br) = place_of(alloc, addr) else {
+                return None;
+            };
+            let (pk, r) = load_kind_reg(kind)?;
+            Some(PairAccess {
+                is_load: true,
+                kind: pk,
+                base: Reg(br),
+                off: i64::from(disp),
+                reg: r,
+                reg_place: place_of(alloc, v),
+            })
+        }
+        Inst::LoadLocal {
+            off,
+            disp,
+            kind,
+            volatile: false,
+        } => {
+            let (pk, r) = load_kind_reg(kind)?;
+            let (base, base_off) = pick_local(off, disp, pk.width());
+            Some(PairAccess {
+                is_load: true,
+                kind: pk,
+                base,
+                off: base_off,
+                reg: r,
+                reg_place: place_of(alloc, v),
+            })
+        }
+        Inst::Store {
+            addr,
+            disp,
+            value,
+            kind,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        } if !abi.strict_align => {
+            let Place::IntReg(br) = place_of(alloc, addr) else {
+                return None;
+            };
+            let (pk, r, vp) = store_kind_reg(kind, value)?;
+            Some(PairAccess {
+                is_load: false,
+                kind: pk,
+                base: Reg(br),
+                off: i64::from(disp),
+                reg: r,
+                reg_place: vp,
+            })
+        }
+        Inst::StoreLocal {
+            off,
+            disp,
+            value,
+            kind,
+            volatile: false,
+            ..
+        } => {
+            let (pk, r, vp) = store_kind_reg(kind, value)?;
+            let (base, base_off) = pick_local(off, disp, pk.width());
+            Some(PairAccess {
+                is_load: false,
+                kind: pk,
+                base,
+                off: base_off,
+                reg: r,
+                reg_place: vp,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn is_reg_only_pure(inst: &Inst) -> bool {
+    match inst {
+        Inst::Imm(_)
+        | Inst::ImmData(_)
+        | Inst::ImmCode(_)
+        | Inst::ImmExtCode(_)
+        | Inst::LocalAddr(_)
+        | Inst::Copy { .. }
+        | Inst::Extend { .. }
+        | Inst::Neg(_)
+        | Inst::Fneg(_)
+        | Inst::Bswap { .. }
+        | Inst::BitCount { .. }
+        | Inst::BitField { .. }
+        | Inst::ShiftOp { .. }
+        | Inst::MulAdd { .. }
+        | Inst::Fma { .. }
+        | Inst::Select { .. } => true,
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => {
+            !matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
+        }
+        _ => false,
+    }
+}
+
+/// Combine adjacent AArch64 loads or stores off the same base into `ldp` /
+/// `ldpsw` / `stp`. Stores may sink across a short run of pure register-only
+/// instructions that clobber neither the base nor the stored register.
+pub(super) fn memory_pairs(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    frame: Frame,
+    abi: super::Abi,
+    plan: &super::ssa::block_plan::BlockPlan,
+    lane_mem: &[bool],
+    post_index: &[Option<super::inst::PostIndex>],
+) -> Vec<Option<MemPair>> {
+    let mut out = alloc::vec![None; func.insts.len()];
+    let eligible = |v: u32| {
+        let vi = v as usize;
+        !super::ssa::emit_common::inst_emits_nothing(func, v, alloc)
+            && !lane_mem[vi]
+            && post_index[vi].is_none()
+            && !plan.is_test_only(v)
+    };
+    for block in &func.blocks {
+        let end = block.inst_range.end;
+        for v1 in block.inst_range.clone() {
+            if out[v1 as usize].is_some() || !eligible(v1) {
+                continue;
+            }
+            let Some(a1) = pair_access(v1, func, alloc, frame, abi) else {
+                continue;
+            };
+            let w = a1.kind.width();
+            if a1.is_load {
+                let Some(v2) = (v1 + 1..end)
+                    .find(|&u| !super::ssa::emit_common::inst_emits_nothing(func, u, alloc))
+                else {
+                    continue;
+                };
+                if out[v2 as usize].is_some() || !eligible(v2) {
+                    continue;
+                }
+                let Some(a2) = pair_access(v2, func, alloc, frame, abi) else {
+                    continue;
+                };
+                if !a2.is_load || a2.kind != a1.kind || a2.base != a1.base || a1.reg == a2.reg {
+                    continue;
+                }
+                let is_int = !matches!(a1.kind, PairKind::Fp64 | PairKind::Fp32);
+                if is_int && a1.reg == a1.base.0 {
+                    continue;
+                }
+                let (off, r1, r2) = if a2.off == a1.off + w {
+                    (a1.off, a1.reg, a2.reg)
+                } else if a1.off == a2.off + w {
+                    (a2.off, a2.reg, a1.reg)
+                } else {
+                    continue;
+                };
+                if off % w != 0 || !(-64..64).contains(&(off / w)) {
+                    continue;
+                }
+                out[v1 as usize] = Some(MemPair::Emit {
+                    is_load: true,
+                    kind: a1.kind,
+                    base: a1.base,
+                    off: off as i32,
+                    r1,
+                    r2,
+                });
+                out[v2 as usize] = Some(MemPair::Folded);
+            } else {
+                let limit = end.min(v1 + 7);
+                for v2 in (v1 + 1)..limit {
+                    if super::ssa::emit_common::inst_emits_nothing(func, v2, alloc) {
+                        continue;
+                    }
+                    if out[v2 as usize].is_none()
+                        && eligible(v2)
+                        && let Some(a2) = pair_access(v2, func, alloc, frame, abi)
+                        && !a2.is_load
+                        && a2.kind == a1.kind
+                        && a2.base == a1.base
+                    {
+                        let (off, r1, r2) = if a2.off == a1.off + w {
+                            (a1.off, a1.reg, a2.reg)
+                        } else if a1.off == a2.off + w {
+                            (a2.off, a2.reg, a1.reg)
+                        } else {
+                            break;
+                        };
+                        if off % w == 0 && (-64..64).contains(&(off / w)) {
+                            out[v1 as usize] = Some(MemPair::Folded);
+                            out[v2 as usize] = Some(MemPair::Emit {
+                                is_load: false,
+                                kind: a1.kind,
+                                base: a1.base,
+                                off: off as i32,
+                                r1,
+                                r2,
+                            });
+                        }
+                        break;
+                    }
+                    if out[v2 as usize].is_some()
+                        || lane_mem[v2 as usize]
+                        || post_index[v2 as usize].is_some()
+                        || !is_reg_only_pure(&func.insts[v2 as usize])
+                    {
+                        break;
+                    }
+                    let dp = place_of(alloc, v2);
+                    if dp == Place::IntReg(a1.base.0)
+                        || (a1.reg_place != Place::None && dp == a1.reg_place)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Emit a paired load or store marked by [`memory_pairs`].
+pub(super) fn emit_memory_pair(
+    code: &mut CodeBuf,
+    v: u32,
+    pairs: &[Option<MemPair>],
+) -> Option<Emit> {
+    let pair = pairs.get(v as usize).copied().flatten()?;
+    match pair {
+        MemPair::Folded => Some(Ok(())),
+        MemPair::Emit {
+            is_load,
+            kind,
+            base,
+            off,
+            r1,
+            r2,
+        } => {
+            let insn = match (is_load, kind) {
+                (true, PairKind::Int64) => super::encode::enc_ldp_off(Reg(r1), Reg(r2), base, off),
+                (true, PairKind::Uint32) => {
+                    super::encode::enc_ldp_unit_off(4, Reg(r1), Reg(r2), base, off)
+                }
+                (true, PairKind::Int32Signed) => {
+                    super::encode::enc_ldpsw_off(Reg(r1), Reg(r2), base, off)
+                }
+                (true, PairKind::Fp64) => super::encode::enc_ldp_d_off(r1, r2, base, off),
+                (true, PairKind::Fp32) => super::encode::enc_ldp_s_off(r1, r2, base, off),
+                (false, PairKind::Int64) => super::encode::enc_stp_off(Reg(r1), Reg(r2), base, off),
+                (false, PairKind::Uint32 | PairKind::Int32Signed) => {
+                    super::encode::enc_stp_unit_off(4, Reg(r1), Reg(r2), base, off)
+                }
+                (false, PairKind::Fp64) => super::encode::enc_stp_d_off(r1, r2, base, off),
+                (false, PairKind::Fp32) => super::encode::enc_stp_s_off(r1, r2, base, off),
+            };
+            emit(code, insn);
+            Some(Ok(()))
+        }
+    }
+}
+
 /// `op` between `rt` and the frame byte `loc`; `t` as for [`emit_mem`].
 pub(super) fn emit_frame_mem(code: &mut CodeBuf, op: MemOp, rt: u8, loc: FrameLoc, t: Reg) {
     let (base, disp) = loc.pick(|d| op.offset(d).is_some());

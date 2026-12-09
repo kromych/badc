@@ -35,31 +35,27 @@ Disassembly of section .text:
                	str	x0, [x4, #0x20]
                	adrp	x7, <page>
                	add	x7, x7, <lo12>
-               	str	x8, [x7]
                	mov	x0, #0xca07             // =51719
                	movk	x0, #0x3b9a, lsl #16
-               	str	x0, [x7, #0x8]
-               	mov	x0, #0x940e             // =37902
-               	movk	x0, #0x7735, lsl #16
-               	str	x0, [x7, #0x10]
+               	stp	x8, x0, [x7]
+               	mov	x1, #0x940e             // =37902
+               	movk	x1, #0x7735, lsl #16
                	mov	x0, #0x5e15             // =24085
                	movk	x0, #0xb2d0, lsl #16
-               	str	x0, [x7, #0x18]
-               	mov	x0, #0x281c             // =10268
-               	movk	x0, #0xee6b, lsl #16
-               	str	x0, [x7, #0x20]
+               	stp	x1, x0, [x7, #0x10]
+               	mov	x1, #0x281c             // =10268
+               	movk	x1, #0xee6b, lsl #16
                	mov	x0, #0xf223             // =61987
                	movk	x0, #0x2a05, lsl #16
                	movk	x0, #0x1, lsl #32
-               	str	x0, [x7, #0x28]
-               	mov	x0, #0xbc2a             // =48170
-               	movk	x0, #0x65a0, lsl #16
-               	movk	x0, #0x1, lsl #32
-               	str	x0, [x7, #0x30]
+               	stp	x1, x0, [x7, #0x20]
+               	mov	x1, #0xbc2a             // =48170
+               	movk	x1, #0x65a0, lsl #16
+               	movk	x1, #0x1, lsl #32
                	mov	x0, #0x8631             // =34353
                	movk	x0, #0xa13b, lsl #16
                	movk	x0, #0x1, lsl #32
-               	str	x0, [x7, #0x38]
+               	stp	x1, x0, [x7, #0x30]
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	mov	x0, x8

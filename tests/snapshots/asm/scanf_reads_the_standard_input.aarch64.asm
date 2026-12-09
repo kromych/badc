@@ -59,8 +59,7 @@ Disassembly of section .text:
                	mov	x1, #0x0                // =0
                	bl	<addr>
                	mov	x1, x0
-               	ldr	x2, [x20]
-               	ldr	x3, [x20, #0x8]
+               	ldp	x2, x3, [x20]
                	ldrb	w4, [x20, #0x51]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

@@ -85,8 +85,7 @@ Disassembly of section .text:
                	ret
 
 <put2>:
-               	str	w1, [x0]
-               	str	w2, [x0, #0x4]
+               	stp	w1, w2, [x0]
                	ret
 
 <put3>:

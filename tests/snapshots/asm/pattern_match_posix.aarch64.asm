@@ -23,8 +23,7 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	mov	x1, #0x18               // =24
                	madd	x21, x20, x1, x0
-               	ldr	x0, [x21]
-               	ldr	x1, [x21, #0x8]
+               	ldp	x0, x1, [x21]
                	ldrsw	x2, [x21, #0x10]
                	bl	<addr>
                	sxtw	x0, w0

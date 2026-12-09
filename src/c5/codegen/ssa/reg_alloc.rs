@@ -1001,6 +1001,134 @@ fn simd_accum_apart(
     }
 }
 
+/// Keep intervening pure defs off the stored register of a pairable AArch64
+/// store so the emitter can sink the first store into `stp`.
+fn a64_store_pair_apart(
+    func: &FunctionSsa,
+    use_counts: &[u32],
+    imm_store: &[bool],
+    node_of: &[ValueId],
+    apart: &mut Vec<Vec<ValueId>>,
+) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Base {
+        Addr(ValueId),
+        Local,
+    }
+    let pair_store = |v: ValueId| -> Option<(Base, i64, StoreKind, i64, ValueId)> {
+        if use_counts[v as usize] != 0 {
+            return None;
+        }
+        let width = |kind: StoreKind, value: ValueId| -> Option<i64> {
+            match kind {
+                StoreKind::I64 | StoreKind::F64 => Some(8),
+                StoreKind::I32 => Some(4),
+                StoreKind::F32 if func.is_f32(value) => Some(4),
+                _ => None,
+            }
+        };
+        match func.insts[v as usize] {
+            Inst::Store {
+                addr,
+                disp,
+                value,
+                kind,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            } => Some((
+                Base::Addr(addr),
+                i64::from(disp),
+                kind,
+                width(kind, value)?,
+                value,
+            )),
+            Inst::StoreLocal {
+                off,
+                disp,
+                value,
+                kind,
+                volatile: false,
+                ..
+            } => Some((
+                Base::Local,
+                off + i64::from(disp),
+                kind,
+                width(kind, value)?,
+                value,
+            )),
+            _ => None,
+        }
+    };
+    let is_pure = |inst: &Inst| match inst {
+        Inst::Imm(_)
+        | Inst::ImmData(_)
+        | Inst::ImmCode(_)
+        | Inst::ImmExtCode(_)
+        | Inst::LocalAddr(_)
+        | Inst::Copy { .. }
+        | Inst::Extend { .. }
+        | Inst::Neg(_)
+        | Inst::Fneg(_)
+        | Inst::Bswap { .. }
+        | Inst::BitCount { .. }
+        | Inst::BitField { .. }
+        | Inst::ShiftOp { .. }
+        | Inst::MulAdd { .. }
+        | Inst::Fma { .. }
+        | Inst::Select { .. } => true,
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => {
+            !matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
+        }
+        _ => false,
+    };
+    let n = func.insts.len();
+    for block in &func.blocks {
+        let end = block.inst_range.end;
+        for v1 in block.inst_range.clone() {
+            if imm_store[v1 as usize] {
+                continue;
+            }
+            let Some((base1, off1, kind1, w1, val1)) = pair_store(v1) else {
+                continue;
+            };
+            let limit = end.min(v1 + 7);
+            for v2 in (v1 + 1)..limit {
+                if let Some((base2, off2, kind2, w2, _)) = pair_store(v2) {
+                    if base1 == base2 && kind1 == kind2 && w1 == w2 && (off2 - off1).abs() == w1 {
+                        let min_off = off1.min(off2);
+                        let in_range = match base1 {
+                            Base::Addr(_) => {
+                                min_off % w1 == 0 && (-64..64).contains(&(min_off / w1))
+                            }
+                            Base::Local => min_off % w1 == 0,
+                        };
+                        if in_range {
+                            if apart.is_empty() {
+                                apart.resize(n, Vec::new());
+                            }
+                            let a = node_of[val1 as usize];
+                            for u in (v1 + 1)..v2 {
+                                if produces_value(&func.insts[u as usize]) {
+                                    let b = node_of[u as usize];
+                                    if a != b && !apart[a as usize].contains(&b) {
+                                        apart[a as usize].push(b);
+                                        apart[b as usize].push(a);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                if !is_pure(&func.insts[v2 as usize]) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Each value output of an asm statement, and each input carrying a value
 /// into a register, with its register in `op_reg`.
 pub(crate) fn asm_operand_hints(
@@ -2455,6 +2583,8 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     simd_accum_apart(func, target, &node_of, &mut apart);
     if target.is_x86_64() {
         asm_rw_apart(func, target, fixed, &node_of, &mut apart);
+    } else {
+        a64_store_pair_apart(func, &use_counts, &imm_store, &node_of, &mut apart);
     }
     let value_is_fp: Vec<bool> = func
         .insts

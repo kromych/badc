@@ -1311,132 +1311,100 @@ Disassembly of section .text:
                	add	x0, x0, x1
                	add	x1, x6, x7
                	add	x0, x0, x1
-               	ldr	x1, [sp]
-               	ldr	x2, [sp, #0x8]
+               	ldp	x1, x2, [sp]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x10]
-               	ldr	x2, [sp, #0x18]
+               	ldp	x1, x2, [sp, #0x10]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x20]
-               	ldr	x2, [sp, #0x28]
+               	ldp	x1, x2, [sp, #0x20]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x30]
-               	ldr	x2, [sp, #0x38]
+               	ldp	x1, x2, [sp, #0x30]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x40]
-               	ldr	x2, [sp, #0x48]
+               	ldp	x1, x2, [sp, #0x40]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x50]
-               	ldr	x2, [sp, #0x58]
+               	ldp	x1, x2, [sp, #0x50]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x60]
-               	ldr	x2, [sp, #0x68]
+               	ldp	x1, x2, [sp, #0x60]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x70]
-               	ldr	x2, [sp, #0x78]
+               	ldp	x1, x2, [sp, #0x70]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x80]
-               	ldr	x2, [sp, #0x88]
+               	ldp	x1, x2, [sp, #0x80]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x90]
-               	ldr	x2, [sp, #0x98]
+               	ldp	x1, x2, [sp, #0x90]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xa0]
-               	ldr	x2, [sp, #0xa8]
+               	ldp	x1, x2, [sp, #0xa0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xb0]
-               	ldr	x2, [sp, #0xb8]
+               	ldp	x1, x2, [sp, #0xb0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xc0]
-               	ldr	x2, [sp, #0xc8]
+               	ldp	x1, x2, [sp, #0xc0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xd0]
-               	ldr	x2, [sp, #0xd8]
+               	ldp	x1, x2, [sp, #0xd0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xe0]
-               	ldr	x2, [sp, #0xe8]
+               	ldp	x1, x2, [sp, #0xe0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf0]
-               	ldr	x2, [sp, #0xf8]
+               	ldp	x1, x2, [sp, #0xf0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x100]
-               	ldr	x2, [sp, #0x108]
+               	ldp	x1, x2, [sp, #0x100]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x110]
-               	ldr	x2, [sp, #0x118]
+               	ldp	x1, x2, [sp, #0x110]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x120]
-               	ldr	x2, [sp, #0x128]
+               	ldp	x1, x2, [sp, #0x120]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x130]
-               	ldr	x2, [sp, #0x138]
+               	ldp	x1, x2, [sp, #0x130]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x140]
-               	ldr	x2, [sp, #0x148]
+               	ldp	x1, x2, [sp, #0x140]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x150]
-               	ldr	x2, [sp, #0x158]
+               	ldp	x1, x2, [sp, #0x150]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x160]
-               	ldr	x2, [sp, #0x168]
+               	ldp	x1, x2, [sp, #0x160]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x170]
-               	ldr	x2, [sp, #0x178]
+               	ldp	x1, x2, [sp, #0x170]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x180]
-               	ldr	x2, [sp, #0x188]
+               	ldp	x1, x2, [sp, #0x180]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x190]
-               	ldr	x2, [sp, #0x198]
+               	ldp	x1, x2, [sp, #0x190]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x1a0]
-               	ldr	x2, [sp, #0x1a8]
+               	ldp	x1, x2, [sp, #0x1a0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x1b0]
-               	ldr	x2, [sp, #0x1b8]
+               	ldp	x1, x2, [sp, #0x1b0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x1c0]
-               	ldr	x2, [sp, #0x1c8]
+               	ldp	x1, x2, [sp, #0x1c0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x1d0]
-               	ldr	x2, [sp, #0x1d8]
+               	ldp	x1, x2, [sp, #0x1d0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x1e0]
-               	ldr	x2, [sp, #0x1e8]
+               	ldp	x1, x2, [sp, #0x1e0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x1f0]
-               	ldr	x2, [sp, #0x1f8]
+               	ldp	x1, x2, [sp, #0x1f0]
                	add	x1, x1, x2
                	add	x0, x0, x1
                	ldr	x1, [sp, #0x200]
@@ -2211,132 +2179,100 @@ Disassembly of section .text:
                	ldr	x2, [sp, #0xe08]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xe10]
-               	ldr	x2, [sp, #0xe18]
+               	ldp	x1, x2, [x29, #-0x200]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xe20]
-               	ldr	x2, [sp, #0xe28]
+               	ldp	x1, x2, [x29, #-0x1f0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xe30]
-               	ldr	x2, [sp, #0xe38]
+               	ldp	x1, x2, [x29, #-0x1e0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xe40]
-               	ldr	x2, [sp, #0xe48]
+               	ldp	x1, x2, [x29, #-0x1d0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xe50]
-               	ldr	x2, [sp, #0xe58]
+               	ldp	x1, x2, [x29, #-0x1c0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xe60]
-               	ldr	x2, [sp, #0xe68]
+               	ldp	x1, x2, [x29, #-0x1b0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xe70]
-               	ldr	x2, [sp, #0xe78]
+               	ldp	x1, x2, [x29, #-0x1a0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xe80]
-               	ldr	x2, [sp, #0xe88]
+               	ldp	x1, x2, [x29, #-0x190]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xe90]
-               	ldr	x2, [sp, #0xe98]
+               	ldp	x1, x2, [x29, #-0x180]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xea0]
-               	ldr	x2, [sp, #0xea8]
+               	ldp	x1, x2, [x29, #-0x170]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xeb0]
-               	ldr	x2, [sp, #0xeb8]
+               	ldp	x1, x2, [x29, #-0x160]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xec0]
-               	ldr	x2, [sp, #0xec8]
+               	ldp	x1, x2, [x29, #-0x150]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xed0]
-               	ldr	x2, [sp, #0xed8]
+               	ldp	x1, x2, [x29, #-0x140]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xee0]
-               	ldr	x2, [sp, #0xee8]
+               	ldp	x1, x2, [x29, #-0x130]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xef0]
-               	ldr	x2, [sp, #0xef8]
+               	ldp	x1, x2, [x29, #-0x120]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf00]
-               	ldr	x2, [sp, #0xf08]
+               	ldp	x1, x2, [x29, #-0x110]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf10]
-               	ldr	x2, [sp, #0xf18]
+               	ldp	x1, x2, [x29, #-0x100]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf20]
-               	ldr	x2, [sp, #0xf28]
+               	ldp	x1, x2, [x29, #-0xf0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf30]
-               	ldr	x2, [sp, #0xf38]
+               	ldp	x1, x2, [x29, #-0xe0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf40]
-               	ldr	x2, [sp, #0xf48]
+               	ldp	x1, x2, [x29, #-0xd0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf50]
-               	ldr	x2, [sp, #0xf58]
+               	ldp	x1, x2, [x29, #-0xc0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf60]
-               	ldr	x2, [sp, #0xf68]
+               	ldp	x1, x2, [x29, #-0xb0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf70]
-               	ldr	x2, [sp, #0xf78]
+               	ldp	x1, x2, [x29, #-0xa0]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf80]
-               	ldr	x2, [sp, #0xf88]
+               	ldp	x1, x2, [x29, #-0x90]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xf90]
-               	ldr	x2, [sp, #0xf98]
+               	ldp	x1, x2, [x29, #-0x80]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xfa0]
-               	ldr	x2, [sp, #0xfa8]
+               	ldp	x1, x2, [x29, #-0x70]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xfb0]
-               	ldr	x2, [sp, #0xfb8]
+               	ldp	x1, x2, [x29, #-0x60]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xfc0]
-               	ldr	x2, [sp, #0xfc8]
+               	ldp	x1, x2, [x29, #-0x50]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xfd0]
-               	ldr	x2, [sp, #0xfd8]
+               	ldp	x1, x2, [x29, #-0x40]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xfe0]
-               	ldr	x2, [sp, #0xfe8]
+               	ldp	x1, x2, [x29, #-0x30]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0xff0]
-               	ldr	x2, [sp, #0xff8]
+               	ldp	x1, x2, [x29, #-0x20]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldr	x1, [sp, #0x1000]
-               	ldr	x2, [sp, #0x1008]
+               	ldp	x1, x2, [x29, #-0x10]
                	add	x1, x1, x2
                	add	x0, x0, x1
                	add	sp, sp, #0x1, lsl #12   // =0x1000
@@ -2870,14 +2806,10 @@ Disassembly of section .text:
                	mov	x17, #0x1040            // =4160
                	add	x16, x7, x17
                	str	x16, [sp, #0x14c8]
-               	ldr	x0, [x7]
-               	ldr	x1, [x7, #0x8]
-               	ldr	x2, [x7, #0x10]
-               	ldr	x3, [x7, #0x18]
-               	ldr	x4, [x7, #0x20]
-               	ldr	x5, [x7, #0x28]
-               	ldr	x6, [x7, #0x30]
-               	ldr	x7, [x7, #0x38]
+               	ldp	x0, x1, [x7]
+               	ldp	x2, x3, [x7, #0x10]
+               	ldp	x4, x5, [x7, #0x20]
+               	ldp	x6, x7, [x7, #0x30]
                	ldr	x16, [sp, #0x14c0]
                	ldr	x17, [x16]
                	str	x17, [sp]
@@ -4683,14 +4615,10 @@ Disassembly of section .text:
                	mov	x17, #0x1040            // =4160
                	add	x16, x7, x17
                	str	x16, [sp, #0x14c8]
-               	ldr	x0, [x7]
-               	ldr	x1, [x7, #0x8]
-               	ldr	x2, [x7, #0x10]
-               	ldr	x3, [x7, #0x18]
-               	ldr	x4, [x7, #0x20]
-               	ldr	x5, [x7, #0x28]
-               	ldr	x6, [x7, #0x30]
-               	ldr	x7, [x7, #0x38]
+               	ldp	x0, x1, [x7]
+               	ldp	x2, x3, [x7, #0x10]
+               	ldp	x4, x5, [x7, #0x20]
+               	ldp	x6, x7, [x7, #0x30]
                	ldr	x16, [sp, #0x1060]
                	ldr	x17, [x16]
                	str	x17, [sp]

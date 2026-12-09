@@ -285,8 +285,7 @@ Disassembly of section .text:
                	strh	w0, [sp, #0x6]
                	mov	x0, #0xc                // =12
                	strh	w0, [sp, #0xe]
-               	ldr	d0, [sp]
-               	ldr	d1, [sp, #0x8]
+               	ldp	d0, d1, [sp]
                	zip1	v2.4h, v0.4h, v1.4h
                	str	d2, [sp, #0x10]
                	zip2	v2.4h, v0.4h, v1.4h
@@ -521,8 +520,7 @@ Disassembly of section .text:
                	strh	w0, [sp, #0x6]
                	mov	x0, #0xc                // =12
                	strh	w0, [sp, #0xe]
-               	ldr	d0, [sp]
-               	ldr	d1, [sp, #0x8]
+               	ldp	d0, d1, [sp]
                	zip1	v2.4h, v0.4h, v1.4h
                	str	d2, [sp, #0x10]
                	zip2	v2.4h, v0.4h, v1.4h
@@ -747,8 +745,7 @@ Disassembly of section .text:
                	movk	x1, #0x142, lsl #32
                	str	x0, [sp]
                	str	x1, [sp, #0x8]
-               	ldr	d0, [sp]
-               	ldr	d1, [sp, #0x8]
+               	ldp	d0, d1, [sp]
                	zip1	v2.2s, v0.2s, v1.2s
                	str	d2, [sp, #0x10]
                	zip2	v2.2s, v0.2s, v1.2s
@@ -958,8 +955,7 @@ Disassembly of section .text:
                	mov	x16, #0x43a10000        // =1134624768
                	fmov	s0, w16
                	str	s0, [sp, #0xc]
-               	ldr	d0, [sp]
-               	ldr	d1, [sp, #0x8]
+               	ldp	d0, d1, [sp]
                	zip1	v2.2s, v0.2s, v1.2s
                	str	d2, [sp, #0x10]
                	zip2	v2.2s, v0.2s, v1.2s
@@ -1368,18 +1364,15 @@ Disassembly of section .text:
                	zip1	v2.4h, v0.4h, v1.4h
                	zip2	v3.4h, v0.4h, v1.4h
                	mov	x1, sp
-               	str	d2, [sp]
-               	str	d3, [sp, #0x8]
+               	stp	d2, d3, [sp]
                	uzp1	v2.4h, v0.4h, v1.4h
                	uzp2	v3.4h, v0.4h, v1.4h
                	add	x2, sp, #0x10
-               	str	d2, [sp, #0x10]
-               	str	d3, [sp, #0x18]
+               	stp	d2, d3, [sp, #0x10]
                	trn1	v2.4h, v0.4h, v1.4h
                	trn2	v3.4h, v0.4h, v1.4h
                	add	x3, sp, #0x20
-               	str	d2, [sp, #0x20]
-               	str	d3, [sp, #0x28]
+               	stp	d2, d3, [sp, #0x20]
                	zip1	v2.4h, v0.4h, v1.4h
                	add	x5, sp, #0x30
                	str	d2, [sp, #0x30]
@@ -1837,8 +1830,7 @@ Disassembly of section .text:
                	mov	x2, #0x6f8              // =1784
                	strh	w1, [sp, #0x16]
                	strh	w2, [sp, #0x1e]
-               	ldr	d0, [sp, #0x10]
-               	ldr	d1, [sp, #0x18]
+               	ldp	d0, d1, [sp, #0x10]
                	zip1	v2.8b, v0.8b, v1.8b
                	str	d2, [sp, #0x20]
                	zip2	v2.8b, v0.8b, v1.8b
@@ -1937,8 +1929,7 @@ Disassembly of section .text:
                	mov	x2, #0x6f8              // =1784
                	strh	w1, [sp, #0x16]
                	strh	w2, [sp, #0x1e]
-               	ldr	d0, [sp, #0x10]
-               	ldr	d1, [sp, #0x18]
+               	ldp	d0, d1, [sp, #0x10]
                	zip1	v2.8b, v0.8b, v1.8b
                	str	d2, [sp, #0x20]
                	zip2	v2.8b, v0.8b, v1.8b

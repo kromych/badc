@@ -52,8 +52,7 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x4, [x0]
-               	ldr	x5, [x0, #0x8]
+               	ldp	x4, x5, [x0]
                	orr	x6, x4, x5
                	cmp	x6, #0x0
                	cset	x6, ne
@@ -78,25 +77,21 @@ Disassembly of section .text:
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
+               	ldp	x1, x2, [x0]
                	orr	x4, x1, x2
                	cbz	x4, <addr>
                	orr	x4, x1, x2
                	cbz	x4, <addr>
-               	ldr	x4, [x3]
-               	ldr	x3, [x3, #0x8]
+               	ldp	x4, x3, [x3]
                	orr	x3, x4, x3
                	cbnz	x3, <addr>
                	orr	x1, x1, x2
                	cbz	x1, <addr>
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
+               	ldp	x1, x2, [x0]
                	orr	x3, x1, x2
                	cbz	x3, <addr>
                	orr	x1, x1, x2
-               	ldr	x2, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x2, x0, [x0]
                	lsr	x2, x2, #1
                	orr	x2, x2, x0, lsl #63
                	orr	x0, x2, x0, asr #1
@@ -217,8 +212,7 @@ Disassembly of section .text:
                	ret
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldr	x0, [x1]
-               	ldr	x1, [x1, #0x8]
+               	ldp	x0, x1, [x1]
                	cmn	x1, #0x1
                	b.eq	<addr>
                	cbz	x1, <addr>
@@ -245,8 +239,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldr	x0, [x1]
-               	ldr	x1, [x1, #0x8]
+               	ldp	x0, x1, [x1]
                	cmn	x1, #0x1
                	b.eq	<addr>
                	cbz	x1, <addr>
@@ -273,8 +266,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldr	x0, [x1]
-               	ldr	x2, [x1, #0x8]
+               	ldp	x0, x2, [x1]
                	cmn	x2, #0x1
                	b.eq	<addr>
                	cbz	x2, <addr>
@@ -283,8 +275,7 @@ Disassembly of section .text:
                	mov	x0, #0xf                // =15
                	b	<addr>
                	cbnz	x0, <addr>
-               	ldr	x2, [x1]
-               	ldr	x3, [x1, #0x8]
+               	ldp	x2, x3, [x1]
                	add	x0, x2, #0x3
                	cmp	x0, x2
                	cset	x2, lo
@@ -294,8 +285,7 @@ Disassembly of section .text:
                	cbz	x2, <addr>
                	cmp	x2, #0x1
                	b.eq	<addr>
-               	ldr	x0, [x1]
-               	ldr	x1, [x1, #0x8]
+               	ldp	x0, x1, [x1]
                	cmp	x0, #0x0
                	cset	x2, hi
                	neg	x0, x0
@@ -308,8 +298,7 @@ Disassembly of section .text:
                	b.eq	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	cmp	x0, #0x0
                	cset	x2, lt
                	eor	x2, x2, #0x1
@@ -323,8 +312,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	cmp	x0, #0x0
                	cset	x3, lt
                	cmp	x0, #0x0
@@ -366,8 +354,7 @@ Disassembly of section .text:
                	cbz	x2, <addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
+               	ldp	x1, x2, [x0]
                	add	x3, x1, #0x3
                	cmp	x3, x1
                	cset	x1, lo
@@ -393,8 +380,7 @@ Disassembly of section .text:
                	orr	x5, x5, x6
                	eor	x5, x5, #0x1
                	cbnz	x5, <addr>
-               	ldr	x1, [x0]
-               	ldr	x3, [x0, #0x8]
+               	ldp	x1, x3, [x0]
                	cmp	x1, #0x0
                	cset	x4, hi
                	neg	x1, x1
@@ -424,11 +410,9 @@ Disassembly of section .text:
                	orr	x5, x5, x6
                	eor	x5, x5, #0x1
                	cbnz	x5, <addr>
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
+               	ldp	x1, x2, [x0]
                	cbz	x2, <addr>
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
+               	ldp	x1, x2, [x0]
                	add	x0, x1, #0x5
                	cmp	x0, x1
                	cset	x1, lo

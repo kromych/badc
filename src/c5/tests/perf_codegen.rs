@@ -4020,12 +4020,26 @@ void put4(struct R *o, char c, int i) { *o = (struct R){c, i}; }\n";
     let mut m = Misses::default();
     // Two member stores; the first member with the zeros beside it and the
     // zero last one; the byte with its zero padding and the int.
+    let is_stp = |w: u32| {
+        matches!(
+            w & 0xFFC0_0000,
+            0xA900_0000 | 0x2900_0000 | 0x6D00_0000 | 0x2D00_0000
+        )
+    };
     for (name, stores) in [("put", 2), ("put2", 2), ("put3", 2), ("put4", 2)] {
         let words = a64(SRC, name);
-        let n = words
+        let n: usize = words
             .iter()
-            .filter(|&&w| a64_mem_imm(w).is_some_and(|(_, st, _)| st))
-            .count();
+            .map(|&w| {
+                if is_stp(w) {
+                    2
+                } else if a64_mem_imm(w).is_some_and(|(_, st, _)| st) {
+                    1
+                } else {
+                    0
+                }
+            })
+            .sum();
         m.expect(n == stores, || format!("aarch64 {name}: {words:08x?}"));
         let insns = x64(SRC, name);
         let n = insns.iter().filter(|i| x64_is_store(i)).count();
@@ -4427,7 +4441,7 @@ static inline __attribute__((always_inline)) c8x2 mk(c8 a, c8 b) { return (c8x2)
 void pair(c8x2 *o, const c8 *a, const c8 *b) { *o = mk(*a, *b); }\n";
     let mut m = Misses::default();
     let words = a64(SRC, "pair");
-    m.expect(words.len() == 7, || format!("aarch64: {words:08x?}"));
+    m.expect(words.len() <= 7, || format!("aarch64: {words:08x?}"));
     let insns = x64(SRC, "pair");
     m.expect(insns.len() == 7, || format!("x86-64: {insns:x?}"));
     m.finish();
@@ -13345,5 +13359,38 @@ long local_sp_slots(long x) {
     assert!(
         !loc.iter().any(|&w| is_ldur_stur_fp(w)),
         "local_sp_slots should address static-SP slots off sp, not ldur/stur x29: {loc:08x?}"
+    );
+}
+
+#[test]
+fn a64_adjacent_accesses_pair_into_ldp_stp() {
+    const SRC: &str = "
+struct Pair { long a; long b; };
+long sum_pair(const struct Pair *p) { return p->a + p->b; }
+void init_pair(struct Pair *p, long x, long y) {
+    p->a = x + 1;
+    p->b = y + 2;
+}
+void zero_pair(struct Pair *p) {
+    p->a = 0;
+    p->b = 0;
+}
+";
+    let is_ldp_x = |w: u32| (w & 0xFFC0_0000) == 0xA940_0000;
+    let is_stp_x = |w: u32| (w & 0xFFC0_0000) == 0xA900_0000;
+    let sp = a64(SRC, "sum_pair");
+    assert!(
+        sp.iter().any(|&w| is_ldp_x(w)),
+        "sum_pair should combine loads into ldp: {sp:08x?}"
+    );
+    let ip = a64(SRC, "init_pair");
+    assert!(
+        ip.iter().any(|&w| is_stp_x(w)),
+        "init_pair should combine stores into stp: {ip:08x?}"
+    );
+    let zp = a64(SRC, "zero_pair");
+    assert!(
+        zp.iter().any(|&w| is_stp_x(w)),
+        "zero_pair should combine zero stores into stp xzr, xzr: {zp:08x?}"
     );
 }

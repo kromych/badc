@@ -15,13 +15,11 @@ Disassembly of section .text:
 
 <write_all>:
                	mov	x1, #0xb                // =11
-               	str	x1, [x0]
-               	mov	x1, #0xc                // =12
-               	str	x1, [x0, #0x8]
+               	mov	x2, #0xc                // =12
+               	stp	x1, x2, [x0]
                	mov	x1, #0xd                // =13
-               	str	x1, [x0, #0x10]
-               	mov	x1, #0xe                // =14
-               	str	x1, [x0, #0x18]
+               	mov	x2, #0xe                // =14
+               	stp	x1, x2, [x0, #0x10]
                	ret
 
 <main>:
@@ -42,8 +40,7 @@ Disassembly of section .text:
                	mov	x0, sp
                	mov	x1, #0xa                // =10
                	bl	<addr>
-               	ldr	x0, [sp]
-               	ldr	x1, [sp, #0x8]
+               	ldp	x0, x1, [sp]
                	add	x0, x0, x1
                	ldr	x1, [sp, #0x10]
                	add	x0, x0, x1

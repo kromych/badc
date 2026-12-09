@@ -63,9 +63,8 @@ Disassembly of section .text:
                	mov	x2, #0x7877             // =30839
                	movk	x2, #0x7a79, lsl #16
                	str	w2, [sp, #0x4]
-               	str	wzr, [sp, #0x8]
                	add	x2, x0, #0x6
-               	str	w2, [sp, #0xc]
+               	stp	wzr, w2, [sp, #0x8]
                	add	x2, x0, #0x4
                	str	w2, [sp]
                	add	x1, x1, #0x4

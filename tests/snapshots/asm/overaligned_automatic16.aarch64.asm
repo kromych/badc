@@ -20,8 +20,7 @@ Disassembly of section .text:
                	sxtw	x0, w0
                	asr	x1, x0, #63
                	mov	x2, sp
-               	str	x0, [sp]
-               	str	x1, [sp, #0x8]
+               	stp	x0, x1, [sp]
                	add	x3, sp, #0x10
                	add	x1, x0, #0x1
                	sxtw	x1, w1
@@ -33,8 +32,7 @@ Disassembly of section .text:
                	add	x1, x0, #0x3
                	sxtw	x1, w1
                	asr	x5, x1, #63
-               	str	x1, [sp, #0x20]
-               	str	x5, [sp, #0x28]
+               	stp	x1, x5, [sp, #0x20]
                	and	x2, x2, #0xf
                	and	x3, x3, #0xf
                	orr	x2, x2, x3
@@ -48,8 +46,7 @@ Disassembly of section .text:
                	ldr	x2, [sp]
                	cmp	x2, x0
                	b.ne	<addr>
-               	ldr	x2, [sp, #0x10]
-               	ldr	x3, [sp, #0x18]
+               	ldp	x2, x3, [sp, #0x10]
                	add	x2, x2, x3
                	lsl	x0, x0, #1
                	add	x0, x0, #0x3
@@ -76,8 +73,7 @@ Disassembly of section .text:
                	ldr	x1, [sp, #0x38]
                	asr	x2, x1, #63
                	mov	x3, sp
-               	str	x1, [sp]
-               	str	x2, [sp, #0x8]
+               	stp	x1, x2, [sp]
                	add	x2, sp, #0x10
                	ldr	x1, [sp, #0x38]
                	add	x1, x1, #0x1
@@ -89,8 +85,7 @@ Disassembly of section .text:
                	ldr	x1, [sp, #0x38]
                	add	x1, x1, #0x3
                	asr	x5, x1, #63
-               	str	x1, [sp, #0x20]
-               	str	x5, [sp, #0x28]
+               	stp	x1, x5, [sp, #0x20]
                	and	x1, x3, #0xf
                	and	x2, x2, #0xf
                	orr	x1, x1, x2
@@ -104,8 +99,7 @@ Disassembly of section .text:
                	ldr	x1, [sp]
                	cmp	x1, x0
                	b.ne	<addr>
-               	ldr	x1, [sp, #0x10]
-               	ldr	x2, [sp, #0x18]
+               	ldp	x1, x2, [sp, #0x10]
                	add	x1, x1, x2
                	lsl	x2, x0, #1
                	add	x2, x2, #0x3

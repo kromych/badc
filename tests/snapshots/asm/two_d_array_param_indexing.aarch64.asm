@@ -50,8 +50,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0xa
                	b.lt	<addr>
-               	ldrsw	x0, [sp, #0x3dc]
-               	ldrsw	x1, [sp, #0x3e0]
+               	ldpsw	x0, x1, [x29, #-0x24]
                	add	x0, x0, x1
                	ldrsw	x1, [sp, #0x3e4]
                	add	x0, x0, x1

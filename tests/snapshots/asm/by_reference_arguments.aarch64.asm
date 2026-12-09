@@ -151,8 +151,7 @@ Disassembly of section .text:
                	mov	x0, #0x1                // =1
                	mov	x1, #0x2                // =2
                	mov	x2, #0x3                // =3
-               	str	x0, [sp, #0x50]
-               	str	x1, [sp, #0x58]
+               	stp	x0, x1, [sp, #0x50]
                	str	x2, [sp, #0x60]
                	add	x0, sp, #0x50
                	mov	x1, #0x4                // =4
@@ -194,8 +193,7 @@ Disassembly of section .text:
                	mov	x0, #0xa                // =10
                	mov	x1, #0xb                // =11
                	mov	x2, #0xc                // =12
-               	str	x0, [sp, #0x80]
-               	str	x1, [sp, #0x88]
+               	stp	x0, x1, [sp, #0x80]
                	str	x2, [sp, #0x90]
                	add	x0, sp, #0x80
                	mov	x1, #0x1                // =1
@@ -207,11 +205,9 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x2                // =2
-               	str	x0, [sp, #0xa0]
                	mov	x1, #0x3                // =3
-               	str	x1, [sp, #0xa8]
-               	str	x0, [sp, #0xb8]
-               	str	x1, [sp, #0xc0]
+               	stp	x0, x1, [sp, #0xa0]
+               	stp	x0, x1, [sp, #0xb8]
                	mov	x0, #-0x1               // =-1
                	str	x0, [sp, #0xb0]
                	str	x0, [sp, #0x98]
@@ -234,13 +230,11 @@ Disassembly of section .text:
                	add	x0, sp, #0xc8
                	blr	x1
                	mov	x0, #0x1                // =1
-               	str	x0, [sp, #0xe0]
                	mov	x1, #0x2                // =2
-               	str	x1, [sp, #0xe8]
+               	stp	x0, x1, [sp, #0xe0]
                	mov	x2, #0x3                // =3
                	str	x2, [sp, #0xf0]
-               	str	x0, [sp, #0xf8]
-               	str	x1, [sp, #0x100]
+               	stp	x0, x1, [sp, #0xf8]
                	str	x2, [sp, #0x108]
                	add	x2, sp, #0x18
                	mov	x0, #0x4                // =4

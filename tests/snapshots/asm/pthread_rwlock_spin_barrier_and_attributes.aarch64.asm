@@ -82,11 +82,9 @@ Disassembly of section .text:
                	mov	x0, #0x100000000        // =4294967296
                	mov	x1, #0x4600000000       // =300647710720
                	mov	x2, #0x4                // =4
-               	str	xzr, [sp, #0x70]
-               	str	xzr, [sp, #0x78]
+               	stp	xzr, xzr, [sp, #0x70]
                	str	xzr, [sp, #0x80]
-               	str	x1, [sp, #0x60]
-               	str	x0, [sp, #0x58]
+               	stp	x0, x1, [sp, #0x58]
                	str	x2, [sp, #0x68]
                	add	x0, sp, #0x50
                	add	x1, sp, #0x30
@@ -276,8 +274,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x5                // =5
-               	str	x0, [sp, #0x30]
-               	str	xzr, [sp, #0x38]
+               	stp	x0, xzr, [sp, #0x30]
                	add	x0, sp, #0x60
                	add	x1, sp, #0xe0
                	add	x2, sp, #0x30

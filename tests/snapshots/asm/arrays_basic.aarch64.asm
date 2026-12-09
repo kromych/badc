@@ -54,8 +54,7 @@ Disassembly of section .text:
                	mov	x2, #0x6968             // =26984
                	strh	w2, [x1]
                	strb	w0, [x1, #0x2]
-               	ldrsw	x1, [sp, #0x10]
-               	ldrsw	x2, [sp, #0x14]
+               	ldpsw	x1, x2, [sp, #0x10]
                	add	x1, x1, x2
                	ldrsw	x2, [sp, #0x18]
                	add	x1, x1, x2

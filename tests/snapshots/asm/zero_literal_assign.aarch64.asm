@@ -60,8 +60,7 @@ Disassembly of section .text:
 <copy_nonzero>:
                	mov	x1, #0x1                // =1
                	mov	x2, #0x2                // =2
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	ret
 
 <zero_local>:

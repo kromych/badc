@@ -422,8 +422,7 @@ Disassembly of section .text:
                	ldrsw	x1, [x0, #0xb8]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldrsw	x2, [x0]
-               	ldrsw	x0, [x0, #0x4]
+               	ldpsw	x2, x0, [x0]
                	orr	x0, x2, x0
                	cmp	w1, w0
                	b.eq	<addr>

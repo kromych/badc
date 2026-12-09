@@ -66,8 +66,7 @@ Disassembly of section .text:
                	ret
                	mov	x6, #0x7                // =7
                	mov	x0, #0x0                // =0
-               	str	x6, [sp]
-               	str	x0, [sp, #0x8]
+               	stp	x6, x0, [sp]
                	ldr	x1, [x1]
                	cmp	w1, #0x1
                	b.ne	<addr>

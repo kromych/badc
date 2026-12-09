@@ -47,8 +47,7 @@ Disassembly of section .text:
                	str	w17, [x16, #0x18]
                	mov	x17, #-0x80             // =-128
                	str	w17, [x16, #0x1c]
-               	ldr	x0, [x29, #0x10]
-               	ldr	x1, [x29, #0x18]
+               	ldp	x0, x1, [x29, #0x10]
                	mov	x2, sp
                	bl	<addr>
                	mov	x1, sp
@@ -91,8 +90,7 @@ Disassembly of section .text:
                	str	w17, [x16, #0x18]
                	mov	x17, #-0x80             // =-128
                	str	w17, [x16, #0x1c]
-               	ldr	x0, [x29, #0x10]
-               	ldr	x1, [x29, #0x18]
+               	ldp	x0, x1, [x29, #0x10]
                	mov	x2, sp
                	bl	<addr>
                	mov	x1, sp

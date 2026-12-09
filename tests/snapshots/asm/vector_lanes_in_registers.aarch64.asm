@@ -870,8 +870,7 @@ Disassembly of section .text:
                	fmov	s1, #2.00000000
                	fmov	s2, #3.00000000
                	bl	<addr>
-               	str	d0, [sp, #0x238]
-               	str	d1, [sp, #0x240]
+               	stp	d0, d1, [x29, #-0x18]
                	str	d2, [sp, #0x248]
                	ldr	s0, [sp, #0x238]
                	fmov	s1, #1.00000000

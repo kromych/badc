@@ -16,8 +16,7 @@ Disassembly of section .text:
 <patch_map>:
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldr	x2, [x1]
-               	ldr	x3, [x1, #0x8]
+               	ldp	x2, x3, [x1]
                	add	x2, x2, x3, lsl #1
                	ldr	x3, [x1, #0x10]
                	add	x3, x3, x3, lsl #1

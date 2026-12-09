@@ -78,10 +78,8 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	str	xzr, [x1, #0x8]
-               	str	xzr, [x1]
-               	str	xzr, [x0, #0x8]
-               	str	xzr, [x0]
+               	stp	xzr, xzr, [x1]
+               	stp	xzr, xzr, [x0]
                	adrp	x21, <page>
                	bl	<addr>
                	str	x0, [x21, #0x20]
@@ -105,10 +103,8 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	str	xzr, [x1, #0x8]
-               	str	xzr, [x1]
-               	str	xzr, [x0, #0x8]
-               	str	xzr, [x0]
+               	stp	xzr, xzr, [x1]
+               	stp	xzr, xzr, [x0]
                	adrp	x21, <page>
                	bl	<addr>
                	str	x0, [x21, #0x20]
@@ -122,10 +118,8 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	str	xzr, [x1, #0x8]
-               	str	xzr, [x1]
-               	str	xzr, [x0, #0x8]
-               	str	xzr, [x0]
+               	stp	xzr, xzr, [x1]
+               	stp	xzr, xzr, [x0]
                	adrp	x21, <page>
                	bl	<addr>
                	str	x0, [x21, #0x20]
@@ -200,8 +194,7 @@ Disassembly of section .text:
                	cbnz	x0, <addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	add	x0, x1, x0
                	mov	x17, #0x8e30            // =36400
                	movk	x17, #0x1851, lsl #16
@@ -266,8 +259,7 @@ Disassembly of section .text:
                	cbnz	x0, <addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	add	x0, x1, x0
                	mov	x17, #0x8e30            // =36400
                	movk	x17, #0x1851, lsl #16
@@ -336,8 +328,7 @@ Disassembly of section .text:
                	cbnz	x0, <addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	add	x0, x1, x0
                	mov	x17, #0x8e30            // =36400
                	movk	x17, #0x1851, lsl #16

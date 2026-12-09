@@ -45,8 +45,7 @@ Disassembly of section .text:
                	ldr	x1, [sp, #0x30]
                	cmp	x1, x0
                	b.hi	<addr>
-               	ldr	x0, [sp, #0x40]
-               	ldr	x1, [sp, #0x38]
+               	ldp	x1, x0, [sp, #0x38]
                	cmp	x0, x1
                	b.ls	<addr>
                	mov	x0, #0x5                // =5

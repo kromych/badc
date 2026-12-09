@@ -2187,10 +2187,8 @@ Disassembly of section .text:
                	ldr	x4, [sp, #0x18]
                	ldr	x5, [sp, #0x38]
                	mul	x4, x4, x5
-               	str	x1, [x0, #0x40]
-               	str	x2, [x0, #0x48]
-               	str	x3, [x0, #0x50]
-               	str	x4, [x0, #0x58]
+               	stp	x1, x2, [x0, #0x40]
+               	stp	x3, x4, [x0, #0x50]
                	ldr	q0, [sp]
                	ldr	q1, [sp, #0x20]
                	and	v0.16b, v0.16b, v1.16b
@@ -2528,14 +2526,10 @@ Disassembly of section .text:
                	ldr	x8, [sp, #0x38]
                	ldr	x9, [sp, #0x78]
                	mul	x8, x8, x9
-               	str	x1, [x0, #0x80]
-               	str	x2, [x0, #0x88]
-               	str	x3, [x0, #0x90]
-               	str	x4, [x0, #0x98]
-               	str	x5, [x0, #0xa0]
-               	str	x6, [x0, #0xa8]
-               	str	x7, [x0, #0xb0]
-               	str	x8, [x0, #0xb8]
+               	stp	x1, x2, [x0, #0x80]
+               	stp	x3, x4, [x0, #0x90]
+               	stp	x5, x6, [x0, #0xa0]
+               	stp	x7, x8, [x0, #0xb0]
                	ldr	q0, [sp]
                	ldr	q1, [sp, #0x40]
                	and	v0.16b, v0.16b, v1.16b
@@ -2913,18 +2907,14 @@ Disassembly of section .text:
                	fdiv	v1.4s, v1.4s, v2.4s
                	str	q0, [x0, #0x60]
                	str	q1, [x0, #0x70]
-               	ldr	s0, [sp]
-               	ldr	s1, [sp, #0x4]
-               	ldr	s2, [sp, #0x8]
-               	ldr	s3, [sp, #0xc]
+               	ldp	s0, s1, [sp]
+               	ldp	s2, s3, [sp, #0x8]
                	mov	v0.s[1], v1.s[0]
                	mov	v0.s[2], v2.s[0]
                	mov	v0.s[3], v3.s[0]
                	fneg	v0.4s, v0.4s
-               	ldr	s1, [sp, #0x10]
-               	ldr	s2, [sp, #0x14]
-               	ldr	s3, [sp, #0x18]
-               	ldr	s4, [sp, #0x1c]
+               	ldp	s1, s2, [sp, #0x10]
+               	ldp	s3, s4, [sp, #0x18]
                	mov	v1.s[1], v2.s[0]
                	mov	v1.s[2], v3.s[0]
                	mov	v1.s[3], v4.s[0]
@@ -4270,10 +4260,8 @@ Disassembly of section .text:
                	fneg	d2, d2
                	ldr	d3, [sp, #0x18]
                	fneg	d3, d3
-               	str	d0, [x0, #0x80]
-               	str	d1, [x0, #0x88]
-               	str	d2, [x0, #0x90]
-               	str	d3, [x0, #0x98]
+               	stp	d0, d1, [x0, #0x80]
+               	stp	d2, d3, [x0, #0x90]
                	add	sp, sp, #0x40
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -4619,14 +4607,10 @@ Disassembly of section .text:
                	fneg	d6, d6
                	ldr	d7, [sp, #0x38]
                	fneg	d7, d7
-               	str	d0, [x0, #0x100]
-               	str	d1, [x0, #0x108]
-               	str	d2, [x0, #0x110]
-               	str	d3, [x0, #0x118]
-               	str	d4, [x0, #0x120]
-               	str	d5, [x0, #0x128]
-               	str	d6, [x0, #0x130]
-               	str	d7, [x0, #0x138]
+               	stp	d0, d1, [x0, #0x100]
+               	stp	d2, d3, [x0, #0x110]
+               	stp	d4, d5, [x0, #0x120]
+               	stp	d6, d7, [x0, #0x130]
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret

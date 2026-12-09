@@ -65,8 +65,7 @@ Disassembly of section .text:
                	movk	x3, #0x5, lsl #32
                	str	x3, [sp, #0x30]
                	ldr	x3, [sp, #0x30]
-               	str	x3, [sp, #0x38]
-               	str	x3, [sp, #0x40]
+               	stp	x3, x3, [sp, #0x38]
                	ldrsw	x1, [x1, #0x20]
                	cmp	w1, #0x1
                	b.eq	<addr>

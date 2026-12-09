@@ -267,8 +267,7 @@ Disassembly of section .text:
                	mov	x0, #0x22               // =34
                	b	<addr>
                	mov	x4, #0x0                // =0
-               	str	x4, [sp, #0x20]
-               	str	x4, [sp, #0x28]
+               	stp	x4, x4, [sp, #0x20]
                	str	x4, [sp, #0x30]
                	mov	x0, x20
                	add	x1, sp, #0x20
@@ -304,8 +303,7 @@ Disassembly of section .text:
                	mov	x0, #0x24               // =36
                	b	<addr>
                	mov	x3, #0x0                // =0
-               	str	x3, [sp, #0x20]
-               	str	x3, [sp, #0x28]
+               	stp	x3, x3, [sp, #0x20]
                	str	x3, [sp, #0x30]
                	mov	x0, x20
                	add	x1, sp, #0x20

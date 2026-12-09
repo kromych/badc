@@ -94,12 +94,9 @@ Disassembly of section .text:
                	add	sp, sp, #0x180
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	str	xzr, [sp, #0x98]
-               	str	xzr, [sp, #0xa0]
-               	str	xzr, [sp, #0xa8]
-               	str	xzr, [sp, #0xb0]
-               	str	xzr, [sp, #0xb8]
-               	str	xzr, [sp, #0xc0]
+               	stp	xzr, xzr, [sp, #0x98]
+               	stp	xzr, xzr, [sp, #0xa8]
+               	stp	xzr, xzr, [sp, #0xb8]
                	str	xzr, [sp, #0xc8]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
@@ -192,12 +189,9 @@ Disassembly of section .text:
                	ret
                	str	xzr, [sp, #0xd0]
                	mov	x0, #0x100000000        // =4294967296
-               	str	xzr, [sp, #0xe0]
-               	str	xzr, [sp, #0xe8]
-               	str	xzr, [sp, #0xf0]
-               	str	xzr, [sp, #0xf8]
-               	str	xzr, [sp, #0x100]
-               	str	xzr, [sp, #0x108]
+               	stp	xzr, xzr, [sp, #0xe0]
+               	stp	xzr, xzr, [sp, #0xf0]
+               	stp	xzr, xzr, [sp, #0x100]
                	str	x0, [sp, #0xd8]
                	mov	x0, #0x1                // =1
                	add	x1, sp, #0xd0
@@ -210,11 +204,9 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x1, #0x0                // =0
-               	str	x1, [sp, #0x58]
-               	str	x1, [sp, #0x60]
+               	stp	x1, x1, [sp, #0x58]
                	mov	x0, #0xe10              // =3600
-               	str	x0, [sp, #0x68]
-               	str	x1, [sp, #0x70]
+               	stp	x0, x1, [sp, #0x68]
                	ldr	x0, [sp, #0x50]
                	mov	x3, x1
                	add	x2, sp, #0x58
@@ -225,10 +217,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x180
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	str	xzr, [sp, #0x78]
-               	str	xzr, [sp, #0x80]
-               	str	xzr, [sp, #0x88]
-               	str	xzr, [sp, #0x90]
+               	stp	xzr, xzr, [sp, #0x78]
+               	stp	xzr, xzr, [sp, #0x88]
                	ldr	x0, [sp, #0x50]
                	add	x1, sp, #0x78
                	bl	<addr>

@@ -32,9 +32,8 @@ Disassembly of section .text:
                	str	xzr, [x1, #0x50]
                	str	w0, [x1, #0x54]
                	add	x2, x0, #0x1
-               	str	w2, [x1, #0x34]
-               	add	x2, x0, #0x2
-               	str	w2, [x1, #0x38]
+               	add	x3, x0, #0x2
+               	stp	w2, w3, [x1, #0x34]
                	add	x0, x0, #0x3
                	str	w0, [x1, #0x44]
                	ret

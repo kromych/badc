@@ -31,8 +31,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x4
                	b.lt	<addr>
-               	ldr	x0, [sp]
-               	ldr	x1, [sp, #0x8]
+               	ldp	x0, x1, [sp]
                	add	x0, x0, x1
                	ldr	x1, [sp, #0x10]
                	add	x0, x0, x1

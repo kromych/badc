@@ -703,8 +703,7 @@ Disassembly of section .text:
                	b	<addr>
                	ldrsw	x1, [sp, #0xb18]
                	ldr	d0, [x0, x1, lsl #3]
-               	ldr	d1, [sp, #0x58]
-               	ldr	d2, [sp, #0x50]
+               	ldp	d2, d1, [sp, #0x50]
                	fmadd	d1, d1, d0, d2
                	ldr	d2, [sp, #0x48]
                	fmadd	d1, d1, d0, d2

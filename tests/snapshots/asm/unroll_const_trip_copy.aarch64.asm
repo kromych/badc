@@ -42,8 +42,7 @@ Disassembly of section .text:
                	stp	x16, x17, [x2, #0x20]
                	ldp	x16, x17, [x1, #0x30]
                	stp	x16, x17, [x2, #0x30]
-               	ldr	x1, [x2, #0x8]
-               	ldr	x3, [x2, #0x10]
+               	ldp	x1, x3, [x2, #0x8]
                	add	x1, x1, x3, lsl #1
                	ldr	x3, [x2, #0x18]
                	add	x3, x3, x3, lsl #1

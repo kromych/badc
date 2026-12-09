@@ -67,8 +67,7 @@ Disassembly of section .text:
                	cbnz	x1, <addr>
                	adrp	x1, <addr>
                	add	x1, x1, <lo12>
-               	ldrsw	x2, [x1]
-               	ldrsw	x3, [x1, #0x4]
+               	ldpsw	x2, x3, [x1]
                	add	x2, x2, x3
                	ldrsw	x3, [x1, #0x8]
                	add	x2, x2, x3

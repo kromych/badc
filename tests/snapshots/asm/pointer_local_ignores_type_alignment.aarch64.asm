@@ -14,8 +14,7 @@ Disassembly of section .text:
                	brk	#0x1
 
 <via_struct_pointer>:
-               	ldrsw	x1, [x0]
-               	ldrsw	x0, [x0, #0x4]
+               	ldpsw	x1, x0, [x0]
                	add	x0, x1, x0
                	ret
 

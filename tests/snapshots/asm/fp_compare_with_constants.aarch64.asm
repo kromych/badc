@@ -427,8 +427,7 @@ Disassembly of section .text:
                	ldrsw	x0, [x1, #0x10]
                	cbz	x0, <addr>
                	ldr	d8, [sp, #0x138]
-               	ldrsw	x2, [x1, #0x8]
-               	ldrsw	x0, [x1, #0xc]
+               	ldpsw	x2, x0, [x1, #0x8]
                	ldrsw	x1, [x1, #0x10]
                	cmp	w0, #0x0
                	cset	x3, eq

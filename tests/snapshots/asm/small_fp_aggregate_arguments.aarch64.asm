@@ -50,8 +50,7 @@ Disassembly of section .text:
                	ret
                	fmov	s0, #3.00000000
                	fmov	s1, #4.00000000
-               	str	s0, [sp, #0x8]
-               	str	s1, [sp, #0xc]
+               	stp	s0, s1, [sp, #0x8]
                	ldr	x1, [sp, #0x8]
                	mov	x17, #0x40400000        // =1077936128
                	movk	x17, #0x4080, lsl #48

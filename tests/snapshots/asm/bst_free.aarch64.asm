@@ -53,8 +53,7 @@ Disassembly of section .text:
                	cbnz	x20, <addr>
                	mov	x0, #0x18               // =24
                	bl	<addr>
-               	str	x22, [x0]
-               	str	xzr, [x0, #0x8]
+               	stp	x22, xzr, [x0]
                	str	xzr, [x0, #0x10]
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x22, [sp, #0x10]
@@ -68,8 +67,7 @@ Disassembly of section .text:
                	mov	x0, #0x18               // =24
                	bl	<addr>
                	mov	x21, x0
-               	str	x22, [x21]
-               	str	xzr, [x21, #0x8]
+               	stp	x22, xzr, [x21]
                	str	xzr, [x21, #0x10]
                	str	x21, [x20, #0x8]
                	mov	x0, x20
@@ -95,8 +93,7 @@ Disassembly of section .text:
                	mov	x0, #0x18               // =24
                	bl	<addr>
                	mov	x21, x0
-               	str	x22, [x21]
-               	str	xzr, [x21, #0x8]
+               	stp	x22, xzr, [x21]
                	str	xzr, [x21, #0x10]
                	str	x21, [x20, #0x10]
                	b	<addr>

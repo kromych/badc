@@ -81,8 +81,7 @@ Disassembly of section .text:
                	str	d8, [sp, #0x20]
                	stp	x20, x21, [sp, #0x30]
                	str	x22, [sp, #0x40]
-               	ldr	x21, [x0]
-               	ldr	x20, [x0, #0x8]
+               	ldp	x21, x20, [x0]
                	ldr	d8, [x1]
                	fmov	d0, d8
                	mov	x0, x21

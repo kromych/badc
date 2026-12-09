@@ -22,8 +22,7 @@ Disassembly of section .text:
                	ret
 
 <use_overwrite>:
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	mov	x2, #0xa                // =10
                	madd	x0, x1, x2, x0
                	ret
@@ -39,8 +38,7 @@ Disassembly of section .text:
                	ret
 
 <use_shuffle>:
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	mov	x2, #0xa                // =10
                	madd	x0, x0, x2, x1
                	ret
@@ -79,9 +77,8 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	mov	x1, #0x3                // =3
-               	str	x1, [x0]
-               	mov	x1, #0x4                // =4
-               	str	x1, [x0, #0x8]
+               	mov	x2, #0x4                // =4
+               	stp	x1, x2, [x0]
                	add	x0, sp, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>

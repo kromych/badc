@@ -51,9 +51,8 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x60
                	ret
                	mov	x0, #0x4                // =4
-               	str	x0, [sp, #0x28]
                	mov	x5, #0x0                // =0
-               	str	x5, [sp, #0x30]
+               	stp	x0, x5, [sp, #0x28]
                	mov	x0, x20
                	mov	x2, x21
                	add	x1, sp, #0x28
@@ -227,9 +226,8 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x60
                	ret
                	mov	x0, #0xd                // =13
-               	str	x0, [sp, #0x28]
                	mov	x5, #0x0                // =0
-               	str	x5, [sp, #0x30]
+               	stp	x0, x5, [sp, #0x28]
                	mov	x0, x20
                	mov	x2, x21
                	add	x1, sp, #0x28
@@ -250,9 +248,8 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x60
                	ret
                	mov	x0, #0x10               // =16
-               	str	x0, [sp, #0x28]
                	mov	x5, #0x0                // =0
-               	str	x5, [sp, #0x30]
+               	stp	x0, x5, [sp, #0x28]
                	mov	x0, x20
                	mov	x2, x21
                	add	x1, sp, #0x28
@@ -276,8 +273,7 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x60
                	ret
                	mov	x0, #0x5                // =5
-               	str	x0, [sp, #0x28]
-               	str	x0, [sp, #0x30]
+               	stp	x0, x0, [sp, #0x28]
                	mov	x0, x20
                	mov	x2, x21
                	add	x1, sp, #0x28

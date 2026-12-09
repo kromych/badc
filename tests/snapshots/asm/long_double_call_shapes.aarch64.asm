@@ -2642,10 +2642,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d0
                	bl	<addr>
-               	ldr	x0, [sp, #0x90]
-               	ldr	x1, [sp, #0x98]
-               	str	x0, [sp, #0x50]
-               	str	x1, [sp, #0x58]
+               	ldp	x0, x1, [sp, #0x90]
+               	stp	x0, x1, [sp, #0x50]
                	add	x16, sp, #0x50
                	bl	<addr>
                	fmov	d0, x16
@@ -2670,10 +2668,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d0
                	bl	<addr>
-               	ldr	x0, [sp, #0x90]
-               	ldr	x1, [sp, #0x98]
-               	str	x0, [sp, #0x50]
-               	str	x1, [sp, #0x58]
+               	ldp	x0, x1, [sp, #0x90]
+               	stp	x0, x1, [sp, #0x50]
                	add	x16, sp, #0x50
                	bl	<addr>
                	fmov	d0, x16
@@ -2711,10 +2707,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d1
                	bl	<addr>
-               	ldr	x1, [sp, #0x90]
-               	ldr	x2, [sp, #0x98]
-               	str	x1, [sp, #0x50]
-               	str	x2, [sp, #0x58]
+               	ldp	x1, x2, [sp, #0x90]
+               	stp	x1, x2, [sp, #0x50]
                	add	x16, sp, #0x50
                	bl	<addr>
                	fmov	d1, x16
@@ -2739,10 +2733,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d1
                	bl	<addr>
-               	ldr	x1, [sp, #0x90]
-               	ldr	x2, [sp, #0x98]
-               	str	x1, [sp, #0x50]
-               	str	x2, [sp, #0x58]
+               	ldp	x1, x2, [sp, #0x90]
+               	stp	x1, x2, [sp, #0x50]
                	add	x16, sp, #0x50
                	bl	<addr>
                	fmov	d1, x16
@@ -2767,10 +2759,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d1
                	bl	<addr>
-               	ldr	x1, [sp, #0x90]
-               	ldr	x2, [sp, #0x98]
-               	str	x1, [sp, #0x50]
-               	str	x2, [sp, #0x58]
+               	ldp	x1, x2, [sp, #0x90]
+               	stp	x1, x2, [sp, #0x50]
                	add	x16, sp, #0x50
                	bl	<addr>
                	fmov	d1, x16
@@ -2794,10 +2784,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d1
                	bl	<addr>
-               	ldr	x0, [sp, #0x90]
-               	ldr	x1, [sp, #0x98]
-               	str	x0, [sp, #0x50]
-               	str	x1, [sp, #0x58]
+               	ldp	x0, x1, [sp, #0x90]
+               	stp	x0, x1, [sp, #0x50]
                	add	x16, sp, #0x50
                	bl	<addr>
                	fmov	d1, x16
@@ -2841,10 +2829,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d2
                	bl	<addr>
-               	ldr	x1, [sp, #0x90]
-               	ldr	x0, [sp, #0x98]
-               	str	x1, [sp, #0x90]
-               	str	x0, [sp, #0x98]
+               	ldp	x1, x0, [sp, #0x90]
+               	stp	x1, x0, [sp, #0x90]
                	add	x16, sp, #0x90
                	bl	<addr>
                	fmov	d2, x16
@@ -2875,10 +2861,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d0
                	bl	<addr>
-               	ldr	x1, [sp, #0x90]
-               	ldr	x0, [sp, #0x98]
-               	str	x1, [sp, #0x90]
-               	str	x0, [sp, #0x98]
+               	ldp	x1, x0, [sp, #0x90]
+               	stp	x1, x0, [sp, #0x90]
                	add	x16, sp, #0x90
                	bl	<addr>
                	fmov	d0, x16
@@ -2943,10 +2927,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d0
                	bl	<addr>
-               	ldr	x0, [sp, #0x90]
-               	ldr	x1, [sp, #0x98]
-               	str	x0, [sp, #0x50]
-               	str	x1, [sp, #0x58]
+               	ldp	x0, x1, [sp, #0x90]
+               	stp	x0, x1, [sp, #0x50]
                	add	x16, sp, #0x50
                	bl	<addr>
                	fmov	d0, x16
@@ -2962,10 +2944,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d1
                	bl	<addr>
-               	ldr	x0, [sp, #0x90]
-               	ldr	x1, [sp, #0x98]
-               	str	x0, [sp, #0x50]
-               	str	x1, [sp, #0x58]
+               	ldp	x0, x1, [sp, #0x90]
+               	stp	x0, x1, [sp, #0x50]
                	add	x16, sp, #0x50
                	bl	<addr>
                	fmov	d1, x16
@@ -2987,10 +2967,8 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d0
                	bl	<addr>
-               	ldr	x0, [sp, #0x90]
-               	ldr	x1, [sp, #0x98]
-               	str	x0, [sp, #0x90]
-               	str	x1, [sp, #0x98]
+               	ldp	x0, x1, [sp, #0x90]
+               	stp	x0, x1, [sp, #0x90]
                	add	x16, sp, #0x90
                	bl	<addr>
                	fmov	d0, x16
@@ -3106,8 +3084,7 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d0
                	bl	<addr>
-               	ldr	x1, [sp, #0x90]
-               	ldr	x0, [sp, #0x98]
+               	ldp	x1, x0, [sp, #0x90]
                	b	<addr>
                	add	x16, sp, #0x70
                	bl	<addr>
@@ -3115,8 +3092,7 @@ Disassembly of section .text:
                	add	x16, sp, #0x90
                	fmov	x17, d2
                	bl	<addr>
-               	ldr	x1, [sp, #0x90]
-               	ldr	x0, [sp, #0x98]
+               	ldp	x1, x0, [sp, #0x90]
                	b	<addr>
                	stp	x9, x10, [sp]
                	stp	x11, x12, [sp, #0x10]

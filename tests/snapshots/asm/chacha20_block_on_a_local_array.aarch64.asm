@@ -212,60 +212,52 @@ Disassembly of section .text:
                	mov	x17, #0x7865            // =30821
                	movk	x17, #0x6170, lsl #16
                	add	x15, x15, x17
-               	str	w15, [sp, #0x10]
                	mov	x17, #0x646e            // =25710
                	movk	x17, #0x3320, lsl #16
                	add	x14, x14, x17
-               	str	w14, [sp, #0x14]
+               	stp	w15, w14, [sp, #0x10]
                	mov	x17, #0x2d32            // =11570
                	movk	x17, #0x7962, lsl #16
                	add	x13, x13, x17
-               	str	w13, [sp, #0x18]
                	mov	x17, #0x6574            // =25972
                	movk	x17, #0x6b20, lsl #16
                	add	x12, x12, x17
-               	str	w12, [sp, #0x1c]
+               	stp	w13, w12, [sp, #0x18]
                	mov	x17, #0x100             // =256
                	movk	x17, #0x302, lsl #16
                	add	x11, x11, x17
-               	str	w11, [sp, #0x20]
                	mov	x17, #0x504             // =1284
                	movk	x17, #0x706, lsl #16
                	add	x10, x10, x17
-               	str	w10, [sp, #0x24]
+               	stp	w11, w10, [sp, #0x20]
                	mov	x17, #0x908             // =2312
                	movk	x17, #0xb0a, lsl #16
                	add	x9, x9, x17
-               	str	w9, [sp, #0x28]
                	mov	x17, #0xd0c             // =3340
                	movk	x17, #0xf0e, lsl #16
                	add	x8, x8, x17
-               	str	w8, [sp, #0x2c]
+               	stp	w9, w8, [sp, #0x28]
                	mov	x17, #0x1110            // =4368
                	movk	x17, #0x1312, lsl #16
                	add	x7, x7, x17
-               	str	w7, [sp, #0x30]
                	mov	x17, #0x1514            // =5396
                	movk	x17, #0x1716, lsl #16
                	add	x6, x6, x17
-               	str	w6, [sp, #0x34]
+               	stp	w7, w6, [sp, #0x30]
                	mov	x17, #0x1918            // =6424
                	movk	x17, #0x1b1a, lsl #16
                	add	x5, x5, x17
-               	str	w5, [sp, #0x38]
                	mov	x17, #0x1d1c            // =7452
                	movk	x17, #0x1f1e, lsl #16
                	add	x4, x4, x17
-               	str	w4, [sp, #0x3c]
+               	stp	w5, w4, [sp, #0x38]
                	add	x3, x3, #0x1
-               	str	w3, [sp, #0x40]
                	mov	x17, #0x9000000         // =150994944
                	add	x2, x2, x17
-               	str	w2, [sp, #0x44]
+               	stp	w3, w2, [sp, #0x40]
                	mov	x17, #0x4a000000        // =1241513984
                	add	x1, x1, x17
-               	str	w1, [sp, #0x48]
-               	str	w0, [sp, #0x4c]
+               	stp	w1, w0, [sp, #0x48]
                	mov	x0, #0x0                // =0
                	ldr	w1, [sp, #0x10]
                	mov	x17, #0xf110            // =61712

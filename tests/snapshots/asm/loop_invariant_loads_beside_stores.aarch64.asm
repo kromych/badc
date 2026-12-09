@@ -20,14 +20,12 @@ Disassembly of section .text:
                	add	x5, x5, <lo12>
                	madd	x2, x3, x4, x5
                	add	x1, x3, #0x1
-               	ldr	d19, [x2]
-               	ldr	d20, [x2, #0x8]
+               	ldp	d19, d20, [x2]
                	ldr	d21, [x2, #0x10]
                	ldr	d3, [x2, #0x30]
                	cmp	w1, #0x5
                	b.ge	<addr>
-               	ldr	d0, [x2, #0x18]
-               	ldr	d1, [x2, #0x20]
+               	ldp	d0, d1, [x2, #0x18]
                	ldr	d2, [x2, #0x28]
                	madd	x0, x1, x4, x5
                	ldr	d4, [x0]
@@ -52,8 +50,7 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	cmp	w1, #0x5
                	b.lt	<addr>
-               	str	d0, [x2, #0x18]
-               	str	d1, [x2, #0x20]
+               	stp	d0, d1, [x2, #0x18]
                	str	d2, [x2, #0x28]
                	add	x3, x3, #0x1
                	cmp	w3, #0x5

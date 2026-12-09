@@ -70,8 +70,7 @@ Disassembly of section .text:
                	str	x9, [x17]
                	ldr	x9, [sp], #0x10
                	mov	x2, x16
-               	ldr	w4, [x2]
-               	ldr	w2, [x2, #0x4]
+               	ldp	w4, w2, [x2]
                	add	x2, x4, x2
                	add	x1, x1, x2
                	add	x0, x0, #0x1

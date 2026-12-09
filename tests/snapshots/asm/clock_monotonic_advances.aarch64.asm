@@ -18,8 +18,7 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x30
                	mov	x0, #-0x1               // =-1
-               	str	x0, [sp, #0x8]
-               	str	x0, [sp, #0x10]
+               	stp	x0, x0, [sp, #0x8]
                	mov	x0, #0x1                // =1
                	add	x1, sp, #0x8
                	bl	<addr>

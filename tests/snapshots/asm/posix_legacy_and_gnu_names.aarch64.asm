@@ -86,8 +86,7 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	str	x0, [sp, #0x20]
-               	str	xzr, [sp, #0x28]
+               	stp	x0, xzr, [sp, #0x20]
                	str	xzr, [sp, #0x18]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

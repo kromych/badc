@@ -125,10 +125,8 @@ Disassembly of section .text:
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
                	bl	<addr>
-               	ldr	x1, [sp, #0x48]
-               	ldr	x2, [sp, #0x50]
-               	ldr	x3, [sp, #0x58]
-               	ldr	x4, [sp, #0x60]
+               	ldp	x1, x2, [sp, #0x48]
+               	ldp	x3, x4, [sp, #0x58]
                	ldr	x5, [sp, #0x68]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

@@ -50,23 +50,20 @@ Disassembly of section .text:
                	ret
 
 <sum>:
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
+               	ldp	x1, x2, [x0]
                	add	x1, x1, x2
                	ldr	x0, [x0, #0x10]
                	add	x0, x1, x0
                	ret
 
 <bump>:
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	add	x1, x1, #0x1
                	mul	x0, x1, x0
                	ret
 
 <loop>:
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
+               	ldp	x1, x2, [x0]
                	ldr	x3, [x0, #0x10]
                	mov	x0, #0x0                // =0
                	cmp	x1, x2

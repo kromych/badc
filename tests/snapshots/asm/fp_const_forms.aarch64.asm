@@ -68,9 +68,8 @@ Disassembly of section .text:
                	str	xzr, [x0]
                	mov	x16, #-0x8000000000000000 // =-9223372036854775808
                	fmov	d0, x16
-               	str	d0, [x0, #0x8]
-               	fmov	d0, #1.50000000
-               	str	d0, [x0, #0x10]
+               	fmov	d1, #1.50000000
+               	stp	d0, d1, [x0, #0x8]
                	adrp	x16, <page>
                	ldr	d0, [x16, #0x8]
                	str	d0, [x0, #0x18]
@@ -78,10 +77,9 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	str	wzr, [x0]
                	fmov	s0, #-2.50000000
-               	str	s0, [x0, #0x4]
                	adrp	x16, <page>
-               	ldr	s0, [x16, #0x40]
-               	str	s0, [x0, #0x8]
+               	ldr	s1, [x16, #0x40]
+               	stp	s0, s1, [x0, #0x4]
                	adrp	x16, <page>
                	ldr	s0, [x16, #0x38]
                	str	s0, [x0, #0xc]

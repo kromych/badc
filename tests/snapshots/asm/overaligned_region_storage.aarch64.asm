@@ -325,8 +325,7 @@ Disassembly of section .text:
 <sum_pair>:
                	and	x1, x0, #0xf
                	cbnz	w1, <addr>
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	add	x0, x1, x0
                	ret
                	mov	x0, #0x0                // =0
@@ -336,8 +335,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	str	x0, [sp]
-               	str	x1, [sp, #0x8]
+               	stp	x0, x1, [sp]
                	mov	x0, sp
                	bl	<addr>
                	add	sp, sp, #0x10

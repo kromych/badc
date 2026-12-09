@@ -19,8 +19,7 @@ Disassembly of section .text:
                	sub	sp, sp, #0x20
                	mov	x0, sp
                	mov	x1, #0x4                // =4
-               	str	xzr, [sp, #0x8]
-               	str	xzr, [sp, #0x10]
+               	stp	xzr, xzr, [sp, #0x8]
                	str	wzr, [sp, #0x18]
                	str	x1, [sp]
                	mov	x1, #0x100              // =256

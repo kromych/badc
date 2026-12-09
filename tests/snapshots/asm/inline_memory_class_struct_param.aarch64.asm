@@ -20,10 +20,8 @@ Disassembly of section .text:
                	ret
 
 <use_sum>:
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
-               	ldr	x3, [x0, #0x10]
-               	ldr	x4, [x0, #0x18]
+               	ldp	x1, x2, [x0]
+               	ldp	x3, x4, [x0, #0x10]
                	ldr	x0, [x0, #0x20]
                	add	x1, x1, x2, lsl #1
                	add	x1, x1, x3, lsl #2
@@ -60,10 +58,8 @@ Disassembly of section .text:
 <use_clobber>:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
-               	ldr	x3, [x0, #0x10]
-               	ldr	x4, [x0, #0x18]
+               	ldp	x1, x2, [x0]
+               	ldp	x3, x4, [x0, #0x10]
                	ldr	x5, [x0, #0x20]
                	mov	x6, #0x63               // =99
                	str	x6, [x0]

@@ -20,15 +20,12 @@ Disassembly of section .text:
                	mov	x20, #0x0               // =0
                	str	w20, [sp, #0x18]
                	str	x20, [sp, #0x90]
-               	str	x20, [sp, #0xa8]
-               	str	x20, [sp, #0xb0]
-               	str	x20, [sp, #0xb8]
-               	str	x20, [sp, #0xc0]
+               	stp	x20, x20, [sp, #0xa8]
+               	stp	x20, x20, [sp, #0xb8]
                	str	x20, [sp, #0xc8]
                	mov	x0, #0x4                // =4
-               	str	x0, [sp, #0x98]
-               	mov	x0, #0x40               // =64
-               	str	x0, [sp, #0xa0]
+               	mov	x1, #0x40               // =64
+               	stp	x0, x1, [sp, #0x98]
                	b	<addr>
                	bl	<addr>
                	ldrsw	x0, [x0]

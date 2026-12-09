@@ -20,8 +20,7 @@ Disassembly of section .text:
 <use_pair>:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	mov	x2, #0xa                // =10
                	madd	x0, x1, x2, x0
                	ret
@@ -29,10 +28,8 @@ Disassembly of section .text:
 <use_big>:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
-               	ldr	x3, [x0, #0x10]
-               	ldr	x4, [x0, #0x18]
+               	ldp	x1, x2, [x0]
+               	ldp	x3, x4, [x0, #0x10]
                	ldr	x0, [x0, #0x20]
                	mov	x5, #0xa                // =10
                	madd	x1, x2, x5, x1
@@ -45,22 +42,19 @@ Disassembly of section .text:
                	ret
 
 <use_hint>:
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	mov	x2, #0xa                // =10
                	madd	x0, x1, x2, x0
                	ret
 
 <use_twice>:
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	mov	x2, #0xa                // =10
                	madd	x0, x1, x2, x0
                	ret
 
 <use_pick>:
-               	ldr	x2, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x2, x0, [x0]
                	cmp	w1, #0x0
                	csel	x3, x0, x2, ne
                	cmp	w1, #0x0
@@ -95,9 +89,8 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	mov	x1, #0x3                // =3
-               	str	x1, [x0]
-               	mov	x1, #0x4                // =4
-               	str	x1, [x0, #0x8]
+               	mov	x2, #0x4                // =4
+               	stp	x1, x2, [x0]
                	bl	<addr>
                	cmp	x0, #0x22
                	b.eq	<addr>
@@ -120,13 +113,11 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	mov	x1, #0x1                // =1
-               	str	x1, [x0]
-               	mov	x1, #0x2                // =2
-               	str	x1, [x0, #0x8]
+               	mov	x2, #0x2                // =2
+               	stp	x1, x2, [x0]
                	mov	x1, #0x3                // =3
-               	str	x1, [x0, #0x10]
-               	mov	x1, #0x4                // =4
-               	str	x1, [x0, #0x18]
+               	mov	x2, #0x4                // =4
+               	stp	x1, x2, [x0, #0x10]
                	mov	x1, #0x5                // =5
                	str	x1, [x0, #0x20]
                	bl	<addr>

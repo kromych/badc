@@ -57,8 +57,7 @@ Disassembly of section .text:
                	ret
                	mov	x0, #0x809              // =2057
                	movk	x0, #0x607, lsl #16
-               	str	w0, [sp, #0x18]
-               	str	w20, [sp, #0x1c]
+               	stp	w0, w20, [sp, #0x18]
                	add	x0, sp, #0x18
                	bl	<addr>
                	ldrb	w1, [x0]

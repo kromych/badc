@@ -48,8 +48,7 @@ Disassembly of section .text:
                	cbz	w2, <addr>
                	mov	x0, #0x3                // =3
                	ret
-               	ldr	x2, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x2, x0, [x0]
                	cmp	x2, x0
                	b.eq	<addr>
                	cmp	x0, x1

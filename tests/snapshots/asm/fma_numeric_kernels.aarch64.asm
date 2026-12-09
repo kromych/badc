@@ -19,9 +19,8 @@ Disassembly of section .text:
                	sub	sp, sp, #0x90
                	add	x1, sp, #0x68
                	fmov	d0, #1.00000000
-               	str	d0, [sp, #0x68]
                	fmov	d1, #2.00000000
-               	str	d1, [sp, #0x70]
+               	stp	d0, d1, [sp, #0x68]
                	fmov	d0, #3.00000000
                	str	d0, [sp, #0x78]
                	fmov	d0, #4.00000000
@@ -162,12 +161,10 @@ Disassembly of section .text:
                	cmp	w2, #0x3
                	b.lt	<addr>
                	mov	x0, #0x0                // =0
-               	ldr	d0, [sp, #0x18]
-               	ldr	d1, [sp, #0x10]
+               	ldp	d1, d0, [sp, #0x10]
                	fmov	d18, x0
                	fmadd	d1, d0, d1, d18
-               	ldr	d2, [sp, #0x20]
-               	ldr	d0, [sp, #0x28]
+               	ldp	d2, d0, [sp, #0x20]
                	fmadd	d1, d2, d0, d1
                	ldr	d2, [sp, #0x40]
                	fmadd	d0, d0, d2, d1

@@ -37,8 +37,7 @@ Disassembly of section .text:
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp], #0xa0
                	ret
-               	str	xzr, [sp, #0x38]
-               	str	xzr, [sp, #0x40]
+               	stp	xzr, xzr, [sp, #0x38]
                	str	xzr, [sp, #0x48]
                	mov	x0, #0x1                // =1
                	str	x0, [sp, #0x30]

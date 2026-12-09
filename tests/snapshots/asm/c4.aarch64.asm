@@ -3120,16 +3120,14 @@ Disassembly of section .text:
                	b	<addr>
                	cmp	x23, #0x1e
                	b.ne	<addr>
-               	ldr	x0, [x20, #0x8]
-               	ldr	x1, [x20]
+               	ldp	x1, x0, [x20]
                	bl	<addr>
                	sxtw	x0, w0
                	mov	x21, x0
                	b	<addr>
                	cmp	x23, #0x1f
                	b.ne	<addr>
-               	ldr	x0, [x20, #0x10]
-               	ldr	x1, [x20, #0x8]
+               	ldp	x1, x0, [x20, #0x8]
                	ldr	x2, [x20]
                	bl	<addr>
                	mov	x21, x0
@@ -3145,12 +3143,9 @@ Disassembly of section .text:
                	b.ne	<addr>
                	ldr	x0, [x22, #0x8]
                	add	x5, x20, x0, lsl #3
-               	ldur	x0, [x5, #-0x8]
-               	ldur	x1, [x5, #-0x10]
-               	ldur	x2, [x5, #-0x18]
-               	ldur	x3, [x5, #-0x20]
-               	ldur	x4, [x5, #-0x28]
-               	ldur	x5, [x5, #-0x30]
+               	ldp	x1, x0, [x5, #-0x10]
+               	ldp	x3, x2, [x5, #-0x20]
+               	ldp	x5, x4, [x5, #-0x30]
                	bl	<addr>
                	sxtw	x0, w0
                	mov	x21, x0
@@ -3168,16 +3163,14 @@ Disassembly of section .text:
                	b	<addr>
                	cmp	x23, #0x24
                	b.ne	<addr>
-               	ldr	x0, [x20, #0x10]
-               	ldr	x1, [x20, #0x8]
+               	ldp	x1, x0, [x20, #0x8]
                	ldr	x2, [x20]
                	bl	<addr>
                	mov	x21, x0
                	b	<addr>
                	cmp	x23, #0x25
                	b.ne	<addr>
-               	ldr	x0, [x20, #0x10]
-               	ldr	x1, [x20, #0x8]
+               	ldp	x1, x0, [x20, #0x8]
                	ldr	x2, [x20]
                	bl	<addr>
                	sxtw	x0, w0

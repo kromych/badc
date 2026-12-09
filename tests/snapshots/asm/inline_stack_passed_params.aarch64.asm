@@ -20,8 +20,7 @@ Disassembly of section .text:
                	sxtb	x6, w6
                	and	x8, x5, #0xff
                	ldrsw	x9, [x29, #0x10]
-               	ldr	x10, [x29, #0x18]
-               	ldr	x11, [x29, #0x20]
+               	ldp	x10, x11, [x29, #0x18]
                	adrp	x5, <page>
                	ldrsw	x5, [x5, #0xc]
                	cmp	w0, w5

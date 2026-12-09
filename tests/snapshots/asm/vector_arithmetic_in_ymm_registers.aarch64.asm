@@ -728,8 +728,7 @@ Disassembly of section .text:
                	stp	x16, x17, [x1, #0x10]
                	add	x8, sp, #0x1f0
                	bl	<addr>
-               	ldr	x0, [sp, #0x1f0]
-               	ldr	x1, [sp, #0x1f8]
+               	ldp	x0, x1, [sp, #0x1f0]
                	ldr	x2, [sp, #0x200]
                	ldr	x3, [sp, #0x208]
                	mov	x17, #0x7ffffffffffffff0 // =9223372036854775792

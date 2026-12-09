@@ -299,8 +299,7 @@ Disassembly of section .text:
                	adrp	x16, <page>
                	ldr	d2, [x16, #0xd8]
                	fmadd	d0, d1, d2, d0
-               	ldr	s1, [sp, #0x90]
-               	ldr	s2, [sp, #0x94]
+               	ldp	s1, s2, [sp, #0x90]
                	fadd	s1, s1, s2
                	adrp	x16, <page>
                	ldr	d2, [x16, #0xe0]

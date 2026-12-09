@@ -18,8 +18,7 @@ Disassembly of section .text:
                	ldr	d1, [x2]
                	add	v2.8b, v0.8b, v1.8b
                	sub	v0.8b, v0.8b, v1.8b
-               	str	d2, [x0]
-               	str	d0, [x0, #0x8]
+               	stp	d2, d0, [x0]
                	ret
 
 <flip>:

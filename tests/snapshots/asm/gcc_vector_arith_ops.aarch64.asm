@@ -1228,10 +1228,8 @@ Disassembly of section .text:
                	ldr	w6, [sp, #0x8c]
                	ldr	w7, [sp, #0x9c]
                	udiv	w6, w6, w7
-               	str	w0, [sp, #0x140]
-               	str	w2, [sp, #0x144]
-               	str	w3, [sp, #0x148]
-               	str	w6, [sp, #0x14c]
+               	stp	w0, w2, [x29, #-0x70]
+               	stp	w3, w6, [x29, #-0x68]
                	mov	x0, #0x0                // =0
                	ldr	w2, [x4, x0, lsl #2]
                	ldr	w3, [x5, x0, lsl #2]
@@ -1268,10 +1266,8 @@ Disassembly of section .text:
                	ldr	w7, [sp, #0x9c]
                	udiv	w17, w6, w7
                	msub	w6, w17, w7, w6
-               	str	w0, [sp, #0x140]
-               	str	w2, [sp, #0x144]
-               	str	w3, [sp, #0x148]
-               	str	w6, [sp, #0x14c]
+               	stp	w0, w2, [x29, #-0x70]
+               	stp	w3, w6, [x29, #-0x68]
                	mov	x0, #0x0                // =0
                	ldr	w2, [x4, x0, lsl #2]
                	ldr	w3, [x5, x0, lsl #2]
@@ -1377,10 +1373,8 @@ Disassembly of section .text:
                	ldrsw	x6, [sp, #0xac]
                	ldrsw	x7, [sp, #0xbc]
                	sdiv	x6, x6, x7
-               	str	w0, [sp, #0x140]
-               	str	w2, [sp, #0x144]
-               	str	w3, [sp, #0x148]
-               	str	w6, [sp, #0x14c]
+               	stp	w0, w2, [x29, #-0x70]
+               	stp	w3, w6, [x29, #-0x68]
                	mov	x0, #0x0                // =0
                	ldrsw	x2, [x4, x0, lsl #2]
                	ldrsw	x3, [x5, x0, lsl #2]
@@ -1417,10 +1411,8 @@ Disassembly of section .text:
                	ldrsw	x7, [sp, #0xbc]
                	sdiv	x17, x6, x7
                	msub	x6, x17, x7, x6
-               	str	w0, [sp, #0x140]
-               	str	w2, [sp, #0x144]
-               	str	w3, [sp, #0x148]
-               	str	w6, [sp, #0x14c]
+               	stp	w0, w2, [x29, #-0x70]
+               	stp	w3, w6, [x29, #-0x68]
                	mov	x0, #0x0                // =0
                	ldrsw	x2, [x4, x0, lsl #2]
                	ldrsw	x3, [x5, x0, lsl #2]
@@ -1496,8 +1488,7 @@ Disassembly of section .text:
                	ldr	x2, [sp, #0xc8]
                	ldr	x3, [sp, #0xd8]
                	mul	x2, x2, x3
-               	str	x0, [sp, #0x140]
-               	str	x2, [sp, #0x148]
+               	stp	x0, x2, [sp, #0x140]
                	mov	x0, #0x0                // =0
                	ldr	x2, [x4, x0, lsl #3]
                	ldr	x3, [x5, x0, lsl #3]
@@ -1524,8 +1515,7 @@ Disassembly of section .text:
                	ldr	x2, [sp, #0xc8]
                	ldr	x3, [sp, #0xd8]
                	udiv	x2, x2, x3
-               	str	x0, [sp, #0x140]
-               	str	x2, [sp, #0x148]
+               	stp	x0, x2, [sp, #0x140]
                	mov	x0, #0x0                // =0
                	ldr	x2, [x4, x0, lsl #3]
                	ldr	x3, [x5, x0, lsl #3]
@@ -1554,8 +1544,7 @@ Disassembly of section .text:
                	ldr	x3, [sp, #0xd8]
                	udiv	x17, x2, x3
                	msub	x2, x17, x3, x2
-               	str	x0, [sp, #0x140]
-               	str	x2, [sp, #0x148]
+               	stp	x0, x2, [sp, #0x140]
                	mov	x0, #0x0                // =0
                	ldr	x2, [x4, x0, lsl #3]
                	ldr	x3, [x5, x0, lsl #3]
@@ -1631,8 +1620,7 @@ Disassembly of section .text:
                	ldr	x2, [sp, #0xe8]
                	ldr	x3, [sp, #0xf8]
                	mul	x2, x2, x3
-               	str	x0, [sp, #0x140]
-               	str	x2, [sp, #0x148]
+               	stp	x0, x2, [sp, #0x140]
                	mov	x0, #0x0                // =0
                	ldr	x2, [x4, x0, lsl #3]
                	ldr	x3, [x5, x0, lsl #3]
@@ -1659,8 +1647,7 @@ Disassembly of section .text:
                	ldr	x2, [sp, #0xe8]
                	ldr	x3, [sp, #0xf8]
                	sdiv	x2, x2, x3
-               	str	x0, [sp, #0x140]
-               	str	x2, [sp, #0x148]
+               	stp	x0, x2, [sp, #0x140]
                	mov	x0, #0x0                // =0
                	ldr	x2, [x4, x0, lsl #3]
                	ldr	x3, [x5, x0, lsl #3]
@@ -1689,8 +1676,7 @@ Disassembly of section .text:
                	ldr	x3, [sp, #0xf8]
                	sdiv	x17, x2, x3
                	msub	x2, x17, x3, x2
-               	str	x0, [sp, #0x140]
-               	str	x2, [sp, #0x148]
+               	stp	x0, x2, [sp, #0x140]
                	mov	x0, #0x0                // =0
                	ldr	x2, [x4, x0, lsl #3]
                	ldr	x3, [x5, x0, lsl #3]
@@ -1712,8 +1698,7 @@ Disassembly of section .text:
                	b.lt	<addr>
                	add	x3, sp, #0x178
                	add	x4, sp, #0x180
-               	ldr	d0, [sp, #0x178]
-               	ldr	d1, [sp, #0x180]
+               	ldp	d0, d1, [sp, #0x178]
                	add	v0.8b, v0.8b, v1.8b
                	str	d0, [sp, #0x188]
                	mov	x0, #0x0                // =0
@@ -1738,8 +1723,7 @@ Disassembly of section .text:
                	b.lt	<addr>
                	add	x4, sp, #0x178
                	add	x5, sp, #0x180
-               	ldr	d0, [sp, #0x178]
-               	ldr	d1, [sp, #0x180]
+               	ldp	d0, d1, [sp, #0x178]
                	mul	v0.8b, v0.8b, v1.8b
                	str	d0, [sp, #0x188]
                	mov	x0, #0x0                // =0
@@ -3139,8 +3123,7 @@ Disassembly of section .text:
                	mul	x0, x0, x1
                	ldr	x3, [sp, #0xe8]
                	mul	x3, x3, x1
-               	str	x0, [sp, #0x140]
-               	str	x3, [sp, #0x148]
+               	stp	x0, x3, [sp, #0x140]
                	mov	x0, #0x0                // =0
                	ldr	x3, [x4, x0, lsl #3]
                	mul	x3, x3, x1
@@ -3693,10 +3676,8 @@ Disassembly of section .text:
                	sdiv	x5, x0, x5
                	ldrsw	x6, [sp, #0xbc]
                	sdiv	x0, x0, x6
-               	str	w2, [sp, #0x140]
-               	str	w3, [sp, #0x144]
-               	str	w5, [sp, #0x148]
-               	str	w0, [sp, #0x14c]
+               	stp	w2, w3, [x29, #-0x70]
+               	stp	w5, w0, [x29, #-0x68]
                	mov	x0, #0x0                // =0
                	mov	x2, #-0x7               // =-7
                	ldrsw	x3, [x4, x0, lsl #2]
@@ -3729,10 +3710,8 @@ Disassembly of section .text:
                	ldrsw	x6, [sp, #0xbc]
                	sdiv	x17, x0, x6
                	msub	x0, x17, x6, x0
-               	str	w2, [sp, #0x140]
-               	str	w3, [sp, #0x144]
-               	str	w5, [sp, #0x148]
-               	str	w0, [sp, #0x14c]
+               	stp	w2, w3, [x29, #-0x70]
+               	stp	w5, w0, [x29, #-0x68]
                	mov	x0, #0x0                // =0
                	mov	x2, #-0x7               // =-7
                	ldrsw	x3, [x4, x0, lsl #2]
@@ -3898,10 +3877,8 @@ Disassembly of section .text:
                	mul	x0, x0, x17
                	asr	x0, x0, #34
                	add	x0, x0, x0, lsr #63
-               	str	w2, [sp, #0x140]
-               	str	w4, [sp, #0x144]
-               	str	w5, [sp, #0x148]
-               	str	w0, [sp, #0x14c]
+               	stp	w2, w4, [x29, #-0x70]
+               	stp	w5, w0, [x29, #-0x68]
                	mov	x0, #0x0                // =0
                	mov	x4, #0x2493             // =9363
                	movk	x4, #0x9249, lsl #16
@@ -4627,8 +4604,7 @@ Disassembly of section .text:
                	ldr	x3, [sp, #0xf8]
                	mul	x3, x2, x3
                	add	x2, sp, #0x120
-               	str	x1, [sp, #0x120]
-               	str	x3, [sp, #0x128]
+               	stp	x1, x3, [sp, #0x120]
                	add	x1, sp, #0x140
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x1]
@@ -4638,8 +4614,7 @@ Disassembly of section .text:
                	ldr	x3, [sp, #0xe8]
                	ldr	x4, [sp, #0xf8]
                	mul	x3, x3, x4
-               	str	x0, [sp, #0x140]
-               	str	x3, [sp, #0x148]
+               	stp	x0, x3, [sp, #0x140]
                	mov	x0, #0x0                // =0
                	ldrb	w3, [x1, x0]
                	ldrb	w4, [x2, x0]

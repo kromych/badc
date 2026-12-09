@@ -90,8 +90,7 @@ Disassembly of section .text:
                	mov	x9, #0xa                // =10
                	strh	w9, [x8, #0x20]
                	cbz	w0, <addr>
-               	str	x4, [x1]
-               	str	x2, [x1, #0x8]
+               	stp	x4, x2, [x1]
                	str	x3, [x1, #0x10]
                	mov	x0, #0x64               // =100
                	mov	x17, #0xa               // =10

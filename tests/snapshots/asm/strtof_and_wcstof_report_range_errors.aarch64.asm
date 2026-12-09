@@ -17,10 +17,8 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x80
-               	str	xzr, [sp, #0x60]
-               	str	xzr, [sp, #0x68]
-               	str	xzr, [sp, #0x70]
-               	str	xzr, [sp, #0x78]
+               	stp	xzr, xzr, [sp, #0x60]
+               	stp	xzr, xzr, [sp, #0x70]
                	bl	<addr>
                	str	wzr, [x0]
                	adrp	x0, <page>
@@ -64,8 +62,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	mov	x0, #0x0                // =0
                	b	<addr>
-               	str	xzr, [sp, #0x70]
-               	str	xzr, [sp, #0x78]
+               	stp	xzr, xzr, [sp, #0x70]
                	bl	<addr>
                	str	wzr, [x0]
                	adrp	x0, <page>
@@ -110,8 +107,7 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
                	b	<addr>
-               	str	xzr, [sp, #0x70]
-               	str	xzr, [sp, #0x78]
+               	stp	xzr, xzr, [sp, #0x70]
                	bl	<addr>
                	str	wzr, [x0]
                	adrp	x0, <page>
@@ -156,8 +152,7 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	b	<addr>
-               	str	xzr, [sp, #0x70]
-               	str	xzr, [sp, #0x78]
+               	stp	xzr, xzr, [sp, #0x70]
                	bl	<addr>
                	str	wzr, [x0]
                	adrp	x0, <page>
@@ -202,8 +197,7 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
                	b	<addr>
-               	str	xzr, [sp, #0x70]
-               	str	xzr, [sp, #0x78]
+               	stp	xzr, xzr, [sp, #0x70]
                	bl	<addr>
                	str	wzr, [x0]
                	adrp	x0, <page>

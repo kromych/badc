@@ -27,8 +27,7 @@ Disassembly of section .text:
                	mov	x20, x0
                	mov	x0, #0x40               // =64
                	mov	x23, x4
-               	str	xzr, [sp, #0x30]
-               	str	xzr, [sp, #0x38]
+               	stp	xzr, xzr, [sp, #0x30]
                	ldrb	w1, [x3]
                	strb	w1, [sp, #0x30]
                	ldrb	w1, [x3, #0x1]

@@ -20,8 +20,7 @@ Disassembly of section .text:
                	add	x4, x4, <lo12>
                	mul	x6, x0, x5
                	add	x1, x4, x6
-               	ldrsw	x7, [x1]
-               	ldrsw	x8, [x1, #0x4]
+               	ldpsw	x7, x8, [x1]
                	ldrsw	x2, [x1, #0x8]
                	mul	x3, x7, x8
                	add	x9, x2, x3

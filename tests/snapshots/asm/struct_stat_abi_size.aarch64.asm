@@ -47,22 +47,14 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0xb0]
                	ldr	x20, [sp], #0xc0
                	ret
-               	str	xzr, [sp, #0x30]
-               	str	xzr, [sp, #0x38]
-               	str	xzr, [sp, #0x40]
-               	str	xzr, [sp, #0x48]
-               	str	xzr, [sp, #0x50]
-               	str	xzr, [sp, #0x58]
-               	str	xzr, [sp, #0x60]
-               	str	xzr, [sp, #0x68]
-               	str	xzr, [sp, #0x70]
-               	str	xzr, [sp, #0x78]
-               	str	xzr, [sp, #0x80]
-               	str	xzr, [sp, #0x88]
-               	str	xzr, [sp, #0x90]
-               	str	xzr, [sp, #0x98]
-               	str	xzr, [sp, #0xa0]
-               	str	xzr, [sp, #0xa8]
+               	stp	xzr, xzr, [sp, #0x30]
+               	stp	xzr, xzr, [sp, #0x40]
+               	stp	xzr, xzr, [sp, #0x50]
+               	stp	xzr, xzr, [sp, #0x60]
+               	stp	xzr, xzr, [sp, #0x70]
+               	stp	xzr, xzr, [sp, #0x80]
+               	stp	xzr, xzr, [sp, #0x90]
+               	stp	xzr, xzr, [sp, #0xa0]
                	mov	x0, x20
                	add	x1, sp, #0x30
                	bl	<addr>

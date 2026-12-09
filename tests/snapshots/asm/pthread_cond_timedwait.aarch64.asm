@@ -51,8 +51,7 @@ Disassembly of section .text:
                	add	x0, sp, #0x20
                	bl	<addr>
                	mov	x0, #0x1                // =1
-               	str	x0, [sp, #0x10]
-               	str	xzr, [sp, #0x18]
+               	stp	x0, xzr, [sp, #0x10]
                	add	x0, sp, #0x50
                	add	x1, sp, #0x20
                	add	x2, sp, #0x10

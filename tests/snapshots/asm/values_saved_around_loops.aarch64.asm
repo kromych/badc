@@ -23,16 +23,11 @@ Disassembly of section .text:
                	mov	x24, x2
                	mov	x0, x1
                	mov	x21, #0x0               // =0
-               	ldr	x5, [x4]
-               	ldr	x13, [x4, #0x8]
-               	ldr	x12, [x4, #0x10]
-               	ldr	x11, [x4, #0x18]
-               	ldr	x10, [x4, #0x20]
-               	ldr	x9, [x4, #0x28]
-               	ldr	x8, [x4, #0x30]
-               	ldr	x7, [x4, #0x38]
-               	ldr	x6, [x4, #0x40]
-               	ldr	x15, [x4, #0x48]
+               	ldp	x5, x13, [x4]
+               	ldp	x12, x11, [x4, #0x10]
+               	ldp	x10, x9, [x4, #0x20]
+               	ldp	x8, x7, [x4, #0x30]
+               	ldp	x6, x15, [x4, #0x40]
                	mov	x22, x21
                	b	<addr>
                	add	x21, x21, #0x1
@@ -184,16 +179,11 @@ Disassembly of section .text:
                	mov	x21, x0
                	mov	x22, x1
                	mov	x1, #0x0                // =0
-               	ldr	x14, [x3]
-               	ldr	x13, [x3, #0x8]
-               	ldr	x12, [x3, #0x10]
-               	ldr	x5, [x3, #0x18]
-               	ldr	x11, [x3, #0x20]
-               	ldr	x10, [x3, #0x28]
-               	ldr	x9, [x3, #0x30]
-               	ldr	x4, [x3, #0x38]
-               	ldr	x8, [x3, #0x40]
-               	ldr	x7, [x3, #0x48]
+               	ldp	x14, x13, [x3]
+               	ldp	x12, x5, [x3, #0x10]
+               	ldp	x11, x10, [x3, #0x20]
+               	ldp	x9, x4, [x3, #0x30]
+               	ldp	x8, x7, [x3, #0x40]
                	ldr	x6, [x3, #0x50]
                	mov	x20, x1
                	b	<addr>

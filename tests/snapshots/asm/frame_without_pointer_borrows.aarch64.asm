@@ -485,12 +485,9 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x30
                	mov	x8, sp
-               	str	x0, [sp]
-               	str	x1, [sp, #0x8]
-               	str	x2, [sp, #0x10]
-               	str	x3, [sp, #0x18]
-               	str	x4, [sp, #0x20]
-               	str	x5, [sp, #0x28]
+               	stp	x0, x1, [sp]
+               	stp	x2, x3, [sp, #0x10]
+               	stp	x4, x5, [sp, #0x20]
                	sxtw	x0, w6
                	mov	x17, #0xaaab            // =43691
                	movk	x17, #0x2aaa, lsl #16

@@ -136,6 +136,8 @@ struct FunctionEmitter<'a, 'b> {
     lane_mem: Vec<bool>,
     /// Pointer steps and the accesses performing them ([`post_indexed`]).
     post_index: Vec<Option<PostIndex>>,
+    /// Adjacent loads or stores combined into `ldp` / `ldpsw` / `stp`.
+    mem_pairs: Vec<Option<super::mem::MemPair>>,
     /// Steps whose flags a branch reads, and the comparisons they answer
     /// ([`flag_steps`]).
     flag_steps: Vec<Option<FlagStep>>,
@@ -341,6 +343,10 @@ pub(crate) fn emit_function(
     };
     let page_only = super::mem::page_only_data(func, alloc, extern_data_names, data_aligns);
     let ends_path = super::ssa::emit_common::calls_ending_paths(func);
+    let lane_mem = lane_memory(func, alloc);
+    let post_index = post_indexed(func, alloc);
+    let mem_pairs =
+        super::mem::memory_pairs(func, alloc, frame, abi, &plan, &lane_mem, &post_index);
     let mut em = FunctionEmitter {
         cx,
         fixups,
@@ -378,8 +384,9 @@ pub(crate) fn emit_function(
         snapshot,
         plan,
         prebatched: Vec::new(),
-        lane_mem: lane_memory(func, alloc),
-        post_index: post_indexed(func, alloc),
+        lane_mem,
+        post_index,
+        mem_pairs,
         flag_steps: flag_steps(func, alloc),
         block_offsets: alloc::vec![0; func.blocks.len()],
         branch_fixups: Vec::new(),
@@ -1136,6 +1143,7 @@ impl FunctionEmitter<'_, '_> {
         }
         let fused = emit_lane_memory(self.cx.code, inst, &self.lane_mem, place, &self.fcx)
             .or_else(|| emit_post_indexed(self.cx.code, v, &self.post_index, &self.fcx))
+            .or_else(|| super::mem::emit_memory_pair(self.cx.code, v, &self.mem_pairs))
             .or_else(|| emit_flag_step(self.cx.code, v, &self.flag_steps, &self.fcx));
         let lowered = fused.unwrap_or_else(|| {
             emit_inst(

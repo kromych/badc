@@ -22,9 +22,8 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	ret
                	mov	x2, #0x3                // =3
-               	str	x2, [x1]
-               	mov	x2, #0x4                // =4
-               	str	x2, [x1, #0x8]
+               	mov	x3, #0x4                // =4
+               	stp	x2, x3, [x1]
                	mrs	x2, TPIDR_EL0
                	add	x2, x2, #0x0, lsl #12   // =0x0
                	add	x2, x2, #0x10
@@ -35,8 +34,7 @@ Disassembly of section .text:
                	add	x3, x3, #0x30
                	mov	x4, #0x2                // =2
                	strb	w4, [x3]
-               	ldr	x3, [x1]
-               	ldr	x1, [x1, #0x8]
+               	ldp	x3, x1, [x1]
                	add	x1, x3, x1
                	cmp	x1, #0x7
                	b.eq	<addr>

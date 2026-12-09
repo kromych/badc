@@ -161,8 +161,7 @@ Disassembly of section .text:
                	smov	x0, v0.b[15]
                	cmn	x0, #0x1
                	b.ne	<addr>
-               	ldr	d0, [sp, #0x130]
-               	ldr	d1, [sp, #0x128]
+               	ldp	d1, d0, [sp, #0x128]
                	cmhi	v0.8b, v0.8b, v1.8b
                	smov	x0, v0.b[0]
                	cmn	x0, #0x1
@@ -1012,10 +1011,8 @@ Disassembly of section .text:
                	cmp	w7, w8
                	cset	x7, ne
                	neg	x7, x7
-               	str	w2, [sp, #0x100]
-               	str	w3, [sp, #0x104]
-               	str	w6, [sp, #0x108]
-               	str	w7, [sp, #0x10c]
+               	stp	w2, w3, [x29, #-0x50]
+               	stp	w6, w7, [x29, #-0x48]
                	ldrsw	x2, [x5, x0, lsl #2]
                	ldrsw	x3, [x4, x0, lsl #2]
                	cmp	w3, w2
@@ -1141,8 +1138,7 @@ Disassembly of section .text:
                	b.lt	<addr>
                	add	x4, sp, #0x128
                	add	x5, sp, #0x130
-               	ldr	d0, [sp, #0x130]
-               	ldr	d1, [sp, #0x128]
+               	ldp	d1, d0, [sp, #0x128]
                	cmhi	v0.8b, v0.8b, v1.8b
                	str	d0, [sp, #0x138]
                	mov	x0, #0x0                // =0
@@ -1203,10 +1199,8 @@ Disassembly of section .text:
                	fcmp	s0, s1
                	cset	x7, eq
                	neg	x7, x7
-               	str	w4, [sp, #0x100]
-               	str	w5, [sp, #0x104]
-               	str	w6, [sp, #0x108]
-               	str	w7, [sp, #0x10c]
+               	stp	w4, w5, [x29, #-0x50]
+               	stp	w6, w7, [x29, #-0x48]
                	ldr	s0, [x3, x0, lsl #2]
                	ldr	s1, [x2, x0, lsl #2]
                	fcmp	s1, s0
@@ -1249,10 +1243,8 @@ Disassembly of section .text:
                	fcmp	s0, s1
                	cset	x7, ne
                	neg	x7, x7
-               	str	w2, [sp, #0x100]
-               	str	w5, [sp, #0x104]
-               	str	w6, [sp, #0x108]
-               	str	w7, [sp, #0x10c]
+               	stp	w2, w5, [x29, #-0x50]
+               	stp	w6, w7, [x29, #-0x48]
                	ldr	s0, [x4, x0, lsl #2]
                	ldr	s1, [x3, x0, lsl #2]
                	fcmp	s1, s0
@@ -1295,10 +1287,8 @@ Disassembly of section .text:
                	fcmpe	s0, s1
                	cset	x7, mi
                	neg	x7, x7
-               	str	w2, [sp, #0x100]
-               	str	w5, [sp, #0x104]
-               	str	w6, [sp, #0x108]
-               	str	w7, [sp, #0x10c]
+               	stp	w2, w5, [x29, #-0x50]
+               	stp	w6, w7, [x29, #-0x48]
                	ldr	s0, [x4, x0, lsl #2]
                	ldr	s1, [x3, x0, lsl #2]
                	fcmpe	s1, s0
@@ -1341,10 +1331,8 @@ Disassembly of section .text:
                	fcmpe	s0, s1
                	cset	x7, ls
                	neg	x7, x7
-               	str	w2, [sp, #0x100]
-               	str	w5, [sp, #0x104]
-               	str	w6, [sp, #0x108]
-               	str	w7, [sp, #0x10c]
+               	stp	w2, w5, [x29, #-0x50]
+               	stp	w6, w7, [x29, #-0x48]
                	ldr	s0, [x4, x0, lsl #2]
                	ldr	s1, [x3, x0, lsl #2]
                	fcmpe	s1, s0
@@ -1387,10 +1375,8 @@ Disassembly of section .text:
                	fcmpe	s0, s1
                	cset	x7, gt
                	neg	x7, x7
-               	str	w2, [sp, #0x100]
-               	str	w5, [sp, #0x104]
-               	str	w6, [sp, #0x108]
-               	str	w7, [sp, #0x10c]
+               	stp	w2, w5, [x29, #-0x50]
+               	stp	w6, w7, [x29, #-0x48]
                	ldr	s0, [x4, x0, lsl #2]
                	ldr	s1, [x3, x0, lsl #2]
                	fcmpe	s1, s0
@@ -1433,10 +1419,8 @@ Disassembly of section .text:
                	fcmpe	s0, s1
                	cset	x7, ge
                	neg	x7, x7
-               	str	w2, [sp, #0x100]
-               	str	w5, [sp, #0x104]
-               	str	w6, [sp, #0x108]
-               	str	w7, [sp, #0x10c]
+               	stp	w2, w5, [x29, #-0x50]
+               	stp	w6, w7, [x29, #-0x48]
                	ldr	s0, [x4, x0, lsl #2]
                	ldr	s1, [x3, x0, lsl #2]
                	fcmpe	s1, s0
@@ -1475,10 +1459,8 @@ Disassembly of section .text:
                	fcmpe	s1, s0
                	cset	x6, gt
                	neg	x6, x6
-               	str	w2, [sp, #0x100]
-               	str	w4, [sp, #0x104]
-               	str	w5, [sp, #0x108]
-               	str	w6, [sp, #0x10c]
+               	stp	w2, w4, [x29, #-0x50]
+               	stp	w5, w6, [x29, #-0x48]
                	ldr	s1, [x3, x0, lsl #2]
                	fcmpe	s1, s0
                	mov	x16, #-0x1              // =-1
@@ -1524,8 +1506,7 @@ Disassembly of section .text:
                	fcmp	d0, d1
                	cset	x5, eq
                	neg	x5, x5
-               	str	x4, [sp, #0x100]
-               	str	x5, [sp, #0x108]
+               	stp	x4, x5, [sp, #0x100]
                	ldr	d0, [x3, x0, lsl #3]
                	ldr	d1, [x2, x0, lsl #3]
                	fcmp	d1, d0
@@ -1558,8 +1539,7 @@ Disassembly of section .text:
                	fcmp	d0, d1
                	cset	x5, ne
                	neg	x5, x5
-               	str	x2, [sp, #0x100]
-               	str	x5, [sp, #0x108]
+               	stp	x2, x5, [sp, #0x100]
                	ldr	d0, [x4, x0, lsl #3]
                	ldr	d1, [x3, x0, lsl #3]
                	fcmp	d1, d0
@@ -1592,8 +1572,7 @@ Disassembly of section .text:
                	fcmpe	d0, d1
                	cset	x5, mi
                	neg	x5, x5
-               	str	x2, [sp, #0x100]
-               	str	x5, [sp, #0x108]
+               	stp	x2, x5, [sp, #0x100]
                	ldr	d0, [x4, x0, lsl #3]
                	ldr	d1, [x3, x0, lsl #3]
                	fcmpe	d1, d0
@@ -2048,10 +2027,8 @@ Disassembly of section .text:
                	cmp	w6, #0x0
                	cset	x6, lt
                	neg	x6, x6
-               	str	w2, [sp, #0x100]
-               	str	w4, [sp, #0x104]
-               	str	w5, [sp, #0x108]
-               	str	w6, [sp, #0x10c]
+               	stp	w2, w4, [x29, #-0x50]
+               	stp	w5, w6, [x29, #-0x48]
                	ldrsw	x2, [x3, x0, lsl #2]
                	cmp	w2, #0x0
                	mov	x16, #-0x1              // =-1
@@ -2080,8 +2057,7 @@ Disassembly of section .text:
                	cmp	x4, #0x5
                	cset	x4, ne
                	neg	x4, x4
-               	str	x2, [sp, #0x100]
-               	str	x4, [sp, #0x108]
+               	stp	x2, x4, [sp, #0x100]
                	ldr	x2, [x3, x0, lsl #3]
                	cmp	x2, #0x5
                	mov	x16, #-0x1              // =-1
@@ -2222,10 +2198,8 @@ Disassembly of section .text:
                	cmp	w6, #0x0
                	cset	x6, ge
                	neg	x6, x6
-               	str	w2, [sp, #0x100]
-               	str	w4, [sp, #0x104]
-               	str	w5, [sp, #0x108]
-               	str	w6, [sp, #0x10c]
+               	stp	w2, w4, [x29, #-0x50]
+               	stp	w5, w6, [x29, #-0x48]
                	ldrsw	x2, [x3, x0, lsl #2]
                	cmp	w2, #0x0
                	mov	x16, #-0x1              // =-1

@@ -20,8 +20,7 @@ Disassembly of section .text:
                	mov	x0, #0x7                // =7
                	mov	x1, #0x8                // =8
                	mov	x2, sp
-               	str	x0, [sp]
-               	str	x1, [sp, #0x8]
+               	stp	x0, x1, [sp]
                	add	x0, x2, #0x8
                	adrp	x1, <page>
                	str	x0, [x1, #0x20]

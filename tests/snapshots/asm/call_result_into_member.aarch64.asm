@@ -710,8 +710,7 @@ Disassembly of section .text:
                	strb	w0, [sp, #0x1c]
                	mov	x0, x20
                	bl	<addr>
-               	str	s0, [sp, #0x10]
-               	str	s1, [sp, #0x14]
+               	stp	s0, s1, [sp, #0x10]
                	str	s2, [sp, #0x18]
                	add	x0, sp, #0x10
                	bl	<addr>
@@ -738,8 +737,7 @@ Disassembly of section .text:
                	mov	x20, x0
                	mov	x0, x1
                	bl	<addr>
-               	str	s0, [x20]
-               	str	s1, [x20, #0x4]
+               	stp	s0, s1, [x20]
                	str	s2, [x20, #0x8]
                	mov	x16, x20
                	ldr	x17, [sp, #0x18]

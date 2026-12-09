@@ -357,10 +357,8 @@ Disassembly of section .text:
                	ldr	s20, [sp, #0xc]
                	fmul	s20, s20, s1
                	add	x1, sp, #0x60
-               	str	s6, [sp, #0x60]
-               	str	s7, [sp, #0x64]
-               	str	s19, [sp, #0x68]
-               	str	s20, [sp, #0x6c]
+               	stp	s6, s7, [sp, #0x60]
+               	stp	s19, s20, [sp, #0x68]
                	add	x2, sp, #0x90
                	fmul	s2, s2, s1
                	str	s2, [sp, #0x90]
@@ -389,10 +387,8 @@ Disassembly of section .text:
                	ldr	s20, [sp, #0xc]
                	fmul	s20, s20, s1
                	add	x1, sp, #0x60
-               	str	s6, [sp, #0x60]
-               	str	s7, [sp, #0x64]
-               	str	s19, [sp, #0x68]
-               	str	s20, [sp, #0x6c]
+               	stp	s6, s7, [sp, #0x60]
+               	stp	s19, s20, [sp, #0x68]
                	add	x2, sp, #0x90
                	fmul	s2, s2, s1
                	str	s2, [sp, #0x90]
@@ -417,8 +413,7 @@ Disassembly of section .text:
                	mov	d4, v0.d[1]
                	fdiv	d4, d4, d1
                	add	x1, sp, #0x60
-               	str	d2, [sp, #0x60]
-               	str	d4, [sp, #0x68]
+               	stp	d2, d4, [sp, #0x60]
                	add	x2, sp, #0x90
                	fmov	d2, d0
                	fdiv	d2, d2, d1
@@ -440,8 +435,7 @@ Disassembly of section .text:
                	mov	d4, v0.d[1]
                	fadd	d4, d4, d1
                	add	x1, sp, #0x60
-               	str	d2, [sp, #0x60]
-               	str	d4, [sp, #0x68]
+               	stp	d2, d4, [sp, #0x60]
                	add	x2, sp, #0x90
                	fmov	d2, d0
                	fadd	d2, d2, d1
@@ -526,19 +520,15 @@ Disassembly of section .text:
                	fmul	s19, s4, s1
                	ldr	s5, [sp, #0xc]
                	fmul	s20, s5, s1
-               	str	s6, [sp, #0x40]
-               	str	s7, [sp, #0x44]
-               	str	s19, [sp, #0x48]
-               	str	s20, [sp, #0x4c]
+               	stp	s6, s7, [sp, #0x40]
+               	stp	s19, s20, [sp, #0x48]
                	fmul	s2, s2, s1
                	fmul	s3, s3, s1
                	fmul	s4, s4, s1
                	fmul	s1, s5, s1
                	add	x2, sp, #0x60
-               	str	s2, [sp, #0x60]
-               	str	s3, [sp, #0x64]
-               	str	s4, [sp, #0x68]
-               	str	s1, [sp, #0x6c]
+               	stp	s2, s3, [sp, #0x60]
+               	stp	s4, s1, [sp, #0x68]
                	mov	x0, #0x0                // =0
                	ldrb	w3, [x1, x0]
                	ldrb	w4, [x2, x0]
@@ -556,10 +546,8 @@ Disassembly of section .text:
                	ldr	s7, [sp, #0xc]
                	fneg	s7, s7
                	add	x1, sp, #0x60
-               	str	s4, [sp, #0x60]
-               	str	s5, [sp, #0x64]
-               	str	s6, [sp, #0x68]
-               	str	s7, [sp, #0x6c]
+               	stp	s4, s5, [sp, #0x60]
+               	stp	s6, s7, [sp, #0x68]
                	add	x2, sp, #0x90
                	fneg	s1, s1
                	str	s1, [sp, #0x90]
@@ -590,8 +578,7 @@ Disassembly of section .text:
                	mov	d2, v0.d[1]
                	fneg	d2, d2
                	add	x2, sp, #0x60
-               	str	d1, [sp, #0x60]
-               	str	d2, [sp, #0x68]
+               	stp	d1, d2, [sp, #0x60]
                	add	x1, sp, #0x90
                	fmov	d1, d0
                	fneg	d1, d1

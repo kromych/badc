@@ -139,8 +139,7 @@ Disassembly of section .text:
                	ldr	x1, [sp, #0x28]
                	ldr	x2, [sp, #0x18]
                	bl	<addr>
-               	str	xzr, [sp, #0x48]
-               	str	xzr, [sp, #0x50]
+               	stp	xzr, xzr, [sp, #0x48]
                	mov	x2, x20
                	add	x0, sp, #0x48
                	add	x1, sp, #0x50

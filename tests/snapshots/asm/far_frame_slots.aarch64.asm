@@ -91,8 +91,7 @@ Disassembly of section .text:
                	str	x1, [sp, #0x18]
                	add	x1, x6, x7
                	str	x1, [sp, #0x20]
-               	ldr	x1, [x29, #0x10]
-               	ldr	x2, [x29, #0x18]
+               	ldp	x1, x2, [x29, #0x10]
                	add	x1, x1, x2
                	str	x1, [sp, #0x28]
                	mov	x16, x0
@@ -854,10 +853,8 @@ Disassembly of section .text:
                	mov	x0, x20
                	add	x8, sp, #0x48
                	bl	<addr>
-               	ldr	x21, [sp, #0x48]
-               	ldr	x22, [sp, #0x50]
-               	ldr	x23, [sp, #0x58]
-               	ldr	x24, [sp, #0x60]
+               	ldp	x21, x22, [sp, #0x48]
+               	ldp	x23, x24, [sp, #0x58]
                	ldr	x25, [sp, #0x68]
                	ldr	x0, [sp, #0x70]
                	add	x0, x20, x0

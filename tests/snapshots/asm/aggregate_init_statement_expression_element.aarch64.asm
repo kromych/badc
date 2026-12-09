@@ -54,9 +54,8 @@ Disassembly of section .text:
                	mov	x0, #0x5                // =5
                	str	w0, [sp, #0x28]
                	ldrsw	x20, [sp, #0x28]
-               	str	w20, [sp, #0x18]
                	mov	x0, #0x15               // =21
-               	str	w0, [sp, #0x1c]
+               	stp	w20, w0, [sp, #0x18]
                	mov	x0, #0x1e               // =30
                	str	w0, [sp, #0x20]
                	add	x0, sp, #0x18
@@ -72,9 +71,8 @@ Disassembly of section .text:
                	mov	x0, #0x9                // =9
                	str	w0, [sp, #0x28]
                	ldrsw	x20, [sp, #0x28]
-               	str	w20, [sp, #0x18]
                	mov	x0, #0x7                // =7
-               	str	w0, [sp, #0x1c]
+               	stp	w20, w0, [sp, #0x18]
                	add	x0, x20, #0x1
                	add	x1, x20, #0x2
                	add	x2, x20, #0x3

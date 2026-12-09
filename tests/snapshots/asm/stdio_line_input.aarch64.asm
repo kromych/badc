@@ -19,8 +19,7 @@ Disassembly of section .text:
                	add	x29, sp, #0x70
                	bl	<addr>
                	mov	x20, x0
-               	str	xzr, [sp, #0x20]
-               	str	xzr, [sp, #0x28]
+               	stp	xzr, xzr, [sp, #0x20]
                	cbnz	x20, <addr>
                	mov	x0, #0x1                // =1
                	ldp	x29, x30, [sp, #0x70]

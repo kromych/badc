@@ -100,21 +100,18 @@ Disassembly of section .text:
                	ret
                	mov	x16, #0x4               // =4
                	cbnz	w16, <addr>
-               	ldr	x0, [sp]
-               	ldr	x1, [sp, #0x8]
+               	ldp	x0, x1, [sp]
                	add	x0, x0, x1
                	cmp	w0, #0x2
                	b.ne	<addr>
                	mov	x0, sp
-               	str	xzr, [sp]
                	mov	x1, #0x2                // =2
-               	str	x1, [sp, #0x8]
+               	stp	xzr, x1, [sp]
                	and	x0, x0, #0xf
                	cbnz	w0, <addr>
                	mov	x16, #0x0               // =0
                	cbnz	w16, <addr>
-               	ldr	x0, [sp]
-               	ldr	x1, [sp, #0x8]
+               	ldp	x0, x1, [sp]
                	add	x0, x0, x1
                	cmp	w0, #0x2
                	b.ne	<addr>
@@ -141,12 +138,10 @@ Disassembly of section .text:
                	b	<addr>
                	add	x0, x0, #0x2
                	b	<addr>
-               	ldr	x0, [sp]
-               	ldr	x1, [sp, #0x8]
+               	ldp	x0, x1, [sp]
                	sub	x0, x0, x1
                	b	<addr>
-               	ldr	x0, [sp]
-               	ldr	x1, [sp, #0x8]
+               	ldp	x0, x1, [sp]
                	sub	x0, x0, x1
                	b	<addr>
                	mov	x0, #0x2                // =2

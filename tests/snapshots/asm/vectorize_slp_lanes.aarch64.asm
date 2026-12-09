@@ -124,9 +124,8 @@ Disassembly of section .text:
                	str	x4, [x0, w2, uxtw #3]
                	ldr	x0, [x0, #0x8]
                	add	x2, x3, x5
-               	str	x2, [x1]
                	add	x0, x0, x6
-               	str	x0, [x1, #0x8]
+               	stp	x2, x0, [x1]
                	ret
 
 <main>:
@@ -316,8 +315,7 @@ Disassembly of section .text:
                	stp	xzr, xzr, [x0]
                	add	x1, sp, #0x80
                	stp	xzr, xzr, [x1]
-               	str	x0, [sp, #0x90]
-               	str	x1, [sp, #0x98]
+               	stp	x0, x1, [sp, #0x90]
                	add	x1, sp, #0xa0
                	stp	xzr, xzr, [x1]
                	add	x2, sp, #0xb0

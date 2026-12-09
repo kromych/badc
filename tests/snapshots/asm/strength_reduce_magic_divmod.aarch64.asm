@@ -20,71 +20,61 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	mov	x1, #0x0                // =0
-               	str	x1, [x0]
                	mov	x2, #0x1                // =1
-               	str	x2, [x0, #0x8]
-               	mov	x2, #-0x1               // =-1
-               	str	x2, [x0, #0x10]
+               	stp	x1, x2, [x0]
+               	mov	x3, #-0x1               // =-1
                	mov	x2, #0x2                // =2
-               	str	x2, [x0, #0x18]
-               	mov	x2, #-0x2               // =-2
-               	str	x2, [x0, #0x20]
+               	stp	x3, x2, [x0, #0x10]
+               	mov	x3, #-0x2               // =-2
                	mov	x2, #0x7fffffff         // =2147483647
-               	str	x2, [x0, #0x28]
-               	mov	x2, #-0x80000000        // =-2147483648
-               	str	x2, [x0, #0x30]
+               	stp	x3, x2, [x0, #0x20]
+               	mov	x3, #-0x80000000        // =-2147483648
                	mov	x2, #0x7fffffffffffffff // =9223372036854775807
-               	str	x2, [x0, #0x38]
-               	mov	x2, #-0x8000000000000000 // =-9223372036854775808
-               	str	x2, [x0, #0x40]
+               	stp	x3, x2, [x0, #0x30]
+               	mov	x3, #-0x8000000000000000 // =-9223372036854775808
                	mov	x2, #0xca07             // =51719
                	movk	x2, #0x3b9a, lsl #16
-               	str	x2, [x0, #0x48]
-               	mov	x2, #-0xca07            // =-51719
-               	movk	x2, #0xc465, lsl #16
-               	str	x2, [x0, #0x50]
+               	stp	x3, x2, [x0, #0x40]
+               	mov	x3, #-0xca07            // =-51719
+               	movk	x3, #0xc465, lsl #16
                	mov	x2, #0xffffffff         // =4294967295
-               	str	x2, [x0, #0x58]
-               	mov	x2, #0xbc00             // =48128
-               	movk	x2, #0xbf46, lsl #16
-               	movk	x2, #0xee21, lsl #32
-               	movk	x2, #0x2cea, lsl #48
-               	str	x2, [x0, #0x60]
+               	stp	x3, x2, [x0, #0x50]
+               	mov	x3, #0xbc00             // =48128
+               	movk	x3, #0xbf46, lsl #16
+               	movk	x3, #0xee21, lsl #32
+               	movk	x3, #0x2cea, lsl #48
                	mov	x2, #0x8d4f             // =36175
                	movk	x2, #0x1a1a, lsl #16
                	movk	x2, #0x754d, lsl #32
                	movk	x2, #0xaa80, lsl #48
-               	str	x2, [x0, #0x68]
-               	mov	x2, #0x8932             // =35122
-               	movk	x2, #0x6d27, lsl #16
-               	movk	x2, #0x904a, lsl #32
-               	movk	x2, #0xb3c4, lsl #48
-               	str	x2, [x0, #0x70]
+               	stp	x3, x2, [x0, #0x60]
+               	mov	x3, #0x8932             // =35122
+               	movk	x3, #0x6d27, lsl #16
+               	movk	x3, #0x904a, lsl #32
+               	movk	x3, #0xb3c4, lsl #48
                	mov	x2, #0x6d19             // =27929
                	movk	x2, #0x7684, lsl #16
                	movk	x2, #0xcf42, lsl #32
                	movk	x2, #0xbc69, lsl #48
-               	str	x2, [x0, #0x78]
-               	mov	x2, #0x15b4             // =5556
-               	movk	x2, #0x6a5b, lsl #16
-               	movk	x2, #0x2fd5, lsl #32
-               	movk	x2, #0x377b, lsl #48
-               	str	x2, [x0, #0x80]
+               	stp	x3, x2, [x0, #0x70]
+               	mov	x3, #0x15b4             // =5556
+               	movk	x3, #0x6a5b, lsl #16
+               	movk	x3, #0x2fd5, lsl #32
+               	movk	x3, #0x377b, lsl #48
                	mov	x2, #0x9df3             // =40435
                	movk	x2, #0xeaf2, lsl #16
                	movk	x2, #0x15de, lsl #32
                	movk	x2, #0x64d8, lsl #48
-               	str	x2, [x0, #0x88]
-               	mov	x2, #0xd206             // =53766
-               	movk	x2, #0xb2d7, lsl #16
-               	movk	x2, #0x100d, lsl #32
-               	movk	x2, #0xf66e, lsl #48
-               	str	x2, [x0, #0x90]
+               	stp	x3, x2, [x0, #0x80]
+               	mov	x3, #0xd206             // =53766
+               	movk	x3, #0xb2d7, lsl #16
+               	movk	x3, #0x100d, lsl #32
+               	movk	x3, #0xf66e, lsl #48
                	mov	x2, #0x665d             // =26205
                	movk	x2, #0x7e06, lsl #16
                	movk	x2, #0xe6a5, lsl #32
                	movk	x2, #0x1069, lsl #48
-               	str	x2, [x0, #0x98]
+               	stp	x3, x2, [x0, #0x90]
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
                	adrp	x4, <page>

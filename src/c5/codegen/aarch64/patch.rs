@@ -135,7 +135,7 @@ pub(crate) fn lo12_access_size(word: u32) -> Option<u8> {
 }
 
 /// `add rd, rn, #imm12` with no `lsl #12`.
-fn is_add_imm(word: u32) -> bool {
+pub(crate) fn is_add_imm(word: u32) -> bool {
     word & 0x7FC0_0000 == 0x1100_0000
 }
 

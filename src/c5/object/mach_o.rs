@@ -151,11 +151,13 @@ const S_INIT_FUNC_OFFSETS: u32 = 0x16;
 /// Mach-O section type bits used by the TLV layout.
 #[allow(dead_code)]
 const S_ZEROFILL: u32 = 0x1; // __bss (zero-fill, no file backing)
-const S_THREAD_LOCAL_REGULAR: u32 = 0x11; // __thread_data (init data)
-const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12; // __thread_bss (zero-fill)
-const S_THREAD_LOCAL_VARIABLES: u32 = 0x13; // __thread_vars (descriptors)
+pub(crate) const S_THREAD_LOCAL_REGULAR: u32 = 0x11; // __thread_data (init data)
+pub(crate) const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12; // __thread_bss (zero-fill)
+pub(crate) const S_THREAD_LOCAL_VARIABLES: u32 = 0x13; // __thread_vars (descriptors)
 
-const TLV_DESCRIPTOR_SIZE: u64 = 24;
+/// A `__thread_vars` entry: the bootstrap routine, a key, the variable's
+/// offset in the thread's block.
+pub(crate) const TLV_DESCRIPTOR_SIZE: u64 = 24;
 
 const TLV_BOOTSTRAP_SYMBOL: &str = "__tlv_bootstrap";
 

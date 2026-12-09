@@ -25899,3 +25899,65 @@ fn a_pointer_to_got_field_reads_the_symbols_slot() {
     let out = Command::new(dir.join("main")).output().expect("run");
     assert_eq!(out.status.code(), Some(42), "{out:?}");
 }
+
+/// A host-compiled object's thread-local variables -- initialized,
+/// zero-filled, static, and one another unit defines -- link with a badc
+/// unit that reads one of them, and each thread sees its own copies.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_host_objects_thread_local_variables_link_per_thread() {
+    let Some(cc) = host_cc() else {
+        eprintln!("skipping: no host C compiler");
+        return;
+    };
+    let dir = tempdir("mach-o-tlv");
+    write_source(
+        &dir,
+        "tls.c",
+        "_Thread_local int counter = 5;\n\
+         _Thread_local int zeroed;\n\
+         extern _Thread_local int from_main;\n\
+         static _Thread_local long hidden[4] = {1, 2, 3, 4};\n\
+         int bump(void) {\n\
+         \x20   zeroed += 2;\n\
+         \x20   hidden[3] += 1;\n\
+         \x20   return ++counter + zeroed + from_main + (int)hidden[3];\n\
+         }\n",
+    );
+    run(
+        Command::new(&cc)
+            .args(["-c", "tls.c", "-o", "tls.o"])
+            .current_dir(&dir),
+        "compile",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <pthread.h>\n\
+         #include <stdio.h>\n\
+         extern _Thread_local int counter;\n\
+         _Thread_local int from_main = 100;\n\
+         int bump(void);\n\
+         static void *worker(void *p) { *(int *)p = bump(); return 0; }\n\
+         int main(void) {\n\
+         \x20   int a = bump(), b = bump(), t = 0;\n\
+         \x20   pthread_t th;\n\
+         \x20   pthread_create(&th, 0, worker, &t);\n\
+         \x20   pthread_join(th, 0);\n\
+         \x20   printf(\"%d %d %d %d\\n\", a, b, t, counter);\n\
+         \x20   return 0;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "tls.o", "-o", "main"])
+            .current_dir(&dir),
+        "link",
+    );
+    let out = Command::new(dir.join("main")).output().expect("run");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "113 117 113 7\n",
+        "{out:?}"
+    );
+}

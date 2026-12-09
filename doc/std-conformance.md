@@ -483,7 +483,9 @@ bundled header that declares it; `-Wall` reports both.
   - Mach-O: each variable has a `__DATA,__thread_vars` descriptor whose getter
     dyld binds to libSystem's `__tlv_bootstrap`. The per-thread image is
     `__thread_data`, or `__thread_bss` when no variable has an initializer.
-    libSystem is linked when nothing else pulls it in.
+    libSystem is linked when nothing else pulls it in. An arm64 object
+    another compiler writes links in with its thread-local variables, and
+    each unit reaches the other's by name.
 - C11 7.17 atomics through `<stdatomic.h>`. The generic functions are macros:
   the `_explicit` forms and the fences map to the `__atomic_*` builtins, and
   the other forms to the `_explicit` ones with seq_cst order, so they work

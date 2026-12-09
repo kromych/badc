@@ -110,10 +110,11 @@ const FOOTPRINT_ROUNDS: usize = 32;
 /// at a constant offset -- the address expressions [`resolve_base`]
 /// tracks -- or a fixed argument of another same-unit call, whose
 /// footprint it inherits. Any other use, a variadic body, a naked body
-/// (whose asm reads the arguments where the convention left them), and
-/// a body that keeps a parameter in a frame cell (where the value
-/// reaches its uses through memory this walk does not follow) leave the
-/// parameter out of the map.
+/// (whose asm reads the arguments where the convention left them), a
+/// body that keeps a parameter in a frame cell (where the value reaches
+/// its uses through memory this walk does not follow), and an aggregate
+/// parameter, read through its frame object or as register parts, leave
+/// the parameter out of the map.
 /// A caller parameter inheriting a callee parameter's footprint,
 /// shifted by the offset the argument carries.
 type InheritEdge = ((usize, usize), (usize, usize), i64);
@@ -141,6 +142,11 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
         }
         let np = func.n_params;
         let mut fps: Vec<Option<ParamFootprint>> = alloc::vec![Some(ParamFootprint::default()); np];
+        for (fp, agg) in fps.iter_mut().zip(&func.param_aggs) {
+            if agg.is_some() {
+                *fp = None;
+            }
+        }
         // A parameter whose value reaches a use through its frame cell
         // (slot 2 + index) rather than the `ParamRef` this walk follows
         // is not tracked. The walker emits a dead cell read beside every

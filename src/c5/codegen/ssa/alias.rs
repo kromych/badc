@@ -174,6 +174,7 @@ pub(crate) struct Alias<'o> {
     bound: Vec<bool>,
     restrict_sets: Vec<(u32, Vec<bool>)>,
     ranges: Option<Ranges>,
+    dom: Option<(Vec<BlockId>, Vec<BlockId>)>,
 }
 
 impl<'o> Alias<'o> {
@@ -190,6 +191,7 @@ impl<'o> Alias<'o> {
             bound,
             restrict_sets,
             ranges: None,
+            dom: None,
         }
     }
 
@@ -538,23 +540,237 @@ impl<'o> Alias<'o> {
         }
         // A term of either side is read where that side executes; one both
         // name holds one value, inside both bounds.
+        let term_bounds: Vec<(i128, i128)> = (diff.terms.iter())
+            .map(|&(t, _)| {
+                let in_a = a.form.terms.iter().any(|e| e.0 == t);
+                let in_b = b.form.terms.iter().any(|e| e.0 == t);
+                let mut r = value_range::UNIVERSE.bounds();
+                if in_a {
+                    r = meet(r, self.bounds(func, a.block, t));
+                }
+                if in_b {
+                    r = meet(r, self.bounds(func, b.block, t));
+                }
+                r
+            })
+            .collect();
+        if term_bounds.iter().any(|r| r.0 > r.1) {
+            return true;
+        }
+        let mut paired = alloc::vec![false; diff.terms.len()];
         let mut span: Vec<(i64, (i128, i128))> = Vec::with_capacity(diff.terms.len());
-        for &(t, k) in &diff.terms {
-            let in_a = a.form.terms.iter().any(|e| e.0 == t);
-            let in_b = b.form.terms.iter().any(|e| e.0 == t);
-            let mut r = value_range::UNIVERSE.bounds();
-            if in_a {
-                r = meet(r, self.bounds(func, a.block, t));
+        for p in 0..diff.terms.len() {
+            if paired[p] {
+                continue;
             }
-            if in_b {
-                r = meet(r, self.bounds(func, b.block, t));
+            let (tp, kp) = diff.terms[p];
+            let mut merged = false;
+            if let Some(neg_kp) = kp.checked_neg() {
+                for q in (p + 1)..diff.terms.len() {
+                    if paired[q] || diff.terms[q].1 != neg_kp {
+                        continue;
+                    }
+                    let tq = diff.terms[q].0;
+                    if let Some(rel) =
+                        self.iv_rel_diff(func, a, b, (tp, term_bounds[p]), (tq, term_bounds[q]))
+                    {
+                        paired[p] = true;
+                        paired[q] = true;
+                        span.push((kp, rel));
+                        merged = true;
+                        break;
+                    }
+                }
             }
-            if r.0 > r.1 {
-                return true;
+            if !merged {
+                span.push((kp, term_bounds[p]));
             }
-            span.push((k, r));
         }
         !bounded_meets(diff.c, g, &span, lo, hi)
+    }
+
+    /// Lazily compute `(idom, block_of)` for relational IV dominance checks.
+    fn dom_info(&mut self, func: &FunctionSsa) -> (&[BlockId], &[BlockId]) {
+        let (idom, bof) = self.dom.get_or_insert_with(|| {
+            let idom = crate::c5::codegen::ssa::mem2reg::dominators(func);
+            let mut bof = alloc::vec![BlockId::MAX; func.insts.len()];
+            for (b, blk) in func.blocks.iter().enumerate() {
+                for v in blk.inst_range.clone() {
+                    bof[v as usize] = b as BlockId;
+                }
+            }
+            (idom.to_vec(), bof)
+        });
+        (idom, bof)
+    }
+
+    /// Bounds on `val(tp) - val(tq)` when one term is a non-wrapping monotonic
+    /// loop induction variable initialized at a constant offset from the other.
+    fn iv_rel_diff(
+        &mut self,
+        func: &FunctionSsa,
+        a: &Access,
+        b: &Access,
+        (tp, rp): (Term, (i128, i128)),
+        (tq, rq): (Term, (i128, i128)),
+    ) -> Option<(i128, i128)> {
+        let term_val = |t: Term| match t {
+            Term::Value(v) | Term::Ext(v, _) => Some(v),
+            _ => None,
+        };
+        let (vp, vq) = (term_val(tp)?, term_val(tq)?);
+        if vp == vq {
+            return None;
+        }
+        let block_for = |t: Term| -> Option<BlockId> {
+            let in_a = a.form.terms.iter().any(|e| e.0 == t);
+            let in_b = b.form.terms.iter().any(|e| e.0 == t);
+            match (in_a, in_b) {
+                (true, false) => Some(a.block),
+                (false, true) => Some(b.block),
+                (true, true) if a.block == b.block => Some(a.block),
+                _ => None,
+            }
+        };
+        let (bp, bq) = (block_for(tp)?, block_for(tq)?);
+        if let Some(d) = self.ordered_iv_diff(func, (vp, tp, bp, rp), (vq, tq, bq, rq)) {
+            return Some(d);
+        }
+        let (lo, hi) = self.ordered_iv_diff(func, (vq, tq, bq, rq), (vp, tp, bp, rp))?;
+        Some((-hi, -lo))
+    }
+
+    /// Bounds on `v_iv - v_base` when `v_iv` is a 2-input loop-header `Phi`
+    /// starting at `v_base + c` and stepping monotonically by `step` without
+    /// wrapping, with `v_base` invariant in `v_iv`'s loop.
+    fn ordered_iv_diff(
+        &mut self,
+        func: &FunctionSsa,
+        (v_iv, t_iv, b_iv, r_iv): (ValueId, Term, BlockId, (i128, i128)),
+        (v_base, t_base, b_base, r_base): (ValueId, Term, BlockId, (i128, i128)),
+    ) -> Option<(i128, i128)> {
+        let Inst::Phi { incoming, .. } = func.insts.get(v_iv as usize)? else {
+            return None;
+        };
+        if incoming.len() != 2 {
+            return None;
+        }
+        let dominates = |idom: &[BlockId], mut a: BlockId, mut b: BlockId| -> bool {
+            let _ = &mut a;
+            loop {
+                if b == a {
+                    return true;
+                }
+                if b == 0 {
+                    return false;
+                }
+                let up = idom.get(b as usize).copied().unwrap_or(BlockId::MAX);
+                if up == BlockId::MAX || up == b {
+                    return false;
+                }
+                b = up;
+            }
+        };
+        let (h, p_back, init, next) = {
+            let (idom, bof) = self.dom_info(func);
+            let h = *bof.get(v_iv as usize)?;
+            let b_def_base = *bof.get(v_base as usize)?;
+            if h == BlockId::MAX
+                || b_def_base == BlockId::MAX
+                || b_def_base == h
+                || !dominates(idom, b_def_base, h)
+                || !dominates(idom, h, b_iv)
+            {
+                return None;
+            }
+            let (p0, v0) = incoming[0];
+            let (p1, v1) = incoming[1];
+            match (dominates(idom, h, p0), dominates(idom, h, p1)) {
+                (false, true) => (h, p1, v0, v1),
+                (true, false) => (h, p0, v1, v0),
+                _ => return None,
+            }
+        };
+        let _ = h;
+        let peel = |mut v: ValueId| -> ValueId {
+            for _ in 0..MAX_DEPTH {
+                match func.insts.get(v as usize) {
+                    Some(&Inst::Copy {
+                        value,
+                        is_fp: false,
+                    })
+                    | Some(&Inst::Extend {
+                        value, nsw: true, ..
+                    }) => v = value,
+                    _ => break,
+                }
+            }
+            v
+        };
+        let step: i128 = match *func.insts.get(peel(next) as usize)? {
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm,
+            } if peel(lhs) == v_iv => i128::from(rhs_imm),
+            Inst::BinopI {
+                op: BinOp::Sub,
+                lhs,
+                rhs_imm,
+            } if peel(lhs) == v_iv => -i128::from(rhs_imm),
+            _ => return None,
+        };
+        if step == 0 {
+            return None;
+        }
+        let c: i128 = match *func.insts.get(peel(init) as usize)? {
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm,
+            } if peel(lhs) == v_base => i128::from(rhs_imm),
+            Inst::BinopI {
+                op: BinOp::Sub,
+                lhs,
+                rhs_imm,
+            } if peel(lhs) == v_base => -i128::from(rhs_imm),
+            _ => return None,
+        };
+        if c == 0 || (step > 0) != (c > 0) {
+            return None;
+        }
+        // If either term is an extension, verify the underlying value has
+        // identical bounds (no wrap/truncation inside the extension width).
+        if matches!(t_iv, Term::Ext(..)) && self.bounds(func, b_iv, Term::Value(v_iv)) != r_iv {
+            return None;
+        }
+        if matches!(t_base, Term::Ext(..))
+            && self.bounds(func, b_base, Term::Value(v_base)) != r_base
+        {
+            return None;
+        }
+        let r_back = self.bounds(func, p_back, Term::Value(v_iv));
+        if step > 0 {
+            if r_base.0 < i64::MIN as i128
+                || r_base.1 > i64::MAX as i128 - c
+                || r_back.0 < i64::MIN as i128
+                || r_back.1 > i64::MAX as i128 - step
+            {
+                return None;
+            }
+            let hi = r_iv.1 - r_base.0;
+            (c <= hi).then_some((c, hi))
+        } else {
+            if r_base.1 > i64::MAX as i128
+                || r_base.0 < i64::MIN as i128 - c
+                || r_back.1 > i64::MAX as i128
+                || r_back.0 < i64::MIN as i128 - step
+            {
+                return None;
+            }
+            let lo = r_iv.0 - r_base.1;
+            (lo <= c).then_some((lo, c))
+        }
     }
 
     /// Whether every byte `a` covers lies in the file-scope object its
@@ -1379,5 +1595,91 @@ mod tests {
         ]);
         f_cancel.restrict_params = 1 << 0;
         assert!(!apart(&f_cancel, 4, 5));
+    }
+
+    #[test]
+    fn triangular_loop_iv_pair_is_disjoint() {
+        // for (int i = 0; i < 5; i++)
+        //   for (int j = i + 1; j < 5; j++)
+        //     b[i].f vs b[j].f  (stride 56, same field offset 24)
+        let f = FunctionSsa {
+            blocks: alloc::vec![
+                Block {
+                    start_pc: 0,
+                    inst_range: 0..2,
+                    terminator: Terminator::Jmp(1),
+                    term_src: Default::default(),
+                },
+                Block {
+                    start_pc: 1,
+                    inst_range: 2..5,
+                    terminator: Terminator::Bnz {
+                        cond: 4,
+                        target: 2,
+                        fall_through: 3,
+                    },
+                    term_src: Default::default(),
+                },
+                Block {
+                    start_pc: 2,
+                    inst_range: 5..12,
+                    terminator: Terminator::Bnz {
+                        cond: 11,
+                        target: 2,
+                        fall_through: 3,
+                    },
+                    term_src: Default::default(),
+                },
+                Block {
+                    start_pc: 3,
+                    inst_range: 12..14,
+                    terminator: Terminator::Bnz {
+                        cond: 13,
+                        target: 1,
+                        fall_through: 4,
+                    },
+                    term_src: Default::default(),
+                },
+                Block {
+                    start_pc: 4,
+                    inst_range: 14..14,
+                    terminator: Terminator::Return(None),
+                    term_src: Default::default(),
+                },
+            ]
+            .into(),
+            insts: alloc::vec![
+                param(0),     // 0: b
+                Inst::Imm(0), // 1: 0
+                Inst::Phi {
+                    // 2: i
+                    incoming: alloc::vec![(0, 1), (3, 12)],
+                    kind: LoadKind::I64,
+                },
+                binop_i(BinOp::Add, 2, 1), // 3: j0 = i + 1
+                binop_i(BinOp::Lt, 3, 5),  // 4: j0 < 5
+                Inst::Phi {
+                    // 5: j
+                    incoming: alloc::vec![(1, 3), (2, 10)],
+                    kind: LoadKind::I64,
+                },
+                binop_i(BinOp::Mul, 2, 56), // 6: i * 56
+                add(0, 6),                  // 7: &b[i]
+                binop_i(BinOp::Mul, 5, 56), // 8: j * 56
+                add(0, 8),                  // 9: &b[j]
+                binop_i(BinOp::Add, 5, 1),  // 10: j + 1
+                binop_i(BinOp::Lt, 10, 5),  // 11: j + 1 < 5
+                binop_i(BinOp::Add, 2, 1),  // 12: i + 1
+                binop_i(BinOp::Lt, 12, 5),  // 13: i + 1 < 5
+            ]
+            .into(),
+            inst_src: alloc::vec![Default::default(); 14],
+            f32_values: alloc::vec![false; 14].into(),
+            ..FunctionSsa::default()
+        };
+        let mut alias = Alias::new(&f, &[]);
+        let ai = alias.slice(&f, 7, 24, 8, 2, true);
+        let aj = alias.slice(&f, 9, 24, 8, 2, true);
+        assert!(alias.disjoint(&f, &ai, &aj));
     }
 }

@@ -1045,6 +1045,17 @@ pub(super) fn emit_zero_test_of_load(code: &mut CodeBuf, inst: &Inst, fcx: &FnCt
             };
             super::encode::emit_mi(code, Mnem::Cmp, kind.int_shape().0 as u8, base, *disp, 0);
         }
+        Inst::SegLoad {
+            addr, kind, seg, ..
+        } => {
+            let Some(base) = materialize_int(code, place_of(alloc, *addr), S0, frame) else {
+                return fail("SegLoad: addr Place not int reg / spill");
+            };
+            if let Some(p) = seg_prefix(*seg) {
+                emit_seg(code, p);
+            }
+            super::encode::emit_mi(code, Mnem::Cmp, kind.int_shape().0 as u8, base, 0, 0);
+        }
         Inst::LoadLocal {
             off, disp, kind, ..
         } => {

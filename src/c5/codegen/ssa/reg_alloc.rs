@@ -530,6 +530,11 @@ fn zero_testable_load(inst: &Inst) -> bool {
             kind,
             index_ext: super::super::ir::IndexExt::None,
             ..
+        }
+        | Inst::SegLoad {
+            kind,
+            volatile: false,
+            ..
         } => *kind,
         _ => return false,
     };
@@ -3420,6 +3425,9 @@ fn plan_selection(
                     } | Inst::LoadIndexed {
                         kind: LoadKind::I64,
                         ..
+                    } | Inst::SegLoad {
+                        kind: LoadKind::I64,
+                        ..
                     }
                 );
                 (
@@ -3507,6 +3515,9 @@ fn plan_selection(
                     kind: LoadKind::I64,
                     ..
                 } | Inst::LoadIndexed {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::SegLoad {
                     kind: LoadKind::I64,
                     ..
                 }

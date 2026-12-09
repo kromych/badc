@@ -203,7 +203,10 @@ pub(super) fn fused_branch_cc(
         }
         Inst::Binop { op, .. } | Inst::BinopI { op, .. } => *op,
         // `emit_zero_test_of_load` compared the memory operand with zero.
-        Inst::Load { .. } | Inst::LoadLocal { .. } | Inst::LoadIndexed { .. } => {
+        Inst::Load { .. }
+        | Inst::LoadLocal { .. }
+        | Inst::LoadIndexed { .. }
+        | Inst::SegLoad { .. } => {
             return Some(FusedBranch::Jcc(if negate { Cc::E } else { Cc::Ne }));
         }
         _ => return None,

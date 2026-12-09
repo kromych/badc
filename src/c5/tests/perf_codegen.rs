@@ -1459,6 +1459,53 @@ fn x64_zero_test_keeps_the_load_where_memory_cannot_stand_in() {
     }
 }
 
+/// A branch or a select on the zero test of a non-volatile `__seg_gs` /
+/// `__seg_fs` load compares memory under the segment prefix at the load's
+/// width: no register load and no `test`. A volatile load keeps its load
+/// and `test`, and a 32-bit test of a quadword load never compares the
+/// quadword.
+#[test]
+fn x64_zero_test_of_a_segment_load_compares_memory() {
+    const SRC: &str = "long z64(const long __seg_gs *p) { if (*p) return 1; return 2; }\n\
+        long z32(const int __seg_fs *p) { if (!*p) return 1; return 2; }\n\
+        long z8(const char __seg_gs *p) { if (*p) return 1; return 2; }\n\
+        long s64(const long __seg_gs *p, long a, long b) { return *p ? a : b; }\n\
+        long s32(const int __seg_fs *p, long a, long b) { return *p == 0 ? a : b; }\n\
+        long vol(const volatile long __seg_gs *p) { if (*p) return 1; return 2; }\n\
+        long low(const long __seg_gs *p, long a, long b) { return (int)*p ? a : b; }\n";
+    // `cmp $0, %gs:(%rdi)` / `cmp $0, %fs:(%rdi)`: the segment prefix,
+    // then the /7 row of the 0x80 / 0x83 groups.
+    let (gs, fs) = (0x65u8, 0x64u8);
+    let mut m = Misses::default();
+    for (name, cmp) in [
+        ("z64", &[gs, 0x48, 0x83, 0x3F, 0x00][..]),
+        ("z32", &[fs, 0x83, 0x3F, 0x00]),
+        ("z8", &[gs, 0x80, 0x3F, 0x00]),
+        ("s64", &[gs, 0x48, 0x83, 0x3F, 0x00]),
+        ("s32", &[fs, 0x83, 0x3F, 0x00]),
+    ] {
+        let code = x64_encodings(SRC, name);
+        let test = |i: &Vec<u8>| i.iter().find(|&&b| b & 0xF0 != 0x40) == Some(&0x85);
+        m.expect(
+            code.iter().any(|i| i == cmp) && !code.iter().any(test),
+            || format!("{name}: {code:02x?}"),
+        );
+    }
+    let cmp_mem = |i: &X64Insn| {
+        matches!(i.op, 0x80 | 0x83) && !i.reg_form() && i.modrm.is_some_and(|b| (b >> 3) & 7 == 7)
+    };
+    let vol = x64(SRC, "vol");
+    m.expect(
+        !vol.iter().any(cmp_mem) && vol.iter().any(|i| i.op == 0x85),
+        || format!("vol: {vol:x?}"),
+    );
+    let low = x64(SRC, "low");
+    m.expect(!low.iter().any(|i| cmp_mem(i) && i.rex_w()), || {
+        format!("low: {low:x?}")
+    });
+    m.finish();
+}
+
 /// A comparison that reaches its branch through a one-input phi -- the
 /// second operand of `&&`, the return of an inlined predicate -- decides
 /// the branch through the flags.

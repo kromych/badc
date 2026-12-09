@@ -2084,6 +2084,13 @@ impl<'a> MachOWriter<'a> {
         C5Error::internal(&msg)
     }
 
+    /// Whether the image lays out a thread-local template: a descriptor
+    /// reads it and an initializer fills it. Without one, the template's
+    /// relocations name no slot.
+    fn thread_template_written(&self, l: &Layout) -> bool {
+        self.tls_present && l.thread_storage_initialized
+    }
+
     /// Family whose region holds a named section's bytes.
     fn named_family(&self, n: &crate::c5::codegen::NamedSection) -> NamedFamily {
         if n.bss {
@@ -2463,9 +2470,13 @@ impl<'a> MachOWriter<'a> {
             }
         };
         let tls_slot = |off: u64| (seg_data, l.thread_storage_offset_in_segment + off);
+        let tls_binds = match self.thread_template_written(l) {
+            true => &build.tls_data_import_binds[..],
+            false => &[],
+        };
         let data_binds: Vec<DataBind> = (build.data_import_binds.iter())
             .map(|b| (b, data_slot(b.data_offset)))
-            .chain((build.tls_data_import_binds.iter()).map(|b| (b, tls_slot(b.data_offset))))
+            .chain(tls_binds.iter().map(|b| (b, tls_slot(b.data_offset))))
             .map(|(b, slot)| DataBind {
                 import: b.import,
                 slot,
@@ -2487,13 +2498,17 @@ impl<'a> MachOWriter<'a> {
             },
             build.mach_o.flat_namespace,
         );
+        let tls_sites = match self.thread_template_written(l) {
+            true => self.tls_reloc_sites()?,
+            false => Vec::new(),
+        };
         self.linkedit.rebase_ops = build_rebase_opcodes(
             &build.data_relocs,
             &build.code_relocs,
             &build.label_relocs,
             &data_slot,
             seg_data,
-            &self.tls_reloc_sites()?,
+            &tls_sites,
             l.thread_storage_offset_in_segment,
         );
         Ok(())
@@ -3109,10 +3124,9 @@ impl<'a> MachOWriter<'a> {
             None,
             &|off| self.data_off_to_vaddr(off),
         )?;
-        let tls_sites = if self.tls_present && l.thread_storage_initialized {
-            Some(self.tls_reloc_sites()?)
-        } else {
-            None
+        let tls_sites = match self.thread_template_written(l) {
+            true => Some(self.tls_reloc_sites()?),
+            false => None,
         };
         let out = &mut self.out;
         if l.data_const_present {
@@ -4288,6 +4302,33 @@ mod tests {
             size, build.bss_size as u64,
             "__bss size must equal bss_size"
         );
+    }
+
+    /// A thread-local initializer no descriptor reads has no template in the
+    /// image, so its relocation and its import take no rebase or bind: they
+    /// landed at `__DATA` offset 0.
+    #[test]
+    fn a_thread_local_template_no_descriptor_reads_takes_no_fixups() {
+        let mut build = tiny_build();
+        build.tls_data = vec![0u8; 8];
+        build.tls_init_size = 8;
+        build.tls_data_relocs.push(crate::c5::program::DataReloc {
+            data_offset: 0,
+            target_offset: 0,
+            target_anchor: 0,
+            target_sym: None,
+        });
+        build
+            .tls_data_import_binds
+            .push(crate::c5::codegen::DataImportBind {
+                data_offset: 0,
+                import: 0,
+                addend: 0,
+            });
+        let bytes = write(&tiny_program(), &build).expect("write image").image;
+        let (binds, rebases) = dyld_info(&bytes);
+        assert!(rebases.is_empty(), "rebases: {rebases:?}");
+        assert_eq!(binds, [(String::from("_write"), 0, 0)]);
     }
 
     /// A shared library whose `.init_array` has `slots` entries, of which

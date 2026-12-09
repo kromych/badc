@@ -1957,6 +1957,49 @@ fn early_return_precedes_the_frame() {
     m.finish();
 }
 
+/// Under FENV_ACCESS the multiply's overflow flag is the program's to test
+/// (C17 7.6.1p2), so the early return does not skip the multiply: it runs
+/// ahead of the test, whatever the function returns.
+#[test]
+fn fenv_access_keeps_floating_work_ahead_of_an_early_return() {
+    const SRC: &str = "\
+#pragma STDC FENV_ACCESS ON
+extern double g(double x);
+int fi(double a, double b, int n) {
+    double t = a * b;
+    if (n == 0) return 0;
+    return (int)g(t) * n;
+}
+double fd(double a, double b, int n) {
+    double t = a * b;
+    if (n == 0) return 0;
+    return g(t) * n;
+}
+";
+    for name in ["fi", "fd"] {
+        let x = x64(SRC, name);
+        let mul = (x.iter()).position(|i| i.op == 0x0F59).expect("mulsd");
+        let jcc = (x.iter())
+            .position(|i| (0x70..=0x7F).contains(&i.op) || (0x0F80..=0x0F8F).contains(&i.op))
+            .expect("the test's branch");
+        assert!(
+            mul < jcc,
+            "{name} x64: mulsd ({mul}) after the branch ({jcc}): {x:x?}"
+        );
+        let a = a64(SRC, name);
+        let mul = (a.iter())
+            .position(|&w| w & 0xFFE0_FC00 == 0x1E60_0800)
+            .expect("fmul");
+        let br = (a.iter())
+            .position(|&w| w & 0xFF00_0010 == 0x5400_0000 || w & 0x7E00_0000 == 0x3400_0000)
+            .expect("the test's branch");
+        assert!(
+            mul < br,
+            "{name} a64: fmul ({mul}) after the branch ({br}): {a:08x?}"
+        );
+    }
+}
+
 /// `b - t` with `t` already in the result register needs no staging copy.
 #[test]
 fn x64_reversed_subtract_takes_no_staging_copy() {

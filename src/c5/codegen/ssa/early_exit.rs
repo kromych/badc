@@ -85,7 +85,19 @@ pub(crate) struct EarlyExit {
 
 /// Instructions that neither trap nor touch memory, a register the frame
 /// saves or the stack; skipping one on the early return changes nothing.
-fn pure(inst: &Inst) -> bool {
+/// Under FENV_ACCESS a floating operation also sets the exception flags
+/// the program may test (C17 7.6.1p2).
+fn pure(func: &FunctionSsa, inst: &Inst) -> bool {
+    let sets_flags = match *inst {
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } | Inst::VecBinop { op, .. } => {
+            crate::c5::ir::is_fp_op(op)
+        }
+        Inst::Fma { .. } => true,
+        _ => false,
+    };
+    if func.fenv_access && sets_flags {
+        return false;
+    }
     match inst {
         Inst::AllocaInit(slot) => *slot == 0,
         Inst::ParamRef { .. }
@@ -172,7 +184,7 @@ pub(crate) fn early_exit(func: &FunctionSsa, plan: &[ArgPlacement]) -> Option<Ea
         || !entry
             .inst_range
             .clone()
-            .all(|v| pure(&func.insts[v as usize]))
+            .all(|v| pure(func, &func.insts[v as usize]))
     {
         return None;
     }
@@ -190,7 +202,7 @@ pub(crate) fn early_exit(func: &FunctionSsa, plan: &[ArgPlacement]) -> Option<Ea
                     let &(_, from_entry) = incoming.iter().find(|(p, _)| *p == 0)?;
                     bind.insert(v, from_entry);
                 }
-                inst if pure(inst) => {}
+                inst if pure(func, inst) => {}
                 _ => return None,
             }
         }
@@ -213,7 +225,10 @@ pub(crate) fn early_exit(func: &FunctionSsa, plan: &[ArgPlacement]) -> Option<Ea
         x != t
             && preds[x as usize] == [t]
             && matches!(xb.terminator, Terminator::Return(_))
-            && xb.inst_range.clone().all(|v| pure(&func.insts[v as usize]))
+            && xb
+                .inst_range
+                .clone()
+                .all(|v| pure(func, &func.insts[v as usize]))
     };
     // The branch reaches `target` when the condition is zero for `Bz`.
     let (exit, frame_block, exit_when) = if returns(target) {

@@ -123,11 +123,27 @@ impl Shadow<'_> {
         })
     }
 
-    /// A register whose low word is `e`'s: a 32-bit parameter's own.
+    /// A register whose low word is `e`'s: a 32-bit parameter's own, or a
+    /// 32-bit `lea` for `a + b` over low-word operands.
     fn low_word(&mut self, e: &ShadowExpr) -> Option<Reg> {
         match e {
             ShadowExpr::Param { reg, kind } if !matches!(kind, LoadKind::I8 | LoadKind::I16) => {
                 Some(Reg(*reg))
+            }
+            ShadowExpr::Extend {
+                value,
+                kind: LoadKind::I32,
+            } => self.low_word(value),
+            ShadowExpr::Binop {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } if !matches!(**rhs, ShadowExpr::Imm(_)) => {
+                let rn = self.low_word(lhs)?;
+                let rm = self.low_word(rhs)?;
+                let rd = self.result_of(rn)?;
+                super::encode::emit_lea_r_sib_w(self.code, 4, rd, rn, rm, 1);
+                Some(rd)
             }
             _ => self.reg(e),
         }

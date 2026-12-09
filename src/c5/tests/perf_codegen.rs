@@ -12737,3 +12737,46 @@ long read_pair(long *ptr) {
         );
     }
 }
+
+#[test]
+fn early_exit_test_reads_a_sum_of_int_parameters() {
+    const SRC: &str = "\
+extern long work(int i, int j, int t);
+long guard(int i, int j, int t) {
+    if (t > i + j) return 0;
+    return work(i - 1, j, t) + work(i, j - 1, t);
+}
+";
+    // Ahead of the prologue, `i + j` is one 32-bit `lea` (8D) of the
+    // parameters, with no `movslq` (REX.W 63) of either.
+    let x = x64(SRC, "guard");
+    let first_prologue = x
+        .iter()
+        .position(|i| (0x50..=0x57).contains(&i.op) || (matches!(i.op, 0x81 | 0x83) && i.rex_w()))
+        .expect("guard should allocate a frame");
+    let first_jcc = x
+        .iter()
+        .position(|i| (0x70..=0x7F).contains(&i.op) || (0x0F80..=0x0F8F).contains(&i.op))
+        .expect("guard should branch");
+    assert!(
+        first_jcc < first_prologue,
+        "guard: the test of t > i + j must precede the prologue: {x:x?}"
+    );
+    let test = &x[..first_jcc];
+    assert!(
+        test.iter().any(|i| i.op == 0x8D) && !test.iter().any(|i| i.op == 0x63),
+        "guard: the early test should sum the low words with one lea: {x:x?}"
+    );
+    // AArch64: no `sxtw` (sbfm xD, xN, #0, #31) ahead of the first b.cond.
+    let a = a64(SRC, "guard");
+    let first_br = a
+        .iter()
+        .position(|&w| (w & 0xFF00_0010) == 0x5400_0000)
+        .expect("guard should branch");
+    assert!(
+        !a[..first_br]
+            .iter()
+            .any(|&w| (w & 0xFFFF_FC00) == 0x9340_7C00),
+        "guard a64: the early test should read the low words without sxtw: {a:08x?}"
+    );
+}

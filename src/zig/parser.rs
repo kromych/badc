@@ -1531,6 +1531,7 @@ impl Parser {
                 | ExprKind::Init { .. }
                 | ExprKind::Unreachable
                 | ExprKind::IntLit(_)
+                | ExprKind::BigIntLit(_)
                 | ExprKind::FloatLit(_)
                 | ExprKind::CharLit(_)
                 | ExprKind::StringLit(_)
@@ -1585,6 +1586,10 @@ impl Parser {
             TokenKind::IntLit(v) => {
                 self.bump();
                 self.alloc_expr(ExprKind::IntLit(v), start)
+            }
+            TokenKind::BigIntLit(limbs) => {
+                self.bump();
+                self.alloc_expr(ExprKind::BigIntLit(limbs), start)
             }
             TokenKind::FloatLit(v) => {
                 self.bump();

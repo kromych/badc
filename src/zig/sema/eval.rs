@@ -306,6 +306,15 @@ impl Sema {
                 };
                 EvalFlow::Value(out)
             }
+            ExprKind::BigIntLit(_) => {
+                // TODO(#2461): comptime integers wider than 128 bits.
+                self.err(
+                    file,
+                    span,
+                    "integer literal wider than 128 bits is unsupported",
+                );
+                EvalFlow::Err
+            }
             ExprKind::FloatLit(v) => {
                 let cv = TypedComptime::new(TypeId::COMPTIME_FLOAT, ComptimeVal::Float(v));
                 let out = if let Some(tt) = target_ty {

@@ -397,17 +397,14 @@ impl<'a> Lexer<'a> {
             });
             Token::new(TokenKind::FloatLit(val), Span::new(start, self.pos))
         } else {
-            let val = clean.parse::<u128>().unwrap_or_else(|_| {
-                self.err(start, self.pos, format!("invalid integer literal `{raw}`"));
-                0
-            });
-            Token::new(TokenKind::IntLit(val), Span::new(start, self.pos))
+            let digits = clean.bytes().map(|b| u64::from(b - b'0'));
+            Token::new(int_token(digits, 10), Span::new(start, self.pos))
         }
     }
 
     fn lex_radix_int(&mut self, start: usize, radix: u32) -> Token {
         self.pos += 2; // skip 0b / 0o
-        let mut val: u128 = 0;
+        let mut digits = Vec::new();
         let mut any = false;
         while let Some(b) = self.peek() {
             if b == b'_' {
@@ -424,15 +421,16 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             any = true;
-            val = val
-                .wrapping_mul(u128::from(radix))
-                .wrapping_add(u128::from(d));
+            digits.push(u64::from(d));
             self.pos += 1;
         }
         if !any {
             self.err(start, self.pos, "expected digits after radix prefix");
         }
-        Token::new(TokenKind::IntLit(val), Span::new(start, self.pos))
+        Token::new(
+            int_token(digits.into_iter(), u64::from(radix)),
+            Span::new(start, self.pos),
+        )
     }
 
     fn lex_hex_number(&mut self, start: usize) -> Token {
@@ -490,21 +488,17 @@ impl<'a> Lexer<'a> {
             }
         }
         if !is_float {
-            let mut val: u128 = 0;
-            let mut any = false;
-            for &b in &self.src[digits_start..self.pos] {
-                if b == b'_' {
-                    continue;
-                }
-                if let Some(d) = hex_digit(b) {
-                    any = true;
-                    val = val.wrapping_shl(4) | u128::from(d);
-                }
-            }
-            if !any {
+            let digits: Vec<u64> = self.src[digits_start..self.pos]
+                .iter()
+                .filter_map(|&b| hex_digit(b).map(u64::from))
+                .collect();
+            if digits.is_empty() {
                 self.err(start, self.pos, "expected hex digits after 0x");
             }
-            return Token::new(TokenKind::IntLit(val), Span::new(start, self.pos));
+            return Token::new(
+                int_token(digits.into_iter(), 16),
+                Span::new(start, self.pos),
+            );
         }
         // Parse hexadecimal floating-point literal: 0x<int>.<frac>p<exp>.
         let int_end = if frac_start > digits_start {
@@ -558,6 +552,30 @@ fn hex_digit(b: u8) -> Option<u32> {
         b'a'..=b'f' => Some((b - b'a' + 10) as u32),
         b'A'..=b'F' => Some((b - b'A' + 10) as u32),
         _ => None,
+    }
+}
+
+/// The token of an integer literal's digits in `radix`: `IntLit` when the
+/// value fits in 128 bits, otherwise `BigIntLit` with its 64-bit limbs,
+/// least significant first.
+fn int_token(digits: impl Iterator<Item = u64>, radix: u64) -> TokenKind {
+    let mut limbs: Vec<u64> = Vec::new();
+    for d in digits {
+        let mut carry = u128::from(d);
+        for limb in limbs.iter_mut() {
+            let v = u128::from(*limb) * u128::from(radix) + carry;
+            *limb = v as u64;
+            carry = v >> 64;
+        }
+        if carry != 0 {
+            limbs.push(carry as u64);
+        }
+    }
+    match limbs.len() {
+        0 => TokenKind::IntLit(0),
+        1 => TokenKind::IntLit(u128::from(limbs[0])),
+        2 => TokenKind::IntLit(u128::from(limbs[0]) | (u128::from(limbs[1]) << 64)),
+        _ => TokenKind::BigIntLit(limbs),
     }
 }
 

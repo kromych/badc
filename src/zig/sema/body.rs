@@ -82,6 +82,7 @@ pub struct FnAnalyzer<'a> {
     pub inferred_error_payload: Option<TypeId>,
     pub locals: Vec<HirLocal>,
     scopes: Vec<Scope>,
+    wide_int_reported: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -107,6 +108,7 @@ pub fn analyze_body_expr(
         inferred_error_payload,
         locals: Vec::new(),
         scopes: vec![Scope::new()],
+        wide_int_reported: false,
     };
 
     let mut params = Vec::with_capacity(runtime_params.len());
@@ -955,6 +957,23 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn check_expr(&mut self, expr_id: ExprId, target_ty: Option<TypeId>) -> HirExpr {
+        let h = self.check_expr_kind(expr_id, target_ty);
+        if let TypeKind::Int { bits, .. } = *self.sema.types.get(h.ty)
+            && bits > 128
+            && !self.wide_int_reported
+        {
+            self.wide_int_reported = true;
+            // TODO(#2461): runtime integers wider than 128 bits.
+            self.sema.err(
+                self.file,
+                h.span,
+                format!("runtime integer of {bits} bits is unsupported"),
+            );
+        }
+        h
+    }
+
+    fn check_expr_kind(&mut self, expr_id: ExprId, target_ty: Option<TypeId>) -> HirExpr {
         let expr = self.sema.files[self.file.0 as usize]
             .ast
             .expr(expr_id)
@@ -980,6 +999,15 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     }
                 }
+            }
+            ExprKind::BigIntLit(_) => {
+                // TODO(#2461): comptime integers wider than 128 bits.
+                self.sema.err(
+                    self.file,
+                    span,
+                    "integer literal wider than 128 bits is unsupported",
+                );
+                self.void_expr(span)
             }
             ExprKind::FloatLit(v) => {
                 let ty = match target_ty {

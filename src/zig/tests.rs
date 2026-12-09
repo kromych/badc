@@ -985,3 +985,22 @@ pub fn main() u8 {
     .expect("inline asm vm compile");
     assert_eq!(Vm::new(vm_prog).run().expect("inline asm vm run"), 42);
 }
+
+#[test]
+fn integer_types_reach_65535_bits_with_zig_layout() {
+    run_zig_opt_verified(
+        r#"
+comptime {
+    if (@sizeOf(u256) != 32) @compileError("u256");
+    if (@sizeOf(u129) != 32) @compileError("u129");
+    if (@alignOf(u384) != 16) @compileError("align");
+    if (@bitSizeOf(u384) != 384) @compileError("bits");
+    if (@sizeOf(u65535) != 8192) @compileError("u65535");
+}
+pub fn main() u8 {
+    return @intCast(@typeInfo(u4000).int.bits % 256);
+}
+"#,
+        160,
+    );
+}

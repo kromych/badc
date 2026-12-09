@@ -388,6 +388,8 @@ pub struct AsmExpr {
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     IntLit(u128),
+    /// 64-bit limbs, least significant first.
+    BigIntLit(Vec<u64>),
     FloatLit(f64),
     CharLit(u32),
     StringLit(Vec<u8>),

@@ -11,6 +11,8 @@ pub enum TokenKind {
     Ident(String),
     Builtin(String),
     IntLit(u128),
+    /// An integer literal wider than 128 bits: 64-bit limbs, least significant first.
+    BigIntLit(Vec<u64>),
     FloatLit(f64),
     CharLit(u32),
     StringLit(Vec<u8>),
@@ -264,7 +266,9 @@ impl core::fmt::Display for TokenKind {
             (_, Some((s, _))) => write!(f, "'{s}'"),
             (TokenKind::Ident(s), _) => write!(f, "identifier '{s}'"),
             (TokenKind::Builtin(s), _) => write!(f, "'@{s}'"),
-            (TokenKind::IntLit(_) | TokenKind::FloatLit(_), _) => f.write_str("a number"),
+            (TokenKind::IntLit(_) | TokenKind::BigIntLit(_) | TokenKind::FloatLit(_), _) => {
+                f.write_str("a number")
+            }
             (TokenKind::CharLit(_), _) => f.write_str("a character literal"),
             (TokenKind::StringLit(_) | TokenKind::MultilineStringLine(_), _) => {
                 f.write_str("a string literal")

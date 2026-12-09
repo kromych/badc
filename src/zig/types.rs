@@ -594,7 +594,6 @@ impl TypeTable {
                     if rest.bytes().all(|b| b.is_ascii_digit())
                         && (rest.len() == 1 || !rest.starts_with('0'))
                         && let Ok(bits) = rest.parse::<u16>()
-                        && bits <= 128
                     {
                         return Some(self.intern_int(bytes[0] == b'i', bits));
                     }
@@ -1086,7 +1085,8 @@ pub fn int_byte_size(bits: u16) -> u64 {
         9..=16 => 2,
         17..=32 => 4,
         33..=64 => 8,
-        _ => 16,
+        65..=128 => 16,
+        _ => align_up(u64::from(bits).div_ceil(8), 16),
     }
 }
 

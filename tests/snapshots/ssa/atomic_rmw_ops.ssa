@@ -151,225 +151,222 @@ fn ent_pc=0 n_params=0 variadic=false locals=3
     v109 Imm(7)                                           -> x6
     v110 AtomicCas { addr=v71, expected=v89, desired=v109, width=8, order=SeqCst } -> x0
     v111 BinopI { op=eq, lhs=v110, rhs_imm=99 }           -> x0
-    v112 BinopI { op=eq, lhs=v111, rhs_imm=0 }            -> - [cmp32]
-    terminator Bnz { cond=v111, target=b20, fall=b19 }   (low word)
+    terminator Bz { cond=v111, target=b43, fall=b19 }
   block 19  start_pc=0
-    v114 Imm(7)                                           -> -
-    v115 LifetimeEnd(-1)                                  -> -
-    v116 LifetimeEnd(0)                                   -> -
-    v117 LifetimeEnd(-2)                                  -> -
-    v118 LifetimeEnd(0)                                   -> -
-    v119 LifetimeEnd(-3)                                  -> -
-    terminator Return(v109)
+    v119 LocalAddr(-3)                                    -> -
+    v120 AtomicLoad { addr=v71, width=8, order=SeqCst }   -> x0
+    v121 BinopI { op=ne, lhs=v120, rhs_imm=7 }            -> x0
+    terminator Bz { cond=v121, target=b21, fall=b20 }
   block 20  start_pc=0
-    v120 LocalAddr(-3)                                    -> -
-    v121 AtomicLoad { addr=v71, width=8, order=SeqCst }   -> x0
-    v122 BinopI { op=ne, lhs=v121, rhs_imm=7 }            -> x0
-    terminator Bz { cond=v122, target=b22, fall=b21 }
+    v122 Imm(8)                                           -> x0
+    v123 LifetimeEnd(-1)                                  -> -
+    v124 LifetimeEnd(0)                                   -> -
+    v125 LifetimeEnd(-2)                                  -> -
+    v126 LifetimeEnd(0)                                   -> -
+    v127 LifetimeEnd(-3)                                  -> -
+    terminator Return(v122)
   block 21  start_pc=0
-    v123 Imm(8)                                           -> x0
-    v124 LifetimeEnd(-1)                                  -> -
-    v125 LifetimeEnd(0)                                   -> -
-    v126 LifetimeEnd(-2)                                  -> -
-    v127 LifetimeEnd(0)                                   -> -
-    v128 LifetimeEnd(-3)                                  -> -
-    terminator Return(v123)
+    v128 Imm(100)                                         -> x0
+    v129 Imm(0)                                           -> -
+    v130 LocalAddr(-3)                                    -> -
+    v131 Imm(0)                                           -> -
+    v132 Imm(0)                                           -> x2
+    v133 AtomicCas { addr=v71, expected=v128, desired=v132, width=8, order=SeqCst } -> x0
+    v134 BinopI { op=eq, lhs=v133, rhs_imm=100 }          -> x6
+    terminator Bz { cond=v134, target=b23, fall=b22 }
   block 22  start_pc=0
-    v129 Imm(100)                                         -> x2
-    v130 Imm(0)                                           -> -
-    v131 LocalAddr(-3)                                    -> -
-    v132 Imm(0)                                           -> -
-    v133 Imm(0)                                           -> x6
-    v134 AtomicCas { addr=v71, expected=v129, desired=v133, width=8, order=SeqCst } -> x0
-    v135 BinopI { op=eq, lhs=v134, rhs_imm=100 }          -> x8
-    v136 Select { cond=v135, a=v129, b=v134, kind=I64 }   -> x0
-    terminator Jmp(b23)
+    v140 Imm(9)                                           -> x0
+    v141 LifetimeEnd(-1)                                  -> -
+    v142 LifetimeEnd(0)                                   -> -
+    v143 LifetimeEnd(-2)                                  -> -
+    v144 LifetimeEnd(0)                                   -> -
+    v145 LifetimeEnd(-3)                                  -> -
+    terminator Return(v140)
   block 23  start_pc=0
-    v138 Copy { value=v136, fp=false }                    -> -
-    terminator Bz { cond=v135, target=b25, fall=b24 }
+    v135 Imm(0)                                           -> -
+    v136 LocalAddr(-3)                                    -> -
+    v137 AtomicLoad { addr=v71, width=8, order=SeqCst }   -> x1
+    v138 BinopI { op=ne, lhs=v137, rhs_imm=7 }            -> x1
+    v139 Imm(0)                                           -> -
+    terminator Bnz { cond=v138, target=b25, fall=b24 }
   block 24  start_pc=0
-    v139 Imm(9)                                           -> x0
-    v140 LifetimeEnd(-1)                                  -> -
-    v141 LifetimeEnd(0)                                   -> -
-    v142 LifetimeEnd(-2)                                  -> -
-    v143 LifetimeEnd(0)                                   -> -
-    v144 LifetimeEnd(-3)                                  -> -
-    terminator Return(v139)
-  block 25  start_pc=0
-    v145 LocalAddr(-3)                                    -> -
-    v146 AtomicLoad { addr=v71, width=8, order=SeqCst }   -> x1
-    v147 BinopI { op=ne, lhs=v146, rhs_imm=7 }            -> x1
+    v146 Imm(0)                                           -> -
+    v147 BinopI { op=ne, lhs=v133, rhs_imm=7 }            -> x0
     v148 Imm(0)                                           -> -
-    terminator Bnz { cond=v147, target=b27, fall=b26 }
-  block 26  start_pc=0
     v149 Imm(0)                                           -> -
-    v150 BinopI { op=ne, lhs=v136, rhs_imm=7 }            -> x0
-    v151 Imm(0)                                           -> -
-    v152 Imm(0)                                           -> -
-    v153 Imm(0)                                           -> -
-    terminator Bz { cond=v150, target=b28, fall=b27 }
+    v150 Imm(0)                                           -> -
+    terminator Bz { cond=v147, target=b26, fall=b25 }
+  block 25  start_pc=0
+    v151 Imm(10)                                          -> x0
+    v152 LifetimeEnd(-1)                                  -> -
+    v153 LifetimeEnd(0)                                   -> -
+    v154 LifetimeEnd(-2)                                  -> -
+    v155 LifetimeEnd(0)                                   -> -
+    v156 LifetimeEnd(-3)                                  -> -
+    terminator Return(v151)
+  block 26  start_pc=0
+    v157 Imm(4)                                           -> -
+    v158 StoreLocal { off=-2, value=v157, kind=I32 }      -> -
+    v159 LocalAddr(-2)                                    -> x1
+    v160 Imm(1)                                           -> x0
+    v161 AtomicRmw { op=Add, addr=v159, value=v160, width=4, order=SeqCst } -> x0
+    v162 BinopI { op=shl, lhs=v161, rhs_imm=32 }          -> -
+    v163 Extend { value=v161, kind=I32 }                  -> -
+    v164 BinopI { op=ne, lhs=v161, rhs_imm=4 }            -> x0 [cmp32]
+    v165 Imm(0)                                           -> -
+    terminator Bnz { cond=v164, target=b28, fall=b27 }
   block 27  start_pc=0
-    v154 Imm(10)                                          -> x0
-    v155 LifetimeEnd(-1)                                  -> -
-    v156 LifetimeEnd(0)                                   -> -
-    v157 LifetimeEnd(-2)                                  -> -
-    v158 LifetimeEnd(0)                                   -> -
-    v159 LifetimeEnd(-3)                                  -> -
-    terminator Return(v154)
+    v166 LocalAddr(-2)                                    -> -
+    v167 AtomicLoad { addr=v159, width=4, order=SeqCst }  -> x0
+    v168 BinopI { op=shl, lhs=v167, rhs_imm=32 }          -> -
+    v169 Extend { value=v167, kind=I32 }                  -> -
+    v170 BinopI { op=ne, lhs=v167, rhs_imm=5 }            -> x0 [cmp32]
+    v171 Imm(0)                                           -> -
+    v172 Imm(0)                                           -> -
+    v173 Imm(0)                                           -> -
+    terminator Bz { cond=v170, target=b29, fall=b28 }
   block 28  start_pc=0
-    v160 Imm(4)                                           -> -
-    v161 StoreLocal { off=-2, value=v160, kind=I32 }      -> -
-    v162 LocalAddr(-2)                                    -> x1
-    v163 Imm(1)                                           -> x0
-    v164 AtomicRmw { op=Add, addr=v162, value=v163, width=4, order=SeqCst } -> x0
-    v165 BinopI { op=shl, lhs=v164, rhs_imm=32 }          -> -
-    v166 Extend { value=v164, kind=I32 }                  -> -
-    v167 BinopI { op=ne, lhs=v164, rhs_imm=4 }            -> x0 [cmp32]
-    v168 Imm(0)                                           -> -
-    terminator Bnz { cond=v167, target=b30, fall=b29 }
+    v174 Imm(11)                                          -> x0
+    v175 LifetimeEnd(-1)                                  -> -
+    v176 LifetimeEnd(0)                                   -> -
+    v177 LifetimeEnd(-2)                                  -> -
+    v178 LifetimeEnd(0)                                   -> -
+    v179 LifetimeEnd(-3)                                  -> -
+    terminator Return(v174)
   block 29  start_pc=0
-    v169 LocalAddr(-2)                                    -> -
-    v170 AtomicLoad { addr=v162, width=4, order=SeqCst }  -> x0
-    v171 BinopI { op=shl, lhs=v170, rhs_imm=32 }          -> -
-    v172 Extend { value=v170, kind=I32 }                  -> -
-    v173 BinopI { op=ne, lhs=v170, rhs_imm=5 }            -> x0 [cmp32]
-    v174 Imm(0)                                           -> -
-    v175 Imm(0)                                           -> -
-    v176 Imm(0)                                           -> -
-    terminator Bz { cond=v173, target=b31, fall=b30 }
+    v180 Imm(5)                                           -> x6
+    v181 Imm(0)                                           -> -
+    v182 LocalAddr(-2)                                    -> -
+    v183 Imm(0)                                           -> -
+    v184 Imm(-1)                                          -> x8
+    v185 AtomicCas { addr=v159, expected=v180, desired=v184, width=4, order=SeqCst } -> x0
+    v186 Imm(5)                                           -> -
+    v187 BinopI { op=eq, lhs=v185, rhs_imm=5 }            -> x0 [cmp32]
+    terminator Bz { cond=v187, target=b42, fall=b30 }
   block 30  start_pc=0
-    v177 Imm(11)                                          -> x0
-    v178 LifetimeEnd(-1)                                  -> -
-    v179 LifetimeEnd(0)                                   -> -
-    v180 LifetimeEnd(-2)                                  -> -
-    v181 LifetimeEnd(0)                                   -> -
-    v182 LifetimeEnd(-3)                                  -> -
-    terminator Return(v177)
+    v195 LocalAddr(-2)                                    -> -
+    v196 AtomicLoad { addr=v159, width=4, order=SeqCst }  -> x0
+    v197 BinopI { op=shl, lhs=v196, rhs_imm=32 }          -> -
+    v198 Extend { value=v196, kind=I32 }                  -> -
+    v199 BinopI { op=ne, lhs=v196, rhs_imm=-1 }           -> x0 [cmp32]
+    terminator Bz { cond=v199, target=b32, fall=b31 }
   block 31  start_pc=0
-    v183 Imm(5)                                           -> x2
-    v184 Imm(0)                                           -> -
-    v185 LocalAddr(-2)                                    -> -
-    v186 Imm(0)                                           -> -
-    v187 Imm(-1)                                          -> x8
-    v188 AtomicCas { addr=v162, expected=v183, desired=v187, width=4, order=SeqCst } -> x0
-    v189 Imm(5)                                           -> -
-    v190 BinopI { op=eq, lhs=v188, rhs_imm=5 }            -> x0 [cmp32]
-    v191 BinopI { op=eq, lhs=v190, rhs_imm=0 }            -> - [cmp32]
-    terminator Bnz { cond=v190, target=b33, fall=b32 }   (low word)
+    v200 Imm(13)                                          -> x0
+    v201 LifetimeEnd(-1)                                  -> -
+    v202 LifetimeEnd(0)                                   -> -
+    v203 LifetimeEnd(-2)                                  -> -
+    v204 LifetimeEnd(0)                                   -> -
+    v205 LifetimeEnd(-3)                                  -> -
+    terminator Return(v200)
   block 32  start_pc=0
-    v193 Imm(12)                                          -> x0
-    v194 LifetimeEnd(-1)                                  -> -
-    v195 LifetimeEnd(0)                                   -> -
-    v196 LifetimeEnd(-2)                                  -> -
-    v197 LifetimeEnd(0)                                   -> -
-    v198 LifetimeEnd(-3)                                  -> -
-    terminator Return(v193)
+    v206 Imm(12)                                          -> -
+    v207 StoreLocal { off=-1, value=v206, kind=I32 }      -> -
+    v208 LocalAddr(-1)                                    -> x1
+    v209 Imm(240)                                         -> -
+    v210 AtomicRmw { op=And, addr=v208, value=v38, width=4, order=SeqCst } -> x0
+    v211 BinopI { op=shl, lhs=v210, rhs_imm=32 }          -> -
+    v212 Extend { value=v210, kind=I32 }                  -> -
+    v213 BinopI { op=ne, lhs=v210, rhs_imm=12 }           -> x0 [cmp32]
+    v214 Imm(0)                                           -> -
+    terminator Bnz { cond=v213, target=b34, fall=b33 }
   block 33  start_pc=0
-    v199 LocalAddr(-2)                                    -> -
-    v200 AtomicLoad { addr=v162, width=4, order=SeqCst }  -> x0
-    v201 BinopI { op=shl, lhs=v200, rhs_imm=32 }          -> -
-    v202 Extend { value=v200, kind=I32 }                  -> -
-    v203 BinopI { op=ne, lhs=v200, rhs_imm=-1 }           -> x0 [cmp32]
-    terminator Bz { cond=v203, target=b35, fall=b34 }
+    v215 LocalAddr(-1)                                    -> -
+    v216 AtomicLoad { addr=v208, width=4, order=SeqCst }  -> x0
+    v217 BinopI { op=shl, lhs=v216, rhs_imm=32 }          -> -
+    v218 Extend { value=v216, kind=I32 }                  -> -
+    v219 BinopI { op=ne, lhs=v216, rhs_imm=0 }            -> - [cmp32]
+    v220 Imm(0)                                           -> -
+    v221 Imm(0)                                           -> -
+    v222 Imm(0)                                           -> -
+    terminator Bz { cond=v216, target=b35, fall=b34 }   (low word)
   block 34  start_pc=0
-    v204 Imm(13)                                          -> x0
-    v205 LifetimeEnd(-1)                                  -> -
-    v206 LifetimeEnd(0)                                   -> -
-    v207 LifetimeEnd(-2)                                  -> -
-    v208 LifetimeEnd(0)                                   -> -
-    v209 LifetimeEnd(-3)                                  -> -
-    terminator Return(v204)
+    v223 Imm(14)                                          -> x0
+    v224 LifetimeEnd(-1)                                  -> -
+    v225 LifetimeEnd(0)                                   -> -
+    v226 LifetimeEnd(-2)                                  -> -
+    v227 LifetimeEnd(0)                                   -> -
+    v228 LifetimeEnd(-3)                                  -> -
+    terminator Return(v223)
   block 35  start_pc=0
-    v210 Imm(12)                                          -> -
-    v211 StoreLocal { off=-1, value=v210, kind=I32 }      -> -
-    v212 LocalAddr(-1)                                    -> x1
-    v213 Imm(240)                                         -> -
-    v214 AtomicRmw { op=And, addr=v212, value=v38, width=4, order=SeqCst } -> x0
-    v215 BinopI { op=shl, lhs=v214, rhs_imm=32 }          -> -
-    v216 Extend { value=v214, kind=I32 }                  -> -
-    v217 BinopI { op=ne, lhs=v214, rhs_imm=12 }           -> x0 [cmp32]
-    v218 Imm(0)                                           -> -
-    terminator Bnz { cond=v217, target=b37, fall=b36 }
+    v229 LocalAddr(-1)                                    -> -
+    v230 Imm(5)                                           -> -
+    v231 AtomicRmw { op=Or, addr=v208, value=v180, width=4, order=SeqCst } -> x0
+    v232 BinopI { op=shl, lhs=v231, rhs_imm=32 }          -> -
+    v233 Extend { value=v231, kind=I32 }                  -> -
+    v234 BinopI { op=ne, lhs=v231, rhs_imm=0 }            -> - [cmp32]
+    v235 Imm(0)                                           -> -
+    terminator Bnz { cond=v231, target=b37, fall=b36 }   (low word)
   block 36  start_pc=0
-    v219 LocalAddr(-1)                                    -> -
-    v220 AtomicLoad { addr=v212, width=4, order=SeqCst }  -> x0
-    v221 BinopI { op=shl, lhs=v220, rhs_imm=32 }          -> -
-    v222 Extend { value=v220, kind=I32 }                  -> -
-    v223 BinopI { op=ne, lhs=v220, rhs_imm=0 }            -> - [cmp32]
-    v224 Imm(0)                                           -> -
-    v225 Imm(0)                                           -> -
-    v226 Imm(0)                                           -> -
-    terminator Bz { cond=v220, target=b38, fall=b37 }   (low word)
+    v236 LocalAddr(-1)                                    -> -
+    v237 AtomicLoad { addr=v208, width=4, order=SeqCst }  -> x0
+    v238 BinopI { op=shl, lhs=v237, rhs_imm=32 }          -> -
+    v239 Extend { value=v237, kind=I32 }                  -> -
+    v240 BinopI { op=ne, lhs=v237, rhs_imm=5 }            -> x0 [cmp32]
+    v241 Imm(0)                                           -> -
+    v242 Imm(0)                                           -> -
+    v243 Imm(0)                                           -> -
+    terminator Bz { cond=v240, target=b38, fall=b37 }
   block 37  start_pc=0
-    v227 Imm(14)                                          -> x0
-    v228 LifetimeEnd(-1)                                  -> -
-    v229 LifetimeEnd(0)                                   -> -
-    v230 LifetimeEnd(-2)                                  -> -
-    v231 LifetimeEnd(0)                                   -> -
-    v232 LifetimeEnd(-3)                                  -> -
-    terminator Return(v227)
+    v244 Imm(15)                                          -> x0
+    v245 LifetimeEnd(-1)                                  -> -
+    v246 LifetimeEnd(0)                                   -> -
+    v247 LifetimeEnd(-2)                                  -> -
+    v248 LifetimeEnd(0)                                   -> -
+    v249 LifetimeEnd(-3)                                  -> -
+    terminator Return(v244)
   block 38  start_pc=0
-    v233 LocalAddr(-1)                                    -> -
-    v234 Imm(5)                                           -> -
-    v235 AtomicRmw { op=Or, addr=v212, value=v183, width=4, order=SeqCst } -> x0
-    v236 BinopI { op=shl, lhs=v235, rhs_imm=32 }          -> -
-    v237 Extend { value=v235, kind=I32 }                  -> -
-    v238 BinopI { op=ne, lhs=v235, rhs_imm=0 }            -> - [cmp32]
-    v239 Imm(0)                                           -> -
-    terminator Bnz { cond=v235, target=b40, fall=b39 }   (low word)
+    v250 LocalAddr(-1)                                    -> -
+    v251 Imm(6)                                           -> x6
+    v252 AtomicRmw { op=Xor, addr=v208, value=v251, width=4, order=SeqCst } -> x0
+    v253 BinopI { op=shl, lhs=v252, rhs_imm=32 }          -> -
+    v254 Extend { value=v252, kind=I32 }                  -> -
+    v255 BinopI { op=ne, lhs=v252, rhs_imm=5 }            -> x0 [cmp32]
+    v256 Imm(0)                                           -> -
+    terminator Bnz { cond=v255, target=b40, fall=b39 }
   block 39  start_pc=0
-    v240 LocalAddr(-1)                                    -> -
-    v241 AtomicLoad { addr=v212, width=4, order=SeqCst }  -> x0
-    v242 BinopI { op=shl, lhs=v241, rhs_imm=32 }          -> -
-    v243 Extend { value=v241, kind=I32 }                  -> -
-    v244 BinopI { op=ne, lhs=v241, rhs_imm=5 }            -> x0 [cmp32]
-    v245 Imm(0)                                           -> -
-    v246 Imm(0)                                           -> -
-    v247 Imm(0)                                           -> -
-    terminator Bz { cond=v244, target=b41, fall=b40 }
+    v257 LocalAddr(-1)                                    -> -
+    v258 AtomicLoad { addr=v208, width=4, order=SeqCst }  -> x0
+    v259 BinopI { op=shl, lhs=v258, rhs_imm=32 }          -> -
+    v260 Extend { value=v258, kind=I32 }                  -> -
+    v261 BinopI { op=ne, lhs=v258, rhs_imm=3 }            -> x0 [cmp32]
+    v262 Imm(0)                                           -> -
+    v263 Imm(0)                                           -> -
+    v264 Imm(0)                                           -> -
+    terminator Bz { cond=v261, target=b41, fall=b40 }
   block 40  start_pc=0
-    v248 Imm(15)                                          -> x0
-    v249 LifetimeEnd(-1)                                  -> -
-    v250 LifetimeEnd(0)                                   -> -
-    v251 LifetimeEnd(-2)                                  -> -
-    v252 LifetimeEnd(0)                                   -> -
-    v253 LifetimeEnd(-3)                                  -> -
-    terminator Return(v248)
+    v265 Imm(16)                                          -> x0
+    v266 LifetimeEnd(-1)                                  -> -
+    v267 LifetimeEnd(0)                                   -> -
+    v268 LifetimeEnd(-2)                                  -> -
+    v269 LifetimeEnd(0)                                   -> -
+    v270 LifetimeEnd(-3)                                  -> -
+    terminator Return(v265)
   block 41  start_pc=0
-    v254 LocalAddr(-1)                                    -> -
-    v255 Imm(6)                                           -> x2
-    v256 AtomicRmw { op=Xor, addr=v212, value=v255, width=4, order=SeqCst } -> x0
-    v257 BinopI { op=shl, lhs=v256, rhs_imm=32 }          -> -
-    v258 Extend { value=v256, kind=I32 }                  -> -
-    v259 BinopI { op=ne, lhs=v256, rhs_imm=5 }            -> x0 [cmp32]
-    v260 Imm(0)                                           -> -
-    terminator Bnz { cond=v259, target=b43, fall=b42 }
-  block 42  start_pc=0
-    v261 LocalAddr(-1)                                    -> -
-    v262 AtomicLoad { addr=v212, width=4, order=SeqCst }  -> x0
-    v263 BinopI { op=shl, lhs=v262, rhs_imm=32 }          -> -
-    v264 Extend { value=v262, kind=I32 }                  -> -
-    v265 BinopI { op=ne, lhs=v262, rhs_imm=3 }            -> x0 [cmp32]
-    v266 Imm(0)                                           -> -
-    v267 Imm(0)                                           -> -
-    v268 Imm(0)                                           -> -
-    terminator Bz { cond=v265, target=b44, fall=b43 }
-  block 43  start_pc=0
-    v269 Imm(16)                                          -> x0
-    v270 LifetimeEnd(-1)                                  -> -
-    v271 LifetimeEnd(0)                                   -> -
-    v272 LifetimeEnd(-2)                                  -> -
+    v271 Imm(0)                                           -> -
+    v272 LifetimeEnd(-1)                                  -> -
     v273 LifetimeEnd(0)                                   -> -
-    v274 LifetimeEnd(-3)                                  -> -
-    terminator Return(v269)
-  block 44  start_pc=0
-    v275 Imm(0)                                           -> -
-    v276 LifetimeEnd(-1)                                  -> -
-    v277 LifetimeEnd(0)                                   -> -
-    v278 LifetimeEnd(-2)                                  -> -
-    v279 LifetimeEnd(0)                                   -> -
-    v280 LifetimeEnd(-3)                                  -> -
-    terminator Return(v133)
+    v274 LifetimeEnd(-2)                                  -> -
+    v275 LifetimeEnd(0)                                   -> -
+    v276 LifetimeEnd(-3)                                  -> -
+    terminator Return(v132)
+  block 42  start_pc=0
+    v188 Imm(0)                                           -> -
+    v189 Imm(12)                                          -> x0
+    v190 LifetimeEnd(-1)                                  -> -
+    v191 LifetimeEnd(0)                                   -> -
+    v192 LifetimeEnd(-2)                                  -> -
+    v193 LifetimeEnd(0)                                   -> -
+    v194 LifetimeEnd(-3)                                  -> -
+    terminator Return(v189)
+  block 43  start_pc=0
+    v112 Imm(0)                                           -> -
+    v113 Imm(7)                                           -> -
+    v114 LifetimeEnd(-1)                                  -> -
+    v115 LifetimeEnd(0)                                   -> -
+    v116 LifetimeEnd(-2)                                  -> -
+    v117 LifetimeEnd(0)                                   -> -
+    v118 LifetimeEnd(-3)                                  -> -
+    terminator Return(v109)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

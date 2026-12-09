@@ -166,12 +166,7 @@ Disassembly of section .text:
                	lock
                	cmpxchgl	%esi, (%rcx)
                	cmpl	$0x5, %eax
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	testq	%rcx, %rcx
-               	cmovneq	%rdx, %rax
-               	testq	%rcx, %rcx
-               	je	<addr>
+               	jne	<addr>
                	movl	$0x11, %eax
                	addq	$0x28, %rsp
                	retq

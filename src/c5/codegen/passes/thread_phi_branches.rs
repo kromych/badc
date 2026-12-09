@@ -66,8 +66,15 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
 /// [`run_one`] with the phis its repairs place held in `pending`, past the
 /// tape's end, so no rethread renumbers the values.
 fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
-    // Without a branch to decide nothing moves, and no site appears.
-    if !(0..func.blocks.len() as BlockId).any(|b| branch_test(func, pending, b).is_some()) {
+    // Without a two-way branch nothing moves, and no site appears.
+    if !func.blocks.iter().any(|blk| {
+        matches!(
+            blk.terminator,
+            Terminator::Bz { target, fall_through, .. }
+                | Terminator::Bnz { target, fall_through, .. }
+                if target != fall_through
+        )
+    }) {
         return false;
     }
     let mut block_of = block_index(func);
@@ -105,7 +112,7 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
             .iter()
             .filter(|p| !site.chain.contains(p))
             .filter_map(|&p| {
-                decide(func, pending, &site, p)
+                decide(func, pending, &block_of, &preds, &site, p)
                     .map(|nz| (p, if nz { site.nonzero } else { site.zero }))
             })
             .collect();
@@ -429,7 +436,7 @@ fn site_of(
         zero,
         nonzero,
         tested,
-    } = branch_test(func, pending, b)?;
+    } = branch_test(func, pending, block_of, preds, b)?;
     let (phi, negate, head) = match tested {
         Some((phi, negate)) => (Some(phi), negate, *block_of.get(phi as usize)?),
         None => (None, false, b),
@@ -476,7 +483,13 @@ struct Branch {
 }
 
 /// The two-way branch ending `b` a site may decide.
-fn branch_test(func: &FunctionSsa, pending: &repair::Pending, b: BlockId) -> Option<Branch> {
+fn branch_test(
+    func: &FunctionSsa,
+    pending: &repair::Pending,
+    block_of: &[BlockId],
+    preds: &[Vec<BlockId>],
+    b: BlockId,
+) -> Option<Branch> {
     let (cond, zero, nonzero) = match func.blocks[b as usize].terminator {
         Terminator::Bz {
             cond,
@@ -494,12 +507,89 @@ fn branch_test(func: &FunctionSsa, pending: &repair::Pending, b: BlockId) -> Opt
         return None;
     }
     let tested = phi_condition(func, cond);
-    (tested.is_some() || takes_constant(func, pending, b, None)).then_some(Branch {
+    let edge_decided = tested.is_none()
+        && preds[b as usize].len() >= 2
+        && preds[b as usize]
+            .iter()
+            .any(|&p| p != b && edge_decides_cond(func, block_of, preds, p, b, cond).is_some());
+    (tested.is_some() || edge_decided || takes_constant(func, pending, b, None)).then_some(Branch {
         cond,
         zero,
         nonzero,
         tested,
     })
+}
+
+/// Unwrap `v == 0` / `v != 0` around a branch condition, returning `(base, invert)`.
+fn unwrap_zero_test(func: &FunctionSsa, cond: ValueId) -> (ValueId, bool) {
+    match func.insts.get(cond as usize) {
+        Some(Inst::BinopI {
+            op: BinOp::Eq,
+            lhs,
+            rhs_imm: 0,
+        }) => (*lhs, true),
+        Some(Inst::BinopI {
+            op: BinOp::Ne,
+            lhs,
+            rhs_imm: 0,
+        }) => (*lhs, false),
+        Some(Inst::Binop { op, lhs, rhs })
+            if matches!(op, BinOp::Eq | BinOp::Ne)
+                && matches!(func.insts.get(*rhs as usize), Some(Inst::Imm(0))) =>
+        {
+            (*lhs, *op == BinOp::Eq)
+        }
+        _ => (cond, false),
+    }
+}
+
+/// Whether traversing `p -> head` (stepping back through up to 4 unique
+/// non-entry predecessors without re-entering `base`'s defining block)
+/// determines the truth of `cond`.
+fn edge_decides_cond(
+    func: &FunctionSsa,
+    block_of: &[BlockId],
+    preds: &[Vec<BlockId>],
+    p: BlockId,
+    head: BlockId,
+    cond: ValueId,
+) -> Option<bool> {
+    let (base, invert) = unwrap_zero_test(func, cond);
+    let def_block = block_of.get(base as usize).copied().unwrap_or(BlockId::MAX);
+    if def_block == head {
+        return None;
+    }
+    let mut cur_pred = p;
+    let mut cur_succ = head;
+    let mut seen = [BlockId::MAX; 4];
+    for i in 0..seen.len() {
+        if let Some(nz) = edge_truth(func, cur_pred, cur_succ, base) {
+            return Some(nz != invert);
+        }
+        let term_cond = match func.blocks.get(cur_pred as usize)?.terminator {
+            Terminator::Bz { cond: c, .. } | Terminator::Bnz { cond: c, .. } => Some(c),
+            _ => None,
+        };
+        if let Some(tc) = term_cond {
+            let (tbase, tinvert) = unwrap_zero_test(func, tc);
+            if tbase == base
+                && let Some(nz) = edge_truth(func, cur_pred, cur_succ, tc)
+            {
+                return Some((nz != tinvert) != invert);
+            }
+        }
+        if cur_pred == 0 || cur_pred == def_block || preds[cur_pred as usize].len() != 1 {
+            return None;
+        }
+        let gp = preds[cur_pred as usize][0];
+        if gp == cur_pred || gp == head || seen[..i].contains(&gp) {
+            return None;
+        }
+        seen[i] = cur_pred;
+        cur_succ = cur_pred;
+        cur_pred = gp;
+    }
+    None
 }
 
 /// Whether a phi of `b` takes an `Imm` from `pred`, or from any predecessor.
@@ -642,8 +732,18 @@ fn escaping_phis(
 /// Whether the branch condition is non-zero on the edge `p -> head`,
 /// when the values `p` feeds the head's phis decide it, at the IR's width
 /// (the compares are narrowed later).
-fn decide(func: &FunctionSsa, pending: &repair::Pending, site: &Site, p: BlockId) -> Option<bool> {
+fn decide(
+    func: &FunctionSsa,
+    pending: &repair::Pending,
+    block_of: &[BlockId],
+    preds: &[Vec<BlockId>],
+    site: &Site,
+    p: BlockId,
+) -> Option<bool> {
     let Some(phi) = site.phi else {
+        if let Some(nz) = edge_decides_cond(func, block_of, preds, p, site.head, site.cond) {
+            return Some(nz);
+        }
         if !takes_constant(func, pending, site.head, Some(p)) {
             return None;
         }
@@ -1454,5 +1554,57 @@ mod tests {
         f.blocks[2] = block(5..5, Terminator::Jmp(1));
         f.insts[2] = phi(vec![(0, 0), (2, 2)]);
         assert!(!run_one(&mut f));
+    }
+
+    #[test]
+    fn repeated_branch_across_side_effect_diamond_threads() {
+        let mut f = fresh(
+            vec![
+                Inst::ParamRef {
+                    idx: 0,
+                    kind: LoadKind::I64,
+                },
+                Inst::BinopI {
+                    op: BinOp::Lt,
+                    lhs: 0,
+                    rhs_imm: 0,
+                },
+                Inst::Imm(0),
+                Inst::Imm(1),
+            ],
+            vec![
+                block(
+                    0..2,
+                    Terminator::Bnz {
+                        cond: 1,
+                        target: 1,
+                        fall_through: 2,
+                    },
+                ),
+                block(2..2, Terminator::Jmp(2)),
+                block(
+                    2..2,
+                    Terminator::Bnz {
+                        cond: 1,
+                        target: 3,
+                        fall_through: 4,
+                    },
+                ),
+                block(2..3, Terminator::Return(Some(2))),
+                block(3..4, Terminator::Return(Some(3))),
+            ],
+        );
+        assert!(run_one(&mut f));
+        assert_eq!(
+            f.blocks[0].terminator,
+            Terminator::Bnz {
+                cond: 1,
+                target: 1,
+                fall_through: 4,
+            }
+        );
+        assert_eq!(f.blocks[1].terminator, Terminator::Jmp(3));
+        assert!(super::super::prune_unreachable::run_one(&mut f));
+        assert_eq!(f.blocks.len(), 4);
     }
 }

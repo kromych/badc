@@ -57,10 +57,7 @@ Disassembly of section .text:
                	lock
                	cmpxchgl	%esi, (%rcx)
                	cmpl	$0xf, %eax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	addq	$0x58, %rsp
-               	retq
+               	jne	<addr>
                	movl	(%rcx), %eax
                	cmpl	$0x63, %eax
                	je	<addr>
@@ -154,5 +151,8 @@ Disassembly of section .text:
                	movl	$0x9, %eax
                	addq	$0x58, %rsp
                	retq
+               	addq	$0x58, %rsp
+               	retq
+               	movl	$0x4, %eax
                	addq	$0x58, %rsp
                	retq

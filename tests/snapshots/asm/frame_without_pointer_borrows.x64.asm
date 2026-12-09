@@ -115,48 +115,48 @@ Disassembly of section .text:
                	retq
 
 <divq>:
-               	movq	%rdx, %rcx
-               	xorl	%r8d, %r8d
-               	orq	%rsi, %r8
+               	movq	%rdx, %r8
+               	xorl	%r9d, %r9d
+               	orq	%rsi, %r9
                	testq	%rdi, %rdi
                	je	<addr>
-               	cmpq	%rcx, %rdi
+               	cmpq	%r8, %rdi
                	jb	<addr>
                	movq	%rdi, %rax
                	xorl	%edx, %edx
-               	divq	%rcx
+               	divq	%r8
                	movq	%rdx, %rax
                	movq	%rax, %rdx
-               	movq	%r8, %rax
-               	divq	%rcx
-               	movq	%rax, %rsi
+               	movq	%r9, %rax
+               	divq	%r8
+               	movq	%rax, %rcx
                	testq	%rdi, %rdi
                	je	<addr>
-               	cmpq	%rcx, %rdi
+               	cmpq	%r8, %rdi
                	jb	<addr>
                	movq	%rdi, %rax
                	xorl	%edx, %edx
-               	divq	%rcx
+               	divq	%r8
                	movq	%rdx, %rdi
                	movq	%rdi, %rdx
-               	movq	%r8, %rax
-               	divq	%rcx
-               	imulq	%rcx, %rax
-               	movq	%r8, %rdx
+               	movq	%r9, %rax
+               	divq	%r8
+               	imulq	%r8, %rax
+               	movq	%r9, %rdx
                	subq	%rax, %rdx
-               	xorq	%rsi, %rdx
-               	movq	%rdx, %rax
+               	xorq	%rdx, %rcx
+               	movq	%rcx, %rax
                	retq
-               	movq	%r8, %rax
+               	movq	%r9, %rax
                	xorl	%edx, %edx
-               	divq	%rcx
+               	divq	%r8
                	jmp	<addr>
                	movq	%rdi, %rax
                	jmp	<addr>
-               	movq	%r8, %rax
+               	movq	%r9, %rax
                	xorl	%edx, %edx
-               	divq	%rcx
-               	movq	%rax, %rsi
+               	divq	%r8
+               	movq	%rax, %rcx
                	jmp	<addr>
 
 <add6>:
@@ -234,8 +234,7 @@ Disassembly of section .text:
 <atomics>:
                	subq	$0x20, %rsp
                	pushq	%rbx
-               	movq	%rdx, %rbx
-               	leaq	(%rsi,%rbx), %r11
+               	leaq	(%rsi,%rdx), %r11
                	leaq	(%rcx,%r8), %r10
                	imulq	%rsi, %r8
                	xorl	%ecx, %ecx
@@ -245,35 +244,34 @@ Disassembly of section .text:
                	xaddq	%rax, (%rdi)
                	addq	%rax, %r11
                	movl	$0x1, %eax
-               	shlxq	%rcx, %rax, %rdx
-               	movq	(%rdi), %rax
-               	movq	%rax, %r9
-               	orq	%rdx, %r9
-               	lock
-               	cmpxchgq	%r9, (%rdi)
-               	nop
-               	jne	<addr>
+               	shlxq	%rcx, %rax, %r9
                	movq	0x10(%rsp), %r10
+               	movq	%r10, 0x18(%rsp)
+               	movq	%r11, 0x10(%rsp)
+               	movq	%r10, -0x58(%rsp)
+               	movq	(%rdi), %rax
+               	movq	%rax, %r10
+               	orq	%r9, %r10
+               	lock
+               	cmpxchgq	%r10, (%rdi)
+               	jne	<addr>
+               	movq	-0x58(%rsp), %r10
+               	movq	0x18(%rsp), %r10
                	xorq	%rax, %r10
                	movq	(%rdi), %r9
                	movq	%r9, %rax
                	shlq	%rax
-               	leaq	(%rax,%rbx), %rdx
+               	addq	%rdx, %rax
                	movq	%r10, 0x18(%rsp)
-               	movq	%r11, 0x10(%rsp)
+               	movq	%rax, %r10
                	movq	%r9, %rax
                	lock
-               	cmpxchgq	%rdx, (%rdi)
+               	cmpxchgq	%r10, (%rdi)
+               	leaq	(%r8,%r9), %rbx
                	cmpq	%r9, %rax
-               	sete	%dl
-               	movzbq	%dl, %rdx
-               	testq	%rdx, %rdx
-               	cmovneq	%r9, %rax
+               	cmoveq	%rbx, %r8
                	movq	0x18(%rsp), %r10
                	movq	0x10(%rsp), %r11
-               	addq	%r8, %rax
-               	testq	%rdx, %rdx
-               	cmovneq	%rax, %r8
                	incq	%rcx
                	cmpl	$0x5, %ecx
                	jl	<addr>

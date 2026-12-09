@@ -47,11 +47,7 @@ Disassembly of section .text:
                	mov	x3, #0x63               // =99
                	casal	w2, w3, [x1]
                	cmp	w2, #0xf
-               	b.eq	<addr>
-               	mov	x0, #0x4                // =4
-               	add	sp, sp, #0x50
-               	ldp	x29, x30, [sp], #0x10
-               	ret
+               	b.ne	<addr>
                	ldar	w1, [x1]
                	cmp	w1, #0x63
                	b.eq	<addr>
@@ -142,6 +138,10 @@ Disassembly of section .text:
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
+               	add	sp, sp, #0x50
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+               	mov	x0, #0x4                // =4
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret

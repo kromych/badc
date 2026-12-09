@@ -144,14 +144,10 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x4, #0x4d2              // =1234
-               	mov	x3, x0
-               	casal	w3, w4, [x1]
-               	cmp	w3, #0x5
-               	cset	x1, eq
-               	cmp	x1, #0x0
-               	csel	x0, x0, x3, ne
-               	cbz	x1, <addr>
+               	mov	x3, #0x4d2              // =1234
+               	casal	w0, w3, [x1]
+               	cmp	w0, #0x5
+               	b.ne	<addr>
                	mov	x0, #0x11               // =17
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10

@@ -13861,6 +13861,26 @@ int f_full_vs_32(long x) { if (x == 0) return -1; return __builtin_ctz((unsigned
 }
 
 #[test]
+fn x64_dead_over_aligned_vector_stores_and_frame_region_elided() {
+    const SRC: &str = "\
+typedef int v16i __attribute__((vector_size(64)));\n\
+long get_i16(v16i v) { return (v + v)[14]; }\n";
+    let insns = x64(SRC, "get_i16");
+    let vec_stores = insns.iter().filter(|i| i.op == 0x0F11).count();
+    let vec_loads = insns.iter().filter(|i| i.op == 0x0F10).count();
+    assert_eq!(vec_stores, 0, "dead vector stores remain: {insns:x?}");
+    assert_eq!(vec_loads, 1, "dead vector half load remains: {insns:x?}");
+    let frame_sub = insns
+        .iter()
+        .find(|i| matches!(i.op, 0x81 | 0x83) && i.modrm == Some(0xEC))
+        .expect("sub rsp");
+    assert_eq!(
+        frame_sub.imm, 0x40,
+        "dead over-aligned temporary not compacted: {insns:x?}"
+    );
+}
+
+#[test]
 fn early_exit_shrink_wraps_mul_and_global_load() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "

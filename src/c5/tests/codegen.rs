@@ -12792,9 +12792,8 @@ fn wide_member_keeps_its_object_in_memory() {
         int wide(int i, long double v) {\n\
             struct ld s;\n\
             s.a = i;\n\
-            if (i > 2) s.b = 5;\n\
-            s.x = v;\n\
-            return get_b(&s) + s.a;\n\
+            if (i > 2) { s.b = 5; s.x = v; }\n\
+            return get_b(&s) + s.a + (int)s.x;\n\
         }\n";
     let wide = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {

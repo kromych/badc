@@ -219,7 +219,7 @@ Disassembly of section .text:
 <get_i16>:
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	subq	$0x80, %rsp
+               	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
                	movq	0x10(%rbp), %r10
                	movq	%r10, (%rsp)
@@ -237,12 +237,8 @@ Disassembly of section .text:
                	movq	%r10, 0x30(%rsp)
                	movq	0x48(%rbp), %r10
                	movq	%r10, 0x38(%rsp)
-               	vmovups	(%rsp), %ymm0
-               	vpaddd	%ymm0, %ymm0, %ymm1
                	vmovups	0x20(%rsp), %ymm0
                	vpaddd	%ymm0, %ymm0, %ymm0
-               	vmovups	%ymm1, 0x40(%rsp)
-               	vmovups	%ymm0, 0x60(%rsp)
                	vextracti128	$0x1, %ymm0, %xmm15
                	vpextrd	$0x2, %xmm15, %eax
                	movslq	%eax, %rax

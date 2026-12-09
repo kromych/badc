@@ -15,15 +15,23 @@ pub(super) struct EarlySites {
     pub(super) to_frame: Vec<usize>,
 }
 
+pub(super) struct EarlyRelocs<'a> {
+    pub(super) extern_data_names: &'a alloc::collections::BTreeMap<u32, alloc::string::String>,
+    pub(super) data_fixups: &'a mut Vec<DataFixup>,
+    pub(super) user_extern_data_refs: &'a mut Vec<super::UserExternDataRef>,
+    pub(super) abs_addr_refs: &'a mut Vec<super::AbsAddrRef>,
+}
+
 const TEMPS: [Reg; 3] = [Reg::RAX, Reg::R10, Reg::R11];
 
-struct Shadow<'a> {
+struct Shadow<'a, 'b> {
     code: &'a mut CodeBuf,
     next: usize,
     fixed: FixedRegs,
+    relocs: Option<&'a mut EarlyRelocs<'b>>,
 }
 
-impl Shadow<'_> {
+impl Shadow<'_, '_> {
     fn temp(&mut self) -> Option<Reg> {
         while let Some(&r) = TEMPS.get(self.next) {
             self.next += 1;
@@ -71,6 +79,80 @@ impl Shadow<'_> {
                 emit_mov_r_imm64(self.code, rd, *k);
                 rd
             }
+            ShadowExpr::ImmData { val, offset } => {
+                let rd = self.temp()?;
+                let instr_offset = self.code.len();
+                super::encode::emit_lea_r_rip32(self.code, rd, 0);
+                if let Some(relocs) = &mut self.relocs {
+                    if let Some(name) = relocs.extern_data_names.get(val) {
+                        relocs.user_extern_data_refs.push(super::UserExternDataRef {
+                            instr_offset,
+                            symbol_name: name.clone(),
+                            direct_pcrel: None,
+                            import_slot: false,
+                        });
+                        self.code.name_last(|| t::Operand::Name(name.clone()));
+                    } else {
+                        relocs.data_fixups.push(DataFixup {
+                            instr_offset,
+                            data_offset: *offset as u64,
+                            addend: 0,
+                            part: AddrPart::Whole,
+                        });
+                        self.code.name_last(|| t::Operand::Data(*offset));
+                    }
+                }
+                rd
+            }
+            ShadowExpr::Load {
+                addr,
+                disp,
+                kind,
+                pc_rel,
+            } => {
+                if *pc_rel && let ShadowExpr::ImmData { val, offset } = &**addr {
+                    let rd = self.temp()?;
+                    let field = super::encode::emit_load_disp32(
+                        self.code,
+                        *kind,
+                        rd,
+                        super::encode::Disp32Mem::Rip,
+                        true,
+                    );
+                    if let Some(relocs) = &mut self.relocs {
+                        if let Some(name) = relocs.extern_data_names.get(val) {
+                            relocs.abs_addr_refs.push(super::AbsAddrRef {
+                                field_offset: field,
+                                target: super::AbsAddrTarget::Extern(name.clone()),
+                                addend: i64::from(*disp) - 4,
+                                pc_rel: true,
+                            });
+                            self.code.name_last(|| t::Operand::Name(name.clone()));
+                        } else {
+                            relocs.data_fixups.push(DataFixup {
+                                instr_offset: field,
+                                data_offset: *offset as u64,
+                                addend: i64::from(*disp),
+                                part: AddrPart::Disp32,
+                            });
+                            self.code
+                                .name_last(|| t::Operand::Data(*offset + i64::from(*disp)));
+                        }
+                    }
+                    return Some(rd);
+                }
+                let base = self.reg(addr)?;
+                let rd = self.result_of(base)?;
+                super::mem::emit_load_kind_mem(self.code, *kind, rd, base, *disp, None, true);
+                rd
+            }
+            ShadowExpr::Neg(value) => {
+                let rn = self.reg(value)?;
+                let rd = self.result_of(rn)?;
+                emit_mov_rr(self.code, rd, rn);
+                super::encode::emit_unary_r(self.code, Mnem::Neg, 8, rd);
+                rd
+            }
             ShadowExpr::Extend { value, kind } => {
                 let rn = self.reg(value)?;
                 let rd = self.result_of(rn)?;
@@ -90,6 +172,31 @@ impl Shadow<'_> {
                 if let Some(disp) = disp {
                     super::encode::emit_lea_r_mem(self.code, rd, rn, disp);
                     return Some(rd);
+                }
+                if *op == BinOp::Mul {
+                    match **rhs {
+                        ShadowExpr::Imm(k @ (3 | 5 | 9)) => {
+                            super::encode::emit_lea_r_sib_w(
+                                self.code,
+                                8,
+                                rd,
+                                rn,
+                                rn,
+                                (k - 1) as u8,
+                            );
+                            return Some(rd);
+                        }
+                        ShadowExpr::Imm(k) if i32::try_from(k).is_ok() => {
+                            super::encode::emit_imul_r_r_imm32(self.code, 8, rd, rn, k as i32);
+                            return Some(rd);
+                        }
+                        _ => {
+                            emit_mov_rr(self.code, rd, rn);
+                            let rm = self.reg(rhs)?;
+                            emit_rr(self.code, Mnem::Imul, 8, rd, rm);
+                            return Some(rd);
+                        }
+                    }
                 }
                 emit_mov_rr(self.code, rd, rn);
                 let shift = match op {
@@ -248,6 +355,7 @@ impl Shadow<'_> {
                 code: &mut probe,
                 next: 0,
                 fixed: self.fixed,
+                relocs: None,
             }
             .step(step, exit.predicted)?;
             pad_group(self.code, 0, probe.len(), Ends::Jump);
@@ -269,16 +377,30 @@ pub(super) fn emit_early_test(
     code: &mut CodeBuf,
     exit: &EarlyExit,
     fixed: FixedRegs,
+    mut relocs: Option<&mut EarlyRelocs<'_>>,
 ) -> Option<EarlySites> {
     let start = code.len();
+    let marks = relocs.as_ref().map(|r| {
+        (
+            r.data_fixups.len(),
+            r.user_extern_data_refs.len(),
+            r.abs_addr_refs.len(),
+        )
+    });
     let sites = Shadow {
         code,
         next: 0,
         fixed,
+        relocs: relocs.as_deref_mut(),
     }
     .tests(exit);
     if sites.is_none() {
         code.truncate(start);
+        if let (Some(r), Some((df, ud, aa))) = (relocs, marks) {
+            r.data_fixups.truncate(df);
+            r.user_extern_data_refs.truncate(ud);
+            r.abs_addr_refs.truncate(aa);
+        }
     }
     sites
 }
@@ -291,17 +413,32 @@ pub(super) fn emit_early_return(
     abi: super::Abi,
     fixed: FixedRegs,
     extern_sites: &mut Vec<super::UserExternCallSite>,
+    mut relocs: Option<&mut EarlyRelocs<'_>>,
 ) -> bool {
     let start = code.len();
-    let mut sh = Shadow {
-        code,
-        next: 0,
-        fixed,
+    let marks = relocs.as_ref().map(|r| {
+        (
+            r.data_fixups.len(),
+            r.user_extern_data_refs.len(),
+            r.abs_addr_refs.len(),
+        )
+    });
+    let ok = {
+        let mut sh = Shadow {
+            code,
+            next: 0,
+            fixed,
+            relocs: relocs.as_deref_mut(),
+        };
+        exit.ret.as_ref().is_none_or(|ret| sh.result(ret).is_some())
     };
-    if let Some(ret) = &exit.ret
-        && sh.result(ret).is_none()
-    {
+    if !ok {
         code.truncate(start);
+        if let (Some(r), Some((df, ud, aa))) = (relocs, marks) {
+            r.data_fixups.truncate(df);
+            r.user_extern_data_refs.truncate(ud);
+            r.abs_addr_refs.truncate(aa);
+        }
         return false;
     }
     emit_hardened_ret(code, abi, extern_sites);

@@ -406,13 +406,14 @@ pub(crate) fn emit_function(
         let early_exit = if repeat_tests && !mcount_frame && !is_full_leaf(func, frame, alloc, abi)
         {
             super::ssa::early_exit::early_exit(func, &param_plan).filter(|exit| {
-                emit_early_test(&mut CodeBuf::default(), exit, frame.fixed_regs).is_some()
+                emit_early_test(&mut CodeBuf::default(), exit, frame.fixed_regs, None).is_some()
                     && emit_early_return(
                         &mut CodeBuf::default(),
                         exit,
                         abi,
                         frame.fixed_regs,
                         &mut Vec::new(),
+                        None,
                     )
             })
         } else {
@@ -768,7 +769,13 @@ impl FnEmit<'_, '_> {
             // The test and the early return run on every call: they pad
             // where the blocks they stand for do.
             code.windows.enter_block(exit.test_block as usize);
-            let sites = emit_early_test(code, exit, self.fcx.frame.fixed_regs);
+            let mut relocs = EarlyRelocs {
+                extern_data_names: self.fcx.extern_data_names,
+                data_fixups: self.out.cx.data_fixups,
+                user_extern_data_refs: self.out.cx.user_extern_data_refs,
+                abs_addr_refs: self.out.abs_addr_refs,
+            };
+            let sites = emit_early_test(code, exit, self.fcx.frame.fixed_regs, Some(&mut relocs));
             debug_assert!(sites.is_some(), "the test fit its temporaries at planning");
             let sites = sites.unwrap_or_default();
             if exit.predicted {
@@ -784,6 +791,7 @@ impl FnEmit<'_, '_> {
                     abi,
                     self.fcx.frame.fixed_regs,
                     self.out.cx.asm_extern_call_sites,
+                    Some(&mut relocs),
                 );
                 debug_assert!(emitted, "the return fit its temporaries at planning");
             }
@@ -831,12 +839,19 @@ impl FnEmit<'_, '_> {
             self.out.cx.ssa_line_rows,
         );
         code.windows.enter_block(exit.exit_block as usize);
+        let mut relocs = EarlyRelocs {
+            extern_data_names: self.fcx.extern_data_names,
+            data_fixups: self.out.cx.data_fixups,
+            user_extern_data_refs: self.out.cx.user_extern_data_refs,
+            abs_addr_refs: self.out.abs_addr_refs,
+        };
         let emitted = emit_early_return(
             code,
             exit,
             self.fcx.abi,
             self.fcx.frame.fixed_regs,
             self.out.cx.asm_extern_call_sites,
+            Some(&mut relocs),
         );
         debug_assert!(emitted, "the return fit its temporaries at planning");
         for &site in &sites.to_exit {

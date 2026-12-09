@@ -13730,3 +13730,80 @@ fn flags_survive_bswap_guards_16bit_rol() {
     assert!(flags_survive(&Inst::AllocaInit(0), true));
     assert!(flags_survive(&Inst::LifetimeEnd(0), true));
 }
+
+#[test]
+fn early_exit_shrink_wraps_mul_and_global_load() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "
+extern long g;
+extern void cold(long *);
+long f(long n, long m) {
+    long buf[4];
+    if (__builtin_expect(n < 0, 0)) {
+        cold(buf);
+        return buf[0] + m;
+    }
+    return n * 3 + g;
+}
+";
+    // x86-64: hot path returns ahead of the frame (no push or `sub rsp` before first `ret`).
+    let x_insns = x64(SRC, "f");
+    let x_ret = x_insns
+        .iter()
+        .position(|i| i.op == 0xC3)
+        .expect("x64 early ret");
+    let x_hot = &x_insns[..x_ret];
+    let x_pushes_or_sub_rsp = x_hot.iter().any(|i| {
+        (0x50..=0x57).contains(&i.op)
+            || (matches!(i.op, 0x81 | 0x83)
+                && i.modrm.is_some_and(|m| ((m >> 3) & 7) == 5 && (m & 7) == 4))
+    });
+    assert!(
+        !x_pushes_or_sub_rsp,
+        "x64 hot path should return ahead of frame setup: {x_hot:?}"
+    );
+    assert!(
+        x_hot.iter().any(|i| i.op == 0x8D),
+        "x64 hot path should compute n * 3 with lea: {x_hot:?}"
+    );
+
+    // AArch64: hot path returns ahead of the frame (no `sub sp` or `stp [sp, ...]` before first `ret`).
+    let a_ws = a64(SRC, "f");
+    let a_ret = a_ws
+        .iter()
+        .position(|&w| w == 0xD65F_03C0)
+        .expect("a64 early ret");
+    let a_hot = &a_ws[..a_ret];
+    let a_touches_sp = a_hot.iter().any(|&w| {
+        // `sub sp, sp, #imm` or `stp ..., [sp, ...]`
+        (w & 0xFF00_03FF) == 0xD100_03FF || ((w & 0x7FC0_03E0) == 0x2980_03E0)
+    });
+    assert!(
+        !a_touches_sp,
+        "a64 hot path should return ahead of frame setup: {a_hot:08x?}"
+    );
+
+    // Verify relocatable object emission succeeds cleanly for both non-PIC and PIC / Mach-O.
+    for (target, pic) in [
+        (Target::LinuxX64, false),
+        (Target::LinuxX64, true),
+        (Target::LinuxAarch64, false),
+        (Target::MacOSAarch64, true),
+    ] {
+        let program = Compiler::with_options(
+            SRC.to_string(),
+            target,
+            CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let mut opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize()
+        };
+        opts.pic = pic;
+        emit_native_with_options(&program, target, opts).expect("emit relocatable");
+    }
+}

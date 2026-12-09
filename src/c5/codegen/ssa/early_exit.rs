@@ -7,7 +7,7 @@
 //! instead, and the test branches to the frame path.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use super::mem2reg::predecessors;
@@ -24,7 +24,8 @@ const MAX_NODES: usize = 16;
 /// Maximum chained pure test blocks evaluated ahead of the prologue.
 const MAX_CHAIN: usize = 3;
 
-/// An integer value computed from the argument registers alone.
+/// An integer value computed from the argument registers (and, on the early
+/// return path, non-volatile loads from outside the frame).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShadowExpr {
     /// A parameter's argument register, converted to `kind` (C99 6.5.2.2p4).
@@ -33,6 +34,19 @@ pub(crate) enum ShadowExpr {
         kind: LoadKind,
     },
     Imm(i64),
+    /// Address of a static or external data symbol (`Inst::ImmData`).
+    ImmData {
+        val: ValueId,
+        offset: i64,
+    },
+    /// Single-use non-volatile integer load in the early-return block.
+    Load {
+        addr: Box<ShadowExpr>,
+        disp: i32,
+        kind: LoadKind,
+        pc_rel: bool,
+    },
+    Neg(Box<ShadowExpr>),
     Extend {
         value: Box<ShadowExpr>,
         kind: LoadKind,
@@ -48,9 +62,19 @@ impl ShadowExpr {
     fn reads_param(&self) -> bool {
         match self {
             ShadowExpr::Param { .. } => true,
-            ShadowExpr::Imm(_) => false,
-            ShadowExpr::Extend { value, .. } => value.reads_param(),
+            ShadowExpr::Imm(_) | ShadowExpr::ImmData { .. } => false,
+            ShadowExpr::Extend { value, .. } | ShadowExpr::Neg(value) => value.reads_param(),
+            ShadowExpr::Load { addr, .. } => addr.reads_param(),
             ShadowExpr::Binop { lhs, rhs, .. } => lhs.reads_param() || rhs.reads_param(),
+        }
+    }
+
+    pub(crate) fn has_load(&self) -> bool {
+        match self {
+            ShadowExpr::Load { .. } => true,
+            ShadowExpr::Param { .. } | ShadowExpr::Imm(_) | ShadowExpr::ImmData { .. } => false,
+            ShadowExpr::Extend { value, .. } | ShadowExpr::Neg(value) => value.has_load(),
+            ShadowExpr::Binop { lhs, rhs, .. } => lhs.has_load() || rhs.has_load(),
         }
     }
 }
@@ -227,13 +251,24 @@ pub(crate) fn early_exit(func: &FunctionSsa, plan: &[ArgPlacement]) -> Option<Ea
             _ => None,
         }
     };
-    let is_pure_return = |x: BlockId| -> bool {
+    let exit_load = |inst: &Inst| -> bool {
+        matches!(
+            inst,
+            Inst::Load {
+                kind,
+                volatile: false,
+                align: 0,
+                ..
+            } if int_kind(*kind)
+        )
+    };
+    let is_exit_return = |x: BlockId| -> bool {
         let xb = &func.blocks[x as usize];
         matches!(xb.terminator, Terminator::Return(_))
             && xb
                 .inst_range
                 .clone()
-                .all(|v| pure(func, &func.insts[v as usize]))
+                .all(|v| pure(func, &func.insts[v as usize]) || exit_load(&func.insts[v as usize]))
     };
     let is_pure_test_blk = |b: BlockId| -> bool {
         let blk = &func.blocks[b as usize];
@@ -262,7 +297,7 @@ pub(crate) fn early_exit(func: &FunctionSsa, plan: &[ArgPlacement]) -> Option<Ea
             }
         }
         let (cond, taken_on_zero, target, fall_through) = term_arms(h)?;
-        let returns = |x: BlockId| x != h && preds[x as usize] == [h] && is_pure_return(x);
+        let returns = |x: BlockId| x != h && preds[x as usize] == [h] && is_exit_return(x);
         let (exit, frame_block, exit_when) = if returns(target) {
             (target, fall_through, !taken_on_zero)
         } else if returns(fall_through) {
@@ -275,6 +310,8 @@ pub(crate) fn early_exit(func: &FunctionSsa, plan: &[ArgPlacement]) -> Option<Ea
             plan,
             bind: &bind,
             nodes: 0,
+            load_block: None,
+            used_loads: BTreeSet::new(),
         };
         let test = build_shadow_test(func, &mut cx, h, cond)?;
         let ret = build_shadow_ret(func, plan, &mut cx, &bind, exit)?;
@@ -307,13 +344,15 @@ pub(crate) fn early_exit(func: &FunctionSsa, plan: &[ArgPlacement]) -> Option<Ea
         plan,
         bind: &bind,
         nodes: 0,
+        load_block: None,
+        used_loads: BTreeSet::new(),
     };
 
     // Subcase 2a: OR-chain (including 1-step single test) where entry branches
-    // directly to a pure returning block `exit` on one arm.
-    let or_seed = if tgt0 != 0 && is_pure_return(tgt0) {
+    // directly to a returning block `exit` on one arm.
+    let or_seed = if tgt0 != 0 && is_exit_return(tgt0) {
         Some((tgt0, ft0, !tz0, Arm::Target))
-    } else if ft0 != 0 && is_pure_return(ft0) {
+    } else if ft0 != 0 && is_exit_return(ft0) {
         Some((ft0, tgt0, tz0, Arm::FallThrough))
     } else {
         None
@@ -402,7 +441,7 @@ pub(crate) fn early_exit(func: &FunctionSsa, plan: &[ArgPlacement]) -> Option<Ea
             if other != 0
                 && !chain.contains(&other)
                 && preds[other as usize] == [cur]
-                && is_pure_return(other)
+                && is_exit_return(other)
             {
                 raw_steps.push((cur, c, true, !to_frame_when));
                 found_exit = Some(other);
@@ -551,13 +590,22 @@ fn build_shadow_ret(
     bind: &BTreeMap<ValueId, ValueId>,
     exit: BlockId,
 ) -> Option<Option<ShadowRet>> {
-    let Terminator::Return(r) = func.blocks[exit as usize].terminator else {
+    let xb = &func.blocks[exit as usize];
+    let Terminator::Return(r) = xb.terminator else {
         return None;
     };
+    let all_pure = || {
+        xb.inst_range
+            .clone()
+            .all(|v| pure(func, &func.insts[v as usize]))
+    };
     let Some(mut r) = r else {
-        return Some(None);
+        return all_pure().then_some(None);
     };
     if func.ret_is_fp {
+        if !all_pure() {
+            return None;
+        }
         for _ in 0..MAX_NODES {
             if let Some(&from_entry) = bind.get(&r) {
                 r = from_entry;
@@ -580,7 +628,16 @@ fn build_shadow_ret(
         }
         return None;
     }
+    cx.load_block = Some(exit);
     let expr = simplify(cx.expr(r)?);
+    cx.load_block = None;
+    if xb
+        .inst_range
+        .clone()
+        .any(|v| !pure(func, &func.insts[v as usize]) && !cx.used_loads.contains(&v))
+    {
+        return None;
+    }
     // A return riding the low word reads no sign extension above it.
     let expr = match expr {
         ShadowExpr::Param {
@@ -605,6 +662,8 @@ struct Cone<'a> {
     plan: &'a [ArgPlacement],
     bind: &'a BTreeMap<ValueId, ValueId>,
     nodes: usize,
+    load_block: Option<BlockId>,
+    used_loads: BTreeSet<ValueId>,
 }
 
 impl Cone<'_> {
@@ -618,6 +677,10 @@ impl Cone<'_> {
         }
         let inst = self.func.insts.get(v as usize)?;
         Some(match inst {
+            Inst::Copy {
+                value,
+                is_fp: false,
+            } => return self.expr(*value),
             Inst::ParamRef { kind, .. } if int_kind(*kind) => {
                 match incoming_reg(self.plan, inst)? {
                     (false, reg) => ShadowExpr::Param { reg, kind: *kind },
@@ -625,6 +688,33 @@ impl Cone<'_> {
                 }
             }
             Inst::Imm(k) => ShadowExpr::Imm(*k),
+            Inst::ImmData(offset) => ShadowExpr::ImmData {
+                val: v,
+                offset: *offset,
+            },
+            Inst::Load {
+                addr,
+                disp,
+                kind,
+                volatile: false,
+                align: 0,
+                pc_rel,
+            } if int_kind(*kind)
+                && self
+                    .load_block
+                    .is_some_and(|b| self.func.blocks[b as usize].inst_range.contains(&v)) =>
+            {
+                if !self.used_loads.insert(v) {
+                    return None;
+                }
+                ShadowExpr::Load {
+                    addr: Box::new(self.expr(*addr)?),
+                    disp: *disp,
+                    kind: *kind,
+                    pc_rel: *pc_rel,
+                }
+            }
+            Inst::Neg(value) => ShadowExpr::Neg(Box::new(self.expr(*value)?)),
             Inst::Extend { value, kind, .. }
                 if matches!(kind, LoadKind::I8 | LoadKind::I16 | LoadKind::I32) =>
             {
@@ -643,6 +733,31 @@ impl Cone<'_> {
                 lhs: Box::new(self.expr(*lhs)?),
                 rhs: Box::new(self.expr(*rhs)?),
             },
+            Inst::MulAdd {
+                a,
+                b,
+                c,
+                neg_product,
+            } => {
+                let prod = ShadowExpr::Binop {
+                    op: BinOp::Mul,
+                    lhs: Box::new(self.expr(*a)?),
+                    rhs: Box::new(self.expr(*b)?),
+                };
+                if *neg_product {
+                    ShadowExpr::Binop {
+                        op: BinOp::Sub,
+                        lhs: Box::new(self.expr(*c)?),
+                        rhs: Box::new(prod),
+                    }
+                } else {
+                    ShadowExpr::Binop {
+                        op: BinOp::Add,
+                        lhs: Box::new(prod),
+                        rhs: Box::new(self.expr(*c)?),
+                    }
+                }
+            }
             Inst::ShiftOp {
                 op,
                 lhs,
@@ -696,6 +811,7 @@ fn shadow_op(op: BinOp) -> bool {
         op,
         BinOp::Add
             | BinOp::Sub
+            | BinOp::Mul
             | BinOp::And
             | BinOp::Or
             | BinOp::Xor
@@ -709,7 +825,15 @@ fn shadow_op(op: BinOp) -> bool {
 fn simplify(e: ShadowExpr) -> ShadowExpr {
     match e {
         ShadowExpr::Binop { op, lhs, rhs } => {
-            let (lhs, rhs) = (simplify(*lhs), simplify(*rhs));
+            let (mut lhs, mut rhs) = (simplify(*lhs), simplify(*rhs));
+            if matches!(
+                op,
+                BinOp::Add | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
+            ) && matches!(lhs, ShadowExpr::Imm(_))
+                && !matches!(rhs, ShadowExpr::Imm(_))
+            {
+                core::mem::swap(&mut lhs, &mut rhs);
+            }
             match (op, &lhs, &rhs) {
                 (BinOp::Add | BinOp::Or | BinOp::Xor, ShadowExpr::Imm(0), _) => rhs,
                 (
@@ -723,6 +847,7 @@ fn simplify(e: ShadowExpr) -> ShadowExpr {
                     _,
                     ShadowExpr::Imm(0),
                 ) => lhs,
+                (BinOp::Mul, _, ShadowExpr::Imm(1)) => lhs,
                 _ => ShadowExpr::Binop {
                     op,
                     lhs: Box::new(lhs),
@@ -733,6 +858,35 @@ fn simplify(e: ShadowExpr) -> ShadowExpr {
         ShadowExpr::Extend { value, kind } => ShadowExpr::Extend {
             value: Box::new(simplify(*value)),
             kind,
+        },
+        ShadowExpr::Neg(value) => ShadowExpr::Neg(Box::new(simplify(*value))),
+        ShadowExpr::Load {
+            addr,
+            disp,
+            kind,
+            pc_rel,
+        } => match simplify(*addr) {
+            ShadowExpr::Binop {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } if let ShadowExpr::Imm(k) = *rhs
+                && let Ok(k32) = i32::try_from(k)
+                && let Some(total) = disp.checked_add(k32) =>
+            {
+                ShadowExpr::Load {
+                    addr: lhs,
+                    disp: total,
+                    kind,
+                    pc_rel,
+                }
+            }
+            addr => ShadowExpr::Load {
+                addr: Box::new(addr),
+                disp,
+                kind,
+                pc_rel,
+            },
         },
         other => other,
     }

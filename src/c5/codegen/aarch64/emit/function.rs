@@ -310,8 +310,8 @@ pub(crate) fn emit_function(
     // more temporaries than it has.
     let early_exit = if repeat_tests && !is_full_leaf(frame, alloc) {
         super::ssa::early_exit::early_exit(func, &param_plan).filter(|exit| {
-            emit_early_test(&mut CodeBuf::default(), exit, false, frame.fixed_regs).is_some()
-                && emit_early_return(&mut CodeBuf::default(), exit, frame.fixed_regs)
+            emit_early_test(&mut CodeBuf::default(), exit, false, frame.fixed_regs, None).is_some()
+                && emit_early_return(&mut CodeBuf::default(), exit, frame.fixed_regs, None)
         })
     } else {
         None
@@ -501,7 +501,17 @@ impl FunctionEmitter<'_, '_> {
             exit_at,
             self.cx.ssa_line_rows,
         );
-        let emitted = emit_early_return(self.cx.code, exit, self.fcx.frame.fixed_regs);
+        let mut relocs = EarlyRelocs {
+            extern_data_names: self.fcx.extern_data_names,
+            data_fixups: self.cx.data_fixups,
+            user_extern_data_refs: self.cx.user_extern_data_refs,
+        };
+        let emitted = emit_early_return(
+            self.cx.code,
+            exit,
+            self.fcx.frame.fixed_regs,
+            Some(&mut relocs),
+        );
         debug_assert!(emitted, "the return fit its temporaries at planning");
         for &site in &sites.to_exit {
             if !patch_early_branch(self.cx.code, site, exit_at, self.early_far) {
@@ -729,11 +739,17 @@ impl FunctionEmitter<'_, '_> {
                 self.cx.code.len(),
                 self.cx.ssa_line_rows,
             );
+            let mut relocs = EarlyRelocs {
+                extern_data_names: self.fcx.extern_data_names,
+                data_fixups: self.cx.data_fixups,
+                user_extern_data_refs: self.cx.user_extern_data_refs,
+            };
             let sites = emit_early_test(
                 self.cx.code,
                 exit,
                 self.early_far,
                 self.fcx.frame.fixed_regs,
+                Some(&mut relocs),
             );
             debug_assert!(sites.is_some(), "the test fit its temporaries at planning");
             let sites = sites.unwrap_or_default();
@@ -744,7 +760,12 @@ impl FunctionEmitter<'_, '_> {
                     self.cx.code.len(),
                     self.cx.ssa_line_rows,
                 );
-                let emitted = emit_early_return(self.cx.code, exit, self.fcx.frame.fixed_regs);
+                let emitted = emit_early_return(
+                    self.cx.code,
+                    exit,
+                    self.fcx.frame.fixed_regs,
+                    Some(&mut relocs),
+                );
                 debug_assert!(emitted, "the return fit its temporaries at planning");
             }
             let frame_at = self.cx.code.len();

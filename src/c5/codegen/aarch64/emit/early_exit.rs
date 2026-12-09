@@ -38,13 +38,20 @@ fn shifted_operand(
     Some((base, kind, lhs, k as u32))
 }
 
-struct Shadow<'a> {
+pub(super) struct EarlyRelocs<'a> {
+    pub(super) extern_data_names: &'a alloc::collections::BTreeMap<u32, alloc::string::String>,
+    pub(super) data_fixups: &'a mut Vec<DataFixup>,
+    pub(super) user_extern_data_refs: &'a mut Vec<super::UserExternDataRef>,
+}
+
+struct Shadow<'a, 'b> {
     code: &'a mut CodeBuf,
     next: usize,
     fixed: FixedRegs,
+    relocs: Option<&'a mut EarlyRelocs<'b>>,
 }
 
-impl Shadow<'_> {
+impl Shadow<'_, '_> {
     fn temp(&mut self) -> Option<Reg> {
         while let Some(&r) = TEMPS.get(self.next) {
             self.next += 1;
@@ -88,6 +95,50 @@ impl Shadow<'_> {
                 load_imm64(self.code, rd, *k as u64);
                 rd
             }
+            ShadowExpr::ImmData { val, offset } => {
+                let rd = out(self)?;
+                let instr_offset = self.code.len();
+                emit_adrp_add(self.code, rd);
+                if let Some(relocs) = &mut self.relocs {
+                    if let Some(name) = relocs.extern_data_names.get(val) {
+                        relocs.user_extern_data_refs.push(super::UserExternDataRef {
+                            instr_offset,
+                            symbol_name: name.clone(),
+                            direct_pcrel: None,
+                            import_slot: false,
+                        });
+                    } else {
+                        relocs.data_fixups.push(DataFixup {
+                            instr_offset,
+                            data_offset: *offset as u64,
+                            addend: 0,
+                            part: AddrPart::Whole,
+                        });
+                    }
+                }
+                rd
+            }
+            ShadowExpr::Load {
+                addr, disp, kind, ..
+            } => {
+                let op = super::mem::int_load_op(*kind)?;
+                let base = self.reg(addr)?;
+                let rd = self.result_of(base, dst)?;
+                let disp = i64::from(*disp);
+                if let Some(off) = op.offset(disp) {
+                    emit(self.code, super::encode::enc_mem(op, rd.0, base, off));
+                } else {
+                    let t = self.temp()?;
+                    super::mem::emit_mem(self.code, op, rd.0, base, disp, t);
+                }
+                rd
+            }
+            ShadowExpr::Neg(value) => {
+                let rn = self.reg(value)?;
+                let rd = self.result_of(rn, dst)?;
+                emit(self.code, super::encode::enc_neg(rd, rn));
+                rd
+            }
             ShadowExpr::Extend { value, kind } => {
                 let rn = self.reg(value)?;
                 let rd = self.result_of(rn, dst)?;
@@ -95,7 +146,8 @@ impl Shadow<'_> {
                 rd
             }
             ShadowExpr::Binop { op, lhs, rhs } => {
-                let commutes = matches!(op, BinOp::Add | BinOp::And | BinOp::Or | BinOp::Xor);
+                let commutes = matches!(op, BinOp::Add | BinOp::And | BinOp::Or | BinOp::Xor)
+                    && !(lhs.has_load() && rhs.has_load());
                 let (lhs, rhs) = match (shifted_operand(*op, lhs), shifted_operand(*op, rhs)) {
                     (Some(_), None) if commutes => (rhs, lhs),
                     _ => (lhs, rhs),
@@ -269,33 +321,56 @@ pub(super) fn emit_early_test(
     exit: &EarlyExit,
     far: bool,
     fixed: FixedRegs,
+    mut relocs: Option<&mut EarlyRelocs<'_>>,
 ) -> Option<EarlySites> {
     let start = code.len();
+    let marks = relocs
+        .as_ref()
+        .map(|r| (r.data_fixups.len(), r.user_extern_data_refs.len()));
     let sites = Shadow {
         code,
         next: 0,
         fixed,
+        relocs: relocs.as_deref_mut(),
     }
     .tests(exit, far);
     if sites.is_none() {
         code.truncate(start);
+        if let (Some(r), Some((df, ud))) = (relocs, marks) {
+            r.data_fixups.truncate(df);
+            r.user_extern_data_refs.truncate(ud);
+        }
     }
     sites
 }
 
 /// The early return of `exit`: the returned value into x0 or d0, then `ret`.
 /// `false`, with nothing emitted, where it needs more temporaries than it has.
-pub(super) fn emit_early_return(code: &mut CodeBuf, exit: &EarlyExit, fixed: FixedRegs) -> bool {
+pub(super) fn emit_early_return(
+    code: &mut CodeBuf,
+    exit: &EarlyExit,
+    fixed: FixedRegs,
+    mut relocs: Option<&mut EarlyRelocs<'_>>,
+) -> bool {
     let start = code.len();
-    let mut sh = Shadow {
-        code,
-        next: 0,
-        fixed,
+    let marks = relocs
+        .as_ref()
+        .map(|r| (r.data_fixups.len(), r.user_extern_data_refs.len()));
+    let ok = {
+        let mut sh = Shadow {
+            code,
+            next: 0,
+            fixed,
+            relocs: relocs.as_deref_mut(),
+        };
+        exit.ret.as_ref().is_none_or(|ret| sh.result(ret).is_some())
     };
-    if let Some(ret) = &exit.ret
-        && sh.result(ret).is_none()
-    {
+    if !ok {
         code.truncate(start);
+        if let (Some(r), Some((df, ud))) = (relocs, marks) {
+            r.data_fixups.truncate(df);
+            r.user_extern_data_refs.truncate(ud);
+        }
         return false;
     }
     emit(code, enc_ret(Reg(30)));

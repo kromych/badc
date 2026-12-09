@@ -264,6 +264,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
     let opts = CompileOptions::default()
         .with_target(cli.target)
         .with_stdlib(!cli.front.zig_no_stdlib && cli.front.zig_std.is_none())
+        .with_upstream_std(cli.front.zig_std.is_some())
         .with_test_mode(cli.front.zig_test)
         .with_test_filter(cli.front.zig_test_filter.clone())
         .with_build_mode(parse_build_mode(cli));

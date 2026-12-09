@@ -39,6 +39,9 @@ pub use types::FileId;
 pub struct CompileOptions {
     pub target: Target,
     pub include_stdlib: bool,
+    /// The graph's `std` is Zig's own library, whose `builtin` module has
+    /// the form Zig's compiler generates.
+    pub upstream_std: bool,
     pub test_mode: bool,
     pub test_filter: Option<String>,
     pub build_mode: BuildMode,
@@ -50,6 +53,7 @@ impl Default for CompileOptions {
         Self {
             target: Target::host(),
             include_stdlib: true,
+            upstream_std: false,
             test_mode: false,
             test_filter: None,
             build_mode: BuildMode::Debug,
@@ -66,6 +70,11 @@ impl CompileOptions {
 
     pub fn with_stdlib(mut self, enabled: bool) -> Self {
         self.include_stdlib = enabled;
+        self
+    }
+
+    pub fn with_upstream_std(mut self, enabled: bool) -> Self {
+        self.upstream_std = enabled;
         self
     }
 
@@ -155,7 +164,11 @@ pub fn added_module(
 ) -> Option<(&'static str, Cow<'static, str>)> {
     match name {
         "builtin" => {
-            let source = stdlib::builtin_source(opts.target, opts.test_mode, opts.build_mode);
+            let source = if opts.upstream_std {
+                stdlib::upstream_builtin_source(opts.target, opts.test_mode, opts.build_mode)
+            } else {
+                stdlib::builtin_source(opts.target, opts.test_mode, opts.build_mode)
+            };
             Some(("<builtin>", Cow::Owned(source)))
         }
         "std" if opts.include_stdlib => Some(("<std>", Cow::Borrowed(stdlib::BUNDLED_STD_SOURCE))),

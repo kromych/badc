@@ -100,6 +100,61 @@ pub const zig_backend: CompilerBackend = .other;
     )
 }
 
+/// The `builtin` module in the form Zig's compiler generates, over Zig's
+/// own `std`: the target's baseline CPU, default OS version range, and
+/// standard dynamic linker come from `std.Target`.
+pub fn upstream_builtin_source(target: Target, test_mode: bool, mode: BuildMode) -> String {
+    let (arch, os, abi, ofmt) = match target {
+        Target::MacOSAarch64 => ("aarch64", "macos", "none", "macho"),
+        Target::LinuxX64 => ("x86_64", "linux", "gnu", "elf"),
+        Target::LinuxAarch64 => ("aarch64", "linux", "gnu", "elf"),
+        Target::WindowsX64 => ("x86_64", "windows", "msvc", "coff"),
+        Target::WindowsAarch64 => ("aarch64", "windows", "msvc", "coff"),
+    };
+    let mode_name = mode.as_enum_name();
+    let test_fns = if test_mode {
+        "pub var test_functions: []const std.lang.TestFn = &.{};\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"const std = @import("std");
+pub const zig_version = std.SemanticVersion.parse(zig_version_string) catch unreachable;
+pub const zig_version_string = "0.17.1";
+pub const zig_backend = std.lang.CompilerBackend.other;
+pub const output_mode: std.lang.OutputMode = .Exe;
+pub const link_mode: std.lang.LinkMode = .dynamic;
+pub const unwind_tables: std.lang.UnwindTables = .async;
+pub const is_test = {test_mode};
+pub const single_threaded = false;
+pub const abi: std.Target.Abi = .{abi};
+pub const cpu: std.Target.Cpu = .baseline(.{arch}, os);
+pub const os: std.Target.Os = std.Target.Os.Tag.defaultVersionRange(.{os}, .{arch}, .{abi});
+pub const target: std.Target = .{{
+    .cpu = cpu,
+    .os = os,
+    .abi = abi,
+    .ofmt = object_format,
+    .dynamic_linker = .standard(cpu, os.tag, abi),
+}};
+pub const object_format: std.Target.ObjectFormat = .{ofmt};
+pub const mode = optimize;
+pub const optimize: std.lang.Optimize = .{mode_name};
+pub const link_libc = true;
+pub const link_libcpp = false;
+pub const have_error_return_tracing = false;
+pub const valgrind_support = false;
+pub const sanitize_thread = false;
+pub const fuzz = false;
+pub const position_independent_code = true;
+pub const position_independent_executable = true;
+pub const strip_debug_info = false;
+pub const code_model: std.lang.CodeModel = .default;
+pub const omit_frame_pointer = false;
+{test_fns}"#
+    )
+}
+
 /// Bundled pure-Zig `std` library loaded on demand for `@import("std")`.
 pub const BUNDLED_STD_SOURCE: &str = r#"
 const _builtin = @import("builtin");
@@ -2997,6 +3052,8 @@ mod tests {
             for mode in [BuildMode::Debug, BuildMode::ReleaseFast] {
                 for test_mode in [false, true] {
                     parse(&builtin_source(target, test_mode, mode)).expect("builtin");
+                    parse(&upstream_builtin_source(target, test_mode, mode))
+                        .expect("upstream builtin");
                 }
             }
         }

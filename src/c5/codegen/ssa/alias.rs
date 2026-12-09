@@ -1287,6 +1287,17 @@ impl<'o> Alias<'o> {
         }
     }
 
+    /// The `width` bytes starting at frame slot `off` + `disp`, read in `block`.
+    pub(crate) fn slot_slice(&self, off: i64, disp: i64, width: u64, block: BlockId) -> Access {
+        Access {
+            form: Form::term(Term::Slot(off)).offset(disp),
+            width,
+            block,
+            base_addr: None,
+            is_write: false,
+        }
+    }
+
     /// `base + index * scale`, the index read as `index_ext` says.
     fn indexed(
         &self,

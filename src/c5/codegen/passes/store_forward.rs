@@ -67,7 +67,7 @@
 //! nor seeds on either discipline.
 
 use super::value_range;
-use crate::c5::codegen::ssa::alias::{Access, Alias, Term};
+use crate::c5::codegen::ssa::alias::{Access, Alias, CallSummaries, Effect, Term};
 use crate::c5::codegen::ssa::mem2reg::{Preds, address_free_slots};
 use crate::c5::ir::CallOperands;
 use crate::c5::ir::{
@@ -138,7 +138,7 @@ const MAX_FORWARD_DISTANCE: u32 = 16;
 /// Distance between two instruction indices in emitted instructions:
 /// the bound above is about the live range the forward extends, and
 /// neither a lifetime marker nor a pure value nothing reads adds any. The
-/// count runs along the extended block [`run_one`] walks, as `preds` gives
+/// count runs along the extended block [`run_one_with`] walks, as `preds` gives
 /// it: a block one earlier predecessor alone reaches continues that
 /// block's count, whatever lies between the two in the instruction arena
 /// (a spliced body is appended to it). Returns a closure over a position
@@ -351,6 +351,20 @@ impl PtrTable {
         self.by_addr.clear();
         self.by_form.clear();
         self.formless.clear();
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&Entry) -> bool) {
+        let mut gone: Vec<Place> = Vec::new();
+        for (&a, held) in &self.by_addr {
+            for (&(d, w), (e, _)) in held {
+                if !keep(e) {
+                    gone.push((a, d, w));
+                }
+            }
+        }
+        for p in gone {
+            self.remove(p);
+        }
     }
 }
 
@@ -618,14 +632,23 @@ impl Heirs {
     }
 }
 
-pub(crate) fn run(funcs: &mut [FunctionSsa], objects: &[(i64, i64)]) {
+pub(crate) fn run_with_summaries(
+    funcs: &mut [FunctionSsa],
+    objects: &[(i64, i64)],
+    summaries: &CallSummaries,
+) {
     // A `__try` region's stores are the handler's to read.
     for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
-        run_one(func, objects);
+        run_one_with(func, objects, summaries);
     }
 }
 
+#[cfg(test)]
 fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
+    run_one_with(func, objects, &CallSummaries::empty());
+}
+
+fn run_one_with(func: &mut FunctionSsa, objects: &[(i64, i64)], summaries: &CallSummaries) {
     let n = func.insts.len();
     if n == 0 {
         return;
@@ -638,7 +661,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
     let mut any = false;
     let slots = forwardable_slots(func);
     let exposed = exposed_slots(func, &slots);
-    let mut alias = Alias::new(func, objects);
+    let mut alias = Alias::with_summaries(func, objects, summaries);
     // Per instruction, its access once asked for: an entry's source is
     // never rewritten after it seeds the entry.
     let mut accesses: Vec<Option<Option<Access>>> = alloc::vec![None; n];
@@ -678,7 +701,8 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
         let range = func.blocks[b].inst_range.clone();
         let (mut table, mut indexed, mut slot_table, mut copies, mut seg_table) =
             heirs.start(&mut exits, &preds, b);
-        for idx in range {
+        let mut blk_last_use: Option<hashbrown::HashMap<ValueId, ValueId>> = None;
+        for idx in range.clone() {
             let i = idx as usize;
             if i >= func.insts.len() {
                 break;
@@ -1025,14 +1049,18 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 }
                 // A pure asm touches no memory, so every entry survives it.
                 Inst::InlineAsm { asm, .. } if asm.is_pure_value() => {}
-                // A call cannot write a forwardable slot either, but
-                // forwarding across one would hold the value in a
-                // register (or a spill slot) over the call, which costs
-                // more than the frame reload it removes. Every table
-                // clears.
-                Inst::Call { .. }
-                | Inst::CallIndirect { .. }
-                | Inst::CallExt { .. }
+                Inst::Call { .. } | Inst::CallExt { .. } => {
+                    let tables = (&mut table, &mut indexed, &mut slot_table, &mut seg_table);
+                    keep_across_call(
+                        func,
+                        &mut alias,
+                        (idx, b),
+                        &mut blk_last_use,
+                        &exposed,
+                        tables,
+                    );
+                }
+                Inst::CallIndirect { .. }
                 | Inst::Intrinsic { .. }
                 | Inst::Simd { .. }
                 | Inst::InlineAsm { .. } => {
@@ -1252,6 +1280,94 @@ where
         });
     }
     direct
+}
+
+/// Drops the entries call `idx` in block `b` may disturb. A call with a
+/// bounded write summary keeps the constant and already-live-across-call
+/// entries whose bytes it cannot write; the others go, so forwarding does not
+/// pin a new value in a callee-saved register across the call. `last_use`
+/// holds, once built, each value's last reader in `b`.
+fn keep_across_call(
+    func: &FunctionSsa,
+    alias: &mut Alias<'_>,
+    (idx, b): (ValueId, usize),
+    last_use: &mut Option<hashbrown::HashMap<ValueId, ValueId>>,
+    exposed: &BTreeSet<i64>,
+    (table, indexed, slot_table, seg_table): (
+        &mut PtrTable,
+        &mut Vec<IndexedEntry>,
+        &mut Vec<SlotEntry>,
+        &mut Vec<SegEntry>,
+    ),
+) {
+    let eff = alias.effect(func, idx, b as BlockId);
+    match eff {
+        Effect::None | Effect::Call(..) => {
+            let last_use = last_use.get_or_insert_with(|| {
+                let mut map = hashbrown::HashMap::new();
+                for u in func.blocks[b].inst_range.clone() {
+                    if let Some(inst) = func.insts.get(u as usize) {
+                        inst.for_each_operand(|op| {
+                            map.insert(op, u);
+                        });
+                    }
+                }
+                func.blocks[b].terminator.for_each_operand(|op| {
+                    map.insert(op, ValueId::MAX);
+                });
+                map
+            });
+            let free_across = |v: ValueId| {
+                matches!(func.insts.get(v as usize), Some(Inst::Imm(_)))
+                    || last_use.get(&v).copied().unwrap_or(0) > idx
+            };
+            if matches!(eff, Effect::None) {
+                table.retain(|e| free_across(e.value));
+                indexed.retain(|e| free_across(e.value));
+                slot_table.retain(|e| free_across(e.value));
+                seg_table.retain(|e| free_across(e.value));
+            } else {
+                table.retain(|e| {
+                    free_across(e.value)
+                        && alias.effect_disjoint(
+                            func,
+                            &alias.slice(
+                                func,
+                                e.addr,
+                                i64::from(e.disp),
+                                u64::from(e.width),
+                                b as BlockId,
+                                false,
+                            ),
+                            &eff,
+                        )
+                });
+                indexed.clear();
+                seg_table.clear();
+                slot_table.retain(|e| {
+                    if !free_across(e.value) {
+                        return false;
+                    }
+                    if !exposed.contains(&e.off) {
+                        return true;
+                    }
+                    let acc = alias.slot_slice(
+                        e.off,
+                        i64::from(e.disp),
+                        u64::from(e.width),
+                        b as BlockId,
+                    );
+                    alias.effect_disjoint(func, &acc, &eff)
+                });
+            }
+        }
+        Effect::Write(_) | Effect::Unknown => {
+            table.clear();
+            indexed.clear();
+            slot_table.clear();
+            seg_table.clear();
+        }
+    }
 }
 
 /// A copy at `i` whose source bytes one store wrote whole -- through the
@@ -1769,7 +1885,7 @@ fn stored_const(
 /// member the function just assigned decides its branch and the
 /// unreachable call goes away with the block.
 ///
-/// The aliasing and volatile discipline is the one [`run`] documents.
+/// The aliasing and volatile discipline is the one the module documents.
 /// Two differences follow from the value being a constant rather than a
 /// register: there is no live-range bound, since an immediate
 /// rematerializes wherever it is read; and the availability carries

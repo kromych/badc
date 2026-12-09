@@ -47,12 +47,9 @@ Disassembly of section .text:
                	movl	$0x15, %eax
                	addq	$0x18, %rsp
                	retq
-               	movsbq	0x8(%rsp), %rax
-               	subl	$0x61, %eax
-               	addl	$0x3, %eax
-               	movl	%eax, %edx
                	leaq	<rip>, %rdi
                	leaq	0x8(%rsp), %rsi
+               	movl	$0x3, %edx
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax

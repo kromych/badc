@@ -83,9 +83,6 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	addq	$0x208, %rsp            # imm = 0x208
                	retq
-               	movsbq	0x9c(%rsp), %rax
-               	cmpl	$0x35, %eax
-               	setne	%al
-               	movzbq	%al, %rax
+               	xorl	%eax, %eax
                	addq	$0x208, %rsp            # imm = 0x208
                	retq

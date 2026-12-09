@@ -794,7 +794,8 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::store_forward::run",
         when: always,
         run: |cx, funcs| {
-            passes::store_forward::run(funcs, cx.objects);
+            let summaries = super::alias::CallSummaries::compute(funcs, cx.program, cx.objects);
+            passes::store_forward::run_with_summaries(funcs, cx.objects, &summaries);
             for f in funcs.iter_mut() {
                 passes::store_forward::drop_overwritten_stores(f, false);
             }

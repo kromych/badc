@@ -291,8 +291,8 @@ Disassembly of section .text:
                	addq	$0x40, %rsp
                	addq	$0x28, %rsp
                	retq
-               	movq	0x50(%rsp), %rsi
-               	movq	0x58(%rsp), %rdx
+               	movl	$0x28, %esi
+               	movq	$-0x2, %rdx
                	xorl	%edi, %edi
                	movl	$0x4, %ecx
                	callq	<addr>

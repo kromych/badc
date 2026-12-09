@@ -299,8 +299,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x2, [x29, #-0x20]
-               	ldur	x3, [x29, #-0x18]
+               	mov	x2, #0x28               // =40
+               	mov	x3, #-0x2               // =-2
                	mov	x0, #0x0                // =0
                	mov	x4, #0x4                // =4
                	bl	<addr>

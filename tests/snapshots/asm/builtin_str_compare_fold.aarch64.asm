@@ -41,13 +41,10 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldurb	w0, [x29, #-0x8]
-               	sub	x0, x0, #0x61
-               	add	x0, x0, #0x3
-               	mov	w2, w0
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	sub	x1, x29, #0x8
+               	mov	x2, #0x3                // =3
                	bl	<addr>
                	sxtw	x0, w0
                	cbz	x0, <addr>

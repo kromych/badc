@@ -12940,3 +12940,80 @@ int pure_hoisted_loop(int n) {
         "pure mrs should hoist cleanly once: {loop_words:08x?}"
     );
 }
+
+#[test]
+fn x64_call_write_summaries_hoist_disjoint_loop_loads_and_keep_clobbered() {
+    const SRC: &str = "
+struct State { long a; long b; };
+__attribute__((noinline))
+static void bump_a(struct State *s, long v) {
+    s->a += v;
+}
+__attribute__((noinline))
+static void bump_b(struct State *s, long v) {
+    s->b += v;
+}
+__attribute__((noinline))
+static long read_only(const struct State *s) {
+    return s->a + s->b;
+}
+long hoist_disjoint(struct State *s) {
+    long acc = 0;
+    for (long i = 0; i < s->b; i++) {
+        bump_a(s, i);
+        acc += i;
+    }
+    return acc;
+}
+long keep_clobbered(struct State *s) {
+    long acc = 0;
+    for (long i = 0; i < s->b; i++) {
+        bump_b(s, 1);
+        acc += i;
+    }
+    return acc;
+}
+long forward_const_across_ro(struct State *s) {
+    s->a = 12345;
+    long r = read_only(s);
+    return r + s->a;
+}
+";
+    let is_mem_load =
+        |i: &X64Insn| matches!(i.op, 0x8B | 0x63) && i.modrm.is_some_and(|m| m >> 6 != 3);
+    let dis = x64(SRC, "hoist_disjoint");
+    let clob = x64(SRC, "keep_clobbered");
+    let dis_call = dis
+        .iter()
+        .position(|i| i.op == 0xE8)
+        .expect("call in hoist_disjoint");
+    let clob_call = clob
+        .iter()
+        .position(|i| i.op == 0xE8)
+        .expect("call in keep_clobbered");
+    let dis_loads_after = dis[dis_call + 1..]
+        .iter()
+        .filter(|i| is_mem_load(i))
+        .count();
+    let clob_loads_after = clob[clob_call + 1..]
+        .iter()
+        .filter(|i| is_mem_load(i))
+        .count();
+    assert!(
+        dis_loads_after < clob_loads_after,
+        "disjoint s->b should hoist before call (after={dis_loads_after} vs clobbered={clob_loads_after})"
+    );
+    let fwd = x64(SRC, "forward_const_across_ro");
+    let fwd_call = fwd
+        .iter()
+        .position(|i| i.op == 0xE8)
+        .expect("call in forward_const_across_ro");
+    let fwd_loads_after = fwd[fwd_call + 1..]
+        .iter()
+        .filter(|i| is_mem_load(i))
+        .count();
+    assert_eq!(
+        fwd_loads_after, 0,
+        "constant store to s->a should forward across read_only call: {fwd:?}"
+    );
+}

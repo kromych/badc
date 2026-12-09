@@ -77,9 +77,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x200
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldrb	w0, [sp, #0x9c]
-               	cmp	w0, #0x35
-               	cset	x0, ne
+               	mov	x0, #0x0                // =0
                	add	sp, sp, #0x200
                	ldp	x29, x30, [sp], #0x10
                	ret

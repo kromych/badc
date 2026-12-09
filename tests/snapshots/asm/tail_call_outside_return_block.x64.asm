@@ -26,14 +26,12 @@ Disassembly of section .text:
                	int3
 
 <make>:
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	cmpl	$0x3e8, %r8d            # imm = 0x3E8
                	jle	<addr>
                	decl	%r8d
                	jmp	<addr>
-               	nop
+               	nopl	(%rax,%rax)
                	cmpl	$0x40001, %edi          # imm = 0x40001
                	jne	<addr>
                	cmpl	$0x2, %esi

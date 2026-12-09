@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <stir>:
-               	movl	<rip>, %eax # <addr>
-               	xorl	$0x1, %eax
-               	movl	%eax, <rip> # <addr>
+               	xorl	$0x1, <rip> # <addr>
                	retq
 
 <main>:

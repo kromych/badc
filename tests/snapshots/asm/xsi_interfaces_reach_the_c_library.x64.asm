@@ -30,9 +30,7 @@ Disassembly of section .text:
                	pushq	%rbx
                	movq	%rdx, 0x18(%rsp)
                	movq	%rcx, %rbx
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movslq	(%rbx), %rax
                	testl	%eax, %eax
                	jle	<addr>

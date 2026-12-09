@@ -32,9 +32,7 @@ Disassembly of section .text:
                	movq	%rcx, %rdx
                	testl	%eax, %eax
                	je	<addr>
-               	movl	<rip>, %edx # <addr>
-               	incl	%edx
-               	movl	%edx, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	<rip>, %edx # <addr>
                	cmpl	$0x2, %eax
                	jb	<addr>
@@ -42,10 +40,10 @@ Disassembly of section .text:
                	testb	$0x1, %al
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	nopl	(%rax)
                	cmpl	%esi, %eax
                	jne	<addr>
                	movq	%rcx, %rax
+               	nopl	(%rax)
                	jmp	<addr>
                	movl	$0x1, %eax
                	jmp	<addr>

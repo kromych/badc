@@ -28,9 +28,7 @@ Disassembly of section .text:
 <die>:
                	pushq	%rax
                	movq	%rdi, %rsi
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	ud2

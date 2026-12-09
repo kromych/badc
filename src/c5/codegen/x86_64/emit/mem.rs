@@ -1237,13 +1237,8 @@ pub(super) fn emit_abs_indexed(
     if width == 0 || u32::from(scale) != width {
         return fail("indexed access: absolute base on a non-integer or rescaled access");
     }
-    let target = match abs_base_data(func, base) {
-        Some(d) => match (extern_data_names.get(&d), &func.insts[d as usize]) {
-            (Some(name), _) => super::AbsAddrTarget::Extern(name.clone()),
-            (None, Inst::ImmData(off)) => super::AbsAddrTarget::Data(*off as u64),
-            (None, _) => unreachable!(),
-        },
-        None => return fail("indexed access: absolute base not a data address"),
+    let Some(target) = abs_base_target(func, base, extern_data_names) else {
+        return fail("indexed access: absolute base not a data address");
     };
     let Some(ri) = materialize_int(code, place_of(alloc, index), S0, frame) else {
         return fail("indexed access: index not int reg / spill");
@@ -1297,6 +1292,52 @@ pub(super) fn emit_abs_indexed(
     Ok(())
 }
 
+/// Target symbol or data offset of an `abs_base` value.
+pub(super) fn abs_base_target(
+    func: &FunctionSsa,
+    base: u32,
+    extern_data_names: &alloc::collections::BTreeMap<u32, alloc::string::String>,
+) -> Option<super::AbsAddrTarget> {
+    let d = abs_base_data(func, base)?;
+    match (extern_data_names.get(&d), &func.insts[d as usize]) {
+        (Some(name), _) => Some(super::AbsAddrTarget::Extern(name.clone())),
+        (None, Inst::ImmData(off)) => Some(super::AbsAddrTarget::Data(*off as u64)),
+        (None, _) => None,
+    }
+}
+
+/// Record the PC-relative fixup or external relocation for a `disp32(%rip)`
+/// field at `field`, adjusting for any trailing immediate bytes emitted after
+/// the displacement.
+pub(super) fn record_pc_rel_fixup(
+    code: &mut CodeBuf,
+    data_fixups: &mut Vec<DataFixup>,
+    abs_addr_refs: &mut Vec<super::AbsAddrRef>,
+    field: usize,
+    d: u32,
+    total_disp: i32,
+    fcx: &FnCtx,
+) {
+    let trailing = (code.len() - field - 4) as i64;
+    if let Some(name) = fcx.extern_data_names.get(&d) {
+        abs_addr_refs.push(super::AbsAddrRef {
+            field_offset: field,
+            target: super::AbsAddrTarget::Extern(name.clone()),
+            addend: i64::from(total_disp) - 4 - trailing,
+            pc_rel: true,
+        });
+        code.name_last(|| t::Operand::Name(name.clone()));
+    } else if let Some(Inst::ImmData(off)) = fcx.func.insts.get(d as usize) {
+        data_fixups.push(DataFixup {
+            instr_offset: field,
+            data_offset: *off as u64,
+            addend: i64::from(total_disp) - trailing,
+            part: AddrPart::Disp32,
+        });
+        code.name_last(|| t::Operand::Data(*off + i64::from(total_disp)));
+    }
+}
+
 /// Lower an access marked `pc_rel`: `disp32(%rip)` names the object of its
 /// `ImmData` (with optional segment override for `SegLoad`/`SegStore`),
 /// recorded as an [`AddrPart::Disp32`] data fixup or a PC-relative external
@@ -1312,11 +1353,7 @@ pub(super) fn emit_pc_rel(
     fcx: &FnCtx,
 ) -> Emit {
     let FnCtx {
-        func,
-        alloc,
-        frame,
-        extern_data_names,
-        ..
+        func, alloc, frame, ..
     } = *fcx;
     let (addr, disp, seg) = match inst {
         Inst::Load { addr, disp, .. } | Inst::Store { addr, disp, .. } => {
@@ -1330,29 +1367,11 @@ pub(super) fn emit_pc_rel(
     else {
         return fail("pc_rel access: address not a data address");
     };
-    let Some(Inst::ImmData(off)) = func.insts.get(d as usize) else {
+    if !matches!(func.insts.get(d as usize), Some(Inst::ImmData(_))) {
         return fail("pc_rel access: address not a data address");
-    };
-    let ext_name = extern_data_names.get(&d);
+    }
     let mut record = |code: &mut CodeBuf, field: usize| {
-        let trailing = (code.len() - field - 4) as i64;
-        if let Some(name) = ext_name {
-            abs_addr_refs.push(super::AbsAddrRef {
-                field_offset: field,
-                target: super::AbsAddrTarget::Extern(name.clone()),
-                addend: i64::from(total_disp) - 4 - trailing,
-                pc_rel: true,
-            });
-            code.name_last(|| t::Operand::Name(name.clone()));
-        } else {
-            data_fixups.push(DataFixup {
-                instr_offset: field,
-                data_offset: *off as u64,
-                addend: i64::from(total_disp) - trailing,
-                part: AddrPart::Disp32,
-            });
-            code.name_last(|| t::Operand::Data(*off + i64::from(total_disp)));
-        }
+        record_pc_rel_fixup(code, data_fixups, abs_addr_refs, field, d, total_disp, fcx);
     };
     let push_seg = |code: &mut CodeBuf| {
         if let Some(p) = seg_prefix(seg) {

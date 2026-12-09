@@ -73,21 +73,18 @@ Disassembly of section .text:
                	xchgl	%eax, (%rsi)
                	testl	%eax, %eax
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	incq	%rax
-               	movq	%rax, <rip> # <addr>
+               	addq	$0x1, <rip> # <addr>
                	xorl	%eax, %eax
                	movl	%eax, (%rsi)
                	movq	%rdx, %rax
                	xchgb	%al, (%rdi)
                	testb	$-0x1, %al
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	incq	%rax
-               	movq	%rax, <rip> # <addr>
+               	addq	$0x1, <rip> # <addr>
                	xorl	%eax, %eax
                	movb	%al, (%rdi)
                	incl	%r10d
+               	nopl	(%rax,%rax)
                	cmpl	$0x2710, %r10d          # imm = 0x2710
                	jl	<addr>
                	xorl	%eax, %eax

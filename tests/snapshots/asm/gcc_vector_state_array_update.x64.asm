@@ -682,9 +682,7 @@ Disassembly of section .text:
                	andl	$0xff, %ecx
                	movq	%rax, %rdx
                	shlq	$0x4, %rdx
-               	movzbq	(%rdi,%rdx), %rsi
-               	xorl	%ecx, %esi
-               	movb	%sil, (%rdi,%rdx)
+               	xorb	%cl, (%rdi,%rdx)
                	leaq	-0x1(%rax), %rcx
                	shlq	$0x4, %rcx
                	addq	%rdi, %rcx

@@ -45,9 +45,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%rcx, %rsp
                	movl	$0x5, (%rcx)
-               	movl	<rip>, %ecx # <addr>
-               	incl	%ecx
-               	movl	%ecx, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	$0x5, <rip> # <addr>
                	movq	%rax, %rsp
                	movl	$0x7, %eax
@@ -72,9 +70,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movl	$0x1, <rip> # <addr>
                	movl	$0x2, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	$0x1, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x2, %eax
@@ -97,13 +93,9 @@ Disassembly of section .text:
                	retq
                	xorl	%eax, %eax
                	movl	%eax, <rip> # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	incl	%ecx
-               	movl	%ecx, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	$0x4, <rip> # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	incl	%ecx
-               	movl	%ecx, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	%eax, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
                	cmpl	$0x2, %ecx

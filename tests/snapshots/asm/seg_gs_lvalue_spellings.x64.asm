@@ -34,9 +34,7 @@ Disassembly of section .text:
                	retq
 
 <rmw_direct>:
-               	movl	%gs:<rip>, %eax
-               	addl	%edi, %eax
-               	movl	%eax, %gs:<rip>
+               	addl	%edi, %gs:<rip>
                	retq
 
 <rd_dot>:

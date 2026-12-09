@@ -70,12 +70,8 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x68, %rsp
-               	movzbq	<rip>, %rax # <addr>
-               	andl	$-0x2, %eax
-               	movb	%al, <rip> # <addr>
-               	movzbq	<rip>, %rax # <addr>
-               	andl	$-0x2, %eax
-               	movb	%al, <rip> # <addr>
+               	andb	$-0x2, <rip> # <addr>
+               	andb	$-0x2, <rip> # <addr>
                	movl	<rip>, %edi # <addr>
                	callq	<addr>
                	movzbq	<rip>, %rax # <addr>

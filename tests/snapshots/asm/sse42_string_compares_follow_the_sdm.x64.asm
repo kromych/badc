@@ -1968,9 +1968,7 @@ Disassembly of section .text:
                	movl	0x1c(%rsi), %ecx
                	cmpl	%ecx, %eax
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	orl	%edi, %eax
-               	movl	%eax, <rip> # <addr>
+               	orl	%edi, <rip> # <addr>
                	addq	$0x48, %rsp
                	retq
 

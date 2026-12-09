@@ -260,6 +260,26 @@ pub(crate) fn emit_mi_disp32(
     )
 }
 
+/// `op mem, reg`: [`emit_mr`] with no base register; returns the offset of
+/// the displacement field.
+pub(crate) fn emit_mr_disp32(
+    code: &mut CodeBuf,
+    mnem: Mnem,
+    width: u8,
+    mem: Disp32Mem,
+    reg: Reg,
+) -> usize {
+    super::table::encode_into_disp32(
+        code,
+        mnem,
+        Some(width),
+        &[
+            mem.opnd(width),
+            super::table::Opnd::Reg { num: reg.0, width },
+        ],
+    )
+}
+
 /// `movss` (`F3`) or `movsd` (`F2`) between `xmm` and `disp32(%rip)`:
 /// `0F 10` loads, `0F 11` stores; with `vex`, `vmovss` / `vmovsd`. Returns
 /// the offset of the displacement.
@@ -609,6 +629,29 @@ pub(crate) fn emit_mi_sib(
         mnem,
         Some(width),
         &[mem, super::table::Opnd::Imm(imm as i64)],
+    );
+}
+
+/// `op [base + index * scale], reg`: [`emit_mr`] over an indexed operand.
+pub(crate) fn emit_mr_sib(
+    code: &mut CodeBuf,
+    mnem: Mnem,
+    width: u8,
+    (base, index, scale, disp): (Reg, Reg, u8, i32),
+    reg: Reg,
+) {
+    let mem = super::table::Opnd::Mem {
+        base: base.0,
+        index: Some(index.0),
+        scale,
+        disp,
+        width,
+    };
+    super::table::encode_into(
+        code,
+        mnem,
+        Some(width),
+        &[mem, super::table::Opnd::Reg { num: reg.0, width }],
     );
 }
 

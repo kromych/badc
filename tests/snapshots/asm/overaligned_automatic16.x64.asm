@@ -54,9 +54,7 @@ Disassembly of section .text:
                	orq	%rsi, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	orl	$0x1, %eax
-               	movl	%eax, <rip> # <addr>
+               	orl	$0x1, <rip> # <addr>
                	movq	(%rsp), %rax
                	cmpq	%rdi, %rax
                	jne	<addr>
@@ -71,9 +69,7 @@ Disassembly of section .text:
                	movq	0x20(%rsp), %rax
                	cmpq	%rcx, %rax
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	orl	$0x2, %eax
-               	movl	%eax, <rip> # <addr>
+               	orl	$0x2, <rip> # <addr>
                	addq	$0x38, %rsp
                	retq
 
@@ -108,9 +104,7 @@ Disassembly of section .text:
                	orq	%rsi, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	orl	$0x4, %eax
-               	movl	%eax, <rip> # <addr>
+               	orl	$0x4, <rip> # <addr>
                	movq	(%rsp), %rax
                	cmpq	%rdi, %rax
                	jne	<addr>
@@ -128,9 +122,7 @@ Disassembly of section .text:
                	movslq	%ecx, %rcx
                	cmpq	%rcx, %rax
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	orl	$0x8, %eax
-               	movl	%eax, <rip> # <addr>
+               	orl	$0x8, <rip> # <addr>
                	addq	$0x48, %rsp
                	retq
 

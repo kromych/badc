@@ -47,9 +47,7 @@ Disassembly of section .text:
                	movq	%rdi, %rbx
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	leaq	<rip>, %rdi # <addr>

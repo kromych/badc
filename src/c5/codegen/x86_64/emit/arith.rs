@@ -2171,14 +2171,25 @@ pub(super) enum MemDest {
 }
 
 /// The bytes a plain store writes or a plain load reads: through a pointer
-/// value, or in a frame slot.
+/// value, in a frame slot, through a SIB-indexed address, or PC-relative.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Location {
     Ptr(super::super::ir::ValueId, i32),
     Slot(i64, i32),
+    Indexed {
+        base: super::super::ir::ValueId,
+        index: super::super::ir::ValueId,
+        scale: u8,
+        disp: i32,
+        abs_base: bool,
+    },
+    PcRel(super::super::ir::ValueId, i32, crate::c5::ir::AsmSeg),
 }
 
-fn stored_at(inst: &Inst) -> Option<(Location, super::super::ir::ValueId, StoreKind)> {
+fn stored_at(
+    func: &FunctionSsa,
+    inst: &Inst,
+) -> Option<(Location, super::super::ir::ValueId, StoreKind)> {
     match *inst {
         Inst::Store {
             addr,
@@ -2189,6 +2200,34 @@ fn stored_at(inst: &Inst) -> Option<(Location, super::super::ir::ValueId, StoreK
             align: 0,
             pc_rel: false,
         } => Some((Location::Ptr(addr, disp), value, kind)),
+        Inst::Store {
+            addr,
+            disp,
+            value,
+            kind,
+            volatile: false,
+            align: 0,
+            pc_rel: true,
+        } => {
+            let (d, total_disp) =
+                super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))?;
+            Some((
+                Location::PcRel(d, total_disp, crate::c5::ir::AsmSeg::None),
+                value,
+                kind,
+            ))
+        }
+        Inst::SegStore {
+            addr,
+            value,
+            kind,
+            seg,
+            volatile: false,
+            pc_rel: true,
+        } => {
+            let (d, total_disp) = super::super::passes::index_fold::pc_rel_data(func, addr, 0)?;
+            Some((Location::PcRel(d, total_disp, seg), value, kind))
+        }
         Inst::StoreLocal {
             off,
             disp,
@@ -2197,11 +2236,31 @@ fn stored_at(inst: &Inst) -> Option<(Location, super::super::ir::ValueId, StoreK
             volatile: false,
             ..
         } => Some((Location::Slot(off, disp), value, kind)),
+        Inst::StoreIndexed {
+            base,
+            index,
+            index_ext: crate::c5::ir::IndexExt::None,
+            scale,
+            disp,
+            value,
+            kind,
+            abs_base,
+        } => Some((
+            Location::Indexed {
+                base,
+                index,
+                scale,
+                disp,
+                abs_base,
+            },
+            value,
+            kind,
+        )),
         _ => None,
     }
 }
 
-fn loaded_at(inst: &Inst) -> Option<(Location, LoadKind)> {
+fn loaded_at(func: &FunctionSsa, inst: &Inst) -> Option<(Location, LoadKind)> {
     match *inst {
         Inst::Load {
             addr,
@@ -2211,12 +2270,55 @@ fn loaded_at(inst: &Inst) -> Option<(Location, LoadKind)> {
             pc_rel: false,
             align: 0,
         } => Some((Location::Ptr(addr, disp), kind)),
+        Inst::Load {
+            addr,
+            disp,
+            kind,
+            volatile: false,
+            pc_rel: true,
+            align: 0,
+        } => {
+            let (d, total_disp) =
+                super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))?;
+            Some((
+                Location::PcRel(d, total_disp, crate::c5::ir::AsmSeg::None),
+                kind,
+            ))
+        }
+        Inst::SegLoad {
+            addr,
+            kind,
+            seg,
+            volatile: false,
+            pc_rel: true,
+        } => {
+            let (d, total_disp) = super::super::passes::index_fold::pc_rel_data(func, addr, 0)?;
+            Some((Location::PcRel(d, total_disp, seg), kind))
+        }
         Inst::LoadLocal {
             off,
             disp,
             kind,
             volatile: false,
         } => Some((Location::Slot(off, disp), kind)),
+        Inst::LoadIndexed {
+            base,
+            index,
+            index_ext: crate::c5::ir::IndexExt::None,
+            scale,
+            disp,
+            kind,
+            abs_base,
+        } => Some((
+            Location::Indexed {
+                base,
+                index,
+                scale,
+                disp,
+                abs_base,
+            },
+            kind,
+        )),
         _ => None,
     }
 }
@@ -2227,11 +2329,12 @@ fn loaded_at(inst: &Inst) -> Option<(Location, LoadKind)> {
 /// operation each read only by the next, nothing emitted between them, and
 /// no flags another instruction set read past the store. The operation may
 /// also be the [`flag_steps`] step the block's branch tests for zero at the
-/// store's width, whose flags the memory form sets alike. The bytes are a
-/// pointer's, held in a register, or a frame slot's.
+/// store's width, whose flags the memory form sets alike.
 pub(super) fn memory_destinations(
     func: &FunctionSsa,
     alloc: &Allocation,
+    frame: Frame,
+    abi: super::Abi,
     steps: &[Option<FlagStep>],
 ) -> Vec<Option<MemDest>> {
     use super::super::ir::ValueId;
@@ -2253,7 +2356,7 @@ pub(super) fn memory_destinations(
         for s in range.clone() {
             let setters_ahead = setters;
             setters += usize::from(sets_flags(s));
-            let Some((at, o, kind)) = stored_at(&func.insts[s as usize]) else {
+            let Some((at, o, kind)) = stored_at(func, &func.insts[s as usize]) else {
                 continue;
             };
             let width: u8 = match kind {
@@ -2266,6 +2369,33 @@ pub(super) fn memory_destinations(
             let addressable = match at {
                 Location::Ptr(addr, _) => in_reg(addr).is_some(),
                 Location::Slot(..) => true,
+                Location::Indexed {
+                    base,
+                    index,
+                    scale,
+                    abs_base: true,
+                    ..
+                } => {
+                    scale == width
+                        && super::mem::abs_base_data(func, base).is_some()
+                        && in_reg(index).is_some()
+                }
+                Location::Indexed {
+                    base,
+                    index,
+                    scale,
+                    disp,
+                    abs_base: false,
+                } => {
+                    scale == width
+                        && in_reg(index).is_some()
+                        && (super::inst::frame_object_base(func, base, frame, abi)
+                            .is_some_and(|(_, fb)| fb.checked_add(disp).is_some())
+                            || in_reg(base).is_some())
+                }
+                Location::PcRel(d, ..) => {
+                    matches!(func.insts.get(d as usize), Some(Inst::ImmData(_)))
+                }
             };
             let tested = matches!(block.terminator,
                 Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } if cond == o)
@@ -2284,7 +2414,7 @@ pub(super) fn memory_destinations(
                 continue;
             }
             let loaded = |l: ValueId| {
-                loaded_at(&func.insts[l as usize])
+                loaded_at(func, &func.insts[l as usize])
                     .is_some_and(|(a, kind)| a == at && kind.bytes() == width)
             };
             // The immediate's low bytes at the store's width, which alone
@@ -2338,7 +2468,7 @@ pub(super) fn memory_destinations(
 
 /// The instruction [`memory_destinations`] marked; `None` for any other.
 pub(super) fn emit_memory_destination(
-    code: &mut CodeBuf,
+    out: &mut Out,
     v: super::super::ir::ValueId,
     marks: &[Option<MemDest>],
     fcx: &FnCtx,
@@ -2352,22 +2482,123 @@ pub(super) fn emit_memory_destination(
             reg,
         } => (mnem, width, imm, reg),
     };
-    let (base, disp) = match stored_at(&fcx.func.insts[v as usize])?.0 {
-        Location::Ptr(addr, disp) => match place_of(fcx.alloc, addr) {
-            Place::IntReg(base) => (Reg(base), disp),
-            _ => return Some(fail("memory destination: address not in a register")),
-        },
-        Location::Slot(off, disp) => {
-            let (base, bytes) = super::mem::local_slot_base_disp(off, fcx.func, fcx.frame, fcx.abi);
-            match i32::try_from(bytes + i64::from(disp)) {
-                Ok(disp) => (base, disp),
-                Err(_) => return Some(fail("memory destination: slot offset past disp32")),
+    let code = &mut *out.cx.code;
+    match stored_at(fcx.func, &fcx.func.insts[v as usize])?.0 {
+        Location::Ptr(addr, disp) => {
+            let Place::IntReg(base) = place_of(fcx.alloc, addr) else {
+                return Some(fail("memory destination: address not in a register"));
+            };
+            match imm {
+                Some(k) => super::encode::emit_mi(code, mnem, width, Reg(base), disp, k),
+                None => super::encode::emit_mr(code, mnem, width, Reg(base), disp, Reg(reg)),
             }
         }
-    };
-    match imm {
-        Some(k) => super::encode::emit_mi(code, mnem, width, base, disp, k),
-        None => super::encode::emit_mr(code, mnem, width, base, disp, Reg(reg)),
+        Location::Slot(off, disp) => {
+            let (base, bytes) = super::mem::local_slot_base_disp(off, fcx.func, fcx.frame, fcx.abi);
+            let Ok(disp) = i32::try_from(bytes + i64::from(disp)) else {
+                return Some(fail("memory destination: slot offset past disp32"));
+            };
+            match imm {
+                Some(k) => super::encode::emit_mi(code, mnem, width, base, disp, k),
+                None => super::encode::emit_mr(code, mnem, width, base, disp, Reg(reg)),
+            }
+        }
+        Location::Indexed {
+            base,
+            index,
+            scale,
+            disp,
+            abs_base: true,
+        } => {
+            let Place::IntReg(ri) = place_of(fcx.alloc, index) else {
+                return Some(fail("memory destination: index not in a register"));
+            };
+            let Some(target) = super::mem::abs_base_target(fcx.func, base, fcx.extern_data_names)
+            else {
+                return Some(fail("memory destination: abs base not a data address"));
+            };
+            let mem = super::encode::Disp32Mem::Index(Reg(ri), scale);
+            let field = match imm {
+                Some(k) => super::encode::emit_mi_disp32(code, mnem, width, mem, k),
+                None => super::encode::emit_mr_disp32(code, mnem, width, mem, Reg(reg)),
+            };
+            out.abs_addr_refs.push(super::AbsAddrRef {
+                field_offset: field,
+                target,
+                addend: i64::from(disp),
+                pc_rel: false,
+            });
+        }
+        Location::Indexed {
+            base,
+            index,
+            scale,
+            disp,
+            abs_base: false,
+        } => {
+            let Place::IntReg(ri) = place_of(fcx.alloc, index) else {
+                return Some(fail("memory destination: index not in a register"));
+            };
+            let (rbase, total_disp) =
+                match super::inst::frame_object_base(fcx.func, base, fcx.frame, fcx.abi) {
+                    Some((fb, fb_disp)) => match fb_disp.checked_add(disp) {
+                        Some(d) => (fb, d),
+                        None => {
+                            return Some(fail("memory destination: frame disp overflow"));
+                        }
+                    },
+                    None => match place_of(fcx.alloc, base) {
+                        Place::IntReg(rb) => (Reg(rb), disp),
+                        _ => return Some(fail("memory destination: base not in a register")),
+                    },
+                };
+            match imm {
+                Some(k) => super::encode::emit_mi_sib(
+                    code,
+                    mnem,
+                    width,
+                    (rbase, Reg(ri), scale, total_disp),
+                    k,
+                ),
+                None => super::encode::emit_mr_sib(
+                    code,
+                    mnem,
+                    width,
+                    (rbase, Reg(ri), scale, total_disp),
+                    Reg(reg),
+                ),
+            }
+        }
+        Location::PcRel(d, total_disp, seg) => {
+            if let Some(p) = super::mem::seg_prefix(seg) {
+                emit_seg(code, p);
+            }
+            let field = match imm {
+                Some(k) => super::encode::emit_mi_disp32(
+                    code,
+                    mnem,
+                    width,
+                    super::encode::Disp32Mem::Rip,
+                    k,
+                ),
+                None => super::encode::emit_mr_disp32(
+                    code,
+                    mnem,
+                    width,
+                    super::encode::Disp32Mem::Rip,
+                    Reg(reg),
+                ),
+            };
+            super::mem::record_pc_rel_fixup(
+                code,
+                out.cx.data_fixups,
+                out.abs_addr_refs,
+                field,
+                d,
+                total_disp,
+                fcx,
+            );
+        }
     }
     Some(Ok(()))
 }

@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <by_key>:
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	(%rdi), %ecx
                	movl	(%rsi), %edx
                	cmpl	%edx, %ecx

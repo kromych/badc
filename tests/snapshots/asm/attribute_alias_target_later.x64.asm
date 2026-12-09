@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <probe_generic>:
-               	movl	<rip>, %eax # <addr>
-               	addl	%edi, %eax
-               	movl	%eax, <rip> # <addr>
+               	addl	%edi, <rip> # <addr>
                	retq
 
 <after_alias>:

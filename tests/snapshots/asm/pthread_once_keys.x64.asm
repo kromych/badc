@@ -57,9 +57,7 @@ Disassembly of section .text:
                	movq	%rdi, %rbx
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
                	movl	(%rbx), %ecx
                	addl	%ecx, %eax
@@ -89,9 +87,7 @@ Disassembly of section .text:
                	pushq	%rax
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	addl	$0x64, %eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x64, <rip> # <addr>
                	leaq	<rip>, %rdi # <addr>
                	popq	%r11
                	jmp	<addr>

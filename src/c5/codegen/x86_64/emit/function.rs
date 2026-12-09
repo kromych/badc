@@ -458,7 +458,7 @@ pub(crate) fn emit_function(
             abs32_addrs,
             endbr_targets,
             param_prebatched: alloc::vec![false; func.insts.len()],
-            mem_dest: memory_destinations(func, alloc, &steps),
+            mem_dest: memory_destinations(func, alloc, fcx.frame, fcx.abi, &steps),
             frame_bases: frame_bases_only(func, alloc),
             flag_steps: steps,
             plan,
@@ -1252,7 +1252,7 @@ impl FnEmit<'_, '_> {
         for s in saves.iter().filter(|s| !s.stored) {
             call_save(self.out.cx.code, self.fcx.frame, s, true);
         }
-        let lowered = emit_memory_destination(self.out.cx.code, v, &self.mem_dest, &self.fcx)
+        let lowered = emit_memory_destination(&mut self.out, v, &self.mem_dest, &self.fcx)
             .or_else(|| emit_flag_step(self.out.cx.code, v, &self.flag_steps, &self.fcx))
             .unwrap_or_else(|| emit_inst(&mut self.out, inst, v, place, &self.fcx));
         lowered.inspect_err(|_| {

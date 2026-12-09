@@ -104,9 +104,7 @@ Disassembly of section .text:
 
 <bump>:
                	movslq	%esi, %rsi
-               	movzbq	(%rdi,%rsi), %rax
-               	incl	%eax
-               	movb	%al, (%rdi,%rsi)
+               	addb	$0x1, (%rdi,%rsi)
                	retq
 
 <across_call>:

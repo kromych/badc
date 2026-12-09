@@ -53,16 +53,11 @@ Disassembly of section .text:
                	jmp	<addr>
                	movq	%rax, %rdx
                	andq	$0x3, %rdx
-               	movl	(%rsi,%rdx,4), %r9d
-               	xorl	%ecx, %r9d
-               	movl	%r9d, (%rsi,%rdx,4)
+               	xorl	%ecx, (%rsi,%rdx,4)
                	jmp	<addr>
                	movq	%rax, %rdx
                	andq	$0x3, %rdx
-               	movl	(%rsi,%rdx,4), %r9d
-               	addl	%ecx, %r9d
-               	movl	%r9d, (%rsi,%rdx,4)
-               	nop
+               	addl	%ecx, (%rsi,%rdx,4)
                	jmp	<addr>
                	movl	<rip>, %eax # <addr>
                	movl	<rip>, %ecx # <addr>

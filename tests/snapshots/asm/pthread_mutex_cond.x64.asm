@@ -87,9 +87,7 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	xorl	%eax, %eax

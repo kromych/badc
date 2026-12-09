@@ -240,9 +240,7 @@ Disassembly of section .text:
                	retq
 
 <count_yield>:
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	retq
 
 <lex>:

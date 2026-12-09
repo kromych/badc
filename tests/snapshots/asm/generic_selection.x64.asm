@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <touched>:
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movq	$-0x1, %rax
                	retq
 

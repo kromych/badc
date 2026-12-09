@@ -49,17 +49,13 @@ Disassembly of section .text:
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x1, %edx
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq
                	testl	%edx, %edx
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	jmp	<addr>
                	leal	0x64(%rdx), %eax
                	addq	$0x18, %rsp

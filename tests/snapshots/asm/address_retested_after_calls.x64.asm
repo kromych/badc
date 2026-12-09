@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <movable>:
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movq	(%rdi), %rax
                	testq	%rax, %rax
                	sete	%al
@@ -36,9 +34,7 @@ Disassembly of section .text:
                	retq
 
 <enable>:
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	retq
 
 <report>:

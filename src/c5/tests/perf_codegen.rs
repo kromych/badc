@@ -12572,3 +12572,24 @@ int read_neg(const int *p) { return p[-128]; }
         "negative disp32 load should be mov + ret: {neg:x?}"
     );
 }
+
+#[test]
+fn x64_indexed_and_pc_relative_rmw_is_one_instruction() {
+    const SRC: &str = "\
+void xor_elem(int *a, long i, int mask) { a[i] ^= mask; }
+static int g_cnt;
+void inc_global(void) { g_cnt += 1; }
+";
+    let xrmw = x64(SRC, "xor_elem");
+    assert_eq!(
+        xrmw.len(),
+        2,
+        "indexed RMW should fold into single xorl mem, reg + ret: {xrmw:x?}"
+    );
+    let inc = x64(SRC, "inc_global");
+    assert_eq!(
+        inc.len(),
+        2,
+        "PC-relative RMW should fold into single addl imm, rip-mem + ret: {inc:x?}"
+    );
+}

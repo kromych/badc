@@ -45,9 +45,7 @@ Disassembly of section .text:
                	movslq	<rip>, %rax # <addr>
                	testq	%rax, %rax
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x5, %eax
                	jle	<addr>

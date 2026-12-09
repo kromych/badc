@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <note>:
-               	movq	<rip>, %rax # <addr>
-               	addq	%rdi, %rax
-               	movq	%rax, <rip> # <addr>
+               	addq	%rdi, <rip> # <addr>
                	leaq	0x1(%rdi), %rax
                	retq
 

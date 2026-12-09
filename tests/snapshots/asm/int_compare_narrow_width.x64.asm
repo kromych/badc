@@ -227,9 +227,7 @@ Disassembly of section .text:
                	retq
                	leal	-0x5(%rax), %esi
                	movslq	%esi, %rsi
-               	movl	(%rdx,%rsi,4), %edi
-               	addl	%edi, %ecx
-               	movl	%ecx, (%rdx,%rsi,4)
+               	addl	%ecx, (%rdx,%rsi,4)
                	movl	<rip>, %ecx # <addr>
                	cmpl	$0x80000016, %ecx       # imm = 0x80000016
                	je	<addr>

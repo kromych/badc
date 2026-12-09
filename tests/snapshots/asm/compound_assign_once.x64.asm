@@ -580,9 +580,7 @@ Disassembly of section .text:
                	andl	$-0x80, %eax
                	orl	%ecx, %eax
                	movl	%eax, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
                	movq	%rcx, %rax
                	sarq	$0x7, %rax
@@ -593,15 +591,11 @@ Disassembly of section .text:
                	shll	$0x7, %eax
                	orl	%eax, %ecx
                	movl	%ecx, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
                	leal	(%rax,%rax,2), %eax
                	movl	%eax, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movq	<rip>, %rcx # <addr>
                	movq	%rcx, %rax
                	sarq	$0xc, %rax
@@ -615,15 +609,11 @@ Disassembly of section .text:
                	shlq	$0xc, %rax
                	orq	%rax, %rcx
                	movq	%rcx, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movsd	<rip>, %xmm0 # <addr>
                	vaddsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movzbq	<rip>, %rax # <addr>
                	andl	$-0x11, %eax
                	orl	$0x10, %eax

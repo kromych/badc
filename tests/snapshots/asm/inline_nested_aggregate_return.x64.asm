@@ -29,9 +29,7 @@ Disassembly of section .text:
                	movq	%rdi, %rax
                	leaq	(%rax,%rax,2), %rcx
                	leaq	0x1(%rcx), %rdx
-               	movl	<rip>, %ecx # <addr>
-               	incl	%ecx
-               	movl	%ecx, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	retq
 
 <make_wide>:
@@ -49,9 +47,7 @@ Disassembly of section .text:
                	movq	%rax, 0x30(%rsp)
                	leaq	0x5(%rsi), %rax
                	movq	%rax, 0x38(%rsp)
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movq	(%rsp), %rax
                	movups	(%rcx), %xmm14
                	movups	%xmm14, (%rax)

@@ -28,9 +28,7 @@ Disassembly of section .text:
 <main>:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	movq	<rip>, %rdx # <addr>
-               	addq	%rax, %rdx
-               	movq	%rdx, <rip> # <addr>
+               	addq	%rax, <rip> # <addr>
                	incq	%rcx
                	movl	$0x1, %edx
                	movl	$0x2, %esi

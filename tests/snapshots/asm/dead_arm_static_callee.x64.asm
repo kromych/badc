@@ -29,9 +29,7 @@ Disassembly of section .text:
                	retq
 
 <f2>:
-               	movl	<rip>, %eax # <addr>
-               	addl	$0xa, %eax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0xa, <rip> # <addr>
                	retq
 
 <main>:

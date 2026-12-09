@@ -453,7 +453,7 @@ pub(crate) fn emit_function(
             tail_calls: tail_calls.clone(),
             entry,
             early_exit,
-            early_site: (0, 0),
+            early_site: (EarlySites::default(), 0),
             abs_jump_tables,
             abs32_addrs,
             endbr_targets,
@@ -574,8 +574,8 @@ struct FnEmit<'a, 'b> {
     entry: super::FunctionEntry,
     /// The return taken ahead of the frame, when the function has one.
     early_exit: Option<super::ssa::early_exit::EarlyExit>,
-    /// The test's branch displacement and the frame path's start.
-    early_site: (usize, usize),
+    /// The test's branch displacements and the frame path's start.
+    early_site: (EarlySites, usize),
     abs_jump_tables: bool,
     /// A table dispatch carries the table's address as its load's
     /// displacement ([`super::NativeOptions::abs32_addrs`]).
@@ -751,12 +751,9 @@ impl FnEmit<'_, '_> {
             // The test and the early return run on every call: they pad
             // where the blocks they stand for do.
             code.windows.enter_block(exit.test_block as usize);
-            let mut probe = CodeBuf::default();
-            emit_early_test(&mut probe, exit, self.fcx.frame.fixed_regs);
-            pad_group(code, 0, probe.len(), Ends::Jump);
-            let site = emit_early_test(code, exit, self.fcx.frame.fixed_regs);
-            debug_assert!(site.is_some(), "the test fit its temporaries at planning");
-            let site = site.unwrap_or(0);
+            let sites = emit_early_test(code, exit, self.fcx.frame.fixed_regs);
+            debug_assert!(sites.is_some(), "the test fit its temporaries at planning");
+            let sites = sites.unwrap_or_default();
             if exit.predicted {
                 super::ssa::emit_common::record_block_src(
                     func,
@@ -772,10 +769,12 @@ impl FnEmit<'_, '_> {
                     self.out.cx.asm_extern_call_sites,
                 );
                 debug_assert!(emitted, "the return fit its temporaries at planning");
-                let frame_at = code.len();
+            }
+            let frame_at = code.len();
+            for &site in &sites.to_frame {
                 patch_early_branch(code, site, frame_at);
             }
-            self.early_site = (site, code.len());
+            self.early_site = (sites, frame_at);
         }
         // The frame is set up on every entry: it pads where the entry block
         // does.
@@ -799,7 +798,7 @@ impl FnEmit<'_, '_> {
         };
         let code = &mut *self.out.cx.code;
         let exit_at = code.len();
-        let (site, frame) = self.early_site;
+        let (ref sites, frame) = self.early_site;
         if exit.predicted {
             self.out.cx.early_returns.push(super::EarlyReturn {
                 begin: self.start as u32,
@@ -823,7 +822,9 @@ impl FnEmit<'_, '_> {
             self.out.cx.asm_extern_call_sites,
         );
         debug_assert!(emitted, "the return fit its temporaries at planning");
-        patch_early_branch(code, site, exit_at);
+        for &site in &sites.to_exit {
+            patch_early_branch(code, site, exit_at);
+        }
         self.out.cx.early_returns.push(super::EarlyReturn {
             begin: self.start as u32,
             frame: (frame - self.start) as u32,

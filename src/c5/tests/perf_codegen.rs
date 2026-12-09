@@ -12780,3 +12780,63 @@ long guard(int i, int j, int t) {
         "guard a64: the early test should read the low words without sxtw: {a:08x?}"
     );
 }
+
+#[test]
+fn multi_test_fp_early_exit_skips_frame() {
+    const SRC: &str = "\
+extern double work(int i, int j, int t, double x);
+double rec(int i, int j, int t, double x) {
+    if (t < 0 || t > i + j) return 0.0;
+    return work(i - 1, j, t, x) + work(i, j - 1, t, x);
+}
+double and_guard(int a, int b, double x) {
+    if (a == 0 && b == 0) return 1.0;
+    return work(a, b, 0, x) + x;
+}
+";
+    // On x86-64, `rec` and `and_guard` should test parameters BEFORE any `push` (0x50..0x57)
+    // or frame `sub $imm, %rsp` (`81/83` with REX.W).
+    for name in ["rec", "and_guard"] {
+        let x = x64(SRC, name);
+        let first_prologue = x
+            .iter()
+            .position(|i| {
+                (0x50..=0x57).contains(&i.op) || (matches!(i.op, 0x81 | 0x83) && i.rex_w())
+            })
+            .expect("frame function should allocate a frame");
+        let first_jcc = x
+            .iter()
+            .position(|i| (0x70..=0x7F).contains(&i.op) || (0x0F80..=0x0F8F).contains(&i.op))
+            .expect("early exit should emit conditional branch");
+        assert!(
+            first_jcc < first_prologue,
+            "{name} x64: early-exit branch ({first_jcc}) must precede prologue ({first_prologue}): {x:x?}"
+        );
+
+        let a = a64(SRC, name);
+        // AArch64 prologue opens with pre-index `stp`/`str` off `sp` or `sub sp, sp, #N`.
+        let first_prologue_a64 = a
+            .iter()
+            .position(|&w| {
+                let rn = (w >> 5) & 0x1F;
+                (rn == 31
+                    && ((w & 0xFFC0_0000) == 0xA980_0000
+                        || (w & 0xFFC0_0000) == 0x6D80_0000
+                        || (w & 0xFFE0_0C00) == 0xF800_0C00
+                        || (w & 0xFFE0_0C00) == 0xFC00_0C00))
+                    || (w & 0xFF00_03FF) == 0xD100_03FF
+            })
+            .unwrap_or_else(|| panic!("{name} a64 should allocate a frame: {a:08x?}"));
+        let first_br = a
+            .iter()
+            .position(|&w| {
+                (w & 0xFF00_0010) == 0x5400_0000 // b.cond
+                    || (w & 0x7E00_0000) == 0x3400_0000 // cbz/cbnz
+            })
+            .expect("early exit should emit conditional branch");
+        assert!(
+            first_br < first_prologue_a64,
+            "{name} a64: early-exit branch ({first_br}) must precede prologue ({first_prologue_a64}): {a:08x?}"
+        );
+    }
+}

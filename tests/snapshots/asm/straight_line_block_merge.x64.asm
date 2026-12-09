@@ -33,32 +33,30 @@ Disassembly of section .text:
                	retq
 
 <both>:
-               	pushq	%rax
                	cmpl	$0x3, %edi
                	jge	<addr>
                	cmpl	$0x7, %esi
                	jge	<addr>
+               	pushq	%rax
                	callq	<addr>
                	addl	$0x64, %eax
                	popq	%r11
                	retq
                	movq	$-0x1, %rax
-               	popq	%r11
                	retq
 
 <either>:
-               	pushq	%rax
                	cmpl	$0x3, %edi
                	jl	<addr>
                	cmpl	$0x7, %esi
                	jge	<addr>
+               	pushq	%rax
                	movq	%rsi, %rdi
                	callq	<addr>
                	addl	$0xc8, %eax
                	popq	%r11
                	retq
                	movq	$-0x2, %rax
-               	popq	%r11
                	retq
 
 <pick>:

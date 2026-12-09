@@ -5,9 +5,15 @@
 //! indirect-result register, so the frame path finds every argument where
 //! the caller left it.
 
-use super::super::ssa::early_exit::{EarlyExit, ShadowExpr, ShadowTest};
+use super::super::ssa::early_exit::{EarlyExit, EarlyStep, ShadowExpr, ShadowRet, ShadowTest};
 use super::encode::{RegShift, enc_rrr_shifted};
 use super::*;
+
+#[derive(Default)]
+pub(super) struct EarlySites {
+    pub(super) to_exit: Vec<usize>,
+    pub(super) to_frame: Vec<usize>,
+}
 
 const TEMPS: [u8; 7] = [9, 10, 11, 12, 13, 14, 15];
 
@@ -176,13 +182,12 @@ impl Shadow<'_> {
         Some(())
     }
 
-    /// The test and its branch, inverted to skip the `B` when `far` or the
-    /// predicted return that follows it; the offset of the word to patch.
-    fn test(&mut self, exit: &EarlyExit, far: bool) -> Option<usize> {
-        let inverted = far || exit.predicted;
-        // A far test skips the `B` that follows it.
+    /// Emit one step of `exit.steps`, returning the offset of its branch word.
+    fn step(&mut self, step: &EarlyStep, far: bool, predicted: bool) -> Option<usize> {
+        self.next = 0;
+        let inverted = far || predicted;
         let off = if far { 2 } else { 0 };
-        let word = match &exit.test {
+        let word = match &step.test {
             ShadowTest::Cmp {
                 op,
                 lhs,
@@ -191,7 +196,7 @@ impl Shadow<'_> {
             } => {
                 self.cmp(lhs, rhs, *narrow)?;
                 let holds = compare_cond(*op)?;
-                let taken = if exit.exit_when != inverted {
+                let taken = if step.exit_when != inverted {
                     holds
                 } else {
                     holds.flip()
@@ -204,7 +209,7 @@ impl Shadow<'_> {
                 } else {
                     self.reg(value)?
                 };
-                match (exit.exit_when != inverted, low_word) {
+                match (step.exit_when != inverted, low_word) {
                     (true, false) => enc_cbnz(rt, off),
                     (false, false) => enc_cbz(rt, off),
                     (true, true) => super::encode::enc_cbnz_w(rt, off),
@@ -218,31 +223,67 @@ impl Shadow<'_> {
         }
         Some(self.code.len() - 4)
     }
+
+    fn tests(&mut self, exit: &EarlyExit, far: bool) -> Option<EarlySites> {
+        let mut sites = EarlySites::default();
+        for step in &exit.steps {
+            let step_far = far && step.to_exit && !exit.predicted;
+            let site = self.step(step, step_far, exit.predicted)?;
+            if exit.predicted || !step.to_exit {
+                sites.to_frame.push(site);
+            } else {
+                sites.to_exit.push(site);
+            }
+        }
+        Some(sites)
+    }
+
+    fn result(&mut self, ret: &ShadowRet) -> Option<()> {
+        match ret {
+            ShadowRet::Int(e) => {
+                self.eval(e, Some(Reg(0)))?;
+            }
+            ShadowRet::FpImm(0) => {
+                emit(self.code, super::encode::enc_movi_d_zero(0));
+            }
+            ShadowRet::FpImm(bits) => {
+                let tmp = self.temp()?;
+                load_imm64(self.code, tmp, *bits);
+                emit(self.code, super::encode::enc_fmov_x_to_d(0, tmp));
+            }
+            ShadowRet::FpParam(r) => {
+                if *r != 0 {
+                    emit(self.code, super::encode::enc_fmov_d_d(0, *r));
+                }
+            }
+        }
+        Some(())
+    }
 }
 
-/// The entry's test of `exit`, branching to the early return, through a `B`
-/// when `far`, or past a predicted one. The branch's offset, or `None`, with
-/// nothing emitted, where the test needs more temporaries than it has.
+/// The entry's test chain of `exit`, branching to the early return, through a
+/// `B` when `far`, or past a predicted one. The branch offsets, or `None`,
+/// with nothing emitted, where a test needs more temporaries than it has.
 pub(super) fn emit_early_test(
     code: &mut CodeBuf,
     exit: &EarlyExit,
     far: bool,
     fixed: FixedRegs,
-) -> Option<usize> {
+) -> Option<EarlySites> {
     let start = code.len();
-    let site = Shadow {
+    let sites = Shadow {
         code,
         next: 0,
         fixed,
     }
-    .test(exit, far);
-    if site.is_none() {
+    .tests(exit, far);
+    if sites.is_none() {
         code.truncate(start);
     }
-    site
+    sites
 }
 
-/// The early return of `exit`: the returned value into x0, then `ret`.
+/// The early return of `exit`: the returned value into x0 or d0, then `ret`.
 /// `false`, with nothing emitted, where it needs more temporaries than it has.
 pub(super) fn emit_early_return(code: &mut CodeBuf, exit: &EarlyExit, fixed: FixedRegs) -> bool {
     let start = code.len();
@@ -252,7 +293,7 @@ pub(super) fn emit_early_return(code: &mut CodeBuf, exit: &EarlyExit, fixed: Fix
         fixed,
     };
     if let Some(ret) = &exit.ret
-        && sh.eval(ret, Some(Reg(0))).is_none()
+        && sh.result(ret).is_none()
     {
         code.truncate(start);
         return false;

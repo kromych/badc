@@ -21,34 +21,32 @@ Disassembly of section .text:
                	ret
 
 <both>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
                	cmp	w0, #0x3
                	b.ge	<addr>
                	cmp	w1, #0x7
                	b.ge	<addr>
+               	stp	x29, x30, [sp, #-0x10]!
+               	mov	x29, sp
                	bl	<addr>
                	add	x0, x0, #0x64
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #-0x1               // =-1
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <either>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
                	cmp	w0, #0x3
                	b.lt	<addr>
                	cmp	w1, #0x7
                	b.ge	<addr>
+               	stp	x29, x30, [sp, #-0x10]!
+               	mov	x29, sp
                	mov	x0, x1
                	bl	<addr>
                	add	x0, x0, #0xc8
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #-0x2               // =-2
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <pick>:

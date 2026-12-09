@@ -21,6 +21,8 @@ Disassembly of section .text:
                	ret
 
 <sum>:
+               	cmp	w1, #0x0
+               	b.le	<addr>
                	str	d8, [sp, #-0x40]!
                	stp	x20, x21, [sp, #0x10]
                	str	x22, [sp, #0x20]
@@ -62,6 +64,8 @@ Disassembly of section .text:
                	ldr	x22, [sp, #0x20]
                	ldp	x20, x21, [sp, #0x10]
                	ldr	d8, [sp], #0x40
+               	ret
+               	movi	d0, #0000000000000000
                	ret
 
 <fsum>:

@@ -99,10 +99,12 @@ impl BlockPlan {
             }
         }
         // The entry takes the frame arm, with what only its test reads gone
-        // and the returning block left out.
+        // and the returning / chained test blocks left out.
         if let Some(e) = early.filter(|e| e.test_block == 0) {
             plan.entry_arm = e.frame_block;
-            plan.dead[e.exit_block as usize] = true;
+            for &b in &e.dead_blocks {
+                plan.dead[b as usize] = true;
+            }
             plan.test_only.extend(test_only(func, alloc, 0));
         }
         let mut next = NO_BLOCK;

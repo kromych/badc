@@ -6,8 +6,14 @@
 //! either convention, so the frame path finds every argument where the
 //! caller left it.
 
-use super::super::ssa::early_exit::{EarlyExit, ShadowExpr, ShadowTest};
+use super::super::ssa::early_exit::{EarlyExit, EarlyStep, ShadowExpr, ShadowRet, ShadowTest};
 use super::*;
+
+#[derive(Default)]
+pub(super) struct EarlySites {
+    pub(super) to_exit: Vec<usize>,
+    pub(super) to_frame: Vec<usize>,
+}
 
 const TEMPS: [Reg; 3] = [Reg::RAX, Reg::R10, Reg::R11];
 
@@ -174,25 +180,41 @@ impl Shadow<'_> {
         Some(())
     }
 
-    /// The returned value into rax.
-    fn result(&mut self, e: &ShadowExpr) -> Option<()> {
-        let rax = Reg(0);
-        match e {
-            ShadowExpr::Param { reg, kind } => self.convert(rax, Reg(*reg), *kind),
-            ShadowExpr::Imm(k) => emit_mov_r_imm64(self.code, rax, *k),
-            _ => {
-                let r = self.reg(e)?;
-                emit_mov_rr(self.code, rax, r);
+    /// The returned value into rax or xmm0.
+    fn result(&mut self, ret: &ShadowRet) -> Option<()> {
+        match ret {
+            ShadowRet::Int(e) => {
+                let rax = Reg(0);
+                match e {
+                    ShadowExpr::Param { reg, kind } => self.convert(rax, Reg(*reg), *kind),
+                    ShadowExpr::Imm(k) => emit_mov_r_imm64(self.code, rax, *k),
+                    _ => {
+                        let r = self.reg(e)?;
+                        emit_mov_rr(self.code, rax, r);
+                    }
+                }
+            }
+            ShadowRet::FpImm(0) => {
+                super::encode::emit_xorps(self.code, Reg::XMM0, Reg::XMM0);
+            }
+            ShadowRet::FpImm(bits) => {
+                let rax = Reg::RAX;
+                emit_mov_r_imm64(self.code, rax, *bits as i64);
+                super::encode::emit_movq_xmm_r(self.code, Reg::XMM0, rax);
+            }
+            ShadowRet::FpParam(r) => {
+                if *r != Reg::XMM0.0 {
+                    super::encode::emit_movapd_xmm_xmm(self.code, Reg::XMM0, Reg(*r));
+                }
             }
         }
         Some(())
     }
 
-    /// The test and its branch, to the return or, where the return is
-    /// predicted, past it to the frame; the offset of the branch's
-    /// displacement.
-    fn test(&mut self, exit: &EarlyExit) -> Option<usize> {
-        let to_exit = match &exit.test {
+    /// Emit one step of `exit.steps`, returning its branch displacement offset.
+    fn step(&mut self, step: &EarlyStep, predicted: bool) -> Option<usize> {
+        self.next = 0;
+        let holds_cc = match &step.test {
             ShadowTest::Cmp {
                 op,
                 lhs,
@@ -201,7 +223,7 @@ impl Shadow<'_> {
             } => {
                 self.cmp(lhs, rhs, *narrow)?;
                 let holds = int_cmp_cc(*op)?;
-                if exit.exit_when { holds } else { holds.flip() }
+                if step.exit_when { holds } else { holds.flip() }
             }
             ShadowTest::Value { value, low_word } => {
                 let (rt, width) = if *low_word {
@@ -210,38 +232,55 @@ impl Shadow<'_> {
                     (self.reg(value)?, 8)
                 };
                 emit_rr(self.code, Mnem::Test, width, rt, rt);
-                if exit.exit_when { Cc::Ne } else { Cc::E }
+                if step.exit_when { Cc::Ne } else { Cc::E }
             }
         };
-        let cc = if exit.predicted {
-            to_exit.flip()
-        } else {
-            to_exit
-        };
+        let cc = if predicted { holds_cc.flip() } else { holds_cc };
         emit_jcc_rel32(self.code, cc, 0);
         Some(self.code.len() - 4)
     }
+
+    fn tests(&mut self, exit: &EarlyExit) -> Option<EarlySites> {
+        let mut sites = EarlySites::default();
+        for step in &exit.steps {
+            let mut probe = CodeBuf::default();
+            Shadow {
+                code: &mut probe,
+                next: 0,
+                fixed: self.fixed,
+            }
+            .step(step, exit.predicted)?;
+            pad_group(self.code, 0, probe.len(), Ends::Jump);
+            let disp = self.step(step, exit.predicted)?;
+            if exit.predicted || !step.to_exit {
+                sites.to_frame.push(disp);
+            } else {
+                sites.to_exit.push(disp);
+            }
+        }
+        Some(sites)
+    }
 }
 
-/// The entry's test of `exit`, branching to the early return or past it.
-/// The offset of the branch's displacement, or `None`, with nothing
-/// emitted, where the test needs more temporaries than it has.
+/// The entry's test chain of `exit`, branching to the early return or past it.
+/// The branch displacement offsets, or `None`, with nothing emitted, where any
+/// test needs more temporaries than it has.
 pub(super) fn emit_early_test(
     code: &mut CodeBuf,
     exit: &EarlyExit,
     fixed: FixedRegs,
-) -> Option<usize> {
+) -> Option<EarlySites> {
     let start = code.len();
-    let site = Shadow {
+    let sites = Shadow {
         code,
         next: 0,
         fixed,
     }
-    .test(exit);
-    if site.is_none() {
+    .tests(exit);
+    if sites.is_none() {
         code.truncate(start);
     }
-    site
+    sites
 }
 
 /// The early return of `exit`: the returned value into rax, then the return.

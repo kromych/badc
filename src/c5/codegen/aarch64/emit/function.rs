@@ -121,8 +121,8 @@ struct FunctionEmitter<'a, 'b> {
     early_exit: Option<super::ssa::early_exit::EarlyExit>,
     /// The entry's test branches to that return through a `B`.
     early_far: bool,
-    /// The test's branch to patch, and where the frame path starts.
-    early_site: (usize, usize),
+    /// The test's branches to patch, and where the frame path starts.
+    early_site: (EarlySites, usize),
     /// Per block, the call it ends in as a tail call, and the one of the
     /// block being emitted.
     tail_calls: Vec<Option<super::TailCall<'a>>>,
@@ -372,7 +372,7 @@ pub(crate) fn emit_function(
         entry,
         early_exit,
         early_far: false,
-        early_site: (0, 0),
+        early_site: (EarlySites::default(), 0),
         tail_calls,
         tail_call: None,
         snapshot,
@@ -479,7 +479,7 @@ impl FunctionEmitter<'_, '_> {
         };
         let exit_at = self.cx.code.len();
         let begin = self.snapshot.code;
-        let (site, frame) = self.early_site;
+        let (ref sites, frame) = self.early_site;
         if exit.predicted {
             self.cx.early_returns.push(super::EarlyReturn {
                 begin: begin as u32,
@@ -496,8 +496,10 @@ impl FunctionEmitter<'_, '_> {
         );
         let emitted = emit_early_return(self.cx.code, exit, self.fcx.frame.fixed_regs);
         debug_assert!(emitted, "the return fit its temporaries at planning");
-        if !patch_early_branch(self.cx.code, site, exit_at, self.early_far) {
-            return false;
+        for &site in &sites.to_exit {
+            if !patch_early_branch(self.cx.code, site, exit_at, self.early_far) {
+                return false;
+            }
         }
         self.cx.early_returns.push(super::EarlyReturn {
             begin: begin as u32,
@@ -720,14 +722,14 @@ impl FunctionEmitter<'_, '_> {
                 self.cx.code.len(),
                 self.cx.ssa_line_rows,
             );
-            let site = emit_early_test(
+            let sites = emit_early_test(
                 self.cx.code,
                 exit,
                 self.early_far,
                 self.fcx.frame.fixed_regs,
             );
-            debug_assert!(site.is_some(), "the test fit its temporaries at planning");
-            let site = site.unwrap_or(0);
+            debug_assert!(sites.is_some(), "the test fit its temporaries at planning");
+            let sites = sites.unwrap_or_default();
             if exit.predicted {
                 super::ssa::emit_common::record_block_src(
                     self.fcx.func,
@@ -737,11 +739,13 @@ impl FunctionEmitter<'_, '_> {
                 );
                 let emitted = emit_early_return(self.cx.code, exit, self.fcx.frame.fixed_regs);
                 debug_assert!(emitted, "the return fit its temporaries at planning");
-                let frame_at = self.cx.code.len();
-                let reached = patch_early_branch(self.cx.code, site, frame_at, false);
-                debug_assert!(reached, "the frame path follows the return");
             }
-            self.early_site = (site, self.cx.code.len());
+            let frame_at = self.cx.code.len();
+            for &site in &sites.to_frame {
+                let reached = patch_early_branch(self.cx.code, site, frame_at, false);
+                debug_assert!(reached, "the frame path follows the early test");
+            }
+            self.early_site = (sites, frame_at);
             // The record covers the frame path, which starts here.
             self.unwind.clear();
             from = self.cx.code.len();

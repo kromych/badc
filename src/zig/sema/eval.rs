@@ -226,6 +226,26 @@ impl Sema {
         None
     }
 
+    /// The result of `++` or `**`: the array, or a constant pointer to it when an
+    /// operand is a pointer.
+    fn array_result(
+        &mut self,
+        arr_ty: TypeId,
+        elems: Vec<ComptimeVal>,
+        by_ptr: bool,
+    ) -> TypedComptime {
+        let val = ComptimeVal::Array(elems);
+        if !by_ptr {
+            return TypedComptime::new(arr_ty, val);
+        }
+        let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
+        let ptr = ComptimePtr::Const {
+            val: Box::new(val),
+            ty: arr_ty,
+        };
+        TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr))
+    }
+
     /// Execute a Zig function template at compile time with concrete comptime arguments.
     pub fn call_comptime_fn(
         &mut self,
@@ -1715,8 +1735,21 @@ impl Sema {
 
         // Array/string concatenation `++` and repetition `**`.
         if op == BinaryOp::ArrayCat {
-            if let (Some(mut ba), Some(bb)) =
-                (lv.val.as_bytes(&self.heap), rv.val.as_bytes(&self.heap))
+            let elem_of = |s: &Self, ty: TypeId| match s.types.get(ty) {
+                TypeKind::Array(a) => a.child,
+                TypeKind::Pointer(p) => match s.types.get(p.child) {
+                    TypeKind::Array(a) => a.child,
+                    _ => p.child,
+                },
+                _ => TypeId::COMPTIME_INT,
+            };
+            let byte_elems = |s: &Self, t: &TypedComptime| {
+                matches!(elem_of(s, t.ty), TypeId::U8 | TypeId::COMPTIME_INT)
+            };
+            if byte_elems(self, &lv)
+                && byte_elems(self, &rv)
+                && let (Some(mut ba), Some(bb)) =
+                    (lv.val.as_bytes(&self.heap), rv.val.as_bytes(&self.heap))
             {
                 ba.extend_from_slice(&bb);
                 let arr_ty = self
@@ -1736,17 +1769,12 @@ impl Sema {
                 self.extract_val_list(&lv.val),
                 self.extract_val_list(&rv.val),
             ) {
-                let elem_ty = match self.types.get(lv.ty) {
-                    TypeKind::Array(a) => a.child,
-                    TypeKind::Pointer(p) => match self.types.get(p.child) {
-                        TypeKind::Array(a) => a.child,
-                        _ => p.child,
-                    },
-                    _ => TypeId::COMPTIME_INT,
-                };
+                let elem_ty = elem_of(self, lv.ty);
                 la.extend(lb);
                 let arr_ty = self.types.intern_array(la.len() as u64, elem_ty, None);
-                return EvalFlow::Value(TypedComptime::new(arr_ty, ComptimeVal::Array(la)));
+                let is_ptr = |s: &Self, t: TypeId| matches!(s.types.get(t), TypeKind::Pointer(_));
+                let by_ptr = is_ptr(self, lv.ty) || is_ptr(self, rv.ty);
+                return EvalFlow::Value(self.array_result(arr_ty, la, by_ptr));
             }
         }
         if op == BinaryOp::ArrayMul {
@@ -1772,6 +1800,10 @@ impl Sema {
             if let Some(la) = self.extract_val_list(&lv.val) {
                 let elem_ty = match self.types.get(lv.ty) {
                     TypeKind::Array(a) => a.child,
+                    TypeKind::Pointer(p) => match self.types.get(p.child) {
+                        TypeKind::Array(a) => a.child,
+                        _ => p.child,
+                    },
                     _ => TypeId::COMPTIME_INT,
                 };
                 let mut out = Vec::with_capacity(la.len() * count);
@@ -1779,7 +1811,8 @@ impl Sema {
                     out.extend(la.iter().cloned());
                 }
                 let arr_ty = self.types.intern_array(out.len() as u64, elem_ty, None);
-                return EvalFlow::Value(TypedComptime::new(arr_ty, ComptimeVal::Array(out)));
+                let by_ptr = matches!(self.types.get(lv.ty), TypeKind::Pointer(_));
+                return EvalFlow::Value(self.array_result(arr_ty, out, by_ptr));
             }
         }
 

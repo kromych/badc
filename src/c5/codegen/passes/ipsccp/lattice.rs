@@ -10,7 +10,7 @@ use crate::c5::ir::{BinOp, LoadKind};
 
 /// Maximum `Range -> Range` widenings on one lattice cell before widening to
 /// `Bottom`, guaranteeing strictly finite lattice height on loop phis.
-pub(super) const MAX_RANGE_WIDENS: u8 = 4;
+pub(super) const MAX_RANGE_WIDENS: u8 = 2;
 
 /// Bitwise abstract domain: bit `i` set in `zero` means bit `i` is proven 0;
 /// bit `i` set in `one` means bit `i` is proven 1. Invariant: `zero & one == 0`.
@@ -369,5 +369,18 @@ mod tests {
         // Bit 2 is 1 in both 4 and 6 -> `(j & 4) == 4`.
         let bit2 = eval_known_bits_binop(BinOp::And, j, LatVal::Int(4));
         assert_eq!(bit2, Some(LatVal::Int(4)));
+    }
+
+    /// A cell's range widens at most twice; the third widening drops it to
+    /// `Bottom`, which bounds the updates of a loop-carried cell.
+    #[test]
+    fn a_range_cell_falls_to_bottom_on_its_third_widening() {
+        let mut widens = 0;
+        let mut cell = LatVal::Int(-1).join(LatVal::Int(0), &mut widens);
+        for k in 1..=2 {
+            cell = cell.join(LatVal::Int(k), &mut widens);
+            assert_eq!(cell.as_range(), Some(Range::from_bounds(-1, i128::from(k))));
+        }
+        assert_eq!(cell.join(LatVal::Int(3), &mut widens), LatVal::Bottom);
     }
 }

@@ -354,8 +354,7 @@ Disassembly of section .text:
                	movl	$0xb, %eax
                	addq	$0xe8, %rsp
                	retq
-               	movq	0x10(%rsp), %rax
-               	cmpq	$-0x1, %rax
+               	cmpq	$-0x1, 0x10(%rsp)
                	je	<addr>
                	movl	$0xc, %eax
                	addq	$0xe8, %rsp

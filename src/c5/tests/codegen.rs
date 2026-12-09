@@ -12024,9 +12024,10 @@ fn static_link_switch_dispatch_indexes_the_table_by_its_address() {
             indexes_by_address(&text, at),
             "{code_model:?}: operand form"
         );
-        // REX.W 8b /r at scale 8.
-        assert_eq!(text[at - 4] & 0xf8, 0x48, "{code_model:?}: REX.W");
-        assert_eq!(text[at - 3], 0x8b, "{code_model:?}: mov opcode");
+        // `jmp *table(,%idx,8)` (FF /4 at scale 8) or `mov table(,%idx,8), r64` (REX.W 8b /r).
+        let is_jmp = text[at - 3] == 0xff && (text[at - 2] & 0x38) == 0x20;
+        let is_mov = text[at - 4] & 0xf8 == 0x48 && text[at - 3] == 0x8b;
+        assert!(is_jmp || is_mov, "{code_model:?}: jmp or mov opcode");
         assert_eq!(text[at - 1] >> 6, 3, "{code_model:?}: scale 8");
     }
 }
@@ -15537,13 +15538,12 @@ const HARDENING_SRC: &str = "\
       b: return 2;\n\
     }\n";
 
-/// Every `FF /2` (indirect call) and `FF /4` (indirect jump) in ModRM
-/// register mode: `0xFF` followed by `D0..D7` or `E0..E7`.
-fn x64_register_indirect_forms(text: &[u8]) -> usize {
-    text.windows(2)
-        .filter(|w| {
-            w[0] == 0xFF && ((0xD0..=0xD7).contains(&w[1]) || (0xE0..=0xE7).contains(&w[1]))
-        })
+/// Every `FF /2` (indirect call) and `FF /4` (indirect jump) instruction,
+/// whether register- or memory-indirect.
+fn x64_indirect_forms(text: &[u8]) -> usize {
+    super::perf_codegen::x64_insns(text)
+        .iter()
+        .filter(|i| i.op == 0xFF && i.modrm.is_some_and(|m| matches!((m >> 3) & 7, 2 | 4)))
         .count()
 }
 
@@ -15616,13 +15616,13 @@ fn x64_indirect_branch_thunk_covers_call_switch_and_computed_goto() {
         "call, switch dispatch and computed goto all thunked, got {names:?}"
     );
     assert!(
-        x64_register_indirect_forms(&elf_text(&plain)) > 0,
-        "the unhardened object branches through registers"
+        x64_indirect_forms(&elf_text(&plain)) >= 3,
+        "the unhardened object has indirect transfers"
     );
     assert_eq!(
-        x64_register_indirect_forms(&elf_text(&hardened)),
+        x64_indirect_forms(&elf_text(&hardened)),
         0,
-        "no register-indirect transfer survives"
+        "no indirect transfer survives"
     );
 }
 
@@ -15666,8 +15666,9 @@ fn guard_cf_checks_an_indirect_call_through_the_guard_pointer() {
     let obj = emit_hardened(HARDENING_SRC, crate::Target::WindowsX64, guard);
     let text = elf_text(&obj);
     let calls = |t: &[u8]| {
-        t.windows(2)
-            .filter(|w| w[0] == 0xFF && w[1] & 0xF8 == 0xD0)
+        super::perf_codegen::x64_insns(t)
+            .iter()
+            .filter(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 3) & 7 == 2 && m != 0x15))
             .count()
     };
     let relocs = elf_text_relocs(&obj);
@@ -15679,7 +15680,7 @@ fn guard_cf_checks_an_indirect_call_through_the_guard_pointer() {
     // R_X86_64_PC32 on the disp32 of `rex.w call [rip + disp32]`.
     assert_eq!((rtype, addend), (2, -4));
     assert_eq!(&text[at - 3..at + 4], [0x48, 0xFF, 0x15, 0, 0, 0, 0]);
-    assert_eq!(calls(&text), 0, "no register-indirect call survives");
+    assert_eq!(calls(&text), 0, "no unguarded indirect call survives");
     let plain = emit_hardened(
         HARDENING_SRC,
         crate::Target::WindowsX64,
@@ -15687,9 +15688,9 @@ fn guard_cf_checks_an_indirect_call_through_the_guard_pointer() {
     );
     assert_eq!(calls(&elf_text(&plain)), 1);
     assert_eq!(
-        x64_register_indirect_forms(&text),
-        x64_register_indirect_forms(&elf_text(&plain)) - 1,
-        "the jumps keep their form"
+        x64_indirect_forms(&text),
+        x64_indirect_forms(&elf_text(&plain)),
+        "the guard call replaces the indirect call and the jumps keep their form"
     );
 
     let obj = emit_hardened(HARDENING_SRC, crate::Target::WindowsAarch64, guard);
@@ -15746,9 +15747,9 @@ fn x64_indirect_branch_thunk_inline_embeds_the_retpoline() {
         "jump form enters the capture directly"
     );
     assert_eq!(
-        x64_register_indirect_forms(&text),
+        x64_indirect_forms(&text),
         0,
-        "no register-indirect transfer survives"
+        "no indirect transfer survives"
     );
 }
 
@@ -15976,10 +15977,11 @@ fn x64_harden_sls_traps_after_ret_and_indirect_jmp() {
         plain.len() + 1,
         "`indirect-jmp` traps the jump and neither return"
     );
+    let trapped_insns = super::perf_codegen::x64_insns(&trapped);
     assert!(
-        trapped
-            .windows(3)
-            .any(|w| w[0] == 0xFF && (0xE0..=0xE7).contains(&w[1]) && w[2] == 0xCC),
+        trapped_insns.windows(2).any(|w| {
+            w[0].op == 0xFF && w[0].modrm.is_some_and(|m| (m >> 3) & 7 == 4) && w[1].op == 0xCC
+        }),
         "the trap follows the indirect jump"
     );
 }

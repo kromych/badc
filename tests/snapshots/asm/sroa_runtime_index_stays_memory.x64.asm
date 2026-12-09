@@ -64,8 +64,8 @@ Disassembly of section .text:
                	movq	(%rsp,%rcx,8), %rdx
                	leal	0x5(%rsi), %ecx
                	andq	$0x7, %rcx
-               	movq	(%rsp,%rcx,8), %rax
-               	addq	%rdx, %rax
+               	movq	%rdx, %rax
+               	addq	(%rsp,%rcx,8), %rax
                	addq	$0x48, %rsp
                	retq
 

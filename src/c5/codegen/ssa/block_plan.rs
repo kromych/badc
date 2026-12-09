@@ -83,7 +83,9 @@ impl BlockPlan {
             dead: alloc::vec![false; n],
         };
         // Neither emitter lowers anything but the asm of a naked function.
-        if !func.is_naked {
+        let pinned = if func.is_naked {
+            alloc::vec![true; n]
+        } else {
             let hops: Vec<BlockId> = (0..n as BlockId)
                 .map(|b| forwards_to(func, alloc, b).unwrap_or(NO_BLOCK))
                 .collect();
@@ -97,7 +99,8 @@ impl BlockPlan {
                     plan.skipped[b] = end != b as BlockId && !pinned;
                 }
             }
-        }
+            pinned
+        };
         // The entry takes the frame arm, with what only its test reads gone
         // and the returning / chained test blocks left out.
         if let Some(e) = early.filter(|e| e.test_block == 0) {
@@ -106,6 +109,36 @@ impl BlockPlan {
                 plan.dead[b as usize] = true;
             }
             plan.test_only.extend(test_only(func, alloc, 0));
+        }
+        // A GotoIndirect merge block whose every live predecessor folds its
+        // jump directly into the indirect branch is unreachable and dropped.
+        if !func.is_naked && (0..n).any(|q| alloc.goto_indirect_fold_opt(q).is_some()) {
+            let mut reached = alloc::vec![false; n];
+            let mut folded_into = alloc::vec![false; n];
+            for q in (0..n).filter(|&q| !plan.skipped[q] && !plan.dead[q]) {
+                if alloc.goto_indirect_fold_opt(q).is_some()
+                    && let Terminator::Jmp(dest) = func.blocks[q].terminator
+                {
+                    folded_into[dest as usize] = true;
+                    continue;
+                }
+                for s in successors(
+                    &func.blocks[q].terminator,
+                    &func.computed_goto_targets,
+                    &func.jump_tables,
+                ) {
+                    reached[plan.resolve(s) as usize] = true;
+                }
+            }
+            for h in 0..n {
+                if !pinned[h]
+                    && folded_into[h]
+                    && !reached[h]
+                    && matches!(func.blocks[h].terminator, Terminator::GotoIndirect { .. })
+                {
+                    plan.dead[h] = true;
+                }
+            }
         }
         let mut next = NO_BLOCK;
         for b in (0..n).rev() {

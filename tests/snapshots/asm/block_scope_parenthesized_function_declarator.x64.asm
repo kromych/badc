@@ -29,8 +29,7 @@ Disassembly of section .text:
                	subq	%rsi, %rdi
                	imulq	$0x3e8, %rdi, %rax      # imm = 0x3E8
                	addq	$0xc8, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa, %rcx, %rcx
+               	imulq	$0xa, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	incq	%rax
                	addq	$0x30d40, %rax          # imm = 0x30D40
@@ -64,8 +63,7 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	movq	<rip>, %rax # <addr>
-               	imulq	$0xa, %rax, %rax
+               	imulq	$0xa, <rip>, %rax # <addr>
                	addq	$0x898, %rax            # imm = 0x898
                	incq	%rax
                	addq	$0x30d40, %rax          # imm = 0x30D40

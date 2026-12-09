@@ -290,6 +290,12 @@ pub(crate) struct EmitOnly {
     /// x86-64: the floating loads the next instruction reads as its memory
     /// operand ([`fp_memory_operands`]). Such a load emits nothing.
     fp_mem_operand: alloc::collections::BTreeSet<ValueId>,
+    /// x86-64: the integer loads the next instruction or terminator reads as
+    /// its memory operand ([`int_memory_loads`]). Such a load emits nothing.
+    int_mem_operand: alloc::collections::BTreeSet<ValueId>,
+    /// x86-64: per block ending in `Jmp(d)` to a repeatable `GotoIndirect(phi)`
+    /// block, the folded load supplying `phi` on that edge.
+    goto_indirect_fold: BTreeMap<usize, ValueId>,
     /// Per-value upper-bit observation
     /// (`drop_redundant_extend::compute_high_observed`): a value no reader
     /// observes above bit 31 skips a sign extension. Unknown values count
@@ -333,23 +339,66 @@ impl Allocation {
         self.emitted().fp_mem_operand.contains(&v)
     }
 
+    /// x86-64: whether the integer load at `v` is folded into its sole consumer
+    /// as a memory operand.
+    pub(crate) fn int_mem_operand(&self, v: ValueId) -> bool {
+        self.emitted().int_mem_operand.contains(&v)
+    }
+
+    /// x86-64: when block `b` folds its final load directly into a jump to a
+    /// repeatable `GotoIndirect` merge block, returns that load.
+    pub(crate) fn goto_indirect_fold(&self, b: usize) -> Option<ValueId> {
+        self.emitted().goto_indirect_fold.get(&b).copied()
+    }
+
+    /// [`Self::goto_indirect_fold`] when emission analyses have been prepared,
+    /// or `None` otherwise (e.g. unit tests of `BlockPlan` without `prepare_emit`).
+    pub(crate) fn goto_indirect_fold_opt(&self, b: usize) -> Option<ValueId> {
+        self.emit_only
+            .get()
+            .and_then(|e| e.goto_indirect_fold.get(&b).copied())
+    }
+
     /// Compute what only emission reads, once, for `func`, which this
     /// allocates for `target`.
     pub(crate) fn prepare_emit(&self, func: &FunctionSsa, target: Target) {
         use crate::c5::codegen::passes::{drop_redundant_extend, value_range};
-        self.emit_only.get_or_init(|| EmitOnly {
-            imm_held: imm_already_held(func, &self.places, &self.use_counts, target),
-            fp_mem_operand: if target.is_x86_64() {
-                fp_memory_operands(func, &self.use_counts, self.folded.fp_literals.clone())
-            } else {
-                alloc::collections::BTreeSet::new()
-            },
-            high_observed: drop_redundant_extend::compute_high_observed(func),
-            count_nonzero: if target.is_x86_64() {
-                value_range::counts_over_nonzero(func)
-            } else {
-                Vec::new()
-            },
+        self.emit_only.get_or_init(|| {
+            let high_observed = drop_redundant_extend::compute_high_observed(func);
+            let mut int_mem_operand = alloc::collections::BTreeSet::new();
+            let mut goto_indirect_fold = BTreeMap::new();
+            if target.is_x86_64() {
+                for (load, use_kind) in int_memory_loads(
+                    func,
+                    &self.places,
+                    &self.use_counts,
+                    &self.selection.branch_fused,
+                    &self.folded.stack_load,
+                    &self.loop_saves,
+                    Some(&high_observed),
+                ) {
+                    int_mem_operand.insert(load);
+                    if let IntMemUse::GotoIndirectJump(b) = use_kind {
+                        goto_indirect_fold.insert(b, load);
+                    }
+                }
+            }
+            EmitOnly {
+                imm_held: imm_already_held(func, &self.places, &self.use_counts, target),
+                fp_mem_operand: if target.is_x86_64() {
+                    fp_memory_operands(func, &self.use_counts, self.folded.fp_literals.clone())
+                } else {
+                    alloc::collections::BTreeSet::new()
+                },
+                int_mem_operand,
+                goto_indirect_fold,
+                high_observed,
+                count_nonzero: if target.is_x86_64() {
+                    value_range::counts_over_nonzero(func)
+                } else {
+                    Vec::new()
+                },
+            }
         });
     }
 
@@ -1563,6 +1612,17 @@ fn x86_scratch_starved(
         for_each_operand(inst, |op| {
             if kept(op) {
                 out.push(op);
+            }
+            if matches!(
+                func.insts.get(op as usize),
+                Some(Inst::Load { .. } | Inst::LoadIndexed { .. })
+            ) && alloc.use_counts.get(op as usize) == Some(&1)
+            {
+                for_each_operand(&func.insts[op as usize], |w| {
+                    if kept(w) {
+                        out.push(w);
+                    }
+                });
             }
         });
     }
@@ -3001,7 +3061,20 @@ impl RoundInput<'_> {
             };
             let bits = |regs: &[u8]| regs.iter().fold(0u16, |m, &r| m | 1 << r);
             ScratchSites {
-                masks: scratch_site_masks(func, liveness, (&use_counts, &folded.fp_literals), &reg),
+                masks: scratch_site_masks(
+                    func,
+                    liveness,
+                    (
+                        &places,
+                        &use_counts,
+                        &selection.branch_fused,
+                        &folded.fp_literals,
+                        &folded.stack_load,
+                        &loop_code,
+                        None,
+                    ),
+                    &reg,
+                ),
                 borrow_slot: spill_count,
                 writable: bits(&conv_banks.caller_gprs) | bits(&gpr_used_callee),
             }
@@ -6369,18 +6442,419 @@ fn fp_memory_loads<'a>(
     out.into_iter()
 }
 
+/// Operand width and immediate for folding a load of `kind` into
+/// `cmp [mem], imm`, or `None` when the comparison needs the widened load.
+pub(crate) fn x86_cmp_mem_imm(
+    kind: LoadKind,
+    op: BinOp,
+    rhs_imm: i64,
+    cmp32: bool,
+) -> Option<(u8, i64)> {
+    let unsigned_or_eq = matches!(
+        op,
+        BinOp::Eq | BinOp::Ne | BinOp::Ult | BinOp::Ule | BinOp::Ugt | BinOp::Uge
+    );
+    match kind {
+        LoadKind::I64 if cmp32 => Some((4, i64::from(rhs_imm as i32))),
+        LoadKind::I64 => i32::try_from(rhs_imm).ok().map(|k| (8, i64::from(k))),
+        LoadKind::I32 => i32::try_from(rhs_imm).ok().map(|k| (4, i64::from(k))),
+        LoadKind::U32 if unsigned_or_eq => u32::try_from(rhs_imm)
+            .ok()
+            .map(|k| (4, i64::from(k as i32))),
+        LoadKind::U32 if cmp32 => i32::try_from(rhs_imm).ok().map(|k| (4, i64::from(k))),
+        LoadKind::I16 => i16::try_from(rhs_imm).ok().map(|k| (2, i64::from(k))),
+        LoadKind::U16 if unsigned_or_eq => u16::try_from(rhs_imm)
+            .ok()
+            .map(|k| (2, i64::from(k as i16))),
+        LoadKind::I8 => i8::try_from(rhs_imm).ok().map(|k| (1, i64::from(k))),
+        LoadKind::U8 if unsigned_or_eq => u8::try_from(rhs_imm).ok().map(|k| (1, i64::from(k))),
+        _ => None,
+    }
+}
+
+/// Operand width and immediate for folding a load of `kind` into a
+/// branch-fused `test [mem], imm`, or `None` when the mask needs a register.
+pub(crate) fn x86_test_mem_imm(kind: LoadKind, rhs_imm: i64) -> Option<(u8, i64)> {
+    if x86_mask_takes_bt(rhs_imm) {
+        return None;
+    }
+    let width = match kind {
+        LoadKind::I8 | LoadKind::U8 => 1,
+        LoadKind::I16 | LoadKind::U16 => 2,
+        LoadKind::I32 | LoadKind::U32 => 4,
+        LoadKind::I64 => 8,
+        _ => return None,
+    };
+    match rhs_imm {
+        0..=0xFF => Some((1, rhs_imm)),
+        0x100..=0xFFFF if width == 2 => Some((2, rhs_imm)),
+        0x100..=0xFFFF_FFFF if width >= 4 => Some((4, rhs_imm)),
+        _ if width == 8 => i32::try_from(rhs_imm).ok().map(|k| (8, i64::from(k))),
+        _ => None,
+    }
+}
+
+/// How a folded integer load is consumed on x86-64.
+enum IntMemUse {
+    Inst(ValueId),
+    GotoIndirect(usize),
+    GotoIndirectJump(usize),
+}
+
+/// Whether jumping from `block_idx` with final load `v` to `dest` can fold `v`
+/// directly into `dest`'s `GotoIndirect(phi)` without clobbering `mem_ops`.
+#[allow(clippy::too_many_arguments)]
+fn can_fold_goto_indirect_jump(
+    func: &FunctionSsa,
+    places: &[Place],
+    use_counts: &[u32],
+    loop_saves: &LoopSaveCode,
+    block_idx: usize,
+    dest: crate::c5::ir::BlockId,
+    v: ValueId,
+    mem_ops: [Option<ValueId>; 2],
+) -> bool {
+    let Some(db) = func.blocks.get(dest as usize) else {
+        return false;
+    };
+    let Terminator::GotoIndirect { target: phi } = db.terminator else {
+        return false;
+    };
+    if use_counts.get(phi as usize) != Some(&1)
+        || loop_saves.touches(dest)
+        || !loop_saves
+            .loads_at_end_of(block_idx as crate::c5::ir::BlockId)
+            .is_empty()
+        || places.get(v as usize) != places.get(phi as usize)
+    {
+        return false;
+    }
+    let pred = block_idx as crate::c5::ir::BlockId;
+    let mut matched_phi = false;
+    for p in db.inst_range.clone() {
+        let inst = &func.insts[p as usize];
+        match inst {
+            Inst::Phi { incoming, .. } => {
+                if use_counts.get(p as usize).copied().unwrap_or(0) == 0 {
+                    continue;
+                }
+                let src = incoming.iter().find(|&&(b, _)| b == pred).map(|&(_, s)| s);
+                let Some(src) = src else {
+                    return false;
+                };
+                if p == phi {
+                    if src != v {
+                        return false;
+                    }
+                    matched_phi = true;
+                    continue;
+                }
+                let dp = places.get(p as usize).copied().unwrap_or(Place::None);
+                let sp = places.get(src as usize).copied().unwrap_or(Place::None);
+                if dp != sp
+                    && dp != Place::None
+                    && mem_ops
+                        .iter()
+                        .flatten()
+                        .any(|&o| places.get(o as usize).copied() == Some(dp))
+                {
+                    return false;
+                }
+            }
+            Inst::Undef => {}
+            _ if super::emit_common::is_dead_pure_counts(func, inst, p, use_counts) => {}
+            _ => return false,
+        }
+    }
+    if !matched_phi {
+        return false;
+    }
+    // `dest` must require no phi moves on its outgoing computed-goto edges.
+    for &s in &func.computed_goto_targets {
+        let Some(sb) = func.blocks.get(s as usize) else {
+            return false;
+        };
+        for p in sb.inst_range.clone() {
+            let Inst::Phi { incoming, .. } = &func.insts[p as usize] else {
+                break;
+            };
+            if use_counts.get(p as usize).copied().unwrap_or(0) == 0 {
+                continue;
+            }
+            if let Some(&(_, src)) = incoming.iter().find(|&&(b, _)| b == dest)
+                && places.get(p as usize) != places.get(src as usize)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// x86-64: single-use integer loads consumed immediately by an ALU op, compare,
+/// branch-fused bitmask test, indirect call, or computed goto.
+fn int_memory_loads(
+    func: &FunctionSsa,
+    places: &[Place],
+    use_counts: &[u32],
+    branch_fused: &[bool],
+    stack_load: &BTreeMap<ValueId, (i64, i32, LoadKind)>,
+    loop_saves: &LoopSaveCode,
+    high_observed: Option<&[bool]>,
+) -> Vec<(ValueId, IntMemUse)> {
+    let mut out = Vec::new();
+    let is_spill = |u: ValueId| matches!(places.get(u as usize), Some(Place::Spill(_)));
+    let in_pair = |u: ValueId| matches!(places.get(u as usize), Some(Place::IntReg(r)) if X86_SCRATCH_PAIR.contains(r));
+    for (block_idx, block) in func.blocks.iter().enumerate() {
+        for v in block.inst_range.clone() {
+            let vi = v as usize;
+            if use_counts.get(vi) != Some(&1)
+                || branch_fused.get(vi) == Some(&true)
+                || stack_load.contains_key(&v)
+            {
+                continue;
+            }
+            let (kind, mem_ops, mem_spills) = match func.insts[vi] {
+                Inst::Load {
+                    addr,
+                    disp,
+                    kind,
+                    volatile: false,
+                    align: 0,
+                    pc_rel,
+                } => {
+                    if pc_rel {
+                        let ok = crate::c5::codegen::passes::index_fold::pc_rel_data(
+                            func,
+                            addr,
+                            i64::from(disp),
+                        )
+                        .is_some_and(|(d, _)| {
+                            matches!(func.insts.get(d as usize), Some(Inst::ImmData(_)))
+                        });
+                        if !ok {
+                            continue;
+                        }
+                        (kind, [None, None], 0usize)
+                    } else {
+                        (kind, [Some(addr), None], usize::from(is_spill(addr)))
+                    }
+                }
+                Inst::LoadLocal {
+                    kind,
+                    volatile: false,
+                    ..
+                } => (kind, [None, None], 0usize),
+                Inst::LoadIndexed {
+                    base,
+                    index,
+                    index_ext: super::super::ir::IndexExt::None,
+                    scale: 1 | 2 | 4 | 8,
+                    abs_base,
+                    kind,
+                    ..
+                } => {
+                    if abs_base {
+                        let mut b = base;
+                        let mut ok = false;
+                        for _ in 0..func.insts.len() {
+                            match func.insts.get(b as usize) {
+                                Some(Inst::ImmData(_)) => {
+                                    ok = true;
+                                    break;
+                                }
+                                Some(Inst::Copy { value, .. }) => b = *value,
+                                _ => break,
+                            }
+                        }
+                        if !ok {
+                            continue;
+                        }
+                        (kind, [None, Some(index)], usize::from(is_spill(index)))
+                    } else {
+                        let frame_base =
+                            matches!(func.insts.get(base as usize), Some(Inst::LocalAddr(_)));
+                        let base_op = (!frame_base).then_some(base);
+                        let spills = usize::from(base_op.is_some_and(is_spill))
+                            + usize::from(is_spill(index));
+                        (kind, [base_op, Some(index)], spills)
+                    }
+                }
+                _ => continue,
+            };
+            if !matches!(
+                kind,
+                LoadKind::I8
+                    | LoadKind::U8
+                    | LoadKind::I16
+                    | LoadKind::U16
+                    | LoadKind::I32
+                    | LoadKind::U32
+                    | LoadKind::I64
+            ) {
+                continue;
+            }
+            let next = (v + 1..block.inst_range.end).find(|&i| {
+                !super::emit_common::is_dead_pure_counts(
+                    func,
+                    &func.insts[i as usize],
+                    i,
+                    use_counts,
+                )
+            });
+            let uses_pair = mem_ops.iter().flatten().any(|&o| in_pair(o));
+            let Some(r) = next else {
+                if kind == LoadKind::I64 && !uses_pair {
+                    match block.terminator {
+                        Terminator::GotoIndirect { target } if target == v => {
+                            out.push((v, IntMemUse::GotoIndirect(block_idx)));
+                        }
+                        Terminator::Jmp(dest)
+                            if can_fold_goto_indirect_jump(
+                                func, places, use_counts, loop_saves, block_idx, dest, v, mem_ops,
+                            ) =>
+                        {
+                            out.push((v, IntMemUse::GotoIndirectJump(block_idx)));
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            };
+            let ri = r as usize;
+            let keep = match func.insts[ri] {
+                Inst::Binop { op, lhs, rhs }
+                    if lhs != rhs
+                        && (lhs == v || rhs == v)
+                        && use_counts.get(ri).is_some_and(|&n| n > 0) =>
+                {
+                    let held = if rhs == v { lhs } else { rhs };
+                    if matches!(
+                        op,
+                        BinOp::Eq
+                            | BinOp::Ne
+                            | BinOp::Lt
+                            | BinOp::Gt
+                            | BinOp::Le
+                            | BinOp::Ge
+                            | BinOp::Ult
+                            | BinOp::Ugt
+                            | BinOp::Ule
+                            | BinOp::Uge
+                    ) {
+                        let cmp32 = crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, r);
+                        let width_ok = kind == LoadKind::I64
+                            || (cmp32 && matches!(kind, LoadKind::I32 | LoadKind::U32));
+                        width_ok && mem_spills + usize::from(is_spill(held)) <= 2
+                    } else if matches!(
+                        op,
+                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
+                    ) && (rhs == v || op != BinOp::Sub)
+                    {
+                        let high_dead =
+                            high_observed.is_none_or(|ho| !ho.get(ri).copied().unwrap_or(true));
+                        let width_ok = kind == LoadKind::I64
+                            || (high_dead && matches!(kind, LoadKind::I32 | LoadKind::U32));
+                        let spill_ok = !is_spill(r) || mem_spills <= 1;
+                        let aliases_mem = matches!(places.get(ri), Some(Place::IntReg(d)) if places.get(held as usize) != Some(&Place::IntReg(*d))
+                            && mem_ops.iter().flatten().any(|&o| places.get(o as usize) == Some(&Place::IntReg(*d))));
+                        width_ok && spill_ok && !aliases_mem
+                    } else {
+                        false
+                    }
+                }
+                Inst::BinopI { op, lhs, rhs_imm }
+                    if lhs == v && use_counts.get(ri).is_some_and(|&n| n > 0) =>
+                {
+                    if matches!(
+                        op,
+                        BinOp::Eq
+                            | BinOp::Ne
+                            | BinOp::Lt
+                            | BinOp::Gt
+                            | BinOp::Le
+                            | BinOp::Ge
+                            | BinOp::Ult
+                            | BinOp::Ugt
+                            | BinOp::Ule
+                            | BinOp::Uge
+                    ) {
+                        let cmp32 = crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, r);
+                        x86_cmp_mem_imm(kind, op, rhs_imm, cmp32).is_some()
+                    } else if op == BinOp::And && branch_fused.get(ri) == Some(&true) {
+                        x86_test_mem_imm(kind, rhs_imm).is_some()
+                    } else if op == BinOp::Mul {
+                        let high_dead =
+                            high_observed.is_none_or(|ho| !ho.get(ri).copied().unwrap_or(true));
+                        let width_ok = kind == LoadKind::I64
+                            || (high_dead && matches!(kind, LoadKind::I32 | LoadKind::U32));
+                        let fits = i32::try_from(rhs_imm).is_ok()
+                            || (high_dead && u32::try_from(rhs_imm).is_ok());
+                        let pow2 = rhs_imm > 0 && (rhs_imm as u64).is_power_of_two();
+                        width_ok && fits && !pow2 && !matches!(rhs_imm, 3 | 5 | 9)
+                    } else {
+                        false
+                    }
+                }
+                Inst::CallIndirect { target, .. } if target == v => {
+                    let may_tail = matches!(block.terminator, Terminator::Return(_))
+                        && (r + 1..block.inst_range.end).all(|i| {
+                            let inst = &func.insts[i as usize];
+                            inst.is_lifetime_marker()
+                                || matches!(inst, Inst::Phi { .. } | Inst::Undef)
+                                || super::emit_common::is_dead_pure_counts(
+                                    func, inst, i, use_counts,
+                                )
+                        });
+                    kind == LoadKind::I64 && !uses_pair && !may_tail
+                }
+                _ => false,
+            };
+            if keep {
+                out.push((v, IntMemUse::Inst(r)));
+            }
+        }
+    }
+    out
+}
+
 /// The general registers each x86-64 site reads, writes and holds across
 /// ([`ScratchSites::masks`]). A reader that takes a load as its memory
 /// operand addresses it there, so its site reads the load's operands.
+#[allow(clippy::type_complexity)]
 fn scratch_site_masks(
     func: &FunctionSsa,
     liveness: &super::liveness::Liveness,
-    (use_counts, literals): (&[u32], &alloc::collections::BTreeSet<ValueId>),
+    (places, use_counts, branch_fused, literals, stack_load, loop_saves, high_observed): (
+        &[Place],
+        &[u32],
+        &[bool],
+        &alloc::collections::BTreeSet<ValueId>,
+        &BTreeMap<ValueId, (i64, i32, LoadKind)>,
+        &LoopSaveCode,
+        Option<&[bool]>,
+    ),
     reg: &dyn Fn(ValueId) -> Option<u8>,
 ) -> super::liveness::RegisterMasks {
     let mut masks = liveness.register_masks(func, reg);
     for (load, reader) in fp_memory_loads(func, use_counts, literals) {
         masks.touched[reader as usize] |= masks.touched[load as usize];
+    }
+    for (load, reader) in int_memory_loads(
+        func,
+        places,
+        use_counts,
+        branch_fused,
+        stack_load,
+        loop_saves,
+        high_observed,
+    ) {
+        match reader {
+            IntMemUse::Inst(r) => masks.touched[r as usize] |= masks.touched[load as usize],
+            IntMemUse::GotoIndirect(b) | IntMemUse::GotoIndirectJump(b) => {
+                masks.block_end[b] |= masks.touched[load as usize];
+            }
+        }
     }
     masks
 }
@@ -7936,10 +8410,20 @@ mod tests {
         let address = address.expect("the load's address");
         let first = X86_SCRATCH_PAIR[0];
         let reg = |v: ValueId| (v == address).then_some(first);
+        let high_observed =
+            crate::c5::codegen::passes::drop_redundant_extend::compute_high_observed(func);
         let masks = scratch_site_masks(
             func,
             &liveness,
-            (&alloc.use_counts, &alloc.folded.fp_literals),
+            (
+                &alloc.places,
+                &alloc.use_counts,
+                &alloc.selection.branch_fused,
+                &alloc.folded.fp_literals,
+                &alloc.folded.stack_load,
+                &alloc.loop_saves,
+                Some(&high_observed),
+            ),
             &reg,
         );
         assert_ne!(

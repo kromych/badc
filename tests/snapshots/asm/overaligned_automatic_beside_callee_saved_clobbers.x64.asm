@@ -83,15 +83,13 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax
-               	movsbq	0x3f(%rbx), %rcx
-               	cmpl	$0x3, %ecx
+               	cmpb	$0x3, 0x3f(%rbx)
                	setne	%cl
                	movzbq	%cl, %rcx
                	shll	%ecx
                	orl	%ecx, %eax
                	movq	-0x18(%rbp), %r10
-               	movsbq	0x9(%r10), %rcx
-               	cmpl	$0x4, %ecx
+               	cmpb	$0x4, 0x9(%r10)
                	setne	%cl
                	movzbq	%cl, %rcx
                	shll	$0x2, %ecx
@@ -176,25 +174,21 @@ Disassembly of section .text:
                	movzbq	%al, %rax
                	shll	%eax
                	orl	%eax, %ecx
-               	movq	0x40(%rbx), %rax
-               	cmpq	$0x4d, %rax
+               	cmpq	$0x4d, 0x40(%rbx)
                	setne	%al
                	movzbq	%al, %rax
                	shll	$0x2, %eax
                	orl	%eax, %ecx
-               	movq	0x10(%rbx), %rax
-               	cmpq	$0x4d, %rax
+               	cmpq	$0x4d, 0x10(%rbx)
                	movl	$0x1, %eax
                	jne	<addr>
-               	movq	0x18(%rbx), %rax
-               	cmpq	$0x4, %rax
+               	cmpq	$0x4, 0x18(%rbx)
                	setne	%al
                	movzbq	%al, %rax
                	shll	$0x3, %eax
                	orl	%ecx, %eax
                	movq	-0x18(%rbp), %r10
-               	movsbq	0x9(%r10), %rcx
-               	cmpl	$0x6, %ecx
+               	cmpb	$0x6, 0x9(%r10)
                	setne	%cl
                	movzbq	%cl, %rcx
                	shll	$0x4, %ecx
@@ -251,14 +245,12 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax
-               	movsbq	0x3f(%r12), %rcx
-               	cmpl	$0x3, %ecx
+               	cmpb	$0x3, 0x3f(%r12)
                	setne	%cl
                	movzbq	%cl, %rcx
                	shll	%ecx
                	orl	%ecx, %eax
-               	movsbq	0x9(%r13), %rcx
-               	cmpl	$0x4, %ecx
+               	cmpb	$0x4, 0x9(%r13)
                	setne	%cl
                	movzbq	%cl, %rcx
                	shll	$0x2, %ecx
@@ -321,15 +313,13 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax
-               	movsbq	0x3f(%rbx), %rcx
-               	cmpl	$0x3, %ecx
+               	cmpb	$0x3, 0x3f(%rbx)
                	setne	%cl
                	movzbq	%cl, %rcx
                	shll	%ecx
                	orl	%ecx, %eax
                	movq	-0x18(%rbp), %r10
-               	movsbq	0x9(%r10), %rcx
-               	cmpl	$0x4, %ecx
+               	cmpb	$0x4, 0x9(%r10)
                	setne	%cl
                	movzbq	%cl, %rcx
                	shll	$0x2, %ecx
@@ -397,8 +387,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax
-               	movsbq	0x3f(%r12), %rcx
-               	cmpl	$0x3, %ecx
+               	cmpb	$0x3, 0x3f(%r12)
                	setne	%cl
                	movzbq	%cl, %rcx
                	shll	%ecx

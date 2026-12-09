@@ -26,16 +26,12 @@ Disassembly of section .text:
                	int3
 
 <tail>:
-               	movq	0x8(%rsp), %rax
-               	imulq	$0x3e8, %rax, %rax      # imm = 0x3E8
-               	movq	0x10(%rsp), %rcx
-               	imulq	$0x64, %rcx, %rcx
+               	imulq	$0x3e8, 0x8(%rsp), %rax # imm = 0x3E8
+               	imulq	$0x64, 0x10(%rsp), %rcx
                	addq	%rcx, %rax
-               	movq	0x18(%rsp), %rcx
-               	imulq	$0xa, %rcx, %rcx
+               	imulq	$0xa, 0x18(%rsp), %rcx
                	addq	%rcx, %rax
-               	movq	0x20(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x20(%rsp), %rax
                	retq
 
 <pick>:

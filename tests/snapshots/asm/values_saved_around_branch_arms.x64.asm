@@ -169,15 +169,13 @@ Disassembly of section .text:
                	movq	%r12, 0x50(%rsp)
                	movq	0xb0(%rsp), %r10
                	movq	0x8(%r10), %r11
-               	movq	0x30(%r10), %rax
-               	addq	%r11, %rax
+               	movq	%r11, %rax
+               	addq	0x30(%r10), %rax
                	movq	0x10(%r10), %rbx
-               	movq	0x28(%r10), %r11
-               	xorq	%r11, %rbx
+               	xorq	0x28(%r10), %rbx
                	movq	0x18(%r10), %r12
-               	movq	0x20(%r10), %r10
-               	subq	%r10, %r12
-               	nopl	(%rax)
+               	subq	0x20(%r10), %r12
+               	nopw	(%rax,%rax)
                	cmpq	$0x77, %rax
                	je	<addr>
                	movq	%r13, 0x48(%rsp)
@@ -651,40 +649,32 @@ Disassembly of section .text:
                	addq	$0x1c0, %rsp            # imm = 0x1C0
                	retq
                	movq	0x20(%rsp), %rax
-               	movq	0x60(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0x60(%rsp), %rax
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%rbx
                	addq	$0x1c0, %rsp            # imm = 0x1C0
                	retq
                	movq	0x28(%rsp), %rax
-               	movq	0x68(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0x68(%rsp), %rax
                	jne	<addr>
                	movq	0x30(%rsp), %rax
-               	movq	0x70(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0x70(%rsp), %rax
                	jne	<addr>
                	movq	0x38(%rsp), %rax
-               	movq	0x78(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0x78(%rsp), %rax
                	jne	<addr>
                	movq	0x40(%rsp), %rax
-               	movq	0x80(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0x80(%rsp), %rax
                	jne	<addr>
                	movq	0x48(%rsp), %rax
-               	movq	0x88(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0x88(%rsp), %rax
                	jne	<addr>
                	movq	0x50(%rsp), %rax
-               	movq	0x90(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0x90(%rsp), %rax
                	jne	<addr>
                	movq	0x58(%rsp), %rax
-               	movq	0x98(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0x98(%rsp), %rax
                	jne	<addr>
                	movq	$0x0, 0x60(%rsp)
                	movq	$0x0, 0x20(%rsp)

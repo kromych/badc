@@ -27,14 +27,12 @@ Disassembly of section .text:
 
 <via_struct_pointer>:
                	movl	(%rdi), %eax
-               	movl	0x4(%rdi), %ecx
-               	addl	%ecx, %eax
+               	addl	0x4(%rdi), %eax
                	retq
 
 <via_scalar_pointer>:
                	movl	(%rdi), %eax
-               	movl	0xc(%rdi), %ecx
-               	addl	%ecx, %eax
+               	addl	0xc(%rdi), %eax
                	retq
 
 <main>:

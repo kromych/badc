@@ -38,8 +38,7 @@ Disassembly of section .text:
                	movq	%rax, 0x38(%rsp)
                	movq	%rax, 0x40(%rsp)
                	movl	$0xb, 0x48(%rsp)
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x65, %eax
                	testq	%rax, %rax
@@ -58,8 +57,7 @@ Disassembly of section .text:
                	movss	%xmm0, 0x40(%rsp)
                	movl	0x40(%rsp), %eax
                	movl	%eax, 0x48(%rsp)
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, <rip> # <addr>
                	je	<addr>
                	movl	$0x67, %eax
                	testq	%rax, %rax
@@ -77,8 +75,7 @@ Disassembly of section .text:
                	movq	%rax, 0x38(%rsp)
                	movq	%rax, 0x40(%rsp)
                	movl	$0x13, 0x48(%rsp)
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x69, %eax
                	testq	%rax, %rax
@@ -89,11 +86,9 @@ Disassembly of section .text:
                	addq	$0x58, %rsp
                	retq
                	xorl	%eax, %eax
-               	movl	0x8(%rsp,%rax,4), %edx
-               	cmpl	$0x13, %edx
+               	cmpl	$0x13, 0x8(%rsp,%rax,4)
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x11, %eax
                	jl	<addr>
                	addl	$0x1, <rip> # <addr>
@@ -114,8 +109,8 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	jmp	<addr>
                	xorl	%eax, %eax
-               	movl	0x8(%rsp,%rax,4), %edx
-               	cmpl	$0xb, %edx
+               	nopw	%cs:(%rax,%rax)
+               	cmpl	$0xb, 0x8(%rsp,%rax,4)
                	jne	<addr>
                	incq	%rax
                	cmpl	$0x11, %eax

@@ -243,8 +243,7 @@ Disassembly of section .text:
                	sete	%bl
                	movzbq	%bl, %rbx
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, (%rax)
                	sete	%dl
                	movzbq	%dl, %rdx
                	movq	%rbx, %rsi

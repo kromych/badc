@@ -152,13 +152,13 @@ Disassembly of section .text:
                	movq	0x28(%rsp), %rdi
                	xorl	%esi, %esi
                	callq	*%r12
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x9c40, %rax           # imm = 0x9C40
+               	cmpq	$0x9c40, <rip> # imm = 0x9C40
+                                                # <addr>
                	je	<addr>
                	movl	$0x67, %eax
                	jmp	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x9c40, %rax           # imm = 0x9C40
+               	cmpq	$0x9c40, <rip> # imm = 0x9C40
+                                                # <addr>
                	je	<addr>
                	movl	$0x68, %eax
                	jmp	<addr>
@@ -166,8 +166,8 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x69, %eax
                	jmp	<addr>
-               	movswq	<rip>, %rax # <addr>
-               	cmpl	$0xffff9c40, %eax       # imm = 0xFFFF9C40
+               	cmpw	$0x9c40, <rip> # imm = 0x9C40
+                                                # <addr>
                	je	<addr>
                	movl	$0x6a, %eax
                	jmp	<addr>
@@ -175,13 +175,13 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x6b, %eax
                	jmp	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x9c40, %rax           # imm = 0x9C40
+               	cmpq	$0x9c40, <rip> # imm = 0x9C40
+                                                # <addr>
                	je	<addr>
                	movl	$0x6c, %eax
                	jmp	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x9c40, %rax           # imm = 0x9C40
+               	cmpq	$0x9c40, <rip> # imm = 0x9C40
+                                                # <addr>
                	je	<addr>
                	movl	$0x6d, %eax
                	jmp	<addr>

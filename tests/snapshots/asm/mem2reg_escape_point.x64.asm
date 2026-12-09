@@ -41,8 +41,7 @@ Disassembly of section .text:
                	nopl	(%rax,%rax)
                	cmpl	$0x3, %eax
                	jge	<addr>
-               	movl	0x8(%rsp), %esi
-               	addl	%esi, %edx
+               	addl	0x8(%rsp), %edx
                	testl	%eax, %eax
                	jne	<addr>
                	leaq	0x8(%rsp), %rcx

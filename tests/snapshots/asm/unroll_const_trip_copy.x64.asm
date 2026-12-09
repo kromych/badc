@@ -57,11 +57,9 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	leaq	(%rcx,%rcx,4), %rcx
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x6, %rcx, %rcx
+               	imulq	$0x6, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x7, %rcx, %rcx
+               	imulq	$0x7, <rip>, %rcx # <addr>
                	addq	%rax, %rcx
                	movq	<rip>, %rax # <addr>
                	shlq	$0x3, %rax

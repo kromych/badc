@@ -31,12 +31,9 @@ Disassembly of section .text:
                	addl	%ecx, %eax
                	addl	%r8d, %eax
                	addl	%r9d, %eax
-               	movl	0x8(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x10(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x18(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x8(%rsp), %eax
+               	addl	0x10(%rsp), %eax
+               	addl	0x18(%rsp), %eax
                	movslq	%eax, %rax
                	xorps	%xmm1, %xmm1
                	cvtsi2sd	%rax, %xmm1

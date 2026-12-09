@@ -36,8 +36,7 @@ Disassembly of section .text:
 <dispatch>:
                	movslq	%edi, %rdi
                	leaq	<rip>, %rax # <addr>
-               	movq	(%rax,%rdi,8), %rax
-               	jmpq	*%rax
+               	jmpq	*(%rax,%rdi,8)
                	movl	$0x64, %eax
                	retq
                	movl	$0xc8, %eax
@@ -53,22 +52,18 @@ Disassembly of section .text:
                	leaq	<rip>, %rax # <addr>
                	imulq	$0x18, %rbx, %r12
                	addq	%r12, %rax
-               	movq	(%rax), %rax
-               	callq	*%rax
-               	nopl	(%rax)
+               	callq	*(%rax)
                	cmpl	$0xb, %eax
                	jne	<addr>
                	leaq	<rip>, %rax # <addr>
                	addq	%r12, %rax
-               	movq	0x8(%rax), %rax
-               	callq	*%rax
-               	nopl	(%rax)
+               	callq	*0x8(%rax)
                	cmpl	$0x16, %eax
                	jne	<addr>
                	leaq	<rip>, %rax # <addr>
                	addq	%r12, %rax
-               	movl	0x10(%rax), %eax
-               	cmpl	$0x7, %eax
+               	nop
+               	cmpl	$0x7, 0x10(%rax)
                	jne	<addr>
                	incq	%rbx
                	cmpl	$0x2, %ebx

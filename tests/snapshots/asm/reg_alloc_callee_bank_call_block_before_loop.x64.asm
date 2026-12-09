@@ -45,13 +45,12 @@ Disassembly of section .text:
                	cmpl	%edx, %ebx
                	jg	<addr>
                	movslq	%ebx, %rcx
-               	movl	(%r12,%rcx,4), %edi
-               	cmpl	%eax, %edi
+               	nopl	(%rax)
+               	cmpl	%eax, (%r12,%rcx,4)
                	jge	<addr>
                	incl	%ebx
                	movslq	%ebx, %rcx
-               	movl	(%r12,%rcx,4), %edi
-               	cmpl	%eax, %edi
+               	cmpl	%eax, (%r12,%rcx,4)
                	jl	<addr>
                	movslq	%edx, %rdi
                	movl	(%r12,%rdi,4), %r8d
@@ -118,11 +117,10 @@ Disassembly of section .text:
                	callq	<addr>
                	movl	$0x1, %eax
                	movl	0x10(%rsp,%rax,4), %ecx
-               	movl	0xc(%rsp,%rax,4), %edx
-               	nopl	(%rax)
-               	cmpl	%edx, %ecx
+               	cmpl	0xc(%rsp,%rax,4), %ecx
                	jl	<addr>
                	incq	%rax
+               	nop
                	cmpl	$0x40, %eax
                	jl	<addr>
                	xorl	%eax, %eax

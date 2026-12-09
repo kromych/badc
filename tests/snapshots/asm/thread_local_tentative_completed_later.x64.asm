@@ -53,11 +53,9 @@ Disassembly of section .text:
                	movq	%fs:0x0, %rcx
                	addq	$-0x3c, %rcx
                	movl	$0x0, (%rcx)
-               	movq	0x8(%rax), %rcx
-               	cmpq	$0x2, %rcx
+               	cmpq	$0x2, 0x8(%rax)
                	jne	<addr>
-               	movq	0x10(%rax), %rax
-               	cmpq	$0x3, %rax
+               	cmpq	$0x3, 0x10(%rax)
                	jne	<addr>
                	callq	<addr>
                	movq	%fs:0x0, %rcx
@@ -78,8 +76,7 @@ Disassembly of section .text:
                	movb	$0x5, (%rcx)
                	testb	$0xf, %al
                	jne	<addr>
-               	movq	0x8(%rax), %rax
-               	cmpq	$0x4, %rax
+               	cmpq	$0x4, 0x8(%rax)
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11

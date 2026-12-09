@@ -286,8 +286,7 @@ Disassembly of section .text:
                	testb	$0xf, %dil
                	jne	<addr>
                	movq	(%rdi), %rax
-               	movq	0x8(%rdi), %rcx
-               	addq	%rcx, %rax
+               	addq	0x8(%rdi), %rax
                	retq
                	xorl	%eax, %eax
                	jmp	<addr>

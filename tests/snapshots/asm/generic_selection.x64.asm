@@ -37,19 +37,15 @@ Disassembly of section .text:
 <main>:
                	xorl	%eax, %eax
                	movl	%eax, <rip> # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x64, %ecx
+               	cmpl	$0x64, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0xc8, %ecx
+               	cmpl	$0xc8, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0xa, %ecx
+               	cmpl	$0xa, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x14, %ecx
+               	cmpl	$0x14, <rip> # <addr>
                	je	<addr>
                	movl	$0x7, %eax
                	retq

@@ -30,33 +30,27 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2a, %eax
+               	cmpl	$0x2a, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x9, %eax
+               	cmpl	$0x9, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq
                	leaq	<rip>, %rax # <addr>
                	movq	%rax, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
                	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x6, %eax

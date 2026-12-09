@@ -74,8 +74,7 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	addq	$0xa8, %rsp
                	retq
-               	movl	0x28(%rsp), %eax
-               	testb	$-0x80, %al
+               	testb	$-0x80, 0x28(%rsp)
                	jne	<addr>
                	leaq	(%rsp), %rdi
                	movl	$0x180, %esi            # imm = 0x180

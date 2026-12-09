@@ -549,8 +549,7 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x10, %eax
                	jl	<addr>
-               	movzbq	0xf(%rsp), %rax
-               	cmpl	$0x80, %eax
+               	cmpb	$-0x80, 0xf(%rsp)
                	je	<addr>
                	movl	$0x14, %eax
                	leave
@@ -607,6 +606,7 @@ Disassembly of section .text:
                	vfmsub231ss	<rip>, %xmm1, %xmm0 # xmm0 = (xmm1 * mem) - xmm0
                	vmovss	%xmm0, -0x10(%rbp,%rax,4)
                	incq	%rax
+               	nopl	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax
@@ -615,7 +615,7 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	xorl	%eax, %eax

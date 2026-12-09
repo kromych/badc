@@ -26,15 +26,13 @@ Disassembly of section .text:
                	int3
 
 <first>:
-               	movl	<rip>, %eax # <addr>
-               	imull	$0xa, %eax, %eax
+               	imull	$0xa, <rip>, %eax # <addr>
                	incl	%eax
                	movl	%eax, <rip> # <addr>
                	retq
 
 <second>:
-               	movl	<rip>, %eax # <addr>
-               	imull	$0xa, %eax, %eax
+               	imull	$0xa, <rip>, %eax # <addr>
                	addl	$0x2, %eax
                	movl	%eax, <rip> # <addr>
                	retq
@@ -49,8 +47,7 @@ Disassembly of section .text:
                	pushq	%rax
                	movl	$0x5, %edi
                	movl	$0x6, %eax
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x15, %ecx
+               	cmpl	$0x15, <rip> # <addr>
                	cmovneq	%rax, %rdi
                	callq	<addr>
                	ud2

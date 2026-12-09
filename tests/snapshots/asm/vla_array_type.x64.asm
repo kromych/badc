@@ -94,11 +94,9 @@ Disassembly of section .text:
                	shlq	$0x2, %rax
                	cmpq	%rax, %r9
                	jne	<addr>
-               	movl	0x4(%rsi), %eax
-               	cmpl	$0xa, %eax
+               	cmpl	$0xa, 0x4(%rsi)
                	jne	<addr>
-               	movl	0x8(%rsi), %eax
-               	cmpl	$0x14, %eax
+               	cmpl	$0x14, 0x8(%rsi)
                	je	<addr>
                	movl	$0x2, %eax
                	leave
@@ -115,8 +113,7 @@ Disassembly of section .text:
                	idivq	%r9
                	cmpq	$0x1, %rax
                	jne	<addr>
-               	movl	0xc(%rsi), %eax
-               	cmpl	$0x1e, %eax
+               	cmpl	$0x1e, 0xc(%rsi)
                	jne	<addr>
                	subq	%r9, %rcx
                	cmpq	%rsi, %rcx
@@ -232,11 +229,9 @@ Disassembly of section .text:
                	movl	$0xb, %eax
                	leave
                	retq
-               	movl	0x14(%rdx), %eax
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, 0x14(%rdx)
                	jne	<addr>
-               	movl	0x14(%rsi), %eax
-               	cmpl	$0x69, %eax
+               	cmpl	$0x69, 0x14(%rsi)
                	je	<addr>
                	movl	$0xc, %eax
                	leave

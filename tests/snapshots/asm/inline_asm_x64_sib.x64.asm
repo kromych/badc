@@ -93,8 +93,8 @@ Disassembly of section .text:
                	movl	$0x4, %ebx
                	movl	$0xf00d, %ecx           # imm = 0xF00D
                	movq	%rcx, 0x8(%rax,%rbx,2)
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0xf00d, %rax           # imm = 0xF00D
+               	cmpq	$0xf00d, <rip> # imm = 0xF00D
+                                                # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%rbx

@@ -27,15 +27,13 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	testl	%eax, %eax
                	jg	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	movl	$0x2a, %eax
                	popq	%r11
                	retq

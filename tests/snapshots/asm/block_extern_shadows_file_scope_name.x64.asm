@@ -35,16 +35,13 @@ Disassembly of section .text:
 
 <main>:
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
                	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x5, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	retq

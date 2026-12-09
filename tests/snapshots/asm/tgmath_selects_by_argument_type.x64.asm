@@ -81,8 +81,7 @@ Disassembly of section .text:
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movl	0x48(%rsp), %eax
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, 0x48(%rsp)
                	jne	<addr>
                	movss	<rip>, %xmm0
                	movl	$0x2, %edi

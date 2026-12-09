@@ -39,8 +39,8 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	retq
                	clflush	%ds:<rip>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0xa5a5a5a5, %eax       # imm = 0xA5A5A5A5
+               	cmpl	$0xa5a5a5a5, <rip> # imm = 0xA5A5A5A5
+                                                # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq

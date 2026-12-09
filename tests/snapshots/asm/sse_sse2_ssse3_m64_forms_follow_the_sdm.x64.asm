@@ -755,11 +755,11 @@ Disassembly of section .text:
                	incq	%rcx
                	cmpl	$0x8, %ecx
                	jge	<addr>
-               	movzbq	0x28(%rsp,%rcx), %rdx
-               	testb	$-0x80, %dl
+               	testb	$-0x80, 0x28(%rsp,%rcx)
                	je	<addr>
                	movsbq	0x20(%rsp,%rcx), %rdx
                	movb	%dl, 0x41(%rsp,%rcx)
+               	nopl	(%rax)
                	jmp	<addr>
                	xorl	%ecx, %ecx
                	movzbq	0x40(%rsp,%rcx), %rdx
@@ -777,8 +777,8 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x8, %eax
                	jge	<addr>
-               	movzbq	0x38(%rsp,%rax), %rcx
-               	testb	$-0x80, %cl
+               	nopl	(%rax,%rax)
+               	testb	$-0x80, 0x38(%rsp,%rax)
                	je	<addr>
                	movsbq	0x30(%rsp,%rax), %rcx
                	movb	%cl, 0x41(%rsp,%rax)

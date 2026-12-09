@@ -44,8 +44,7 @@ Disassembly of section .text:
                	cmpb	$0x0, (%rax)
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	jne	<addr>
                	xorl	%eax, %eax
                	incl	%eax
@@ -64,8 +63,7 @@ Disassembly of section .text:
                	cmpl	$0x0, (%rax)
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	jne	<addr>
                	xorl	%eax, %eax
                	jmp	<addr>
@@ -84,8 +82,7 @@ Disassembly of section .text:
                	cmpb	$0x0, (%rax)
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	sete	%al
                	movzbq	%al, %rax
                	cmpl	$0x1, %eax
@@ -105,8 +102,7 @@ Disassembly of section .text:
                	cmpl	$0x0, (%rax)
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	sete	%al
                	movzbq	%al, %rax
                	cmpl	$0x1, %eax
@@ -128,8 +124,7 @@ Disassembly of section .text:
                	cmpb	$0x0, (%rax)
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	sete	%al
                	movzbq	%al, %rax
                	cmpl	$0x1, %eax
@@ -149,8 +144,7 @@ Disassembly of section .text:
                	cmpl	$0x0, (%rax)
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	sete	%al
                	movzbq	%al, %rax
                	cmpl	$0x1, %eax
@@ -172,8 +166,7 @@ Disassembly of section .text:
                	cmpb	$0x0, (%rax)
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	sete	%al
                	movzbq	%al, %rax
                	cmpl	$0x1, %eax
@@ -193,8 +186,7 @@ Disassembly of section .text:
                	cmpl	$0x0, (%rax)
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	sete	%al
                	movzbq	%al, %rax
                	cmpl	$0x1, %eax
@@ -216,8 +208,7 @@ Disassembly of section .text:
                	cmpb	$0x0, (%rax)
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	jne	<addr>
                	movl	$0x4, %eax
                	jmp	<addr>
@@ -234,8 +225,7 @@ Disassembly of section .text:
                	cmpl	$0x0, (%rax)
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	jne	<addr>
                	movl	$0x4, %eax
                	jmp	<addr>
@@ -247,8 +237,7 @@ Disassembly of section .text:
                	movsd	%xmm0, 0x18(%rsp)
                	callq	<addr>
                	movsd	0x18(%rsp), %xmm0
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	jne	<addr>
                	xorps	%xmm1, %xmm1
                	comiss	%xmm1, %xmm0
@@ -270,8 +259,7 @@ Disassembly of section .text:
                	jp	<addr>
                	jne	<addr>
                	movq	0x20(%rsp), %rax
-               	movsbq	(%rax), %rax
-               	cmpl	$0x7a, %eax
+               	cmpb	$0x7a, (%rax)
                	je	<addr>
                	movl	$0xb, %eax
                	addq	$0x48, %rsp

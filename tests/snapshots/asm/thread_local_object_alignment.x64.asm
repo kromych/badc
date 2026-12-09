@@ -73,12 +73,10 @@ Disassembly of section .text:
                	movq	%fs:0x0, %rax
                	addq	$-0xe0, %rax
                	movq	(%rax), %rsi
-               	movq	0x8(%rax), %rax
-               	addq	%rax, %rsi
+               	addq	0x8(%rax), %rsi
                	movq	%fs:0x0, %rax
                	addq	$-0xc0, %rax
-               	movq	0x10(%rax), %rdi
-               	addq	%rdi, %rsi
+               	addq	0x10(%rax), %rsi
                	movq	0x18(%rax), %rax
                	addq	%rsi, %rax
                	cmpq	$0xa, %rax
@@ -148,20 +146,17 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%fs:0x0, %rcx
                	addq	$-0x68, %rcx
-               	movq	(%rcx), %rcx
-               	cmpq	$0x5, %rcx
+               	cmpq	$0x5, (%rcx)
                	je	<addr>
                	movl	$0x5, %eax
                	retq
                	movq	%fs:0x0, %rcx
                	addq	$-0x80, %rcx
                	movq	(%rcx), %r10
-               	movq	0x8(%rcx), %rcx
-               	addq	%rcx, %r10
+               	addq	0x8(%rcx), %r10
                	movq	%fs:0x0, %rcx
                	addq	$-0x50, %rcx
-               	movq	(%rcx), %r11
-               	addq	%r11, %r10
+               	addq	(%rcx), %r10
                	movq	0x8(%rcx), %rcx
                	addq	%r10, %rcx
                	cmpq	$0x14, %rcx

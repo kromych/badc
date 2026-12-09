@@ -181,8 +181,7 @@ Disassembly of section .text:
                	leaq	0x18(%rsp), %rcx
                	movq	0x28(%rsp), %rax
                	movq	0x18(%rsp), %rdx
-               	movq	0x20(%rsp), %rsi
-               	addq	%rsi, %rdx
+               	addq	0x20(%rsp), %rdx
                	addq	%rdx, %rax
                	movq	%rax, 0x28(%rsp)
                	movq	(%rsp), %rax
@@ -195,8 +194,7 @@ Disassembly of section .text:
 
 <sum_via_ptr>:
                	movq	(%rdi), %rax
-               	movq	0x8(%rdi), %rcx
-               	addq	%rcx, %rax
+               	addq	0x8(%rdi), %rax
                	retq
 
 <bump_via_ptr>:
@@ -402,14 +400,11 @@ Disassembly of section .text:
                	movq	%r10, %rax
                	movq	(%rax), %rax
                	leaq	-0x28(%rbp), %rcx
-               	movq	-0x8(%rbp), %rcx
-               	imulq	$0x3e8, %rcx, %rcx      # imm = 0x3E8
-               	movq	-0x10(%rbp), %rdx
-               	addq	%rdx, %rcx
+               	imulq	$0x3e8, -0x8(%rbp), %rcx # imm = 0x3E8
+               	addq	-0x10(%rbp), %rcx
                	imulq	$0x7, %rax, %rax
                	addq	%rcx, %rax
-               	movq	-0xe0(%rbp), %rcx
-               	addq	%rcx, %rax
+               	addq	-0xe0(%rbp), %rax
                	leave
                	retq
 
@@ -700,8 +695,7 @@ Disassembly of section .text:
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movl	0x64(%rsp), %eax
-               	cmpl	$0x9, %eax
+               	cmpl	$0x9, 0x64(%rsp)
                	je	<addr>
                	movl	$0xb, %eax
                	addq	$0x20, %rsp
@@ -779,8 +773,7 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpq	$0x3, %rdx
                	jne	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, (%rax)
                	je	<addr>
                	movl	$0xf, %eax
                	addq	$0x20, %rsp

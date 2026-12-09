@@ -628,12 +628,10 @@ Disassembly of section .text:
                	movq	0x10(%rsp), %rdx
                	movq	0x18(%rsp), %rcx
                	callq	<addr>
-               	movq	0x8(%rsp), %rcx
-               	testq	%rcx, %rcx
+               	cmpq	$0x0, 0x8(%rsp)
                	setl	%cl
                	movzbq	%cl, %rcx
-               	movq	0x18(%rsp), %rsi
-               	testq	%rsi, %rsi
+               	cmpq	$0x0, 0x18(%rsp)
                	setl	%sil
                	movzbq	%sil, %rsi
                	cmpl	%esi, %ecx
@@ -663,8 +661,7 @@ Disassembly of section .text:
                	movq	0x10(%rsp), %rdx
                	movq	0x18(%rsp), %rcx
                	callq	<addr>
-               	movq	0x8(%rsp), %rcx
-               	testq	%rcx, %rcx
+               	cmpq	$0x0, 0x8(%rsp)
                	jge	<addr>
                	movq	0x20(%rsp), %rcx
                	movq	0x28(%rsp), %rsi

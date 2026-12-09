@@ -36,8 +36,8 @@ Disassembly of section .text:
                	shll	%eax
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	movw	%ax, 0x10(%rsp)
-               	movl	0x18(%rsp), %esi
-               	addl	%edi, %esi
+               	movl	%edi, %esi
+               	addl	0x18(%rsp), %esi
                	movl	%esi, 0x18(%rsp)
                	movslq	%esi, %rdi
                	movq	0x20(%rsp), %rsi

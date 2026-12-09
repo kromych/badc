@@ -51,8 +51,8 @@ Disassembly of section .text:
                	subl	$0x3, %r8d
                	movl	%r8d, (%rsp,%rax,4)
                	movl	%edi, 0x20(%rsp,%rax,4)
-               	movl	(%rsp,%rax,4), %r8d
-               	imull	%edi, %r8d
+               	movl	%edi, %r8d
+               	imull	(%rsp,%rax,4), %r8d
                	addl	%r8d, %ecx
                	incq	%rax
                	cmpl	$0x8, %eax

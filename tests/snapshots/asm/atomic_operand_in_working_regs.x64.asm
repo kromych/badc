@@ -81,10 +81,8 @@ Disassembly of section .text:
                	addq	0x10(%rsp), %rax
                	addq	%r8, %rax
                	addq	%r9, %rax
-               	movq	0x30(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x38(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x30(%rsp), %rax
+               	addq	0x38(%rsp), %rax
                	addq	$0x28, %rsp
                	retq
 

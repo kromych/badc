@@ -395,8 +395,7 @@ Disassembly of section .text:
                	andl	$0xff, %ecx
                	cmpl	$0x1, %ecx
                	jne	<addr>
-               	movq	0x48(%rsp), %rcx
-               	cmpq	%rbx, %rcx
+               	cmpq	%rbx, 0x48(%rsp)
                	jne	<addr>
                	movq	%rax, 0x38(%rsp)
                	movq	%rdi, 0x30(%rsp)

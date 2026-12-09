@@ -153,8 +153,7 @@ Disassembly of section .text:
                	cmovneq	%rcx, %rbx
                	movq	%rbx, %rax
                	orq	$0x80, %rax
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0xa, %ecx
+               	cmpl	$0xa, <rip> # <addr>
                	cmoveq	%rbx, %rax
                	popq	%rbx
                	popq	%r12

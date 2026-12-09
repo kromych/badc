@@ -68,10 +68,8 @@ Disassembly of section .text:
                	cmpl	$0xa, %eax
                	jl	<addr>
                	movl	0x3dc(%rsp), %eax
-               	movl	0x3e0(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x3e4(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x3e0(%rsp), %eax
+               	addl	0x3e4(%rsp), %eax
                	cmpl	$0x837, %eax            # imm = 0x837
                	je	<addr>
                	movl	$0x2, %eax

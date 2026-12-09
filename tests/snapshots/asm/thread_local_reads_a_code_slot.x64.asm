@@ -46,8 +46,7 @@ Disassembly of section .text:
                	leaq	-<rip>, %rax # <addr>
                	movq	%fs:0x0, %rcx
                	addq	$-0x8, %rcx
-               	movq	(%rcx), %rcx
-               	subq	%rcx, %rax
+               	subq	(%rcx), %rax
                	xorl	%ecx, %ecx
                	movl	$0x2, %edx
                	cmpq	$0x186a0, %rax          # imm = 0x186A0

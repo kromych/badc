@@ -36,9 +36,8 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	movq	<rip>, %rax # <addr>
                	movl	$0x7, %edi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0xe, %eax
                	je	<addr>
                	movl	$0x4, %eax

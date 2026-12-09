@@ -57,16 +57,14 @@ Disassembly of section .text:
                	xorps	%xmm0, %xmm0
                	jmp	<addr>
                	incl	%eax
-               	movl	-0xd0(%rbp), %ecx
-               	nopl	(%rax)
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
+               	nop
                	testb	$0x1, %al
                	jne	<addr>
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
                	movl	(%r11), %r10d
-               	nopw	%cs:(%rax,%rax)
                	cmpq	$0x30, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10
@@ -83,7 +81,6 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
                	movl	0x4(%r11), %r10d
-               	nop
                	cmpq	$0xb0, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10

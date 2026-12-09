@@ -2617,12 +2617,12 @@ fn unoptimized_int_compare_reads_the_low_words() {
         .map(|w| w >> 31)
         .collect();
     assert_eq!(cmp_reg_sf_bits, [0], "aarch64: one 32-bit compare");
-    let cmp_reg_rex_w: Vec<bool> = x64_at(SRC, "count", false)
+    let cmp_rex_w: Vec<bool> = x64_at(SRC, "count", false)
         .iter()
-        .filter(|i| matches!(i.op, 0x39 | 0x3B) && i.reg_form())
+        .filter(|i| matches!(i.op, 0x39 | 0x3B))
         .map(|i| i.rex_w())
         .collect();
-    assert_eq!(cmp_reg_rex_w, [false], "x86-64: one 32-bit compare");
+    assert_eq!(cmp_rex_w, [false], "x86-64: one 32-bit compare");
 }
 
 /// An `int` loads with a plain 32-bit `mov` unless a reader takes its high
@@ -10780,7 +10780,7 @@ long mix(int n) {\n\
     };
     let loads = insns
         .iter()
-        .filter(|i| i.op == 0x8B && off_frame(i))
+        .filter(|i| matches!(i.op, 0x8B | 0x03 | 0x2B | 0x23 | 0x0B | 0x33) && off_frame(i))
         .count();
     let stores = insns
         .iter()
@@ -13003,8 +13003,10 @@ long forward_const_across_ro(struct State *s) {
     return r + s->a;
 }
 ";
-    let is_mem_load =
-        |i: &X64Insn| matches!(i.op, 0x8B | 0x63) && i.modrm.is_some_and(|m| m >> 6 != 3);
+    let is_mem_load = |i: &X64Insn| {
+        matches!(i.op, 0x8B | 0x63 | 0x39 | 0x3B | 0x03 | 0x2B)
+            && i.modrm.is_some_and(|m| m >> 6 != 3)
+    };
     let dis = x64(SRC, "hoist_disjoint");
     let clob = x64(SRC, "keep_clobbered");
     let dis_call = dis
@@ -13171,5 +13173,144 @@ int run_ops(int x, int y) {
     assert!(
         !has_call_or_jmp,
         "run_ops should devirtualize and inline add_impl: {insns:?}"
+    );
+}
+
+#[test]
+fn x64_folds_single_use_int_loads_into_alu_cmp_test_and_indirect_transfers() {
+    const SRC: &str = "
+long sum_arr(const long *a, long n) {
+    long s = 0;
+    for (long i = 0; i < n; i++) s += a[i];
+    return s;
+}
+int cmp_byte(const unsigned char *p) {
+    if (*p == 42) return 1;
+    return 0;
+}
+int test_flags(const unsigned int *p) {
+    if (*p & 0x20) return 1;
+    return 0;
+}
+long mul_imm(const long *p) {
+    return (*p) * 13;
+}
+long (*g_fn)(long);
+long call_global(long x) {
+    long r = g_fn(x);
+    return r + 1;
+}
+struct Vtab { long (*f)(long); };
+long call_member(struct Vtab *v, long x) {
+    long r = v->f(x);
+    return r + v->f(x + 1);
+}
+int dispatch(const int *ops) {
+    static const void *const tbl[3] = { &&L0, &&L1, &&L2 };
+    int acc = 0;
+    goto *tbl[*ops++];
+L0: acc += 1; goto *tbl[*ops++];
+L1: acc += 2; goto *tbl[*ops++];
+L2: return acc;
+}
+int sw_dense(int x, int y) {
+    switch (x) {
+        case 0: return y + 11;
+        case 1: return y - 22;
+        case 2: return y ^ 33;
+        case 3: return y * 3;
+        case 4: return y + 55;
+        case 5: return y - 66;
+        case 6: return y ^ 77;
+        case 7: return y * 5;
+        case 8: return y + 99;
+        case 9: return y - 101;
+        default: return y;
+    }
+}
+";
+    let mem_op = |i: &X64Insn| i.modrm.is_some_and(|m| (m >> 6) != 3);
+    let sum = x64(SRC, "sum_arr");
+    assert!(
+        sum.iter().any(|i| i.op == 0x03 && mem_op(i)),
+        "sum_arr should fold a[i] into add r, [mem]: {sum:?}"
+    );
+    let cmp = x64(SRC, "cmp_byte");
+    assert!(
+        cmp.iter()
+            .any(|i| i.op == 0x80 && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 7)),
+        "cmp_byte should fold *p == 42 into cmpb [mem], 42: {cmp:?}"
+    );
+    let tst = x64(SRC, "test_flags");
+    assert!(
+        tst.iter()
+            .any(|i| i.op == 0xF6 && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 0)),
+        "test_flags should fold *p & 0x20 into testb [mem], 0x20: {tst:?}"
+    );
+    let mul = x64(SRC, "mul_imm");
+    assert!(
+        mul.iter().any(|i| matches!(i.op, 0x6B | 0x69) && mem_op(i)),
+        "mul_imm should fold *p * 13 into imul r, [mem], 13: {mul:?}"
+    );
+    let cg = x64(SRC, "call_global");
+    assert!(
+        cg.iter()
+            .any(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 2)),
+        "call_global should emit call *g_fn(%rip): {cg:?}"
+    );
+    let cm = x64(SRC, "call_member");
+    assert!(
+        cm.iter()
+            .any(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 2)),
+        "call_member should emit call *(reg): {cm:?}"
+    );
+    let disp = x64(SRC, "dispatch");
+    assert!(
+        disp.iter()
+            .any(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 4)),
+        "dispatch should fold tbl[*ops++] into jmp *[mem]: {disp:?}"
+    );
+    let sw = x64(SRC, "sw_dense");
+    assert!(
+        sw.iter()
+            .any(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 4)),
+        "sw_dense relocatable jump table should fold into jmp *(base,idx,8): {sw:?}"
+    );
+    // Also verify 2-GPR pressure stress allocation passes cleanly on all functions.
+    #[cfg(feature = "codegen_test")]
+    crate::c5::codegen::ssa::reg_alloc::with_allocation_check(|| {
+        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+            object_at(SRC, Target::LinuxX64, true)
+        })
+    });
+}
+
+#[test]
+fn x64_computed_goto_merge_block_goes_when_every_jump_folds() {
+    const SRC: &str = "
+int run(const unsigned char *pc) {
+    static void *tab[] = { &&op_inc, &&op_dec, &&op_end };
+    int acc = 0;
+    goto *tab[*pc++];
+op_inc:
+    acc++;
+    goto *tab[*pc++];
+op_dec:
+    acc--;
+    goto *tab[*pc++];
+op_end:
+    return acc;
+}
+";
+    // `jmp *mem` is FF /4 with mod != 3; the merge block's `jmp *reg` has mod 3.
+    let jmp = |i: &X64Insn, reg: bool| {
+        i.op == 0xFF
+            && i.modrm
+                .is_some_and(|m| (m >> 3) & 7 == 4 && ((m >> 6) == 3) == reg)
+    };
+    let insns = x64(SRC, "run");
+    assert!(
+        insns.iter().filter(|i| jmp(i, false)).count() >= 3 && !insns.iter().any(|i| jmp(i, true)),
+        "every computed goto should jump through memory, with no merge block left: {insns:x?}"
     );
 }

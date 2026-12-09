@@ -27,10 +27,8 @@ Disassembly of section .text:
 
 <do_cmp>:
                	movl	$0x1, (%rsi)
-               	movq	(%rdx), %rax
-               	imulq	$0x3e8, %rax, %rax      # imm = 0x3E8
-               	movq	(%r8), %rdx
-               	imulq	$0xa, %rdx, %rdx
+               	imulq	$0x3e8, (%rdx), %rax    # imm = 0x3E8
+               	imulq	$0xa, (%r8), %rdx
                	addq	%rdx, %rax
                	addq	%rcx, %rax
                	addq	%r9, %rax

@@ -40,8 +40,7 @@ Disassembly of section .text:
 
 <ints>:
                	movl	(%rdi), %eax
-               	movl	(%rsi), %ecx
-               	subl	%ecx, %eax
+               	subl	(%rsi), %eax
                	retq
 
 <names>:
@@ -202,8 +201,7 @@ Disassembly of section .text:
                	movq	%rax, %rdi
                	shlq	$0x3, %rdi
                	addq	%rdi, %rdx
-               	movl	(%rdx), %edx
-               	cmpl	%edx, %ecx
+               	cmpl	(%rdx), %ecx
                	setle	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %esi
@@ -227,7 +225,7 @@ Disassembly of section .text:
                	movb	$0x0, %al
                	callq	<addr>
                	incq	%rbx
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x28, %ebx
                	jl	<addr>
                	leaq	<rip>, %rdi
@@ -250,8 +248,7 @@ Disassembly of section .text:
                	movb	$0x0, %al
                	callq	<addr>
                	addl	$0x1, 0x30(%rsp)
-               	movl	0x30(%rsp), %eax
-               	cmpl	$0x9, %eax
+               	cmpl	$0x9, 0x30(%rsp)
                	jg	<addr>
                	leaq	0x30(%rsp), %rdi
                	leaq	0x90(%rsp), %rsi

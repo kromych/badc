@@ -36,9 +36,9 @@ fn a64_is_adrp(w: u32) -> bool {
     w & 0x9F00_0000 == 0x9000_0000
 }
 
-/// `jmp *%reg`.
-fn x64_is_jmp_reg(i: &X64Insn) -> bool {
-    i.op == 0xFF && i.reg_form() && i.modrm.is_some_and(|m| (m >> 3) & 7 == 4)
+/// `jmp *%reg` or `jmp *mem`.
+fn x64_is_jmp_indirect(i: &X64Insn) -> bool {
+    i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 3) & 7 == 4)
 }
 
 /// A memory operand based on %rsp or %rbp.
@@ -85,7 +85,7 @@ fn interpreter_state_stays_in_registers() {
         format!("x86-64: a frame access: {insns:x?}")
     });
     m.expect(
-        insns.iter().filter(|i| x64_is_jmp_reg(i)).count() == 2,
+        insns.iter().filter(|i| x64_is_jmp_indirect(i)).count() == 2,
         || format!("x86-64: not one `jmp *` per site: {insns:x?}"),
     );
     m.finish();
@@ -112,7 +112,7 @@ fn an_address_the_handlers_read_is_built_ahead_of_the_dispatch() {
         format!("aarch64: an `adrp` past the dispatch: {ws:08x?}")
     });
     let insns = x64_at(COUNT_OPS, "count_ops", true);
-    let first_jmp = insns.iter().position(x64_is_jmp_reg).unwrap_or(0);
+    let first_jmp = insns.iter().position(x64_is_jmp_indirect).unwrap_or(0);
     m.expect(!insns[first_jmp..].iter().any(x64_is_rip_lea), || {
         format!("x86-64: a RIP-relative `lea` past the dispatch: {insns:x?}")
     });

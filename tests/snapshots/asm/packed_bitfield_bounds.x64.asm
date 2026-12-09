@@ -185,8 +185,7 @@ Disassembly of section .text:
                	movabsq	$0x7fffffffffe, %r11    # imm = 0x7FFFFFFFFFE
                	cmpq	%r11, %rcx
                	jne	<addr>
-               	movzbq	-0x1(%rax), %rcx
-               	cmpl	$0xf7, %ecx
+               	cmpb	$-0x9, -0x1(%rax)
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x18, %rsp
@@ -388,8 +387,7 @@ Disassembly of section .text:
                	movabsq	$0xfedcba987654, %r11   # imm = 0xFEDCBA987654
                	cmpq	%r11, %rdi
                	jne	<addr>
-               	movzbq	-0x1(%rax), %rdi
-               	cmpl	$0xfe, %edi
+               	cmpb	$-0x2, -0x1(%rax)
                	je	<addr>
                	movl	$0xc, %eax
                	addq	$0x18, %rsp
@@ -647,8 +645,7 @@ Disassembly of section .text:
                	sarq	%rcx
                	cmpl	$0x2a, %ecx
                	jne	<addr>
-               	movzbq	-0x1(%rax), %rax
-               	cmpl	$0x55, %eax
+               	cmpb	$0x55, -0x1(%rax)
                	je	<addr>
                	movl	$0x13, %eax
                	addq	$0x18, %rsp

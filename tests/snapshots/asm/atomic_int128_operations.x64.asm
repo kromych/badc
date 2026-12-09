@@ -63,8 +63,7 @@ Disassembly of section .text:
                	testl	%esi, %esi
                	je	<addr>
                	movq	(%rsp), %rsi
-               	movq	0x8(%rsp), %rdi
-               	orq	%rdi, %rsi
+               	orq	0x8(%rsp), %rsi
                	testq	%rsi, %rsi
                	je	<addr>
                	movl	$0x1, %eax
@@ -148,6 +147,7 @@ Disassembly of section .text:
                	movq	-0x50(%rsp), %rax
                	movq	-0x48(%rsp), %rbx
                	movq	%r10, %rdx
+               	nop
                	testq	%rdx, %rdx
                	je	<addr>
                	movq	0xf0(%rsp), %rdx
@@ -235,8 +235,8 @@ Disassembly of section .text:
                	testq	%rdx, %rdx
                	je	<addr>
                	movq	0x40(%rsp), %rsi
-               	movq	0x48(%rsp), %rdx
-               	xorq	%rcx, %rdx
+               	movq	%rcx, %rdx
+               	xorq	0x48(%rsp), %rdx
                	orq	%rdx, %rsi
                	testq	%rsi, %rsi
                	je	<addr>
@@ -278,12 +278,12 @@ Disassembly of section .text:
                	movq	-0x50(%rsp), %rax
                	movq	-0x48(%rsp), %rbx
                	movq	%r10, %r9
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	testq	%r9, %r9
                	je	<addr>
                	movq	0x130(%rsp), %rsi
-               	movq	0x138(%rsp), %rdx
-               	xorq	%rcx, %rdx
+               	movq	%rcx, %rdx
+               	xorq	0x138(%rsp), %rdx
                	orq	%rdx, %rsi
                	testq	%rsi, %rsi
                	jne	<addr>
@@ -362,8 +362,8 @@ Disassembly of section .text:
                	movabsq	$0x1800000000, %rsi     # imm = 0x1800000000
                	leaq	0x70(%rsp), %rdi
                	movq	0x150(%rsp), %r8
-               	movq	0x158(%rsp), %rcx
-               	orq	%rsi, %rcx
+               	movq	%rsi, %rcx
+               	orq	0x158(%rsp), %rcx
                	movq	%r8, 0x70(%rsp)
                	movq	%rcx, 0x78(%rsp)
                	movq	%rdx, %r10
@@ -410,8 +410,8 @@ Disassembly of section .text:
                	movabsq	$0x800000000, %rsi      # imm = 0x800000000
                	leaq	0x80(%rsp), %rdi
                	movq	0x160(%rsp), %r8
-               	movq	0x168(%rsp), %rcx
-               	xorq	%rsi, %rcx
+               	movq	%rsi, %rcx
+               	xorq	0x168(%rsp), %rcx
                	movq	%r8, 0x80(%rsp)
                	movq	%rcx, 0x88(%rsp)
                	movq	%rdx, %r10
@@ -672,8 +672,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	jne	<addr>
                	movq	<rip>, %rcx # <addr>
-               	movq	<rip>, %rdx # <addr>
-               	orq	%rdx, %rcx
+               	orq	<rip>, %rcx # <addr>
                	testq	%rcx, %rcx
                	je	<addr>
                	movl	$0xa, %eax

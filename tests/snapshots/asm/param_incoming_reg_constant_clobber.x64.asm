@@ -39,15 +39,14 @@ Disassembly of section .text:
                	retq
 
 <func_10>:
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, <rip> # <addr>
                	jg	<addr>
                	movslq	<rip>, %rax # <addr>
                	testq	%rax, %rax
                	jne	<addr>
                	addl	$0x1, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5, %eax
+               	nopl	(%rax)
+               	cmpl	$0x5, <rip> # <addr>
                	jle	<addr>
                	movzwq	<rip>, %rax # <addr>
                	retq
@@ -67,8 +66,7 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x6, %eax
+               	cmpl	$0x6, <rip> # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
                	popq	%r11

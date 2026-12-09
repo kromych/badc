@@ -618,8 +618,7 @@ Disassembly of section .text:
                	andl	$-0x11, %eax
                	orl	$0x10, %eax
                	movb	%al, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x6, %eax
+               	cmpl	$0x6, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	jmp	<addr>

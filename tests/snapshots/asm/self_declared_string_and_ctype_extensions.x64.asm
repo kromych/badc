@@ -249,11 +249,9 @@ Disassembly of section .text:
                	addq	$0x3, %rcx
                	cmpq	%rcx, %rax
                	jne	<addr>
-               	movsbq	0x8(%rsp), %rax
-               	cmpl	$0x78, %eax
+               	cmpb	$0x78, 0x8(%rsp)
                	jne	<addr>
-               	movsbq	0xb(%rsp), %rax
-               	cmpl	$0x64, %eax
+               	cmpb	$0x64, 0xb(%rsp)
                	je	<addr>
                	movl	$0x9, %eax
                	addq	$0x28, %rsp

@@ -71,8 +71,7 @@ Disassembly of section .text:
                	movq	%r10, 0x10(%rax)
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	movl	-0xd0(%rbp), %edx
-               	cmpl	%edx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
@@ -88,8 +87,7 @@ Disassembly of section .text:
                	movslq	(%rdx), %rdx
                	addq	%rdx, %rcx
                	incl	%eax
-               	movl	-0xd0(%rbp), %edx
-               	cmpl	%edx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	movq	%rcx, %rax
@@ -147,8 +145,7 @@ Disassembly of section .text:
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	movsd	<rip>, %xmm0
                	callq	*%rax
                	movl	$0x8, %ebx
@@ -157,8 +154,7 @@ Disassembly of section .text:
                	movq	%rax, %r10
                	cmovpq	%rbx, %r10
                	cmoveq	%r10, %rbx
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	movsd	<rip>, %xmm0
                	callq	*%rax
                	movq	%rbx, %rax

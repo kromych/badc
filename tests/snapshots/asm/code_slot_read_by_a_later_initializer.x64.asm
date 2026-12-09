@@ -95,13 +95,11 @@ Disassembly of section .text:
                	subq	%rax, %rcx
                	cmpq	$0x2, %rcx
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x4, %rax
+               	cmpq	$0x4, <rip> # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%r11

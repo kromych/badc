@@ -40,11 +40,10 @@ Disassembly of section .text:
                	jl	<addr>
                	cmpq	$0xf4240, %rax          # imm = 0xF4240
                	jge	<addr>
-               	movq	0x10(%rsp), %rax
-               	testq	%rax, %rax
+               	cmpq	$0x0, 0x10(%rsp)
                	jle	<addr>
                	incl	%ebx
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	cmpl	$0x64, %ebx
                	jl	<addr>
                	xorl	%eax, %eax

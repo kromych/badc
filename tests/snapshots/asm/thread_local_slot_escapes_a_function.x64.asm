@@ -34,9 +34,8 @@ Disassembly of section .text:
                	pushq	%rax
                	movq	%fs:0x0, %rax
                	addq	$-0x8, %rax
-               	movq	(%rax), %rax
                	movl	$0x7, %edi
-               	callq	*%rax
+               	callq	*(%rax)
                	xorl	%ecx, %ecx
                	movl	$0x1, %edx
                	cmpl	$0xe, %eax

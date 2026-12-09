@@ -79,24 +79,20 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	xorl	%ecx, %ecx
                	cpuid
-               	movq	<rip>, %rdi # <addr>
-               	cmpl	%edi, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpl	%eax, %ebx
+               	cmpl	<rip>, %ebx # <addr>
                	sete	%sil
                	movzbq	%sil, %rsi
                	xorl	%eax, %eax
                	testq	%rsi, %rsi
                	je	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpl	%esi, %ecx
+               	cmpl	<rip>, %ecx # <addr>
                	sete	%cl
                	movzbq	%cl, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpl	%eax, %edx
+               	cmpl	<rip>, %edx # <addr>
                	sete	%al
                	movzbq	%al, %rax
                	popq	%rbx

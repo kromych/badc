@@ -79,8 +79,7 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	jmp	<addr>
                	addq	$0x10, %rax
-               	movq	(%rax), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rax), %rax
                	subq	%rdx, %rax
                	testq	%rax, %rax
                	je	<addr>
@@ -106,8 +105,7 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	jmp	<addr>
                	addq	$0x10, %rax
-               	movq	(%rax), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rax), %rax
                	subq	%rsi, %rax
                	testq	%rax, %rax
                	je	<addr>
@@ -115,16 +113,16 @@ Disassembly of section .text:
                	jmp	<addr>
                	xorl	%eax, %eax
                	jmp	<addr>
-               	addb	%al, (%rax)
 
 <text_tbl>:
-               	movl	$0xfffffe, %eax         # imm = 0xFFFFFE
+               	sarb	$0xff, %dh
+               	decl	(%rax)
                	subb	(%rax), %al
                	addb	%dl, (%rax)
                	addb	%al, (%rax)
                	addb	%al, (%rax)
                	addb	%al, (%rax)
-               	addb	%dh, %ah
+               	addb	%bh, %ah
                	subl	%eax, (%rax)
                	addb	%al, (%rax)
                	addb	%al, (%rax)

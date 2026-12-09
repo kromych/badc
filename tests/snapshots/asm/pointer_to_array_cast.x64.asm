@@ -66,14 +66,12 @@ Disassembly of section .text:
                	movl	$0x5, %eax
                	addq	$0x38, %rsp
                	retq
-               	movswq	0x14(%rsp), %rax
-               	cmpl	$0x1e, %eax
+               	cmpw	$0x1e, 0x14(%rsp)
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x38, %rsp
                	retq
-               	movswq	0xc(%rsp), %rax
-               	cmpl	$0x12, %eax
+               	cmpw	$0x12, 0xc(%rsp)
                	je	<addr>
                	movl	$0x9, %eax
                	addq	$0x38, %rsp

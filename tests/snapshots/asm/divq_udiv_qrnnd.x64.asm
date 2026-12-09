@@ -34,8 +34,7 @@ Disassembly of section .text:
                	movq	%rdx, 0x8(%rsp)
                	cmpq	$0xe, %rax
                	jne	<addr>
-               	movq	0x8(%rsp), %rax
-               	cmpq	$0x2, %rax
+               	cmpq	$0x2, 0x8(%rsp)
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x28, %rsp
@@ -73,8 +72,7 @@ Disassembly of section .text:
                	movabsq	$0x5555555555555555, %r11 # imm = 0x5555555555555555
                	cmpq	%r11, %rax
                	jne	<addr>
-               	movq	0x8(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, 0x8(%rsp)
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x28, %rsp
@@ -86,8 +84,7 @@ Disassembly of section .text:
                	movq	%rdx, 0x10(%rsp)
                	cmpq	$-0x3, %rax
                	jne	<addr>
-               	movq	0x10(%rsp), %rax
-               	cmpq	$-0x1, %rax
+               	cmpq	$-0x1, 0x10(%rsp)
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x28, %rsp
@@ -99,8 +96,7 @@ Disassembly of section .text:
                	movq	%rdx, 0x10(%rsp)
                	cmpq	$-0x3, %rax
                	jne	<addr>
-               	movq	0x10(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, 0x10(%rsp)
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x28, %rsp

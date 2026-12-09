@@ -52,8 +52,7 @@ Disassembly of section .text:
                	movss	<rip>, %xmm0 # <addr>
                	comiss	<rip>, %xmm0
                	jbe	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x5, %rax
+               	cmpq	$0x5, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x28, %rsp

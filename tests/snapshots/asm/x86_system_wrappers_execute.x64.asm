@@ -77,8 +77,7 @@ Disassembly of section .text:
                	movl	%eax, %eax
                	shlq	$0x20, %rdx
                	orq	%rax, %rdx
-               	movl	0x18(%rsp), %eax
-               	cmpl	$0xdeadbeef, %eax       # imm = 0xDEADBEEF
+               	cmpl	$0xdeadbeef, 0x18(%rsp) # imm = 0xDEADBEEF
                	je	<addr>
                	cmpl	$0xdeadbeef, %ecx       # imm = 0xDEADBEEF
                	je	<addr>

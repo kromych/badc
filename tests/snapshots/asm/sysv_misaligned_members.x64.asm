@@ -48,8 +48,7 @@ Disassembly of section .text:
                	movw	%r10w, 0xc(%rsp)
                	movswq	0x8(%rsp), %rax
                	imull	$0x3e8, %eax, %eax      # imm = 0x3E8
-               	movl	0xa(%rsp), %ecx
-               	imull	$0xa, %ecx, %ecx
+               	imull	$0xa, 0xa(%rsp), %ecx
                	addl	%ecx, %eax
                	movslq	%eax, %rax
                	addq	$0x3, %rax
@@ -64,8 +63,7 @@ Disassembly of section .text:
                	movw	%r10w, 0xc(%rsp)
                	movsbq	0x8(%rsp), %rax
                	imull	$0x3e8, %eax, %eax      # imm = 0x3E8
-               	movl	0xa(%rsp), %ecx
-               	imull	$0xa, %ecx, %ecx
+               	imull	$0xa, 0xa(%rsp), %ecx
                	addl	%ecx, %eax
                	movslq	%eax, %rax
                	addq	$0x3, %rax
@@ -279,11 +277,9 @@ Disassembly of section .text:
                	movl	%r10d, (%rcx)
                	movzbq	0x4(%rax), %r10
                	movb	%r10b, 0x4(%rcx)
-               	movsbq	0x30(%rsp), %rax
-               	cmpl	$0x5, %eax
+               	cmpb	$0x5, 0x30(%rsp)
                	jne	<addr>
-               	movl	0x31(%rsp), %eax
-               	cmpl	$0x2a, %eax
+               	cmpl	$0x2a, 0x31(%rsp)
                	je	<addr>
                	movl	$0x7, %eax
                	addq	$0x10, %rsp
@@ -351,11 +347,9 @@ Disassembly of section .text:
                	movl	%r10d, (%rax)
                	movzbq	0x4(%rdi), %r10
                	movb	%r10b, 0x4(%rax)
-               	movsbq	0x30(%rsp), %rax
-               	cmpl	$0x6, %eax
+               	cmpb	$0x6, 0x30(%rsp)
                	jne	<addr>
-               	movl	0x31(%rsp), %eax
-               	cmpl	$0x4d, %eax
+               	cmpl	$0x4d, 0x31(%rsp)
                	je	<addr>
                	movl	$0xb, %eax
                	addq	$0x10, %rsp
@@ -370,11 +364,9 @@ Disassembly of section .text:
                	movl	%r10d, (%rcx)
                	movzwq	0x4(%rax), %r10
                	movw	%r10w, 0x4(%rcx)
-               	movswq	0x18(%rsp), %rax
-               	cmpl	$0x4, %eax
+               	cmpw	$0x4, 0x18(%rsp)
                	jne	<addr>
-               	movl	0x1a(%rsp), %eax
-               	cmpl	$0xb, %eax
+               	cmpl	$0xb, 0x1a(%rsp)
                	je	<addr>
                	movl	$0xc, %eax
                	addq	$0x10, %rsp

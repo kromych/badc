@@ -32,8 +32,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	retq
                	movq	%fs:0x8, %rcx
-               	movq	0x8(%rax), %rax
-               	cmpq	%rax, %rcx
+               	cmpq	0x8(%rax), %rcx
                	je	<addr>
                	movl	$0x2, %eax
                	retq
@@ -72,8 +71,8 @@ Disassembly of section .text:
                	retq
                	movl	$0x4444, %r10d          # imm = 0x4444
                	movq	%r10, %gs:0x28
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x4444, %rax           # imm = 0x4444
+               	cmpq	$0x4444, <rip> # imm = 0x4444
+                                                # <addr>
                	je	<addr>
                	movl	$0x8, %eax
                	retq

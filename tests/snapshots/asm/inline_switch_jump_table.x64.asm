@@ -31,15 +31,13 @@ Disassembly of section .text:
                	cmpq	$0xc, %rsi
                	jae	<addr>
                	leaq	<rip>, %r11
-               	movq	(%r11,%rsi,8), %r10
-               	jmpq	*%r10
+               	jmpq	*(%r11,%rsi,8)
                	movl	$0x2, %eax
                	movl	$0xc8, %edx
                	cmpq	$0xc, %rdi
                	jae	<addr>
                	leaq	<rip>, %r11
-               	movq	(%r11,%rdi,8), %r10
-               	jmpq	*%r10
+               	jmpq	*(%r11,%rdi,8)
                	movl	$0x65, %ecx
                	movq	%rdx, %rsi
                	subq	%rdi, %rsi
@@ -48,8 +46,7 @@ Disassembly of section .text:
                	cmpq	$0xc, %r9
                	jae	<addr>
                	leaq	<rip>, %r11
-               	movq	(%r11,%r9,8), %r10
-               	jmpq	*%r10
+               	jmpq	*(%r11,%r9,8)
                	leaq	0x1(%rcx), %rdx
                	movq	%rsi, %r8
                	subq	%r9, %r8
@@ -62,8 +59,7 @@ Disassembly of section .text:
                	cmpq	$0xc, %rdi
                	jae	<addr>
                	leaq	<rip>, %r11
-               	movq	(%r11,%rdi,8), %r10
-               	jmpq	*%r10
+               	jmpq	*(%r11,%rdi,8)
                	movl	$0x64, %eax
                	addq	%rcx, %rax
                	retq

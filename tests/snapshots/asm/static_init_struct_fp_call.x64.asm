@@ -36,19 +36,17 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	movq	<rip>, %rax # <addr>
                	movl	$0x2, %edi
                	movl	$0x3, %esi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x5, %eax
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	movl	$0xa, %edi
                	movl	$0x4, %esi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x2, %eax

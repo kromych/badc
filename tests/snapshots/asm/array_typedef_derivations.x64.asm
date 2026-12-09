@@ -31,8 +31,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x2, %ecx
+               	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq
@@ -63,28 +62,24 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x8, %eax
                	retq
-               	movl	<rip>, %edx # <addr>
-               	cmpl	$0x3, %edx
+               	cmpl	$0x3, <rip> # <addr>
                	je	<addr>
                	movl	$0x9, %eax
                	retq
-               	movl	<rip>, %edx # <addr>
-               	cmpl	$0x4, %edx
+               	cmpl	$0x4, <rip> # <addr>
                	jne	<addr>
                	cmpl	$0x5, %eax
                	je	<addr>
                	movl	$0xb, %eax
                	retq
                	movq	<rip>, %rax # <addr>
-               	movl	0x4(%rax), %edx
-               	cmpl	$0x2, %edx
+               	cmpl	$0x2, 0x4(%rax)
                	jne	<addr>
                	cmpl	$0x6, %ecx
                	je	<addr>
                	movl	$0xc, %eax
                	retq
-               	movl	0x8(%rax), %eax
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, 0x8(%rax)
                	je	<addr>
                	movl	$0xd, %eax
                	retq

@@ -813,8 +813,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	testl	%ecx, %ecx
                	jne	<addr>
-               	movl	0x10(%rsp), %eax
-               	cmpl	%ebx, %eax
+               	cmpl	%ebx, 0x10(%rsp)
                	sete	%al
                	movzbq	%al, %rax
                	popq	%rbx
@@ -1168,13 +1167,12 @@ Disassembly of section .text:
                	leaq	-<rip>, %rax # <addr>
                	movq	%rax, 0xa8(%rsp)
                	xorl	%ebx, %ebx
-               	movq	0x10(%rsp,%rbx,8), %rax
                	movl	$0x27, %edi
-               	callq	*%rax
-               	nopl	(%rax,%rax)
+               	callq	*0x10(%rsp,%rbx,8)
                	testl	%eax, %eax
                	je	<addr>
                	incq	%rbx
+               	nopl	(%rax)
                	cmpl	$0x14, %ebx
                	jb	<addr>
                	xorl	%eax, %eax

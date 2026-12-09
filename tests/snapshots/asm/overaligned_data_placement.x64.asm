@@ -76,23 +76,17 @@ Disassembly of section .text:
                	movl	$0x16, <rip> # <addr>
                	movl	$0x21, <rip> # <addr>
                	movl	$0x2c, <rip> # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0xb, %ecx
+               	cmpl	$0xb, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x16, %ecx
+               	cmpl	$0x16, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x21, %ecx
+               	cmpl	$0x21, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x1, %ecx
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x2, %ecx
+               	cmpl	$0x2, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x7, %ecx
+               	cmpl	$0x7, <rip> # <addr>
                	je	<addr>
                	retq
                	xorl	%eax, %eax

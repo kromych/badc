@@ -42,8 +42,7 @@ Disassembly of section .text:
                	movq	<rip>, %rdx # <addr>
                	movb	$0x7, (%rdx)
                	addl	$0x1, <rip> # <addr>
-               	movzbq	<rip>, %rdx # <addr>
-               	cmpl	$0x7, %edx
+               	cmpb	$0x7, <rip> # <addr>
                	cmovneq	%rcx, %rax
                	movb	$0x6, <rip> # <addr>
                	movzbq	<rip>, %rcx # <addr>

@@ -43,8 +43,8 @@ Disassembly of section .text:
                	notl	%edi
                	andl	%esi, %edi
                	xorl	%edi, %r8d
-               	movl	(%rsp,%rax,4), %esi
-               	addl	%r8d, %esi
+               	movl	%r8d, %esi
+               	addl	(%rsp,%rax,4), %esi
                	incq	%rax
                	xchgq	%rdx, %rsi
                	xchgq	%rcx, %rdx

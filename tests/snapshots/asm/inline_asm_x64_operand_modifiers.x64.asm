@@ -61,8 +61,7 @@ Disassembly of section .text:
                	retq
                	leaq	0x8(%rsp), %rax
                	shrw	(%rax)
-               	movzwq	0x8(%rsp), %rax
-               	cmpl	$0x4001, %eax           # imm = 0x4001
+               	cmpw	$0x4001, 0x8(%rsp)      # imm = 0x4001
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x18, %rsp

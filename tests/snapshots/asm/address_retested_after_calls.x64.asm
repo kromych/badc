@@ -27,8 +27,7 @@ Disassembly of section .text:
 
 <movable>:
                	addl	$0x1, <rip> # <addr>
-               	movq	(%rdi), %rax
-               	testq	%rax, %rax
+               	cmpq	$0x0, (%rdi)
                	sete	%al
                	movzbq	%al, %rax
                	retq
@@ -88,8 +87,7 @@ Disassembly of section .text:
                	addl	%ecx, %eax
                	xorl	%ecx, %ecx
                	movl	$0x4, %edx
-               	movl	<rip>, %esi # <addr>
-               	cmpl	$0x2, %esi
+               	cmpl	$0x2, <rip> # <addr>
                	cmovneq	%rdx, %rcx
                	addl	%ecx, %eax
                	popq	%rbx

@@ -70,14 +70,11 @@ Disassembly of section .text:
                	movl	%ebx, 0x1c(%rsp)
                	leaq	0x18(%rsp), %rdi
                	callq	<addr>
-               	movzbq	(%rax), %rcx
-               	cmpl	$0x9, %ecx
+               	cmpb	$0x9, (%rax)
                	jne	<addr>
-               	movzbq	0x3(%rax), %rcx
-               	cmpl	$0x6, %ecx
+               	cmpb	$0x6, 0x3(%rax)
                	jne	<addr>
-               	movl	0x4(%rax), %eax
-               	cmpl	%ebx, %eax
+               	cmpl	%ebx, 0x4(%rax)
                	je	<addr>
                	movl	$0xb, %eax
                	jmp	<addr>

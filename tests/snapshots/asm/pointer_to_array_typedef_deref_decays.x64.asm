@@ -40,11 +40,9 @@ Disassembly of section .text:
                	movq	%rax, (%rcx)
                	leaq	0x1(%rax), %rdx
                	movq	%rdx, 0x38(%rcx)
-               	movq	(%rsp), %rcx
-               	cmpq	$0x1234567, %rcx        # imm = 0x1234567
+               	cmpq	$0x1234567, (%rsp)      # imm = 0x1234567
                	jne	<addr>
-               	movq	0x38(%rsp), %rcx
-               	cmpq	$0x1234568, %rcx        # imm = 0x1234568
+               	cmpq	$0x1234568, 0x38(%rsp)  # imm = 0x1234568
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x58, %rsp

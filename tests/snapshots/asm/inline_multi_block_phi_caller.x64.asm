@@ -60,11 +60,8 @@ Disassembly of section .text:
                	addl	%ecx, (%rsi,%rdx,4)
                	jmp	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	xorl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	xorl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	xorl	%ecx, %eax
+               	xorl	<rip>, %eax # <addr>
+               	xorl	<rip>, %eax # <addr>
+               	xorl	<rip>, %eax # <addr>
                	andl	$0x7f, %eax
                	retq

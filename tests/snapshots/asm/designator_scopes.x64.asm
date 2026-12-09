@@ -27,10 +27,9 @@ Disassembly of section .text:
 
 <main>:
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%eax, %ecx
+               	addl	<rip>, %eax # <addr>
+               	movl	%eax, %ecx
+               	addl	<rip>, %ecx # <addr>
                	movslq	<rip>, %rax # <addr>
                	addl	%eax, %ecx
                	cmpl	$0x17, %ecx
@@ -40,12 +39,9 @@ Disassembly of section .text:
                	je	<addr>
                	retq
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
                	cmpl	$0x12, %eax
                	je	<addr>
                	movl	$0x7, %eax
@@ -53,23 +49,18 @@ Disassembly of section .text:
                	je	<addr>
                	retq
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
                	cmpl	$0x7, %eax
                	je	<addr>
                	movl	$0xf, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%eax, %ecx
-               	movl	<rip>, %edx # <addr>
-               	addl	%edx, %ecx
-               	movl	<rip>, %edx # <addr>
-               	addl	%edx, %ecx
+               	movl	%eax, %ecx
+               	addl	<rip>, %ecx # <addr>
+               	addl	<rip>, %ecx # <addr>
+               	addl	<rip>, %ecx # <addr>
                	cmpl	$0x7, %ecx
                	je	<addr>
                	movl	$0x11, %eax
@@ -78,8 +69,7 @@ Disassembly of section .text:
                	jne	<addr>
                	testl	%eax, %eax
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, <rip> # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
                	jmp	<addr>
@@ -88,12 +78,9 @@ Disassembly of section .text:
                	movl	$0x13, %eax
                	jmp	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
                	cmpl	$0x12, %eax
                	je	<addr>
                	movl	$0x9, %eax
@@ -105,12 +92,9 @@ Disassembly of section .text:
                	movl	$0xa, %eax
                	jmp	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
                	cmpl	$0xd, %eax
                	je	<addr>
                	movl	$0xc, %eax
@@ -124,8 +108,8 @@ Disassembly of section .text:
                	movl	<rip>, %ecx # <addr>
                	movl	<rip>, %edx # <addr>
                	addl	%edx, %ecx
-               	movl	<rip>, %esi # <addr>
-               	addl	%ecx, %esi
+               	movl	%ecx, %esi
+               	addl	<rip>, %esi # <addr>
                	movl	<rip>, %ecx # <addr>
                	addl	%ecx, %esi
                	cmpl	$0x17, %esi
@@ -136,8 +120,7 @@ Disassembly of section .text:
                	jne	<addr>
                	testl	%ecx, %ecx
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x9, %eax
+               	cmpl	$0x9, <rip> # <addr>
                	jne	<addr>
                	cmpl	$0x9, %edx
                	je	<addr>

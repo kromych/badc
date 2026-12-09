@@ -77,32 +77,24 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	leave
                	retq
-               	movq	(%rdx), %rax
-               	cmpq	$0x74, %rax
+               	cmpq	$0x74, (%rdx)
                	je	<addr>
                	movl	$0x1, %eax
                	leave
                	retq
-               	movq	0x8(%rdx), %rax
-               	cmpq	$0x75, %rax
+               	cmpq	$0x75, 0x8(%rdx)
                	jne	<addr>
-               	movq	0x10(%rdx), %rax
-               	cmpq	$0x76, %rax
+               	cmpq	$0x76, 0x10(%rdx)
                	jne	<addr>
-               	movq	0x18(%rdx), %rax
-               	cmpq	$0x77, %rax
+               	cmpq	$0x77, 0x18(%rdx)
                	jne	<addr>
-               	movq	0x20(%rdx), %rax
-               	cmpq	$0x78, %rax
+               	cmpq	$0x78, 0x20(%rdx)
                	jne	<addr>
-               	movq	0x28(%rdx), %rax
-               	cmpq	$0x79, %rax
+               	cmpq	$0x79, 0x28(%rdx)
                	jne	<addr>
-               	movq	0x30(%rdx), %rax
-               	cmpq	$0x7a, %rax
+               	cmpq	$0x7a, 0x30(%rdx)
                	jne	<addr>
-               	movq	0x38(%rdx), %rax
-               	cmpq	$0x7b, %rax
+               	cmpq	$0x7b, 0x38(%rdx)
                	jne	<addr>
                	xorl	%eax, %eax
                	leave

@@ -37,8 +37,7 @@ Disassembly of section .text:
                	andq	$0x7, %rcx
                	movq	%rdi, (%rsp,%rcx,8)
                	movq	(%rsp), %rax
-               	movq	0x38(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x38(%rsp), %rax
                	addq	$0x48, %rsp
                	retq
 
@@ -66,8 +65,7 @@ Disassembly of section .text:
                	andq	$0x1f, %rcx
                	movq	%rdi, (%rsp,%rcx,8)
                	movq	(%rsp), %rax
-               	movq	0xf8(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0xf8(%rsp), %rax
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
 
@@ -101,8 +99,7 @@ Disassembly of section .text:
                	subq	%rax, %rdx
                	movq	%rdi, 0x8(%rsp,%rdx,8)
                	movq	0x8(%rsp), %rax
-               	movq	0x108(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x108(%rsp), %rax
                	addq	$0x118, %rsp            # imm = 0x118
                	retq
 
@@ -123,8 +120,7 @@ Disassembly of section .text:
                	andq	$0x1ff, %rcx            # imm = 0x1FF
                	movq	%rdi, -0x1000(%rbp,%rcx,8)
                	movq	-0x1000(%rbp), %rax
-               	movq	-0x8(%rbp), %rcx
-               	addq	%rcx, %rax
+               	addq	-0x8(%rbp), %rax
                	leave
                	retq
 
@@ -148,8 +144,7 @@ Disassembly of section .text:
                	andq	$0x1fff, %rcx           # imm = 0x1FFF
                	movq	%rdi, -0x10000(%rbp,%rcx,8)
                	movq	-0x10000(%rbp), %rax
-               	movq	-0x8(%rbp), %rcx
-               	addq	%rcx, %rax
+               	addq	-0x8(%rbp), %rax
                	leave
                	retq
 
@@ -180,8 +175,7 @@ Disassembly of section .text:
                	subq	%rax, %rdx
                	movl	%edi, -0xff8(%rbp,%rdx,4)
                	movl	-0xff8(%rbp), %eax
-               	movl	-0x8(%rbp), %ecx
-               	addl	%ecx, %eax
+               	addl	-0x8(%rbp), %eax
                	leave
                	retq
 
@@ -265,8 +259,6 @@ Disassembly of section .text:
                	jb	<addr>
                	movl	$0x0, (%r10)
                	movq	<rip>, %rax # <addr>
-               	movq	<rip>, %rcx # <addr>
-               	addl	%ecx, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
                	retq

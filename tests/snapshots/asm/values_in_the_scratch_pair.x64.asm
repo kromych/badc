@@ -428,41 +428,42 @@ Disassembly of section .text:
                	cmpq	%rax, %r12
                	jne	<addr>
                	movq	0x40(%rsp), %rax
-               	movq	0x80(%rsp), %rcx
-               	nopl	(%rax,%rax)
-               	cmpq	%rcx, %rax
+               	nopw	%cs:(%rax,%rax)
+               	nop
+               	cmpq	0x80(%rsp), %rax
                	jne	<addr>
                	movq	0x48(%rsp), %rax
-               	movq	0x88(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	nopw	%cs:(%rax,%rax)
+               	nop
+               	cmpq	0x88(%rsp), %rax
                	jne	<addr>
                	movq	0x50(%rsp), %rax
-               	movq	0x90(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	nopw	%cs:(%rax,%rax)
+               	nop
+               	cmpq	0x90(%rsp), %rax
                	jne	<addr>
                	movq	0x58(%rsp), %rax
-               	movq	0x98(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	nopw	%cs:(%rax,%rax)
+               	nop
+               	cmpq	0x98(%rsp), %rax
                	jne	<addr>
                	movq	0x60(%rsp), %rax
-               	movq	0xa0(%rsp), %rcx
-               	nopl	(%rax,%rax)
-               	cmpq	%rcx, %rax
+               	nopw	%cs:(%rax,%rax)
+               	nop
+               	cmpq	0xa0(%rsp), %rax
                	jne	<addr>
                	movq	0x68(%rsp), %rax
-               	movq	0xa8(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0xa8(%rsp), %rax
                	jne	<addr>
                	movq	0x70(%rsp), %rax
-               	movq	0xb0(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	nop
+               	cmpq	0xb0(%rsp), %rax
                	jne	<addr>
                	movq	0x78(%rsp), %rax
-               	movq	0xb8(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0xb8(%rsp), %rax
                	jne	<addr>
                	incq	%rbx
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x6, %ebx
                	jb	<addr>
                	xorl	%eax, %eax

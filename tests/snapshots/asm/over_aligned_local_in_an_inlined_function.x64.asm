@@ -47,20 +47,15 @@ Disassembly of section .text:
                	xorl	%edx, %edx
                	testb	$0x1f, %al
                	cmoveq	%rdx, %rcx
-               	movl	0x4(%rsp), %eax
-               	addl	%ecx, %eax
-               	movl	0x8(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0xc(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x10(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x14(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x18(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x1c(%rsp), %ecx
-               	addl	%eax, %ecx
+               	movl	%ecx, %eax
+               	addl	0x4(%rsp), %eax
+               	addl	0x8(%rsp), %eax
+               	addl	0xc(%rsp), %eax
+               	addl	0x10(%rsp), %eax
+               	addl	0x14(%rsp), %eax
+               	addl	0x18(%rsp), %eax
+               	movl	%eax, %ecx
+               	addl	0x1c(%rsp), %ecx
                	leaq	(%rsp), %rax
                	xorl	%edx, %edx
                	movw	$0x100, (%rsp)          # imm = 0x100
@@ -86,22 +81,16 @@ Disassembly of section .text:
                	xorl	%esi, %esi
                	testb	$0x1f, %al
                	cmoveq	%rsi, %rdx
-               	movl	(%rsp), %eax
-               	addl	%edx, %eax
-               	movl	0x4(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0x8(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0xc(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0x10(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0x14(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0x18(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0x1c(%rsp), %edx
-               	addl	%eax, %edx
+               	movl	%edx, %eax
+               	addl	(%rsp), %eax
+               	addl	0x4(%rsp), %eax
+               	addl	0x8(%rsp), %eax
+               	addl	0xc(%rsp), %eax
+               	addl	0x10(%rsp), %eax
+               	addl	0x14(%rsp), %eax
+               	addl	0x18(%rsp), %eax
+               	movl	%eax, %edx
+               	addl	0x1c(%rsp), %edx
                	leaq	(%rsp), %rax
                	movw	$0x101, (%rsp)          # imm = 0x101
                	movb	$0x2, 0x2(%rsp)
@@ -130,22 +119,16 @@ Disassembly of section .text:
                	xorl	%esi, %esi
                	testb	$0x1f, %al
                	cmoveq	%rsi, %rdx
-               	movl	(%rsp), %eax
-               	addl	%edx, %eax
-               	movl	0x4(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0x8(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0xc(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0x10(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0x14(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0x18(%rsp), %edx
-               	addl	%edx, %eax
-               	movl	0x1c(%rsp), %edx
-               	addl	%eax, %edx
+               	movl	%edx, %eax
+               	addl	(%rsp), %eax
+               	addl	0x4(%rsp), %eax
+               	addl	0x8(%rsp), %eax
+               	addl	0xc(%rsp), %eax
+               	addl	0x10(%rsp), %eax
+               	addl	0x14(%rsp), %eax
+               	addl	0x18(%rsp), %eax
+               	movl	%eax, %edx
+               	addl	0x1c(%rsp), %edx
                	leaq	(%rsp), %rax
                	movw	$0x102, (%rsp)          # imm = 0x102
                	movb	$0x2, 0x2(%rsp)

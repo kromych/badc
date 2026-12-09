@@ -26,24 +26,20 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	movl	<rip>, %eax # <addr>
-               	imull	$0xa, %eax, %eax
-               	movl	<rip>, %ecx # <addr>
-               	addl	%eax, %ecx
+               	imull	$0xa, <rip>, %eax # <addr>
+               	movl	%eax, %ecx
+               	addl	<rip>, %ecx # <addr>
                	movq	<rip>, %rax # <addr>
                	addl	$0x1, (%rax)
                	movq	<rip>, %rax # <addr>
                	addl	$0xa, 0x4(%rax)
                	movq	<rip>, %rax # <addr>
-               	movl	(%rax), %eax
-               	addl	%eax, %ecx
+               	addl	(%rax), %ecx
                	movq	<rip>, %rax # <addr>
-               	movl	(%rax), %edx
-               	addl	%edx, %ecx
+               	addl	(%rax), %ecx
                	movl	0x4(%rax), %eax
                	addl	%ecx, %eax
                	movq	<rip>, %rcx # <addr>
-               	movl	(%rcx), %ecx
-               	addl	%ecx, %eax
+               	addl	(%rcx), %eax
                	subl	$0x64, %eax
                	retq

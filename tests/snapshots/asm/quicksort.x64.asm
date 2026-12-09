@@ -117,32 +117,27 @@ Disassembly of section .text:
                	xorl	%esi, %esi
                	movl	$0x4, %edx
                	callq	<addr>
-               	movl	(%rbx), %eax
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, (%rbx)
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
                	retq
-               	movl	0x4(%rbx), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, 0x4(%rbx)
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%rbx
                	retq
-               	movl	0x8(%rbx), %eax
-               	cmpl	$0xa, %eax
+               	cmpl	$0xa, 0x8(%rbx)
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
                	retq
-               	movl	0xc(%rbx), %eax
-               	cmpl	$0xc, %eax
+               	cmpl	$0xc, 0xc(%rbx)
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%rbx
                	retq
-               	movl	0x10(%rbx), %eax
-               	cmpl	$0xf, %eax
+               	cmpl	$0xf, 0x10(%rbx)
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%rbx

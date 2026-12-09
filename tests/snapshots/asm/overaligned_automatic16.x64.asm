@@ -55,19 +55,16 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	orl	$0x1, <rip> # <addr>
-               	movq	(%rsp), %rax
-               	cmpq	%rdi, %rax
+               	cmpq	%rdi, (%rsp)
                	jne	<addr>
                	movq	0x10(%rsp), %rax
-               	movq	0x18(%rsp), %rdx
-               	addq	%rdx, %rax
+               	addq	0x18(%rsp), %rax
                	shll	%edi
                	leal	0x3(%rdi), %edx
                	movslq	%edx, %rdx
                	cmpq	%rdx, %rax
                	jne	<addr>
-               	movq	0x20(%rsp), %rax
-               	cmpq	%rcx, %rax
+               	cmpq	%rcx, 0x20(%rsp)
                	je	<addr>
                	orl	$0x2, <rip> # <addr>
                	addq	$0x38, %rsp
@@ -105,12 +102,10 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	orl	$0x4, <rip> # <addr>
-               	movq	(%rsp), %rax
-               	cmpq	%rdi, %rax
+               	cmpq	%rdi, (%rsp)
                	jne	<addr>
                	movq	0x10(%rsp), %rax
-               	movq	0x18(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x18(%rsp), %rax
                	movl	%edi, %ecx
                	shll	%ecx
                	addl	$0x3, %ecx

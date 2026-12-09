@@ -5218,9 +5218,9 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x20, %eax
                	jge	<addr>
-               	movzbq	(%r13,%rax), %rcx
-               	nopw	(%rax,%rax)
-               	testb	$-0x80, %cl
+               	nopw	%cs:(%rax,%rax)
+               	nop
+               	testb	$-0x80, (%r13,%rax)
                	je	<addr>
                	movzbq	(%r12,%rax), %rcx
                	jmp	<addr>

@@ -663,8 +663,7 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	cmpq	$0x4, %rax
                	jne	<addr>
-               	movl	0x28(%rsp), %eax
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, 0x28(%rsp)
                	jne	<addr>
                	leaq	<rip>, %rdi # <addr>
                	leaq	<rip>, %rsi
@@ -899,8 +898,7 @@ Disassembly of section .text:
                	retq
                	callq	<addr>
                	movq	(%rax), %rax
-               	movsbq	(%rax), %rax
-               	cmpl	$0x2c, %eax
+               	cmpb	$0x2c, (%rax)
                	jne	<addr>
                	movsd	<rip>, %xmm0
                	movsd	<rip>, %xmm1

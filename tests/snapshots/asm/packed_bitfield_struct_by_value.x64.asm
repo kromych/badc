@@ -110,8 +110,7 @@ Disassembly of section .text:
                	andl	$0xfffff, %eax          # imm = 0xFFFFF
                	cmpl	$0xabcde, %eax          # imm = 0xABCDE
                	jne	<addr>
-               	movzbq	0xb(%rsp), %rax
-               	cmpl	$0xa, %eax
+               	cmpb	$0xa, 0xb(%rsp)
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x28, %rsp

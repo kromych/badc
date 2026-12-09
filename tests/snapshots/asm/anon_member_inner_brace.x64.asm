@@ -39,8 +39,7 @@ Disassembly of section .text:
                	cmpl	%ecx, %eax
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movsbq	<rip>, %rax # <addr>
                	movsbq	<rip>, %rcx # <addr>
@@ -61,8 +60,7 @@ Disassembly of section .text:
                	cmpl	%ecx, %eax
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movsbq	<rip>, %rax # <addr>
                	movsbq	<rip>, %rcx # <addr>
@@ -71,109 +69,82 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, <rip> # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	retq
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0x7, %eax
+               	cmpb	$0x7, <rip> # <addr>
                	jne	<addr>
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0x8, %eax
+               	cmpb	$0x8, <rip> # <addr>
                	jne	<addr>
                	cmpb	$0x0, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpb	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpb	$0x2, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpb	$0x3, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpb	$0x5, <rip> # <addr>
                	je	<addr>
                	movl	$0x7, %eax
                	retq
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpb	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpb	$0x2, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpb	$0x3, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpb	$0x5, <rip> # <addr>
                	je	<addr>
                	movl	$0x8, %eax
                	retq
@@ -190,8 +161,7 @@ Disassembly of section .text:
                	cmpl	%ecx, %eax
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%ecx, %eax
+               	cmpl	<rip>, %eax # <addr>
                	jne	<addr>
                	movsbq	<rip>, %rax # <addr>
                	movsbq	<rip>, %rcx # <addr>

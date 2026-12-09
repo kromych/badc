@@ -1341,6 +1341,190 @@ fn emit_binop_spilled_rhs(
     Some(Ok(()))
 }
 
+/// Integer `Binop` with one operand folded from memory (`Allocation::int_mem_operand`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_int_binop_mem(
+    out: &mut Out,
+    op: BinOp,
+    v: super::super::ir::ValueId,
+    dst: Place,
+    lhs: u32,
+    rhs: u32,
+    fcx: &FnCtx,
+) -> Emit {
+    let FnCtx {
+        func, alloc, frame, ..
+    } = *fcx;
+    let mem_is_lhs = alloc.int_mem_operand(lhs);
+    let (folded, held) = if mem_is_lhs { (lhs, rhs) } else { (rhs, lhs) };
+    let held_place = place_of(alloc, held);
+    if let Some(cc) = int_cmp_cc(op) {
+        let (held_r, mem) = match held_place {
+            Place::IntReg(r) => {
+                let Some((mem, _)) =
+                    super::inst::folded_int_operand(out.cx.code, folded, fcx, S0, S1)
+                else {
+                    return fail("Binop mem cmp: folded load address invalid");
+                };
+                (Reg(r), mem)
+            }
+            Place::Spill(_) => {
+                let Some(hr) = materialize_int(out.cx.code, held_place, S0, frame) else {
+                    return fail("Binop mem cmp: held operand not int reg / spill");
+                };
+                let Some((mem, _)) =
+                    super::inst::folded_int_operand(out.cx.code, folded, fcx, S1, S1)
+                else {
+                    return fail("Binop mem cmp: folded load address invalid");
+                };
+                (hr, mem)
+            }
+            _ => return fail("Binop mem cmp: held operand not int reg / spill"),
+        };
+        let w = cmp_width(func, v);
+        let field = if mem_is_lhs {
+            super::encode::emit_mr_mem(out.cx.code, Mnem::Cmp, w, mem, held_r)
+        } else {
+            super::encode::emit_rm_mem(out.cx.code, Mnem::Cmp, w, held_r, mem)
+        };
+        super::inst::record_folded_pc_rel(out, field, folded, fcx);
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let Some(rd) = int_or_spill_dst(out.cx.code, dst) else {
+            return fail("Binop mem cmp: dst not int reg / spill");
+        };
+        emit_setcc_r8(out.cx.code, cc, rd);
+        emit_movzx_r_r8(out.cx.code, rd, rd);
+        spill_dst_to_slot(out.cx.code, dst, rd, frame);
+        return Ok(());
+    }
+    let Some(mnem) = alu_mnem(op) else {
+        return fail("Binop mem: unsupported op");
+    };
+    let w = if alloc.high_dead(v) { 4 } else { 8 };
+    let stage_into = |code: &mut CodeBuf, dst_r: Reg| -> Emit {
+        let Some(rn) = int_operand_into_rd(code, held_place, dst_r, frame) else {
+            return fail("Binop mem: held operand not int reg / spill");
+        };
+        if dst_r.0 != rn.0 {
+            if w == 4 {
+                super::encode::emit_mov_r32_r32(code, dst_r, rn);
+            } else {
+                emit_mov_rr(code, dst_r, rn);
+            }
+        }
+        Ok(())
+    };
+    let (rd, mem) = match dst {
+        Place::IntReg(r) => {
+            let rd = Reg(r);
+            stage_into(out.cx.code, rd)?;
+            let Some((mem, _)) = super::inst::folded_int_operand(out.cx.code, folded, fcx, S0, S1)
+            else {
+                return fail("Binop mem: folded load address invalid");
+            };
+            (rd, mem)
+        }
+        Place::Spill(_) => {
+            let Some((mem, _)) = super::inst::folded_int_operand(out.cx.code, folded, fcx, S0, S0)
+            else {
+                return fail("Binop mem: folded load address invalid");
+            };
+            let rd = scratch(out.cx.code, S1);
+            stage_into(out.cx.code, rd)?;
+            (rd, mem)
+        }
+        _ => return fail("Binop mem: dst not int reg / spill"),
+    };
+    let field = super::encode::emit_rm_mem(out.cx.code, mnem, w, rd, mem);
+    super::inst::record_folded_pc_rel(out, field, folded, fcx);
+    spill_dst_to_slot(out.cx.code, dst, rd, frame);
+    Ok(())
+}
+
+/// Integer `BinopI` with its operand folded from memory (`Allocation::int_mem_operand`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_int_binop_imm_mem(
+    out: &mut Out,
+    op: BinOp,
+    v: super::super::ir::ValueId,
+    dst: Place,
+    lhs: u32,
+    rhs_imm: i64,
+    fcx: &FnCtx,
+) -> Emit {
+    let FnCtx {
+        func, alloc, frame, ..
+    } = *fcx;
+    let Some((mem, kind)) = super::inst::folded_int_operand(out.cx.code, lhs, fcx, S0, S1) else {
+        return fail("BinopI mem: folded load address invalid");
+    };
+    if let Some(cc) = int_cmp_cc(op) {
+        let cmp32 = crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, v);
+        let Some((w, imm)) = super::ssa::reg_alloc::x86_cmp_mem_imm(kind, op, rhs_imm, cmp32)
+        else {
+            return fail("BinopI mem cmp: immediate out of range");
+        };
+        let field = super::encode::emit_mi_mem(out.cx.code, Mnem::Cmp, w, mem, imm);
+        super::inst::record_folded_pc_rel(out, field, lhs, fcx);
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let Some(rd) = int_or_spill_dst(out.cx.code, dst) else {
+            return fail("BinopI mem cmp: dst not int reg / spill");
+        };
+        emit_setcc_r8(out.cx.code, cc, rd);
+        emit_movzx_r_r8(out.cx.code, rd, rd);
+        spill_dst_to_slot(out.cx.code, dst, rd, frame);
+        return Ok(());
+    }
+    if op == BinOp::And
+        && alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    {
+        let Some((w, imm)) = super::ssa::reg_alloc::x86_test_mem_imm(kind, rhs_imm) else {
+            return fail("BinopI mem test: mask out of range");
+        };
+        let field = super::encode::emit_mi_mem(out.cx.code, Mnem::Test, w, mem, imm);
+        super::inst::record_folded_pc_rel(out, field, lhs, fcx);
+        return Ok(());
+    }
+    if op == BinOp::Mul {
+        let narrow = alloc.high_dead(v);
+        let w: u8 = if narrow { 4 } else { 8 };
+        let imm = if narrow {
+            i64::from(rhs_imm as i32)
+        } else {
+            rhs_imm
+        };
+        let Some(rd) = int_or_spill_dst(out.cx.code, dst) else {
+            return fail("BinopI mem mul: dst not int reg / spill");
+        };
+        let field = super::encode::emit_imul_r_mem_imm(out.cx.code, w, rd, mem, imm);
+        super::inst::record_folded_pc_rel(out, field, lhs, fcx);
+        spill_dst_to_slot(out.cx.code, dst, rd, frame);
+        return Ok(());
+    }
+    fail("BinopI mem: unsupported op")
+}
+
 /// The two-operand integer path: stage lhs into rd, then `OP rd, rm`.
 #[allow(clippy::too_many_arguments)]
 fn emit_int_binop(

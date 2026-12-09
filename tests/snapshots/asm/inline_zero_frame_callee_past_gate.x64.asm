@@ -107,8 +107,8 @@ Disassembly of section .text:
                	pushq	%rax
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x178, %rax            # imm = 0x178
+               	cmpq	$0x178, <rip> # imm = 0x178
+                                                # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11

@@ -40,16 +40,14 @@ Disassembly of section .text:
 <main>:
                	movq	$0x0, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
-               	movq	(%rax), %rax
-               	testl	$0x400000, %eax         # imm = 0x400000
+               	testl	$0x400000, (%rax)       # imm = 0x400000
                	je	<addr>
                	movl	$0x1, %eax
                	retq
                	movq	$0x400000, <rip> # imm = 0x400000
                                                 # <addr>
                	movq	<rip>, %rax # <addr>
-               	movq	(%rax), %rax
-               	testl	$0x400000, %eax         # imm = 0x400000
+               	testl	$0x400000, (%rax)       # imm = 0x400000
                	je	<addr>
                	movl	$0x0, <rip> # <addr>
                	movq	$0x1000, <rip> # imm = 0x1000
@@ -57,8 +55,8 @@ Disassembly of section .text:
                	movl	$0x1, <rip> # <addr>
                	movq	$0x1001, <rip> # imm = 0x1001
                                                 # <addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1001, %rax           # imm = 0x1001
+               	cmpq	$0x1001, <rip> # imm = 0x1001
+                                                # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	retq

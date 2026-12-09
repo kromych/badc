@@ -39,15 +39,13 @@ Disassembly of section .text:
 
 <word_from_big>:
                	movzbq	0x5(%rdi), %rax
-               	movl	0x9c44(%rdi), %ecx
-               	addl	%ecx, %eax
+               	addl	0x9c44(%rdi), %eax
                	movl	%eax, %eax
                	retq
 
 <wide_from_big>:
                	movzbq	0x7(%rdi), %rax
-               	movq	0x9c48(%rdi), %rcx
-               	addq	%rcx, %rax
+               	addq	0x9c48(%rdi), %rax
                	retq
 
 <main>:

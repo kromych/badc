@@ -285,21 +285,15 @@ Disassembly of section .text:
                	leave
                	retq
                	movl	-0xd0(%rbp), %eax
-               	movl	-0xcc(%rbp), %ecx
-               	addl	%ecx, %eax
-               	movl	-0xc8(%rbp), %ecx
-               	addl	%ecx, %eax
-               	movl	-0xc4(%rbp), %ecx
-               	addl	%ecx, %eax
-               	movl	-0xc0(%rbp), %ecx
-               	addl	%ecx, %eax
-               	movl	-0xbc(%rbp), %ecx
-               	addl	%ecx, %eax
-               	movl	-0xb8(%rbp), %ecx
-               	addl	%ecx, %eax
-               	movl	-0xb4(%rbp), %ecx
-               	leal	(%rax,%rcx), %r10d
-               	movq	%r10, -0x108(%rbp)
+               	addl	-0xcc(%rbp), %eax
+               	addl	-0xc8(%rbp), %eax
+               	addl	-0xc4(%rbp), %eax
+               	addl	-0xc0(%rbp), %eax
+               	addl	-0xbc(%rbp), %eax
+               	addl	-0xb8(%rbp), %eax
+               	movl	%eax, %r11d
+               	addl	-0xb4(%rbp), %r11d
+               	movq	%r11, -0x108(%rbp)
                	leaq	(%rsp), %r9
                	movq	%r9, %r10
                	vmovups	(%r10), %ymm0

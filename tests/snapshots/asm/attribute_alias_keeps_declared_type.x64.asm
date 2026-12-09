@@ -34,8 +34,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x7, %rax
+               	cmpq	$0x7, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq

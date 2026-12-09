@@ -189,47 +189,34 @@ Disassembly of section .text:
                	testb	$0x1, %al
                	je	<addr>
                	movq	0x10(%rsp,%rax,8), %rcx
-               	movq	0x8(%rsp,%rax,8), %rdi
-               	xorq	%rdi, %rcx
+               	xorq	0x8(%rsp,%rax,8), %rcx
+               	nop
                	jmp	<addr>
                	movq	0x10(%rsp,%rax,8), %rdi
-               	movq	0x8(%rsp,%rax,8), %rcx
-               	addq	%rdi, %rcx
+               	movq	%rdi, %rcx
+               	addq	0x8(%rsp,%rax,8), %rcx
                	jmp	<addr>
                	testb	$0x7, %bl
                	jne	<addr>
                	movq	0x10(%rsp), %rdi
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	callq	<addr>
                	movq	%rax, 0x10(%rsp)
                	jmp	<addr>
                	movq	0x10(%rsp), %rax
-               	movq	0x18(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x20(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x28(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x30(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x38(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x40(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x48(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x50(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x58(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x60(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x68(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x70(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x78(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x18(%rsp), %rax
+               	addq	0x20(%rsp), %rax
+               	addq	0x28(%rsp), %rax
+               	addq	0x30(%rsp), %rax
+               	addq	0x38(%rsp), %rax
+               	addq	0x40(%rsp), %rax
+               	addq	0x48(%rsp), %rax
+               	addq	0x50(%rsp), %rax
+               	addq	0x58(%rsp), %rax
+               	addq	0x60(%rsp), %rax
+               	addq	0x68(%rsp), %rax
+               	addq	0x70(%rsp), %rax
+               	addq	0x78(%rsp), %rax
                	popq	%rbx
                	popq	%r12
                	addq	$0x78, %rsp

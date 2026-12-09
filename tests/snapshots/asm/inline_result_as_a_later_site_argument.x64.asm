@@ -142,8 +142,7 @@ Disassembly of section .text:
                	popq	%rbx
                	addq	$0x40, %rsp
                	retq
-               	movl	0x18(%rsp), %eax
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, 0x18(%rsp)
                	jne	<addr>
                	cmpl	$0x0, 0x20(%rsp)
                	jne	<addr>

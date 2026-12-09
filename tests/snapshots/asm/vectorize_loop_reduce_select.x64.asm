@@ -54,8 +54,7 @@ Disassembly of section .text:
                	addl	%ecx, %edx
                	cmpl	%esi, %eax
                	jge	<addr>
-               	movl	(%rdi,%rax,4), %ecx
-               	addl	%ecx, %edx
+               	addl	(%rdi,%rax,4), %edx
                	incq	%rax
                	vzeroupper
                	cmpl	%esi, %eax
@@ -92,8 +91,7 @@ Disassembly of section .text:
                	xorl	%ecx, %edx
                	cmpl	%esi, %eax
                	jge	<addr>
-               	movl	(%rdi,%rax,4), %ecx
-               	xorl	%ecx, %edx
+               	xorl	(%rdi,%rax,4), %edx
                	incq	%rax
                	vzeroupper
                	cmpl	%esi, %eax
@@ -215,8 +213,7 @@ Disassembly of section .text:
                	movslq	(%rcx,%rax,4), %r10
                	movslq	(%r8,%rax,4), %r11
                	movl	(%rdx,%rax,4), %ebx
-               	movl	(%rsi,%rax,4), %r12d
-               	cmpl	%ebx, %r12d
+               	cmpl	%ebx, (%rsi,%rax,4)
                	cmovleq	%r11, %r10
                	movl	%r10d, (%rdi,%rax,4)
                	incq	%rax
@@ -269,8 +266,7 @@ Disassembly of section .text:
                	movl	(%rcx,%rax,4), %r10d
                	movl	(%r8,%rax,4), %r11d
                	movl	(%rdx,%rax,4), %ebx
-               	movl	(%rsi,%rax,4), %r12d
-               	cmpl	%ebx, %r12d
+               	cmpl	%ebx, (%rsi,%rax,4)
                	cmovbeq	%r11, %r10
                	movl	%r10d, (%rdi,%rax,4)
                	incq	%rax
@@ -550,11 +546,9 @@ Disassembly of section .text:
                	movl	$0x0, 0xaf0(%rsp)
                	jmp	<addr>
                	movslq	0xaf0(%rsp), %rcx
-               	movl	0x7a8(%rsp,%rcx,4), %eax
-               	addl	%eax, %r12d
+               	addl	0x7a8(%rsp,%rcx,4), %r12d
                	movslq	0xaf0(%rsp), %rcx
-               	movl	0x8b8(%rsp,%rcx,4), %eax
-               	xorl	%eax, %ebx
+               	xorl	0x8b8(%rsp,%rcx,4), %ebx
                	movl	0xaf0(%rsp), %eax
                	incl	%eax
                	movl	%eax, 0xaf0(%rsp)
@@ -564,6 +558,7 @@ Disassembly of section .text:
                	movq	%r13, %rsi
                	leaq	0x7a8(%rsp), %rdi
                	movl	$0x11, %edx
+               	nopl	(%rax)
                	callq	<addr>
                	cmpl	%r12d, %eax
                	jne	<addr>
@@ -679,8 +674,7 @@ Disassembly of section .text:
                	movl	0xb00(%rsp), %esi
                	addl	$0x3, %esi
                	movslq	%esi, %rsi
-               	movl	0x7a8(%rsp,%rsi,4), %eax
-               	cmpl	%eax, %edx
+               	cmpl	0x7a8(%rsp,%rsi,4), %edx
                	jle	<addr>
                	movslq	0xb00(%rsp), %rdx
                	movl	0x280(%rsp,%rdx,4), %eax
@@ -691,12 +685,12 @@ Disassembly of section .text:
                	movslq	0xb00(%rsp), %rdx
                	movl	0x448(%rsp,%rdx,4), %eax
                	movslq	0xb00(%rsp), %rsi
-               	movl	0x4e0(%rsp,%rsi,4), %edx
-               	nop
-               	cmpl	%edx, %eax
+               	nopw	%cs:(%rax,%rax)
+               	cmpl	0x4e0(%rsp,%rsi,4), %eax
                	jbe	<addr>
                	movslq	0xb00(%rsp), %rdx
                	movl	0x578(%rsp,%rdx,4), %eax
+               	nopl	(%rax,%rax)
                	cmpl	%eax, %ecx
                	je	<addr>
                	jmp	<addr>
@@ -705,13 +699,11 @@ Disassembly of section .text:
                	jmp	<addr>
                	movslq	0xb00(%rsp), %rdx
                	movl	0x318(%rsp,%rdx,4), %eax
-               	nopl	(%rax)
                	jmp	<addr>
                	movl	0xb00(%rsp), %eax
                	incl	%eax
                	movl	%eax, 0xb00(%rsp)
                	movl	0xb00(%rsp), %eax
-               	nopl	(%rax)
                	cmpl	$0x25, %eax
                	jl	<addr>
                	leaq	0xc8(%rsp), %rbx
@@ -751,7 +743,6 @@ Disassembly of section .text:
                	jmp	<addr>
                	movb	%dl, 0x60(%rsp,%rax)
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x64, %eax
                	jge	<addr>
                	imulq	$0x55555556, %rax, %rdx # imm = 0x55555556

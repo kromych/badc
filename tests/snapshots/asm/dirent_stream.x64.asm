@@ -46,10 +46,8 @@ Disassembly of section .text:
                	xorl	%ebx, %ebx
                	jmp	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x11, %eax
+               	cmpl	$0x11, (%rax)
                	jne	<addr>
-               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x3e8, %ebx            # imm = 0x3E8
                	je	<addr>
                	incl	%ebx
@@ -57,7 +55,6 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	movq	%rax, %r13
                	xorl	%edi, %edi
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	movq	%rax, %r9
                	movq	%rbx, (%rsp)
@@ -140,8 +137,7 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, (%rax)
                	je	<addr>
                	movl	$0xb, %ebx
                	callq	<addr>
@@ -160,8 +156,7 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	jne	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x14, %eax
+               	cmpl	$0x14, (%rax)
                	je	<addr>
                	movl	$0xc, %ebx
                	leaq	<rip>, %rdi # <addr>
@@ -198,7 +193,6 @@ Disassembly of section .text:
                	incl	%r14d
                	leaq	0x13(%r12), %rdi
                	leaq	<rip>, %rsi
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	movslq	%eax, %rax
                	movq	%rbx, %rcx
@@ -230,7 +224,6 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	cmoveq	%rcx, %rbx
                	movq	%r13, %rdi
-               	nop
                	callq	<addr>
                	movq	%rax, %r12
                	testq	%r12, %r12
@@ -283,6 +276,7 @@ Disassembly of section .text:
                	movq	%r13, %rdi
                	callq	<addr>
                	movq	%rax, %r14
+               	nopw	(%rax,%rax)
                	testq	%r14, %r14
                	jne	<addr>
                	movq	0x38(%rsp), %rax

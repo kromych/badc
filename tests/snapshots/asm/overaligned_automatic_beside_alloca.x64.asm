@@ -96,14 +96,12 @@ Disassembly of section .text:
                	setne	%cl
                	movzbq	%cl, %rcx
                	orl	%r13d, %ecx
-               	movsbq	0x51(%rbx), %rdx
-               	cmpl	$0x1, %edx
+               	nop
+               	cmpb	$0x1, 0x51(%rbx)
                	jne	<addr>
-               	movq	0x18(%rbx), %rdx
-               	cmpq	$0x8, %rdx
+               	cmpq	$0x8, 0x18(%rbx)
                	setne	%dl
                	movzbq	%dl, %rdx
-               	nopl	(%rax,%rax)
                	testq	%rdx, %rdx
                	jne	<addr>
                	movq	%r14, %rax
@@ -116,6 +114,7 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	jmp	<addr>
                	movq	%rax, %rcx
+               	nop
                	jmp	<addr>
                	movq	%r13, %rax
                	leaq	-0x40(%rbp), %rsp
@@ -187,11 +186,10 @@ Disassembly of section .text:
                	testb	$0x7f, %cl
                	movl	$0x1, %eax
                	jne	<addr>
-               	movl	0x1c(%rbx), %ecx
-               	cmpl	$0x31, %ecx
+               	cmpl	$0x31, 0x1c(%rbx)
                	setne	%cl
                	movzbq	%cl, %rcx
-               	nop
+               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	movq	%r15, %rax

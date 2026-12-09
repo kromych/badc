@@ -33,16 +33,14 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x8, %eax
                	jl	<addr>
-               	movswq	0xe(%rsp), %rax
-               	cmpl	$0x15, %eax
+               	cmpw	$0x15, 0xe(%rsp)
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x18, %rsp
                	retq
                	cmpw	$0x0, (%rsp)
                	jne	<addr>
-               	movswq	0xe(%rsp), %rax
-               	cmpl	$0x15, %eax
+               	cmpw	$0x15, 0xe(%rsp)
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x18, %rsp

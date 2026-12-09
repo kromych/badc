@@ -1127,7 +1127,7 @@ impl FnEmit<'_, '_> {
         inst.for_each_operand(|u| {
             reads |= bit(u);
             // A load taken as the memory operand is addressed here.
-            if alloc.fp_mem_operand(u) {
+            if alloc.fp_mem_operand(u) || alloc.int_mem_operand(u) {
                 func.insts[u as usize].for_each_operand(|w| reads |= bit(w));
             }
         });
@@ -1301,7 +1301,8 @@ impl FnEmit<'_, '_> {
             let pair = matches!(
                 block.terminator,
                 Terminator::JumpTable { .. } | Terminator::GotoIndirect { .. }
-            ) || tail_call.is_some();
+            ) || tail_call.is_some()
+                || alloc.goto_indirect_fold(block_idx).is_some();
             if pair {
                 Some(ScratchPlan::free(SCRATCH_PAIR))
             } else {
@@ -1379,7 +1380,12 @@ impl FnEmit<'_, '_> {
                 }
                 Ok(())
             }
-            Terminator::Jmp(t) => self.jump_unless_next(block_idx, t),
+            Terminator::Jmp(t) => {
+                if let Some(load) = alloc.goto_indirect_fold(block_idx) {
+                    return self.emit_goto_indirect(load);
+                }
+                self.jump_unless_next(block_idx, t)
+            }
             Terminator::Bz {
                 cond,
                 target,
@@ -1405,7 +1411,19 @@ impl FnEmit<'_, '_> {
                 // The lea's disp32 reaches into the blob; the writer patches
                 // it. A static link indexes the table by its address instead.
                 let (t, base) = (scratch(code, S0), scratch(code, S1));
+                let direct_jmp =
+                    abi.hardening.indirect_branch == crate::c5::codegen::IndirectBranch::Keep;
                 let site = if self.abs32_addrs {
+                    if direct_jmp {
+                        let mem = super::encode::Disp32Mem::Index(rt, 8);
+                        pad_group(code, 0, super::encode::jmp_disp32_len(mem), Ends::Jump);
+                        let field = super::encode::emit_jmp_disp32(code, mem);
+                        if abi.hardening.sls_indirect_jmp {
+                            super::encode::emit_int3(code);
+                        }
+                        self.jump_table_fixups.push((field, table));
+                        return Ok(());
+                    }
                     super::encode::emit_load_disp32(
                         code,
                         LoadKind::I64,
@@ -1417,6 +1435,20 @@ impl FnEmit<'_, '_> {
                     let lea_start = code.len();
                     super::encode::emit_lea_r_rip32(code, base, 0);
                     if self.abs_jump_tables {
+                        if direct_jmp {
+                            let mem = super::encode::Mem::Base {
+                                base,
+                                index: Some((rt, 8)),
+                                disp: 0,
+                            };
+                            pad_group(code, 0, super::encode::jmp_mem_len(mem), Ends::Jump);
+                            super::encode::emit_jmp_mem(code, mem);
+                            if abi.hardening.sls_indirect_jmp {
+                                super::encode::emit_int3(code);
+                            }
+                            self.jump_table_fixups.push((lea_start, table));
+                            return Ok(());
+                        }
                         super::encode::emit_mov_r_sib(code, t, base, rt, 8);
                     } else {
                         super::encode::emit_movsxd_r_sib(code, t, base, rt, 4);
@@ -1627,15 +1659,41 @@ impl FnEmit<'_, '_> {
         let FnCtx {
             alloc, frame, abi, ..
         } = self.fcx;
-        let code = &mut *self.out.cx.code;
         // No value living out of the block, nor the target, holds the pair.
         begin_site(
-            code,
+            self.out.cx.code,
             alloc
                 .scratch_sites
                 .as_ref()
                 .map(|_| ScratchPlan::free(SCRATCH_PAIR)),
         );
+        if alloc.int_mem_operand(target) {
+            let Some((mem, _)) =
+                super::inst::folded_int_operand(self.out.cx.code, target, &self.fcx, S0, S1)
+            else {
+                return fail("GotoIndirect: folded load address invalid");
+            };
+            if abi.hardening.indirect_branch == crate::c5::codegen::IndirectBranch::Keep {
+                pad_group(
+                    self.out.cx.code,
+                    0,
+                    super::encode::jmp_mem_len(mem),
+                    Ends::Jump,
+                );
+                let field = super::encode::emit_jmp_mem(self.out.cx.code, mem);
+                super::inst::record_folded_pc_rel(&mut self.out, field, target, &self.fcx);
+                if abi.hardening.sls_indirect_jmp {
+                    super::encode::emit_int3(self.out.cx.code);
+                }
+                return Ok(());
+            }
+            let rt = scratch(self.out.cx.code, S0);
+            let field = super::encode::emit_rm_mem(self.out.cx.code, Mnem::Mov, 8, rt, mem);
+            super::inst::record_folded_pc_rel(&mut self.out, field, target, &self.fcx);
+            emit_hardened_jmp_r(self.out.cx.code, rt, abi, self.out.cx.asm_extern_call_sites);
+            return Ok(());
+        }
+        let code = &mut *self.out.cx.code;
         let tplace = place_of(alloc, target);
         let Some(rt) = materialize_int(code, tplace, S0, frame) else {
             return fail("GotoIndirect: target Place not int reg / spill");

@@ -1010,6 +1010,15 @@ pub(crate) fn encode_into(
     code.describe(at, || super::text::catalog(mnem, width_override, ops, None));
 }
 
+/// Byte length of the shortest encoding [`encode_into`] emits for `mnem` and `ops`.
+pub(crate) fn encoded_len(mnem: Mnem, width_override: Option<u8>, ops: &[Opnd]) -> usize {
+    let mode = Mode::Bits64;
+    match encode_best(mnem, width_override, ops, mode, mode.addrsize()).0 {
+        Some((b, _)) => usize::from(b.len),
+        None => panic!("native emit: no encoding for `{mnem:?}` with these operands"),
+    }
+}
+
 /// [`encode_into`] for a form whose memory operand ends in a 32-bit
 /// displacement; returns the offset of that field in `code`. Only the
 /// immediate, if any, follows it.

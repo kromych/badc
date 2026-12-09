@@ -1968,17 +1968,15 @@ Disassembly of section .text:
                	movslq	0x20(%rsp,%rax,4), %rdx
                	shlxq	%rdx, %rcx, %rsi
                	sarxq	%rdx, %rcx, %rdx
-               	movl	0x40(%rsp,%rax,4), %edi
-               	cmpl	%esi, %edi
+               	cmpl	%esi, 0x40(%rsp,%rax,4)
                	jne	<addr>
-               	movl	0x60(%rsp,%rax,4), %ecx
-               	cmpl	%edx, %ecx
+               	cmpl	%edx, 0x60(%rsp,%rax,4)
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x8, %eax
                	jl	<addr>
                	incl	%ebx
+               	nopl	(%rax,%rax)
                	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
@@ -2101,40 +2099,30 @@ Disassembly of section .text:
                	shlxq	%r13, %r12, %rax
                	movl	%r12d, %edi
                	shrxq	%r13, %rdi, %rdi
-               	movl	0x50(%rsp), %r8d
-               	cmpl	%eax, %r8d
+               	cmpl	%eax, 0x50(%rsp)
                	jne	<addr>
-               	movl	0x60(%rsp), %eax
-               	nopl	(%rax)
-               	cmpl	%edi, %eax
+               	cmpl	%edi, 0x60(%rsp)
                	jne	<addr>
                	shlxq	%r15, %r14, %rax
                	movl	%r14d, %edi
                	shrxq	%r15, %rdi, %rdi
-               	movl	0x54(%rsp), %r8d
-               	nopw	(%rax,%rax)
-               	cmpl	%eax, %r8d
+               	cmpl	%eax, 0x54(%rsp)
                	jne	<addr>
-               	movl	0x64(%rsp), %eax
-               	cmpl	%edi, %eax
+               	cmpl	%edi, 0x64(%rsp)
                	jne	<addr>
                	shlxq	%rcx, %rbp, %rax
                	movl	%ebp, %edi
                	shrxq	%rcx, %rdi, %rcx
-               	movl	0x58(%rsp), %edi
-               	cmpl	%eax, %edi
+               	cmpl	%eax, 0x58(%rsp)
                	jne	<addr>
-               	movl	0x68(%rsp), %eax
-               	cmpl	%ecx, %eax
+               	cmpl	%ecx, 0x68(%rsp)
                	jne	<addr>
                	shlxq	%rsi, %rdx, %rax
                	movl	%edx, %ecx
                	shrxq	%rsi, %rcx, %rcx
-               	movl	0x5c(%rsp), %edx
-               	cmpl	%eax, %edx
+               	cmpl	%eax, 0x5c(%rsp)
                	jne	<addr>
-               	movl	0x6c(%rsp), %eax
-               	cmpl	%ecx, %eax
+               	cmpl	%ecx, 0x6c(%rsp)
                	jne	<addr>
                	incl	%ebx
                	cmpl	$0x14, %ebx
@@ -2232,22 +2220,18 @@ Disassembly of section .text:
                	callq	<addr>
                	shlxq	%r13, %r12, %rax
                	sarxq	%r13, %r12, %rcx
-               	movq	0x50(%rsp), %rdx
-               	cmpq	%rax, %rdx
+               	cmpq	%rax, 0x50(%rsp)
                	jne	<addr>
-               	movq	0x60(%rsp), %rax
-               	cmpq	%rcx, %rax
+               	cmpq	%rcx, 0x60(%rsp)
                	jne	<addr>
                	shlxq	%r15, %r14, %rax
                	sarxq	%r15, %r14, %rcx
-               	movq	0x58(%rsp), %rdx
-               	cmpq	%rax, %rdx
+               	nopl	(%rax,%rax)
+               	cmpq	%rax, 0x58(%rsp)
                	jne	<addr>
-               	movq	0x68(%rsp), %rax
-               	cmpq	%rcx, %rax
+               	cmpq	%rcx, 0x68(%rsp)
                	jne	<addr>
                	incl	%ebx
-               	nopw	(%rax,%rax)
                	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
@@ -2383,40 +2367,30 @@ Disassembly of section .text:
                	movq	-0x20(%rbp), %rdi
                	shlxq	%r13, %r12, %rax
                	shrxq	%r13, %r12, %r8
-               	movq	0x40(%rsp), %r9
-               	cmpq	%rax, %r9
+               	cmpq	%rax, 0x40(%rsp)
                	jne	<addr>
-               	movq	0x60(%rsp), %rax
-               	nopl	(%rax)
-               	cmpq	%r8, %rax
+               	cmpq	%r8, 0x60(%rsp)
                	jne	<addr>
                	shlxq	%r15, %r14, %rax
                	shrxq	%r15, %r14, %r8
-               	movq	0x48(%rsp), %r9
-               	nopl	(%rax,%rax)
-               	cmpq	%rax, %r9
+               	cmpq	%rax, 0x48(%rsp)
                	jne	<addr>
-               	movq	0x68(%rsp), %rax
-               	cmpq	%r8, %rax
+               	cmpq	%r8, 0x68(%rsp)
                	jne	<addr>
                	shlxq	%rdx, %rcx, %rax
                	shrxq	%rdx, %rcx, %rcx
-               	movq	0x50(%rsp), %rdx
-               	cmpq	%rax, %rdx
+               	cmpq	%rax, 0x50(%rsp)
                	jne	<addr>
-               	movq	0x70(%rsp), %rax
-               	cmpq	%rcx, %rax
+               	cmpq	%rcx, 0x70(%rsp)
                	jne	<addr>
                	shlxq	%rdi, %rsi, %rax
                	shrxq	%rdi, %rsi, %rcx
-               	movq	0x58(%rsp), %rdx
-               	cmpq	%rax, %rdx
+               	nop
+               	cmpq	%rax, 0x58(%rsp)
                	jne	<addr>
-               	movq	0x78(%rsp), %rax
-               	cmpq	%rcx, %rax
+               	cmpq	%rcx, 0x78(%rsp)
                	jne	<addr>
                	incl	%ebx
-               	nopl	(%rax)
                	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax

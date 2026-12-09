@@ -105,14 +105,11 @@ Disassembly of section .text:
                	movb	$0x16, 0x6(%rdx)
                	movb	$0x21, 0x20(%rsi)
                	movb	$0x2c, 0x63(%rdi)
-               	movsbq	(%rcx), %rax
-               	cmpl	$0xb, %eax
+               	cmpb	$0xb, (%rcx)
                	jne	<addr>
-               	movsbq	0x6(%rdx), %rax
-               	cmpl	$0x16, %eax
+               	cmpb	$0x16, 0x6(%rdx)
                	jne	<addr>
-               	movsbq	0x20(%rsi), %rax
-               	cmpl	$0x21, %eax
+               	cmpb	$0x21, 0x20(%rsi)
                	jne	<addr>
                	xorl	%eax, %eax
                	leave

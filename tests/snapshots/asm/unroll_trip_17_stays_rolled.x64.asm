@@ -93,8 +93,7 @@ Disassembly of section .text:
                	vmovq	%xmm0, %rcx
                	cmpl	$0x11, %eax
                	jge	<addr>
-               	movq	(%rsi,%rax,8), %rdx
-               	addq	%rdx, %rcx
+               	addq	(%rsi,%rax,8), %rcx
                	incq	%rax
                	vzeroupper
                	cmpl	$0x11, %eax

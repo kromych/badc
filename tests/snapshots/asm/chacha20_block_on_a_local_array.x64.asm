@@ -51,8 +51,8 @@ Disassembly of section .text:
                	movl	%esi, %r8d
                	xorq	%r8, %rdx
                	rorl	$0x10, %edx
-               	movl	0x80(%rsp), %r8d
-               	addl	%edx, %r8d
+               	movl	%edx, %r8d
+               	addl	0x80(%rsp), %r8d
                	movl	%r8d, %r9d
                	xorq	%r9, %rax
                	rorl	$0x14, %eax
@@ -67,14 +67,14 @@ Disassembly of section .text:
                	xorq	%rsi, %rax
                	rorl	$0x19, %eax
                	movl	0x64(%rsp), %esi
-               	movl	0x74(%rsp), %r8d
-               	leal	(%rsi,%r8), %r9d
+               	movl	%esi, %r9d
+               	addl	0x74(%rsp), %r9d
                	movl	0x94(%rsp), %esi
                	movl	%r9d, %r8d
                	xorq	%r8, %rsi
                	rorl	$0x10, %esi
-               	movl	0x84(%rsp), %r8d
-               	leal	(%r8,%rsi), %r10d
+               	movl	%esi, %r10d
+               	addl	0x84(%rsp), %r10d
                	movl	0x74(%rsp), %r8d
                	movl	%r10d, %r11d
                	xorq	%r11, %r8
@@ -311,71 +311,55 @@ Disassembly of section .text:
                	leaq	<rip>, %rsi # <addr>
                	callq	<addr>
                	xorl	%eax, %eax
-               	movl	(%rsp), %ecx
-               	cmpl	$0xe4e7f110, %ecx       # imm = 0xE4E7F110
+               	cmpl	$0xe4e7f110, (%rsp)     # imm = 0xE4E7F110
                	je	<addr>
                	incl	%eax
                	addq	$0x48, %rsp
                	retq
                	movl	$0x1, %eax
-               	movl	0x4(%rsp), %ecx
-               	cmpl	$0x15593bd1, %ecx       # imm = 0x15593BD1
+               	cmpl	$0x15593bd1, 0x4(%rsp)  # imm = 0x15593BD1
                	jne	<addr>
                	movl	$0x2, %eax
-               	movl	0x8(%rsp), %ecx
-               	cmpl	$0x1fdd0f50, %ecx       # imm = 0x1FDD0F50
+               	cmpl	$0x1fdd0f50, 0x8(%rsp)  # imm = 0x1FDD0F50
                	jne	<addr>
                	movl	$0x3, %eax
-               	movl	0xc(%rsp), %ecx
-               	cmpl	$0xc47120a3, %ecx       # imm = 0xC47120A3
+               	cmpl	$0xc47120a3, 0xc(%rsp)  # imm = 0xC47120A3
                	jne	<addr>
                	movl	$0x4, %eax
-               	movl	0x10(%rsp), %ecx
-               	cmpl	$0xc7f4d1c7, %ecx       # imm = 0xC7F4D1C7
+               	cmpl	$0xc7f4d1c7, 0x10(%rsp) # imm = 0xC7F4D1C7
                	jne	<addr>
                	movl	$0x5, %eax
-               	movl	0x14(%rsp), %ecx
-               	cmpl	$0x368c033, %ecx        # imm = 0x368C033
+               	cmpl	$0x368c033, 0x14(%rsp)  # imm = 0x368C033
                	jne	<addr>
                	movl	$0x6, %eax
-               	movl	0x18(%rsp), %ecx
-               	cmpl	$0x9aaa2204, %ecx       # imm = 0x9AAA2204
+               	cmpl	$0x9aaa2204, 0x18(%rsp) # imm = 0x9AAA2204
                	jne	<addr>
                	movl	$0x7, %eax
-               	movl	0x1c(%rsp), %ecx
-               	cmpl	$0x4e6cd4c3, %ecx       # imm = 0x4E6CD4C3
+               	cmpl	$0x4e6cd4c3, 0x1c(%rsp) # imm = 0x4E6CD4C3
                	jne	<addr>
                	movl	$0x8, %eax
-               	movl	0x20(%rsp), %ecx
-               	cmpl	$0x466482d2, %ecx       # imm = 0x466482D2
+               	cmpl	$0x466482d2, 0x20(%rsp) # imm = 0x466482D2
                	jne	<addr>
                	movl	$0x9, %eax
-               	movl	0x24(%rsp), %ecx
-               	cmpl	$0x9aa9f07, %ecx        # imm = 0x9AA9F07
+               	cmpl	$0x9aa9f07, 0x24(%rsp)  # imm = 0x9AA9F07
                	jne	<addr>
                	movl	$0xa, %eax
-               	movl	0x28(%rsp), %ecx
-               	cmpl	$0x5d7c214, %ecx        # imm = 0x5D7C214
+               	cmpl	$0x5d7c214, 0x28(%rsp)  # imm = 0x5D7C214
                	jne	<addr>
                	movl	$0xb, %eax
-               	movl	0x2c(%rsp), %ecx
-               	cmpl	$0xa2028bd9, %ecx       # imm = 0xA2028BD9
+               	cmpl	$0xa2028bd9, 0x2c(%rsp) # imm = 0xA2028BD9
                	jne	<addr>
                	movl	$0xc, %eax
-               	movl	0x30(%rsp), %ecx
-               	cmpl	$0xd19c12b5, %ecx       # imm = 0xD19C12B5
+               	cmpl	$0xd19c12b5, 0x30(%rsp) # imm = 0xD19C12B5
                	jne	<addr>
                	movl	$0xd, %eax
-               	movl	0x34(%rsp), %ecx
-               	cmpl	$0xb94e16de, %ecx       # imm = 0xB94E16DE
+               	cmpl	$0xb94e16de, 0x34(%rsp) # imm = 0xB94E16DE
                	jne	<addr>
                	movl	$0xe, %eax
-               	movl	0x38(%rsp), %ecx
-               	cmpl	$0xe883d0cb, %ecx       # imm = 0xE883D0CB
+               	cmpl	$0xe883d0cb, 0x38(%rsp) # imm = 0xE883D0CB
                	jne	<addr>
                	movl	$0xf, %eax
-               	movl	0x3c(%rsp), %ecx
-               	cmpl	$0x4e3c50a2, %ecx       # imm = 0x4E3C50A2
+               	cmpl	$0x4e3c50a2, 0x3c(%rsp) # imm = 0x4E3C50A2
                	jne	<addr>
                	xorl	%eax, %eax
                	addq	$0x48, %rsp

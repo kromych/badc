@@ -48,8 +48,7 @@ Disassembly of section .text:
                	movl	<rip>, %eax # <addr>
                	incl	%eax
                	movl	%eax, <rip> # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
                	movl	%eax, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
                	addl	%ecx, %eax
@@ -59,11 +58,9 @@ Disassembly of section .text:
                	retq
                	leal	0x1(%rcx), %eax
                	movl	%eax, <rip> # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
                	movl	%eax, <rip> # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
                	cmpl	$0x131, %eax            # imm = 0x131
                	je	<addr>
                	movl	$0x5, %eax
@@ -74,11 +71,9 @@ Disassembly of section .text:
                	movl	<rip>, %ecx # <addr>
                	incl	%ecx
                	movl	%ecx, <rip> # <addr>
-               	movl	<rip>, %edx # <addr>
-               	addl	%edx, %ecx
+               	addl	<rip>, %ecx # <addr>
                	movl	%ecx, <rip> # <addr>
-               	movl	<rip>, %edx # <addr>
-               	addl	%edx, %ecx
+               	addl	<rip>, %ecx # <addr>
                	cmpl	$0xca, %ecx
                	je	<addr>
                	movl	$0x6, %eax

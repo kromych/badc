@@ -49,8 +49,7 @@ Disassembly of section .text:
                	je	<addr>
                	cmpl	$0x4, %eax
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
                	popq	%rbp

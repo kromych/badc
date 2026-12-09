@@ -217,8 +217,7 @@ Disassembly of section .text:
                	movq	%rbx, %rdi
                	callq	<addr>
                	leaq	(%r13,%r12), %rax
-               	movq	(%rbx), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rbx), %rax
                	movq	%rax, (%rbx)
                	leaq	-0x30(%rbp), %rsp
                	popq	%rbx
@@ -331,8 +330,7 @@ Disassembly of section .text:
                	cvtsi2sd	%rax, %xmm1
                	addsd	%xmm1, %xmm0
                	movsd	%xmm0, (%rbx)
-               	movq	0x8(%rbx), %rcx
-               	addq	%rcx, %rax
+               	addq	0x8(%rbx), %rax
                	movq	%rax, 0x8(%rbx)
                	leaq	-0x30(%rbp), %rsp
                	popq	%rbx

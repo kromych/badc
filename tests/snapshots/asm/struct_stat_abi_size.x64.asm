@@ -86,8 +86,7 @@ Disassembly of section .text:
                	popq	%rbx
                	addq	$0xc0, %rsp
                	retq
-               	movq	0x60(%rsp), %rax
-               	cmpq	$0x10, %rax
+               	cmpq	$0x10, 0x60(%rsp)
                	je	<addr>
                	leaq	0x18(%rsp), %rdi
                	callq	<addr>

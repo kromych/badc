@@ -947,15 +947,87 @@ pub(super) fn callee_abi(abi: super::Abi, target: Target, conv: super::CallConv)
     }
 }
 
+/// Memory operand for a folded indirect-call target that stays valid after
+/// argument marshalling and stack-window allocation.
+fn post_marshal_call_mem(
+    target: u32,
+    plan: &super::CallPlan,
+    marshal_clobbers: u16,
+    fcx: &FnCtx,
+) -> Option<super::encode::Mem> {
+    let FnCtx {
+        func,
+        alloc,
+        frame,
+        abi,
+        ..
+    } = *fcx;
+    let alive = |v: u32| match place_of(alloc, v) {
+        Place::IntReg(r) if marshal_clobbers & (1 << r) == 0 => Some(Reg(r)),
+        _ => None,
+    };
+    match func.insts[target as usize] {
+        Inst::Load {
+            pc_rel: true,
+            addr,
+            disp,
+            ..
+        } => super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))
+            .map(|_| super::encode::Mem::Rip),
+        Inst::Load { addr, disp, .. } => Some(super::encode::Mem::at(alive(addr)?, disp)),
+        Inst::LoadLocal { off, disp, .. } => {
+            let (base, bytes) = super::mem::local_slot_base_disp(off, func, frame, abi);
+            let shift = if base == Reg::RSP {
+                i64::from(plan.scratch_bytes)
+            } else {
+                0
+            };
+            let total = i32::try_from(bytes + shift + i64::from(disp)).ok()?;
+            Some(super::encode::Mem::at(base, total))
+        }
+        Inst::LoadIndexed {
+            base,
+            index,
+            scale,
+            disp,
+            abs_base,
+            ..
+        } => {
+            let ri = alive(index)?;
+            if abs_base {
+                return Some(super::encode::Mem::Index { index: ri, scale });
+            }
+            if let Some((fb, fdisp)) = super::inst::frame_object_base(func, base, frame, abi) {
+                let shift = if fb == Reg::RSP {
+                    i64::from(plan.scratch_bytes)
+                } else {
+                    0
+                };
+                let total = i32::try_from(i64::from(fdisp) + shift + i64::from(disp)).ok()?;
+                return Some(super::encode::Mem::Base {
+                    base: fb,
+                    index: Some((ri, scale)),
+                    disp: total,
+                });
+            }
+            let rb = alive(base)?;
+            Some(super::encode::Mem::Base {
+                base: rb,
+                index: Some((ri, scale)),
+                disp,
+            })
+        }
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_call_indirect(
-    code: &mut CodeBuf,
+    out: &mut Out,
     dst: Place,
     target: u32,
     args: &[u32],
     callee_variadic: bool,
-    alloc: &Allocation,
-    frame: Frame,
     abi: super::Abi,
     fp_return: bool,
     fp_arg_mask: &crate::c5::ir::FpMask,
@@ -963,11 +1035,13 @@ pub(super) fn emit_call_indirect(
     agg_descs: &[super::super::ir::AggDesc],
     ret_agg: Option<u32>,
     ret_slot_local: i64,
-    func: &super::super::ir::FunctionSsa,
-    extern_sites: &mut Vec<super::UserExternCallSite>,
-    extern_data_refs: &mut Vec<super::UserExternDataRef>,
+    fcx: &FnCtx,
     ends_path: bool,
 ) -> Emit {
+    let FnCtx {
+        func, alloc, frame, ..
+    } = *fcx;
+    let target_folded = alloc.int_mem_operand(target);
     let target_place = place_of(alloc, target);
     // A Win64 indirect call to a variadic or unprototyped callee places every
     // argument by position, a floating-point one in both banks; every other
@@ -987,29 +1061,105 @@ pub(super) fn emit_call_indirect(
             crate::c5::ir::ArgWidths::default(),
         )
     };
+    let sysv_variadic_call = callee_variadic && abi.sysv_host_variadic();
+    let mut guarded = abi;
+    guarded.hardening.guard_cf &= !sysv_variadic_call;
+    let xmm_used = xmm_arg_count(&plan);
+    if target_folded
+        && !guarded.hardening.guard_cf
+        && abi.hardening.indirect_branch == crate::c5::codegen::IndirectBranch::Keep
+    {
+        let wplan = windowed(&plan, frame)?;
+        let mut marshal_clobbers =
+            (1u16 << scratch_reg(out.cx.code, S0).0) | (1u16 << scratch_reg(out.cx.code, S1).0);
+        if sysv_variadic_call {
+            marshal_clobbers |= 1 << Reg::RAX.0;
+        }
+        for p in &wplan.placements {
+            match *p {
+                super::ArgPlacement::IntReg(r) => marshal_clobbers |= 1 << r,
+                super::ArgPlacement::StructRegs { regs, n, .. } => {
+                    for cr in regs.iter().take(n as usize) {
+                        if !cr.is_fp {
+                            marshal_clobbers |= 1 << cr.reg;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for &(_, r) in &wplan.fp_mirrors {
+            marshal_clobbers |= 1 << r;
+        }
+        if let Some(mem) = post_marshal_call_mem(target, &wplan, marshal_clobbers, fcx) {
+            if wplan.scratch_bytes > 0 {
+                let counter = scratch(out.cx.code, S0);
+                emit_stack_alloc(out.cx.code, wplan.scratch_bytes, Some(counter));
+            }
+            marshal_args(
+                out.cx.code,
+                &wplan,
+                (args, &func.insts, func),
+                &aggs,
+                alloc,
+                frame,
+                abi,
+                "CallIndirect",
+            )?;
+            if sysv_variadic_call {
+                super::encode::emit_mov_al_imm8(out.cx.code, xmm_used);
+            }
+            clear_upper(out.cx.code, frame, wide_args(args, &aggs, &wplan, alloc));
+            pad_group(out.cx.code, 0, super::encode::call_mem_len(mem), Ends::Call);
+            let field = super::encode::emit_call_mem(out.cx.code, mem);
+            super::inst::record_folded_pc_rel(out, field, target, fcx);
+            if ends_path {
+                return Ok(());
+            }
+            if wplan.scratch_bytes > 0 {
+                emit_add_rsp(out.cx.code, wplan.scratch_bytes);
+            }
+            if store_ret_agg(
+                out.cx.code,
+                ret_agg,
+                agg_descs,
+                ret_slot_local,
+                func,
+                frame,
+                abi,
+            ) {
+                return Ok(());
+            }
+            if fp_return {
+                xmm0_result_to_dst(out.cx.code, dst, frame);
+            } else {
+                int_result_to_dst(out.cx.code, dst, Reg::RAX, frame);
+            }
+            return Ok(());
+        }
+    }
     // The staged target must avoid every register the marshal reads (the
     // argument sources) or writes (every integer register the plan fills
     // with another value, and the staging scratch 0).
     let mut blocked: alloc::vec::Vec<Reg> =
         alloc::vec::Vec::with_capacity(args.len() + abi.int_arg_regs.len() + 2);
     blocked.extend(plan.int_regs_besides(args, target).map(Reg));
-    blocked.push(scratch_reg(code, S0));
+    blocked.push(scratch_reg(out.cx.code, S0));
     // A System V variadic call sets `al` just before the `call`, so the
     // target must not sit in rax.
-    let sysv_variadic_call = callee_variadic && abi.sysv_host_variadic();
     if sysv_variadic_call {
         blocked.push(Reg::RAX);
     }
-    // There `-mguard=cf`'s dispatch, which takes the target in rax, gives
-    // way to the plain call.
-    let mut guarded = abi;
-    guarded.hardening.guard_cf &= !sysv_variadic_call;
     // A target in a register the marshal does not write (scratch 1 copies
     // its memory arguments) is called where it is.
-    let s1 = scratch_reg(code, S1);
-    let in_place = match target_place {
-        Place::IntReg(r) if r != s1.0 && !blocked.iter().any(|b| b.0 == r) => Some(Reg(r)),
-        _ => None,
+    let s1 = scratch_reg(out.cx.code, S1);
+    let in_place = if target_folded {
+        None
+    } else {
+        match target_place {
+            Place::IntReg(r) if r != s1.0 && !blocked.iter().any(|b| b.0 == r) => Some(Reg(r)),
+            _ => None,
+        }
     };
     // An aggregate given as its parts reads them from their places.
     let parts = |a: u32| match func.insts.get(a as usize) {
@@ -1036,28 +1186,35 @@ pub(super) fn emit_call_indirect(
     let free = |r: Reg| !blocked.iter().any(|b| b.0 == r.0) && !abi.fixed_regs.has_gpr(r.0);
     let target_scratch = match in_place {
         Some(r) => Some(r),
-        None if s1_free && free(s1) => Some(scratch(code, S1)),
+        None if s1_free && free(s1) => Some(scratch(out.cx.code, S1)),
         None => pick_caller_saved_scratch(Reg(0xff), &blocked, abi.fixed_regs),
     };
-    // System V AMD64 3.2.3: a variadic call passes the XMM-argument
-    // count in `al`. Computed from the plan and emitted after the
-    // marshal (which never writes rax, blocked above for the target).
-    let xmm_used = xmm_arg_count(&plan);
-    let spilled = matches!(target_place, Place::Spill(_));
+    let spilled = !target_folded && matches!(target_place, Place::Spill(_));
     if target_scratch.is_some() || spilled {
-        // A free caller-saved register is available: stage the
-        // target there, then marshal. The marshal never writes
-        // `target_scratch` (it is neither an arg source nor scratch 0).
-        // A spilled target is otherwise read from its own slot into
-        // scratch 0 once the marshal is done with it.
         if let Some(target_scratch) = target_scratch {
-            let Some(target_r) = materialize_int(code, target_place, target_scratch, frame) else {
-                return fail("CallIndirect: target not int reg / spill");
-            };
-            if target_r.0 != target_scratch.0 {
-                emit_mov_rr(code, target_scratch, target_r);
+            if target_folded {
+                let Some((mem, _)) =
+                    super::inst::folded_int_operand(out.cx.code, target, fcx, S0, S1)
+                else {
+                    return fail("CallIndirect: folded target address invalid");
+                };
+                let field =
+                    super::encode::emit_rm_mem(out.cx.code, Mnem::Mov, 8, target_scratch, mem);
+                super::inst::record_folded_pc_rel(out, field, target, fcx);
+            } else {
+                let Some(target_r) =
+                    materialize_int(out.cx.code, target_place, target_scratch, frame)
+                else {
+                    return fail("CallIndirect: target not int reg / spill");
+                };
+                if target_r.0 != target_scratch.0 {
+                    emit_mov_rr(out.cx.code, target_scratch, target_r);
+                }
             }
         }
+        let code = &mut *out.cx.code;
+        let extern_sites = &mut *out.cx.asm_extern_call_sites;
+        let extern_data_refs = &mut *out.cx.user_extern_data_refs;
         let plan = windowed(&plan, frame)?;
         if plan.scratch_bytes > 0 {
             let counter = scratch(code, S0);
@@ -1096,13 +1253,26 @@ pub(super) fn emit_call_indirect(
             emit_add_rsp(code, plan.scratch_bytes);
         }
     } else {
-        // No register survives the marshal: the register-held target spills
-        // to a 16-byte slot
-        // above the scratch window (the call site keeps rsp 16-aligned) and
-        // reloads into scratch 0 for the `call`.
-        let Some(target_r) = materialize_int(code, target_place, S0, frame) else {
-            return fail("CallIndirect: target not int reg / spill");
+        // No register survives the marshal: the target spills to a keep or
+        // 16-byte stack slot above the scratch window and reloads into S0.
+        let target_r = if target_folded {
+            let Some((mem, _)) = super::inst::folded_int_operand(out.cx.code, target, fcx, S0, S1)
+            else {
+                return fail("CallIndirect: folded target address invalid");
+            };
+            let dst_r = scratch(out.cx.code, S0);
+            let field = super::encode::emit_rm_mem(out.cx.code, Mnem::Mov, 8, dst_r, mem);
+            super::inst::record_folded_pc_rel(out, field, target, fcx);
+            dst_r
+        } else {
+            let Some(r) = materialize_int(out.cx.code, target_place, S0, frame) else {
+                return fail("CallIndirect: target not int reg / spill");
+            };
+            r
         };
+        let code = &mut *out.cx.code;
+        let extern_sites = &mut *out.cx.asm_extern_call_sites;
+        let extern_data_refs = &mut *out.cx.user_extern_data_refs;
         // A frame with no pointer keeps rsp: the target waits in a keep slot.
         if frame.omit_fp {
             let (base, disp) = super::keep_slot(code, frame, super::keep::CALL_TARGET);
@@ -1168,6 +1338,7 @@ pub(super) fn emit_call_indirect(
             emit_add_rsp(code, slot_bytes);
         }
     }
+    let code = &mut *out.cx.code;
     // A register-returned aggregate (System V AMD64 3.2.3) stores into the
     // caller's result temp.
     if store_ret_agg(code, ret_agg, agg_descs, ret_slot_local, func, frame, abi) {
@@ -1481,7 +1652,8 @@ pub(super) fn detect_tail_call<'a>(
             callee_variadic,
             call: cop,
         } if cop.ret_agg.is_none() => {
-            if abi.hardening.guard_cf
+            if alloc.int_mem_operand(*fn_val)
+                || abi.hardening.guard_cf
                 || abi.hardening.indirect_branch != crate::c5::codegen::IndirectBranch::Keep
                 || abi.hardening.sls_indirect_jmp
             {

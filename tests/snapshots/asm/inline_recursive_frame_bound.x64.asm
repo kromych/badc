@@ -47,14 +47,12 @@ Disassembly of section .text:
                	jl	<addr>
                	xorl	%eax, %eax
                	movq	%rax, %rbx
-               	movl	0x20(%rsp,%rax,4), %edx
-               	addl	%ebx, %edx
-               	movl	0x24(%rsp,%rax,4), %esi
-               	addl	%esi, %edx
-               	movl	0x28(%rsp,%rax,4), %esi
-               	addl	%esi, %edx
-               	movl	0x2c(%rsp,%rax,4), %ecx
-               	leal	(%rdx,%rcx), %ebx
+               	movl	%ebx, %edx
+               	addl	0x20(%rsp,%rax,4), %edx
+               	addl	0x24(%rsp,%rax,4), %edx
+               	addl	0x28(%rsp,%rax,4), %edx
+               	movl	%edx, %ebx
+               	addl	0x2c(%rsp,%rax,4), %ebx
                	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jl	<addr>

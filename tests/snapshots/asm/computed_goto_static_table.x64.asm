@@ -30,7 +30,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rsi # <addr>
                	movl	$0x1, %ecx
                	movzbq	(%rdi), %rdx
-               	movq	(%rsi,%rdx,8), %rdx
+               	jmpq	*(%rsi,%rdx,8)
                	jmpq	*%rdx
                	leaq	0x1(%rcx), %rdx
                	movzbq	(%rdi,%rcx), %r8

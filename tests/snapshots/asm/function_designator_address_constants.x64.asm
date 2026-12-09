@@ -35,20 +35,15 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rbx
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	movq	%rax, %rbx
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	addl	%eax, %ebx
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	addl	%eax, %ebx
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	addl	%eax, %ebx
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	addl	%ebx, %eax
                	cmpl	$0x5, %eax
                	je	<addr>
@@ -99,8 +94,7 @@ Disassembly of section .text:
                	subq	%rax, %rcx
                	cmpq	$0x3, %rcx
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	$0x8, %rcx
+               	cmpq	$0x8, <rip> # <addr>
                	je	<addr>
                	movl	$0xc, %eax
                	popq	%rbx

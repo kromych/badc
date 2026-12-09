@@ -38,10 +38,10 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
                	movl	(%rsp,%rax,4), %edx
-               	movl	0x10(%rsp,%rax,4), %r8d
-               	imull	%r8d, %edx
+               	imull	0x10(%rsp,%rax,4), %edx
                	addl	%edx, %ecx
                	incq	%rax
+               	nopl	(%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax

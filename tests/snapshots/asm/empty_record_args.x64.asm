@@ -150,8 +150,7 @@ Disassembly of section .text:
                	movl	$0x7, %edi
                	leaq	0x20(%rsp), %rsi
                	callq	<addr>
-               	movl	0x20(%rsp), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, 0x20(%rsp)
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x38, %rsp

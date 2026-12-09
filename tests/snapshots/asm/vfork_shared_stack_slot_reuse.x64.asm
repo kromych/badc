@@ -35,34 +35,20 @@ Disassembly of section .text:
                	addl	%ecx, %eax
                	addl	%r8d, %eax
                	addl	%r9d, %eax
-               	movl	0x8(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x10(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x18(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x20(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x28(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x30(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x38(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x40(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x48(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x50(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x58(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x60(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x68(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x70(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x8(%rsp), %eax
+               	addl	0x10(%rsp), %eax
+               	addl	0x18(%rsp), %eax
+               	addl	0x20(%rsp), %eax
+               	addl	0x28(%rsp), %eax
+               	addl	0x30(%rsp), %eax
+               	addl	0x38(%rsp), %eax
+               	addl	0x40(%rsp), %eax
+               	addl	0x48(%rsp), %eax
+               	addl	0x50(%rsp), %eax
+               	addl	0x58(%rsp), %eax
+               	addl	0x60(%rsp), %eax
+               	addl	0x68(%rsp), %eax
+               	addl	0x70(%rsp), %eax
                	andl	$0x7f, %eax
                	retq
 

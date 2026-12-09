@@ -158,9 +158,8 @@ Disassembly of section .text:
                	subq	$0x20, %rsp
                	movq	%rdi, %rbx
                	movq	%rsi, %r12
-               	movq	<rip>, %rax # <addr>
                	movl	$0x7, %edi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	movq	%rbx, %rcx
                	movq	%r12, %rdx
                	callq	*%rax

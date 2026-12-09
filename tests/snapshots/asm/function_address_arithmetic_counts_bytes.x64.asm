@@ -82,8 +82,7 @@ Disassembly of section .text:
                	cmpq	$0x6, %rax
                	jne	<addr>
                	movq	<rip>, %rax # <addr>
-               	movq	<rip>, %rcx # <addr>
-               	subq	%rcx, %rax
+               	subq	<rip>, %rax # <addr>
                	cmpq	$0x4, %rax
                	je	<addr>
                	movl	$0x3, %eax

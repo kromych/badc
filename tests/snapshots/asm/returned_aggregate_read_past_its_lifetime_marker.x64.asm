@@ -39,7 +39,6 @@ Disassembly of section .text:
                	movb	%al, <rip> # <addr>
                	movq	%rcx, (%rdx)
                	movl	$0x1, %ecx
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	$0x3, %rdx
+               	cmpq	$0x3, <rip> # <addr>
                	cmovneq	%rcx, %rax
                	retq

@@ -65,8 +65,7 @@ Disassembly of section .text:
                	callq	<addr>
                	testq	%rax, %rax
                	je	<addr>
-               	movsbq	(%rax), %rax
-               	cmpl	$0x32, %eax
+               	cmpb	$0x32, (%rax)
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%r11

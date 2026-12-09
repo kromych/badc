@@ -188,8 +188,7 @@ Disassembly of section .text:
                	callq	<addr>
                	testl	%eax, %eax
                	je	<addr>
-               	movq	0x20(%rsp), %rax
-               	cmpq	$0x9, %rax
+               	cmpq	$0x9, 0x20(%rsp)
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x38, %rsp
@@ -201,11 +200,9 @@ Disassembly of section .text:
                	callq	<addr>
                	testl	%eax, %eax
                	jne	<addr>
-               	movq	0x20(%rsp), %rax
-               	cmpq	$0x9, %rax
+               	cmpq	$0x9, 0x20(%rsp)
                	jne	<addr>
-               	movq	0x28(%rsp), %rax
-               	cmpq	$0x9, %rax
+               	cmpq	$0x9, 0x28(%rsp)
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x38, %rsp

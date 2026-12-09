@@ -771,6 +771,157 @@ pub(crate) fn emit_rr(code: &mut CodeBuf, mnem: Mnem, width: u8, dst: Reg, src: 
 //      operand is read in place, avoiding a scratch register the
 //      surrounding allocation may not have free.
 
+/// `op dst, mem` -- register-from-memory form over [`Mem`]; returns the
+/// `disp32` offset when `mem` is RIP-relative.
+pub(crate) fn emit_rm_mem(
+    code: &mut CodeBuf,
+    mnem: Mnem,
+    width: u8,
+    dst: Reg,
+    mem: Mem,
+) -> Option<usize> {
+    let ops = [rw(dst, width), mem.opnd(width)];
+    if matches!(mem, Mem::Rip | Mem::Index { .. }) {
+        Some(super::table::encode_into_disp32(
+            code,
+            mnem,
+            Some(width),
+            &ops,
+        ))
+    } else {
+        super::table::encode_into(code, mnem, Some(width), &ops);
+        None
+    }
+}
+
+/// `op mem, reg` -- memory-and-register form over [`Mem`]; returns the
+/// `disp32` offset when `mem` has a relocatable `disp32`.
+pub(crate) fn emit_mr_mem(
+    code: &mut CodeBuf,
+    mnem: Mnem,
+    width: u8,
+    mem: Mem,
+    reg: Reg,
+) -> Option<usize> {
+    let ops = [mem.opnd(width), rw(reg, width)];
+    if matches!(mem, Mem::Rip | Mem::Index { .. }) {
+        Some(super::table::encode_into_disp32(
+            code,
+            mnem,
+            Some(width),
+            &ops,
+        ))
+    } else {
+        super::table::encode_into(code, mnem, Some(width), &ops);
+        None
+    }
+}
+
+/// `op mem, imm` -- memory-immediate form over [`Mem`]; returns the
+/// `disp32` offset when `mem` has a relocatable `disp32`.
+pub(crate) fn emit_mi_mem(
+    code: &mut CodeBuf,
+    mnem: Mnem,
+    width: u8,
+    mem: Mem,
+    imm: i64,
+) -> Option<usize> {
+    let ops = [mem.opnd(width), super::table::Opnd::Imm(imm)];
+    if matches!(mem, Mem::Rip | Mem::Index { .. }) {
+        Some(super::table::encode_into_disp32(
+            code,
+            mnem,
+            Some(width),
+            &ops,
+        ))
+    } else {
+        super::table::encode_into(code, mnem, Some(width), &ops);
+        None
+    }
+}
+
+/// `imul dst, mem, imm` -- three-operand multiply reading `mem`; returns the
+/// `disp32` offset when `mem` has a relocatable `disp32`.
+pub(crate) fn emit_imul_r_mem_imm(
+    code: &mut CodeBuf,
+    width: u8,
+    dst: Reg,
+    mem: Mem,
+    imm: i64,
+) -> Option<usize> {
+    let ops = [
+        rw(dst, width),
+        mem.opnd(width),
+        super::table::Opnd::Imm(imm),
+    ];
+    if matches!(mem, Mem::Rip | Mem::Index { .. }) {
+        Some(super::table::encode_into_disp32(
+            code,
+            Mnem::Imul,
+            Some(width),
+            &ops,
+        ))
+    } else {
+        super::table::encode_into(code, Mnem::Imul, Some(width), &ops);
+        None
+    }
+}
+
+/// Byte length of [`emit_call_mem`] for `mem`.
+pub(crate) fn call_mem_len(mem: Mem) -> usize {
+    super::table::encoded_len(Mnem::Call, None, &[mem.opnd(8)])
+}
+
+/// `CALL *mem` (`FF /2`); returns the `disp32` offset when `mem` has a
+/// relocatable `disp32`.
+pub(crate) fn emit_call_mem(code: &mut CodeBuf, mem: Mem) -> Option<usize> {
+    let ops = [mem.opnd(8)];
+    if matches!(mem, Mem::Rip | Mem::Index { .. }) {
+        Some(super::table::encode_into_disp32(
+            code,
+            Mnem::Call,
+            None,
+            &ops,
+        ))
+    } else {
+        super::table::encode_into(code, Mnem::Call, None, &ops);
+        None
+    }
+}
+
+/// Byte length of [`emit_jmp_mem`] for `mem`.
+pub(crate) fn jmp_mem_len(mem: Mem) -> usize {
+    super::table::encoded_len(Mnem::Jmp, None, &[mem.opnd(8)])
+}
+
+/// `JMP *mem` (`FF /4`); returns the `disp32` offset when `mem` has a
+/// relocatable `disp32`.
+pub(crate) fn emit_jmp_mem(code: &mut CodeBuf, mem: Mem) -> Option<usize> {
+    let ops = [mem.opnd(8)];
+    if matches!(mem, Mem::Rip | Mem::Index { .. }) {
+        Some(super::table::encode_into_disp32(
+            code,
+            Mnem::Jmp,
+            None,
+            &ops,
+        ))
+    } else {
+        super::table::encode_into(code, Mnem::Jmp, None, &ops);
+        None
+    }
+}
+
+/// Byte length of [`emit_jmp_disp32`] for `mem`.
+pub(crate) fn jmp_disp32_len(mem: Disp32Mem) -> usize {
+    super::table::encoded_len(Mnem::Jmp, None, &[mem.opnd(8)])
+}
+
+/// `JMP *mem` (`FF /4`) over a base-less `disp32` operand; returns the
+/// displacement's offset.
+pub(crate) fn emit_jmp_disp32(code: &mut CodeBuf, mem: Disp32Mem) -> usize {
+    super::table::encode_into_disp32(code, Mnem::Jmp, None, &[mem.opnd(8)])
+}
+
 /// `op dst, [base + disp]` -- a register with a memory source (the generic
 /// reg-from-memory shape emitter).
 pub(crate) fn emit_rm(code: &mut CodeBuf, mnem: Mnem, width: u8, dst: Reg, base: Reg, disp: i32) {
@@ -1041,6 +1192,8 @@ pub(crate) enum Mem {
     /// `[rip + disp32]`, its last four bytes the displacement, which a
     /// literal load patches.
     Rip,
+    /// `disp32(,%index,scale)` -- absolute 32-bit base with a scaled index.
+    Index { index: Reg, scale: u8 },
 }
 
 impl Mem {
@@ -1049,6 +1202,20 @@ impl Mem {
             base,
             index: None,
             disp,
+        }
+    }
+
+    pub(crate) fn opnd(self, width: u8) -> super::table::Opnd {
+        match self {
+            Self::Base { base, index, disp } => super::table::Opnd::Mem {
+                base: base.0,
+                index: index.map(|(r, _)| r.0),
+                scale: index.map_or(1, |(_, s)| s),
+                disp,
+                width,
+            },
+            Self::Rip => super::table::Opnd::RipRel { disp: 0, width },
+            Self::Index { index, scale } => mindex(index, scale, width),
         }
     }
 
@@ -1068,6 +1235,7 @@ impl Mem {
                 t::Operand::PcRel { field, width: 4 },
                 &format!("(%rip){tail}"),
             ),
+            Self::Index { .. } => unreachable!("Index mem in FP text"),
         }
     }
 
@@ -1084,6 +1252,7 @@ impl Mem {
                 size,
             },
             Self::Rip => Concrete::RipRel { disp: 0, size },
+            Self::Index { .. } => unreachable!("Index mem in SIMD operand"),
         }
     }
 }

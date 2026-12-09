@@ -31,12 +31,11 @@ Disassembly of section .text:
                	leaq	0x20(%rax), %rdx
                	cmpq	%rdx, %rax
                	je	<addr>
-               	movq	(%rax), %rsi
-               	addl	%esi, %ecx
+               	addl	(%rax), %ecx
                	addq	$0x8, %rax
                	nopl	(%rax,%rax)
                	cmpq	%rdx, %rax
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	addl	%ecx, %eax
+               	movl	%ecx, %eax
+               	addl	<rip>, %eax # <addr>
                	retq

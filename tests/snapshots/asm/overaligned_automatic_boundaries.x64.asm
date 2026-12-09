@@ -41,8 +41,7 @@ Disassembly of section .text:
                	cmovneq	%rax, %rdx
                	testq	%rdx, %rdx
                	je	<addr>
-               	movl	0x4(%rsp), %eax
-               	cmpl	$0xa, %eax
+               	cmpl	$0xa, 0x4(%rsp)
                	sete	%al
                	movzbq	%al, %rax
                	leave
@@ -76,20 +75,17 @@ Disassembly of section .text:
                	cmoveq	%rax, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	movsbq	0x60(%rsp), %rcx
-               	cmpl	$0x1, %ecx
+               	cmpb	$0x1, 0x60(%rsp)
                	sete	%cl
                	movzbq	%cl, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	movsbq	0x40(%rsp), %rcx
-               	cmpl	$0x2, %ecx
+               	cmpb	$0x2, 0x40(%rsp)
                	sete	%cl
                	movzbq	%cl, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	movsbq	(%rsp), %rax
-               	cmpl	$0x3, %eax
+               	cmpb	$0x3, (%rsp)
                	sete	%al
                	movzbq	%al, %rax
                	leave
@@ -118,8 +114,7 @@ Disassembly of section .text:
                	cmovneq	%rax, %rdx
                	testq	%rdx, %rdx
                	je	<addr>
-               	movsbq	0xfff(%rsp), %rax
-               	cmpl	$0x2, %eax
+               	cmpb	$0x2, 0xfff(%rsp)
                	sete	%al
                	movzbq	%al, %rax
                	leave
@@ -148,14 +143,12 @@ Disassembly of section .text:
                	cmovneq	%rax, %rdx
                	testq	%rdx, %rdx
                	je	<addr>
-               	movsbq	0x1000(%rsp), %rcx
-               	cmpl	$0x2, %ecx
+               	cmpb	$0x2, 0x1000(%rsp)
                	sete	%cl
                	movzbq	%cl, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	movsbq	0x2327(%rsp), %rax
-               	cmpl	$0x3, %eax
+               	cmpb	$0x3, 0x2327(%rsp)
                	sete	%al
                	movzbq	%al, %rax
                	leave

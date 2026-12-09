@@ -34,9 +34,9 @@ Disassembly of section .text:
                	pushq	%rbp
                	pushq	%rbx
                	movq	0x20(%rdi), %rax
-               	movq	(%rdi), %rcx
-               	leaq	(%rax,%rcx), %r10
-               	movq	%r10, 0x58(%rsp)
+               	movq	%rax, %r11
+               	addq	(%rdi), %r11
+               	movq	%r11, 0x58(%rsp)
                	movq	0x8(%rdi), %rax
                	leaq	0x2(%rax), %rsi
                	movq	0x10(%rdi), %rax
@@ -54,10 +54,9 @@ Disassembly of section .text:
                	leaq	0x5(%rax), %r10
                	movq	0x8(%rdi), %r11
                	movq	%r11, 0x70(%rsp)
-               	movq	0x28(%rdi), %rax
-               	movq	%rax, %r11
-               	addq	0x70(%rsp), %r11
-               	movq	%r11, 0x50(%rsp)
+               	movq	%r11, %r15
+               	addq	0x28(%rdi), %r15
+               	movq	%r15, 0x50(%rsp)
                	movq	0x28(%rdi), %rax
                	movq	0x70(%rsp), %r11
                	xorq	%rax, %r11
@@ -65,10 +64,9 @@ Disassembly of section .text:
                	leaq	0x6(%rax), %r11
                	movq	0x10(%rdi), %r15
                	movq	%r15, 0x68(%rsp)
-               	movq	0x30(%rdi), %rax
-               	movq	%rax, %r15
-               	addq	0x68(%rsp), %r15
-               	movq	%r15, 0x48(%rsp)
+               	movq	%r15, %r14
+               	addq	0x30(%rdi), %r14
+               	movq	%r14, 0x48(%rsp)
                	movq	0x30(%rdi), %rax
                	movq	0x68(%rsp), %r15
                	xorq	%rax, %r15
@@ -77,10 +75,9 @@ Disassembly of section .text:
                	movq	%r15, 0x40(%rsp)
                	movq	0x18(%rdi), %r15
                	movq	%r15, 0x60(%rsp)
-               	movq	0x38(%rdi), %rax
-               	movq	%rax, %r15
-               	addq	0x60(%rsp), %r15
-               	movq	%r15, 0x38(%rsp)
+               	movq	%r15, %r14
+               	addq	0x38(%rdi), %r14
+               	movq	%r14, 0x38(%rsp)
                	movq	0x38(%rdi), %rax
                	movq	0x60(%rsp), %r15
                	xorq	%rax, %r15
@@ -138,7 +135,6 @@ Disassembly of section .text:
                	xorq	%r11, %rdi
                	subq	%rdi, %rax
                	incq	%rcx
-               	nopw	(%rax,%rax)
                	cmpl	$0x64, %ecx
                	jb	<addr>
                	xorq	%rsi, %rdx

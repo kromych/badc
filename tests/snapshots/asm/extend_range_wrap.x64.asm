@@ -216,8 +216,7 @@ Disassembly of section .text:
                	movl	$0x2, %esi
                	leaq	0x8(%rsp), %rdx
                	callq	<addr>
-               	movq	0x8(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, 0x8(%rsp)
                	je	<addr>
                	movl	$0x17, %eax
                	addq	$0x38, %rsp

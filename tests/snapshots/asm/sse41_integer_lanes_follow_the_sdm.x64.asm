@@ -719,9 +719,8 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x10, %eax
                	jge	<addr>
-               	movzbq	(%r13,%rax), %rcx
-               	nopl	(%rax)
-               	testb	$-0x80, %cl
+               	nopw	(%rax,%rax)
+               	testb	$-0x80, (%r13,%rax)
                	je	<addr>
                	movzbq	(%r12,%rax), %rcx
                	jmp	<addr>
@@ -1125,82 +1124,66 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x3, %eax
                	jl	<addr>
-               	movzbq	(%rdi), %rax
-               	cmpl	$0xff, %eax
+               	cmpb	$-0x1, (%rdi)
                	sete	%al
                	movzbq	%al, %rax
-               	movzbq	0x1(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0x1(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0x2(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0x2(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0x3(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0x3(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0x4(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0x4(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0x5(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0x5(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0x6(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0x6(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0x7(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0x7(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0x8(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0x8(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0x9(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0x9(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0xa(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0xa(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0xb(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0xb(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0xc(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0xc(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0xd(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0xd(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0xe(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0xe(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax
-               	movzbq	0xf(%rdi), %rcx
-               	cmpl	$0xff, %ecx
+               	cmpb	$-0x1, 0xf(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %eax

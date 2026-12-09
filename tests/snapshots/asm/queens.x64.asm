@@ -54,13 +54,12 @@ Disassembly of section .text:
                	negq	%rsi
                	testl	%ecx, %ecx
                	cmovlq	%rsi, %rcx
-               	movl	(%r12,%rax,4), %esi
-               	cmpl	%ebx, %esi
+               	cmpl	%ebx, (%r12,%rax,4)
                	je	<addr>
                	cmpl	%ecx, %edx
                	je	<addr>
                	incq	%rax
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	cmpl	%r13d, %eax
                	jl	<addr>
                	movl	%ebx, (%r12,%r13,4)

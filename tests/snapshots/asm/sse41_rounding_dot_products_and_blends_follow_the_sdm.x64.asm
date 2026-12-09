@@ -4476,20 +4476,16 @@ Disassembly of section .text:
                	vblendpd	$0x2, %xmm15, %xmm14, %xmm0 # xmm0 = xmm14[0],xmm15[1]
                	movups	%xmm0, 0x80(%rsp)
                	vmovd	%xmm0, %eax
-               	movl	0x40(%rsp), %edx
-               	cmpl	%edx, %eax
+               	cmpl	0x40(%rsp), %eax
                	jne	<addr>
                	vpextrd	$0x1, %xmm0, %eax
-               	movl	0x44(%rsp), %edx
-               	cmpl	%edx, %eax
+               	cmpl	0x44(%rsp), %eax
                	jne	<addr>
                	vpextrd	$0x2, %xmm0, %eax
-               	movl	0x58(%rsp), %edx
-               	cmpl	%edx, %eax
+               	cmpl	0x58(%rsp), %eax
                	jne	<addr>
                	vpextrd	$0x3, %xmm0, %eax
-               	movl	0x5c(%rsp), %edx
-               	cmpl	%edx, %eax
+               	cmpl	0x5c(%rsp), %eax
                	je	<addr>
                	movl	$0x40, %ecx
                	vmovups	0x30(%rsp), %xmm14
@@ -4502,7 +4498,6 @@ Disassembly of section .text:
                	orq	$0x1, %r8
                	movl	0x60(%rsp,%r8,4), %edx
                	shrq	$0x1f, %rdx
-               	nopl	(%rax)
                	testq	%rdx, %rdx
                	je	<addr>
                	movl	0x50(%rsp,%rax,4), %edx
@@ -4511,7 +4506,6 @@ Disassembly of section .text:
                	cmovneq	%r8, %rcx
                	jmp	<addr>
                	movl	0x40(%rsp,%rax,4), %edx
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	incq	%rax
                	cmpl	$0x4, %eax

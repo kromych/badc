@@ -36,8 +36,7 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	imulq	$0x6, %r9, %rcx
                	addq	%rcx, %rax
-               	movq	0x8(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
+               	imulq	$0x7, 0x8(%rsp), %rcx
                	addq	%rax, %rcx
                	movq	0x10(%rsp), %rax
                	shlq	$0x3, %rax
@@ -45,8 +44,7 @@ Disassembly of section .text:
                	movq	0x18(%rsp), %rcx
                	leaq	(%rcx,%rcx,8), %rcx
                	addq	%rcx, %rax
-               	movq	0x20(%rsp), %rcx
-               	imulq	$0xa, %rcx, %rcx
+               	imulq	$0xa, 0x20(%rsp), %rcx
                	addq	%rcx, %rax
                	retq
 

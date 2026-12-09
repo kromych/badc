@@ -54,12 +54,12 @@ Disassembly of section .text:
                	leaq	-0xd0(%rbp), %r10
                	movq	%r10, 0x10(%rax)
                	movl	-0xd0(%rbp), %eax
-               	movl	-0xc8(%rbp), %ecx
-               	addl	%ecx, %eax
+               	addl	-0xc8(%rbp), %eax
                	movslq	%eax, %rax
                	xorl	%ecx, %ecx
                	jmp	<addr>
                	incl	%ecx
+               	nop
                	cmpl	$0xa, %ecx
                	jge	<addr>
                	testb	$0x1, %cl
@@ -67,7 +67,7 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
                	movl	(%r11), %r10d
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpq	$0x30, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10
@@ -76,13 +76,13 @@ Disassembly of section .text:
                	movq	0x8(%r11), %r10
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rdx
-               	movq	(%rdx), %rdx
-               	addq	%rdx, %rax
+               	addq	(%rdx), %rax
                	jmp	<addr>
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
                	movl	0x4(%r11), %r10d
                	nopw	%cs:(%rax,%rax)
+               	nop
                	cmpq	$0xb0, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10
@@ -129,8 +129,7 @@ Disassembly of section .text:
                	movq	%r10, 0x10(%rax)
                	xorl	%eax, %eax
                	xorps	%xmm0, %xmm0
-               	movl	-0xd0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
@@ -145,8 +144,7 @@ Disassembly of section .text:
                	movq	%r10, %rcx
                	vaddsd	(%rcx), %xmm0, %xmm0
                	incl	%eax
-               	movl	-0xd0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	leave

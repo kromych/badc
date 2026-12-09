@@ -59,8 +59,7 @@ Disassembly of section .text:
                	subq	$0x28, %rsp
                	leaq	<rip>, %rax # <addr>
                	movw	$0xa, <rip> # <addr>
-               	movswq	<rip>, %rcx # <addr>
-               	testl	%ecx, %ecx
+               	cmpw	$0x0, <rip> # <addr>
                	jg	<addr>
                	movq	$0x1, 0x8(%rsp)
                	movq	$0x2, 0x10(%rsp)
@@ -70,13 +69,10 @@ Disassembly of section .text:
                	movups	%xmm14, (%rax)
                	movq	0x10(%rcx), %r10
                	movq	%r10, 0x10(%rax)
-               	movq	<rip>, %rax # <addr>
-               	imulq	$0x64, %rax, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa, %rcx, %rcx
+               	imulq	$0x64, <rip>, %rax # <addr>
+               	imulq	$0xa, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	addq	<rip>, %rax # <addr>
                	addq	$0x28, %rsp
                	retq
                	leaq	<rip>, %rcx # <addr>

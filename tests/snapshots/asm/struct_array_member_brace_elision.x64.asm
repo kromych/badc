@@ -102,8 +102,7 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	addq	$0x28, %rsp
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, <rip> # <addr>
                	jne	<addr>
                	movss	<rip>, %xmm0 # <addr>
                	ucomiss	<rip>, %xmm0

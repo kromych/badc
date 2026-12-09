@@ -60,8 +60,7 @@ Disassembly of section .text:
 <main>:
                	subq	$0x58, %rsp
                	subq	$0x10, %rsp
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	setg	%r10b
                	movzbq	%r10b, %r10
                	movq	%r10, 0x58(%rsp)
@@ -352,8 +351,7 @@ Disassembly of section .text:
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0x1a, %eax
                	addq	$0x10, %rsp
@@ -383,8 +381,7 @@ Disassembly of section .text:
                	addq	$0x10, %rsp
                	addq	$0x58, %rsp
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, <rip> # <addr>
                	je	<addr>
                	movl	$0x1d, %eax
                	addq	$0x10, %rsp

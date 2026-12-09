@@ -50,8 +50,7 @@ Disassembly of section .text:
                	movq	%r10, 0x8(%rsp)
                	movq	0x20(%rsp), %rax
                	addq	$0x15, %rax
-               	movq	0x28(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x28(%rsp), %rax
                	movslq	0x38(%rsp), %rcx
                	addq	%rcx, %rax
                	movq	(%rsp), %rcx
@@ -69,8 +68,7 @@ Disassembly of section .text:
                	movabsq	$-0x8000000000000000, %r11 # imm = 0x8000000000000000
                	orq	%r11, %rcx
                	addq	%rcx, %rax
-               	movq	0x8(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
+               	imulq	$0x7, 0x8(%rsp), %rcx
                	addq	%rcx, %rax
                	addq	$0x18, %rsp
                	retq

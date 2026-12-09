@@ -38,10 +38,8 @@ Disassembly of section .text:
                	movq	<rip>, %rax # <addr>
                	testq	%rax, %rax
                	je	<addr>
-               	movl	(%rax), %edx
-               	addl	%edx, %ecx
+               	addl	(%rax), %ecx
                	movq	0x8(%rax), %rax
-               	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
                	cmpl	$0x6, %ecx

@@ -63,41 +63,33 @@ Disassembly of section .text:
                	pushq	%rax
                	movq	%fs:0x0, %rax
                	addq	$-0xa0, %rax
-               	movl	(%rax), %ecx
-               	cmpl	$0x1, %ecx
+               	cmpl	$0x1, (%rax)
                	jne	<addr>
-               	movl	0xc(%rax), %eax
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, 0xc(%rax)
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
                	movq	%fs:0x0, %rax
                	addq	$-0x90, %rax
-               	movl	0x8(%rax), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, 0x8(%rax)
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11
                	retq
                	movq	%fs:0x0, %rax
                	addq	$-0x80, %rax
-               	movl	(%rax), %ecx
-               	cmpl	$0x1, %ecx
+               	cmpl	$0x1, (%rax)
                	jne	<addr>
-               	movl	0x4(%rax), %ecx
-               	cmpl	$0x2, %ecx
+               	cmpl	$0x2, 0x4(%rax)
                	jne	<addr>
                	movq	0x8(%rax), %rcx
-               	movsbq	0x1(%rcx), %rcx
-               	cmpl	$0x73, %ecx
+               	cmpb	$0x73, 0x1(%rcx)
                	jne	<addr>
                	movq	0x10(%rax), %rcx
-               	movl	(%rcx), %ecx
-               	cmpl	$0x3, %ecx
+               	cmpl	$0x3, (%rcx)
                	jne	<addr>
-               	movq	0x18(%rax), %rax
-               	callq	*%rax
+               	callq	*0x18(%rax)
                	cmpl	$0x7, %eax
                	je	<addr>
                	movl	$0x3, %eax
@@ -105,8 +97,7 @@ Disassembly of section .text:
                	retq
                	movq	%fs:0x0, %rax
                	addq	$-0x60, %rax
-               	movsbq	0x3(%rax), %rcx
-               	cmpl	$0x65, %ecx
+               	cmpb	$0x65, 0x3(%rax)
                	jne	<addr>
                	cmpb	$0x0, 0x4(%rax)
                	je	<addr>
@@ -119,8 +110,7 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movsbq	0x11(%rax), %rax
-               	cmpl	$0x64, %eax
+               	cmpb	$0x64, 0x11(%rax)
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%r11
@@ -196,13 +186,11 @@ Disassembly of section .text:
                	retq
                	movq	%fs:0x0, %rax
                	addq	$-0xa0, %rax
-               	movl	(%rax), %eax
-               	cmpl	$0x64, %eax
+               	cmpl	$0x64, (%rax)
                	jne	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x80, %rax
-               	movl	(%rax), %eax
-               	cmpl	$0x64, %eax
+               	cmpl	$0x64, (%rax)
                	jne	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x50, %rax

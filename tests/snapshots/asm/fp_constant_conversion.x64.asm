@@ -56,8 +56,7 @@ Disassembly of section .text:
                	movq	%r10, 0x10(%rcx)
                	leaq	<rip>, %rdx # <addr>
                	movq	%rax, %rcx
-               	movl	-0xd0(%rbp), %esi
-               	cmpl	%esi, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x18(%rbp), %rsi
                	movq	%rsi, %r11
@@ -80,9 +79,8 @@ Disassembly of section .text:
                	orq	%r10, %rsi
                	addl	%esi, %ecx
                	incq	%rax
-               	movl	-0xd0(%rbp), %esi
                	nopl	(%rax)
-               	cmpl	%esi, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	movq	%rcx, %rax

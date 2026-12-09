@@ -41,8 +41,7 @@ Disassembly of section .text:
                	movq	%rax, %rsi
                	shlq	$0x4, %rsi
                	addq	%rdx, %rsi
-               	movq	(%rsi), %rsi
-               	orq	%rsi, %rcx
+               	orq	(%rsi), %rcx
                	incq	%rax
                	cmpl	$0x2, %eax
                	jb	<addr>

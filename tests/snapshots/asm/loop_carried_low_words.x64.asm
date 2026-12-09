@@ -107,8 +107,7 @@ Disassembly of section .text:
                	sarq	$0x3, %rax
                	incq	%rsi
                	movzbq	-0x1(%rsi), %r8
-               	movl	(%rdi,%r8,4), %r8d
-               	xorl	%r8d, %eax
+               	xorl	(%rdi,%r8,4), %eax
                	movl	%eax, 0x8(%rsp)
                	movq	(%rsp), %r8
                	movslq	0x8(%rsp), %rax

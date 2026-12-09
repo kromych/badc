@@ -64,14 +64,11 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x9, %r9d
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, <rip> # <addr>
                	jne	<addr>
-               	movzwq	<rip>, %rax # <addr>
-               	cmpl	$0x8, %eax
+               	cmpw	$0x8, <rip> # <addr>
                	jne	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	je	<addr>

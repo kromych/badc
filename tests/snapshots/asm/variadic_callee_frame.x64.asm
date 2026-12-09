@@ -136,8 +136,7 @@ Disassembly of section .text:
                	movsbq	(%rsp), %rdx
                	addl	%edx, %eax
                	subl	%ecx, %eax
-               	movl	-0xd0(%rbp), %ecx
-               	addl	%ecx, %eax
+               	addl	-0xd0(%rbp), %eax
                	subl	$0x4, %eax
                	leave
                	retq
@@ -194,11 +193,9 @@ Disassembly of section .text:
                	leaq	(%rsp), %rax
                	movq	%rax, <rip> # <addr>
                	movq	(%rsp), %rcx
-               	movq	0x8(%rsp), %rdx
-               	addq	%rdx, %rcx
+               	addq	0x8(%rsp), %rcx
                	movq	0x10(%rsp), %rdx
-               	movq	0x18(%rsp), %rsi
-               	addq	%rsi, %rdx
+               	addq	0x18(%rsp), %rdx
                	andq	$0x1f, %rax
                	movslq	-0xc8(%rbp), %rsi
                	addq	%rax, %rsi

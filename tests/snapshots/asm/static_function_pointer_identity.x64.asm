@@ -49,11 +49,9 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rax, %rsi
+               	cmpq	%rax, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	%rdx, %rax
+               	cmpq	%rdx, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11
@@ -64,41 +62,34 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x9, %eax
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x7, %eax
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x9, %eax
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%r11
                	retq
                	leaq	-<rip>, %rax # <addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rcx, %rax
+               	cmpq	<rip>, %rax # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rcx, %rax
+               	cmpq	<rip>, %rax # <addr>
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%r11
                	retq
                	leaq	-<rip>, %rax # <addr>
                	movq	%rax, <rip> # <addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rcx, %rax
+               	cmpq	<rip>, %rax # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rcx, %rax
+               	cmpq	<rip>, %rax # <addr>
                	je	<addr>
                	movl	$0x8, %eax
                	popq	%r11

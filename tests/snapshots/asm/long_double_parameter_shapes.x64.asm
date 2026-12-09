@@ -162,8 +162,7 @@ Disassembly of section .text:
                	movq	%r10, 0x10(%rax)
                	xorl	%eax, %eax
                	xorps	%xmm0, %xmm0
-               	movl	-0xd0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
@@ -178,8 +177,7 @@ Disassembly of section .text:
                	movsd	-0x8(%rsp), %xmm1
                	addsd	%xmm1, %xmm0
                	incl	%eax
-               	movl	-0xd0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	leave

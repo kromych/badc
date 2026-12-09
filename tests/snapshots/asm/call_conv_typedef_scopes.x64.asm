@@ -170,21 +170,18 @@ Disassembly of section .text:
                	subq	$0x20, %rsp
                	movq	%rdi, %rbx
                	movq	%rsi, %r12
-               	movq	<rip>, %rax # <addr>
                	movq	%rbx, %rcx
                	movq	%r12, %rdx
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	imulq	$0x2710, %rax, %r13     # imm = 0x2710
-               	movq	<rip>, %rax # <addr>
                	movq	%rbx, %rdi
                	movq	%r12, %rsi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	imulq	$0x64, %rax, %rax
                	addq	%rax, %r13
-               	movq	<rip>, %rax # <addr>
                	movq	%rbx, %rdi
                	movq	%r12, %rsi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	addq	%r13, %rax
                	addq	$0x20, %rsp
                	popq	%rbx
@@ -213,10 +210,9 @@ Disassembly of section .text:
                	movq	%r12, %rsi
                	callq	<addr>
                	movq	%rax, %r13
-               	movq	<rip>, %rax # <addr>
                	movq	%rbx, %rcx
                	movq	%r12, %rdx
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	imulq	$0x64, %rax, %rax
                	addq	%rax, %r13
                	movq	%rbx, %rdi
@@ -224,10 +220,9 @@ Disassembly of section .text:
                	callq	<addr>
                	imulq	$0x2710, %rax, %rax     # imm = 0x2710
                	addq	%rax, %r13
-               	movq	<rip>, %rax # <addr>
                	movq	%rbx, %rcx
                	movq	%r12, %rdx
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	imulq	$0xf4240, %rax, %rax    # imm = 0xF4240
                	addq	%rax, %r13
                	movq	%rbx, %rdi
@@ -247,8 +242,7 @@ Disassembly of section .text:
                	subq	$0x20, %rsp
                	movq	%rdi, %rcx
                	movq	%rsi, %rdx
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	addq	$0xc8, %rax
                	addq	$0x20, %rsp
                	popq	%r11

@@ -33,7 +33,7 @@ Disassembly of section .text:
                	jne	<addr>
                	xorl	%eax, %eax
                	movl	$0x1, %ecx
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	$0x13ba, %rdx           # imm = 0x13BA
+               	cmpq	$0x13ba, <rip> # imm = 0x13BA
+                                                # <addr>
                	cmovneq	%rcx, %rax
                	retq

@@ -64,8 +64,7 @@ Disassembly of section .text:
                	testl	%ecx, %ecx
                	setne	%cl
                	movzbq	%cl, %rcx
-               	movsbq	0x3f(%rsp), %rsi
-               	cmpl	$0x3, %esi
+               	cmpb	$0x3, 0x3f(%rsp)
                	setne	%sil
                	movzbq	%sil, %rsi
                	shll	%esi
@@ -123,8 +122,7 @@ Disassembly of section .text:
                	testl	%ecx, %ecx
                	setne	%cl
                	movzbq	%cl, %rcx
-               	movsbq	0x3f(%rsp), %rdx
-               	cmpl	$0x3, %edx
+               	cmpb	$0x3, 0x3f(%rsp)
                	setne	%dl
                	movzbq	%dl, %rdx
                	shll	%edx

@@ -37,8 +37,7 @@ Disassembly of section .text:
                	orl	$0x7ffff0, %eax         # imm = 0x7FFFF0
                	movl	%eax, 0xb(%rsp)
                	movb	$0x4, 0xe(%rsp)
-               	movsbq	0x8(%rsp), %rax
-               	cmpl	$0x3, %eax
+               	cmpb	$0x3, 0x8(%rsp)
                	jne	<addr>
                	movl	0x8(%rsp), %eax
                	sarq	$0x8, %rax
@@ -62,8 +61,7 @@ Disassembly of section .text:
                	sarq	$0x2c, %rax
                	cmpl	$0xfff80001, %eax       # imm = 0xFFF80001
                	jne	<addr>
-               	movsbq	0xe(%rsp), %rax
-               	cmpl	$0x4, %eax
+               	cmpb	$0x4, 0xe(%rsp)
                	je	<addr>
                	movl	$0x17, %eax
                	addq	$0x18, %rsp

@@ -190,8 +190,7 @@ Disassembly of section .text:
                	nopl	(%rax,%rax)
                	cmpl	$0x200, %eax            # imm = 0x200
                	jl	<addr>
-               	movl	0x200(%rdi), %eax
-               	cmpl	%esi, %eax
+               	cmpl	%esi, 0x200(%rdi)
                	sete	%cl
                	movzbq	%cl, %rcx
                	xorl	%eax, %eax
@@ -633,8 +632,7 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%r11

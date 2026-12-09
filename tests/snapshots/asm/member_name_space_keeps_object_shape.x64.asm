@@ -63,11 +63,9 @@ Disassembly of section .text:
                	nopw	(%rax,%rax)
                	cmpl	$0x2, %ecx
                	jl	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x17, %eax
+               	cmpl	$0x17, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq
@@ -84,8 +82,7 @@ Disassembly of section .text:
                	movl	$0x15, <rip> # <addr>
                	movabsq	$0x1700000016, %rcx     # imm = 0x1700000016
                	movq	%rcx, <rip> # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x1, %ecx
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	retq
                	xorl	%eax, %eax

@@ -41,8 +41,7 @@ Disassembly of section .text:
                	je	<addr>
                	addq	$0x2, %rax
                	movq	%rax, 0x8(%rsp)
-               	movsbq	(%rax), %rax
-               	cmpl	$0x74, %eax
+               	cmpb	$0x74, (%rax)
                	jne	<addr>
                	leaq	-<rip>, %rax # <addr>
                	movq	%rax, 0x8(%rsp)

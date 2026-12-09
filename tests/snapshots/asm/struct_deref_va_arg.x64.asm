@@ -78,26 +78,22 @@ Disassembly of section .text:
                	leaq	<rip>, %rsi # <addr>
                	movb	$0x0, %al
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0xb, %eax
+               	cmpl	$0xb, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x16, %eax
+               	cmpl	$0x16, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x21, %eax
+               	cmpl	$0x21, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2c, %eax
+               	cmpl	$0x2c, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%r11

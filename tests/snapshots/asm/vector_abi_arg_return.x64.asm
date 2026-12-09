@@ -397,8 +397,7 @@ Disassembly of section .text:
                	vpsubb	%ymm1, %ymm0, %ymm0
                	vmovups	%ymm0, 0x20(%rsp)
                	xorl	%eax, %eax
-               	movzbq	0x20(%rsp,%rax), %rdx
-               	cmpl	$0x45, %edx
+               	cmpb	$0x45, 0x20(%rsp,%rax)
                	jne	<addr>
                	incq	%rax
                	vzeroupper

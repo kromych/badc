@@ -109,8 +109,7 @@ Disassembly of section .text:
                	testl	%r10d, %r10d
                	jne	<addr>
                	movq	(%rsp), %rax
-               	movq	0x8(%rsp), %rcx
-               	addl	%ecx, %eax
+               	addl	0x8(%rsp), %eax
                	cmpl	$0x2, %eax
                	jne	<addr>
                	leaq	(%rsp), %rax
@@ -122,8 +121,7 @@ Disassembly of section .text:
                	testl	%r10d, %r10d
                	jne	<addr>
                	movq	(%rsp), %rax
-               	movq	0x8(%rsp), %rcx
-               	addl	%ecx, %eax
+               	addl	0x8(%rsp), %eax
                	cmpl	$0x2, %eax
                	jne	<addr>
                	movl	$0x6, %r10d
@@ -151,12 +149,10 @@ Disassembly of section .text:
                	addl	$0x2, %eax
                	jmp	<addr>
                	movq	(%rsp), %rax
-               	movq	0x8(%rsp), %rcx
-               	subl	%ecx, %eax
+               	subl	0x8(%rsp), %eax
                	jmp	<addr>
                	movq	(%rsp), %rax
-               	movq	0x8(%rsp), %rcx
-               	subl	%ecx, %eax
+               	subl	0x8(%rsp), %eax
                	jmp	<addr>
                	movl	$0x2, %eax
                	addq	$0x18, %rsp

@@ -77,8 +77,7 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
-               	movsbq	0x107(%rsp), %rax
-               	cmpl	$0x30, %eax
+               	cmpb	$0x30, 0x107(%rsp)
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x208, %rsp            # imm = 0x208

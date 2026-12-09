@@ -47,8 +47,7 @@ Disassembly of section .text:
 
 <use_shuffle>:
                	movq	(%rdi), %rax
-               	movq	0x8(%rdi), %rcx
-               	imulq	$0xa, %rcx, %rcx
+               	imulq	$0xa, 0x8(%rdi), %rcx
                	addq	%rcx, %rax
                	retq
 
@@ -69,11 +68,9 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	addq	$0x58, %rsp
                	retq
-               	movq	0x28(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, 0x28(%rsp)
                	jne	<addr>
-               	movq	0x48(%rsp), %rax
-               	cmpq	$0x5, %rax
+               	cmpq	$0x5, 0x48(%rsp)
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x58, %rsp
@@ -90,11 +87,9 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	addq	$0x58, %rsp
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x3, %rax
+               	cmpq	$0x3, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x4, %rax
+               	cmpq	$0x4, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x58, %rsp
@@ -113,11 +108,9 @@ Disassembly of section .text:
                	movl	$0x5, %eax
                	addq	$0x58, %rsp
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x7, %rax
+               	cmpq	$0x7, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x58, %rsp

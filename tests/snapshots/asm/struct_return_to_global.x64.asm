@@ -41,20 +41,16 @@ Disassembly of section .text:
                	cmpl	$0x4, %eax
                	jl	<addr>
                	movq	<rip>, %rax # <addr>
-               	movq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	addq	<rip>, %rax # <addr>
                	addq	$0x7, %rax
                	movq	<rip>, %rcx # <addr>
-               	movq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
+               	addq	<rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	movq	<rip>, %rcx # <addr>
-               	movq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
+               	addq	<rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	movq	<rip>, %rcx # <addr>
-               	movq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
+               	addq	<rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	movq	$0x3, <rip> # <addr>
                	movq	$0x4, <rip> # <addr>

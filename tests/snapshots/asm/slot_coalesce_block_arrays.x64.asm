@@ -50,10 +50,10 @@ Disassembly of section .text:
                	vmovq	%xmm0, %rcx
                	cmpl	%esi, %eax
                	jge	<addr>
-               	movq	(%rdi,%rax,8), %rdx
-               	addq	%rdx, %rcx
+               	addq	(%rdi,%rax,8), %rcx
                	incq	%rax
                	vzeroupper
+               	nop
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
@@ -98,9 +98,9 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	cmpl	%edx, %ecx
                	jge	<addr>
-               	movq	(%rsp,%rcx,8), %rsi
-               	addq	%rsi, %rax
+               	addq	(%rsp,%rcx,8), %rax
                	incq	%rcx
+               	nopl	(%rax)
                	cmpl	%edx, %ecx
                	jl	<addr>
                	jmp	<addr>
@@ -117,8 +117,7 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	cmpl	%edx, %ecx
                	jge	<addr>
-               	movq	(%rsp,%rcx,8), %rsi
-               	addq	%rsi, %rax
+               	addq	(%rsp,%rcx,8), %rax
                	incq	%rcx
                	cmpl	%edx, %ecx
                	jl	<addr>
@@ -137,8 +136,7 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	cmpl	%edx, %ecx
                	jge	<addr>
-               	movq	(%rsp,%rcx,8), %rsi
-               	addq	%rsi, %rax
+               	addq	(%rsp,%rcx,8), %rax
                	incq	%rcx
                	cmpl	%edx, %ecx
                	jl	<addr>
@@ -154,9 +152,9 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	cmpl	%edx, %ecx
                	jge	<addr>
-               	movq	(%rsp,%rcx,8), %rsi
-               	addq	%rsi, %rax
+               	addq	(%rsp,%rcx,8), %rax
                	incq	%rcx
+               	nopl	(%rax)
                	cmpl	%edx, %ecx
                	jl	<addr>
                	jmp	<addr>

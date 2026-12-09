@@ -277,8 +277,7 @@ Disassembly of section .text:
                	jl	<addr>
                	leaq	(%r11,%r10), %rax
                	addq	%r8, %rax
-               	movq	(%rdi), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rdi), %rax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq
@@ -390,8 +389,7 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	imulq	$0x6, %r9, %rcx
                	addq	%rcx, %rax
-               	movq	0x8(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
+               	imulq	$0x7, 0x8(%rsp), %rcx
                	addq	%rax, %rcx
                	movq	0x10(%rsp), %rax
                	shlq	$0x3, %rax
@@ -714,11 +712,9 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpq	$0x13b, %rax            # imm = 0x13B
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0xf, %rax
+               	cmpq	$0xf, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x10, %rsp

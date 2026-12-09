@@ -2288,8 +2288,7 @@ Disassembly of section .text:
                	movq	0x2340(%rbp), %r10
                	movq	%r10, -0x8(%rbp)
                	movq	-0x2338(%rbp), %rax
-               	movq	-0x8(%rbp), %rcx
-               	addq	%rcx, %rax
+               	addq	-0x8(%rbp), %rax
                	movsbq	-0x2330(%rbp), %rcx
                	addq	%rcx, %rax
                	movsbq	-0x9(%rbp), %rcx

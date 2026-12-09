@@ -49,8 +49,7 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpl	$0xbadcafe, %eax        # imm = 0xBADCAFE
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpb	$0x3, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11
@@ -61,11 +60,10 @@ Disassembly of section .text:
                	movabsq	$0x102030405060708, %r11 # imm = 0x102030405060708
                	cmpq	%r11, %rax
                	jne	<addr>
-               	movswq	<rip>, %rax # <addr>
-               	cmpl	$0x4321, %eax           # imm = 0x4321
+               	cmpw	$0x4321, <rip> # imm = 0x4321
+                                                # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpb	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11

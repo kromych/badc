@@ -33,8 +33,7 @@ Disassembly of section .text:
                	xchgl	%eax, (%rcx)
                	cmpl	$0x5, %eax
                	jne	<addr>
-               	movl	(%rsp), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, (%rsp)
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x78, %rsp
@@ -53,8 +52,7 @@ Disassembly of section .text:
                	prefetchw	(%rax)
                	leaq	0x30(%rsp), %rax
                	clflush	(%rax)
-               	movsbq	0x30(%rsp), %rax
-               	cmpl	$0x3, %eax
+               	cmpb	$0x3, 0x30(%rsp)
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x78, %rsp

@@ -165,8 +165,7 @@ Disassembly of section .text:
                	movq	$-0x1, %rsi
                	movq	$-0x1, %rdi
                	movl	<rip>, %eax # <addr>
-               	movl	(%rcx), %ecx
-               	addl	%ecx, %eax
+               	addl	(%rcx), %eax
                	movl	%eax, <rip> # <addr>
                	popq	%rsi
                	popq	%rdi
@@ -226,8 +225,7 @@ Disassembly of section .text:
                	orl	%eax, %ebx
                	movl	$0x1, %edi
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	setne	%al
                	movzbq	%al, %rax
                	shll	$0x6, %eax

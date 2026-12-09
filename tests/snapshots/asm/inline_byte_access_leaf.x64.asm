@@ -84,11 +84,9 @@ Disassembly of section .text:
                	retq
                	movabsq	$0x807060504030201, %rdx # imm = 0x807060504030201
                	movq	%rdx, (%rsp)
-               	movzbq	(%rsp), %rdx
-               	cmpl	$0x1, %edx
+               	cmpb	$0x1, (%rsp)
                	jne	<addr>
-               	movzbq	0x7(%rsp), %rdx
-               	cmpl	$0x8, %edx
+               	cmpb	$0x8, 0x7(%rsp)
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x88, %rsp
@@ -232,6 +230,7 @@ Disassembly of section .text:
                	bswapq	%rcx
                	addq	%rdi, %rsi
                	xorq	%rsi, %rax
+               	nopl	(%rax,%rax)
                	cmpq	%rax, %rcx
                	jne	<addr>
                	incq	%rdx

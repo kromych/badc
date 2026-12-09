@@ -55,8 +55,7 @@ Disassembly of section .text:
                	leaq	-0xf0(%rbp), %r10
                	movq	%r10, 0x10(%rcx)
                	xorps	%xmm0, %xmm0
-               	movl	-0xf0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xf0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x28(%rbp), %rcx
                	leaq	-0x10(%rbp), %rdx
@@ -89,8 +88,7 @@ Disassembly of section .text:
                	vfmadd231sd	<rip>, %xmm0, %xmm1 # xmm1 = (xmm0 * mem) + xmm1
                	vaddsd	0x8(%rcx), %xmm1, %xmm0
                	incl	%eax
-               	movl	-0xf0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xf0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x28(%rbp), %rax
                	leave
@@ -126,8 +124,7 @@ Disassembly of section .text:
                	leaq	-0xf0(%rbp), %r10
                	movq	%r10, 0x10(%rcx)
                	xorps	%xmm0, %xmm0
-               	movl	-0xf0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xf0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x28(%rbp), %rcx
                	leaq	-0x10(%rbp), %rdx
@@ -171,8 +168,8 @@ Disassembly of section .text:
                	cvtss2sd	%xmm1, %xmm1
                	addsd	%xmm1, %xmm0
                	incl	%eax
-               	movl	-0xf0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	nopl	(%rax,%rax)
+               	cmpl	-0xf0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x28(%rbp), %rax
                	leave
@@ -219,8 +216,7 @@ Disassembly of section .text:
                	movq	%r10, %rax
                	movsd	(%rax), %xmm0
                	xorl	%eax, %eax
-               	movl	-0xe0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xe0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x30(%rbp), %rcx
                	movq	%rcx, %r11
@@ -239,8 +235,8 @@ Disassembly of section .text:
                	vfmadd231sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm1 * mem) + xmm0
                	vaddsd	0x10(%rcx), %xmm0, %xmm0
                	incl	%eax
-               	movl	-0xe0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	nop
+               	cmpl	-0xe0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x30(%rbp), %rax
                	movq	%rax, %r11
@@ -291,8 +287,7 @@ Disassembly of section .text:
                	leaq	-0xd0(%rbp), %r10
                	movq	%r10, 0x10(%rax)
                	xorl	%eax, %eax
-               	movl	-0xd0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
                	leaq	-0xf0(%rbp), %rcx
                	leaq	-0x18(%rbp), %rdx
@@ -306,9 +301,7 @@ Disassembly of section .text:
                	movups	(%rdx), %xmm14
                	movups	%xmm14, (%rcx)
                	incl	%eax
-               	movl	-0xd0(%rbp), %ecx
-               	nopl	(%rax,%rax)
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	fldt	-0xf0(%rbp)
@@ -353,8 +346,7 @@ Disassembly of section .text:
                	leaq	-0xd0(%rbp), %r10
                	movq	%r10, 0x10(%rcx)
                	xorps	%xmm0, %xmm0
-               	movl	-0xd0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
@@ -371,7 +363,7 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
                	movl	0x4(%r11), %r10d
-               	nopw	(%rax,%rax)
+               	nopw	%cs:(%rax,%rax)
                	cmpq	$0xb0, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10
@@ -390,8 +382,7 @@ Disassembly of section .text:
                	vfmadd231sd	<rip>, %xmm0, %xmm1 # xmm1 = (xmm0 * mem) + xmm1
                	vaddsd	(%rcx), %xmm1, %xmm0
                	incl	%eax
-               	movl	-0xd0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	leave
@@ -437,14 +428,13 @@ Disassembly of section .text:
                	movq	%rax, 0x10(%rcx)
                	popq	%rax
                	xorps	%xmm0, %xmm0
-               	movl	-0x110(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0x110(%rbp), %eax
                	jge	<addr>
                	leaq	-0x50(%rbp), %rcx
                	leaq	-0x20(%rbp), %rdx
                	movq	%rcx, %r11
                	movl	0x4(%r11), %r10d
-               	nopl	(%rax,%rax)
+               	nopw	%cs:(%rax,%rax)
                	cmpq	$0x90, %r10
                	ja	<addr>
                	pushq	%rax
@@ -472,19 +462,17 @@ Disassembly of section .text:
                	vfmadd231sd	<rip>, %xmm0, %xmm1 # xmm1 = (xmm0 * mem) + xmm1
                	vaddsd	0x8(%rcx), %xmm1, %xmm0
                	incl	%eax
-               	movl	-0x110(%rbp), %ecx
-               	nopl	(%rax,%rax)
-               	cmpl	%ecx, %eax
+               	cmpl	-0x110(%rbp), %eax
                	jl	<addr>
                	xorl	%eax, %eax
                	xorps	%xmm1, %xmm1
-               	movl	-0x110(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0x110(%rbp), %eax
                	jge	<addr>
                	leaq	-0x38(%rbp), %rcx
                	leaq	-0x10(%rbp), %rdx
                	movq	%rcx, %r11
                	movl	0x4(%r11), %r10d
+               	nop
                	cmpq	$0x90, %r10
                	ja	<addr>
                	pushq	%rax
@@ -512,8 +500,7 @@ Disassembly of section .text:
                	vfmadd231sd	<rip>, %xmm1, %xmm2 # xmm2 = (xmm1 * mem) + xmm2
                	vaddsd	0x8(%rcx), %xmm2, %xmm1
                	incl	%eax
-               	movl	-0x110(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0x110(%rbp), %eax
                	jl	<addr>
                	leaq	-0x38(%rbp), %rax
                	leaq	-0x50(%rbp), %rax

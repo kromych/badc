@@ -47,29 +47,18 @@ Disassembly of section .text:
                	addl	%esi, %eax
                	addl	%ecx, %eax
                	addl	%r8d, %eax
-               	movl	0x8(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0xc(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x10(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x14(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x8(%rsp), %eax
+               	addl	0xc(%rsp), %eax
+               	addl	0x10(%rsp), %eax
+               	addl	0x14(%rsp), %eax
                	addl	$0x7d0, %eax            # imm = 0x7D0
-               	movl	0x18(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x1c(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x20(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x24(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x28(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x2c(%rsp), %ecx
-               	addl	%ecx, %eax
-               	movl	0x68(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x18(%rsp), %eax
+               	addl	0x1c(%rsp), %eax
+               	addl	0x20(%rsp), %eax
+               	addl	0x24(%rsp), %eax
+               	addl	0x28(%rsp), %eax
+               	addl	0x2c(%rsp), %eax
+               	addl	0x68(%rsp), %eax
                	movslq	%eax, %rax
                	movq	%rax, <rip> # <addr>
                	addq	$0x38, %rsp
@@ -111,8 +100,8 @@ Disassembly of section .text:
                	movq	(%rdi), %rdi
                	movl	(%r8), %r8d
                	callq	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1a12, %rax           # imm = 0x1A12
+               	cmpq	$0x1a12, <rip> # imm = 0x1A12
+                                                # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x30, %rsp

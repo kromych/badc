@@ -1208,8 +1208,8 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	leaq	<rip>, %rdx # <addr>
                	movq	(%rdx,%rax,8), %rsi
-               	movq	(%rcx,%rax,8), %rdi
-               	cmpq	%rdi, %rsi
+               	nopl	(%rax)
+               	cmpq	(%rcx,%rax,8), %rsi
                	jne	<addr>
                	incq	%rax
                	cmpl	$0x15, %eax

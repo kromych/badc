@@ -78,14 +78,14 @@ Disassembly of section .text:
                	xorl	%ebx, %ebx
                	movups	%xmm5, 0x50(%rsp)
                	movq	%rbx, %r13
-               	movq	0x18(%r12), %rax
-               	addq	%rbx, %rax
+               	movq	%rbx, %rax
+               	addq	0x18(%r12), %rax
                	movdqu	(%rax), %xmm0
                	movapd	%xmm0, %xmm2
                	movl	$0x2, %esi
                	movapd	%xmm2, %xmm3
-               	movq	(%r12,%rsi,8), %rax
-               	addq	%rbx, %rax
+               	movq	%rbx, %rax
+               	addq	(%r12,%rsi,8), %rax
                	movdqu	(%rax), %xmm0
                	movapd	%xmm0, %xmm4
                	pxor	%xmm4, %xmm3
@@ -101,8 +101,8 @@ Disassembly of section .text:
                	decq	%rsi
                	testl	%esi, %esi
                	jge	<addr>
-               	movq	0x18(%r12), %rax
-               	leaq	(%rax,%rbx), %rdi
+               	movq	%rbx, %rdi
+               	addq	0x18(%r12), %rdi
                	movups	%xmm2, 0x40(%rsp)
                	movups	%xmm3, 0x30(%rsp)
                	callq	<addr>

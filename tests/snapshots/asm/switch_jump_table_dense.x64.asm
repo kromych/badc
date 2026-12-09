@@ -39,10 +39,9 @@ Disassembly of section .text:
                	cmovlq	%rax, %rdx
                	leaq	-0x3(%rcx), %rax
                	leaq	<rip>, %r11
-               	movq	(%r11,%rax,8), %r10
-               	jmpq	*%r10
+               	jmpq	*(%r11,%rax,8)
                	movl	$0x1, %eax
-               	nop
+               	nopl	(%rax,%rax)
                	cmpl	%edx, %eax
                	je	<addr>
                	jmp	<addr>

@@ -187,8 +187,8 @@ Disassembly of section .text:
                	xorq	$0xf, %rax
                	orq	%rax, %rcx
                	movq	%rcx, <rip> # <addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x4d2, %rax            # imm = 0x4D2
+               	cmpq	$0x4d2, <rip> # imm = 0x4D2
+                                                # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	leaq	-0x10(%rbp), %rsp
@@ -196,8 +196,8 @@ Disassembly of section .text:
                	popq	%r15
                	popq	%rbp
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1111, %rax           # imm = 0x1111
+               	cmpq	$0x1111, <rip> # imm = 0x1111
+                                                # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	leaq	-0x10(%rbp), %rsp
@@ -205,8 +205,8 @@ Disassembly of section .text:
                	popq	%r15
                	popq	%rbp
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x2222, %rax           # imm = 0x2222
+               	cmpq	$0x2222, <rip> # imm = 0x2222
+                                                # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	leaq	-0x10(%rbp), %rsp

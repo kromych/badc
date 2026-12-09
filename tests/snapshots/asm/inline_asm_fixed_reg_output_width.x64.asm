@@ -77,18 +77,15 @@ Disassembly of section .text:
                	leaq	0x2(%rax), %rdx
                	movl	$0x11223344, %eax       # imm = 0x11223344
                	movw	%ax, (%rdx)
-               	movzwq	0x8(%rsp), %rax
-               	cmpl	$0xbeef, %eax           # imm = 0xBEEF
+               	cmpw	$0xbeef, 0x8(%rsp)      # imm = 0xBEEF
                	jne	<addr>
-               	movzwq	0xa(%rsp), %rax
-               	cmpl	$0x3344, %eax           # imm = 0x3344
+               	cmpw	$0x3344, 0xa(%rsp)      # imm = 0x3344
                	sete	%cl
                	movzbq	%cl, %rcx
                	xorl	%eax, %eax
                	testq	%rcx, %rcx
                	je	<addr>
-               	movzwq	0xc(%rsp), %rax
-               	cmpl	$0xfeed, %eax           # imm = 0xFEED
+               	cmpw	$0xfeed, 0xc(%rsp)      # imm = 0xFEED
                	sete	%al
                	movzbq	%al, %rax
                	addq	$0x18, %rsp

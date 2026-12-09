@@ -40,11 +40,9 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0x3, %eax
                	retq
-               	movl	(%rax), %ecx
-               	cmpl	$0xb, %ecx
+               	cmpl	$0xb, (%rax)
                	jne	<addr>
-               	movl	0x8(%rax), %eax
-               	cmpl	$0x21, %eax
+               	cmpl	$0x21, 0x8(%rax)
                	je	<addr>
                	movl	$0x4, %eax
                	retq

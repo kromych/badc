@@ -1,7 +1,7 @@
 ; --- SSA dump (ok=true) ent_pc=1339 ---
 ; name=main
 fn ent_pc=1339 n_params=0 variadic=false locals=2
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(3554461090)                                  -> -
@@ -509,7 +509,7 @@ fn ent_pc=1339 n_params=0 variadic=false locals=2
     v503 Imm(0)                                           -> -
     v504 Imm(0)                                           -> -
     v505 Imm(2941911595)                                  -> -
-    v506 LocalAddr(-2)                                    -> x10
+    v506 LocalAddr(-2)                                    -> x3
     v507 Imm(-3666772298169712085)                        -> x0
     v508 Imm(3441230341)                                  -> -
     v509 LocalAddr(-2)                                    -> -
@@ -598,7 +598,7 @@ fn ent_pc=1339 n_params=0 variadic=false locals=2
     terminator Jmp(b2)
   block 2  start_pc=0
     v1534 Phi { incoming=[b0:v516, b1:v1605], kind=I64 }   -> x0
-    v1535 Phi { incoming=[b0:v516, b1:v1536], kind=I64 }   -> x11
+    v1535 Phi { incoming=[b0:v516, b1:v1536], kind=I64 }   -> x10
     v1536 Phi { incoming=[b0:v524, b1:v1537], kind=I64 }   -> x2
     v1537 Phi { incoming=[b0:v523, b1:v1599], kind=I64 }   -> x6
     v1538 Phi { incoming=[b0:v522, b1:v1539], kind=I64 }   -> x1
@@ -727,7 +727,7 @@ fn ent_pc=1339 n_params=0 variadic=false locals=2
     v553 Imm(0)                                           -> -
     v554 Imm(0)                                           -> -
     v555 Imm(2941911595)                                  -> -
-    v556 LocalAddr(-2)                                    -> x10
+    v556 LocalAddr(-2)                                    -> x3
     v557 Imm(-3666772298169712085)                        -> x0
     v558 Imm(3441230341)                                  -> -
     v559 LocalAddr(-2)                                    -> -
@@ -813,7 +813,7 @@ fn ent_pc=1339 n_params=0 variadic=false locals=2
     terminator Jmp(b7)
   block 7  start_pc=0
     v1718 Phi { incoming=[b5:v566, b6:v1786], kind=I64 }   -> x0
-    v1719 Phi { incoming=[b5:v566, b6:v1720], kind=I64 }   -> x11
+    v1719 Phi { incoming=[b5:v566, b6:v1720], kind=I64 }   -> x10
     v1720 Phi { incoming=[b5:v574, b6:v1721], kind=I64 }   -> x1
     v1721 Phi { incoming=[b5:v573, b6:v1780], kind=I64 }   -> x2
     v1722 Phi { incoming=[b5:v572, b6:v1723], kind=I64 }   -> x6
@@ -942,7 +942,7 @@ fn ent_pc=1339 n_params=0 variadic=false locals=2
     v591 Imm(0)                                           -> -
     v592 Imm(0)                                           -> -
     v593 Imm(2941911595)                                  -> -
-    v594 LocalAddr(-2)                                    -> x10
+    v594 LocalAddr(-2)                                    -> x3
     v595 Imm(-3666772298169712085)                        -> x0
     v596 Imm(3441230341)                                  -> -
     v597 LocalAddr(-2)                                    -> -
@@ -1031,7 +1031,7 @@ fn ent_pc=1339 n_params=0 variadic=false locals=2
     terminator Jmp(b12)
   block 12  start_pc=0
     v1902 Phi { incoming=[b10:v604, b11:v1973], kind=I64 } -> x0
-    v1903 Phi { incoming=[b10:v604, b11:v1904], kind=I64 } -> x11
+    v1903 Phi { incoming=[b10:v604, b11:v1904], kind=I64 } -> x10
     v1904 Phi { incoming=[b10:v612, b11:v1905], kind=I64 } -> x1
     v1905 Phi { incoming=[b10:v611, b11:v1967], kind=I64 } -> x2
     v1906 Phi { incoming=[b10:v610, b11:v1907], kind=I64 } -> x6
@@ -1160,7 +1160,7 @@ fn ent_pc=1339 n_params=0 variadic=false locals=2
     v629 Imm(0)                                           -> -
     v630 Imm(0)                                           -> -
     v631 Imm(2941911595)                                  -> -
-    v632 LocalAddr(-2)                                    -> x10
+    v632 LocalAddr(-2)                                    -> x3
     v633 Imm(-3666772298169712085)                        -> x0
     v634 Imm(3441230341)                                  -> -
     v635 LocalAddr(-2)                                    -> -
@@ -1246,7 +1246,7 @@ fn ent_pc=1339 n_params=0 variadic=false locals=2
     terminator Jmp(b17)
   block 17  start_pc=0
     v2086 Phi { incoming=[b15:v642, b16:v2154], kind=I64 } -> x0
-    v2087 Phi { incoming=[b15:v642, b16:v2088], kind=I64 } -> x11
+    v2087 Phi { incoming=[b15:v642, b16:v2088], kind=I64 } -> x10
     v2088 Phi { incoming=[b15:v650, b16:v2089], kind=I64 } -> x1
     v2089 Phi { incoming=[b15:v649, b16:v2148], kind=I64 } -> x2
     v2090 Phi { incoming=[b15:v648, b16:v2091], kind=I64 } -> x6

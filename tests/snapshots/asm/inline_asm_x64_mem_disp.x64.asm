@@ -91,15 +91,14 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0xcafe, %rax           # imm = 0xCAFE
+               	cmpq	$0xcafe, <rip> # imm = 0xCAFE
+                                                # <addr>
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%r12
                	popq	%r13
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0xfe, %rax
+               	cmpq	$0xfe, <rip> # <addr>
                	je	<addr>
                	movl	$0x8, %eax
                	popq	%r12
@@ -160,8 +159,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rax # <addr>
                	leaq	<rip>, %r10 # <addr>
                	movq	%rax, (%rax)
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rax, %rcx
+               	cmpq	%rax, <rip> # <addr>
                	je	<addr>
                	movl	$0xe, %eax
                	popq	%r12

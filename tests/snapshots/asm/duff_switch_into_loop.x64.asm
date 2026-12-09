@@ -41,8 +41,7 @@ Disassembly of section .text:
                	cmpq	$0x8, %rcx
                	jae	<addr>
                	leaq	<rip>, %r11
-               	movq	(%r11,%rcx,8), %r10
-               	jmpq	*%r10
+               	jmpq	*(%r11,%rcx,8)
                	incq	%rdi
                	incq	%rsi
                	movsbq	-0x1(%rsi), %rcx

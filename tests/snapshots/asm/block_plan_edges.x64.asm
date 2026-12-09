@@ -29,8 +29,7 @@ Disassembly of section .text:
                	movl	$0x5, %eax
                	leaq	<rip>, %rcx # <addr>
                	andq	$0x3, %rdi
-               	movq	(%rcx,%rdi,8), %rcx
-               	jmpq	*%rcx
+               	jmpq	*(%rcx,%rdi,8)
                	movl	$0x6, %eax
                	retq
                	jmp	<addr>

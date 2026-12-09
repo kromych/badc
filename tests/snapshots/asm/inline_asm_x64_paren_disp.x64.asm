@@ -33,13 +33,11 @@ Disassembly of section .text:
                	addb	%al, (%rax)
                	<unknown>
                	addb	%al, (%rax)
-               	addb	%cl, 0xbf98308(%rbx)
-               	je	<addr>
+               	addb	%al, 0xa740b38(%rbx)
                	movl	$0x1, %eax
                	addq	$0x18, %rsp
                	retq
-               	movl	0x4(%rax), %eax
-               	cmpl	$0x16, %eax
+               	cmpl	$0x16, 0x4(%rax)
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x18, %rsp
@@ -50,14 +48,12 @@ Disassembly of section .text:
                	addb	%al, (%rax)
                	subb	$0x0, %al
                	addb	%al, (%rax)
-               	movl	(%rax), %ecx
-               	cmpl	$0x21, %ecx
+               	cmpl	$0x21, (%rax)
                	je	<addr>
                	movl	$0x3, %eax
                	addq	$0x18, %rsp
                	retq
-               	movl	0x4(%rax), %eax
-               	cmpl	$0x2c, %eax
+               	cmpl	$0x2c, 0x4(%rax)
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x18, %rsp
@@ -68,14 +64,12 @@ Disassembly of section .text:
                	addb	%al, (%rdx)
                	addb	%al, (%rax)
                	leaq	-<rip>, %rax # <addr>
-               	movl	(%rax), %ecx
-               	cmpl	$0x37, %ecx
+               	cmpl	$0x37, (%rax)
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x18, %rsp
                	retq
-               	movl	0x4(%rax), %eax
-               	cmpl	$0x42, %eax
+               	cmpl	$0x42, 0x4(%rax)
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x18, %rsp

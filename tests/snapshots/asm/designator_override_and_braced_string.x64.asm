@@ -26,14 +26,11 @@ Disassembly of section .text:
                	int3
 
 <take>:
-               	movsbq	(%rdi), %rax
-               	cmpl	$0x61, %eax
+               	cmpb	$0x61, (%rdi)
                	jne	<addr>
-               	movsbq	0x1(%rdi), %rax
-               	cmpl	$0x62, %eax
+               	cmpb	$0x62, 0x1(%rdi)
                	jne	<addr>
-               	movsbq	0x2(%rdi), %rax
-               	cmpl	$0x63, %eax
+               	cmpb	$0x63, 0x2(%rdi)
                	jne	<addr>
                	cmpb	$0x0, 0x3(%rdi)
                	jne	<addr>
@@ -43,36 +40,29 @@ Disassembly of section .text:
                	jmp	<addr>
 
 <main>:
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x4, %eax
+               	cmpb	$0x4, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x6, %eax
+               	cmpb	$0x6, <rip> # <addr>
                	jne	<addr>
                	cmpb	$0x0, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x68, %eax
+               	cmpb	$0x68, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x6f, %eax
+               	cmpb	$0x6f, <rip> # <addr>
                	jne	<addr>
                	cmpb	$0x0, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x68, %eax
+               	cmpb	$0x68, <rip> # <addr>
                	jne	<addr>
                	cmpb	$0x0, <rip> # <addr>
                	je	<addr>

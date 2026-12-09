@@ -90,8 +90,7 @@ Disassembly of section .text:
                	movq	%r10, %rdx
                	movl	(%rdx), %edx
                	leaq	-0x18(%rbp), %rsi
-               	movl	-0xd0(%rbp), %esi
-               	imull	$0x3e8, %esi, %esi      # imm = 0x3E8
+               	imull	$0x3e8, -0xd0(%rbp), %esi # imm = 0x3E8
                	imull	$0x64, %eax, %eax
                	addl	%esi, %eax
                	imull	$0xa, %ecx, %ecx

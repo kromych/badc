@@ -308,14 +308,12 @@ Disassembly of section .text:
                	movl	$0x1, %ecx
                	testq	%rax, %rax
                	jne	<addr>
-               	movzbq	0x58(%rsp), %rax
-               	cmpl	$0xaa, %eax
+               	cmpb	$-0x56, 0x58(%rsp)
                	setne	%al
                	movzbq	%al, %rax
                	testq	%rax, %rax
                	jne	<addr>
-               	movzbq	0x61(%rsp), %rax
-               	cmpl	$0xaa, %eax
+               	cmpb	$-0x56, 0x61(%rsp)
                	setne	%al
                	movzbq	%al, %rax
                	testq	%rax, %rax
@@ -332,8 +330,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	testq	%rcx, %rcx
                	jne	<addr>
-               	movzbq	0x67(%rsp), %rcx
-               	cmpl	$0xaa, %ecx
+               	cmpb	$-0x56, 0x67(%rsp)
                	setne	%cl
                	movzbq	%cl, %rcx
                	testq	%rcx, %rcx
@@ -350,8 +347,7 @@ Disassembly of section .text:
                	movl	$0x1, %ecx
                	testq	%rax, %rax
                	jne	<addr>
-               	movzbq	0x6b(%rsp), %rax
-               	cmpl	$0xaa, %eax
+               	cmpb	$-0x56, 0x6b(%rsp)
                	setne	%cl
                	movzbq	%cl, %rcx
                	movq	%rcx, %rax

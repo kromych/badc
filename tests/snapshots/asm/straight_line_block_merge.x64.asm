@@ -169,8 +169,7 @@ Disassembly of section .text:
                	movslq	%edi, %rdi
                	xorl	%eax, %eax
                	leaq	<rip>, %rcx # <addr>
-               	movq	(%rcx,%rdi,8), %rcx
-               	jmpq	*%rcx
+               	jmpq	*(%rcx,%rdi,8)
                	movl	$0x1, %eax
                	addl	$0x2, %eax
                	addl	$0x4, %eax

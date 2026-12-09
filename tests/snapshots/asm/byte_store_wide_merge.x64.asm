@@ -123,14 +123,11 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x3, %eax
                	jb	<addr>
-               	movzbq	(%rsp), %rax
-               	cmpl	$0x11, %eax
+               	cmpb	$0x11, (%rsp)
                	jne	<addr>
-               	movzbq	0x9(%rsp), %rax
-               	cmpl	$0xaa, %eax
+               	cmpb	$-0x56, 0x9(%rsp)
                	je	<addr>
                	movl	$0x7, %eax
                	addq	$0x18, %rsp

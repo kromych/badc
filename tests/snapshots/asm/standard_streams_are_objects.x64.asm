@@ -110,8 +110,8 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movl	$0xa, %ecx
                	movq	<rip>, %rdx # <addr>
-               	movq	(%rdx), %rdx
-               	cmpq	0x18(%rsp), %rdx
+               	movq	0x18(%rsp), %r10
+               	cmpq	%r10, (%rdx)
                	cmovneq	%rcx, %rax
                	popq	%rbx
                	addq	$0x30, %rsp

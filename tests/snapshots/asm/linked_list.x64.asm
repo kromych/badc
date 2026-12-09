@@ -56,8 +56,7 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	testq	%rax, %rax
                	je	<addr>
-               	movq	(%rax), %rdx
-               	addl	%edx, %ecx
+               	addl	(%rax), %ecx
                	movq	0x8(%rax), %rax
                	testq	%rax, %rax
                	jne	<addr>

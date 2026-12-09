@@ -101,17 +101,17 @@ Disassembly of section .text:
                	shll	$0x11, %r11d
                	movl	(%rbx), %esi
                	movl	0x4(%rbx), %edi
-               	movl	0x10(%rbx), %edx
-               	xorl	%esi, %edx
+               	movl	%esi, %edx
+               	xorl	0x10(%rbx), %edx
                	movl	%edx, 0x10(%rbx)
-               	movl	0x14(%rbx), %esi
-               	xorl	%edi, %esi
+               	movl	%edi, %esi
+               	xorl	0x14(%rbx), %esi
                	movl	%esi, 0x14(%rbx)
-               	movl	0x18(%rbx), %edi
-               	xorl	%r8d, %edi
+               	movl	%r8d, %edi
+               	xorl	0x18(%rbx), %edi
                	movl	%edi, 0x18(%rbx)
-               	movl	0x1c(%rbx), %r8d
-               	xorl	%ecx, %r8d
+               	movl	%ecx, %r8d
+               	xorl	0x1c(%rbx), %r8d
                	movl	%r8d, 0x1c(%rbx)
                	xorl	%edx, 0x8(%rbx)
                	xorl	%esi, 0xc(%rbx)

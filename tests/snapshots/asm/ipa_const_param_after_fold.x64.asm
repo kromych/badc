@@ -26,8 +26,8 @@ Disassembly of section .text:
                	int3
 
 <fill>:
-               	movl	<rip>, %eax # <addr>
-               	addl	%edi, %eax
+               	movl	%edi, %eax
+               	addl	<rip>, %eax # <addr>
                	movl	%eax, %eax
                	retq
 

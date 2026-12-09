@@ -31,15 +31,13 @@ Disassembly of section .text:
                	subq	$0x10, %rsp
                	movq	%rsp, %rax
                	movq	%rax, -0x10(%rbp)
-               	movq	-0x10(%rbp), %rax
-               	testq	%rax, %rax
+               	cmpq	$0x0, -0x10(%rbp)
                	setne	%al
                	movzbq	%al, %rax
                	leal	0xa(%rax), %ecx
                	movq	%rsp, %rax
                	movq	%rax, -0x8(%rbp)
-               	movq	-0x8(%rbp), %rax
-               	testq	%rax, %rax
+               	cmpq	$0x0, -0x8(%rbp)
                	setne	%al
                	movzbq	%al, %rax
                	leal	0x14(%rax), %edx

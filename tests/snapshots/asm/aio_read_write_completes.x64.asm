@@ -99,9 +99,8 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	nopw	(%rax,%rax)
-               	cmpl	$0x4, %eax
+               	nopl	(%rax,%rax)
+               	cmpl	$0x4, (%rax)
                	jne	<addr>
                	movq	%rbx, %rdi
                	callq	<addr>
@@ -169,13 +168,12 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, (%rax)
                	jne	<addr>
                	movq	%rbx, %rdi
                	callq	<addr>
                	movslq	%eax, %rax
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpq	$0x73, %rax
                	je	<addr>
                	testl	%eax, %eax
@@ -308,11 +306,9 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, (%rax)
                	jne	<addr>
                	movq	%rbx, %rdi
-               	nopl	(%rax)
                	callq	<addr>
                	movslq	%eax, %rax
                	cmpq	$0x73, %rax

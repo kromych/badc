@@ -68,8 +68,7 @@ Disassembly of section .text:
                	cmpq	$0x5f5e1000, %rax       # imm = 0x5F5E1000
                	setg	%bl
                	movzbq	%bl, %rbx
-               	movq	0x28(%rsp), %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	0x28(%rsp), %rax
                	sete	%r12b
                	movzbq	%r12b, %r12
                	callq	<addr>

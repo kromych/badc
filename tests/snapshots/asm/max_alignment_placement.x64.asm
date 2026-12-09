@@ -69,11 +69,9 @@ Disassembly of section .text:
                	movq	$0xb, <rip> # <addr>
                	movq	$0x16, <rip> # <addr>
                	movq	$0x21, <rip> # <addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0xb, %rax
+               	cmpq	$0xb, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x16, %rax
+               	cmpq	$0x16, <rip> # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
                	retq

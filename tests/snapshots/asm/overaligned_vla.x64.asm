@@ -142,8 +142,7 @@ Disassembly of section .text:
                	nopl	(%rax,%rax)
                	cmpq	%r12, %rax
                	jae	<addr>
-               	movsbq	(%r13,%rax), %rcx
-               	cmpl	$0x5a, %ecx
+               	cmpb	$0x5a, (%r13,%rax)
                	jne	<addr>
                	incq	%rax
                	cmpq	%r12, %rax
@@ -244,8 +243,7 @@ Disassembly of section .text:
                	nopl	(%rax,%rax)
                	cmpq	%r12, %rax
                	jae	<addr>
-               	movsbq	(%r13,%rax), %rcx
-               	cmpl	$0x5a, %ecx
+               	cmpb	$0x5a, (%r13,%rax)
                	jne	<addr>
                	incq	%rax
                	cmpq	%r12, %rax

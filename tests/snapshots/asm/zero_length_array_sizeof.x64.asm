@@ -67,17 +67,13 @@ Disassembly of section .text:
                	movl	$0x9, %eax
                	addq	$0x18, %rsp
                	retq
-               	movzbq	(%rsp), %rcx
-               	cmpl	$0x42, %ecx
+               	cmpb	$0x42, (%rsp)
                	jne	<addr>
-               	movzbq	0x1(%rsp), %rcx
-               	cmpl	$0x41, %ecx
+               	cmpb	$0x41, 0x1(%rsp)
                	jne	<addr>
-               	movzbq	0x2(%rsp), %rcx
-               	cmpl	$0x44, %ecx
+               	cmpb	$0x44, 0x2(%rsp)
                	jne	<addr>
-               	movzbq	0x3(%rsp), %rcx
-               	cmpl	$0x43, %ecx
+               	cmpb	$0x43, 0x3(%rsp)
                	je	<addr>
                	movl	$0xa, %eax
                	addq	$0x18, %rsp

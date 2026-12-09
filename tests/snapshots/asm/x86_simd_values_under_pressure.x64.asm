@@ -177,52 +177,40 @@ Disassembly of section .text:
                	jl	<addr>
                	xorl	%r8d, %r8d
                	movl	0x2f0(%rsp), %eax
-               	movl	0x420(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x420(%rsp), %eax
                	movl	%eax, 0x2f0(%rsp)
                	movl	0x2f4(%rsp), %eax
-               	movl	0x424(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x424(%rsp), %eax
                	movl	%eax, 0x2f4(%rsp)
                	movl	0x2f8(%rsp), %eax
-               	movl	0x428(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x428(%rsp), %eax
                	movl	%eax, 0x2f8(%rsp)
                	movl	0x2fc(%rsp), %eax
-               	movl	0x42c(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x42c(%rsp), %eax
                	movl	%eax, 0x2fc(%rsp)
                	movl	0x300(%rsp), %eax
-               	movl	0x2f0(%rsp), %ecx
-               	xorl	%ecx, %eax
+               	xorl	0x2f0(%rsp), %eax
                	movl	%eax, 0x300(%rsp)
                	movl	0x304(%rsp), %eax
-               	movl	0x2f4(%rsp), %ecx
-               	xorl	%ecx, %eax
+               	xorl	0x2f4(%rsp), %eax
                	movl	%eax, 0x304(%rsp)
                	movl	0x308(%rsp), %eax
-               	movl	0x2f8(%rsp), %ecx
-               	xorl	%ecx, %eax
+               	xorl	0x2f8(%rsp), %eax
                	movl	%eax, 0x308(%rsp)
                	movl	0x30c(%rsp), %eax
-               	movl	0x2fc(%rsp), %ecx
-               	xorl	%ecx, %eax
+               	xorl	0x2fc(%rsp), %eax
                	movl	%eax, 0x30c(%rsp)
                	movl	0x310(%rsp), %eax
-               	movl	0x300(%rsp), %ecx
-               	subl	%ecx, %eax
+               	subl	0x300(%rsp), %eax
                	movl	%eax, 0x310(%rsp)
                	movl	0x314(%rsp), %eax
-               	movl	0x304(%rsp), %ecx
-               	subl	%ecx, %eax
+               	subl	0x304(%rsp), %eax
                	movl	%eax, 0x314(%rsp)
                	movl	0x318(%rsp), %eax
-               	movl	0x308(%rsp), %ecx
-               	subl	%ecx, %eax
+               	subl	0x308(%rsp), %eax
                	movl	%eax, 0x318(%rsp)
                	movl	0x31c(%rsp), %eax
-               	movl	0x30c(%rsp), %ecx
-               	subl	%ecx, %eax
+               	subl	0x30c(%rsp), %eax
                	movl	%eax, 0x31c(%rsp)
                	movl	0x320(%rsp), %eax
                	shll	$0x7, %eax
@@ -249,20 +237,16 @@ Disassembly of section .text:
                	orl	%ecx, %eax
                	movl	%eax, 0x32c(%rsp)
                	movl	0x330(%rsp), %eax
-               	movl	0x320(%rsp), %ecx
-               	andl	%ecx, %eax
+               	andl	0x320(%rsp), %eax
                	movl	%eax, 0x330(%rsp)
                	movl	0x334(%rsp), %eax
-               	movl	0x324(%rsp), %ecx
-               	andl	%ecx, %eax
+               	andl	0x324(%rsp), %eax
                	movl	%eax, 0x334(%rsp)
                	movl	0x338(%rsp), %eax
-               	movl	0x328(%rsp), %ecx
-               	andl	%ecx, %eax
+               	andl	0x328(%rsp), %eax
                	movl	%eax, 0x338(%rsp)
                	movl	0x33c(%rsp), %eax
-               	movl	0x32c(%rsp), %ecx
-               	andl	%ecx, %eax
+               	andl	0x32c(%rsp), %eax
                	movl	%eax, 0x33c(%rsp)
                	movl	0x330(%rsp), %eax
                	addl	%eax, 0x340(%rsp)
@@ -292,19 +276,17 @@ Disassembly of section .text:
                	movl	%ecx, 0x364(%rsp)
                	movl	%edx, 0x368(%rsp)
                	movl	%esi, 0x36c(%rsp)
-               	movl	0x370(%rsp), %edx
-               	imull	%eax, %edx
+               	movl	%eax, %edx
+               	imull	0x370(%rsp), %edx
                	movl	%edx, 0x370(%rsp)
-               	movl	0x374(%rsp), %eax
-               	imull	%ecx, %eax
+               	movl	%ecx, %eax
+               	imull	0x374(%rsp), %eax
                	movl	%eax, 0x374(%rsp)
                	movl	0x378(%rsp), %eax
-               	movl	0x368(%rsp), %ecx
-               	imull	%ecx, %eax
+               	imull	0x368(%rsp), %eax
                	movl	%eax, 0x378(%rsp)
                	movl	0x37c(%rsp), %ecx
-               	movl	0x36c(%rsp), %edx
-               	imull	%edx, %ecx
+               	imull	0x36c(%rsp), %ecx
                	movl	%ecx, 0x37c(%rsp)
                	movl	%eax, 0x384(%rsp)
                	xorl	%eax, %eax
@@ -314,8 +296,8 @@ Disassembly of section .text:
                	cmpl	$0x4, %eax
                	jge	<addr>
                	movl	0x390(%rsp,%rax,4), %ecx
-               	movl	0x380(%rsp,%rax,4), %esi
-               	cmpl	%esi, %ecx
+               	nopl	(%rax,%rax)
+               	cmpl	0x380(%rsp,%rax,4), %ecx
                	ja	<addr>
                	movl	0x380(%rsp,%rax,4), %ecx
                	jmp	<addr>
@@ -339,60 +321,49 @@ Disassembly of section .text:
                	addl	%eax, 0x3c0(%rsp)
                	addl	%ecx, 0x3c4(%rsp)
                	movl	0x3c8(%rsp), %eax
-               	movl	0x3b8(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x3b8(%rsp), %eax
                	movl	%eax, 0x3c8(%rsp)
                	movl	0x3cc(%rsp), %eax
-               	movl	0x3bc(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x3bc(%rsp), %eax
                	movl	%eax, 0x3cc(%rsp)
                	movl	0x3d0(%rsp), %eax
-               	movl	0x3c0(%rsp), %ecx
-               	xorl	%ecx, %eax
+               	xorl	0x3c0(%rsp), %eax
                	movl	%eax, 0x3d0(%rsp)
                	movl	0x3d4(%rsp), %eax
-               	movl	0x3c4(%rsp), %ecx
-               	xorl	%ecx, %eax
+               	xorl	0x3c4(%rsp), %eax
                	movl	%eax, 0x3d4(%rsp)
                	movl	0x3d8(%rsp), %eax
-               	movl	0x3c8(%rsp), %ecx
-               	xorl	%ecx, %eax
+               	xorl	0x3c8(%rsp), %eax
                	movl	%eax, 0x3d8(%rsp)
                	movl	0x3dc(%rsp), %eax
-               	movl	0x3cc(%rsp), %edx
-               	xorl	%edx, %eax
+               	xorl	0x3cc(%rsp), %eax
                	movl	%eax, 0x3dc(%rsp)
                	movq	$-0x1, 0x3e0(%rsp)
                	movq	$-0x1, 0x3e8(%rsp)
                	xorl	%eax, %eax
                	movl	0x3f0(%rsp,%rax,4), %edx
-               	movl	0x3d0(%rsp,%rax,4), %esi
-               	subl	%esi, %edx
+               	subl	0x3d0(%rsp,%rax,4), %edx
                	movl	%edx, 0x3f0(%rsp,%rax,4)
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax
                	movl	0x400(%rsp,%rax,4), %edx
-               	movl	0x3f0(%rsp,%rax,4), %esi
-               	addl	%esi, %edx
+               	addl	0x3f0(%rsp,%rax,4), %edx
                	movl	%edx, 0x400(%rsp,%rax,4)
                	incq	%rax
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax
                	movl	0x410(%rsp,%rax,4), %edx
-               	movl	0x400(%rsp,%rax,4), %esi
-               	xorl	%esi, %edx
+               	xorl	0x400(%rsp,%rax,4), %edx
                	movl	%edx, 0x410(%rsp,%rax,4)
                	incq	%rax
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax
                	movl	0x420(%rsp,%rax,4), %edx
-               	movl	0x410(%rsp,%rax,4), %esi
-               	addl	%esi, %edx
+               	addl	0x410(%rsp,%rax,4), %edx
                	movl	%edx, 0x420(%rsp,%rax,4)
                	incq	%rax
                	cmpl	$0x4, %eax
@@ -437,11 +408,9 @@ Disassembly of section .text:
                	movups	(%rcx), %xmm0
                	movups	%xmm0, 0x2e0(%rsp)
                	movl	0x2e0(%rsp,%rax,4), %esi
-               	movl	(%rdx,%rax,4), %edi
-               	cmpl	%edi, %esi
+               	cmpl	(%rdx,%rax,4), %esi
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	incq	%r8

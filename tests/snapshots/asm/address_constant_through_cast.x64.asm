@@ -28,8 +28,7 @@ Disassembly of section .text:
 <main>:
                	leaq	<rip>, %rax # <addr>
                	addq	$0x8, %rax
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rax, %rcx
+               	cmpq	%rax, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	retq
@@ -41,11 +40,9 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	retq
                	movq	<rip>, %rcx # <addr>
-               	movsbq	(%rcx), %rdx
-               	cmpl	$0x63, %edx
+               	cmpb	$0x63, (%rcx)
                	jne	<addr>
-               	movsbq	0x1(%rcx), %rcx
-               	cmpl	$0x64, %ecx
+               	cmpb	$0x64, 0x1(%rcx)
                	je	<addr>
                	movl	$0x3, %eax
                	retq

@@ -26,8 +26,7 @@ Disassembly of section .text:
                	int3
 
 <pc_relative>:
-               	movq	(%rsi), %rax
-               	subq	%rax, %rdi
+               	subq	(%rsi), %rdi
                	sarq	$0x2, %rdi
                	leaq	-0x1(%rdi), %rax
                	retq

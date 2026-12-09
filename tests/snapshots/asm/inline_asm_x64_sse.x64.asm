@@ -158,8 +158,7 @@ Disassembly of section .text:
                	movups	(%rax), %xmm1
                	vpaddd	<rip>, %xmm1, %xmm0 # <addr>
                	movl	0x20(%rsp), %eax
-               	movl	0x2c(%rsp), %ecx
-               	addl	%ecx, %eax
+               	addl	0x2c(%rsp), %eax
                	subl	$0x2a, %eax
                	vpextrd	$0x3, %xmm0, %ecx
                	movslq	%ecx, %rcx

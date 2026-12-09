@@ -86,8 +86,7 @@ Disassembly of section .text:
                	movq	%rax, %rax
                	movq	%rax, (%rsp)
                	movq	<rip>, %rcx # <addr>
-               	movq	(%rcx), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rcx), %rax
                	cmpq	$0x16, %rax
                	je	<addr>
                	movl	$0x6, %eax

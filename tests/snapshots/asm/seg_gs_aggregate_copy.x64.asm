@@ -170,8 +170,7 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	movl	0x10(%rsp), %ecx
                	addq	%rcx, %rax
-               	movq	0x18(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x18(%rsp), %rax
                	addq	$0x28, %rsp
                	retq
 
@@ -292,11 +291,11 @@ Disassembly of section .text:
                	movabsq	$-0x112053135014111, %r11 # imm = 0xFEEDFACECAFEBEEF
                	cmpq	%r11, %rax
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x11223344, %eax       # imm = 0x11223344
+               	cmpl	$0x11223344, <rip> # imm = 0x11223344
+                                                # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x55667788, %eax       # imm = 0x55667788
+               	cmpl	$0x55667788, <rip> # imm = 0x55667788
+                                                # <addr>
                	jne	<addr>
                	movabsq	$0x123456789abcdef, %r11 # imm = 0x123456789ABCDEF
                	movq	%rcx, %rax

@@ -72,9 +72,7 @@ Disassembly of section .text:
                	movq	%rax, %r10
                	movq	0x18(%rsp), %rax
                	addl	%r10d, %eax
-               	movl	(%rsi), %ecx
-               	addl	%ecx, %eax
-               	movl	(%rdi), %ecx
-               	addl	%ecx, %eax
+               	addl	(%rsi), %eax
+               	addl	(%rdi), %eax
                	addq	$0x28, %rsp
                	retq

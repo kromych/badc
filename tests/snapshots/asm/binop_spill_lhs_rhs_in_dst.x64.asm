@@ -32,10 +32,8 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	cmpl	%edx, %esi
                	jg	<addr>
-               	movl	(%rdi,%rsi,4), %ecx
-               	addl	%ecx, %eax
+               	addl	(%rdi,%rsi,4), %eax
                	incq	%rsi
-               	nopl	(%rax,%rax)
                	cmpl	%edx, %esi
                	jle	<addr>
                	addl	%r8d, %eax
@@ -50,10 +48,8 @@ Disassembly of section .text:
                	movl	$0xa, 0x18(%rsp)
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	movl	0x8(%rsp,%rcx,4), %esi
-               	addl	%esi, %eax
+               	addl	0x8(%rsp,%rcx,4), %eax
                	incq	%rcx
-               	nopl	(%rax,%rax)
                	cmpl	$0x4, %ecx
                	jle	<addr>
                	addl	$0xa, %eax

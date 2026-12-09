@@ -39,11 +39,9 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	leaq	(%rcx,%rcx,4), %rcx
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x6, %rcx, %rcx
+               	imulq	$0x6, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x7, %rcx, %rcx
+               	imulq	$0x7, <rip>, %rcx # <addr>
                	addq	%rax, %rcx
                	movq	<rip>, %rax # <addr>
                	shlq	$0x3, %rax
@@ -51,518 +49,351 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	leaq	(%rcx,%rcx,8), %rcx
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa, %rcx, %rcx
+               	imulq	$0xa, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xb, %rcx, %rcx
+               	imulq	$0xb, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xc, %rcx, %rcx
+               	imulq	$0xc, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xd, %rcx, %rcx
+               	imulq	$0xd, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xe, %rcx, %rcx
+               	imulq	$0xe, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xf, %rcx, %rcx
+               	imulq	$0xf, <rip>, %rcx # <addr>
                	addq	%rax, %rcx
                	movq	<rip>, %rax # <addr>
                	shlq	$0x4, %rax
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x11, %rcx, %rcx
+               	imulq	$0x11, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x12, %rcx, %rcx
+               	imulq	$0x12, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x13, %rcx, %rcx
+               	imulq	$0x13, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x14, %rcx, %rcx
+               	imulq	$0x14, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x15, %rcx, %rcx
+               	imulq	$0x15, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x16, %rcx, %rcx
+               	imulq	$0x16, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x17, %rcx, %rcx
+               	imulq	$0x17, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x18, %rcx, %rcx
+               	imulq	$0x18, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x19, %rcx, %rcx
+               	imulq	$0x19, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x1a, %rcx, %rcx
+               	imulq	$0x1a, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x1b, %rcx, %rcx
+               	imulq	$0x1b, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x1c, %rcx, %rcx
+               	imulq	$0x1c, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x1d, %rcx, %rcx
+               	imulq	$0x1d, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x1e, %rcx, %rcx
+               	imulq	$0x1e, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x1f, %rcx, %rcx
+               	imulq	$0x1f, <rip>, %rcx # <addr>
                	addq	%rax, %rcx
                	movq	<rip>, %rax # <addr>
                	shlq	$0x5, %rax
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x21, %rcx, %rcx
+               	imulq	$0x21, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x22, %rcx, %rcx
+               	imulq	$0x22, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x23, %rcx, %rcx
+               	imulq	$0x23, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x24, %rcx, %rcx
+               	imulq	$0x24, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x25, %rcx, %rcx
+               	imulq	$0x25, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x26, %rcx, %rcx
+               	imulq	$0x26, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x27, %rcx, %rcx
+               	imulq	$0x27, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x28, %rcx, %rcx
+               	imulq	$0x28, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x29, %rcx, %rcx
+               	imulq	$0x29, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x2a, %rcx, %rcx
+               	imulq	$0x2a, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x2b, %rcx, %rcx
+               	imulq	$0x2b, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x2c, %rcx, %rcx
+               	imulq	$0x2c, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x2d, %rcx, %rcx
+               	imulq	$0x2d, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x2e, %rcx, %rcx
+               	imulq	$0x2e, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x2f, %rcx, %rcx
+               	imulq	$0x2f, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x30, %rcx, %rcx
+               	imulq	$0x30, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x31, %rcx, %rcx
+               	imulq	$0x31, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x32, %rcx, %rcx
+               	imulq	$0x32, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x33, %rcx, %rcx
+               	imulq	$0x33, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x34, %rcx, %rcx
+               	imulq	$0x34, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x35, %rcx, %rcx
+               	imulq	$0x35, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x36, %rcx, %rcx
+               	imulq	$0x36, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x37, %rcx, %rcx
+               	imulq	$0x37, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x38, %rcx, %rcx
+               	imulq	$0x38, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x39, %rcx, %rcx
+               	imulq	$0x39, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x3a, %rcx, %rcx
+               	imulq	$0x3a, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x3b, %rcx, %rcx
+               	imulq	$0x3b, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x3c, %rcx, %rcx
+               	imulq	$0x3c, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x3d, %rcx, %rcx
+               	imulq	$0x3d, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x3e, %rcx, %rcx
+               	imulq	$0x3e, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x3f, %rcx, %rcx
+               	imulq	$0x3f, <rip>, %rcx # <addr>
                	addq	%rax, %rcx
                	movq	<rip>, %rax # <addr>
                	shlq	$0x6, %rax
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x41, %rcx, %rcx
+               	imulq	$0x41, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x42, %rcx, %rcx
+               	imulq	$0x42, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x43, %rcx, %rcx
+               	imulq	$0x43, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x44, %rcx, %rcx
+               	imulq	$0x44, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x45, %rcx, %rcx
+               	imulq	$0x45, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x46, %rcx, %rcx
+               	imulq	$0x46, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x47, %rcx, %rcx
+               	imulq	$0x47, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x48, %rcx, %rcx
+               	imulq	$0x48, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x49, %rcx, %rcx
+               	imulq	$0x49, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x4a, %rcx, %rcx
+               	imulq	$0x4a, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x4b, %rcx, %rcx
+               	imulq	$0x4b, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x4c, %rcx, %rcx
+               	imulq	$0x4c, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x4d, %rcx, %rcx
+               	imulq	$0x4d, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x4e, %rcx, %rcx
+               	imulq	$0x4e, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x4f, %rcx, %rcx
+               	imulq	$0x4f, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x50, %rcx, %rcx
+               	imulq	$0x50, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x51, %rcx, %rcx
+               	imulq	$0x51, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x52, %rcx, %rcx
+               	imulq	$0x52, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x53, %rcx, %rcx
+               	imulq	$0x53, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x54, %rcx, %rcx
+               	imulq	$0x54, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x55, %rcx, %rcx
+               	imulq	$0x55, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x56, %rcx, %rcx
+               	imulq	$0x56, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x57, %rcx, %rcx
+               	imulq	$0x57, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x58, %rcx, %rcx
+               	imulq	$0x58, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x59, %rcx, %rcx
+               	imulq	$0x59, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x5a, %rcx, %rcx
+               	imulq	$0x5a, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x5b, %rcx, %rcx
+               	imulq	$0x5b, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x5c, %rcx, %rcx
+               	imulq	$0x5c, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x5d, %rcx, %rcx
+               	imulq	$0x5d, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x5e, %rcx, %rcx
+               	imulq	$0x5e, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x5f, %rcx, %rcx
+               	imulq	$0x5f, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x60, %rcx, %rcx
+               	imulq	$0x60, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x61, %rcx, %rcx
+               	imulq	$0x61, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x62, %rcx, %rcx
+               	imulq	$0x62, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x63, %rcx, %rcx
+               	imulq	$0x63, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x64, %rcx, %rcx
+               	imulq	$0x64, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x65, %rcx, %rcx
+               	imulq	$0x65, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x66, %rcx, %rcx
+               	imulq	$0x66, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x67, %rcx, %rcx
+               	imulq	$0x67, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x68, %rcx, %rcx
+               	imulq	$0x68, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x69, %rcx, %rcx
+               	imulq	$0x69, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x6a, %rcx, %rcx
+               	imulq	$0x6a, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x6b, %rcx, %rcx
+               	imulq	$0x6b, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x6c, %rcx, %rcx
+               	imulq	$0x6c, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x6d, %rcx, %rcx
+               	imulq	$0x6d, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x6e, %rcx, %rcx
+               	imulq	$0x6e, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x6f, %rcx, %rcx
+               	imulq	$0x6f, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x70, %rcx, %rcx
+               	imulq	$0x70, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x71, %rcx, %rcx
+               	imulq	$0x71, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x72, %rcx, %rcx
+               	imulq	$0x72, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x73, %rcx, %rcx
+               	imulq	$0x73, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x74, %rcx, %rcx
+               	imulq	$0x74, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x75, %rcx, %rcx
+               	imulq	$0x75, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x76, %rcx, %rcx
+               	imulq	$0x76, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x77, %rcx, %rcx
+               	imulq	$0x77, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x78, %rcx, %rcx
+               	imulq	$0x78, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x79, %rcx, %rcx
+               	imulq	$0x79, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x7a, %rcx, %rcx
+               	imulq	$0x7a, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x7b, %rcx, %rcx
+               	imulq	$0x7b, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x7c, %rcx, %rcx
+               	imulq	$0x7c, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x7d, %rcx, %rcx
+               	imulq	$0x7d, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x7e, %rcx, %rcx
+               	imulq	$0x7e, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x7f, %rcx, %rcx
+               	imulq	$0x7f, <rip>, %rcx # <addr>
                	addq	%rax, %rcx
                	movq	<rip>, %rax # <addr>
                	shlq	$0x7, %rax
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x81, %rcx, %rcx
+               	imulq	$0x81, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x82, %rcx, %rcx
+               	imulq	$0x82, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x83, %rcx, %rcx
+               	imulq	$0x83, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x84, %rcx, %rcx
+               	imulq	$0x84, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x85, %rcx, %rcx
+               	imulq	$0x85, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x86, %rcx, %rcx
+               	imulq	$0x86, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x87, %rcx, %rcx
+               	imulq	$0x87, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x88, %rcx, %rcx
+               	imulq	$0x88, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x89, %rcx, %rcx
+               	imulq	$0x89, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x8a, %rcx, %rcx
+               	imulq	$0x8a, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x8b, %rcx, %rcx
+               	imulq	$0x8b, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x8c, %rcx, %rcx
+               	imulq	$0x8c, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x8d, %rcx, %rcx
+               	imulq	$0x8d, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x8e, %rcx, %rcx
+               	imulq	$0x8e, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x8f, %rcx, %rcx
+               	imulq	$0x8f, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x90, %rcx, %rcx
+               	imulq	$0x90, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x91, %rcx, %rcx
+               	imulq	$0x91, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x92, %rcx, %rcx
+               	imulq	$0x92, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x93, %rcx, %rcx
+               	imulq	$0x93, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x94, %rcx, %rcx
+               	imulq	$0x94, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x95, %rcx, %rcx
+               	imulq	$0x95, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x96, %rcx, %rcx
+               	imulq	$0x96, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x97, %rcx, %rcx
+               	imulq	$0x97, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x98, %rcx, %rcx
+               	imulq	$0x98, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x99, %rcx, %rcx
+               	imulq	$0x99, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x9a, %rcx, %rcx
+               	imulq	$0x9a, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x9b, %rcx, %rcx
+               	imulq	$0x9b, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x9c, %rcx, %rcx
+               	imulq	$0x9c, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x9d, %rcx, %rcx
+               	imulq	$0x9d, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x9e, %rcx, %rcx
+               	imulq	$0x9e, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0x9f, %rcx, %rcx
+               	imulq	$0x9f, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa0, %rcx, %rcx
+               	imulq	$0xa0, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa1, %rcx, %rcx
+               	imulq	$0xa1, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa2, %rcx, %rcx
+               	imulq	$0xa2, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa3, %rcx, %rcx
+               	imulq	$0xa3, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa4, %rcx, %rcx
+               	imulq	$0xa4, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa5, %rcx, %rcx
+               	imulq	$0xa5, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa6, %rcx, %rcx
+               	imulq	$0xa6, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa7, %rcx, %rcx
+               	imulq	$0xa7, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa8, %rcx, %rcx
+               	imulq	$0xa8, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xa9, %rcx, %rcx
+               	imulq	$0xa9, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xaa, %rcx, %rcx
+               	imulq	$0xaa, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xab, %rcx, %rcx
+               	imulq	$0xab, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xac, %rcx, %rcx
+               	imulq	$0xac, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xad, %rcx, %rcx
+               	imulq	$0xad, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xae, %rcx, %rcx
+               	imulq	$0xae, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xaf, %rcx, %rcx
+               	imulq	$0xaf, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xb0, %rcx, %rcx
+               	imulq	$0xb0, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xb1, %rcx, %rcx
+               	imulq	$0xb1, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xb2, %rcx, %rcx
+               	imulq	$0xb2, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xb3, %rcx, %rcx
+               	imulq	$0xb3, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	imulq	$0xb4, %rcx, %rcx
+               	imulq	$0xb4, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	addq	%rdi, %rax
                	addq	$0x3, %rax

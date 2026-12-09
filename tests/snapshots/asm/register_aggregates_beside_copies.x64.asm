@@ -61,8 +61,7 @@ Disassembly of section .text:
                	movsbq	%dil, %rcx
                	addl	%ecx, %eax
                	movslq	%eax, %rax
-               	movq	(%rsi), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rsi), %rax
                	retq
 
 <results_beside>:
@@ -105,8 +104,7 @@ Disassembly of section .text:
                	addq	%rsi, %rax
                	movsbq	%cl, %rcx
                	addq	%rcx, %rax
-               	movq	0x8(%rbx), %rcx
-               	addq	%rcx, %rax
+               	addq	0x8(%rbx), %rax
                	popq	%rbx
                	popq	%rbp
                	popq	%r12

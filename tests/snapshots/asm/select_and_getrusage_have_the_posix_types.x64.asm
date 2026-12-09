@@ -160,11 +160,9 @@ Disassembly of section .text:
                	callq	*%rax
                	testl	%eax, %eax
                	jne	<addr>
-               	movq	0x150(%rsp), %rax
-               	testq	%rax, %rax
+               	cmpq	$0x0, 0x150(%rsp)
                	jle	<addr>
-               	movq	0x138(%rsp), %rax
-               	testq	%rax, %rax
+               	cmpq	$0x0, 0x138(%rsp)
                	jge	<addr>
                	movl	$0x4, %eax
                	addq	$0x1c8, %rsp            # imm = 0x1C8

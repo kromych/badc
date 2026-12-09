@@ -83,16 +83,14 @@ Disassembly of section .text:
 
 <quarter>:
                	movl	(%rdi), %eax
-               	movl	0x4(%rdi), %ecx
-               	addl	%ecx, %eax
+               	addl	0x4(%rdi), %eax
                	movl	%eax, (%rdi)
                	movl	%eax, %ecx
                	movl	0xc(%rdi), %eax
                	xorq	%rcx, %rax
                	rorl	$0x10, %eax
                	movl	%eax, 0xc(%rdi)
-               	movl	0x8(%rdi), %ecx
-               	addl	%ecx, %eax
+               	addl	0x8(%rdi), %eax
                	movl	%eax, 0x8(%rdi)
                	movl	%eax, %ecx
                	movl	0x4(%rdi), %eax
@@ -310,17 +308,13 @@ Disassembly of section .text:
                	leaq	0x20(%rsp), %rdi
                	callq	<addr>
                	movq	0x18(%rsp), %rdi
-               	movl	0x20(%rsp), %eax
-               	cmpl	$0x401e3754, %eax       # imm = 0x401E3754
+               	cmpl	$0x401e3754, 0x20(%rsp) # imm = 0x401E3754
                	jne	<addr>
-               	movl	0x24(%rsp), %eax
-               	cmpl	%r12d, %eax
+               	cmpl	%r12d, 0x24(%rsp)
                	jne	<addr>
-               	movl	0x28(%rsp), %eax
-               	cmpl	%edi, %eax
+               	cmpl	%edi, 0x28(%rsp)
                	jne	<addr>
-               	movl	0x2c(%rsp), %eax
-               	cmpl	%ebx, %eax
+               	cmpl	%ebx, 0x2c(%rsp)
                	je	<addr>
                	movl	$0xb, %eax
                	popq	%rbx

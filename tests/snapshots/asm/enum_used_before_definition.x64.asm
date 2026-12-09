@@ -53,15 +53,13 @@ Disassembly of section .text:
 <main>:
                	pushq	%rax
                	movl	$0x80000000, %eax       # imm = 0x80000000
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	%eax, %ecx
+               	cmpl	%eax, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11
                	retq
                	movq	<rip>, %rcx # <addr>
-               	movl	(%rcx), %ecx
-               	cmpl	%eax, %ecx
+               	cmpl	%eax, (%rcx)
                	je	<addr>
                	movl	$0x3, %eax
                	jmp	<addr>
@@ -119,8 +117,7 @@ Disassembly of section .text:
                	movl	$0xe, %eax
                	jmp	<addr>
                	movq	<rip>, %rax # <addr>
-               	movzbq	(%rax), %rax
-               	cmpl	$0xc8, %eax
+               	cmpb	$-0x38, (%rax)
                	je	<addr>
                	movl	$0xf, %eax
                	jmp	<addr>

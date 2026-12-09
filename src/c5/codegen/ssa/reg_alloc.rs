@@ -2294,6 +2294,8 @@ fn check_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static ROUND_WORK: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((0, 0)) };
+    /// The use-weight and density costs of the last density trial.
+    pub(crate) static DENSITY_TRIAL: core::cell::Cell<Option<(u64, u64)>> = const { core::cell::Cell::new(None) };
 }
 
 /// The rounds of [`allocate`]: `keeping` colors `func` with the values it
@@ -2742,6 +2744,8 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         freqs: &freqs,
         spill_weights: &spill_weights,
         loops: &loops,
+        density_weights: core::cell::OnceCell::new(),
+        use_density: core::cell::Cell::new(None),
     };
     let rounds = core::cell::Cell::new(0usize);
     let alloc = scratch_rounds(func, target, &depths, |off: &[bool]| {
@@ -2789,6 +2793,8 @@ struct RoundInput<'a> {
     freqs: &'a Vec<u64>,
     spill_weights: &'a Vec<u64>,
     loops: &'a Option<super::loop_saves::LoopSaves<'a>>,
+    density_weights: core::cell::OnceCell<Vec<u64>>,
+    use_density: core::cell::Cell<Option<bool>>,
 }
 
 impl RoundInput<'_> {
@@ -2825,6 +2831,8 @@ impl RoundInput<'_> {
             freqs,
             spill_weights,
             loops,
+            ref density_weights,
+            ref use_density,
             ..
         } = *self;
         #[cfg(test)]
@@ -2845,7 +2853,7 @@ impl RoundInput<'_> {
                 entry.forbid |= pair_mask;
             }
         }
-        let color = |node_cons: &[Option<NodeConstraints>]| {
+        let color_with = |node_cons: &[Option<NodeConstraints>], order_weights: &[u64]| {
             color_graph(
                 value_interference,
                 node_of,
@@ -2854,12 +2862,55 @@ impl RoundInput<'_> {
                 max_gpr,
                 max_fpr,
                 func.has_returns_twice_call,
-                spill_weights,
+                order_weights,
                 apart,
                 loops.as_ref(),
             )
         };
-        let mut coloring = color(&node_cons);
+        // Decide once per function between use-weight and live-extent density
+        // ordering on the first spilling round; reuse that order across
+        // callee-saved withholding, bound-asm retries, and scratch rounds.
+        let get_density = || {
+            density_weights.get_or_init(|| {
+                let extents = live_extents(func, node_of, liveness, freqs);
+                let mut d = vec![0u64; func.insts.len()];
+                for (root, c) in self.node_cons.iter().enumerate() {
+                    if let Some(c) = c {
+                        let cost = u128::from(c.spill_cost);
+                        let ext = u128::from(extents[root].max(1));
+                        d[root] = ((cost * cost) / ext).min(u128::from(u64::MAX)) as u64;
+                    }
+                }
+                d
+            })
+        };
+        let (mut coloring, active_weights): (Coloring, &[u64]) = match use_density.get() {
+            Some(true) => {
+                let dw = get_density().as_slice();
+                (color_with(&node_cons, dw), dw)
+            }
+            Some(false) => (color_with(&node_cons, spill_weights), spill_weights),
+            None => {
+                let best = color_with(&node_cons, spill_weights);
+                if best.spill_count == 0 {
+                    (best, spill_weights)
+                } else {
+                    let dw = get_density().as_slice();
+                    let best_cost = coloring_cost(&best, &node_cons, banks, loops.as_ref());
+                    let alt = color_with(&node_cons, dw);
+                    let alt_cost = coloring_cost(&alt, &node_cons, banks, loops.as_ref());
+                    #[cfg(test)]
+                    DENSITY_TRIAL.with(|c| c.set(Some((best_cost, alt_cost))));
+                    if alt_cost < best_cost {
+                        use_density.set(Some(true));
+                        (alt, dw)
+                    } else {
+                        use_density.set(Some(false));
+                        (best, spill_weights)
+                    }
+                }
+            }
+        };
         // A callee-saved register costs its save and its restore at every
         // exit past the prologue, unless a call or an asm block saves it
         // anyway; one whose holders would cost less in spill slots -- a store
@@ -2911,7 +2962,7 @@ impl RoundInput<'_> {
                 for c in node_cons.iter_mut().flatten() {
                     c.forbid |= withheld[usize::from(c.is_fp)];
                 }
-                coloring = color(&node_cons);
+                coloring = color_with(&node_cons, active_weights);
             }
         }
         // A bound x86-64 statement short of scratch under this coloring reserves
@@ -2944,7 +2995,7 @@ impl RoundInput<'_> {
                     entry.forbid |= u64::from(if entry.is_fp { fpr } else { gpr });
                 }
             }
-            coloring = color(&node_cons);
+            coloring = color_with(&node_cons, active_weights);
         }
         let mut places = coloring.places;
         for &v in (folded.call_set.keys())
@@ -5240,9 +5291,9 @@ pub(crate) fn color_graph(
     let mut opened = [0u64; 2];
     let mut loop_saved: Vec<(u32, ValueId)> = Vec::new();
     let mut spill_count: u32 = 0;
-    // Coloring order: highest spill weight first, so the coldest values
-    // are the ones left without a register when a bank fills. The id
-    // tie-break is a total order, keeping the output host-independent.
+    // Coloring order: highest spill priority first, so the lowest-density
+    // or coldest values are left without a register when a bank fills. The
+    // id tie-break is a total order, keeping the output host-independent.
     let mut order: Vec<usize> = (0..n).collect();
     if !weights.is_empty() {
         order.sort_by(|&a, &b| weights[b].cmp(&weights[a]).then(a.cmp(&b)));
@@ -5732,6 +5783,122 @@ fn compute_spill_weights(
         liveness,
         &cost_weights(func, &depths, &weights),
     )
+}
+
+/// Total weighted spill, call-save, loop-save, and callee-saved opening cost
+/// of a coloring, used to select among competing coloring orders when spilling.
+fn coloring_cost(
+    coloring: &Coloring,
+    constraints: &[Option<NodeConstraints>],
+    banks: &RegBanks,
+    loops: Option<&super::loop_saves::LoopSaves<'_>>,
+) -> u64 {
+    let mut total: u64 = 0;
+    let mut used_callee_gpr: u64 = 0;
+    let mut used_callee_fpr: u64 = 0;
+    for (root, c) in constraints.iter().enumerate() {
+        let Some(c) = c else {
+            continue;
+        };
+        match coloring.places[root] {
+            Place::Spill(_) => {
+                total = total.saturating_add(c.spill_cost);
+            }
+            Place::IntReg(r) => {
+                if coloring.saved[root] {
+                    total = total.saturating_add(c.save_cost);
+                } else if banks.callee_gprs.contains(&r) {
+                    used_callee_gpr |= 1u64 << r;
+                }
+            }
+            Place::FpReg(r) => {
+                if coloring.saved[root] {
+                    total = total.saturating_add(c.save_cost);
+                } else if banks.callee_fprs.contains(&r) {
+                    used_callee_fpr |= 1u64 << r;
+                }
+            }
+            Place::None => {}
+        }
+    }
+    if let Some(info) = loops {
+        for &(l, holder) in &coloring.loop_saved {
+            if let Some(t) = info.through(l, holder) {
+                total = total.saturating_add(t.cost);
+            }
+        }
+    }
+    let opened = u64::from(used_callee_gpr.count_ones() + used_callee_fpr.count_ones());
+    total.saturating_add(opened.saturating_mul(banks.open_cost))
+}
+
+/// Per phi-class root, the execution-frequency-weighted instruction extent
+/// across every block where a member of the class is live.
+fn live_extents(
+    func: &FunctionSsa,
+    node_of: &[ValueId],
+    liveness: &super::liveness::Liveness,
+    freqs: &[u64],
+) -> Vec<u64> {
+    let n = func.insts.len();
+    let bl = liveness.block_liveness();
+    let mut extent = vec![0u64; n];
+    let mut stamp: Vec<u32> = vec![0; n];
+    let mut lo: Vec<u32> = vec![0; n];
+    let mut hi: Vec<u32> = vec![0; n];
+    let mut touched: Vec<ValueId> = Vec::new();
+
+    for (b, block) in func.blocks.iter().enumerate() {
+        let start = block.inst_range.start;
+        let end = block.inst_range.end;
+        let wb = freqs[b];
+        let cur_stamp = b as u32 + 1;
+        touched.clear();
+        let mut mark = |v: ValueId, at: u32| {
+            let vi = v as usize;
+            if vi >= n {
+                return;
+            }
+            if stamp[vi] != cur_stamp {
+                stamp[vi] = cur_stamp;
+                lo[vi] = at;
+                hi[vi] = at;
+                touched.push(v);
+            } else {
+                if at < lo[vi] {
+                    lo[vi] = at;
+                }
+                if at > hi[vi] {
+                    hi[vi] = at;
+                }
+            }
+        };
+        let bid = b as crate::c5::ir::BlockId;
+        bl.for_each_live_in(bid, |v| mark(v, start));
+        bl.for_each_live_out(bid, |v| mark(v, end));
+        for i in start..end {
+            mark(i, i);
+            if liveness.reads(i) {
+                for_each_operand(&func.insts[i as usize], |op| {
+                    if op != NO_VALUE {
+                        mark(op, i);
+                    }
+                });
+            }
+        }
+        block.terminator.for_each_operand(|op| {
+            if op != NO_VALUE {
+                mark(op, end);
+            }
+        });
+        for &v in &touched {
+            let vi = v as usize;
+            let span = u64::from((hi[vi] - lo[vi]).max(1));
+            let root = node_of[vi] as usize;
+            extent[root] = extent[root].saturating_add(wb.saturating_mul(span));
+        }
+    }
+    extent
 }
 
 /// What spilling each interference node costs its uses, by the per-block
@@ -9129,9 +9296,7 @@ int main(void) { return 0; }
         // callee-saved tail, which is saved.
         let fp_src = r#"
 double f(double a, double b, double c, double d, double e, double h) {
-    double s = a * b + c * d;
-    s = s * e + h;
-    return s + a * c + b * d;
+    return (a * b + c) + ((d * e + h) + (a * d + e));
 }
 int main(void) { return 0; }
 "#;
@@ -9595,6 +9760,51 @@ int main(void) { return 0; }
         for place in &a.places[..4] {
             assert!(matches!(place, Place::IntReg(_)));
         }
+    }
+
+    #[test]
+    fn density_coloring_beats_raw_weights_for_long_range_crossing_short_temps() {
+        // Two short-lived temps inside a single block interfere with a
+        // long-lived value spanning the whole block, with 1 register free
+        // (`max_gpr = 1` gives 1 caller + 1 callee = 2 regs; 2 long-lived
+        // values + 2 disjoint short temps that each have 2 reads).
+        let src = r#"
+long f(long a, long b, long c, long d, int n) {
+    long acc = 0;
+    for (int i = 0; i < n; i++) {
+        long t1 = (a ^ i) * 3;
+        long t2 = (t1 + b) ^ (t1 >> 2);
+        long t3 = (t2 + c) ^ (t2 >> 3);
+        acc += t3 + d + a + b + c;
+    }
+    return acc;
+}
+"#;
+        let program = Compiler::with_options(
+            src.to_string(),
+            Target::LinuxX64,
+            crate::CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &program,
+            Target::LinuxX64,
+            false,
+            true,
+        )
+        .expect("ssa");
+        let f = funcs.iter().find(|f| f.name == "f").expect("f");
+        DENSITY_TRIAL.with(|c| c.set(None));
+        let alloc = with_pool_size_override(2, usize::MAX, || allocate(f, Target::LinuxX64));
+        assert!(alloc.spill_count > 0, "pressure cap should force spills");
+        let (weights, density) = DENSITY_TRIAL.with(|c| c.get()).expect("a density trial");
+        assert!(
+            density < weights,
+            "density {density} should beat use weights {weights}"
+        );
     }
 
     #[test]

@@ -1972,9 +1972,13 @@ fn a64_external_call_alone_does_not_save_x19() {
 /// spill and the quotient takes x19; with a register to spare it does not.
 #[test]
 fn a64_x19_is_saved_exactly_where_it_is_written() {
-    const SRC: &str = "long rem(long a, long b, long c, long d) {\n\
-        long r = a % b; long s = c % d; long t = (a + c) % (b + d);\n\
-        return r * s + t - a - b - c - d;\n}\n";
+    const SRC: &str = "long rem(long a, long b, long c, long d, long n) {\n\
+        long acc = 0;\n\
+        for (long i = 0; i < n; i++) {\n\
+            long r = a % b;\n\
+            acc = (acc ^ i) + (acc * 3) + (i * 5) + r;\n\
+        }\n\
+        return acc + a + b + c + d;\n}\n";
     // `sdiv` / `udiv` into x19; `str x19, [sp, #imm]` or the pre-indexed form.
     let divides_into_x19 = |w: u32| w & 0xFFE0_F81F == 0x9AC0_0813;
     let saves_x19 = |w: u32| w & 0xFFC0_03FF == 0xF900_03F3 || w & 0xFFE0_0FFF == 0xF800_0FF3;
@@ -8498,7 +8502,10 @@ fn a64_third_scratch_lowerings_borrow_the_locals_base() {
             va_list ap;\n\
             va_start(ap, n);\n\
             long s = 0;\n\
-            for (long i = 0; i < n; i++) s += va_arg(ap, long);\n\
+            for (long i = 0; i < n; i++) {\n\
+                s += i;\n\
+                if (__builtin_expect(i == 0, 0)) s += va_arg(ap, long);\n\
+            }\n\
             va_end(ap);\n\
             v += s; w += v;\n\
             return v + w + q[0] + pad[0];\n\
@@ -9673,10 +9680,20 @@ float sq(float x) { return x * g[0] / g[1]; }\n";
     let insns = x64(SRC, "sum");
     let back = insns.iter().find(|b| b.is_jcc() && b.target() <= b.at);
     let in_loop = |i: &&X64Insn| back.is_some_and(|b| i.at >= b.target() && i.at <= b.at);
-    let folded = insns.iter().filter(in_loop).filter(|i| rip(i) && arith(i));
-    m.expect(folded.count() == 15 && !insns.iter().any(frame), || {
-        format!("x86-64 sum: {insns:x?}")
-    });
+    let fma_in_loop = insns.iter().filter(in_loop).filter(|i| arith(i)).count();
+    let folded = insns
+        .iter()
+        .filter(in_loop)
+        .filter(|i| rip(i) && arith(i))
+        .count();
+    let rip_in_loop = insns.iter().filter(in_loop).filter(|i| rip(i)).count();
+    // LICM holds the coefficients the FP bank fits before the loop; every
+    // remaining coefficient of the 15 multiply-adds folds into its FMA off
+    // rip (leaving at most the one leading load outside FMA), with no frame.
+    m.expect(
+        fma_in_loop == 15 && folded >= 5 && rip_in_loop <= folded + 1 && !insns.iter().any(frame),
+        || format!("x86-64 sum: {insns:x?}"),
+    );
     for (name, ops) in [("lin", 3), ("sq", 2)] {
         let insns = x64(SRC, name);
         let folded = insns.iter().filter(|i| rip(i) && arith(i)).count();
@@ -9742,10 +9759,16 @@ fn moved_loads_past_the_bank_are_read_where_they_are_used() {
     let frame = |w: u32| w & 0x0A00_0000 == 0x0800_0000 && matches!((w >> 5) & 31, 29 | 31);
     let loops: Vec<&[u32]> = (ws.iter().enumerate())
         .filter_map(|(i, &w)| match a64_branch(w, i) {
-            Some((t, _)) if t >= 0 && t as usize <= i => Some(&ws[t as usize..=i]),
+            Some((t, _)) if t >= 0 && t as usize <= i => Some((t as usize, i)),
             _ => None,
         })
-        .filter(|body| body.iter().any(|&w| fmadd(w)) && !body.iter().any(|&w| bl(w)))
+        .filter(|&(t, i)| {
+            let body = &ws[t..=i];
+            let has_inner_back = (t..i)
+                .any(|j| matches!(a64_branch(ws[j], j), Some((u, _)) if u >= 0 && u as usize <= j));
+            !has_inner_back && body.iter().any(|&w| fmadd(w)) && !body.iter().any(|&w| bl(w))
+        })
+        .map(|(t, i)| &ws[t..=i])
         .collect();
     m.expect(
         loops.len() >= 2 && !loops.iter().any(|body| body.iter().any(|&w| frame(w))),

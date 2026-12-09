@@ -4136,33 +4136,24 @@ Disassembly of section .text:
                	cset	x25, eq
                	mov	x16, #0x0               // =0
                	str	x16, [sp, #0xf0]
-               	mov	x0, x16
-               	cmp	w0, #0x6
-               	b.ge	<addr>
-               	mov	x16, #0x0               // =0
-               	str	x16, [sp, #0xf8]
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	add	x28, x1, x0, lsl #4
-               	ldr	x0, [sp, #0xf8]
-               	cmp	w0, #0x6
-               	b.ge	<addr>
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	add	x2, x1, x0, lsl #4
-               	ldr	x16, [sp, #0xf0]
-               	add	x0, x16, x0
+               	mov	x28, #0x0               // =0
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
+               	ldr	x3, [sp, #0xf0]
+               	add	x1, x0, x3, lsl #4
+               	add	x2, x0, x28, lsl #4
+               	add	x3, x3, x28
                	mov	x17, #0xaaab            // =43691
                	movk	x17, #0x2aaa, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x4, #0x6                // =6
-               	msub	x0, x3, x4, x0
-               	add	x3, x1, x0, lsl #4
+               	mul	x4, x3, x17
+               	lsr	x4, x4, #32
+               	mov	x5, #0x6                // =6
+               	msub	x3, x4, x5, x3
+               	add	x3, x0, x3, lsl #4
                	ldr	x4, [x20]
-               	str	x2, [sp, #0x108]
-               	str	x3, [sp, #0x100]
-               	mov	x1, x28
+               	str	x1, [sp, #0x108]
+               	str	x2, [sp, #0x100]
+               	str	x3, [sp, #0xf8]
                	add	x0, sp, #0x60
                	blr	x4
                	ldrsw	x0, [x20, #0x18]
@@ -4171,8 +4162,8 @@ Disassembly of section .text:
                	sxtw	x0, w0
                	add	x0, x0, x0, lsr #61
                	asr	x2, x0, #3
-               	mov	x1, x28
                	add	x0, sp, #0x110
+               	ldr	x1, [sp, #0x108]
                	bl	<addr>
                	add	x3, sp, #0x110
                	ldrsw	x1, [x20, #0x18]
@@ -4185,7 +4176,7 @@ Disassembly of section .text:
                	sxtw	x1, w1
                	add	x1, x1, x1, lsr #61
                	asr	x2, x1, #3
-               	ldr	x1, [sp, #0x108]
+               	ldr	x1, [sp, #0x100]
                	bl	<addr>
                	mov	x21, #0x0               // =0
                	b	<addr>
@@ -4256,18 +4247,18 @@ Disassembly of section .text:
                	b	<addr>
                	ldpsw	x23, x2, [x20, #0xc]
                	ldrsw	x3, [x20, #0x14]
-               	mov	x0, x28
                	mov	x1, x21
+               	ldr	x0, [sp, #0x108]
                	bl	<addr>
                	stp	x0, x1, [sp, #0xa0]
                	ldpsw	x2, x3, [x20, #0x10]
                	mov	x1, x21
-               	ldr	x0, [sp, #0x108]
+               	ldr	x0, [sp, #0x100]
                	bl	<addr>
                	stp	x0, x1, [sp, #0xb0]
                	ldpsw	x2, x3, [x20, #0x10]
                	mov	x1, x21
-               	ldr	x0, [sp, #0x100]
+               	ldr	x0, [sp, #0xf8]
                	bl	<addr>
                	stp	x0, x1, [sp, #0xc0]
                	ldpsw	x6, x7, [x20, #0x10]
@@ -4283,17 +4274,14 @@ Disassembly of section .text:
                	mov	x23, x1
                	stp	x24, x23, [sp, #0xd0]
                	b	<addr>
-               	ldr	x16, [sp, #0xf8]
-               	add	x16, x16, #0x1
-               	str	x16, [sp, #0xf8]
-               	ldr	x0, [sp, #0xf8]
-               	cmp	w0, #0x6
+               	add	x28, x28, #0x1
+               	cmp	w28, #0x6
                	b.lt	<addr>
                	ldr	x16, [sp, #0xf0]
                	add	x16, x16, #0x1
                	str	x16, [sp, #0xf0]
-               	ldr	x0, [sp, #0xf0]
-               	cmp	w0, #0x6
+               	ldr	x16, [sp, #0xf0]
+               	cmp	w16, #0x6
                	b.lt	<addr>
                	ldr	x16, [sp, #0xe8]
                	add	x16, x16, #0x1

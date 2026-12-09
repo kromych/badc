@@ -1471,7 +1471,12 @@ fn hoist_loads(
     if loads.is_empty() {
         return None;
     }
-    let removed = |l: &[LoadHoist]| (l.iter()).fold(0u64, |s, h| s.saturating_add(h.profit));
+    let removed = |l: &[LoadHoist], c: &[ValueId], a: &Allocation| {
+        l.iter()
+            .zip(c)
+            .filter(|&(_, &v)| !matches!(a.places[v as usize], Place::Spill(_)))
+            .fold(0u64, |s, (h, _)| s.saturating_add(h.profit))
+    };
     let (mut undo, mut copies) = apply_loads(func, &loads);
     let mut alt = super::reg_alloc::allocate(func, target, fixed);
     let mut cost = placement_cost(func, &alt, target);
@@ -1489,14 +1494,17 @@ fn hoist_loads(
         let (fewer, fewer_copies) = apply_loads(func, &kept);
         let fewer_alt = super::reg_alloc::allocate(func, target, fixed);
         let fewer_cost = placement_cost(func, &fewer_alt, target);
-        if fewer_cost.saturating_add(removed(&loads)) > cost.saturating_add(removed(&kept)) {
+        if fewer_cost.saturating_add(removed(&loads, &copies, &alt))
+            > cost.saturating_add(removed(&kept, &fewer_copies, &fewer_alt))
+        {
             fewer.restore(func);
             undo = apply_loads(func, &loads).0;
             break;
         }
         (loads, undo, copies, alt, cost) = (kept, fewer, fewer_copies, fewer_alt, fewer_cost);
     }
-    Some((undo, alt, cost <= base_cost.saturating_add(removed(&loads))))
+    let keep = cost <= base_cost.saturating_add(removed(&loads, &copies, &alt));
+    Some((undo, alt, keep))
 }
 
 /// Per hoist of `loads`, whether it loses under `alloc` by the rules of

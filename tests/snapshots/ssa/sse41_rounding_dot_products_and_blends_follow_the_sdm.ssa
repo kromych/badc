@@ -476,8 +476,8 @@ fn ent_pc=498 n_params=0 variadic=false locals=4
     v91  Imm(3)                                           -> -
     v92  Imm(3)                                           -> -
     v93  StoreLocal { off=-4, value=v77, kind=F32 }       -> -
-    v94  LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v95  Call { target_pc=495, args=[v94], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v94  LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v95  Call { target_pc=495, args=[v77], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v96  BinopI { op=and, lhs=v95, rhs_imm=4294967295 }   -> -
     v97  BinopI { op=and, lhs=v95, rhs_imm=4294967295 }   -> x1
     v98  BinopI { op=shru, lhs=v97, rhs_imm=23 }          -> x1
@@ -642,8 +642,8 @@ fn ent_pc=498 n_params=0 variadic=false locals=4
     v227 Imm(0)                                           -> -
     v228 Imm(0)                                           -> -
     v229 StoreLocal { off=-4, value=v226, kind=F32 }      -> -
-    v230 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v231 Call { target_pc=495, args=[v230], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v230 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v231 Call { target_pc=495, args=[v226], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v232 BinopI { op=and, lhs=v231, rhs_imm=4294967295 }  -> -
     v233 BinopI { op=and, lhs=v231, rhs_imm=4294967295 }  -> x1
     v234 BinopI { op=shru, lhs=v233, rhs_imm=23 }         -> x1
@@ -829,8 +829,8 @@ fn ent_pc=498 n_params=0 variadic=false locals=4
     v374 Imm(1)                                           -> -
     v375 Imm(1)                                           -> -
     v376 StoreLocal { off=-4, value=v373, kind=F32 }      -> -
-    v377 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v378 Call { target_pc=495, args=[v377], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v377 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v378 Call { target_pc=495, args=[v373], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v379 BinopI { op=and, lhs=v378, rhs_imm=4294967295 }  -> -
     v380 BinopI { op=and, lhs=v378, rhs_imm=4294967295 }  -> x1
     v381 BinopI { op=shru, lhs=v380, rhs_imm=23 }         -> x1
@@ -1018,8 +1018,8 @@ fn ent_pc=498 n_params=0 variadic=false locals=4
     v523 Imm(2)                                           -> -
     v524 Imm(2)                                           -> -
     v525 StoreLocal { off=-4, value=v522, kind=F32 }      -> -
-    v526 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v527 Call { target_pc=495, args=[v526], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v526 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v527 Call { target_pc=495, args=[v522], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v528 BinopI { op=and, lhs=v527, rhs_imm=4294967295 }  -> -
     v529 BinopI { op=and, lhs=v527, rhs_imm=4294967295 }  -> x1
     v530 BinopI { op=shru, lhs=v529, rhs_imm=23 }         -> x1
@@ -1207,8 +1207,8 @@ fn ent_pc=498 n_params=0 variadic=false locals=4
     v672 Imm(3)                                           -> -
     v673 Imm(3)                                           -> -
     v674 StoreLocal { off=-4, value=v671, kind=F32 }      -> -
-    v675 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v676 Call { target_pc=495, args=[v675], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v675 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v676 Call { target_pc=495, args=[v671], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v677 BinopI { op=and, lhs=v676, rhs_imm=4294967295 }  -> -
     v678 BinopI { op=and, lhs=v676, rhs_imm=4294967295 }  -> x1
     v679 BinopI { op=shru, lhs=v678, rhs_imm=23 }         -> x1
@@ -1396,8 +1396,8 @@ fn ent_pc=498 n_params=0 variadic=false locals=4
     v821 Imm(0)                                           -> -
     v822 Imm(0)                                           -> -
     v823 StoreLocal { off=-4, value=v820, kind=F32 }      -> -
-    v824 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v825 Call { target_pc=495, args=[v824], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v824 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v825 Call { target_pc=495, args=[v820], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v826 BinopI { op=and, lhs=v825, rhs_imm=4294967295 }  -> -
     v827 BinopI { op=and, lhs=v825, rhs_imm=4294967295 }  -> x1
     v828 BinopI { op=shru, lhs=v827, rhs_imm=23 }         -> x1
@@ -1581,8 +1581,8 @@ fn ent_pc=498 n_params=0 variadic=false locals=4
     v966 Imm(1)                                           -> -
     v967 Imm(1)                                           -> -
     v968 StoreLocal { off=-4, value=v965, kind=F32 }      -> -
-    v969 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v970 Call { target_pc=495, args=[v969], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v969 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v970 Call { target_pc=495, args=[v965], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v971 BinopI { op=and, lhs=v970, rhs_imm=4294967295 }  -> -
     v972 BinopI { op=and, lhs=v970, rhs_imm=4294967295 }  -> x1
     v973 BinopI { op=shru, lhs=v972, rhs_imm=23 }         -> x1
@@ -1764,8 +1764,8 @@ fn ent_pc=498 n_params=0 variadic=false locals=4
     v1109 Imm(2)                                           -> -
     v1110 Imm(2)                                           -> -
     v1111 StoreLocal { off=-4, value=v1108, kind=F32 }     -> -
-    v1112 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v1113 Call { target_pc=495, args=[v1112], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v1112 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v1113 Call { target_pc=495, args=[v1108], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v1114 BinopI { op=and, lhs=v1113, rhs_imm=4294967295 } -> -
     v1115 BinopI { op=and, lhs=v1113, rhs_imm=4294967295 } -> x1
     v1116 BinopI { op=shru, lhs=v1115, rhs_imm=23 }        -> x1
@@ -1949,8 +1949,8 @@ fn ent_pc=498 n_params=0 variadic=false locals=4
     v1254 Imm(3)                                           -> -
     v1255 Imm(3)                                           -> -
     v1256 StoreLocal { off=-4, value=v1253, kind=F32 }     -> -
-    v1257 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v1258 Call { target_pc=495, args=[v1257], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v1257 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v1258 Call { target_pc=495, args=[v1253], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v1259 BinopI { op=and, lhs=v1258, rhs_imm=4294967295 } -> -
     v1260 BinopI { op=and, lhs=v1258, rhs_imm=4294967295 } -> x1
     v1261 BinopI { op=shru, lhs=v1260, rhs_imm=23 }        -> x1
@@ -3475,8 +3475,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v655 Imm(3)                                           -> -
     v656 Imm(3)                                           -> -
     v657 StoreLocal { off=-2, value=v654, kind=F32 }      -> -
-    v658 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v659 Call { target_pc=495, args=[v658], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v658 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v659 Call { target_pc=495, args=[v654], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v660 BinopI { op=and, lhs=v659, rhs_imm=4294967295 }  -> -
     v661 BinopI { op=and, lhs=v659, rhs_imm=4294967295 }  -> x1
     v662 BinopI { op=shru, lhs=v661, rhs_imm=23 }         -> x1
@@ -3673,8 +3673,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v172 Imm(1)                                           -> -
     v173 Imm(1)                                           -> -
     v174 StoreLocal { off=-2, value=v171, kind=F32 }      -> -
-    v175 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v176 Call { target_pc=495, args=[v175], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v175 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v176 Call { target_pc=495, args=[v171], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v177 BinopI { op=and, lhs=v176, rhs_imm=4294967295 }  -> -
     v178 BinopI { op=and, lhs=v176, rhs_imm=4294967295 }  -> x1
     v179 BinopI { op=shru, lhs=v178, rhs_imm=23 }         -> x1
@@ -3731,8 +3731,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v853 Imm(1)                                           -> -
     v854 Imm(1)                                           -> -
     v855 StoreLocal { off=-2, value=v852, kind=F32 }      -> -
-    v856 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v857 Call { target_pc=495, args=[v856], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v856 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v857 Call { target_pc=495, args=[v852], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v858 BinopI { op=and, lhs=v857, rhs_imm=4294967295 }  -> -
     v859 BinopI { op=and, lhs=v857, rhs_imm=4294967295 }  -> x1
     v860 BinopI { op=shru, lhs=v859, rhs_imm=23 }         -> x1
@@ -3789,8 +3789,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v914 Imm(1)                                           -> -
     v915 Imm(1)                                           -> -
     v916 StoreLocal { off=-2, value=v913, kind=F32 }      -> -
-    v917 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v918 Call { target_pc=495, args=[v917], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v917 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v918 Call { target_pc=495, args=[v913], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v919 BinopI { op=and, lhs=v918, rhs_imm=4294967295 }  -> -
     v920 BinopI { op=and, lhs=v918, rhs_imm=4294967295 }  -> x1
     v921 BinopI { op=shru, lhs=v920, rhs_imm=23 }         -> x1
@@ -3847,8 +3847,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v975 Imm(1)                                           -> -
     v976 Imm(1)                                           -> -
     v977 StoreLocal { off=-2, value=v974, kind=F32 }      -> -
-    v978 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v979 Call { target_pc=495, args=[v978], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v978 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v979 Call { target_pc=495, args=[v974], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v980 BinopI { op=and, lhs=v979, rhs_imm=4294967295 }  -> -
     v981 BinopI { op=and, lhs=v979, rhs_imm=4294967295 }  -> x1
     v982 BinopI { op=shru, lhs=v981, rhs_imm=23 }         -> x1
@@ -3918,8 +3918,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v1049 Imm(2)                                           -> -
     v1050 Imm(2)                                           -> -
     v1051 StoreLocal { off=-2, value=v1048, kind=F32 }     -> -
-    v1052 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v1053 Call { target_pc=495, args=[v1052], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v1052 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v1053 Call { target_pc=495, args=[v1048], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v1054 BinopI { op=and, lhs=v1053, rhs_imm=4294967295 } -> -
     v1055 BinopI { op=and, lhs=v1053, rhs_imm=4294967295 } -> x1
     v1056 BinopI { op=shru, lhs=v1055, rhs_imm=23 }        -> x1
@@ -3976,8 +3976,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v1110 Imm(2)                                           -> -
     v1111 Imm(2)                                           -> -
     v1112 StoreLocal { off=-2, value=v1109, kind=F32 }     -> -
-    v1113 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v1114 Call { target_pc=495, args=[v1113], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v1113 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v1114 Call { target_pc=495, args=[v1109], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v1115 BinopI { op=and, lhs=v1114, rhs_imm=4294967295 } -> -
     v1116 BinopI { op=and, lhs=v1114, rhs_imm=4294967295 } -> x1
     v1117 BinopI { op=shru, lhs=v1116, rhs_imm=23 }        -> x1
@@ -4034,8 +4034,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v1171 Imm(2)                                           -> -
     v1172 Imm(2)                                           -> -
     v1173 StoreLocal { off=-2, value=v1170, kind=F32 }     -> -
-    v1174 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v1175 Call { target_pc=495, args=[v1174], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v1174 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v1175 Call { target_pc=495, args=[v1170], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v1176 BinopI { op=and, lhs=v1175, rhs_imm=4294967295 } -> -
     v1177 BinopI { op=and, lhs=v1175, rhs_imm=4294967295 } -> x1
     v1178 BinopI { op=shru, lhs=v1177, rhs_imm=23 }        -> x1
@@ -4092,8 +4092,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v1232 Imm(2)                                           -> -
     v1233 Imm(2)                                           -> -
     v1234 StoreLocal { off=-2, value=v1231, kind=F32 }     -> -
-    v1235 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v1236 Call { target_pc=495, args=[v1235], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v1235 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v1236 Call { target_pc=495, args=[v1231], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v1237 BinopI { op=and, lhs=v1236, rhs_imm=4294967295 } -> -
     v1238 BinopI { op=and, lhs=v1236, rhs_imm=4294967295 } -> x1
     v1239 BinopI { op=shru, lhs=v1238, rhs_imm=23 }        -> x1
@@ -4209,8 +4209,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v1352 Imm(1)                                           -> -
     v1353 Imm(1)                                           -> -
     v1354 StoreLocal { off=-2, value=v1351, kind=F32 }     -> -
-    v1355 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v1356 Call { target_pc=495, args=[v1355], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v1355 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v1356 Call { target_pc=495, args=[v1351], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v1357 BinopI { op=and, lhs=v1356, rhs_imm=4294967295 } -> -
     v1358 BinopI { op=and, lhs=v1356, rhs_imm=4294967295 } -> x1
     v1359 BinopI { op=shru, lhs=v1358, rhs_imm=23 }        -> x1
@@ -4294,8 +4294,8 @@ fn ent_pc=500 n_params=0 variadic=false locals=2
     v228 Imm(2)                                           -> -
     v229 Imm(2)                                           -> -
     v230 StoreLocal { off=-2, value=v227, kind=F32 }      -> -
-    v231 LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
-    v232 Call { target_pc=495, args=[v231], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v231 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
+    v232 Call { target_pc=495, args=[v227], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v233 BinopI { op=and, lhs=v232, rhs_imm=4294967295 }  -> -
     v234 BinopI { op=and, lhs=v232, rhs_imm=4294967295 }  -> x1
     v235 BinopI { op=shru, lhs=v234, rhs_imm=23 }         -> x1
@@ -4924,8 +4924,8 @@ fn ent_pc=501 n_params=0 variadic=false locals=4
     v56  Imm(3)                                           -> -
     v57  Imm(3)                                           -> -
     v58  StoreLocal { off=-4, value=v39, kind=F32 }       -> -
-    v59  LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v60  Call { target_pc=495, args=[v59], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v59  LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v60  Call { target_pc=495, args=[v39], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v61  BinopI { op=and, lhs=v60, rhs_imm=4294967295 }   -> -
     v62  BinopI { op=and, lhs=v60, rhs_imm=4294967295 }   -> x1
     v63  BinopI { op=shru, lhs=v62, rhs_imm=23 }          -> x1
@@ -5103,8 +5103,8 @@ fn ent_pc=501 n_params=0 variadic=false locals=4
     v206 Extend { value=v76, kind=I32 }                   -> -
     v207 Extend { value=v76, kind=I32 }                   -> -
     v208 StoreLocal { off=-4, value=v205, kind=F32 }      -> -
-    v209 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v210 Call { target_pc=495, args=[v209], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v209 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v210 Call { target_pc=495, args=[v205], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v211 BinopI { op=and, lhs=v210, rhs_imm=4294967295 }  -> -
     v212 BinopI { op=and, lhs=v210, rhs_imm=4294967295 }  -> x1
     v213 BinopI { op=shru, lhs=v212, rhs_imm=23 }         -> x1
@@ -5160,8 +5160,8 @@ fn ent_pc=501 n_params=0 variadic=false locals=4
     v777 Extend { value=v76, kind=I32 }                   -> -
     v778 Extend { value=v76, kind=I32 }                   -> -
     v779 StoreLocal { off=-4, value=v776, kind=F32 }      -> -
-    v780 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v781 Call { target_pc=495, args=[v780], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v780 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v781 Call { target_pc=495, args=[v776], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v782 BinopI { op=and, lhs=v781, rhs_imm=4294967295 }  -> -
     v783 BinopI { op=and, lhs=v781, rhs_imm=4294967295 }  -> x1
     v784 BinopI { op=shru, lhs=v783, rhs_imm=23 }         -> x1
@@ -5217,8 +5217,8 @@ fn ent_pc=501 n_params=0 variadic=false locals=4
     v836 Extend { value=v76, kind=I32 }                   -> -
     v837 Extend { value=v76, kind=I32 }                   -> -
     v838 StoreLocal { off=-4, value=v835, kind=F32 }      -> -
-    v839 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v840 Call { target_pc=495, args=[v839], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v839 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v840 Call { target_pc=495, args=[v835], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v841 BinopI { op=and, lhs=v840, rhs_imm=4294967295 }  -> -
     v842 BinopI { op=and, lhs=v840, rhs_imm=4294967295 }  -> x1
     v843 BinopI { op=shru, lhs=v842, rhs_imm=23 }         -> x1
@@ -5274,8 +5274,8 @@ fn ent_pc=501 n_params=0 variadic=false locals=4
     v895 Extend { value=v76, kind=I32 }                   -> -
     v896 Extend { value=v76, kind=I32 }                   -> -
     v897 StoreLocal { off=-4, value=v894, kind=F32 }      -> -
-    v898 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v899 Call { target_pc=495, args=[v898], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v898 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v899 Call { target_pc=495, args=[v894], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v900 BinopI { op=and, lhs=v899, rhs_imm=4294967295 }  -> -
     v901 BinopI { op=and, lhs=v899, rhs_imm=4294967295 }  -> x1
     v902 BinopI { op=shru, lhs=v901, rhs_imm=23 }         -> x1
@@ -5439,8 +5439,8 @@ fn ent_pc=501 n_params=0 variadic=false locals=4
     v1062 Extend { value=v76, kind=I32 }                   -> -
     v1063 Extend { value=v76, kind=I32 }                   -> -
     v1064 StoreLocal { off=-4, value=v1061, kind=F32 }     -> -
-    v1065 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v1066 Call { target_pc=495, args=[v1065], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v1065 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v1066 Call { target_pc=495, args=[v1061], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v1067 BinopI { op=and, lhs=v1066, rhs_imm=4294967295 } -> -
     v1068 BinopI { op=and, lhs=v1066, rhs_imm=4294967295 } -> x1
     v1069 BinopI { op=shru, lhs=v1068, rhs_imm=23 }        -> x1
@@ -5601,8 +5601,8 @@ fn ent_pc=501 n_params=0 variadic=false locals=4
     v343 Extend { value=v76, kind=I32 }                   -> -
     v344 Extend { value=v76, kind=I32 }                   -> -
     v345 StoreLocal { off=-4, value=v342, kind=F32 }      -> -
-    v346 LoadLocal { off=-4, kind=F32 }                   -> d0 [f32]
-    v347 Call { target_pc=495, args=[v346], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v346 LoadLocal { off=-4, kind=F32 }                   -> - [f32]
+    v347 Call { target_pc=495, args=[v342], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
     v348 BinopI { op=and, lhs=v347, rhs_imm=4294967295 }  -> -
     v349 BinopI { op=and, lhs=v347, rhs_imm=4294967295 }  -> x1
     v350 BinopI { op=shru, lhs=v349, rhs_imm=23 }         -> x1

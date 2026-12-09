@@ -1183,18 +1183,17 @@ Disassembly of section .text:
                	stp	x16, x17, [x3]
                	ldur	s0, [x29, #-0x8]
                	stur	s0, [x29, #-0x58]
-               	ldur	s0, [x29, #-0x60]
-               	ldur	s1, [x29, #-0x40]
-               	fcmp	s0, s1
+               	ldur	s1, [x29, #-0x60]
+               	ldur	s2, [x29, #-0x40]
+               	fcmp	s1, s2
                	cset	x4, eq
                	mov	x0, #0x0                // =0
                	neg	x4, x4
-               	ldur	s0, [x29, #-0x5c]
-               	ldur	s1, [x29, #-0x3c]
-               	fcmp	s0, s1
+               	ldur	s1, [x29, #-0x5c]
+               	ldur	s2, [x29, #-0x3c]
+               	fcmp	s1, s2
                	cset	x5, eq
                	neg	x5, x5
-               	ldur	s0, [x29, #-0x58]
                	ldur	s1, [x29, #-0x38]
                	fcmp	s0, s1
                	cset	x6, eq

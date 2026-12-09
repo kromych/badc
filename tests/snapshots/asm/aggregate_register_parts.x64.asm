@@ -671,7 +671,6 @@ Disassembly of section .text:
                	movss	(%r10), %xmm0
                	callq	<addr>
                	movss	%xmm0, 0x58(%rsp)
-               	movss	0x58(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>

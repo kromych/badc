@@ -94,11 +94,11 @@ fn ent_pc=3 n_params=2 variadic=false locals=1
     v1   ParamRef(1, kind=F32)                            -> d0 [f32]
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> - [f32]
-    v4   LocalAddr(-1)                                    -> x1
-    v5   StoreLocal { off=-1, value=v1, kind=F32 }        -> -
+    v4   LocalAddr(-1)                                    -> -
+    v5   Imm(0)                                           -> -
     v6   LoadLocal { off=2, kind=I64 }                    -> x0
     v7   LocalAddr(-1)                                    -> -
-    v8   Mcpy { dst=v6, src=v4, size=4, align=4 }         -> -
+    v8   Store { addr=v6, disp=0, value=v1, kind=F32 }    -> -
     v9   LifetimeEnd(-1)                                  -> -
     terminator Return(v6)
 ; --- SSA dump (ok=true) ent_pc=4 ---

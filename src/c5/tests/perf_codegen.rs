@@ -13054,6 +13054,40 @@ void call_void(void (*fn)(int), int x) {
     }
 }
 
+#[test]
+fn f32_store_forwards_to_subsequent_f32_load() {
+    const SRC: &str = "
+float bounce_f32(float *p, float x) {
+    float y = x + 1.0f;
+    *p = y;
+    return *p + y;
+}
+double bounce_f32_to_f64(float *p, float x) {
+    float y = x + 1.0f;
+    *p = y;
+    return (double)(*p) + (double)y;
+}
+";
+    // `movss xmm, [mem]` is F3 0F 10 (mod != 3); `cvtss2sd xmm, [mem]` is F3 0F 5A (mod != 3).
+    let is_f32_mem_load =
+        |i: &X64Insn| matches!(i.op, 0x0F10 | 0x0F5A) && i.modrm.is_some_and(|m| (m >> 6) != 3);
+    for name in ["bounce_f32", "bounce_f32_to_f64"] {
+        let insns = x64(SRC, name);
+        // Only the constant literal 1.0f (RIP-relative, mod=0 rm=5) may load from memory;
+        // no load through pointer `p` (non-RIP mod/rm).
+        let ptr_loads = insns
+            .iter()
+            .filter(|i| {
+                is_f32_mem_load(i) && !i.modrm.is_some_and(|m| (m >> 6) == 0 && (m & 7) == 5)
+            })
+            .count();
+        assert_eq!(
+            ptr_loads, 0,
+            "{name} should forward stored f32 without reloading *p: {insns:?}"
+        );
+    }
+}
+
 /// A `BTI c` entry admits `br` only through x16 or x17, the emitter's scratch
 /// pair: under BTI an indirect call in tail position stays a `blr`.
 #[test]

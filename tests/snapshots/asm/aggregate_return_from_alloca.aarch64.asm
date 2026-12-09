@@ -225,11 +225,9 @@ Disassembly of section .text:
                	scvtf	s0, x0
                	fadd	s1, s1, s0
                	str	s1, [x20]
-               	ldr	s1, [x20]
                	ldr	s2, [x20, #0x4]
                	fadd	s0, s2, s0
                	str	s0, [x20, #0x4]
-               	ldr	s0, [x20, #0x4]
                	fmov	d17, d1
                	fmov	d1, d0
                	fmov	d0, d17

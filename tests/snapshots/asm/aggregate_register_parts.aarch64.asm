@@ -644,17 +644,14 @@ Disassembly of section .text:
                	stur	s0, [x29, #-0x28]
                	stur	s1, [x29, #-0x24]
                	stur	s2, [x29, #-0x20]
-               	ldur	s0, [x29, #-0x28]
-               	fmov	s1, #2.00000000
-               	fcmp	s0, s1
+               	fmov	s3, #2.00000000
+               	fcmp	s0, s3
                	b.ne	<addr>
-               	ldur	s0, [x29, #-0x24]
-               	fmov	s1, #3.00000000
-               	fcmp	s0, s1
+               	fmov	s0, #3.00000000
+               	fcmp	s1, s0
                	b.ne	<addr>
-               	ldur	s0, [x29, #-0x20]
-               	fmov	s1, #1.00000000
-               	fcmp	s0, s1
+               	fmov	s0, #1.00000000
+               	fcmp	s2, s0
                	b.eq	<addr>
                	mov	x0, #0x8                // =8
                	add	sp, sp, #0xa0
@@ -664,7 +661,6 @@ Disassembly of section .text:
                	ldr	s0, [x7]
                	bl	<addr>
                	stur	s0, [x29, #-0x68]
-               	ldur	s0, [x29, #-0x68]
                	fmov	s1, #3.00000000
                	fcmp	s0, s1
                	b.eq	<addr>

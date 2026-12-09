@@ -3883,25 +3883,25 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v4919 LocalAddr(-806)                                  -> -
     v4920 LocalAddr(-807)                                  -> -
     v4921 Imm(0)                                           -> -
-    v4922 LoadLocal { off=-806, kind=F32 }                 -> d0 [f32]
-    v4923 LoadLocal { off=-807, kind=F32 }                 -> d1 [f32]
+    v4922 LoadLocal { off=-806, kind=F32 }                 -> d1 [f32]
+    v4923 LoadLocal { off=-807, kind=F32 }                 -> d2 [f32]
     v4924 Binop { op=feq, lhs=v4922, rhs=v4923 }           -> x6
     v4925 Imm(0)                                           -> x0
     v4926 Neg(v4924)                                       -> x6
     v4927 Imm(0)                                           -> -
     v4928 BinopI { op=add, lhs=v4907, rhs_imm=4 }          -> -
-    v4929 LoadLocal { off=-806, disp=4, kind=F32 }         -> d0 [f32]
+    v4929 LoadLocal { off=-806, disp=4, kind=F32 }         -> d1 [f32]
     v4930 BinopI { op=add, lhs=v4910, rhs_imm=4 }          -> -
-    v4931 LoadLocal { off=-807, disp=4, kind=F32 }         -> d1 [f32]
+    v4931 LoadLocal { off=-807, disp=4, kind=F32 }         -> d2 [f32]
     v4932 Binop { op=feq, lhs=v4929, rhs=v4931 }           -> x7
     v4933 Neg(v4932)                                       -> x7
     v4934 Imm(0)                                           -> -
     v4935 Imm(0)                                           -> -
     v4936 BinopI { op=add, lhs=v4907, rhs_imm=8 }          -> -
-    v4937 LoadLocal { off=-806, disp=8, kind=F32 }         -> d0 [f32]
+    v4937 LoadLocal { off=-806, disp=8, kind=F32 }         -> - [f32]
     v4938 BinopI { op=add, lhs=v4910, rhs_imm=8 }          -> -
     v4939 LoadLocal { off=-807, disp=8, kind=F32 }         -> d1 [f32]
-    v4940 Binop { op=feq, lhs=v4937, rhs=v4939 }           -> x8
+    v4940 Binop { op=feq, lhs=v4917, rhs=v4939 }           -> x8
     v4941 Neg(v4940)                                       -> x8
     v4942 Imm(0)                                           -> -
     v4943 Imm(0)                                           -> -

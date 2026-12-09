@@ -1786,9 +1786,9 @@ fn ent_pc=39 n_params=0 variadic=false locals=14
     v546 StoreLocal { off=-13, value=v541, kind=F32 }     -> -
     v547 LifetimeEnd(0)                                   -> -
     v548 LocalAddr(-13)                                   -> -
-    v549 LoadLocal { off=-13, kind=F32 }                  -> d0 [f32]
+    v549 LoadLocal { off=-13, kind=F32 }                  -> - [f32]
     v550 Imm(1077936128)                                  -> - [f32]
-    v551 Binop { op=fne, lhs=v549, rhs=v550 }             -> x0
+    v551 Binop { op=fne, lhs=v541, rhs=v550 }             -> x0
     terminator Bz { cond=v551, target=b30, fall=b29 }
   block 29  start_pc=0
     v552 Imm(9)                                           -> x0

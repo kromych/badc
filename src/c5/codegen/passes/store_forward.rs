@@ -105,6 +105,10 @@ fn store_origin(func: &FunctionSsa, kind: StoreKind, value: ValueId) -> Option<O
         StoreKind::I64 | StoreKind::I32 | StoreKind::I16 | StoreKind::I8 if !fp => {
             return Some(None);
         }
+        // A native single-precision FP register reads back the same 32 bits.
+        StoreKind::F32 if fp && single && !matches!(inst, Inst::Imm(_)) => {
+            return Some(Some(LoadKind::F32));
+        }
         StoreKind::V128 => LoadKind::V128,
         StoreKind::V256 => LoadKind::V256,
         StoreKind::V512 => LoadKind::V512,
@@ -442,6 +446,31 @@ fn reuse(origin: Option<LoadKind>, kind: LoadKind) -> Option<Reuse> {
     }
 }
 
+/// [`reuse`] accounting for single-precision representation (`f32_values`):
+/// native `f32` loads forward directly from native `f32` sources, and widening
+/// `f32` loads convert via `F32ToF64` from native `f32` sources.
+fn reuse_for(
+    func: &FunctionSsa,
+    origin: Option<LoadKind>,
+    value: ValueId,
+    kind: LoadKind,
+    load_idx: usize,
+) -> Option<Reuse> {
+    if kind == LoadKind::F32 || origin == Some(LoadKind::F32) {
+        if origin != Some(LoadKind::F32) || kind != LoadKind::F32 {
+            return None;
+        }
+        let src_f32 = func.is_f32(value);
+        let dst_f32 = func.is_f32(load_idx as ValueId);
+        return match (src_f32, dst_f32) {
+            (true, true) | (false, false) => Some(Reuse::Direct),
+            (true, false) => Some(Reuse::Bits(FpCastKind::F32ToF64)),
+            (false, true) => None,
+        };
+    }
+    reuse(origin, kind)
+}
+
 /// Slots whose store -> load pairs may forward: reachable only through
 /// `LoadLocal` / `StoreLocal` (`mem2reg::address_free_slots`: no `LocalAddr`,
 /// no volatile access, no alloca slot), so every write but the prologue's,
@@ -496,6 +525,7 @@ fn overlaps(a: i32, aw: u8, b: i32, bw: u8) -> bool {
 /// Apply [`reuse`] to load `i`; true when it recorded a redirect. With
 /// `fits` the value already holds what the load's extension produces.
 fn take(
+    func: &FunctionSsa,
     redirect: &mut [Option<ValueId>],
     rewrites: &mut Vec<(usize, Inst)>,
     i: usize,
@@ -503,7 +533,7 @@ fn take(
     origin: Option<LoadKind>,
     (kind, fits): (LoadKind, bool),
 ) -> bool {
-    match reuse(origin, kind) {
+    match reuse_for(func, origin, value, kind, i) {
         Some(Reuse::Direct) => {
             redirect[i] = Some(value);
             true
@@ -747,7 +777,15 @@ fn run_one_with(func: &mut FunctionSsa, objects: &[(i64, i64)], summaries: &Call
                     let hit = hit.filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
                     if let Some(e) = hit {
                         let k = fits(func, b, e.value, e.load_kind, kind);
-                        any |= take(&mut redirect, &mut rewrites, i, e.value, e.load_kind, k);
+                        any |= take(
+                            func,
+                            &mut redirect,
+                            &mut rewrites,
+                            i,
+                            e.value,
+                            e.load_kind,
+                            k,
+                        );
                     }
                     // Record this load so a later identical one forwards:
                     // one that did not forward stands in for an entry too
@@ -1111,7 +1149,7 @@ where
         .rev()
         .find(|e| {
             same(e)
-                && reuse(e.load_kind, kind).is_some()
+                && reuse_for(func, e.load_kind, e.value, kind, i).is_some()
                 && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
         })
         .copied();
@@ -1146,7 +1184,7 @@ where
         .flatten();
     if let Some(e) = hit {
         let k = fits(func, b, e.value, e.load_kind, kind);
-        let direct = take(redirect, rewrites, i, e.value, e.load_kind, k);
+        let direct = take(func, redirect, rewrites, i, e.value, e.load_kind, k);
         // A load rewritten to an extension or a cast serves the next load of its kind.
         if !direct {
             slot_table.push(SlotEntry {
@@ -1221,7 +1259,7 @@ where
     let mut direct = false;
     if let Some(e) = hit {
         let k = fits(func, b, e.value, e.load_kind, kind);
-        direct = take(redirect, rewrites, i, e.value, e.load_kind, k);
+        direct = take(func, redirect, rewrites, i, e.value, e.load_kind, k);
     }
     if redirect[i].is_none() {
         seg_table.retain(|e| !same(e));
@@ -1264,7 +1302,7 @@ where
     let mut direct = false;
     if let Some(e) = hit {
         let k = fits(func, b, e.value, e.load_kind, kind);
-        direct = take(redirect, rewrites, i, e.value, e.load_kind, k);
+        direct = take(func, redirect, rewrites, i, e.value, e.load_kind, k);
     }
     if redirect[i].is_none() {
         indexed.retain(|e| !same(e));

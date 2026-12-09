@@ -76,16 +76,16 @@ fn ent_pc=0 n_params=0 variadic=false locals=3
     v70  FpCast { kind=F32ToF64, value=v68 }              -> d0
     v71  Binop { op=fadd, lhs=v70, rhs=v69 }              -> d0
     v72  FpCast { kind=F64ToF32, value=v71 }              -> d0 [f32]
-    v73  StoreLocal { off=-1, value=v72, kind=F32 }       -> -
+    v73  Imm(0)                                           -> -
     v74  Imm(0)                                           -> -
-    v75  LoadLocal { off=-1, kind=F32 }                   -> d0 [f32]
-    v76  FpCast { kind=F32ToF64, value=v75 }              -> d0
+    v75  LoadLocal { off=-1, kind=F32 }                   -> - [f32]
+    v76  FpCast { kind=F32ToF64, value=v72 }              -> d0
     v77  Binop { op=fadd, lhs=v76, rhs=v69 }              -> d0
     v78  FpCast { kind=F64ToF32, value=v77 }              -> d0 [f32]
     v79  StoreLocal { off=-1, value=v78, kind=F32 }       -> -
-    v80  LoadLocal { off=-1, kind=F32 }                   -> d0 [f32]
+    v80  LoadLocal { off=-1, kind=F32 }                   -> - [f32]
     v81  Imm(1077936128)                                  -> - [f32]
-    v82  Binop { op=fne, lhs=v80, rhs=v81 }               -> x0
+    v82  Binop { op=fne, lhs=v78, rhs=v81 }               -> x0
     terminator Bz { cond=v82, target=b2, fall=b1 }
   block 1  start_pc=0
     v107 Imm(5)                                           -> x0
@@ -102,8 +102,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=3
     v116 Imm(4607182418800017408)                         -> -
     v117 FpCast { kind=F32ToF64, value=v115 }             -> d0
     v118 Binop { op=fadd, lhs=v117, rhs=v69 }             -> d0
-    v119 FpCast { kind=F64ToF32, value=v118 }             -> d0 [f32]
-    v120 StoreLocal { off=-2, value=v119, kind=F32 }      -> -
+    v119 FpCast { kind=F64ToF32, value=v118 }             -> d1 [f32]
+    v120 Imm(0)                                           -> -
     v121 LocalAddr(-2)                                    -> -
     v122 BinopI { op=add, lhs=v111, rhs_imm=8 }           -> -
     v123 LoadLocal { off=-2, disp=8, kind=F64 }           -> d0
@@ -111,9 +111,9 @@ fn ent_pc=0 n_params=0 variadic=false locals=3
     v125 Binop { op=fadd, lhs=v123, rhs=v124 }            -> d0
     v126 StoreLocal { off=-2, disp=8, value=v125, kind=F64 } -> -
     v127 LocalAddr(-2)                                    -> -
-    v128 LoadLocal { off=-2, kind=F32 }                   -> d1 [f32]
+    v128 LoadLocal { off=-2, kind=F32 }                   -> - [f32]
     v129 Imm(1075838976)                                  -> - [f32]
-    v130 Binop { op=fne, lhs=v128, rhs=v129 }             -> x0
+    v130 Binop { op=fne, lhs=v119, rhs=v129 }             -> x0
     v131 Imm(0)                                           -> -
     terminator Bnz { cond=v130, target=b4, fall=b3 }
   block 3  start_pc=0
@@ -160,14 +160,14 @@ fn ent_pc=0 n_params=0 variadic=false locals=3
     v164 BinopI { op=add, lhs=v159, rhs_imm=8 }           -> -
     v165 Load { addr=v160, disp=8, kind=F64 pc_rel }      -> d0
     v166 Imm(4607182418800017408)                         -> -
-    v167 Binop { op=fadd, lhs=v165, rhs=v69 }             -> d0
-    v168 StoreLocal { off=-3, disp=8, value=v167, kind=F64 } -> -
+    v167 Binop { op=fadd, lhs=v165, rhs=v69 }             -> d1
+    v168 Imm(0)                                           -> -
     v169 LocalAddr(-3)                                    -> -
     v170 Imm(16)                                          -> -
     v171 BinopI { op=add, lhs=v159, rhs_imm=16 }          -> -
-    v172 LoadLocal { off=-3, disp=16, kind=F64 }          -> d1
+    v172 LoadLocal { off=-3, disp=16, kind=F64 }          -> d0
     v173 Imm(-4616189618054758400)                        -> -
-    v174 Binop { op=fadd, lhs=v172, rhs=v124 }            -> d1
+    v174 Binop { op=fadd, lhs=v172, rhs=v124 }            -> d0
     v175 StoreLocal { off=-3, disp=16, value=v174, kind=F64 } -> -
     v176 LocalAddr(-3)                                    -> -
     v177 BinopI { op=add, lhs=v159, rhs_imm=8 }           -> -

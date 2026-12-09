@@ -68,7 +68,6 @@ Disassembly of section .text:
                	movq	%rcx, %r15
                	movq	%rdx, %r14
                	movq	%rsi, %rbp
-               	movq	%rbx, %rdi
                	callq	<addr>
                	leaq	(%rbx,%rbp), %r11
                	leaq	(%r11,%r14), %rcx

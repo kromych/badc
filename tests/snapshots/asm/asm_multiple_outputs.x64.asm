@@ -105,7 +105,6 @@ Disassembly of section .text:
                	movq	%rcx, %r15
                	movq	%rdx, %r14
                	movq	%rsi, %rbp
-               	movq	%rbx, %rdi
                	callq	<addr>
                	movq	%rax, %r12
                	movq	%rbp, %rdi

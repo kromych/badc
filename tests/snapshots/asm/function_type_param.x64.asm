@@ -31,7 +31,6 @@ Disassembly of section .text:
                	pushq	%rbx
                	movq	%rdi, %rbx
                	movq	%rdx, %rbp
-               	movq	%rbx, %rdi
                	callq	*%rsi
                	leal	(%rbx,%rax), %r14d
                	movq	%rbx, %rdi

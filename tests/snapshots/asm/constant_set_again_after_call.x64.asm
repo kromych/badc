@@ -61,7 +61,6 @@ Disassembly of section .text:
                	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%rbx, %rdi
                	callq	<addr>
                	movq	%rax, %rbp
                	movl	$0x5, %edi

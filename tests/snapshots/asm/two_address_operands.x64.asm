@@ -39,7 +39,6 @@ Disassembly of section .text:
 <rsub_call>:
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%rbx, %rdi
                	callq	*%rsi
                	negq	%rax
                	addq	%rbx, %rax

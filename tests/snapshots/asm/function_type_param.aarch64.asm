@@ -20,7 +20,6 @@ Disassembly of section .text:
                	add	x29, sp, #0x20
                	mov	x20, x0
                	mov	x21, x2
-               	mov	x0, x20
                	blr	x1
                	add	x22, x20, x0
                	mov	x0, x20

@@ -405,7 +405,16 @@ pub(crate) fn emit_mov_rr(code: &mut CodeBuf, dst: Reg, src: Reg) {
     if dst == src {
         return;
     }
+    if dst != Reg::RSP && src != Reg::RSP && code.has_reg_copy(dst.0, src.0) {
+        return;
+    }
+    let before = code.len();
     emit_rr(code, Mnem::Mov, 8, dst, src);
+    if dst != Reg::RSP && src != Reg::RSP {
+        code.record_reg_copy(before, dst.0, src.0);
+    } else {
+        code.clear_reg_copies();
+    }
 }
 
 /// `mov r32, r32`: the 32-bit write zero-extends, so this is

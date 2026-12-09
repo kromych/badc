@@ -272,7 +272,7 @@ impl Marshal<'_> {
                 let len = size / 16 * 16;
                 super::encode::emit_ri(code, Mnem::Add, 8, base, len as i32);
                 super::encode::emit_mov_r_imm64(code, t, -i64::from(len));
-                let top = code.len();
+                let top = code.loop_head();
                 super::encode::emit_movups_sib(code, false, Reg(xmm), (base, t, 1, 0));
                 let dst = (Reg::RSP, t, 1, (off + len) as i32);
                 super::encode::emit_movups_sib(code, true, Reg(xmm), dst);

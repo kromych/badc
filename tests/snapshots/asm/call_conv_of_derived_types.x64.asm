@@ -206,8 +206,6 @@ Disassembly of section .text:
                	subq	$0x20, %rsp
                	movq	%rdi, %rbx
                	movq	%rsi, %rbp
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
                	callq	*<rip> # <addr>
                	imulq	$0x64, %rax, %r14
                	movq	%rbx, %rcx

@@ -3956,11 +3956,21 @@ pub(crate) fn load_imm64(code: &mut CodeBuf, rd: Reg, value: u64) {
     }
 }
 
+fn is_branch_word(word: u32) -> bool {
+    (word & 0x7C00_0000) == 0x1400_0000
+        || (word & 0xFE00_0000) == 0x5400_0000
+        || (word & 0x7C00_0000) == 0x3400_0000
+        || (word & 0xFE00_0000) == 0xD600_0000
+}
+
 /// Append an instruction to a code buffer in little-endian byte order,
 /// with its text. Every encoder in this module funnels through here so
 /// the byte order can't get accidentally inverted.
 #[inline(always)]
 pub(crate) fn emit(code: &mut CodeBuf, insn: Insn) {
+    if is_branch_word(insn.word) {
+        code.note_branch();
+    }
     let at = code.len();
     code.extend_from_slice(&insn.word.to_le_bytes());
     #[cfg(feature = "listing")]
@@ -3983,6 +3993,9 @@ pub(crate) fn emit_table(
     ops: &[super::table::Opnd],
 ) -> Result<(), alloc::string::String> {
     let word = super::table::encode(mnemonic, ops)?;
+    if is_branch_word(word) {
+        code.note_branch();
+    }
     let at = code.len();
     code.extend_from_slice(&word.to_le_bytes());
     #[cfg(feature = "listing")]
@@ -4029,7 +4042,16 @@ pub(crate) fn emit_mov_reg(code: &mut CodeBuf, rd: Reg, rn: Reg) {
     if rd == rn {
         return;
     }
+    if rd.0 < 31 && rn.0 < 31 && code.has_reg_copy(rd.0, rn.0) {
+        return;
+    }
+    let before = code.len();
     emit(code, enc_mov_reg(rd, rn));
+    if rd.0 < 31 && rn.0 < 31 {
+        code.record_reg_copy(before, rd.0, rn.0);
+    } else {
+        code.clear_reg_copies();
+    }
 }
 
 // ---- Branch fixups. Bytecode branches target absolute ent_pcs;

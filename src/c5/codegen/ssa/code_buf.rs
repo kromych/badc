@@ -55,12 +55,15 @@ impl SpillStore {
     }
 }
 
-/// Snapshot of the trailing consecutive spill stores in a [`CodeBuf`].
+/// Snapshot of the trailing consecutive spill stores and register copies in a [`CodeBuf`].
 #[derive(Clone, Copy)]
 pub(crate) struct StoredSnapshot {
     entries: [SpillStore; 8],
     len: u8,
     at: usize,
+    copies: [(u8, u8); 8],
+    copies_len: u8,
+    copies_at: usize,
 }
 
 impl Default for StoredSnapshot {
@@ -69,6 +72,9 @@ impl Default for StoredSnapshot {
             entries: [SpillStore::EMPTY; 8],
             len: 0,
             at: 0,
+            copies: [(0, 0); 8],
+            copies_len: 0,
+            copies_at: 0,
         }
     }
 }
@@ -100,6 +106,10 @@ pub(crate) struct CodeBuf {
     stored: [SpillStore; 8],
     stored_len: u8,
     stored_at: usize,
+    /// Trailing consecutive GPR-to-GPR copies `(dst, src)` still live at `copies_at`.
+    copies: [(u8, u8); 8],
+    copies_len: u8,
+    copies_at: usize,
     /// A branch was emitted since the current instruction began.
     branched: bool,
     /// Where the current instruction's bytes begin.
@@ -140,6 +150,9 @@ impl Default for CodeBuf {
             stored: [SpillStore::EMPTY; 8],
             stored_len: 0,
             stored_at: 0,
+            copies: [(0, 0); 8],
+            copies_len: 0,
+            copies_at: 0,
             branched: false,
             inst_start: 0,
             kept: 0,
@@ -236,6 +249,7 @@ impl CodeBuf {
 
     /// Append `other`'s bytes and their text.
     pub(crate) fn append(&mut self, other: CodeBuf) {
+        self.copies_len = 0;
         #[cfg(feature = "listing")]
         if let (Some(l), Some(o)) = (self.listing.as_deref_mut(), other.listing) {
             l.append(*o, self.bytes.len());
@@ -359,6 +373,14 @@ impl CodeBuf {
     /// A block begins here, which a branch may enter.
     pub(crate) fn begin_block(&mut self) {
         self.stored_len = 0;
+        self.copies_len = 0;
+    }
+
+    /// The offset a later branch of the current lowering jumps back to: like
+    /// a block start, it ends the tracked spill stores and register copies.
+    pub(crate) fn loop_head(&mut self) -> usize {
+        self.begin_block();
+        self.bytes.len()
     }
 
     pub(crate) fn snapshot_stored(&self) -> StoredSnapshot {
@@ -366,6 +388,9 @@ impl CodeBuf {
             entries: self.stored,
             len: self.stored_len,
             at: self.stored_at,
+            copies: self.copies,
+            copies_len: self.copies_len,
+            copies_at: self.copies_at,
         }
     }
 
@@ -373,10 +398,54 @@ impl CodeBuf {
         self.stored = snap.entries;
         self.stored_len = snap.len;
         self.stored_at = snap.at;
+        self.copies = snap.copies;
+        self.copies_len = snap.copies_len;
+        self.copies_at = snap.copies_at;
+    }
+
+    /// True when the immediately preceding consecutive GPR-to-GPR copies leave
+    /// `dst` and `src` holding the same 64-bit value.
+    pub(crate) fn has_reg_copy(&self, dst: u8, src: u8) -> bool {
+        if self.branched || self.bytes.len() != self.copies_at || self.copies_len == 0 {
+            return false;
+        }
+        self.copies[..self.copies_len as usize]
+            .iter()
+            .any(|&(a, b)| (a == dst && b == src) || (a == src && b == dst))
+    }
+
+    /// Record a 64-bit GPR-to-GPR move `dst <- src` that started at `before_len`.
+    pub(crate) fn record_reg_copy(&mut self, before_len: usize, dst: u8, src: u8) {
+        if self.branched {
+            self.copies_len = 0;
+            return;
+        }
+        if before_len != self.copies_at {
+            self.copies_len = 0;
+        }
+        let mut write = 0usize;
+        for i in 0..self.copies_len as usize {
+            let pair = self.copies[i];
+            if pair.0 != dst && pair.1 != dst {
+                self.copies[write] = pair;
+                write += 1;
+            }
+        }
+        self.copies_len = write as u8;
+        if (self.copies_len as usize) < self.copies.len() {
+            self.copies[self.copies_len as usize] = (dst, src);
+            self.copies_len += 1;
+        }
+        self.copies_at = self.bytes.len();
+    }
+
+    pub(crate) fn clear_reg_copies(&mut self) {
+        self.copies_len = 0;
     }
 
     pub(crate) fn note_branch(&mut self) {
         self.branched = true;
+        self.copies_len = 0;
     }
 
     /// A lowering keeps a register in keep slot `k`.
@@ -607,6 +676,7 @@ impl CodeBuf {
     /// Drop the bytes from `len` on, and the text of each instruction in them.
     pub(crate) fn truncate(&mut self, len: usize) {
         self.stored_len = 0;
+        self.copies_len = 0;
         self.bytes.truncate(len);
         #[cfg(feature = "listing")]
         if let Some(l) = self.listing.as_deref_mut() {
@@ -617,6 +687,7 @@ impl CodeBuf {
     /// The bytes from `at` on, which leave the buffer with their text.
     pub(crate) fn split_off(&mut self, at: usize) -> Vec<u8> {
         self.stored_len = 0;
+        self.copies_len = 0;
         #[cfg(feature = "listing")]
         if let Some(l) = self.listing.as_deref_mut() {
             l.truncate(at);
@@ -716,5 +787,43 @@ mod tests {
         code.push(0x90);
         assert_eq!(code.holding(4, 0x40, SpillWidth::Int), None);
         assert_eq!(code.holding(4, 0x48, SpillWidth::Int), None);
+    }
+
+    #[test]
+    fn reg_copies_hold_across_consecutive_moves_until_broken() {
+        let mut code = CodeBuf::default();
+        let s1 = code.len();
+        code.extend_from_slice(&[0x48, 0x89, 0xC1]);
+        code.record_reg_copy(s1, 1, 0);
+        assert!(code.has_reg_copy(0, 1));
+        assert!(code.has_reg_copy(1, 0));
+        let s2 = code.len();
+        code.extend_from_slice(&[0x48, 0x89, 0xCA]);
+        code.record_reg_copy(s2, 2, 1);
+        assert!(code.has_reg_copy(0, 1));
+        assert!(code.has_reg_copy(1, 2));
+        let s3 = code.len();
+        code.extend_from_slice(&[0x48, 0x89, 0xD1]);
+        code.record_reg_copy(s3, 1, 2);
+        assert!(!code.has_reg_copy(0, 1));
+        assert!(code.has_reg_copy(1, 2));
+        code.begin_block();
+        assert!(!code.has_reg_copy(1, 2));
+        code.begin_instruction();
+        code.note_branch();
+        let s4 = code.len();
+        code.extend_from_slice(&[0x48, 0x89, 0xC1]);
+        code.record_reg_copy(s4, 1, 0);
+        assert!(!code.has_reg_copy(0, 1));
+    }
+
+    #[test]
+    fn a_loop_head_ends_the_copy_run() {
+        let mut code = CodeBuf::default();
+        let s = code.len();
+        code.extend_from_slice(&[0x48, 0x89, 0xC1]);
+        code.record_reg_copy(s, 1, 0);
+        assert_eq!(code.loop_head(), 3);
+        assert!(!code.has_reg_copy(0, 1));
     }
 }

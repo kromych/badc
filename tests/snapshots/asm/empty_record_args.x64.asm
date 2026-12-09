@@ -104,7 +104,6 @@ Disassembly of section .text:
                	movl	(%rax), %eax
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
-               	movq	%r11, %rcx
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
                	movl	(%r11), %r10d
@@ -119,7 +118,6 @@ Disassembly of section .text:
                	movl	(%rcx), %ecx
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
-               	movq	%r11, %rdx
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
                	movl	0x4(%r11), %r10d

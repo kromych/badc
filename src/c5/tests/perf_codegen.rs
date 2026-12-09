@@ -14081,3 +14081,53 @@ fn a64_asm_clobbering_x30_saves_lr() {
         "clobber should save x30 in its prologue: {ws:08x?}"
     );
 }
+
+#[test]
+fn adjacent_gpr_round_trip_copies_elided() {
+    let x64_mov_rr = |i: &X64Insn| -> Option<(u8, u8)> {
+        if i.op != 0x89 || !i.rex_w() || !i.reg_form() {
+            return None;
+        }
+        let m = i.modrm?;
+        let src = ((i.rex & 4) << 1) | ((m >> 3) & 7);
+        let dst = ((i.rex & 1) << 3) | (m & 7);
+        Some((dst, src))
+    };
+    let a64_mov_rr = |w: u32| -> Option<(u8, u8)> {
+        if (w & 0xFFE0_FFE0) != 0xAA00_03E0 {
+            return None;
+        }
+        Some(((w & 31) as u8, ((w >> 16) & 31) as u8))
+    };
+    let mut m = Misses::default();
+    for (fixture, funcs) in [
+        ("divide_operands.c", &["chain", "reread", "six"][..]),
+        ("constant_set_again_after_call.c", &["main"][..]),
+        ("two_address_operands.c", &["main"][..]),
+    ] {
+        let src = super::load_fixture(fixture);
+        for &name in funcs {
+            let insns = x64(&src, name);
+            let rt_x64 = insns.windows(2).any(|w| {
+                matches!(
+                    (x64_mov_rr(&w[0]), x64_mov_rr(&w[1])),
+                    (Some((d1, s1)), Some((d2, s2))) if d1 == s2 && s1 == d2
+                )
+            });
+            m.expect(!rt_x64, || {
+                format!("{fixture}::{name} on x86-64 kept adjacent round-trip mov: {insns:x?}")
+            });
+            let ws = a64(&src, name);
+            let rt_a64 = ws.windows(2).any(|w| {
+                matches!(
+                    (a64_mov_rr(w[0]), a64_mov_rr(w[1])),
+                    (Some((d1, s1)), Some((d2, s2))) if d1 == s2 && s1 == d2
+                )
+            });
+            m.expect(!rt_a64, || {
+                format!("{fixture}::{name} on aarch64 kept adjacent round-trip mov: {ws:08x?}")
+            });
+        }
+    }
+    m.finish();
+}

@@ -40,7 +40,6 @@ Disassembly of section .text:
                	xorl	%edx, %edx
                	divq	%r9
                	movq	%rax, %r11
-               	movq	%r11, %rax
                	imulq	%r9, %rax
                	movq	%rcx, %rdx
                	subq	%rax, %rdx
@@ -316,7 +315,6 @@ Disassembly of section .text:
                	xorl	%edx, %edx
                	divq	%r9
                	movq	%rax, %rdi
-               	movq	%rdi, %rax
                	imulq	%r9, %rax
                	movq	%rsi, %rdx
                	subq	%rax, %rdx
@@ -364,7 +362,6 @@ Disassembly of section .text:
                	xorl	%edx, %edx
                	divq	%r9
                	movq	%rax, %rdi
-               	movq	%rdi, %rax
                	imulq	%r9, %rax
                	subq	%rax, %rsi
                	movq	%rsi, %rdx

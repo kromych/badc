@@ -142,8 +142,6 @@ Disassembly of section .text:
                	subq	$0x20, %rsp
                	movq	%rdi, %rbx
                	movq	%rsi, %rbp
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
                	callq	<addr>
                	imulq	$0x2710, %rax, %r14     # imm = 0x2710
                	movq	%rbx, %rcx
@@ -206,8 +204,6 @@ Disassembly of section .text:
                	subq	$0x20, %rsp
                	movq	%rdi, %rbx
                	movq	%rsi, %rbp
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
                	callq	<addr>
                	movq	%rax, %r14
                	movq	%rbx, %rcx
@@ -256,8 +252,6 @@ Disassembly of section .text:
                	subq	$0x20, %rsp
                	movq	%rdi, %rbx
                	movq	%rsi, %rbp
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
                	callq	<addr>
                	movq	%rax, %r14
                	movq	%rbx, %rdi

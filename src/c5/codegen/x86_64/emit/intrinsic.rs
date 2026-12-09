@@ -1222,7 +1222,7 @@ fn emit_alloca(
         super::encode::emit_rr(c, Mnem::Test, 8, size_reg, size_reg);
         super::encode::emit_jcc_rel32(c, Cc::E, 0);
     });
-    let loop_start = code.len();
+    let loop_start = code.loop_head();
     emit_sub_rsp(code, STACK_PROBE_PAGE);
     emit_stack_probe(code);
     let back = jump_group(code, |c| {
@@ -1414,7 +1414,7 @@ pub(super) fn emit_mzero(
             emit_rr(code, Mnem::Add, 8, end, cursor);
         }
     }
-    let top = code.len();
+    let top = code.loop_head();
     if xmm.is_none() && step == 16 {
         store(code, 8, cursor, 0);
         store(code, 8, cursor, 8);
@@ -1585,7 +1585,7 @@ pub(super) fn emit_mcpy(
                 emit_rr(code, Mnem::Add, 8, e, s);
             }
         }
-        let top = code.len();
+        let top = code.loop_head();
         access(code, step, temp, s, d, 0);
         emit_ri(code, Mnem::Add, 8, s, step as i32);
         emit_ri(code, Mnem::Add, 8, d, step as i32);
@@ -1869,7 +1869,7 @@ pub(super) fn emit_atomic_rmw(
         return fail("AtomicRmw: no register for the retry");
     };
     emit_mov_r_mem_width(code, Reg::RAX, a, width);
-    let retry = code.len();
+    let retry = code.loop_head();
     emit_mov_rr(code, t, Reg::RAX);
     emit_rr(code, mnem, 8, t, x);
     emit_lock_cmpxchg_mem_r(code, a, 0, t, width);

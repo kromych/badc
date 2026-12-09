@@ -669,6 +669,7 @@ impl FnEmit<'_, '_> {
             self.out.cx.prologue_native,
             self.out.cx.code.len(),
         );
+        self.out.cx.code.clear_reg_copies();
         self.place_entry_params()?;
         self.entry_stored = self.out.cx.code.snapshot_stored();
         let body = self.emit_body()?;
@@ -1963,7 +1964,7 @@ pub(super) fn emit_stack_alloc(code: &mut CodeBuf, bytes: u32, scratch: Option<R
     match scratch {
         Some(counter) if steps > STACK_PROBE_UNROLL_MAX => {
             super::encode::emit_mov_r_imm64(code, counter, steps as i64);
-            let loop_start = code.len();
+            let loop_start = code.loop_head();
             emit_sub_rsp(code, STACK_PROBE_PAGE);
             emit_stack_probe(code);
             let back = jump_group(code, |c| {
@@ -2371,7 +2372,7 @@ fn emit_probes_below_rsp(code: &mut CodeBuf, bytes: u32) {
         }
     } else {
         super::encode::emit_mov_r_imm64(code, Reg::R11, -i64::from(page));
-        let top = code.len();
+        let top = code.loop_head();
         super::encode::emit_mi_sib(code, Mnem::Mov, 8, (Reg::RSP, Reg::R11, 1, 0), 0);
         super::encode::emit_ri(code, Mnem::Sub, 8, Reg::R11, page);
         let back = jump_group(code, |c| {
@@ -2753,6 +2754,7 @@ fn emit_epilogue_ret(
     extern_sites: &mut Vec<super::UserExternCallSite>,
     ex: &mut Vec<(usize, super::X64ExitStep)>,
 ) {
+    code.clear_reg_copies();
     clear_upper(code, frame, wide_result(func, abi));
     pad_epilogue(code, (func, frame, alloc, abi), ret_len(abi), Ends::Call);
     emit_frame_teardown(code, func, frame, alloc, abi, ex);

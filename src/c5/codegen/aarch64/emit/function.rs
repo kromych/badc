@@ -801,6 +801,7 @@ impl FunctionEmitter<'_, '_> {
             self.cx.prologue_native,
             self.cx.code.len(),
         );
+        self.cx.code.clear_reg_copies();
         // A frameless function's record states no prologue; otherwise one
         // step describes each instruction up to where the frame is set.
         match described {
@@ -1768,7 +1769,7 @@ pub(super) fn emit_stack_alloc(code: &mut CodeBuf, bytes: u32, scratch: Option<R
     match scratch {
         Some(counter) if steps > STACK_PROBE_UNROLL_MAX => {
             super::encode::load_imm64(code, counter, steps as u64);
-            let loop_start = code.len();
+            let loop_start = code.loop_head();
             emit(code, page_step);
             emit_stack_probe(code);
             emit(code, super::encode::enc_subs_imm(counter, counter, 1));
@@ -2569,6 +2570,7 @@ pub(super) fn emit_frame_exit(
     mut uw: Option<&mut Vec<super::A64Step>>,
 ) -> usize {
     use super::A64Step as S;
+    code.clear_reg_copies();
     let signs = signs_return_address(func, frame, alloc, abi);
     // A full leaf saved nothing, and moved no sp its signing read.
     if is_full_leaf(frame, alloc) {

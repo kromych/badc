@@ -252,12 +252,18 @@ Disassembly of section .text:
                	subq	$0x2a, %rax
                	cmpq	$0x10, %rax
                	jae	<addr>
-               	leaq	<rip>, %r11
-               	jmpq	*(%r11,%rax,8)
+               	movl	$0xffc0, %ecx           # imm = 0xFFC0
+               	shrxq	%rax, %rcx, %rcx
+               	testb	$0x1, %cl
+               	jne	<addr>
+               	movl	$0xb, %ecx
+               	shrxq	%rax, %rcx, %rax
+               	testb	$0x1, %al
+               	je	<addr>
                	movl	$0x1, <rip> # <addr>
-               	nop
                	jmp	<addr>
                	movl	$0x0, <rip> # <addr>
+               	nopl	(%rax)
                	jmp	<addr>
                	movl	$0x2, <rip> # <addr>
                	popq	%rbx
@@ -430,10 +436,16 @@ Disassembly of section .text:
                	nopw	%cs:(%rax,%rax)
                	cmpq	$0x10, %rax
                	jae	<addr>
-               	leaq	<rip>, %r11
-               	jmpq	*(%r11,%rax,8)
+               	movl	$0xffc0, %ecx           # imm = 0xFFC0
+               	shrxq	%rax, %rcx, %rcx
+               	testb	$0x1, %cl
+               	jne	<addr>
+               	movl	$0xb, %ecx
+               	shrxq	%rax, %rcx, %rax
+               	nop
+               	testb	$0x1, %al
+               	je	<addr>
                	movl	$0x1, <rip> # <addr>
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	movl	$0x0, <rip> # <addr>
                	jmp	<addr>

@@ -13513,3 +13513,35 @@ void clear(unsigned long *p, unsigned long m) { *p &= ~m; }
         );
     }
 }
+
+#[test]
+fn sparse_switch_onto_few_targets_dispatches_by_bit_mask() {
+    const SRC: &str = "
+int is_ws(int c) {
+    switch (c) {
+    case ' ':
+    case '\\t':
+    case '\\n':
+    case '\\r':
+        return 1;
+    default:
+        return 0;
+    }
+}
+";
+    // At most the range check and the bit test branch; the shift is shrx.
+    let ws = x64(SRC, "is_ws");
+    let jccs = ws
+        .iter()
+        .filter(|i| matches!(i.op, 0x70..=0x7F | 0x0F80..=0x0F8F))
+        .count();
+    assert!(
+        jccs <= 2 && ws.iter().any(|i| i.vex && i.op == 0x38F7),
+        "is_ws should test a bit mask (<= 2 jcc and shrx), got {jccs} jcc: {ws:?}"
+    );
+    let a64_ws = a64(SRC, "is_ws");
+    assert!(
+        a64_ws.iter().any(|&w| (w & 0x7E00_0000) == 0x3600_0000),
+        "a64 is_ws should test the mask bit with tbz / tbnz: {a64_ws:08x?}"
+    );
+}

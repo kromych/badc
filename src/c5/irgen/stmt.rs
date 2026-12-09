@@ -353,6 +353,76 @@ impl<'a> Walker<'a> {
         true
     }
 
+    /// Compact bit-test dispatcher for switches with at most three distinct
+    /// non-default targets spanning fewer than 64 values (`active >= distinct + 2`):
+    /// one unsigned range check plus `(mask >> idx) & 1` per multi-case group.
+    fn emit_switch_bit_test(
+        &mut self,
+        b: &mut SsaBuilder,
+        disc: ValueId,
+        cases: &[(i64, BlockId)],
+        deflt: BlockId,
+    ) -> bool {
+        let active: alloc::vec::Vec<(i64, BlockId)> = cases
+            .iter()
+            .copied()
+            .filter(|&(_, blk)| blk != deflt)
+            .collect();
+        if active.len() < 3 {
+            return false;
+        }
+        let lo = active[0].0;
+        let hi = active[active.len() - 1].0;
+        let span = (hi as u64).wrapping_sub(lo as u64);
+        if span >= 64 {
+            return false;
+        }
+        let mut groups: alloc::vec::Vec<(BlockId, u64)> = alloc::vec::Vec::new();
+        for &(val, blk) in &active {
+            let bit = 1u64 << (val as u64).wrapping_sub(lo as u64);
+            if let Some(entry) = groups.iter_mut().find(|(t, _)| *t == blk) {
+                entry.1 |= bit;
+            } else {
+                if groups.len() >= 3 {
+                    return false;
+                }
+                groups.push((blk, bit));
+            }
+        }
+        if active.len() < groups.len() + 2 {
+            return false;
+        }
+        groups.sort_by_key(|&(_, mask)| core::cmp::Reverse(mask.count_ones()));
+        let idx = if lo != 0 {
+            b.binop_imm(BinOp::Sub, disc, lo)
+        } else {
+            disc
+        };
+        let inb = b.binop_imm(BinOp::Ult, idx, span as i64 + 1);
+        let check = b.new_block();
+        b.branch_zero(inb, deflt, check);
+        b.switch_to(check);
+        for (i, &(tgt, mask)) in groups.iter().enumerate() {
+            let miss = if i + 1 < groups.len() {
+                b.new_block()
+            } else {
+                deflt
+            };
+            let hit = if mask.count_ones() == 1 {
+                b.binop_imm(BinOp::Eq, idx, mask.trailing_zeros() as i64)
+            } else {
+                let m = b.imm(mask as i64);
+                let shifted = b.binop(BinOp::Shru, m, idx);
+                b.binop_imm(BinOp::And, shifted, 1)
+            };
+            b.branch_nonzero(hit, tgt, miss);
+            if i + 1 < groups.len() {
+                b.switch_to(miss);
+            }
+        }
+        true
+    }
+
     /// Emit a balanced binary search over a sorted, distinct case list
     /// as the switch dispatcher, closing the block it entered open.
     /// Internal nodes branch on `lt_op`; a leaf tests equality and falls
@@ -365,6 +435,9 @@ impl<'a> Walker<'a> {
         lt_op: BinOp,
         deflt: BlockId,
     ) {
+        if self.emit_switch_bit_test(b, disc, cases, deflt) {
+            return;
+        }
         match cases {
             [] => b.jmp(deflt),
             [(val, blk)] => {
@@ -422,7 +495,9 @@ impl<'a> Walker<'a> {
             let next = b.new_block();
             b.branch_nonzero(high_eq, hit, next);
             b.switch_to(hit);
-            if !self.jump_tables || !self.emit_switch_table(b, d.0, &low, deflt) {
+            if !self.emit_switch_bit_test(b, d.0, &low, deflt)
+                && (!self.jump_tables || !self.emit_switch_table(b, d.0, &low, deflt))
+            {
                 self.emit_switch_search(b, d.0, &low, BinOp::Ult, deflt);
             }
             b.switch_to(next);
@@ -1216,7 +1291,9 @@ impl<'a> Walker<'a> {
                 sorted.sort_by_key(|p| p.0);
             }
             let lt_op = if disc_unsigned { BinOp::Ult } else { BinOp::Lt };
-            if !self.jump_tables || !self.emit_switch_table(b, disc_val, &sorted, deflt) {
+            if !self.emit_switch_bit_test(b, disc_val, &sorted, deflt)
+                && (!self.jump_tables || !self.emit_switch_table(b, disc_val, &sorted, deflt))
+            {
                 self.emit_switch_search(b, disc_val, &sorted, lt_op, deflt);
             }
         }

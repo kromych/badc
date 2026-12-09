@@ -1088,6 +1088,23 @@ pub fn main() u8 {
 }
 
 #[test]
+fn return_inside_a_builtin_argument_leaves_the_comptime_call() {
+    run_zig_both(
+        r#"
+fn get(sp: ?*const anyopaque) ?u8 {
+    const q: *const u8 = @ptrCast(@alignCast(sp orelse return null));
+    return q.*;
+}
+pub fn main() u8 {
+    const v = comptime get(null);
+    return if (v) |x| x else 7;
+}
+"#,
+        7,
+    );
+}
+
+#[test]
 fn comptime_errors_name_the_calls_that_led_to_them() {
     let errs = compile_errors(
         r#"

@@ -12,6 +12,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
+use super::eval::EvalFrame;
 use super::{BuiltinTypeInfoTypes, ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
 
 impl Sema {
@@ -697,7 +698,7 @@ impl Sema {
     pub(crate) fn eval_comptime_builtin(
         &mut self,
         site: EvalSite,
-        env: &BTreeMap<String, TypedComptime>,
+        frame: &mut EvalFrame,
         name: &str,
         args: &[ExprId],
         target_ty: Option<TypeId>,
@@ -705,7 +706,7 @@ impl Sema {
         let EvalSite { file, cid, span } = site;
         match name {
             "import" => {
-                let path_cv = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let path_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let bytes = path_cv.val.as_bytes(&self.heap)?;
                 let path_str = core::str::from_utf8(&bytes).ok()?;
                 let Some(fid) = self.resolve_import(file, path_str) else {
@@ -723,7 +724,7 @@ impl Sema {
             "TypeOf" => {
                 let mut res_ty = TypeId::NORETURN;
                 for &a in args {
-                    if let Some(cv) = self.eval_comptime_expr(file, cid, env, a, None) {
+                    if let Some(cv) = self.arg_val(file, cid, frame, a, None) {
                         let ty = if cv.ty == TypeId::TYPE {
                             if let ComptimeVal::FnTemplate(ref key) = cv.val {
                                 self.fn_template_value(key.clone()).ty
@@ -746,11 +747,11 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(res_ty)))
             }
             "typeInfo" => {
-                let ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 Some(self.build_type_info_val(ty))
             }
             "typeName" => {
-                let ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 let tname = self.types.type_name(ty);
                 let bytes = tname.into_bytes();
                 let arr_ty = self
@@ -767,7 +768,7 @@ impl Sema {
                 ))
             }
             "sizeOf" => {
-                let ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 if let Some(c) = self.types.container_id_of(ty) {
                     self.ensure_container_fields(c);
                 }
@@ -778,7 +779,7 @@ impl Sema {
                 ))
             }
             "bitSizeOf" => {
-                let ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 if let Some(c) = self.types.container_id_of(ty) {
                     self.ensure_container_fields(c);
                 }
@@ -789,7 +790,7 @@ impl Sema {
                 ))
             }
             "alignOf" => {
-                let ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 if let Some(c) = self.types.container_id_of(ty) {
                     self.ensure_container_fields(c);
                 }
@@ -800,11 +801,11 @@ impl Sema {
                 ))
             }
             "offsetOf" | "bitOffsetOf" => {
-                let ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 if let Some(c) = self.types.container_id_of(ty) {
                     self.ensure_container_fields(c);
                 }
-                let name_cv = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let fname_bytes = name_cv.val.as_bytes(&self.heap)?;
                 let fname = core::str::from_utf8(&fname_bytes).ok()?;
                 if let TypeKind::Struct(s) = self.types.get(ty)
@@ -830,8 +831,8 @@ impl Sema {
                 ))
             }
             "hasDecl" => {
-                let ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
-                let name_cv = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
+                let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let bytes = name_cv.val.as_bytes(&self.heap)?;
                 let dname = core::str::from_utf8(&bytes).ok()?;
                 let has = self
@@ -841,11 +842,11 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(has)))
             }
             "hasField" => {
-                let ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 if let Some(c) = self.types.container_id_of(ty) {
                     self.ensure_container_fields(c);
                 }
-                let name_cv = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let bytes = name_cv.val.as_bytes(&self.heap)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let has = match self.types.get(ty) {
@@ -857,11 +858,11 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(has)))
             }
             "FieldType" => {
-                let ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 if let Some(c) = self.types.container_id_of(ty) {
                     self.ensure_container_fields(c);
                 }
-                let name_cv = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let bytes = name_cv.val.as_bytes(&self.heap)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let fty = match self.types.get(ty) {
@@ -872,20 +873,20 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(fty)))
             }
             "field" => {
-                let base = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
-                let name_cv = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let base = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let bytes = name_cv.val.as_bytes(&self.heap)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 self.eval_comptime_field_access(file, cid, base, fname, span)
             }
             "Vector" => {
-                let len = self.eval_comptime_usize(file, cid, env, *args.first()?)? as u32;
-                let elem = self.eval_type_expr(file, cid, env, *args.get(1)?)?;
+                let len = self.arg_usize(file, cid, frame, *args.first()?)? as u32;
+                let elem = self.arg_type(file, cid, frame, *args.get(1)?)?;
                 let vty = self.types.intern_vector(len, elem);
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(vty)))
             }
             "Tuple" => {
-                let types_cv = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let types_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let elem_types = self.extract_type_list(&types_cv.val)?;
                 let mut fields = Vec::with_capacity(elem_types.len());
                 for (i, &fty) in elem_types.iter().enumerate() {
@@ -918,7 +919,7 @@ impl Sema {
             }
             "Struct" => {
                 // Zig 0.16+: `@Struct(layout, backing_int, field_names, field_types, field_attrs)`
-                let layout_cv = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let layout_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let layout = match &layout_cv.val {
                     ComptimeVal::EnumLiteral(s) => match s.as_str() {
                         "extern" => ContainerLayout::Extern,
@@ -929,17 +930,17 @@ impl Sema {
                     ComptimeVal::Int(2) => ContainerLayout::Packed,
                     _ => ContainerLayout::Auto,
                 };
-                let backing_cv = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let backing_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let backing_ty = match backing_cv.val {
                     ComptimeVal::Type(t) => Some(t),
                     ComptimeVal::Optional(Some(inner)) => inner.as_type(),
                     _ => None,
                 };
-                let names_cv = self.eval_comptime_expr(file, cid, env, *args.get(2)?, None)?;
-                let types_cv = self.eval_comptime_expr(file, cid, env, *args.get(3)?, None)?;
+                let names_cv = self.arg_val(file, cid, frame, *args.get(2)?, None)?;
+                let types_cv = self.arg_val(file, cid, frame, *args.get(3)?, None)?;
                 let attrs_cv = args
                     .get(4)
-                    .and_then(|&a| self.eval_comptime_expr(file, cid, env, a, None));
+                    .and_then(|&a| self.arg_val(file, cid, frame, a, None));
 
                 let fnames = self.extract_string_list(&names_cv.val)?;
                 let ftypes = self.extract_type_list(&types_cv.val)?;
@@ -993,16 +994,16 @@ impl Sema {
             }
             "Type" => {
                 // Reconstruct a type from `std.builtin.Type`.
-                let ti_cv = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let ti_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let tid = self.reify_type_from_info(file, span, &ti_cv.val)?;
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(tid)))
             }
             "unionInit" => {
-                let uty = self.eval_type_expr(file, cid, env, *args.first()?)?;
+                let uty = self.arg_type(file, cid, frame, *args.first()?)?;
                 if let Some(c) = self.types.container_id_of(uty) {
                     self.ensure_container_fields(c);
                 }
-                let fname_cv = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let fname_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let bytes = fname_cv.val.as_bytes(&self.heap)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let TypeKind::Union(uinfo) = self.types.get(uty).clone() else {
@@ -1013,7 +1014,7 @@ impl Sema {
                     .iter()
                     .enumerate()
                     .find(|(_, f)| f.name == fname)?;
-                let payload = self.eval_comptime_expr(file, cid, env, *args.get(2)?, Some(f.ty))?;
+                let payload = self.arg_val(file, cid, frame, *args.get(2)?, Some(f.ty))?;
                 let coerced = self.coerce_comptime(file, span, payload, f.ty);
                 Some(TypedComptime::new(
                     uty,
@@ -1028,7 +1029,7 @@ impl Sema {
             "setEvalBranchQuota" => {
                 if let Some(q) = args
                     .first()
-                    .and_then(|&a| self.eval_comptime_usize(file, cid, env, a))
+                    .and_then(|&a| self.arg_usize(file, cid, frame, a))
                 {
                     // Cap at 2M steps so buggy comptime loops terminate cleanly.
                     self.eval_quota = self.eval_quota.max((q as usize).min(2_000_000));
@@ -1041,7 +1042,7 @@ impl Sema {
             "compileError" => {
                 let msg = args
                     .first()
-                    .and_then(|&a| self.eval_comptime_expr(file, cid, env, a, None))
+                    .and_then(|&a| self.arg_val(file, cid, frame, a, None))
                     .and_then(|cv| cv.val.as_bytes(&self.heap))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_else(|| String::from("compile error"));
@@ -1049,7 +1050,7 @@ impl Sema {
                 None
             }
             "embedFile" => {
-                let p = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let p = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let bytes = p.val.as_bytes(&self.heap)?;
                 let key = (file, String::from_utf8(bytes).ok()?);
                 let Some(data) = self.config.embedded_files.get(&key).cloned() else {
@@ -1075,14 +1076,14 @@ impl Sema {
             }
             "memcpy" => {
                 // Comptime `@memcpy(dest, src)`.
-                let dst = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
-                let src = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let src = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 self.exec_comptime_memcpy(&dst, &src);
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "memset" => {
-                let dst = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
-                let val = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 self.exec_comptime_memset(&dst, &val);
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
@@ -1090,14 +1091,14 @@ impl Sema {
             "panic" => {
                 let msg = args
                     .first()
-                    .and_then(|&a| self.eval_comptime_expr(file, cid, env, a, None))
+                    .and_then(|&a| self.arg_val(file, cid, frame, a, None))
                     .and_then(|cv| cv.val.as_bytes(&self.heap))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_else(|| String::from("comptime panic"));
                 self.err(file, span, format!("comptime panic: {msg}"));
                 None
             }
-            _ => self.eval_comptime_value_builtin(site, env, name, args, target_ty),
+            _ => self.eval_comptime_value_builtin(site, frame, name, args, target_ty),
         }
     }
 
@@ -1106,7 +1107,7 @@ impl Sema {
     fn eval_comptime_value_builtin(
         &mut self,
         site: EvalSite,
-        env: &BTreeMap<String, TypedComptime>,
+        frame: &mut EvalFrame,
         name: &str,
         args: &[ExprId],
         target_ty: Option<TypeId>,
@@ -1114,13 +1115,13 @@ impl Sema {
         let EvalSite { file, cid, span } = site;
         match name {
             "as" => {
-                let dst = self.eval_type_expr(file, cid, env, *args.first()?)?;
-                let val = self.eval_comptime_expr(file, cid, env, *args.get(1)?, Some(dst))?;
+                let dst = self.arg_type(file, cid, frame, *args.first()?)?;
+                let val = self.arg_val(file, cid, frame, *args.get(1)?, Some(dst))?;
                 Some(self.coerce_comptime(file, span, val, dst))
             }
             "intCast" | "truncate" => {
                 let dst = target_ty.unwrap_or(TypeId::COMPTIME_INT);
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let iv = val.val.as_int()?;
                 if let Some((signed, bits)) = self.types.int_info(dst) {
                     Some(TypedComptime::new(
@@ -1133,18 +1134,18 @@ impl Sema {
             }
             "floatCast" | "floatFromInt" | "intToFloat" => {
                 let dst = target_ty.unwrap_or(TypeId::F64);
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let fv = val.val.as_float()?;
                 Some(TypedComptime::new(dst, ComptimeVal::Float(fv)))
             }
             "intFromFloat" => {
                 let dst = target_ty.unwrap_or(TypeId::I64);
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let fv = val.val.as_float()?;
                 Some(TypedComptime::new(dst, ComptimeVal::Int(fv as i128)))
             }
             "intFromBool" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let b = val.val.as_bool().unwrap_or(false);
                 Some(TypedComptime::new(
                     TypeId::U1,
@@ -1152,7 +1153,7 @@ impl Sema {
                 ))
             }
             "intFromEnum" | "backingInt" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let dst = target_ty
                     .or_else(|| self.types.backing_int_of(val.ty))
                     .unwrap_or(TypeId::COMPTIME_INT);
@@ -1184,13 +1185,13 @@ impl Sema {
                 Some(TypedComptime::new(dst, ComptimeVal::Int(iv)))
             }
             "enumFromInt" | "fromBackingInt" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let dst = target_ty.unwrap_or(val.ty);
                 let iv = val.val.as_int().unwrap_or(0);
                 Some(TypedComptime::new(dst, ComptimeVal::Int(iv)))
             }
             "intFromError" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let code = match val.val {
                     ComptimeVal::Error(e) => i128::from(e),
                     ComptimeVal::Int(i) => i,
@@ -1199,7 +1200,7 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::U16, ComptimeVal::Int(code)))
             }
             "errorFromInt" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let code = val.val.as_int().unwrap_or(0) as u16;
                 Some(TypedComptime::new(
                     TypeId::ANYERROR,
@@ -1207,7 +1208,7 @@ impl Sema {
                 ))
             }
             "errorName" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let ename = match val.val {
                     ComptimeVal::Error(c) if c > 0 => self
                         .errors_list
@@ -1232,7 +1233,7 @@ impl Sema {
                 ))
             }
             "tagName" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let tname = match self.types.get(val.ty) {
                     TypeKind::Enum(e) => {
                         let iv = val.val.as_int().unwrap_or(0);
@@ -1271,30 +1272,29 @@ impl Sema {
                 ))
             }
             "ptrCast" | "alignCast" | "constCast" | "volatileCast" | "errorCast" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let dst = target_ty.unwrap_or(val.ty);
                 Some(TypedComptime::new(dst, val.val))
             }
             "ptrFromInt" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let dst = target_ty.unwrap_or(TypeId::USIZE);
                 Some(TypedComptime::new(dst, val.val))
             }
             "intFromPtr" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let iv = val.val.as_int().unwrap_or(0);
                 Some(TypedComptime::new(TypeId::USIZE, ComptimeVal::Int(iv)))
             }
             "bitCast" => {
-                let val = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let dst = target_ty.unwrap_or(val.ty);
                 Some(self.comptime_bitcast(val, dst))
             }
             "min" => {
-                let mut best =
-                    self.eval_comptime_expr(file, cid, env, *args.first()?, target_ty)?;
+                let mut best = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
                 for &a in &args[1..] {
-                    let cur = self.eval_comptime_expr(file, cid, env, a, Some(best.ty))?;
+                    let cur = self.arg_val(file, cid, frame, a, Some(best.ty))?;
                     let pty = self.peer_type(best.ty, cur.ty);
                     if cmp_comptime(&cur.val, &best.val) == Some(core::cmp::Ordering::Less) {
                         best = TypedComptime::new(pty, cur.val);
@@ -1305,10 +1305,9 @@ impl Sema {
                 Some(best)
             }
             "max" => {
-                let mut best =
-                    self.eval_comptime_expr(file, cid, env, *args.first()?, target_ty)?;
+                let mut best = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
                 for &a in &args[1..] {
-                    let cur = self.eval_comptime_expr(file, cid, env, a, Some(best.ty))?;
+                    let cur = self.arg_val(file, cid, frame, a, Some(best.ty))?;
                     let pty = self.peer_type(best.ty, cur.ty);
                     if cmp_comptime(&cur.val, &best.val) == Some(core::cmp::Ordering::Greater) {
                         best = TypedComptime::new(pty, cur.val);
@@ -1319,7 +1318,7 @@ impl Sema {
                 Some(best)
             }
             "abs" => {
-                let v = self.eval_comptime_expr(file, cid, env, *args.first()?, target_ty)?;
+                let v = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
                 match v.val {
                     ComptimeVal::Int(i) => {
                         Some(TypedComptime::new(v.ty, ComptimeVal::Int(i.wrapping_abs())))
@@ -1332,7 +1331,7 @@ impl Sema {
             }
             "sqrt" | "sin" | "cos" | "tan" | "exp" | "exp2" | "log" | "log2" | "log10"
             | "floor" | "ceil" | "trunc" | "round" => {
-                let v = self.eval_comptime_expr(file, cid, env, *args.first()?, target_ty)?;
+                let v = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
                 let f = v.val.as_float()?;
                 let r = match name {
                     "sqrt" => libm::sqrt(f),
@@ -1358,17 +1357,17 @@ impl Sema {
                 Some(TypedComptime::new(rty, ComptimeVal::Float(r)))
             }
             "mulAdd" => {
-                let ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 let a = self
-                    .eval_comptime_expr(file, cid, env, *args.get(1)?, Some(ty))?
+                    .arg_val(file, cid, frame, *args.get(1)?, Some(ty))?
                     .val
                     .as_float()?;
                 let b = self
-                    .eval_comptime_expr(file, cid, env, *args.get(2)?, Some(ty))?
+                    .arg_val(file, cid, frame, *args.get(2)?, Some(ty))?
                     .val
                     .as_float()?;
                 let c = self
-                    .eval_comptime_expr(file, cid, env, *args.get(3)?, Some(ty))?
+                    .arg_val(file, cid, frame, *args.get(3)?, Some(ty))?
                     .val
                     .as_float()?;
                 Some(TypedComptime::new(
@@ -1377,8 +1376,8 @@ impl Sema {
                 ))
             }
             "divExact" | "divTrunc" | "divFloor" | "mod" | "rem" => {
-                let a = self.eval_comptime_expr(file, cid, env, *args.first()?, target_ty)?;
-                let b = self.eval_comptime_expr(file, cid, env, *args.get(1)?, Some(a.ty))?;
+                let a = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
+                let b = self.arg_val(file, cid, frame, *args.get(1)?, Some(a.ty))?;
                 let pty = self.peer_type(a.ty, b.ty);
                 if let (Some(x), Some(y)) = (a.val.as_int(), b.val.as_int()) {
                     if y == 0 {
@@ -1414,7 +1413,7 @@ impl Sema {
                 None
             }
             "popCount" | "clz" | "ctz" | "bitReverse" | "byteSwap" => {
-                let v = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
+                let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let (_, bits) = self.types.int_info(v.ty).unwrap_or((false, 64));
                 let raw = wrap_int(v.val.as_int()?, false, bits) as u128;
                 let res = match name {
@@ -1440,8 +1439,8 @@ impl Sema {
                 Some(TypedComptime::new(rty, ComptimeVal::Int(res)))
             }
             "shlExact" | "shrExact" => {
-                let a = self.eval_comptime_expr(file, cid, env, *args.first()?, target_ty)?;
-                let b = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let a = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
+                let b = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let x = a.val.as_int()?;
                 let s = b.val.as_int()? as u32;
                 let r = if name == "shlExact" {
@@ -1451,7 +1450,7 @@ impl Sema {
                 };
                 Some(TypedComptime::new(a.ty, ComptimeVal::Int(r)))
             }
-            _ => self.eval_comptime_vector_builtin(site, env, name, args, target_ty),
+            _ => self.eval_comptime_vector_builtin(site, frame, name, args, target_ty),
         }
     }
 
@@ -1459,7 +1458,7 @@ impl Sema {
     fn eval_comptime_vector_builtin(
         &mut self,
         site: EvalSite,
-        env: &BTreeMap<String, TypedComptime>,
+        frame: &mut EvalFrame,
         name: &str,
         args: &[ExprId],
         target_ty: Option<TypeId>,
@@ -1473,8 +1472,7 @@ impl Sema {
                     TypeKind::Vector(v) => (v.len as usize, v.child, true),
                     _ => return None,
                 };
-                let elem =
-                    self.eval_comptime_expr(file, cid, env, *args.first()?, Some(elem_ty))?;
+                let elem = self.arg_val(file, cid, frame, *args.first()?, Some(elem_ty))?;
                 let coerced = self.coerce_comptime(file, span, elem, elem_ty);
                 let elems = vec![coerced.val; len];
                 let v = if is_vec {
@@ -1485,10 +1483,10 @@ impl Sema {
                 Some(TypedComptime::new(dst, v))
             }
             "shuffle" => {
-                let elem_ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
-                let a = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
-                let b = self.eval_comptime_expr(file, cid, env, *args.get(2)?, None)?;
-                let mask_cv = self.eval_comptime_expr(file, cid, env, *args.get(3)?, None)?;
+                let elem_ty = self.arg_type(file, cid, frame, *args.first()?)?;
+                let a = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
+                let b = self.arg_val(file, cid, frame, *args.get(2)?, None)?;
+                let mask_cv = self.arg_val(file, cid, frame, *args.get(3)?, None)?;
                 let av = self.extract_val_list(&a.val).unwrap_or_default();
                 let bv = self.extract_val_list(&b.val).unwrap_or_default();
                 let mask = self.extract_val_list(&mask_cv.val).unwrap_or_default();
@@ -1506,10 +1504,10 @@ impl Sema {
                 Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
             }
             "select" => {
-                let elem_ty = self.eval_type_expr(file, cid, env, *args.first()?)?;
-                let pred = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
-                let a = self.eval_comptime_expr(file, cid, env, *args.get(2)?, None)?;
-                let b = self.eval_comptime_expr(file, cid, env, *args.get(3)?, None)?;
+                let elem_ty = self.arg_type(file, cid, frame, *args.first()?)?;
+                let pred = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
+                let a = self.arg_val(file, cid, frame, *args.get(2)?, None)?;
+                let b = self.arg_val(file, cid, frame, *args.get(3)?, None)?;
                 let pv = self.extract_val_list(&pred.val).unwrap_or_default();
                 let av = self.extract_val_list(&a.val).unwrap_or_default();
                 let bv = self.extract_val_list(&b.val).unwrap_or_default();
@@ -1523,8 +1521,8 @@ impl Sema {
                 Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
             }
             "reduce" => {
-                let op_cv = self.eval_comptime_expr(file, cid, env, *args.first()?, None)?;
-                let vec_cv = self.eval_comptime_expr(file, cid, env, *args.get(1)?, None)?;
+                let op_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let vec_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let elems = self.extract_val_list(&vec_cv.val)?;
                 let elem_ty = match self.types.get(vec_cv.ty) {
                     TypeKind::Vector(v) => v.child,

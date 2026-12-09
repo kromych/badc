@@ -48,14 +48,16 @@ pub(crate) enum DeferItem {
     },
 }
 
-struct EvalFrame {
+pub(crate) struct EvalFrame {
     locals: Vec<BTreeMap<String, LocalSlot>>,
     cleanups: Vec<Vec<DeferItem>>,
     ret_ty: Option<TypeId>,
+    /// A `return`, `break` or `continue` reached inside a builtin's argument.
+    arg_flow: Option<EvalFlow>,
 }
 
 impl EvalFrame {
-    fn new(initial: &BTreeMap<String, TypedComptime>) -> Self {
+    pub(crate) fn new(initial: &BTreeMap<String, TypedComptime>) -> Self {
         let mut root = BTreeMap::new();
         for (k, v) in initial {
             root.insert(k.clone(), LocalSlot::Const(v.clone()));
@@ -68,6 +70,7 @@ impl EvalFrame {
             locals: vec![root],
             cleanups: vec![Vec::new()],
             ret_ty: None,
+            arg_flow: None,
         }
     }
 
@@ -920,12 +923,65 @@ impl Sema {
             self.exec_comptime_memset(&dst, &val);
             return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
         }
-        let env = frame.snapshot_env(&self.heap);
-        match self.eval_comptime_builtin(EvalSite { file, cid, span }, &env, name, args, target_ty)
-        {
-            Some(v) => EvalFlow::Value(v),
-            None => EvalFlow::Err,
+        let res =
+            self.eval_comptime_builtin(EvalSite { file, cid, span }, frame, name, args, target_ty);
+        match (frame.arg_flow.take(), res) {
+            (Some(flow), _) => flow,
+            (None, Some(v)) => EvalFlow::Value(v),
+            (None, None) => EvalFlow::Err,
         }
+    }
+
+    /// A builtin's argument: a value, or `None` with any control transfer
+    /// it performed left in `frame` for the builtin's caller.
+    pub(crate) fn arg_val(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        match self.eval_expr_flow(file, cid, frame, expr, target_ty) {
+            EvalFlow::Value(v) => Some(v),
+            EvalFlow::Err => None,
+            flow => {
+                frame.arg_flow.get_or_insert(flow);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn arg_type(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+    ) -> Option<TypeId> {
+        self.arg_val(file, cid, frame, expr, Some(TypeId::TYPE))?
+            .val
+            .as_type()
+    }
+
+    pub(crate) fn arg_int(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+    ) -> Option<i128> {
+        self.arg_val(file, cid, frame, expr, None)?.val.as_int()
+    }
+
+    pub(crate) fn arg_usize(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+    ) -> Option<u64> {
+        u64::try_from(self.arg_int(file, cid, frame, expr)?).ok()
     }
 
     fn eval_addr_of(

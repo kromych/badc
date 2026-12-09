@@ -6122,13 +6122,14 @@ impl<'a> FnAnalyzer<'a> {
             | "Tuple" | "Type" | "embedFile" | "compileError" | "compileLog"
             | "setEvalBranchQuota" | "setRuntimeSafety" | "setFloatMode" | "branchHint"
             | "prefetch" | "src" => {
+                let mut frame = super::eval::EvalFrame::new(&env);
                 if let Some(cv) = self.sema.eval_comptime_builtin(
                     EvalSite {
                         file: self.file,
                         cid: self.cid,
                         span,
                     },
-                    &env,
+                    &mut frame,
                     name,
                     args,
                     target_ty,

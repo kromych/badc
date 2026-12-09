@@ -8,6 +8,7 @@
 pub mod ast;
 pub mod diag;
 pub mod hir;
+pub mod irgen;
 pub mod lexer;
 pub mod parser;
 pub mod sema;
@@ -23,9 +24,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::Target;
+use crate::c5::program::Program;
 
 pub use diag::{Phase, ZigError};
 pub use hir::HirProgram;
+pub use irgen::{LowerOptions, lower_to_program};
 pub use parser::parse;
 pub use sema::{BuildMode, SemaConfig, SourceFile, analyze};
 pub use span::{LineCol, LineMap, Span};
@@ -177,6 +180,28 @@ fn add_module(
     Ok(())
 }
 
+/// Compile a single Zig source string into a `badc::Program` for the host target.
+pub fn compile_source(source: &str) -> Result<Program, Vec<ZigError>> {
+    compile_source_with_options(source, &CompileOptions::default())
+}
+
+/// Compile a single Zig source string into a `badc::Program` with explicit options.
+pub fn compile_source_with_options(
+    source: &str,
+    opts: &CompileOptions,
+) -> Result<Program, Vec<ZigError>> {
+    compile_graph(root_graph(source)?, opts)
+}
+
+/// Compile a pre-parsed multi-file Zig `ModuleGraph` into a `badc::Program`.
+pub fn compile_graph(graph: ModuleGraph, opts: &CompileOptions) -> Result<Program, Vec<ZigError>> {
+    let hir = analyze_graph(graph, opts)?;
+    let lower = LowerOptions {
+        test_mode: opts.test_mode,
+    };
+    Ok(lower_to_program(&hir, opts.target, lower))
+}
+
 /// Collect literal `@import("...")` and `@embedFile("...")` string targets from a parsed AST.
 pub fn collect_ast_imports(ast: &ast::AstFile) -> (Vec<String>, Vec<String>) {
     let mut imports = Vec::new();
@@ -196,3 +221,6 @@ pub fn collect_ast_imports(ast: &ast::AstFile) -> (Vec<String>, Vec<String>) {
     }
     (imports, embeds)
 }
+
+#[cfg(test)]
+mod tests;

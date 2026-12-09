@@ -58,7 +58,7 @@ pub(crate) struct FnShape<Id> {
 
 /// One derivation of a front end's type; each builds the variants it has.
 #[cfg_attr(
-    not(all(feature = "modula2", feature = "hare", feature = "c3")),
+    not(all(feature = "modula2", feature = "hare", feature = "c3", feature = "zig")),
     allow(dead_code)
 )]
 pub(crate) enum Shape<Id> {

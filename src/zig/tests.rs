@@ -1,0 +1,841 @@
+//! End-to-end tests of the Zig frontend: programs compiled to a `Program`,
+//! run under the VM and the JIT, and emitted as objects.
+
+use crate::{NativeOptions, OutputKind, Target, Vm, emit_native_with_options, jit_run};
+
+use super::*;
+
+fn run_zig_vm(src: &str) -> i64 {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    Vm::new(prog).run().expect("VM execution failed")
+}
+
+fn run_zig_jit(src: &str) -> i64 {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    i64::from(jit_run(&prog, &[]).expect("JIT execution failed"))
+}
+
+fn run_zig_both(src: &str, expected: i64) {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    let vm_res = Vm::new(prog.clone()).run().expect("VM failed");
+    assert_eq!(vm_res, expected, "VM mismatch");
+    let jit_res = i64::from(jit_run(&prog, &[]).expect("JIT failed"));
+    assert_eq!(jit_res, expected, "JIT mismatch");
+}
+
+fn format_errors(src: &str, errs: &[ZigError]) -> alloc::string::String {
+    let map = LineMap::new(src);
+    let mut out = alloc::string::String::new();
+    for e in errs {
+        out.push_str(&e.render_rich("<test>", src, &map));
+    }
+    out
+}
+
+#[test]
+fn basic_arithmetic_and_loops() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var sum: u32 = 0;
+    var i: u32 = 1;
+    while (i <= 10) : (i += 1) {
+        sum += i;
+    }
+    return @intCast(sum);
+}
+"#,
+        55,
+    );
+}
+
+#[test]
+fn structs_methods_and_generics() {
+    run_zig_both(
+        r#"
+fn Pair(comptime T: type) type {
+    return struct {
+        a: T,
+        b: T,
+
+        const Self = @This();
+
+        pub fn init(a: T, b: T) Self {
+            return .{ .a = a, .b = b };
+        }
+
+        pub fn sum(self: Self) T {
+            return self.a + self.b;
+        }
+
+        pub fn addToA(self: *Self, delta: T) void {
+            self.a += delta;
+        }
+    };
+}
+
+pub fn main() u8 {
+    var p = Pair(u32).init(10, 20);
+    p.addToA(12);
+    return @intCast(p.sum());
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn optionals_and_error_unions() {
+    run_zig_both(
+        r#"
+const CalcError = error{ DivByZero };
+
+fn safeDiv(a: i32, b: i32) CalcError!i32 {
+    if (b == 0) return error.DivByZero;
+    return @divTrunc(a, b);
+}
+
+fn findEven(slice: []const i32) ?i32 {
+    for (slice) |x| {
+        if (@mod(x, 2) == 0) return x;
+    }
+    return null;
+}
+
+pub fn main() u8 {
+    const arr = [_]i32{ 3, 5, 14, 9 };
+    const even = findEven(&arr) orelse 0;
+    const q = safeDiv(even, 2) catch 99;
+    const fail = safeDiv(10, 0) catch 35;
+    return @intCast(q + fail);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn tagged_union_and_switch() {
+    run_zig_both(
+        r#"
+const Expr = union(enum) {
+    num: i32,
+    pair: struct { a: i32, b: i32 },
+    none: void,
+
+    fn eval(self: Expr) i32 {
+        return switch (self) {
+            .num => |n| n,
+            .pair => |p| p.a + p.b,
+            .none => 0,
+        };
+    }
+};
+
+pub fn main() u8 {
+    const e1 = Expr{ .num = 12 };
+    const e2 = Expr{ .pair = .{ .a = 13, .b = 17 } };
+    const e3: Expr = .none;
+    return @intCast(e1.eval() + e2.eval() + e3.eval());
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn int128_and_arbitrary_width() {
+    run_zig_both(
+        r#"
+fn swap48(v: u48) u48 {
+    return ((v >> 40) & 0xff) | ((v << 40) & 0xff0000000000);
+}
+
+pub fn main() u8 {
+    const a: u128 = (@as(u128, 1) << 80) | 42;
+    const lo: u8 = @intCast(a & 0xff);
+    const hi: u8 = @intCast((a >> 80) & 0xff);
+    const s = swap48(0x010000000002);
+    const low_byte: u8 = @intCast(s & 0xff);
+    return lo + hi - low_byte;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn vectors_splat_shuffle_select_reduce() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const a: @Vector(4, i32) = .{ 1, 2, 3, 4 };
+    const b: @Vector(4, i32) = @splat(10);
+    const c = a + b;
+    const rev = @shuffle(i32, c, undefined, [4]i32{ 3, 2, 1, 0 });
+    const sum = @reduce(.Add, rev);
+    // (11 + 12 + 13 + 14) = 50; minus rev[3] (11) = 39; plus 3 = 42
+    return @intCast(sum - rev[3] + 3);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn defer_and_errdefer() {
+    run_zig_both(
+        r#"
+fn work(fail: bool, acc: *u32) !void {
+    defer acc.* += 10;
+    errdefer acc.* += 5;
+    if (fail) return error.Boom;
+    acc.* += 1;
+}
+
+pub fn main() u8 {
+    var acc: u32 = 0;
+    work(false, &acc) catch {};
+    work(true, &acc) catch {};
+    // false: +1 +10 = 11; true: +5 +10 = 15; total = 26
+    return @intCast(acc);
+}
+"#,
+        26,
+    );
+}
+
+#[test]
+fn comptime_type_info_and_inline_for() {
+    run_zig_both(
+        r#"
+const S = struct {
+    a: u32,
+    b: u32,
+    c: u32,
+};
+
+fn sumFields(s: anytype) u32 {
+    var total: u32 = 0;
+    inline for (@typeInfo(@TypeOf(s)).@"struct".fields) |f| {
+        total += @field(s, f.name);
+    }
+    return total;
+}
+
+pub fn main() u8 {
+    const s = S{ .a = 10, .b = 12, .c = 20 };
+    return @intCast(sumFields(s));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn packed_struct_bitfields() {
+    run_zig_both(
+        r#"
+const Flags = packed struct(u8) {
+    lo: u4,
+    hi: u4,
+};
+
+pub fn main() u8 {
+    var f = Flags{ .lo = 10, .hi = 2 };
+    const raw: u8 = @bitCast(f);
+    // 2 << 4 | 10 = 32 + 10 = 42
+    _ = &f;
+    return raw;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_arraylist_and_mem() {
+    let res = run_zig_jit(
+        r#"
+const std = @import("std");
+
+pub fn main() !u8 {
+    var list: std.ArrayList(u32) = .empty;
+    defer list.deinit(std.testing.allocator);
+    try list.append(std.testing.allocator, 10);
+    try list.append(std.testing.allocator, 12);
+    try list.append(std.testing.allocator, 20);
+    var total: u32 = 0;
+    for (list.items) |x| {
+        total += x;
+    }
+    return @intCast(total);
+}
+"#,
+    );
+    assert_eq!(res, 42);
+}
+
+#[test]
+fn test_runner_mode() {
+    let src = r#"
+const std = @import("std");
+
+test "addition" {
+    try std.testing.expectEqual(@as(u32, 42), 20 + 22);
+}
+
+test "strings" {
+    try std.testing.expectEqualStrings("hello", "hello");
+}
+"#;
+    let opts = CompileOptions::default().with_test_mode(true);
+    let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
+        panic!("test compile failed:\n{}", format_errors(src, &e));
+    });
+    let rc = jit_run(&prog, &[]).expect("JIT test runner failed");
+    assert_eq!(rc, 0);
+}
+
+#[test]
+fn cross_target_relocatable_emit() {
+    let src = r#"
+export fn zig_add(a: i32, b: i32) i32 {
+    return a + b;
+}
+"#;
+    for target in [
+        Target::MacOSAarch64,
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        let nopts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            optimize: true,
+            verify_ssa: true,
+            ..NativeOptions::default()
+        };
+        let bytes = emit_native_with_options(&prog, target, nopts).expect("emit failed");
+        assert!(!bytes.is_empty());
+    }
+}
+
+#[test]
+fn vm_only_check_std_math_and_sha1() {
+    let res = run_zig_vm(
+        r#"
+const std = @import("std");
+
+pub fn main() u8 {
+    var digest: [20]u8 = undefined;
+    std.crypto.hash.Sha1.hash("abc", &digest, .{});
+    // SHA-1("abc") starts with 0xa9
+    return if (digest[0] == 0xa9) 42 else 1;
+}
+"#,
+    );
+    assert_eq!(res, 42);
+}
+
+fn run_zig_opt_verified(src: &str, expected: i64) {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    let vm_res = Vm::new(prog.clone()).run().expect("VM failed");
+    assert_eq!(vm_res, expected, "VM mismatch");
+    let nopts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        optimize: true,
+        verify_ssa: true,
+        ..NativeOptions::default()
+    };
+    let bytes = emit_native_with_options(&prog, Target::host(), nopts)
+        .expect("optimized native emit failed");
+    assert!(!bytes.is_empty());
+    let jit_res = i64::from(jit_run(&prog, &[]).expect("JIT failed"));
+    assert_eq!(jit_res, expected, "JIT mismatch");
+}
+
+#[test]
+fn overflow_wrapping_and_saturating_ops() {
+    run_zig_opt_verified(
+        r#"
+pub fn main() u8 {
+    const m1 = @mulWithOverflow(@as(u16, 1024), @as(u16, 1024));
+    const m2 = @mulWithOverflow(@as(i8, 16), @as(i8, 8));
+    const m3 = @mulWithOverflow(@as(i32, 100), @as(i32, 200));
+    const a1 = @addWithOverflow(@as(u8, 250), @as(u8, 10));
+    const s1 = @subWithOverflow(@as(u8, 5), @as(u8, 10));
+    const sat: u8 = @as(u8, 250) +| @as(u8, 20);
+    const wrap: u8 = @as(u8, 250) +% @as(u8, 10);
+    var score: u8 = 0;
+    if (m1[1] == 1 and m1[0] == 0) score += 10;
+    if (m2[1] == 1) score += 10;
+    if (m3[1] == 0 and m3[0] == 20000) score += 10;
+    if (a1[1] == 1 and a1[0] == 4) score += 5;
+    if (s1[1] == 1) score += 5;
+    if (sat == 255 and wrap == 4) score += 2;
+    return score;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn large_aggregate_vector_return_and_sroa_wrapper() {
+    run_zig_opt_verified(
+        r#"
+const F32x16 = @Vector(16, f32);
+
+fn makePair(x: f32) [2]F32x16 {
+    return .{ @splat(x), @splat(x + 1.0) };
+}
+
+const State = struct {
+    acc: u32,
+};
+
+const Handle = struct {
+    ctx: *State,
+
+    fn add(self: Handle, v: u32) void {
+        self.ctx.acc += v;
+    }
+};
+
+pub fn main() u8 {
+    const pair = makePair(2.0);
+    var st = State{ .acc = 0 };
+    const h = Handle{ .ctx = &st };
+    h.add(20);
+    h.add(17);
+    const vf: i32 = @intFromFloat(pair[0][0] + pair[1][15]);
+    return @intCast(st.acc + @as(u32, @intCast(vf)));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comptime_mutable_slice_print_and_struct_reification() {
+    run_zig_opt_verified(
+        r#"
+const std = @import("std");
+
+fn fillBuf(out: []u8) usize {
+    var pos: usize = 0;
+    const sub = out[pos..];
+    @memcpy(sub[0..3], "abc");
+    pos += 3;
+    @memset(out[pos .. pos + 2], 'z');
+    pos += 2;
+    return pos;
+}
+
+fn MakeRecord(comptime n: usize) type {
+    var names: [2][]const u8 = undefined;
+    var types: [2]type = undefined;
+    var attrs: [2]std.builtin.Type.Struct.FieldAttributes = undefined;
+    const d0: u32 = @intCast(n);
+    const d1: u32 = 12;
+    names[0] = "alpha";
+    types[0] = u32;
+    attrs[0] = .{ .@"comptime" = false, .@"align" = @alignOf(u32), .default_value_ptr = @ptrCast(&d0) };
+    names[1] = "beta";
+    types[1] = u32;
+    attrs[1] = .{ .@"comptime" = false, .@"align" = @alignOf(u32), .default_value_ptr = @ptrCast(&d1) };
+    return @Struct(.auto, null, &names, &types, &attrs);
+}
+
+pub fn main() u8 {
+    const made = comptime blk: {
+        var buf: [16]u8 = undefined;
+        const n = fillBuf(&buf);
+        break :blk buf[0..n].*;
+    };
+    const printed = comptime std.fmt.comptimePrint("{s}-{}", .{ &made, 7 });
+    const R = MakeRecord(23);
+    const r = R{};
+    // r.alpha(23) + r.beta(12) + printed.len("abczz-7" == 7) = 42
+    return @intCast(r.alpha + r.beta + printed.len);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn destructuring_inline_for_continue_and_peer_block_breaks() {
+    run_zig_opt_verified(
+        r#"
+fn splitPair(x: u32) struct { u32, u32 } {
+    return .{ x / 2, x - x / 2 };
+}
+
+fn pickSlice(flag: bool, ch: *const u8) []const u8 {
+    return blk: {
+        if (flag) break :blk @as(*const [1]u8, ch);
+        break :blk "hello";
+    };
+}
+
+pub fn main() u8 {
+    const a, const b = splitPair(21);
+    const items = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    var sum: u32 = 0;
+    inline for (items) |v| {
+        if (v % 2 == 1) continue;
+        sum += v;
+    }
+    // sum of evens = 2 + 4 + 6 = 12
+    const c: u8 = 'X';
+    var s = pickSlice(false, &c);
+    s.len -= 1; // "hell" -> len 4
+    const s2 = pickSlice(true, &c); // "X" -> len 1
+    // a(10) + b(11) + sum(12) + s.len(4) + s2.len(1) + 4 = 42
+    return @intCast(a + b + sum + s.len + s2.len + 4);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn explicit_union_tag_and_vtable_field_parent_ptr() {
+    run_zig_opt_verified(
+        r#"
+const Tag = enum(u8) { a = 1, b = 2 };
+const Val = union(Tag) { a: u32, b: u32 };
+
+const Iface = struct {
+    vtable: *const VTable,
+    const VTable = struct {
+        read: *const fn (*Iface) u32,
+    };
+};
+
+const Impl = struct {
+    value: u32,
+    iface: Iface = .{
+        .vtable = &.{ .read = readImpl },
+    },
+
+    fn readImpl(p: *Iface) u32 {
+        const self: *Impl = @alignCast(@fieldParentPtr("iface", p));
+        return self.value;
+    }
+};
+
+pub fn main() u8 {
+    var imp = Impl{ .value = 30 };
+    const got = imp.iface.vtable.read(&imp.iface);
+    const u = Val{ .b = 10 };
+    const t: u8 = @intFromEnum(u);
+    return @intCast(got + u.b + t);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn malformed_inputs_never_panic() {
+    let bad_cases = [
+        "",
+        "pub fn",
+        "pub fn main( {}",
+        "const x = @unknownBuiltin(1, 2);",
+        "const S = struct { a: UndefinedType }; pub fn main() void { var s: S = undefined; _ = s.a; }",
+        "pub fn main() u8 { return 1 + ; }",
+        "const a = \"unterminated",
+        "comptime { var i: usize = 0; while (true) : (i += 1) {} }",
+        "const U = union(enum) { a: u32 }; pub fn main() u8 { const u = U{ .missing = 1 }; return 0; }",
+    ];
+    for src in bad_cases {
+        let _ = parse(src);
+        let _ = compile_source(src);
+    }
+}
+
+/// Each ended the compiler -- a panic in lowering, a stack overflow in
+/// sema -- and is a diagnostic. The driver's stack holds the deepest nesting.
+#[test]
+fn i128_div_rem_floor_mod_and_comptime_int_rhs() {
+    run_zig_opt_verified(
+        r#"
+fn calc(x: i128, y: i128) i32 {
+    const q = @divTrunc(x, y);
+    const r = @rem(x, y);
+    const f = @divFloor(x, 1_000);
+    const m = @mod(-7, @as(i128, 5));
+    return @intCast(q + r + f + m);
+}
+pub fn main() u8 {
+    // x=-10050, y=300: q=-33, r=-150, f=-11, m=3 -> -191; add 233 = 42
+    return @intCast(calc(-10_050, 300) + 233);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn switch_ptr_captures_labeled_continue_and_non_exhaustive_enum() {
+    run_zig_opt_verified(
+        r#"
+const U = union(enum) { a: i32, b: i32 };
+const Tag = enum(u8) { zero = 0, _ };
+fn run(u: *U, raw: u8) i32 {
+    switch (u.*) {
+        .a => |*p| p.* += 10,
+        else => |*whole| whole.* = .{ .a = 7 },
+    }
+    var state: i32 = 0;
+    const step: i32 = loop: switch (state) {
+        0 => { state = 1; continue :loop 1; },
+        1 => 20,
+        else => 0,
+    };
+    const tag_score: i32 = switch (@as(Tag, @enumFromInt(raw))) {
+        .zero => 5,
+        _ => @intFromEnum(@as(Tag, @enumFromInt(raw))),
+    };
+    const v: i32 = switch (u.*) { .a => |x| x, .b => |x| x };
+    return v + step + tag_score;
+}
+pub fn main() u8 {
+    var u1 = U{ .a = 2 };
+    var u2 = U{ .b = 99 };
+    // run(&u1, 0): 12 + 20 + 5 = 37; run(&u2, 3): 7 + 20 + 3 = 30 -> 37 + 30 - 25 = 42
+    return @intCast(run(&u1, 0) + run(&u2, 3) - 25);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn defer_errdefer_lifo_and_while_err_union_opt_ptr() {
+    run_zig_opt_verified(
+        r#"
+const E = error{ Done, Beta };
+var log_val: i32 = 0;
+fn work(fail: bool) E!i32 {
+    errdefer |err| {
+        log_val = if (err == E.Beta) 20 else 1;
+    }
+    defer log_val += 2;
+    if (fail) return E.Beta;
+    return 10;
+}
+const Iter = struct {
+    n: i32,
+    fn next(self: *Iter) E!i32 {
+        if (self.n >= 3) return E.Done;
+        const v = self.n;
+        self.n += 1;
+        return v;
+    }
+};
+pub fn main() u8 {
+    const a = work(false) catch 0;
+    const b = work(true) catch 2;
+    var it = Iter{ .n = 1 };
+    var sum: i32 = 0;
+    while (it.next()) |v| {
+        sum += v;
+    } else |err| {
+        if (err == E.Done) sum += 3;
+    }
+    var opt: ?i32 = 2;
+    while (opt) |*p| {
+        p.* += 2;
+        sum += p.*;
+        if (p.* >= 4) opt = null;
+    }
+    // a=10, b=2, log_val=20 (defer +2 then errdefer =20), sum=(1+2+3)+4=10 -> 42
+    return @intCast(a + b + log_val + sum);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comptime_live_mut_for_inline_while_and_pointer_arith() {
+    run_zig_opt_verified(
+        r#"
+const Item = struct { a: i32, b: i32 };
+fn run(skip: usize, items: []Item) i32 {
+    comptime var arr = [3]i32{ 1, 2, 3 };
+    comptime {
+        for (&arr) |*item| item.* *= 2;
+    }
+    comptime var i: usize = 0;
+    var acc: i32 = 0;
+    const tail = inline while (i < 5) : (i += 1) {
+        if (i == skip) continue;
+        acc += @intCast(i);
+    } else @as(i32, 3);
+    var p: [*]Item = items.ptr;
+    p += 2;
+    const v2 = p[0].a + p[0].b;
+    p -= 1;
+    const v1 = p[0].a + p[0].b;
+    // arr sum=12; acc=(0+1+3+4)=8, tail=3; v1=9, v2=10 -> 12+8+3+9+10 = 42
+    return arr[0] + arr[1] + arr[2] + acc + tail + v1 + v2;
+}
+pub fn main() u8 {
+    var arr = [_]Item{ .{ .a = 1, .b = 1 }, .{ .a = 4, .b = 5 }, .{ .a = 3, .b = 7 } };
+    return @intCast(run(2, &arr));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn f16_runtime_ops_nested_packed_structs_and_bitops() {
+    run_zig_opt_verified(
+        r#"
+const Inner = packed struct(u8) { lo: u3, hi: i5 };
+const Outer = packed struct(u16) { a: Inner, b: u4, c: i4 };
+fn calc(n: i32, o: Outer) i32 {
+    const h: f16 = @floatFromInt(n);
+    const v: @Vector(2, f16) = .{ h, -h + @as(f16, 12.0) };
+    const fv: i32 = @intFromFloat(@as(f64, @floatCast(@reduce(.Add, v))));
+    const raw: u16 = @bitCast(o);
+    const back: Outer = @bitCast(raw);
+    const lz: i32 = @intCast(@clz(@as(u16, 0x00ff)));
+    const tz: i32 = @intCast(@ctz(@as(u16, 0x0100)));
+    // fv=12, lz=8, tz=8, lo=5, hi=-3, b=11, c=-4 -> 12+8+8+5-3+11-4 = 37; + 5 = 42
+    return fv + lz + tz + @as(i32, back.a.lo) + @as(i32, back.a.hi) + @as(i32, back.b) + @as(i32, back.c) + 5;
+}
+pub fn main() u8 {
+    const o = Outer{ .a = .{ .lo = 5, .hi = -3 }, .b = 11, .c = -4 };
+    return @intCast(calc(5, o));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn struct_init_if_else_does_not_swallow_next_field() {
+    run_zig_opt_verified(
+        r#"
+const Box = struct { a: i32, b: i32, c: i32 };
+fn make(flag: bool, x: i32, y: i32) Box {
+    return .{
+        .a = if (flag) x else 0,
+        .b = y,
+        .c = if (!flag) x else y,
+    };
+}
+pub fn main() u8 {
+    const b1 = make(true, 10, 15);
+    const b2 = make(false, 2, 0);
+    // b1 = {10, 15, 15} (sum 40), b2 = {0, 0, 2} (sum 2) -> 42
+    return @intCast(b1.a + b1.b + b1.c + b2.a + b2.b + b2.c);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn runtime_global_branch_and_comptime_global_addr() {
+    run_zig_opt_verified(
+        r#"
+var counter: i32 = 0;
+const counter_ptr: *i32 = &counter;
+
+fn bump() i32 {
+    if (counter == 0) {
+        counter_ptr.* = 1;
+    }
+    if (counter == 1) {
+        counter += 41;
+    }
+    return counter;
+}
+
+pub fn main() u8 {
+    return @intCast(bump());
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn inline_asm_and_source_line_tracking() {
+    let src = r#"
+extern "user32" fn dummy_win_api(x: i32) callconv(.c) i32;
+
+fn add_asm(a: u64, b: u64) u64 {
+    return asm ("add %[b], %[a]"
+        : [ret] "=r" (-> u64),
+        : [a] "0" (a),
+          [b] "r" (b),
+    );
+}
+
+pub fn main() u8 {
+    _ = &dummy_win_api;
+    return @intCast(add_asm(19, 23));
+}
+"#;
+    let prog = compile_source_with_options(
+        src,
+        &CompileOptions {
+            target: Target::LinuxX64,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("inline asm zig compile");
+    assert!(
+        prog.default_libs.iter().any(|l| l == "user32"),
+        "expected user32 in default_libs: {:?}",
+        prog.default_libs
+    );
+    assert!(
+        prog.user_ssa_funcs
+            .iter()
+            .any(|f| f.inst_src.iter().any(|s| s.line > 0)),
+        "expected non-zero source lines in Zig SSA functions"
+    );
+    let vm_src = r#"
+fn add_asm(a: u64, b: u64) u64 {
+    return asm ("add %[b], %[a]"
+        : [ret] "=r" (-> u64),
+        : [a] "0" (a),
+          [b] "r" (b),
+    );
+}
+pub fn main() u8 {
+    return @intCast(add_asm(19, 23));
+}
+"#;
+    let vm_prog = compile_source_with_options(
+        vm_src,
+        &CompileOptions {
+            target: Target::LinuxX64,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("inline asm vm compile");
+    assert_eq!(Vm::new(vm_prog).run().expect("inline asm vm run"), 42);
+}

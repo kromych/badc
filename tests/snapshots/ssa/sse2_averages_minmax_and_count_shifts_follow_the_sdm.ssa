@@ -3004,8 +3004,8 @@ fn ent_pc=400 n_params=2 variadic=false locals=13
     v190 BinopI { op=and, lhs=v189, rhs_imm=255 }         -> x0
     terminator Jmp(b1)
   block 6  start_pc=0
-    v13  ImmData(240)                                     -> x0
-    v14  LocalAddr(-13)                                   -> x1
+    v13  ImmData(240)                                     -> x6
+    v14  LocalAddr(-13)                                   -> x0
     v15  Mcpy { dst=v13, src=v14, size=32, align=1 }      -> -
     v16  Imm(0)                                           -> -
     v17  Imm(0)                                           -> -
@@ -3020,7 +3020,7 @@ fn ent_pc=400 n_params=2 variadic=false locals=13
     v26  Imm(0)                                           -> -
     v27  Imm(0)                                           -> -
     v28  ImmData(240)                                     -> -
-    v29  BinopI { op=add, lhs=v13, rhs_imm=3 }            -> x6
+    v29  BinopI { op=add, lhs=v13, rhs_imm=3 }            -> -
     v30  Imm(0)                                           -> -
     v31  Imm(0)                                           -> -
     v32  Imm(0)                                           -> -
@@ -3061,7 +3061,7 @@ fn ent_pc=400 n_params=2 variadic=false locals=13
     v221 Extend { value=v196, kind=I32 }                  -> -
     v222 Binop { op=add, lhs=v37, rhs=v196 }              -> -
     v223 LoadIndexed { base=v37, index=v196, scale=1, kind=I8 } -> x1
-    v224 StoreIndexed { base=v29, index=v196, scale=1, value=v223, kind=I8 } -> -
+    v224 StoreIndexed { base=v13, index=v196, scale=1, disp=3, value=v223, kind=I8 } -> -
     terminator Jmp(b7)
   block 11  start_pc=0
     v207 LifetimeEnd(-73)                                 -> -

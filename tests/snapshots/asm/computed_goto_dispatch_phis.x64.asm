@@ -284,17 +284,17 @@ Disassembly of section .text:
                	cmpq	$0xd, %r9
                	jb	<addr>
                	jmp	<addr>
-               	movq	0x8(%rdi,%rdx,8), %rdx
-               	addq	%rax, %rdx
-               	movq	0x8(%rdi,%rcx,8), %rax
+               	movq	0x8(%rdi,%rdx,8), %r9
+               	addq	%rax, %r9
+               	movq	0x10(%rdi,%rdx,8), %rax
                	shlq	%rax
-               	addq	%rdx, %rax
-               	movq	0x10(%rdi,%rcx,8), %rdx
-               	leaq	(%rdx,%rdx,2), %rdx
-               	addq	%rax, %rdx
-               	movq	0x18(%rdi,%rcx,8), %rax
+               	addq	%r9, %rax
+               	movq	0x18(%rdi,%rdx,8), %r9
+               	leaq	(%r9,%r9,2), %r9
+               	addq	%rax, %r9
+               	movq	0x20(%rdi,%rdx,8), %rax
                	shlq	$0x2, %rax
-               	addq	%rdx, %rax
+               	addq	%r9, %rax
                	leaq	0x4(%rcx), %rdx
                	leaq	0x1(%rdx), %rcx
                	movq	(%rdi,%rdx,8), %r9

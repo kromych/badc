@@ -159,10 +159,9 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x3, %eax
                	jl	<addr>
-               	leaq	0x8(%rsp), %rax
-               	leaq	0x4(%rax), %rcx
                	xorl	%eax, %eax
-               	movzbq	(%rcx,%rax), %rdx
+               	movzbq	0xc(%rsp,%rax), %rdx
+               	nopl	(%rax)
                	cmpl	$0xaa, %edx
                	jne	<addr>
                	incq	%rax

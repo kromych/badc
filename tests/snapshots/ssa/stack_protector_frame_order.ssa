@@ -56,7 +56,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=2
     v19  Imm(5)                                           -> -
     v20  Imm(5)                                           -> -
     v21  Imm(0)                                           -> -
-    v22  LocalAddr(-2)                                    -> x0
+    v22  LocalAddr(-2)                                    -> x1
     v23  Imm(0)                                           -> -
     v24  Imm(4)                                           -> -
     v25  Imm(0)                                           -> -
@@ -66,7 +66,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=2
     v29  Imm(9)                                           -> -
     v30  StoreLocal { off=-2, value=v29, kind=I32 }       -> -
     v31  LocalAddr(-2)                                    -> -
-    v32  BinopI { op=add, lhs=v22, rhs_imm=4 }            -> x1
+    v32  BinopI { op=add, lhs=v22, rhs_imm=4 }            -> -
     v33  Imm(8)                                           -> -
     v34  Imm(4)                                           -> -
     v35  Imm(8)                                           -> -
@@ -76,7 +76,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=2
   block 6  start_pc=0
     v76  Extend { value=v73, kind=I32 }                   -> -
     v77  Binop { op=add, lhs=v32, rhs=v73 }               -> -
-    v78  StoreIndexed { base=v32, index=v73, scale=1, value=v36, kind=I8 } -> -
+    v78  StoreIndexed { base=v22, index=v73, scale=1, disp=4, value=v36, kind=I8 } -> -
     v79  Extend { value=v73, kind=I32 }                   -> -
     v80  BinopI { op=add, lhs=v73, rhs_imm=1 }            -> x0
     v81  Extend { value=v80, kind=I32, nsw }              -> -

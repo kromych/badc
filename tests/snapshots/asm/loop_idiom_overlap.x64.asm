@@ -29,20 +29,19 @@ Disassembly of section .text:
                	pushq	%rax
                	leaq	<rip>, %rcx # <addr>
                	xorl	%eax, %eax
-               	leaq	0x3(%rcx), %rdx
                	movq	$0x0, <rip> # <addr>
                	movq	$0x0, <rip> # <addr>
                	movq	$0x0, <rip> # <addr>
                	movq	$0x0, <rip> # <addr>
-               	leaq	<rip>, %rsi
-               	movzwq	(%rsi), %r10
+               	leaq	<rip>, %rdx
+               	movzwq	(%rdx), %r10
                	movw	%r10w, (%rcx)
-               	movzbq	0x2(%rsi), %r10
+               	movzbq	0x2(%rdx), %r10
                	movb	%r10b, 0x2(%rcx)
-               	movsbq	(%rcx,%rax), %rsi
-               	movb	%sil, (%rdx,%rax)
+               	movsbq	(%rcx,%rax), %rdx
+               	movb	%dl, 0x3(%rcx,%rax)
                	incq	%rax
-               	nop
+               	nopw	(%rax,%rax)
                	cmpl	$0x9, %eax
                	jl	<addr>
                	leaq	<rip>, %rdi # <addr>

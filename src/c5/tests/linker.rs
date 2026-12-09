@@ -17161,6 +17161,55 @@ fn x86_kernel_model_seg_access_uses_pc_rel() {
 }
 
 #[test]
+fn x86_kernel_model_struct_array_folds_base_offset_into_abs32_addend() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
+
+    const R_X86_64_32S: u32 = 11;
+
+    let src = "\
+        struct tbl { long lock; void *slots[64]; };\n\
+        extern struct tbl cache0;\n\
+        void *lookup(unsigned long h) {\n\
+            return cache0.slots[h];\n\
+        }\n\
+        void bump(unsigned long h) {\n\
+            *(long *)&cache0.slots[h] += 1;\n\
+        }\n";
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        code_model: CodeModel::Kernel,
+        optimize: true,
+        ..Default::default()
+    };
+    let program = Compiler::with_options(
+        src.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default().with_no_entry_point(true),
+    )
+    .compile()
+    .expect("compile");
+    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let obj = parse_native_elf(&bytes).expect("parse");
+
+    let relocs: alloc::vec::Vec<_> = obj
+        .text_relocs
+        .iter()
+        .filter(|r| obj.symbols[r.sym_idx].name == "cache0")
+        .collect();
+    assert_eq!(
+        relocs.len(),
+        2,
+        "expected 2 R_X86_64_32S relocs against cache0: {relocs:?}"
+    );
+    for r in &relocs {
+        assert_eq!(r.rtype, R_X86_64_32S, "expected R_X86_64_32S: {r:?}");
+        assert_eq!(r.addend, 8, "expected struct field addend +8: {r:?}");
+    }
+}
+
+#[test]
 fn x86_small_model_extern_addresses_keep_the_relaxable_got_load() {
     // Default (small) model, same source: every external address rides
     // the relaxable GOT load, R_X86_64_REX_GOTPCRELX at the disp32 of

@@ -3376,7 +3376,7 @@ fn ent_pc=440 n_params=0 variadic=false locals=8
     v3225 Imm(0)                                           -> -
     v3226 Imm(0)                                           -> -
     v3227 LocalAddr(-4)                                    -> x7
-    v3228 BinopI { op=add, lhs=v3227, rhs_imm=1 }          -> x9
+    v3228 BinopI { op=add, lhs=v3227, rhs_imm=1 }          -> -
     v3229 Imm(0)                                           -> -
     v3230 Imm(0)                                           -> -
     v3231 FpCast { kind=BitsFp, value=v9 }                 -> -
@@ -3385,7 +3385,7 @@ fn ent_pc=440 n_params=0 variadic=false locals=8
     v3234 FpCast { kind=BitsFp, value=v11 }                -> -
     v3235 Imm(0)                                           -> -
     v3236 Imm(0)                                           -> -
-    v3237 LocalAddr(-8)                                    -> x10
+    v3237 LocalAddr(-8)                                    -> x9
     v3238 Imm(0)                                           -> -
     v3239 StoreLocal { off=-8, value=v9, kind=I64 }        -> -
     v3240 Imm(0)                                           -> -
@@ -3418,7 +3418,7 @@ fn ent_pc=440 n_params=0 variadic=false locals=8
     v3374 Extend { value=v3357, kind=I32 }                 -> -
     v3375 Binop { op=add, lhs=v3237, rhs=v3357 }           -> -
     v3376 LoadIndexed { base=v3237, index=v3357, scale=1, kind=I8 } -> x2
-    v3377 StoreIndexed { base=v3228, index=v3357, scale=1, value=v3376, kind=I8 } -> -
+    v3377 StoreIndexed { base=v3227, index=v3357, scale=1, disp=1, value=v3376, kind=I8 } -> -
     terminator Jmp(b68)
   block 72  start_pc=0
     v3365 LifetimeEnd(-7)                                  -> -
@@ -3454,8 +3454,8 @@ fn ent_pc=440 n_params=0 variadic=false locals=8
   block 76  start_pc=0
     v3281 Imm(0)                                           -> -
     v3282 Imm(0)                                           -> -
-    v3283 LocalAddr(-4)                                    -> x1
-    v3284 BinopI { op=add, lhs=v3283, rhs_imm=1 }          -> x6
+    v3283 LocalAddr(-4)                                    -> x6
+    v3284 BinopI { op=add, lhs=v3283, rhs_imm=1 }          -> -
     v3285 Imm(0)                                           -> -
     v3286 FpCast { kind=BitsFp, value=v11 }                -> -
     v3287 Imm(0)                                           -> -
@@ -3497,7 +3497,7 @@ fn ent_pc=440 n_params=0 variadic=false locals=8
     v3403 Extend { value=v3381, kind=I32 }                 -> -
     v3404 Binop { op=add, lhs=v3293, rhs=v3381 }           -> -
     v3405 LoadIndexed { base=v3293, index=v3381, scale=1, kind=I8 } -> x1
-    v3406 StoreIndexed { base=v3284, index=v3381, scale=1, value=v3405, kind=I8 } -> -
+    v3406 StoreIndexed { base=v3283, index=v3381, scale=1, disp=1, value=v3405, kind=I8 } -> -
     terminator Jmp(b77)
   block 81  start_pc=0
     v3389 LifetimeEnd(-5)                                  -> -

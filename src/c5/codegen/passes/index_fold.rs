@@ -89,17 +89,55 @@ fn scaled_store_width(kind: StoreKind) -> Option<u8> {
     }
 }
 
-/// Fold a constant offset on the index of an x86-64 `LoadIndexed` /
-/// `StoreIndexed` (`base + (i +/- c) * scale`) into the SIB displacement
-/// (`disp + (+/-c) * scale`).
+/// Fold constant offsets on the base or index of an x86-64 `LoadIndexed` /
+/// `StoreIndexed` (`(base +/- b) + (i +/- c) * scale`) into the SIB
+/// displacement (`disp + (+/-b) + (+/-c) * scale`).
 pub(crate) fn fold_indexed_disp(func: &mut FunctionSsa) {
-    let rewrites: Vec<(usize, ValueId, i32)> = func
-        .insts
-        .iter()
-        .enumerate()
-        .filter_map(|(i, inst)| {
-            let (index, scale, disp) = match *inst {
+    let const_off = |insts: &[Inst], v: ValueId| -> Option<(ValueId, i64)> {
+        match insts.get(v as usize)? {
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm,
+            } if *rhs_imm != 0 => Some((*lhs, *rhs_imm)),
+            Inst::BinopI {
+                op: BinOp::Sub,
+                lhs,
+                rhs_imm,
+            } if *rhs_imm != 0 => rhs_imm.checked_neg().map(|c| (*lhs, c)),
+            _ => None,
+        }
+    };
+    for _ in 0..4 {
+        let counts = use_counts(func);
+        let mut base_uses: alloc::collections::BTreeMap<ValueId, u32> =
+            alloc::collections::BTreeMap::new();
+        for (i, inst) in func.insts.iter().enumerate() {
+            if dead(func, &counts, inst, i) {
+                continue;
+            }
+            if let Inst::LoadIndexed {
+                base,
+                index_ext: IndexExt::None,
+                abs_base: false,
+                ..
+            }
+            | Inst::StoreIndexed {
+                base,
+                index_ext: IndexExt::None,
+                abs_base: false,
+                ..
+            } = *inst
+                && const_off(&func.insts, base).is_some()
+            {
+                *base_uses.entry(base).or_default() += 1;
+            }
+        }
+        let mut rewrites: Vec<(usize, ValueId, ValueId, i32)> = Vec::new();
+        for (i, inst) in func.insts.iter().enumerate() {
+            let (base, index, scale, disp) = match *inst {
                 Inst::LoadIndexed {
+                    base,
                     index,
                     index_ext: IndexExt::None,
                     scale,
@@ -108,43 +146,63 @@ pub(crate) fn fold_indexed_disp(func: &mut FunctionSsa) {
                     ..
                 }
                 | Inst::StoreIndexed {
+                    base,
                     index,
                     index_ext: IndexExt::None,
                     scale,
                     disp,
                     abs_base: false,
                     ..
-                } => (index, scale, disp),
-                _ => return None,
+                } => (base, index, scale, disp),
+                _ => continue,
             };
-            let (lhs, offset) = match func.insts.get(index as usize)? {
-                Inst::BinopI {
-                    op: BinOp::Add,
-                    lhs,
-                    rhs_imm,
-                } => (*lhs, *rhs_imm),
-                Inst::BinopI {
-                    op: BinOp::Sub,
-                    lhs,
-                    rhs_imm,
-                } => (*lhs, rhs_imm.checked_neg()?),
-                _ => return None,
-            };
-            let delta = offset.checked_mul(i64::from(scale))?;
-            let new_disp = i64::from(disp).checked_add(delta)?;
-            if new_disp.abs() > 0x0FFF_FFFF {
-                return None;
+            let mut new_base = base;
+            let mut new_index = index;
+            let mut new_disp = i64::from(disp);
+            if let Some((orig_base, offset)) = const_off(&func.insts, base) {
+                let free_base = matches!(
+                    func.insts.get(orig_base as usize),
+                    Some(Inst::ImmData(_) | Inst::LocalAddr(_))
+                );
+                let total = counts.get(base as usize).copied().unwrap_or(0);
+                let all_indexed = base_uses.get(&base).copied().unwrap_or(0) == total;
+                if (free_base || all_indexed)
+                    && let Some(cand) = new_disp.checked_add(offset)
+                    && cand.abs() <= 0x0FFF_FFFF
+                {
+                    new_base = orig_base;
+                    new_disp = cand;
+                }
             }
-            Some((i, lhs, new_disp as i32))
-        })
-        .collect();
-    for (i, new_index, new_disp) in rewrites {
-        match &mut func.insts[i] {
-            Inst::LoadIndexed { index, disp, .. } | Inst::StoreIndexed { index, disp, .. } => {
-                *index = new_index;
-                *disp = new_disp;
+            if let Some((lhs, offset)) = const_off(&func.insts, index)
+                && let Some(delta) = offset.checked_mul(i64::from(scale))
+                && let Some(cand) = new_disp.checked_add(delta)
+                && cand.abs() <= 0x0FFF_FFFF
+            {
+                new_index = lhs;
+                new_disp = cand;
             }
-            _ => {}
+            if new_base != base || new_index != index {
+                rewrites.push((i, new_base, new_index, new_disp as i32));
+            }
+        }
+        if rewrites.is_empty() {
+            break;
+        }
+        for (i, new_base, new_index, new_disp) in rewrites {
+            match &mut func.insts[i] {
+                Inst::LoadIndexed {
+                    base, index, disp, ..
+                }
+                | Inst::StoreIndexed {
+                    base, index, disp, ..
+                } => {
+                    *base = new_base;
+                    *index = new_index;
+                    *disp = new_disp;
+                }
+                _ => {}
+            }
         }
     }
 }

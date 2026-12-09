@@ -224,7 +224,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=8
     terminator Bnz { cond=v64, target=b26, fall=b21 }
   block 21  start_pc=0
     v67  LocalAddr(-8)                                    -> -
-    v68  BinopI { op=add, lhs=v42, rhs_imm=4 }            -> x1
+    v68  BinopI { op=add, lhs=v42, rhs_imm=4 }            -> -
     v69  Imm(8)                                           -> -
     v70  Imm(5)                                           -> -
     v71  Imm(8)                                           -> -
@@ -234,7 +234,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=8
   block 22  start_pc=0
     v374 Extend { value=v368, kind=I32 }                  -> -
     v375 Binop { op=add, lhs=v68, rhs=v368 }              -> -
-    v376 LoadIndexed { base=v68, index=v368, scale=1, kind=I8 } -> x2
+    v376 LoadIndexed { base=v42, index=v368, scale=1, disp=4, kind=I8 } -> x2
     v377 BinopI { op=ne, lhs=v376, rhs_imm=5 }            -> x2 [cmp32]
     terminator Bz { cond=v377, target=b23, fall=b54 }
   block 23  start_pc=0

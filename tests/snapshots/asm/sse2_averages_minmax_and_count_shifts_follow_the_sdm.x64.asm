@@ -999,15 +999,14 @@ Disassembly of section .text:
                	shrq	$0x18, %rax
                	andl	$0xff, %eax
                	jmp	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	leaq	0x68(%rsp), %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movups	0x10(%rcx), %xmm14
-               	movups	%xmm14, 0x10(%rax)
+               	leaq	<rip>, %rsi # <addr>
+               	leaq	0x68(%rsp), %rax
+               	movups	(%rax), %xmm14
+               	movups	%xmm14, (%rsi)
+               	movups	0x10(%rax), %xmm14
+               	movups	%xmm14, 0x10(%rsi)
                	movups	(%r13), %xmm0
                	movups	(%rbx), %xmm1
-               	leaq	0x3(%rax), %rsi
                	movups	%xmm0, 0x40(%rsp)
                	movups	%xmm1, 0x50(%rsp)
                	xorl	%eax, %eax
@@ -1019,7 +1018,8 @@ Disassembly of section .text:
                	testb	$-0x80, %cl
                	je	<addr>
                	movsbq	0x40(%rsp,%rax), %rcx
-               	movb	%cl, (%rsi,%rax)
+               	movb	%cl, 0x3(%rsi,%rax)
+               	nop
                	jmp	<addr>
                	leaq	0x88(%rsp), %rax
                	leaq	0x68(%rsp), %rcx
@@ -1070,7 +1070,7 @@ Disassembly of section .text:
                	movzbq	0x4(%rbx,%rax), %rdx
                	orq	%rdx, %rcx
                	decq	%rax
-               	nop
+               	nopl	(%rax)
                	testl	%eax, %eax
                	jge	<addr>
                	movq	%rcx, %rax

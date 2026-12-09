@@ -442,8 +442,8 @@ fn ent_pc=15 n_params=0 variadic=false locals=27
     terminator Bz { cond=v683, target=b16, fall=b13 }
   block 16  start_pc=0
     v692 Imm(1)                                           -> -
-    v693 LocalAddr(-27)                                   -> x0
-    v694 BinopI { op=add, lhs=v693, rhs_imm=4 }           -> x1
+    v693 LocalAddr(-27)                                   -> x1
+    v694 BinopI { op=add, lhs=v693, rhs_imm=4 }           -> -
     v695 Imm(4)                                           -> -
     v696 Imm(170)                                         -> -
     v697 Imm(4)                                           -> -
@@ -453,7 +453,7 @@ fn ent_pc=15 n_params=0 variadic=false locals=27
   block 17  start_pc=0
     v715 Extend { value=v709, kind=I32 }                  -> -
     v716 Binop { op=add, lhs=v694, rhs=v709 }             -> -
-    v717 LoadIndexed { base=v694, index=v709, scale=1, kind=U8 } -> x2
+    v717 LoadIndexed { base=v693, index=v709, scale=1, disp=4, kind=U8 } -> x2
     v718 Imm(170)                                         -> -
     v719 BinopI { op=ne, lhs=v717, rhs_imm=170 }          -> x2 [cmp32]
     terminator Bz { cond=v719, target=b18, fall=b56 }

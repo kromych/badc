@@ -49,11 +49,9 @@ Disassembly of section .text:
                	xorl	%r11d, %r11d
                	addq	$0x28, %rsp
                	retq
-               	leaq	(%rsp), %rax
                	movl	$0x9, (%rsp)
-               	leaq	0x4(%rax), %rcx
                	xorl	%eax, %eax
-               	movb	$0x4, (%rcx,%rax)
+               	movb	$0x4, 0x4(%rsp,%rax)
                	incq	%rax
                	cmpl	$0x8, %eax
                	jl	<addr>

@@ -232,12 +232,9 @@ Disassembly of section .text:
                	retq
 
 <check_s8x16>:
-               	subq	$0x48, %rsp
-               	pushq	%r12
+               	subq	$0x50, %rsp
                	pushq	%rbx
-               	xorl	%r12d, %r12d
-               	leaq	0x30(%rsp), %rax
-               	leaq	0x10(%rax), %rbx
+               	xorl	%ebx, %ebx
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
                	imulq	%r11, %rax
@@ -520,35 +517,31 @@ Disassembly of section .text:
                	shlxq	%rdx, %rcx, %rsi
                	movsbq	%sil, %rsi
                	sarxq	%rdx, %rcx, %rcx
-               	movsbq	%cl, %rcx
-               	movsbq	0x30(%rsp,%rax), %rdx
-               	nopl	(%rax)
-               	cmpl	%esi, %edx
+               	movsbq	%cl, %rdx
+               	movsbq	0x30(%rsp,%rax), %rdi
+               	cmpl	%esi, %edi
                	jne	<addr>
-               	movsbq	(%rbx,%rax), %rdx
-               	cmpl	%ecx, %edx
+               	movsbq	0x40(%rsp,%rax), %rcx
+               	nopl	(%rax,%rax)
+               	cmpl	%edx, %ecx
                	jne	<addr>
                	incq	%rax
                	cmpl	$0x10, %eax
                	jl	<addr>
-               	incl	%r12d
-               	nopl	(%rax,%rax)
-               	cmpl	$0x14, %r12d
+               	incl	%ebx
+               	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
-               	addq	$0x48, %rsp
+               	addq	$0x50, %rsp
                	retq
                	movl	$0x2, %eax
                	popq	%rbx
-               	popq	%r12
-               	addq	$0x48, %rsp
+               	addq	$0x50, %rsp
                	retq
                	movl	$0x1, %eax
                	popq	%rbx
-               	popq	%r12
-               	addq	$0x48, %rsp
+               	addq	$0x50, %rsp
                	retq
 
 <shifts_u8x16>:
@@ -694,12 +687,9 @@ Disassembly of section .text:
                	retq
 
 <check_u8x16>:
-               	subq	$0x48, %rsp
-               	pushq	%r12
+               	subq	$0x50, %rsp
                	pushq	%rbx
-               	xorl	%r12d, %r12d
-               	leaq	0x30(%rsp), %rax
-               	leaq	0x10(%rax), %rbx
+               	xorl	%ebx, %ebx
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
                	imulq	%r11, %rax
@@ -999,33 +989,30 @@ Disassembly of section .text:
                	andl	$0xff, %esi
                	shrxq	%rdx, %rcx, %rcx
                	andl	$0xff, %ecx
-               	movzbq	0x30(%rsp,%rax), %rdx
-               	cmpl	%esi, %edx
+               	movzbq	0x30(%rsp,%rax), %rdi
+               	cmpl	%esi, %edi
                	jne	<addr>
-               	movzbq	(%rbx,%rax), %rdx
-               	nopw	(%rax,%rax)
+               	movzbq	0x40(%rsp,%rax), %rdx
                	cmpl	%ecx, %edx
                	jne	<addr>
                	incq	%rax
                	cmpl	$0x10, %eax
                	jl	<addr>
-               	incl	%r12d
-               	cmpl	$0x14, %r12d
+               	incl	%ebx
+               	nopl	(%rax)
+               	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
-               	addq	$0x48, %rsp
+               	addq	$0x50, %rsp
                	retq
                	movl	$0x4, %eax
                	popq	%rbx
-               	popq	%r12
-               	addq	$0x48, %rsp
+               	addq	$0x50, %rsp
                	retq
                	movl	$0x3, %eax
                	popq	%rbx
-               	popq	%r12
-               	addq	$0x48, %rsp
+               	addq	$0x50, %rsp
                	retq
 
 <shifts_s16x8>:
@@ -1148,12 +1135,9 @@ Disassembly of section .text:
                	retq
 
 <check_s16x8>:
-               	subq	$0x48, %rsp
-               	pushq	%r12
+               	subq	$0x50, %rsp
                	pushq	%rbx
-               	xorl	%r12d, %r12d
-               	leaq	0x30(%rsp), %rax
-               	leaq	0x10(%rax), %rbx
+               	xorl	%ebx, %ebx
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
                	imulq	%r11, %rax
@@ -1300,34 +1284,32 @@ Disassembly of section .text:
                	shlxq	%rdx, %rcx, %rsi
                	movswq	%si, %rsi
                	sarxq	%rdx, %rcx, %rcx
-               	movswq	%cx, %rcx
-               	movswq	0x30(%rsp,%rax,2), %rdx
-               	cmpl	%esi, %edx
+               	movswq	%cx, %rdx
+               	movswq	0x30(%rsp,%rax,2), %rdi
+               	nopl	(%rax)
+               	cmpl	%esi, %edi
                	jne	<addr>
-               	movswq	(%rbx,%rax,2), %rdx
-               	cmpl	%ecx, %edx
+               	movswq	0x40(%rsp,%rax,2), %rcx
+               	cmpl	%edx, %ecx
                	jne	<addr>
                	incq	%rax
                	cmpl	$0x8, %eax
                	jl	<addr>
-               	incl	%r12d
-               	nopl	(%rax)
-               	cmpl	$0x14, %r12d
+               	incl	%ebx
+               	nopl	(%rax,%rax)
+               	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
-               	addq	$0x48, %rsp
+               	addq	$0x50, %rsp
                	retq
                	movl	$0x6, %eax
                	popq	%rbx
-               	popq	%r12
-               	addq	$0x48, %rsp
+               	addq	$0x50, %rsp
                	retq
                	movl	$0x5, %eax
                	popq	%rbx
-               	popq	%r12
-               	addq	$0x48, %rsp
+               	addq	$0x50, %rsp
                	retq
 
 <shifts_u16x16>:
@@ -1490,13 +1472,11 @@ Disassembly of section .text:
 <check_u16x16>:
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	pushq	%r12
+               	subq	$0x8, %rsp
                	pushq	%rbx
                	subq	$0x80, %rsp
                	andq	$-0x20, %rsp
-               	xorl	%r12d, %r12d
-               	leaq	0x40(%rsp), %rax
-               	leaq	0x20(%rax), %rbx
+               	xorl	%ebx, %ebx
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
                	imulq	%r11, %rax
@@ -1796,37 +1776,33 @@ Disassembly of section .text:
                	andl	$0xffff, %esi           # imm = 0xFFFF
                	shrxq	%rdx, %rcx, %rcx
                	andl	$0xffff, %ecx           # imm = 0xFFFF
-               	movzwq	0x40(%rsp,%rax,2), %rdx
-               	nopl	(%rax)
-               	cmpl	%esi, %edx
+               	movzwq	0x40(%rsp,%rax,2), %rdi
+               	cmpl	%esi, %edi
                	jne	<addr>
-               	movzwq	(%rbx,%rax,2), %rdx
+               	movzwq	0x60(%rsp,%rax,2), %rdx
+               	nopl	(%rax,%rax)
                	cmpl	%ecx, %edx
                	jne	<addr>
                	incq	%rax
                	cmpl	$0x10, %eax
                	jl	<addr>
-               	incl	%r12d
-               	nopl	(%rax,%rax)
-               	cmpl	$0x14, %r12d
+               	incl	%ebx
+               	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
                	leaq	-0x10(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%rbp
+               	leave
                	retq
                	movl	$0x8, %eax
                	leaq	-0x10(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%rbp
+               	leave
                	retq
                	movl	$0x7, %eax
                	leaq	-0x10(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%rbp
+               	leave
                	retq
 
 <shifts_s32x8>:
@@ -1842,13 +1818,11 @@ Disassembly of section .text:
 <check_s32x8>:
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	pushq	%r12
+               	subq	$0x8, %rsp
                	pushq	%rbx
                	subq	$0x80, %rsp
                	andq	$-0x20, %rsp
-               	xorl	%r12d, %r12d
-               	leaq	0x40(%rsp), %rax
-               	leaq	0x20(%rax), %rbx
+               	xorl	%ebx, %ebx
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
                	imulq	%r11, %rax
@@ -1993,37 +1967,34 @@ Disassembly of section .text:
                	movslq	(%rsp,%rax,4), %rcx
                	movslq	0x20(%rsp,%rax,4), %rdx
                	shlxq	%rdx, %rcx, %rsi
-               	sarxq	%rdx, %rcx, %rcx
-               	movl	0x40(%rsp,%rax,4), %edx
-               	cmpl	%esi, %edx
+               	sarxq	%rdx, %rcx, %rdx
+               	movl	0x40(%rsp,%rax,4), %edi
+               	cmpl	%esi, %edi
                	jne	<addr>
-               	movl	(%rbx,%rax,4), %edx
-               	nopl	(%rax,%rax)
-               	cmpl	%ecx, %edx
+               	movl	0x60(%rsp,%rax,4), %ecx
+               	cmpl	%edx, %ecx
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax,%rax)
                	cmpl	$0x8, %eax
                	jl	<addr>
-               	incl	%r12d
-               	cmpl	$0x14, %r12d
+               	incl	%ebx
+               	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
                	leaq	-0x10(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%rbp
+               	leave
                	retq
                	movl	$0xa, %eax
                	leaq	-0x10(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%rbp
+               	leave
                	retq
                	movl	$0x9, %eax
                	leaq	-0x10(%rbp), %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%rbp
+               	leave
                	retq
 
 <shifts_u32x4>:

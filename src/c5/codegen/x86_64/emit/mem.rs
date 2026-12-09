@@ -1215,23 +1215,31 @@ pub(super) fn emit_abs_indexed(
         extern_data_names,
         ..
     } = *fcx;
-    let (base, index, scale, width) = match inst {
+    let (base, index, scale, disp, width) = match inst {
         Inst::LoadIndexed {
             base,
             index,
             index_ext: IndexExt::None,
             scale,
+            disp,
             kind,
             ..
-        } => (*base, *index, *scale, kind.int_shape().0),
+        } => (*base, *index, *scale, *disp, kind.int_shape().0),
         Inst::StoreIndexed {
             base,
             index,
             index_ext: IndexExt::None,
             scale,
+            disp,
             kind,
             ..
-        } => (*base, *index, *scale, kind.int_bytes().map_or(0, u32::from)),
+        } => (
+            *base,
+            *index,
+            *scale,
+            *disp,
+            kind.int_bytes().map_or(0, u32::from),
+        ),
         _ => return fail("indexed access: absolute base on a widening index"),
     };
     if width == 0 || u32::from(scale) != width {
@@ -1286,7 +1294,7 @@ pub(super) fn emit_abs_indexed(
     refs.push(super::AbsAddrRef {
         field_offset: field,
         target,
-        addend: 0,
+        addend: i64::from(disp),
         pc_rel: false,
     });
     Ok(())

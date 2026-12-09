@@ -12593,3 +12593,24 @@ void inc_global(void) { g_cnt += 1; }
         "PC-relative RMW should fold into single addl imm, rip-mem + ret: {inc:x?}"
     );
 }
+
+#[test]
+fn x64_indexed_base_offset_folds_into_the_displacement() {
+    const SRC: &str = "\
+struct tab { long tag; int arr[64]; };
+int read_elem(const struct tab *t, long i) { return t->arr[i]; }
+void xor_elem(struct tab *t, long i, int mask) { t->arr[i] ^= mask; }
+";
+    let elem = x64(SRC, "read_elem");
+    assert_eq!(
+        elem.len(),
+        2,
+        "struct-array base offset should fold into SIB disp: {elem:x?}"
+    );
+    let xrmw = x64(SRC, "xor_elem");
+    assert_eq!(
+        xrmw.len(),
+        2,
+        "struct-array RMW should fold into single xorl mem, reg + ret: {xrmw:x?}"
+    );
+}

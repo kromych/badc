@@ -502,9 +502,9 @@ fn ent_pc=9 n_params=0 variadic=false locals=23
     v569 BinopI { op=ult, lhs=v567, rhs_imm=16 }          -> x2 [cmp32]
     terminator Bz { cond=v569, target=b48, fall=b46 }
   block 48  start_pc=0
-    v581 LocalAddr(-8)                                    -> x0
+    v581 LocalAddr(-8)                                    -> x2
     v582 Imm(32)                                          -> -
-    v583 BinopI { op=add, lhs=v581, rhs_imm=32 }          -> x2
+    v583 BinopI { op=add, lhs=v581, rhs_imm=32 }          -> x0
     v584 LocalAddr(-23)                                   -> x1
     v585 Mcpy { dst=v583, src=v584, size=16, align=8 }    -> -
     v586 LocalAddr(-23)                                   -> -
@@ -520,7 +520,7 @@ fn ent_pc=9 n_params=0 variadic=false locals=23
     v596 Binop { op=add, lhs=v584, rhs=v594 }             -> -
     v597 LoadIndexed { base=v584, index=v594, scale=1, kind=U8 } -> x6
     v598 Binop { op=add, lhs=v583, rhs=v594 }             -> -
-    v599 LoadIndexed { base=v583, index=v594, scale=1, kind=U8 } -> x7
+    v599 LoadIndexed { base=v581, index=v594, scale=1, disp=32, kind=U8 } -> x7
     v600 Binop { op=ne, lhs=v597, rhs=v599 }              -> x6 [cmp32]
     terminator Bz { cond=v600, target=b50, fall=b97 }
   block 50  start_pc=0
@@ -613,18 +613,18 @@ fn ent_pc=9 n_params=0 variadic=false locals=23
     v694 Imm(0)                                           -> -
     terminator Bnz { cond=v693, target=b96, fall=b56 }
   block 56  start_pc=0
-    v102 LocalAddr(-16)                                   -> x0
+    v102 LocalAddr(-16)                                   -> x1
     v103 Imm(31)                                          -> -
-    v104 BinopI { op=add, lhs=v102, rhs_imm=31 }          -> x1
-    v105 LocalAddr(-8)                                    -> x0
-    v106 BinopI { op=add, lhs=v105, rhs_imm=31 }          -> x2
+    v104 BinopI { op=add, lhs=v102, rhs_imm=31 }          -> -
+    v105 LocalAddr(-8)                                    -> x2
+    v106 BinopI { op=add, lhs=v105, rhs_imm=31 }          -> -
     v107 Imm(0)                                           -> x0
     terminator Jmp(b59)
   block 57  start_pc=0
     v697 Binop { op=add, lhs=v104, rhs=v695 }             -> -
-    v698 LoadIndexed { base=v104, index=v695, scale=1, kind=U8 } -> x6
+    v698 LoadIndexed { base=v102, index=v695, scale=1, disp=31, kind=U8 } -> x6
     v699 Binop { op=add, lhs=v106, rhs=v695 }             -> -
-    v700 LoadIndexed { base=v106, index=v695, scale=1, kind=U8 } -> x7
+    v700 LoadIndexed { base=v105, index=v695, scale=1, disp=31, kind=U8 } -> x7
     v701 Binop { op=ne, lhs=v698, rhs=v700 }              -> x6 [cmp32]
     terminator Bz { cond=v701, target=b58, fall=b95 }
   block 58  start_pc=0

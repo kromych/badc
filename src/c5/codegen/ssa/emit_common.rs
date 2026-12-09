@@ -3518,6 +3518,9 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             super::super::passes::constfold_branch::test_decrements(f);
         }
         crate::c5::asm::mark_static_operands(f);
+        if target.is_x86_64() && native.optimizes() {
+            super::super::passes::index_fold::fold_indexed_disp(f);
+        }
         if abs32 {
             super::super::passes::index_fold::mark_abs_bases(f, extern_abs);
         }
@@ -3527,9 +3530,6 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                 native.strict_align,
                 extern_abs,
             );
-            if native.optimizes() {
-                super::super::passes::index_fold::fold_indexed_disp(f);
-            }
         }
         f.general_regs_only = native.no_fp_regs;
         if native.no_fp_regs && super::super::passes::general_regs::run(f).is_err() {

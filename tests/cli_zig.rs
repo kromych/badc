@@ -134,6 +134,10 @@ test "beta strings" {
 test "gamma failing" {
     try std.testing.expectEqual(@as(u32, 1), 2);
 }
+
+test "delta skipped" {
+    if (std.testing.expectEqual(@as(u32, 1), 1)) |_| return error.SkipZigTest else |e| return e;
+}
 "#,
     )
     .unwrap();
@@ -182,6 +186,24 @@ test "gamma failing" {
     assert!(stdout.contains("[FAIL] gamma failing"), "stdout={stdout:?}");
     assert!(
         stdout.contains("zig tests: 0/1 passed"),
+        "stdout={stdout:?}"
+    );
+
+    // error.SkipZigTest is neither a pass nor a failure.
+    let bin_skip = exe_path(&dir, "suite_skip");
+    let out = badc()
+        .args(["--zig-test", "--zig-test-filter=a"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin_skip)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let run = Command::new(&bin_skip).output().unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("[SKIP] delta skipped"), "stdout={stdout:?}");
+    assert!(
+        stdout.contains("zig tests: 2/3 passed, 1 skipped"),
         "stdout={stdout:?}"
     );
 }

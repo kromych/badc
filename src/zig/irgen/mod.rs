@@ -677,13 +677,22 @@ impl<'a> ModuleIrGen<'a> {
         b.set_ret_type_tag(Ty::Int as i64, self.target);
 
         let fail_slot = b.alloc_synthetic_local();
+        let skip_slot = b.alloc_synthetic_local();
         let zero = b.imm(0);
         b.store_local(fail_slot, zero, StoreKind::I64);
+        b.store_local(skip_slot, zero, StoreKind::I64);
+        let skip_code = self
+            .hir
+            .errors
+            .iter()
+            .position(|e| e == "SkipZigTest")
+            .map(|i| i as i64 + 1);
 
         let fflush_bind = self.ensure_c_binding("fflush");
         let pass_fmt = self.intern_bytes(b"[PASS] %s\n", true);
         let fail_fmt = self.intern_bytes(b"[FAIL] %s (error code %u)\n", true);
-        let summary_fmt = self.intern_bytes(b"zig tests: %lld/%lld passed\n", true);
+        let skip_fmt = self.intern_bytes(b"[SKIP] %s\n", true);
+        let summary_fmt = self.intern_bytes(b"zig tests: %lld/%lld passed, %lld skipped\n", true);
 
         let tests: Vec<(String, FnId)> = self
             .hir
@@ -703,7 +712,28 @@ impl<'a> ModuleIrGen<'a> {
             let bb_next = b.new_block();
             b.branch_nonzero(is_err, bb_fail, bb_pass);
 
-            b.switch_to(bb_fail);
+            if let Some(code) = skip_code {
+                let bb_skip = b.new_block();
+                let bb_real_fail = b.new_block();
+                b.switch_to(bb_fail);
+                let is_skip = b.binop_imm(BinOp::Eq, err_code, code);
+                b.branch_nonzero(is_skip, bb_skip, bb_real_fail);
+                b.switch_to(bb_skip);
+                let cur_skip = b.load_local(skip_slot, LoadKind::I64);
+                let next_skip = b.binop_imm(BinOp::Add, cur_skip, 1);
+                b.store_local(skip_slot, next_skip, StoreKind::I64);
+                let s_fmt = b.imm_data(skip_fmt);
+                let s_name = b.imm_data(name_off);
+                let mut sw = ArgWidths::default();
+                sw.set(0, 8);
+                sw.set(1, 8);
+                let cs = b.call_ext(printf_bind, vec![s_fmt, s_name], FpMask::EMPTY, false);
+                b.set_call_arg_widths(cs, sw);
+                b.jmp(bb_next);
+                b.switch_to(bb_real_fail);
+            } else {
+                b.switch_to(bb_fail);
+            }
             let cur_fail = b.load_local(fail_slot, LoadKind::I64);
             let next_fail = b.binop_imm(BinOp::Add, cur_fail, 1);
             b.store_local(fail_slot, next_fail, StoreKind::I64);
@@ -741,16 +771,19 @@ impl<'a> ModuleIrGen<'a> {
         }
 
         let failed = b.load_local(fail_slot, LoadKind::I64);
-        let tot_v = b.imm(total as i64);
+        let skipped = b.load_local(skip_slot, LoadKind::I64);
+        let all_v = b.imm(total as i64);
+        let tot_v = b.binop(BinOp::Sub, all_v, skipped);
         let passed = b.binop(BinOp::Sub, tot_v, failed);
         let s_fmt = b.imm_data(summary_fmt);
         let mut sw = ArgWidths::default();
         sw.set(0, 8);
         sw.set(1, 8);
         sw.set(2, 8);
+        sw.set(3, 8);
         let c3 = b.call_ext(
             printf_bind,
-            vec![s_fmt, passed, tot_v],
+            vec![s_fmt, passed, tot_v, skipped],
             FpMask::EMPTY,
             false,
         );

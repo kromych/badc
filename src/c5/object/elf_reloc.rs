@@ -5691,9 +5691,8 @@ fn build_badc_note(
 
     if !macho_tlv_fixups.is_empty() {
         let mut desc: Vec<u8> = Vec::new();
-        for f in macho_tlv_fixups {
-            desc.extend_from_slice(&(f.adrp_offset as u64).to_le_bytes());
-            desc.extend_from_slice(&(f.descriptor_index as u64).to_le_bytes());
+        for word in macho_tlv_fixups.iter().flat_map(|f| f.note_words()) {
+            desc.extend_from_slice(&word.to_le_bytes());
         }
         push_note_record(&mut out, NT_BADC_MACHO_TLV_FIXUP, &desc);
     }

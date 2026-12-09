@@ -513,16 +513,7 @@ fn synth_program_and_build(
             .iter()
             .map(|&instr_offset| crate::c5::codegen::TlsIndexFixup { instr_offset })
             .collect(),
-        macho_tlv_fixups: merged
-            .macho_tlv_fixups
-            .iter()
-            .map(
-                |&(adrp_offset, descriptor_index)| crate::c5::codegen::MachoTlvFixup {
-                    adrp_offset,
-                    descriptor_index,
-                },
-            )
-            .collect(),
+        macho_tlv_fixups: merged.macho_tlv_fixups.clone(),
         macho_tlv_descriptors: merged
             .macho_tlv_descriptors
             .iter()

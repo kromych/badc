@@ -434,7 +434,8 @@ pub(super) fn emit_tls_addr(
             };
             let adrp_off = code.len();
             macho_tlv_fixups.push(super::MachoTlvFixup {
-                adrp_offset: adrp_off,
+                offset: adrp_off,
+                part: super::patch::AddrPart::Whole,
                 descriptor_index,
             });
             emit(code, enc_adrp(Reg(0), 0));

@@ -1191,9 +1191,9 @@ fn apply_macho_tlv_fixups(
             out,
             code_base_in_file,
             code_vmaddr_base,
-            fx.adrp_offset,
+            fx.offset,
             descriptor_vmaddr,
-            AddrPart::Whole,
+            fx.part,
             "TLV descriptor",
         )?;
     }

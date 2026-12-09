@@ -1208,10 +1208,9 @@ pub struct NativeObject {
     /// `offset_in_block` per `_Thread_local` variable. The Mach-O
     /// writer materializes a `__thread_vars` descriptor for each.
     pub macho_tlv_descriptors: Vec<u64>,
-    /// Mach-O TLV fixups (`NT_BADC_MACHO_TLV_FIXUP`), each
-    /// `(adrp_offset, descriptor_index)`: a `.text` byte offset and
-    /// the index into `macho_tlv_descriptors` it resolves to.
-    pub macho_tlv_fixups: Vec<(usize, usize)>,
+    /// Mach-O TLV fixups (`NT_BADC_MACHO_TLV_FIXUP`, or a Mach-O
+    /// object's `ARM64_RELOC_TLVP_LOAD_*`), indexing `macho_tlv_descriptors`.
+    pub(crate) macho_tlv_fixups: Vec<crate::c5::codegen::MachoTlvFixup>,
     /// Defined `_Thread_local` symbols (`NT_BADC_TLS_SYM`), each
     /// `(name, offset, size)`: the variable's byte offset inside this
     /// unit's TLS block. The linker builds the merged TLS symbol table
@@ -2379,8 +2378,9 @@ fn decode_init_arrays(
 ///                                  Win64 `_tls_index` fixup sites.
 ///   type=5 NT_BADC_MACHO_TLV_DESC  -- u64 LE TLV `offset_in_block`
 ///                                     values, one per variable.
-///   type=6 NT_BADC_MACHO_TLV_FIXUP -- (u64 adrp_offset, u64
-///                                     descriptor_index) pairs.
+///   type=6 NT_BADC_MACHO_TLV_FIXUP -- (u64 offset, u64
+///                                     descriptor_index) pairs, the
+///                                     part patched in the top byte.
 ///   type=11 NT_BADC_PROLOGUE_END -- (u64 entry_offset, u64
 ///                                   post_prologue_offset) `.text` pairs.
 ///   type=12 NT_BADC_EXTERN_DATA  -- NUL-separated names this unit
@@ -2404,7 +2404,7 @@ struct BadcNote {
     exports: Vec<String>,
     tls_index_fixups: Vec<usize>,
     macho_tlv_descriptors: Vec<u64>,
-    macho_tlv_fixups: Vec<(usize, usize)>,
+    macho_tlv_fixups: Vec<crate::c5::codegen::MachoTlvFixup>,
     copy_relocs: Vec<(String, String)>,
     tls_symbols: Vec<(String, u64, u64)>,
     macho_tlv_descriptor_syms: Vec<(usize, String)>,
@@ -2502,7 +2502,7 @@ impl BadcNote {
                 break;
             }
             if name == b"badc\0" {
-                note.record(ntype, body, cur, desc_end);
+                note.record(ntype, body, cur, desc_end)?;
             }
             cur = cur.saturating_add((descsz + 3) & !3);
         }
@@ -2510,7 +2510,13 @@ impl BadcNote {
     }
 
     /// One record's descriptor, `body[cur..desc_end]`.
-    fn record(&mut self, ntype: u32, body: &[u8], cur: usize, desc_end: usize) {
+    fn record(
+        &mut self,
+        ntype: u32,
+        body: &[u8],
+        cur: usize,
+        desc_end: usize,
+    ) -> Result<(), C5Error> {
         let desc = &body[cur..desc_end];
         match ntype {
             1 => self.dylibs.extend(nul_separated(desc)),
@@ -2538,10 +2544,17 @@ impl BadcNote {
             6 => {
                 let mut tc = cur;
                 while tc + 16 <= desc_end {
-                    let adrp = u64::from_le_bytes(body[tc..tc + 8].try_into().unwrap()) as usize;
-                    let idx =
-                        u64::from_le_bytes(body[tc + 8..tc + 16].try_into().unwrap()) as usize;
-                    self.macho_tlv_fixups.push((adrp, idx));
+                    let word = |at: usize| u64::from_le_bytes(body[at..at + 8].try_into().unwrap());
+                    let words = [word(tc), word(tc + 8)];
+                    let fixup = crate::c5::codegen::MachoTlvFixup::from_note_words(words)
+                        .ok_or_else(|| {
+                            link_err(
+                                Code::MALFORMED_INPUT,
+                                MODULE,
+                                &format!("a TLV fixup note names part {}", words[1] >> 56),
+                            )
+                        })?;
+                    self.macho_tlv_fixups.push(fixup);
                     tc += 16;
                 }
             }
@@ -2687,6 +2700,7 @@ impl BadcNote {
             }
             _ => {}
         }
+        Ok(())
     }
 }
 

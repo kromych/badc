@@ -4003,21 +4003,55 @@ pub(crate) struct TlsOffsetFixup {
 /// address of the variable's `__thread_vars` descriptor (a
 /// 24-byte triple of pointers); the Mach-O writer patches both
 /// halves with the descriptor's vmaddr once the
-/// `__DATA,__thread_vars` section is laid out.
+/// `__DATA,__thread_vars` section is laid out. An object another
+/// assembler wrote relocates each half on its own.
 ///
 /// The descriptor is shared across every access to the same TLS
 /// variable -- the walker dedups TlsLea offsets up front so each
 /// variable gets a single descriptor with a stable
 /// `descriptor_index` ordering.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MachoTlvFixup {
-    /// Byte offset within `Build::text` of the adrp instruction
-    /// that opens the descriptor-address materialization. The
-    /// matching `add` lives at `adrp_offset + 4`.
-    pub adrp_offset: usize,
+    /// Byte offset within `Build::text` of the instruction `part` names:
+    /// the `adrp` of a whole pair, whose `add` follows it.
+    pub offset: usize,
     /// Index into [`Build::macho_tlv_descriptors`]. The writer
     /// resolves this to the descriptor's vmaddr at patch time.
     pub descriptor_index: usize,
+    pub part: aarch64::patch::AddrPart,
+}
+
+impl MachoTlvFixup {
+    /// The `NT_BADC_MACHO_TLV_FIXUP` record: the offset, then the index
+    /// with the part in its top byte (0 whole, 1 page, 2 in-page).
+    pub(crate) fn note_words(&self) -> [u64; 2] {
+        use aarch64::patch::AddrPart;
+        let part: u64 = match self.part {
+            AddrPart::Page => 1,
+            AddrPart::InPage => 2,
+            AddrPart::Whole | AddrPart::Disp32 => 0,
+        };
+        [
+            self.offset as u64,
+            self.descriptor_index as u64 | part << 56,
+        ]
+    }
+
+    /// The fixup a note record states; `None` for a part no record names.
+    pub(crate) fn from_note_words([offset, word]: [u64; 2]) -> Option<Self> {
+        use aarch64::patch::AddrPart;
+        let part = match word >> 56 {
+            0 => AddrPart::Whole,
+            1 => AddrPart::Page,
+            2 => AddrPart::InPage,
+            _ => return None,
+        };
+        Some(MachoTlvFixup {
+            offset: usize::try_from(offset).ok()?,
+            descriptor_index: (word & ((1 << 56) - 1)) as usize,
+            part,
+        })
+    }
 }
 
 /// A thread-local access whose operand the link supplies. The local-exec

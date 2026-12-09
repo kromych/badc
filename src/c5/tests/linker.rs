@@ -5111,6 +5111,28 @@ fn macho_tlv_descriptors_round_trip_through_et_rel() {
     assert_eq!(merged.macho_tlv_fixups.len(), nf);
 }
 
+/// A TLV fixup's note record carries the instruction half it patches;
+/// a record from before the half was recorded reads as the whole pair.
+#[test]
+fn a_tlv_fixup_note_record_carries_the_patched_half() {
+    use crate::c5::codegen::MachoTlvFixup;
+    use crate::c5::codegen::aarch64::patch::AddrPart;
+    for part in [AddrPart::Whole, AddrPart::Page, AddrPart::InPage] {
+        let fx = MachoTlvFixup {
+            offset: 0x40,
+            descriptor_index: 3,
+            part,
+        };
+        assert_eq!(MachoTlvFixup::from_note_words(fx.note_words()), Some(fx));
+    }
+    let old = MachoTlvFixup::from_note_words([0x40, 3]).expect("a whole pair");
+    assert_eq!(
+        (old.offset, old.descriptor_index, old.part),
+        (0x40, 3, AddrPart::Whole)
+    );
+    assert_eq!(MachoTlvFixup::from_note_words([0x40, 3 | 7 << 56]), None);
+}
+
 #[test]
 fn win64_tls_index_fixups_round_trip_through_et_rel() {
     // A Windows `_Thread_local` access lowers to a `_tls_index` TEB

@@ -315,10 +315,9 @@ pub struct MergedNative {
     /// Mach-O writer materializes one `__thread_vars` descriptor per
     /// entry. Empty on non-macOS links.
     pub macho_tlv_descriptors: Vec<u64>,
-    /// Mach-O TLV fixups, each `(adrp_offset, descriptor_index)` with
-    /// `adrp_offset` rebased into the merged `.text` and
-    /// `descriptor_index` into [`Self::macho_tlv_descriptors`].
-    pub macho_tlv_fixups: Vec<(usize, usize)>,
+    /// Mach-O TLV fixups, rebased into the merged `.text` and
+    /// [`Self::macho_tlv_descriptors`].
+    pub(crate) macho_tlv_fixups: Vec<crate::c5::codegen::MachoTlvFixup>,
     /// Data-import copy relocations from `#pragma binding(data ...)`,
     /// each `(local_name, host_symbol)`, deduplicated across units. The
     /// final-image writer binds each local data symbol it defines to the
@@ -5423,7 +5422,7 @@ impl<'a> Link<'a> {
     /// takes the variable's offset from the merged TLS symbol table.
     fn merge_tlv_descriptors(&self) -> Result<TlvMerge, C5Error> {
         let mut descriptors: Vec<u64> = Vec::new();
-        let mut fixups: Vec<(usize, usize)> = Vec::new();
+        let mut fixups: Vec<crate::c5::codegen::MachoTlvFixup> = Vec::new();
         for (i, obj) in self.objs.iter().enumerate() {
             let desc_base = descriptors.len();
             let sym_for: BTreeMap<usize, &str> = obj
@@ -5444,8 +5443,12 @@ impl<'a> Link<'a> {
                 };
                 descriptors.push(resolved);
             }
-            for &(adrp, idx) in &obj.macho_tlv_fixups {
-                fixups.push((self.text_map[i].at(adrp as u64) as usize, desc_base + idx));
+            for fx in &obj.macho_tlv_fixups {
+                fixups.push(crate::c5::codegen::MachoTlvFixup {
+                    offset: self.text_map[i].at(fx.offset as u64) as usize,
+                    descriptor_index: desc_base + fx.descriptor_index,
+                    part: fx.part,
+                });
             }
         }
         Ok(TlvMerge {
@@ -6007,7 +6010,7 @@ struct TlsPlace {
 /// `adrp` sites that name them, in merged `.text` offsets.
 struct TlvMerge {
     descriptors: Vec<u64>,
-    fixups: Vec<(usize, usize)>,
+    fixups: Vec<crate::c5::codegen::MachoTlvFixup>,
 }
 
 /// One merged DWARF section with the relocations left for a writer.

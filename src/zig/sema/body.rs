@@ -764,7 +764,22 @@ impl<'a> FnAnalyzer<'a> {
                             let explicit_ty = ty.and_then(|e| {
                                 self.sema.eval_type_expr(self.file, self.cid, &env, e)
                             });
-                            let ct_elem = if *is_const {
+                            let field_ct = match self.sema.types.get(rhs_ty) {
+                                TypeKind::Struct(s) => {
+                                    s.fields.get(i).and_then(|f| f.comptime_val_idx)
+                                }
+                                _ => None,
+                            }
+                            .map(|ci| self.sema.comptime_defaults[ci].clone());
+                            let is_ct_field = field_ct.is_some();
+                            let ct_elem = if *is_const && is_ct_field {
+                                field_ct.map(|raw| match explicit_ty {
+                                    Some(et_dst) => {
+                                        self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
+                                    }
+                                    None => raw,
+                                })
+                            } else if *is_const {
                                 ct_elems.as_ref().and_then(|es| es.get(i)).map(|(v, et)| {
                                     let raw = TypedComptime::new(*et, v.clone());
                                     if let Some(et_dst) = explicit_ty {
@@ -777,8 +792,9 @@ impl<'a> FnAnalyzer<'a> {
                                 None
                             };
                             if let Some(ref cv) = ct_elem
-                                && explicit_ty.is_none()
-                                && self.sema.types.is_comptime_only(cv.ty)
+                                && (is_ct_field
+                                    || explicit_ty.is_none()
+                                        && self.sema.types.is_comptime_only(cv.ty))
                             {
                                 self.bind_local(name.clone(), LocalEntry::Comptime(cv.clone()));
                                 continue;
@@ -949,6 +965,31 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Field `idx` of the struct `base`; a `comptime` field is its value.
+    fn struct_field_read(
+        &mut self,
+        base: HirExpr,
+        s: &StructInfo,
+        idx: usize,
+        span: Span,
+    ) -> HirExpr {
+        let Some(f) = s.fields.get(idx) else {
+            return self.void_expr(span);
+        };
+        if let Some(ci) = f.comptime_val_idx.filter(|_| f.is_comptime) {
+            let dv = self.sema.comptime_defaults[ci].clone();
+            return self.comptime_to_hir(dv, None, span);
+        }
+        HirExpr {
+            kind: HirExprKind::Field {
+                base: Box::new(base),
+                field_idx: idx,
+            },
+            ty: f.ty,
+            span,
+        }
+    }
+
     fn extract_destructure_elem(
         &mut self,
         base: HirExpr,
@@ -960,17 +1001,7 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.ensure_container_fields(cid);
         }
         match self.sema.types.get(base_ty).clone() {
-            TypeKind::Struct(s) => {
-                let fty = s.fields.get(idx).map(|f| f.ty).unwrap_or(TypeId::VOID);
-                HirExpr {
-                    kind: HirExprKind::Field {
-                        base: Box::new(base),
-                        field_idx: idx,
-                    },
-                    ty: fty,
-                    span,
-                }
-            }
+            TypeKind::Struct(s) => self.struct_field_read(base, &s, idx, span),
             TypeKind::Array(a) => HirExpr {
                 kind: HirExprKind::Index {
                     base: Box::new(base),
@@ -1252,15 +1283,7 @@ impl<'a> FnAnalyzer<'a> {
                     && let Some(cv) = self.try_eval_comptime(index, None)
                 {
                     let idx = cv.val.as_int().unwrap_or(0) as usize;
-                    let fty = s.fields.get(idx).map(|f| f.ty).unwrap_or(TypeId::VOID);
-                    return HirExpr {
-                        kind: HirExprKind::Field {
-                            base: Box::new(b),
-                            field_idx: idx,
-                        },
-                        ty: fty,
-                        span,
-                    };
+                    return self.struct_field_read(b, &s, idx, span);
                 }
                 let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
                 let idx = self.coerce_hir(idx_raw, TypeId::USIZE);
@@ -3588,7 +3611,8 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        // Anonymous tuple/struct literal `.{ ... }`: build anonymous struct type from elements
+        // Anonymous tuple/struct literal `.{ ... }`: build anonymous struct type from
+        // elements. A comptime-known element is a `comptime` field holding its value.
         let mut sfields = Vec::with_capacity(fields.len());
         let mut hir_fields = Vec::with_capacity(fields.len());
         let is_tuple = !fields.iter().any(|f| matches!(f, InitField::Named { .. }));
@@ -3597,6 +3621,23 @@ impl<'a> FnAnalyzer<'a> {
                 InitField::Named { name, value, .. } => (name.clone(), *value),
                 InitField::Positional(value) => (format!("{i}"), *value),
             };
+            if let Some(cv) = self.try_eval_comptime(ve, None) {
+                let ci = self.sema.comptime_defaults.len();
+                let ty = cv.ty;
+                self.sema.comptime_defaults.push(cv);
+                sfields.push(StructFieldInfo {
+                    name: fname,
+                    ty,
+                    is_comptime: true,
+                    offset: 0,
+                    bit_offset: 0,
+                    bit_width: 0,
+                    align: 0,
+                    default_expr: None,
+                    comptime_val_idx: Some(ci),
+                });
+                continue;
+            }
             let h = self.check_expr(ve, None);
             let fty = self.sema.default_runtime_type(h.ty);
             let h = self.coerce_hir(h, fty);
@@ -5269,17 +5310,7 @@ impl<'a> FnAnalyzer<'a> {
                             span,
                         };
                         let elem = match self.sema.types.get(*seq_ty).clone() {
-                            TypeKind::Struct(s) => {
-                                let fty = s.fields.get(i).map(|f| f.ty).unwrap_or(TypeId::VOID);
-                                HirExpr {
-                                    kind: HirExprKind::Field {
-                                        base: Box::new(base_expr),
-                                        field_idx: i,
-                                    },
-                                    ty: fty,
-                                    span,
-                                }
-                            }
+                            TypeKind::Struct(s) => self.struct_field_read(base_expr, &s, i, span),
                             TypeKind::Array(a) => HirExpr {
                                 kind: HirExprKind::Index {
                                     base: Box::new(base_expr),
@@ -5306,19 +5337,12 @@ impl<'a> FnAnalyzer<'a> {
                             },
                             TypeKind::Pointer(p) => match self.sema.types.get(p.child).clone() {
                                 TypeKind::Struct(s) if s.is_tuple => {
-                                    let fty = s.fields.get(i).map(|f| f.ty).unwrap_or(TypeId::VOID);
-                                    HirExpr {
-                                        kind: HirExprKind::Field {
-                                            base: Box::new(HirExpr {
-                                                kind: HirExprKind::Deref(Box::new(base_expr)),
-                                                ty: p.child,
-                                                span,
-                                            }),
-                                            field_idx: i,
-                                        },
-                                        ty: fty,
+                                    let base = HirExpr {
+                                        kind: HirExprKind::Deref(Box::new(base_expr)),
+                                        ty: p.child,
                                         span,
-                                    }
+                                    };
+                                    self.struct_field_read(base, &s, i, span)
                                 }
                                 other => {
                                     let child = match other {

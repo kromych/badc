@@ -1363,6 +1363,28 @@ pub fn main() u8 {
 }
 
 #[test]
+fn tuple_literals_hold_comptime_known_elements_as_comptime_fields() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var runtime: u32 = 42;
+    _ = &runtime;
+    const a, const b, const c, const d = .{ 123, runtime, 456, runtime };
+    var r: u8 = 0;
+    if (@TypeOf(a) == comptime_int and @TypeOf(c) == comptime_int) r += 1;
+    if (@TypeOf(b) == u32) r += 2;
+    if (b == 42 and d == 42) r += 4;
+    if (comptime a == 123) r += 8;
+    const t = .{ 7, runtime };
+    if (t[0] == 7 and t[1] == 42) r += 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
 fn values_of_one_possible_value_types_are_comptime_known() {
     run_zig_both(
         r#"

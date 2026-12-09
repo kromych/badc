@@ -33,46 +33,46 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	mov	x2, x0
+               	mov	x9, x2
                	mov	x0, x1
-               	blr	x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <apply2>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	mov	x2, x0
+               	mov	x9, x2
                	mov	x0, x1
-               	blr	x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <deref_call>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	ldr	x2, [x0]
+               	mov	x9, x2
                	mov	x0, x1
-               	blr	x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <grouped>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	mov	x2, x0
+               	mov	x9, x2
                	mov	x0, x1
-               	blr	x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <via_alias>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	mov	x2, x0
+               	mov	x9, x2
                	mov	x0, x1
-               	blr	x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <main>:
                	stp	x29, x30, [sp, #-0x10]!

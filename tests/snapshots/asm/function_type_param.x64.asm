@@ -46,9 +46,8 @@ Disassembly of section .text:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <inc>:
                	leal	0x1(%rdi), %eax

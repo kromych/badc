@@ -1884,6 +1884,19 @@ pub(crate) fn emit_jmp_r(code: &mut CodeBuf, target: Reg) {
     super::table::encode_into(code, Mnem::Jmp, None, &[rw(target, 8)]);
 }
 
+/// `REX.W JMP r64`: the indirect jump that ends a Win64 epilogue, whose
+/// REX.W the unwinder reads as the transfer out of the function.
+pub(crate) fn emit_jmp_r_rex_w(code: &mut CodeBuf, target: Reg) {
+    let mode = super::table::Mode::Bits64;
+    let mut bytes =
+        super::table::encode_in(mode, mode.addrsize(), Mnem::Jmp, None, &[rw(target, 8)])
+            .expect("jmp r64 is in the catalog");
+    super::asm::splice_rex(&mut bytes, 0, 0x48).expect("jmp r64 takes REX.W");
+    let at = code.len();
+    code.extend_from_slice(&bytes);
+    code.describe(at, || format!("rex.W jmpq *{}", t::gpr(target.0, 8)));
+}
+
 /// `ENDBR64`. The only instruction an indirect branch may land on when
 /// CET indirect-branch tracking is active; emitted under
 /// `-fcf-protection=branch`. Decodes as a NOP on parts without CET.

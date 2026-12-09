@@ -244,12 +244,12 @@ Disassembly of section .text:
                	msub	w0, w17, w1, w0
                	adrp	x2, <page>
                	ldr	x2, [x2, <lo12>]
+               	mov	x9, x2
                	mov	x16, x1
                	mov	x1, x0
                	mov	x0, x16
-               	blr	x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
                	ret
 
 <count_yield>:

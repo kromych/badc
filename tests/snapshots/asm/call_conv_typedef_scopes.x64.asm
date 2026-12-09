@@ -198,9 +198,8 @@ Disassembly of section .text:
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
                	movq	%rdx, %rsi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <extern_past_local>:
                	subq	$0x10, %rsp

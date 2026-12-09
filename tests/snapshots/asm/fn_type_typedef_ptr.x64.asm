@@ -43,41 +43,36 @@ Disassembly of section .text:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <apply2>:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <deref_call>:
                	pushq	%rax
                	movq	(%rdi), %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <grouped>:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <via_alias>:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <main>:
                	subq	$0x18, %rsp

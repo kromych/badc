@@ -132,8 +132,9 @@ fn parse_listing(text: &str) -> (Rows, BTreeMap<u64, String>) {
     (rows, labels)
 }
 
-const PREFIXES: [&str; 13] = [
-    "lock", "rep", "repne", "repe", "data16", "addr32", "rex64", "cs", "ds", "es", "fs", "gs", "ss",
+const PREFIXES: [&str; 14] = [
+    "lock", "rep", "repne", "repe", "data16", "addr32", "rex64", "rex.W", "cs", "ds", "es", "fs",
+    "gs", "ss",
 ];
 
 /// The relocations llvm-objdump lists after each row, by the row's
@@ -445,8 +446,10 @@ fn reloc_names(sym: &str, syms: &Symbols) -> Vec<String> {
 /// a template's mnemonic without the suffix its operands imply, a string
 /// or port operation without its implicit operands, a register exchange in
 /// GNU as's operand order, the ModRM `reg` operand first, and a segment
-/// override on an instruction with no memory operand, which llvm-objdump
-/// leaves out and GNU objdump writes ahead of the mnemonic.
+/// override on an instruction with no memory operand or a REX.W on one
+/// whose operand is 64 bits wide already (a Win64 epilogue's indirect
+/// jump), which llvm-objdump leaves out and GNU objdump writes ahead of the
+/// mnemonic.
 fn alias(lm: &str, lops: &[String], om: &str, oops: &[String]) -> bool {
     let base = |m: &str| m.rsplit(' ').next().unwrap_or(m).to_string();
     let (lb, ob) = (base(lm), base(om));
@@ -461,9 +464,9 @@ fn alias(lm: &str, lops: &[String], om: &str, oops: &[String]) -> bool {
         "pushf" | "popf" => ob == format!("{lb}q") && lops == oops,
         "crc32" => ob.len() == 6 && ob.starts_with("crc32") && lops == oops,
         "invlpga" => ob == "invlpga",
-        _ if lm
-            .split_once(' ')
-            .is_some_and(|(p, m)| ["cs", "ds", "es", "fs", "gs", "ss"].contains(&p) && m == om) =>
+        _ if lm.split_once(' ').is_some_and(|(p, m)| {
+            ["cs", "ds", "es", "fs", "gs", "ss", "rex.W"].contains(&p) && m == om
+        }) =>
         {
             lops == oops
         }
@@ -1066,6 +1069,20 @@ fn a_tab_starts_the_operands() {
     for text in [" ldaddal\tw1, w0, [x0]\n", " ret\n"] {
         assert!(l.contains(text), "{text:?}\n{l}");
     }
+}
+
+/// A Win64 tail call through a pointer ends in `REX.W JMP r64`, the form
+/// the unwinder reads as the epilogue's transfer; its row spells the REX.W
+/// as a prefix of `jmpq`, ahead of the tab, which reassembles to its bytes.
+#[test]
+fn a_win64_indirect_tail_jump_lists_its_rex_w_as_a_prefix() {
+    let dir = TempDir::new("badc-listing-rex-w");
+    let src = "int g(int (*h)(int), int x) { return h(x); }\n";
+    let l = listing_for("windows-x64", &dir, "rexw", src, &["-O"]);
+    assert!(
+        l.contains("48 ff e0") && l.contains("rex.W jmpq\t*%rax"),
+        "{l}"
+    );
 }
 
 /// A field relocated against a section's own symbol names the object the

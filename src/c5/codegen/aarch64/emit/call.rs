@@ -609,12 +609,24 @@ fn emit_extend_x0_for_return(code: &mut CodeBuf, ext: super::ReturnExt) {
 /// host ABI, `bl` a placeholder with a `Fixup::Bl` for the outer fixup
 /// pass, and bridge the result to `dst`.
 #[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(super) enum IndirectStage {
+    InPlace,
+    BeforeMarshal,
+    AfterMarshal,
+}
+
 /// The callee a tail call branches to: a function of the unit by its entry
-/// pc, or a library function by its import slot.
+/// pc, a library function by its import slot, or an indirect target value.
 #[derive(Clone, Copy)]
 pub(super) enum TailTarget {
     Local(usize),
     Import(usize),
+    Indirect {
+        target: u32,
+        br_reg: Reg,
+        stage: IndirectStage,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -720,6 +732,92 @@ pub(super) fn detect_tail_call<'a>(
             );
             (TailTarget::Import(index), ops, args.len())
         }
+        Inst::CallIndirect {
+            target: fn_val,
+            callee_variadic,
+            call: cop,
+        } if cop.ret_agg.is_none() => {
+            // A `BTI c` landing pad admits `br` only through x16 or x17, the
+            // emitter's scratch pair, which the frame teardown writes.
+            if abi.hardening.guard_cf || abi.hardening.bti {
+                return None;
+            }
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                callee_conv,
+                fixed_args,
+                fp_arg_mask,
+                fp_return,
+                ..
+            } = &**cop;
+            if *callee_variadic
+                || *fixed_args < args.len()
+                || *callee_conv != func.conv
+                || arg_aggs.iter().any(Option::is_some)
+            {
+                return None;
+            }
+            if !void {
+                let tag = func.ret_type_tag?;
+                let bare = crate::c5::compiler::types::strip_unsigned(tag);
+                let is_f32_ret = crate::c5::compiler::types::is_float_ty(bare);
+                if *fp_return != func.ret_is_fp || (func.ret_is_fp && func.is_f32(v) != is_f32_ret)
+                {
+                    return None;
+                }
+                if own != ReturnExt::None && !(own.high_word_only() && func.ret_low_word) {
+                    return None;
+                }
+            }
+            let free_tail = |r: u8| !abi.fixed_regs.has_gpr(r);
+            let target_place = place_of(alloc, *fn_val);
+            let (br_reg, stage) = match target_place {
+                Place::IntReg(r) if TARGET_SCRATCH_CANDIDATES.contains(&r) && free_tail(r) => {
+                    (Reg(r), IndirectStage::InPlace)
+                }
+                Place::Spill(_) => {
+                    let r = TARGET_SCRATCH_CANDIDATES
+                        .iter()
+                        .copied()
+                        .find(|&r| free_tail(r))?;
+                    (Reg(r), IndirectStage::AfterMarshal)
+                }
+                Place::IntReg(r) if r >= 19 => {
+                    let dst = TARGET_SCRATCH_CANDIDATES
+                        .iter()
+                        .copied()
+                        .find(|&r| free_tail(r))?;
+                    (Reg(dst), IndirectStage::AfterMarshal)
+                }
+                Place::IntReg(_) => {
+                    let dst = TARGET_SCRATCH_CANDIDATES.iter().copied().find(|&r| {
+                        free_tail(r)
+                            && !args.iter().any(|&a| {
+                                matches!(alloc.places.get(a as usize), Some(Place::IntReg(ar)) if *ar == r)
+                            })
+                    })?;
+                    (Reg(dst), IndirectStage::BeforeMarshal)
+                }
+                _ => return None,
+            };
+            let ops = operands(
+                args.as_slice(),
+                fp_arg_mask,
+                *arg_widths,
+                arg_aggs.as_slice(),
+            );
+            (
+                TailTarget::Indirect {
+                    target: *fn_val,
+                    br_reg,
+                    stage,
+                },
+                ops,
+                *fixed_args,
+            )
+        }
         _ => return None,
     };
     if ops.arg_aggs.iter().any(Option::is_some)
@@ -771,6 +869,16 @@ pub(super) fn emit_tail_call(
     } = *fcx;
     let ops = tail.ops;
     let plan = ops.plan(func, abi, false, tail.fixed_args);
+    if let TailTarget::Indirect {
+        target,
+        br_reg,
+        stage: IndirectStage::BeforeMarshal,
+    } = tail.target
+        && let Place::IntReg(r) = place_of(alloc, target)
+        && r != br_reg.0
+    {
+        emit_mov_reg(code, br_reg, Reg(r));
+    }
     marshal_args(
         code,
         &plan,
@@ -782,6 +890,20 @@ pub(super) fn emit_tail_call(
         func,
         abi,
     )?;
+    if let TailTarget::Indirect {
+        target,
+        br_reg,
+        stage: IndirectStage::AfterMarshal,
+    } = tail.target
+    {
+        let tp = place_of(alloc, target);
+        let Some(src) = materialize_int(code, tp, scratch.primary, frame) else {
+            return fail("TailCallIndirect: target not int reg / spill");
+        };
+        if src.0 != br_reg.0 {
+            emit_mov_reg(code, br_reg, src);
+        }
+    }
     let start = emit_frame_exit(
         code,
         alloc,
@@ -793,19 +915,27 @@ pub(super) fn emit_tail_call(
         uw,
     );
     match tail.target {
-        TailTarget::Local(target_pc) => fixups.push(Fixup {
-            native_offset: code.len(),
-            target_ent_pc: target_pc,
-            kind: BranchKind::B,
-        }),
-        TailTarget::Import(import_index) => plt_call_fixups.push(PltCallFixup {
-            instr_offset: code.len(),
-            import_index,
-            is_tail: true,
-            is_addr: false,
-        }),
+        TailTarget::Local(target_pc) => {
+            fixups.push(Fixup {
+                native_offset: code.len(),
+                target_ent_pc: target_pc,
+                kind: BranchKind::B,
+            });
+            emit(code, enc_b(0));
+        }
+        TailTarget::Import(import_index) => {
+            plt_call_fixups.push(PltCallFixup {
+                instr_offset: code.len(),
+                import_index,
+                is_tail: true,
+                is_addr: false,
+            });
+            emit(code, enc_b(0));
+        }
+        TailTarget::Indirect { br_reg, .. } => {
+            emit(code, enc_br(br_reg));
+        }
     }
-    emit(code, enc_b(0));
     Ok(start)
 }
 

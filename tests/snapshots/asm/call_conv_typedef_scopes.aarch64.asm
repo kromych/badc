@@ -167,11 +167,11 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	mov	x3, x0
+               	mov	x9, x3
                	mov	x0, x1
                	mov	x1, x2
-               	blr	x3
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <extern_past_local>:
                	stp	x20, x21, [sp, #-0x30]!

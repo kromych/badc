@@ -113,18 +113,18 @@ Disassembly of section .text:
                	adrp	x2, <page>
                	ldr	x2, [x2, <lo12>]
                	str	x2, [x3, #0x40]
-               	blr	x2
+               	mov	x9, x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <via_list>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	adrp	x2, <page>
                	ldr	x2, [x2, <lo12>]
-               	blr	x2
+               	mov	x9, x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <after_declarator>:
                	stp	x20, x21, [sp, #-0x40]!

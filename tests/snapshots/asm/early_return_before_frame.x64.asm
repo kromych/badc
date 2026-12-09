@@ -231,11 +231,11 @@ Disassembly of section .text:
                	idivl	%esi
                	movq	%rdx, %rax
                	movq	<rip>, %rcx # <addr>
+               	movq	%rcx, %r10
                	movq	%rsi, %rdi
                	movq	%rax, %rsi
-               	callq	*%rcx
                	popq	%r11
-               	retq
+               	jmpq	*%r10
                	movq	%rdi, %rax
                	retq
 

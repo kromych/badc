@@ -29,25 +29,22 @@ Disassembly of section .text:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <apply_bare>:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <passthrough>:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <doubler>:
                	shll	%edi

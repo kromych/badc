@@ -13017,3 +13017,78 @@ long forward_const_across_ro(struct State *s) {
         "constant store to s->a should forward across read_only call: {fwd:?}"
     );
 }
+
+#[test]
+fn indirect_tail_calls_lower_as_sibling_jumps_on_x64_and_a64() {
+    const SRC: &str = "
+long call_long(long (*fn)(long), long x) {
+    return fn(x);
+}
+int call_int(int (*fn)(int, int), int a, int b) {
+    return fn(a, b);
+}
+void call_void(void (*fn)(int), int x) {
+    fn(x);
+}
+";
+    for name in ["call_long", "call_int", "call_void"] {
+        let insns = x64(SRC, name);
+        let has_call = insns
+            .iter()
+            .any(|i| i.op == 0xE8 || (i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 3) & 7 == 2)));
+        let ends_jmp_r = insns
+            .last()
+            .is_some_and(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 3) & 7 == 4));
+        assert!(!has_call, "x64 {name} should not emit call: {insns:?}");
+        assert!(ends_jmp_r, "x64 {name} should end with jmp *reg: {insns:?}");
+
+        let words = a64(SRC, name);
+        let has_bl = words
+            .iter()
+            .any(|&w| (w & 0xFC00_0000) == 0x9400_0000 || (w & 0xFFFF_FC1F) == 0xD63F_0000);
+        let ends_br = words
+            .last()
+            .is_some_and(|&w| (w & 0xFFFF_FC1F) == 0xD61F_0000);
+        assert!(!has_bl, "a64 {name} should not emit bl/blr: {words:08x?}");
+        assert!(ends_br, "a64 {name} should end with br reg: {words:08x?}");
+    }
+}
+
+/// A `BTI c` entry admits `br` only through x16 or x17, the emitter's scratch
+/// pair: under BTI an indirect call in tail position stays a `blr`.
+#[test]
+fn a64_indirect_tail_call_under_bti_stays_a_call() {
+    use crate::{
+        CompileOptions, Compiler, Hardening, NativeOptions, OutputKind, emit_native_with_options,
+    };
+    const SRC: &str = "long call_long(long (*fn)(long), long x) { return fn(x); }";
+    let target = Target::LinuxAarch64;
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        target,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        hardening: Hardening {
+            bti: true,
+            ..Hardening::NONE
+        },
+        ..NativeOptions::new().with_optimize()
+    };
+    let obj = crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        emit_native_with_options(&program, target, opts)
+    })
+    .expect("emit");
+    let words = function_words(&obj, "call_long");
+    let br = |w: &u32| (w & 0xFFFF_FC1F) == 0xD61F_0000;
+    let blr = |w: &u32| (w & 0xFFFF_FC1F) == 0xD63F_0000;
+    assert!(
+        !words.iter().any(br) && words.iter().any(blr),
+        "call_long should call through blr, not jump through br: {words:08x?}"
+    );
+}

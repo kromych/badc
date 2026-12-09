@@ -40,7 +40,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], callee_tags: &BTreeMap<usize, i64>,
                 if last_call.is_some_and(|p| {
                     matches!(
                         func.insts[p as usize],
-                        Inst::Call { .. } | Inst::CallExt { .. }
+                        Inst::Call { .. } | Inst::CallExt { .. } | Inst::CallIndirect { .. }
                     )
                 }) {
                     func.blocks[b].terminator = Terminator::Return(None);

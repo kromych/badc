@@ -179,12 +179,12 @@ Disassembly of section .text:
                	mov	x0, #0x7                // =7
                	blr	x2
                	mov	x2, x0
+               	mov	x9, x2
                	mov	x0, x20
                	mov	x1, #0x3                // =3
-               	blr	x2
                	ldp	x29, x30, [sp, #0x10]
                	ldr	x20, [sp], #0x20
-               	ret
+               	br	x9
 
 <main>:
                	stp	x29, x30, [sp, #-0x10]!

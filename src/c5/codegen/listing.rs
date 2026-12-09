@@ -523,9 +523,10 @@ mod rows {
 
     /// The prefixes an x86-64 instruction's text spells ahead of its
     /// mnemonic.
-    const PREFIXES: [&str; 21] = [
+    const PREFIXES: [&str; 22] = [
         "lock", "rep", "repe", "repz", "repne", "repnz", "notrack", "bnd", "xacquire", "xrelease",
-        "data16", "data32", "addr32", "rex64", "cs", "ss", "ds", "es", "fs", "gs", "{disp32}",
+        "data16", "data32", "addr32", "rex64", "rex.W", "cs", "ss", "ds", "es", "fs", "gs",
+        "{disp32}",
     ];
 
     /// Whether the row is a `jmp` or `jcc` in its rel32 form with no

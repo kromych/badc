@@ -109,9 +109,8 @@ Disassembly of section .text:
 <via_list>:
                	pushq	%rax
                	movq	<rip>, %rax # <addr>
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <after_declarator>:
                	subq	$0x10, %rsp

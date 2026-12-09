@@ -1353,12 +1353,26 @@ fn emit_va_arg_eightbytes(
     Ok(to_done)
 }
 
+/// How an indirect tail call's target register is staged relative to `marshal_args`.
+#[derive(Clone, Copy)]
+pub(super) enum IndirectStage {
+    InPlace,
+    BeforeMarshal,
+    AfterMarshal,
+}
+
 /// The callee a tail call jumps to: a function of the unit by its entry
-/// pc, or a library function by its import slot.
+/// pc, a library function by its import slot, or an indirect target value.
 #[derive(Clone, Copy)]
 pub(super) enum TailTarget {
     Local(usize),
     Import(usize),
+    Indirect {
+        target: u32,
+        jmp_reg: Reg,
+        stage: IndirectStage,
+        win64: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -1462,6 +1476,82 @@ pub(super) fn detect_tail_call<'a>(
             }
             (TailTarget::Import(index), args.as_slice(), fp_arg_mask)
         }
+        Inst::CallIndirect {
+            target: fn_val,
+            callee_variadic,
+            call: cop,
+        } if cop.ret_agg.is_none() => {
+            if abi.hardening.guard_cf
+                || abi.hardening.indirect_branch != crate::c5::codegen::IndirectBranch::Keep
+                || abi.hardening.sls_indirect_jmp
+            {
+                return None;
+            }
+            let CallOperands {
+                arg_aggs,
+                args,
+                callee_conv,
+                fixed_args,
+                fp_arg_mask,
+                fp_return,
+                ..
+            } = &**cop;
+            if *callee_variadic
+                || *fixed_args < args.len()
+                || *callee_conv != func.conv
+                || arg_aggs.iter().any(Option::is_some)
+            {
+                return None;
+            }
+            if !void {
+                let tag = func.ret_type_tag?;
+                let bare = crate::c5::compiler::types::strip_unsigned(tag);
+                let is_f32_ret = crate::c5::compiler::types::is_float_ty(bare);
+                if *fp_return != func.ret_is_fp || (func.ret_is_fp && func.is_f32(v) != is_f32_ret)
+                {
+                    return None;
+                }
+                if own_ext != ReturnExt::None && !(own_ext.high_word_only() && func.ret_low_word) {
+                    return None;
+                }
+            }
+            let tail_regs = [Reg::RAX, Reg::R10];
+            let free_tail = |r: Reg| !abi.fixed_regs.has_gpr(r.0);
+            let target_place = place_of(alloc, *fn_val);
+            let (jmp_reg, stage) = match target_place {
+                Place::IntReg(r) if tail_regs.iter().any(|t| t.0 == r && free_tail(*t)) => {
+                    (Reg(r), IndirectStage::InPlace)
+                }
+                Place::Spill(_) => {
+                    let r = tail_regs.into_iter().find(|&t| free_tail(t))?;
+                    (r, IndirectStage::AfterMarshal)
+                }
+                Place::IntReg(r) if !abi.int_arg_regs.contains(&r) && r != Reg::R11.0 => {
+                    let dst = tail_regs.into_iter().find(|&t| free_tail(t))?;
+                    (dst, IndirectStage::AfterMarshal)
+                }
+                Place::IntReg(_) => {
+                    let dst = tail_regs.into_iter().find(|&t| {
+                        free_tail(t)
+                            && !args.iter().any(|&a| {
+                                matches!(alloc.places.get(a as usize), Some(Place::IntReg(ar)) if *ar == t.0)
+                            })
+                    })?;
+                    (dst, IndirectStage::BeforeMarshal)
+                }
+                _ => return None,
+            };
+            (
+                TailTarget::Indirect {
+                    target: *fn_val,
+                    jmp_reg,
+                    stage,
+                    win64: target.is_windows(),
+                },
+                args.as_slice(),
+                fp_arg_mask,
+            )
+        }
         _ => return None,
     };
     // A stack argument would land in this function's incoming argument area.
@@ -1525,6 +1615,17 @@ pub(super) fn emit_tail_call(
     // this function's caller), so rsp has not moved and the marshal's
     // sp shift must be zero.
     plan.scratch_bytes = 0;
+    if let TailTarget::Indirect {
+        target,
+        jmp_reg,
+        stage: IndirectStage::BeforeMarshal,
+        ..
+    } = tail.target
+        && let Place::IntReg(r) = place_of(alloc, target)
+        && r != jmp_reg.0
+    {
+        emit_mov_rr(code, jmp_reg, Reg(r));
+    }
     marshal_args(
         code,
         &plan,
@@ -1535,6 +1636,21 @@ pub(super) fn emit_tail_call(
         abi,
         "TailCall",
     )?;
+    if let TailTarget::Indirect {
+        target,
+        jmp_reg,
+        stage: IndirectStage::AfterMarshal,
+        ..
+    } = tail.target
+    {
+        let tp = place_of(alloc, target);
+        let Some(src) = materialize_int(code, tp, jmp_reg, frame) else {
+            return fail("TailCallIndirect: target not int reg / spill");
+        };
+        if src.0 != jmp_reg.0 {
+            emit_mov_rr(code, jmp_reg, src);
+        }
+    }
     // `emit_return`'s epilogue without the return-value staging. A frame
     // realigned for an over-aligned object has rsp below the saves;
     // `detect_tail_call` admits it, no address of the object being taken.
@@ -1542,29 +1658,49 @@ pub(super) fn emit_tail_call(
     restore_dynamic_sp(code, frame, alloc);
     restore_callee_saved(code, frame, alloc, ex);
     clear_upper(code, frame, wide_args(args, &[], &plan, alloc));
-    pad_epilogue(code, (func, frame, alloc, abi), 5, Ends::Jump);
+    let tail_len = match tail.target {
+        TailTarget::Local(_) | TailTarget::Import(_) => 5,
+        TailTarget::Indirect { jmp_reg, win64, .. } => {
+            if win64 {
+                3
+            } else {
+                2 + usize::from(jmp_reg.high())
+            }
+        }
+    };
+    pad_epilogue(code, (func, frame, alloc, abi), tail_len, Ends::Jump);
     emit_frame_teardown(code, func, frame, alloc, abi, ex);
     // A Call-kind fixup resolves the rel32 like an intra-unit call, an import
     // fixup as a call through the import's trampoline; the opcode is `jmp`.
     let jmp_site = code.len();
     match tail.target {
-        TailTarget::Local(target_pc) => fixups.push(Fixup {
-            native_offset: jmp_site,
-            target_ent_pc: target_pc,
-            kind: super::encode::BranchKind::Jmp,
-        }),
-        TailTarget::Import(import_index) => plt_call_fixups.push(PltCallFixup {
-            instr_offset: jmp_site,
-            import_index,
-            is_tail: true,
-            is_addr: false,
-        }),
+        TailTarget::Local(target_pc) => {
+            fixups.push(Fixup {
+                native_offset: jmp_site,
+                target_ent_pc: target_pc,
+                kind: super::encode::BranchKind::Jmp,
+            });
+            super::encode::emit_jmp_rel32(code, 0);
+            code.name_last(|| t::Operand::Func(target_pc));
+        }
+        TailTarget::Import(import_index) => {
+            plt_call_fixups.push(PltCallFixup {
+                instr_offset: jmp_site,
+                import_index,
+                is_tail: true,
+                is_addr: false,
+            });
+            super::encode::emit_jmp_rel32(code, 0);
+            code.name_last(|| t::Operand::Import(import_index));
+        }
+        TailTarget::Indirect { jmp_reg, win64, .. } => {
+            if win64 {
+                super::encode::emit_jmp_r_rex_w(code, jmp_reg);
+            } else {
+                super::encode::emit_jmp_r(code, jmp_reg);
+            }
+        }
     }
-    super::encode::emit_jmp_rel32(code, 0);
-    code.name_last(|| match tail.target {
-        TailTarget::Local(target_pc) => t::Operand::Func(target_pc),
-        TailTarget::Import(import_index) => t::Operand::Import(import_index),
-    });
     code.windows.quiet = false;
     Ok(())
 }
@@ -1682,6 +1818,17 @@ mod tests {
                 "argument {k} in xmm{t}: {:02x?}",
                 &code[..]
             );
+        }
+    }
+
+    /// A Win64 indirect tail jump is `REX.W FF /4`, with REX.B merged into
+    /// the same prefix for r8-r15.
+    #[test]
+    fn win64_indirect_tail_jump_carries_rex_w() {
+        for (r, want) in [(0u8, [0x48, 0xFF, 0xE0]), (11, [0x49, 0xFF, 0xE3])] {
+            let mut c = CodeBuf::default();
+            super::super::encode::emit_jmp_r_rex_w(&mut c, Reg(r));
+            assert_eq!(c.into_bytes(), want, "jmp through register {r}");
         }
     }
 }

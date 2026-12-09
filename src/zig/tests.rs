@@ -1472,6 +1472,27 @@ pub fn main() u8 {
 }
 
 #[test]
+fn stores_into_comptime_vars_run_at_comptime() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const in: [4]type = .{ u8, u16, u32, u64 };
+    comptime var out: [4]type = undefined;
+    @memcpy(&out, &in);
+    comptime var one: [2]type = undefined;
+    one[1] = i8;
+    comptime var s: []const []const u8 = &.{};
+    s = s ++ @as([]const []const u8, &.{"x"});
+    s = s ++ @as([]const []const u8, &.{"y"});
+    if (comptime out[3] != u64 or one[1] != i8 or s.len != 2) @compileError("stores");
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
 fn deferred_comptime_stores_see_their_block() {
     run_zig_both(
         r#"

@@ -358,6 +358,35 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Whether the lvalue `lhs` names a `comptime var` or a part of one.
+    fn stores_into_comptime_var(&self, mut lhs: ExprId) -> bool {
+        loop {
+            match &self.sema.files[self.file.0 as usize].ast.expr(lhs).kind {
+                ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => lhs = *base,
+                ExprKind::Ident(n) => {
+                    return matches!(self.lookup_local(n), Some(LocalEntry::ComptimeVar { .. }));
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// The value of `dest` when it points into a `comptime var`.
+    fn comptime_var_dest(&mut self, dest: ExprId) -> Option<TypedComptime> {
+        if self.expr_references_runtime_local(dest) {
+            return None;
+        }
+        let diags = self.sema.diagnostics.len();
+        let v = self.eval_comptime_live(dest, None);
+        self.sema.diagnostics.truncate(diags);
+        let v = v?;
+        let slot_ptr = |p: &ComptimePtr| matches!(p, ComptimePtr::Slot { .. });
+        match &v.val {
+            ComptimeVal::Ptr(p) | ComptimeVal::Slice { ptr: p, .. } if slot_ptr(p) => Some(v),
+            _ => None,
+        }
+    }
+
     /// Try to evaluate `expr` purely at comptime without recording errors if it uses runtime locals.
     fn try_eval_comptime(
         &mut self,
@@ -609,7 +638,14 @@ impl<'a> FnAnalyzer<'a> {
                     if vd.is_const {
                         self.bind_local(vd.name.clone(), LocalEntry::Comptime(c));
                     } else {
-                        let slot = self.sema.heap.alloc(ty, c.val);
+                        // An undefined aggregate gets elements that stores can reach.
+                        let val = if matches!(c.val, ComptimeVal::Undef) {
+                            self.sema.ensure_type_fields_deep(ty);
+                            default_undef_val(&self.sema.types, ty)
+                        } else {
+                            c.val
+                        };
+                        let slot = self.sema.heap.alloc(ty, val);
                         self.bind_local(vd.name.clone(), LocalEntry::ComptimeVar { slot, ty });
                     }
                     return;
@@ -855,39 +891,19 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     return;
                 }
-                // Handle mutation of a `comptime var` inside a runtime function body
-                if let ExprKind::Ident(ref name) = self.sema.files[self.file.0 as usize]
-                    .ast
-                    .expr(*lhs)
-                    .kind
-                    .clone()
-                    && let Some(LocalEntry::ComptimeVar { slot, ty }) = self.lookup_local(name)
-                {
-                    let env = self.current_comptime_env();
-                    if let Some(rv) = self
+                // A store into a `comptime var` happens at comptime.
+                if self.stores_into_comptime_var(*lhs) {
+                    let diags = self.sema.diagnostics.len();
+                    let slots = self.current_comptime_slots();
+                    if !self
                         .sema
-                        .eval_comptime_expr(self.file, self.cid, &env, *rhs, None)
+                        .exec_comptime_stmt(self.file, self.cid, slots, stmt)
+                        && self.sema.diagnostics.len() == diags
                     {
-                        let new_val = if *op == AssignOp::Assign {
-                            self.sema.coerce_comptime(self.file, span, rv, ty).val
-                        } else {
-                            let cur = self
-                                .sema
-                                .heap
-                                .read_slot(slot)
-                                .cloned()
-                                .unwrap_or(ComptimeVal::Int(0));
-                            match self
-                                .sema
-                                .apply_comptime_compound_op(self.file, span, *op, ty, cur, rv)
-                            {
-                                Some(v) => v,
-                                None => return,
-                            }
-                        };
-                        self.sema.heap.write_slot(slot, new_val);
-                        return;
+                        self.sema
+                            .err(self.file, span, "unable to evaluate comptime expression");
                     }
+                    return;
                 }
                 let lhs_hir = self.check_expr(*lhs, None);
                 let dst_ty = lhs_hir.ty;
@@ -6981,6 +6997,28 @@ impl<'a> FnAnalyzer<'a> {
                     HirBuiltinOp::ShrExact
                 };
                 (op, aty, vec![a, b])
+            }
+            "memcpy" | "memmove" | "memset" if self.comptime_var_dest(args[0]).is_some() => {
+                // A store into a `comptime var` happens at comptime.
+                let dst = self
+                    .comptime_var_dest(args[0])
+                    .unwrap_or_else(|| unreachable!());
+                let elem_ty = match self.sema.types.get(dst.ty) {
+                    TypeKind::Pointer(p) => match self.sema.types.get(p.child) {
+                        TypeKind::Array(a) => Some(a.child),
+                        _ => Some(p.child),
+                    },
+                    _ => None,
+                };
+                let src_target = if name == "memset" { elem_ty } else { None };
+                if let Some(src) = self.eval_comptime_checked(args[1], src_target, span) {
+                    if name == "memset" {
+                        self.sema.exec_comptime_memset(&dst, &src);
+                    } else {
+                        self.sema.exec_comptime_memcpy(&dst, &src);
+                    }
+                }
+                return self.void_expr(span);
             }
             "memcpy" | "memmove" => {
                 let dst = self.check_expr(args[0], None);

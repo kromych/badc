@@ -21,6 +21,13 @@ pub struct FnTemplateKey {
 pub enum ComptimePathStep {
     Field(usize),
     Index(usize),
+    /// The payload of an optional or an error union.
+    Payload,
+    /// Elements `start..start + len` of an array, as one array; only last in a path.
+    Range {
+        start: usize,
+        len: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -333,8 +340,16 @@ impl ComptimeHeap {
                     let byte = *b.get(*i)?;
                     return Some(ComptimeVal::Int(i128::from(byte)));
                 }
-                (ComptimeVal::Union { payload, .. }, ComptimePathStep::Field(_)) => {
+                (ComptimeVal::Union { payload, .. }, ComptimePathStep::Field(_))
+                | (ComptimeVal::Optional(Some(payload)), ComptimePathStep::Payload)
+                | (ComptimeVal::ErrorUnion(Ok(payload)), ComptimePathStep::Payload) => {
                     cur = payload;
+                }
+                (ComptimeVal::Array(elems), ComptimePathStep::Range { start, len }) => {
+                    return Some(ComptimeVal::Array(elems.get(*start..start + len)?.to_vec()));
+                }
+                (ComptimeVal::Bytes(b), ComptimePathStep::Range { start, len }) => {
+                    return Some(ComptimeVal::Bytes(b.get(*start..start + len)?.to_vec()));
                 }
                 _ => return None,
             }
@@ -386,8 +401,41 @@ fn write_path_rec(cur: &mut ComptimeVal, path: &[ComptimePathStep], val: Comptim
                 false
             }
         }
-        (ComptimeVal::Union { payload, .. }, ComptimePathStep::Field(_)) => {
+        (ComptimeVal::Union { payload, .. }, ComptimePathStep::Field(_))
+        | (ComptimeVal::Optional(Some(payload)), ComptimePathStep::Payload)
+        | (ComptimeVal::ErrorUnion(Ok(payload)), ComptimePathStep::Payload) => {
             write_path_rec(payload, rest, val)
+        }
+        (ComptimeVal::Array(elems), ComptimePathStep::Range { start, len }) if rest.is_empty() => {
+            let src = match val {
+                ComptimeVal::Array(v) => v,
+                ComptimeVal::Bytes(b) => b
+                    .into_iter()
+                    .map(|x| ComptimeVal::Int(i128::from(x)))
+                    .collect(),
+                _ => return false,
+            };
+            match elems.get_mut(*start..start + len) {
+                Some(dst) if dst.len() == src.len() => {
+                    dst.clone_from_slice(&src);
+                    true
+                }
+                _ => false,
+            }
+        }
+        (ComptimeVal::Bytes(bytes), ComptimePathStep::Range { start, len }) if rest.is_empty() => {
+            let src: Option<Vec<u8>> = match val {
+                ComptimeVal::Bytes(b) => Some(b),
+                ComptimeVal::Array(v) => v.iter().map(|e| e.as_int().map(|x| x as u8)).collect(),
+                _ => None,
+            };
+            match (bytes.get_mut(*start..start + len), src) {
+                (Some(dst), Some(src)) if dst.len() == src.len() => {
+                    dst.copy_from_slice(&src);
+                    true
+                }
+                _ => false,
+            }
         }
         _ => false,
     }

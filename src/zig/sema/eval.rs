@@ -246,6 +246,21 @@ impl Sema {
         TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr))
     }
 
+    /// Execute `stmt` at comptime over the variables `slots`; false when it fails.
+    pub(crate) fn exec_comptime_stmt(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        slots: BTreeMap<String, LocalSlot>,
+        stmt: &Stmt,
+    ) -> bool {
+        let mut frame = EvalFrame::from_slots(slots);
+        matches!(
+            self.eval_comptime_stmt(file, cid, &mut frame, stmt),
+            EvalFlow::Value(_)
+        )
+    }
+
     /// Execute a Zig function template at compile time with concrete comptime arguments.
     pub fn call_comptime_fn(
         &mut self,
@@ -1241,23 +1256,58 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     _ => return None,
                 };
-                let child = match self.types.get(v.ty) {
+                let child = match self.types.get(v.ty).clone() {
+                    TypeKind::Pointer(p) if p.size == PtrSize::Slice => match &v.val {
+                        ComptimeVal::Slice { len, .. } => {
+                            self.types.intern_array(*len as u64, p.child, None)
+                        }
+                        _ => return None,
+                    },
                     TypeKind::Pointer(p) => p.child,
                     _ => return None,
                 };
                 match v.val {
-                    ComptimeVal::Ptr(ComptimePtr::Slot {
-                        slot,
-                        mut path,
-                        offset,
-                    }) => {
-                        if offset > 0 {
-                            path.push(ComptimePathStep::Index(offset));
+                    ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset })
+                    | ComptimeVal::Slice {
+                        ptr: ComptimePtr::Slot { slot, path, offset },
+                        ..
+                    } => {
+                        let mut path = path;
+                        // A pointer to an array within a larger array names a range of it.
+                        let held = self.heap.read_path(slot, &path);
+                        let held_len = held.as_ref().and_then(|h| match h {
+                            ComptimeVal::Array(v) => Some(v.len()),
+                            ComptimeVal::Bytes(b) => Some(b.len()),
+                            _ => None,
+                        });
+                        match self.types.get(child) {
+                            TypeKind::Array(a)
+                                if offset > 0 || held_len != Some(a.len as usize) =>
+                            {
+                                let len = a.len as usize;
+                                path.push(ComptimePathStep::Range { start: offset, len });
+                            }
+                            _ if offset > 0 => path.push(ComptimePathStep::Index(offset)),
+                            _ => {}
                         }
                         Some((slot, path, child))
                     }
                     _ => None,
                 }
+            }
+            ExprKind::Try(inner) | ExprKind::UnwrapOptional(inner) => {
+                let (slot, mut path, ty) = self.resolve_comptime_lvalue(file, cid, frame, inner)?;
+                let payload = match self.types.get(ty) {
+                    TypeKind::Optional(c) => *c,
+                    TypeKind::ErrorUnion { payload, .. } => *payload,
+                    _ => return None,
+                };
+                match self.heap.read_path(slot, &path)? {
+                    ComptimeVal::Optional(Some(_)) | ComptimeVal::ErrorUnion(Ok(_)) => {}
+                    _ => return None,
+                }
+                path.push(ComptimePathStep::Payload);
+                Some((slot, path, payload))
             }
             ExprKind::Field { base, name } => {
                 if let Some((slot, mut path, mut bty)) =
@@ -1340,7 +1390,15 @@ impl Sema {
                 {
                     match self.types.get(bty).clone() {
                         TypeKind::Array(a) => {
-                            path.push(ComptimePathStep::Index(idx_val));
+                            // An element of a range is an element of the array holding it.
+                            let idx = match path.last() {
+                                Some(&ComptimePathStep::Range { start, .. }) => {
+                                    path.pop();
+                                    start + idx_val
+                                }
+                                _ => idx_val,
+                            };
+                            path.push(ComptimePathStep::Index(idx));
                             return Some((slot, path, a.child));
                         }
                         TypeKind::Vector(v) => {

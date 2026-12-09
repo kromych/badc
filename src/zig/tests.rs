@@ -1472,6 +1472,25 @@ pub fn main() u8 {
 }
 
 #[test]
+fn deferred_comptime_stores_see_their_block() {
+    run_zig_both(
+        r#"
+const v = switch (block: {
+    var x = 0;
+    defer x = 1;
+    break :block x;
+}) {
+    else => |i| i,
+};
+pub fn main() u8 {
+    return v + 4;
+}
+"#,
+        4,
+    );
+}
+
+#[test]
 fn comptime_conditions_that_are_not_known_are_errors() {
     for src in [
         "var rt: u8 = 3;\ncomptime { if (rt == 3) @compileError(\"read\"); }\npub fn main() void {}",

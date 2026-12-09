@@ -84,6 +84,14 @@ impl EvalFrame {
         self.cleanups.pop().unwrap_or_default()
     }
 
+    /// The innermost scope's deferred items, leaving its locals in scope for them.
+    fn take_cleanups(&mut self) -> Vec<DeferItem> {
+        self.cleanups
+            .last_mut()
+            .map(core::mem::take)
+            .unwrap_or_default()
+    }
+
     fn lookup(&self, name: &str) -> Option<LocalSlot> {
         for scope in self.locals.iter().rev() {
             if let Some(v) = scope.get(name) {
@@ -2545,7 +2553,8 @@ impl Sema {
                 _ => break,
             }
         }
-        let cleanups = frame.pop_scope();
+        let cleanups = frame.take_cleanups();
+        let mut failed = false;
         let ret_err_code = match &flow {
             EvalFlow::Return(v) => match &v.val {
                 ComptimeVal::Error(c) | ComptimeVal::ErrorUnion(Err(c)) => Some(*c),
@@ -2560,7 +2569,8 @@ impl Sema {
                         self.eval_expr_flow(file, cid, frame, d, None),
                         EvalFlow::Err
                     ) {
-                        return EvalFlow::Err;
+                        failed = true;
+                        break;
                     }
                 }
                 DeferItem::ErrDefer { capture, body } => {
@@ -2578,11 +2588,16 @@ impl Sema {
                         let r = self.eval_expr_flow(file, cid, frame, body, None);
                         frame.pop_scope();
                         if matches!(r, EvalFlow::Err) {
-                            return EvalFlow::Err;
+                            failed = true;
+                            break;
                         }
                     }
                 }
             }
+        }
+        frame.pop_scope();
+        if failed {
+            return EvalFlow::Err;
         }
         flow
     }

@@ -305,6 +305,8 @@ pub struct SwitchProng {
 pub enum SwitchCase {
     Single(ExprId),
     Range(ExprId, ExprId),
+    /// `_`: the values of a non-exhaustive enum that name no field.
+    Unnamed,
 }
 
 #[derive(Debug, Clone)]

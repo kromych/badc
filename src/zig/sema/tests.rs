@@ -73,6 +73,11 @@ fn inputs_that_ended_the_compiler_are_diagnosed() {
             "export fn g() void { asm (\"nop\"); }",
             "assembly expression with no output must be marked volatile",
         ),
+        (
+            "fn spin(x: u32) u32 { return s: switch (x) { else => |v| continue :s v + 1 }; }\n\
+             export fn g() u32 { return comptime spin(0); }",
+            "comptime evaluation exceeded branch quota",
+        ),
     ];
     // The driver's reservation: a debug build's comptime frames are past the
     // 64 MiB a release build needs at the nesting bound.

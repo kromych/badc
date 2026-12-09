@@ -2104,13 +2104,18 @@ impl Parser {
             let mut is_else = false;
             if self.eat(&TokenKind::KwElse) {
                 is_else = true;
-            } else if matches!(self.peek(), TokenKind::Ident(s) if s == "_")
-                && *self.peek_at(1) == TokenKind::FatArrow
-            {
-                self.bump();
-                is_else = true;
             } else {
                 while *self.peek() != TokenKind::FatArrow && *self.peek() != TokenKind::Eof {
+                    if matches!(self.peek(), TokenKind::Ident(s) if s == "_")
+                        && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::FatArrow)
+                    {
+                        self.bump();
+                        cases.push(SwitchCase::Unnamed);
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                        continue;
+                    }
                     let lo = self.parse_expr(true);
                     if self.eat(&TokenKind::DotDotDot) {
                         let hi = self.parse_expr(true);

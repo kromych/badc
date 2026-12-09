@@ -684,6 +684,94 @@ pub fn main() u8 {
     );
 }
 
+/// A `_` prong takes a non-exhaustive enum's unnamed values and `else`
+/// its named tags, at runtime, at comptime and in a switch loop.
+#[test]
+fn underscore_prong_takes_unnamed_values_and_else_named_tags() {
+    run_zig_opt_verified(
+        r#"
+const E = enum(u8) { a, b, c, _ };
+fn score(e: E) u8 {
+    return switch (e) {
+        .a => 1,
+        .b, .c => 2,
+        _ => 100,
+    };
+}
+fn score2(e: E) u8 {
+    return switch (e) {
+        .a => 1,
+        else => 2,
+        _ => 100,
+    };
+}
+fn score3(e: E) u8 {
+    return switch (e) {
+        .a => 1,
+        .b, _ => 50,
+        .c => 3,
+    };
+}
+fn loop(start: E) u8 {
+    return s: switch (start) {
+        .a => continue :s .c,
+        else => continue :s @enumFromInt(123),
+        .b, _ => |x| @intFromEnum(x),
+    };
+}
+comptime {
+    if (score2(@enumFromInt(7)) != 100) @compileError("unnamed");
+    if (score2(.c) != 2) @compileError("named");
+    if (loop(.a) != 123) @compileError("loop");
+}
+pub fn main() u8 {
+    var x: u8 = undefined;
+    x = 7;
+    var e: E = undefined;
+    e = .a;
+    // 100 + 100 + 2 + 50 + 3 + 123 = 378
+    const total: u32 = @as(u32, score(@enumFromInt(x))) + score2(@enumFromInt(x)) + score2(.c) +
+        score3(@enumFromInt(x)) + score3(.c) + loop(e);
+    return @intCast(total - 300);
+}
+"#,
+        78,
+    );
+}
+
+/// A tag capture is comptime-known in a one-case prong and in each arm an
+/// `inline else` expands to, and reads the operand's tag in a prong with
+/// several cases.
+#[test]
+fn tag_captures_in_single_multi_and_inline_prongs() {
+    run_zig_opt_verified(
+        r#"
+const U = union(enum) { a, b: i32, c: u8, d: i32 };
+fn tagOf(u: U) u32 {
+    return switch (u) {
+        .a => |_, tag| if (comptime tag == .a) 1 else 0,
+        .b, .d => |_, tag| @as(u32, @intFromEnum(tag)) * 10,
+        inline else => |payload, tag| @as(u32, payload) + @as(u32, @intFromEnum(tag)) * 100,
+    };
+}
+pub fn main() u8 {
+    var u: U = undefined;
+    u = .a;
+    var total = tagOf(u);
+    u = .{ .b = 5 };
+    total += tagOf(u);
+    u = .{ .d = 5 };
+    total += tagOf(u);
+    u = .{ .c = 7 };
+    total += tagOf(u);
+    // 1 + 10 + 30 + 207 = 248
+    return @intCast(total);
+}
+"#,
+        248,
+    );
+}
+
 #[test]
 fn defer_errdefer_lifo_and_while_err_union_opt_ptr() {
     run_zig_opt_verified(

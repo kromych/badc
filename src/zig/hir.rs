@@ -473,7 +473,6 @@ pub enum HirExprKind {
     },
     Continue {
         label: u32,
-        value: Option<Box<HirExpr>>,
     },
     Asm {
         template: Vec<u8>,

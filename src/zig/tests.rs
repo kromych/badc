@@ -626,6 +626,64 @@ pub fn main() u8 {
     );
 }
 
+/// A labeled switch's `continue` replaces the operand its prongs capture:
+/// by value in `else` and in a named prong, as a whole tagged union, and
+/// by reference when a prong captures a pointer.
+#[test]
+fn labeled_switch_continue_rebinds_the_captured_operand() {
+    run_zig_opt_verified(
+        r#"
+const U = union(enum) { a: u32, b: u32, c: u32 };
+fn halve(start: u32) u32 {
+    return s: switch (start) {
+        0...3 => |y| y,
+        else => |x| continue :s x / 2,
+    };
+}
+fn halveNamed(start: u32) u32 {
+    return s: switch (start) {
+        0...3 => |y| y,
+        4...100 => |x| continue :s x / 2,
+        else => 99,
+    };
+}
+fn bump(start: U) u32 {
+    return s: switch (start) {
+        .a => |x| continue :s .{ .b = x + 1 },
+        .b => |y| if (y < 9) continue :s .{ .a = y * 2 } else y,
+        .c => 0,
+    };
+}
+fn byRef() u32 {
+    var a: U = .{ .a = 100 };
+    var b: U = .{ .b = 200 };
+    var c: U = .{ .c = 300 };
+    inc: switch (a) {
+        .a => |*x| {
+            x.* += 1;
+            continue :inc b;
+        },
+        .b => |*x| {
+            x.* += 10;
+            continue :inc c;
+        },
+        .c => |*x| x.* += 50,
+    }
+    return (a.a - 100) + (b.b - 200) + (c.c - 300);
+}
+pub fn main() u8 {
+    var n: u32 = undefined;
+    n = 32;
+    var u: U = undefined;
+    u = .{ .a = 1 };
+    // 2 + 2 * 4 + 11 * 8 = 98, and 1 + 10 + 50 when each capture wrote its own operand
+    return @intCast(halve(n) + halveNamed(n) * 4 + bump(u) * 8 + byRef() - 61);
+}
+"#,
+        98,
+    );
+}
+
 #[test]
 fn defer_errdefer_lifo_and_while_err_union_opt_ptr() {
     run_zig_opt_verified(

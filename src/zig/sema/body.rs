@@ -38,6 +38,9 @@ struct Scope {
     loop_id: Option<u32>,
     inline_continue_label: Option<u32>,
     continue_ty: Option<TypeId>,
+    /// A labeled switch's operand local, and whether it holds a pointer to
+    /// the operand: `continue` with an operand stores it there.
+    switch_operand: Option<(LocalId, bool)>,
     is_loop: bool,
     break_ty: Option<TypeId>,
 }
@@ -51,6 +54,7 @@ impl Scope {
             loop_id: None,
             inline_continue_label: None,
             continue_ty: None,
+            switch_operand: None,
             is_loop: false,
             break_ty: None,
         }
@@ -5313,8 +5317,11 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
-        // Comptime switch folding: if cond is comptime-known, only analyze the matching prong
-        if let Some(cv) = self.try_eval_comptime(cond_expr, None) {
+        // A comptime-known operand selects one prong, unless a labeled
+        // switch's `continue` can dispatch again on a runtime value.
+        if label.is_none()
+            && let Some(cv) = self.try_eval_comptime(cond_expr, None)
+        {
             let env = self.current_comptime_env();
             let case_target = match self.sema.types.get(cv.ty) {
                 TypeKind::Union(u) => u.tag_ty,
@@ -5400,7 +5407,7 @@ impl<'a> FnAnalyzer<'a> {
         let has_ptr_cap = prongs
             .iter()
             .any(|p| p.capture.as_ref().is_some_and(|c| c.is_ptr));
-        let (cond_init_stmt, cond_ref) = if has_ptr_cap {
+        let (cond_init_stmt, cond_ref, operand_loc) = if has_ptr_cap {
             let pty = self.sema.types.intern_one_ptr(cond_ty, false);
             let ploc = self.alloc_local(String::from("__swp"), pty, false, None, span);
             let init = HirStmt::InitLocal {
@@ -5421,7 +5428,7 @@ impl<'a> FnAnalyzer<'a> {
                 ty: cond_ty,
                 span,
             };
-            (init, deref)
+            (init, deref, ploc)
         } else {
             let cond_loc = self.alloc_local(String::from("__sw"), cond_ty, false, None, span);
             let init = HirStmt::InitLocal {
@@ -5434,7 +5441,7 @@ impl<'a> FnAnalyzer<'a> {
                 ty: cond_ty,
                 span,
             };
-            (init, lref)
+            (init, lref, cond_loc)
         };
         let sw_disc = if is_union {
             HirExpr {
@@ -5452,7 +5459,8 @@ impl<'a> FnAnalyzer<'a> {
             sc.label = Some((String::from(name), id));
             sc.is_loop = true;
             sc.break_ty = target_ty;
-            sc.continue_ty = Some(tag_ty);
+            sc.continue_ty = Some(cond_ty);
+            sc.switch_operand = Some((operand_loc, has_ptr_cap));
             self.scopes.push(sc);
         }
 
@@ -5872,15 +5880,39 @@ impl<'a> FnAnalyzer<'a> {
             return self.void_expr(span);
         };
         let cont_ty = self.scopes[sidx].continue_ty;
-        let val = value.map(|ve| {
-            let h = self.check_expr(ve, cont_ty);
-            Box::new(if let Some(ct) = cont_ty {
-                self.coerce_hir(h, ct)
-            } else {
-                h
-            })
-        });
+        let operand = self.scopes[sidx].switch_operand;
         let mut stmts = Vec::new();
+        if let Some(ve) = value {
+            let h = self.check_expr(ve, cont_ty);
+            let h = match cont_ty {
+                Some(ct) => self.coerce_hir(h, ct),
+                None => h,
+            };
+            match operand {
+                Some((loc, by_ref)) => {
+                    let ty = self.locals[loc.0 as usize].ty;
+                    let rhs = if by_ref {
+                        HirExpr {
+                            kind: HirExprKind::AddrOf(Box::new(h)),
+                            ty,
+                            span,
+                        }
+                    } else {
+                        h
+                    };
+                    stmts.push(HirStmt::Assign {
+                        lhs: HirExpr {
+                            kind: HirExprKind::Local(loc),
+                            ty,
+                            span,
+                        },
+                        rhs,
+                        span,
+                    });
+                }
+                None => self.sema.err(self.file, span, "only a labeled switch's `continue` takes an operand"),
+            }
+        }
         self.emit_defers_from(sidx + 1, &mut stmts);
         let cont = if let Some(iter_lid) = self.scopes[sidx].inline_continue_label {
             HirExpr {
@@ -5893,10 +5925,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         } else {
             HirExpr {
-                kind: HirExprKind::Continue {
-                    label: lid,
-                    value: val,
-                },
+                kind: HirExprKind::Continue { label: lid },
                 ty: TypeId::NORETURN,
                 span,
             }

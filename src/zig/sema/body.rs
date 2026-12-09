@@ -1646,13 +1646,26 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
             }
+            if let ExprKind::Try(place) =
+                self.sema.files[self.file.0 as usize].ast.expr(operand).kind
+                && matches!(
+                    self.sema.files[self.file.0 as usize].ast.expr(place).kind,
+                    ExprKind::Ident(_)
+                        | ExprKind::Deref(_)
+                        | ExprKind::Field { .. }
+                        | ExprKind::Index { .. }
+                )
+                && let Some(h) = self.check_addr_of_try_place(place, span)
+            {
+                return h;
+            }
             let inner = self.check_expr(operand, inner_target);
             let child_ty = self.sema.default_runtime_type(inner.ty);
             let inner = self.coerce_hir(inner, child_ty);
             let is_const = ptr_target.is_some_and(
                 |t| matches!(self.sema.types.get(t), TypeKind::Pointer(p) if p.is_const),
             );
-            let ptr_ty = self.sema.types.intern_one_ptr(child_ty, is_const);
+            let ptr_ty = self.place_ptr_ty(&inner, child_ty, is_const);
             return HirExpr {
                 kind: HirExprKind::AddrOf(Box::new(inner)),
                 ty: ptr_ty,
@@ -2476,11 +2489,87 @@ impl<'a> FnAnalyzer<'a> {
 
     fn check_try(&mut self, inner_expr: ExprId, span: Span) -> HirExpr {
         let inner = self.check_expr(inner_expr, None);
-        let payload_ty = match self.sema.types.get(inner.ty).clone() {
-            TypeKind::ErrorUnion { payload, .. } => payload,
-            _ => return inner,
+        if !matches!(self.sema.types.get(inner.ty), TypeKind::ErrorUnion { .. }) {
+            return inner;
+        }
+        let (stmts, ok_val) = self.try_unwrap(inner, span);
+        let ty = ok_val.ty;
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts,
+                result: Some(Box::new(ok_val)),
+                ty,
+                span,
+            }),
+            ty,
+            span,
+        }
+    }
+
+    /// `&(try place)`: the address of the payload of the error union at `place`,
+    /// which the check reads through a pointer rather than a copy.
+    fn check_addr_of_try_place(&mut self, place_expr: ExprId, span: Span) -> Option<HirExpr> {
+        let place = self.check_expr(place_expr, None);
+        if !matches!(self.sema.types.get(place.ty), TypeKind::ErrorUnion { .. }) {
+            return None;
+        }
+        let ptr_ty = self.place_ptr_ty(&place, place.ty, false);
+        let ptr = HirExpr {
+            kind: HirExprKind::AddrOf(Box::new(place)),
+            ty: ptr_ty,
+            span,
         };
+        let (stmts, ok_val) = self.try_unwrap(ptr, span);
+        let addr_ty = self.place_ptr_ty(&ok_val, ok_val.ty, false);
+        let addr = HirExpr {
+            kind: HirExprKind::AddrOf(Box::new(ok_val)),
+            ty: addr_ty,
+            span,
+        };
+        Some(HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts,
+                result: Some(Box::new(addr)),
+                ty: addr_ty,
+                span,
+            }),
+            ty: addr_ty,
+            span,
+        })
+    }
+
+    /// The statements of `try` that return the error of the error union `held`
+    /// holds, or of the one it points to, and the payload they leave.
+    fn try_unwrap(&mut self, held: HirExpr, span: Span) -> (Vec<HirStmt>, HirExpr) {
+        let by_ptr = match self.sema.types.get(held.ty) {
+            TypeKind::Pointer(p) => Some(p.child),
+            _ => None,
+        };
+        let eu_ty = by_ptr.unwrap_or(held.ty);
+        let payload_ty = match self.sema.types.get(eu_ty).clone() {
+            TypeKind::ErrorUnion { payload, .. } => payload,
+            _ => TypeId::VOID,
+        };
+        let inner = held;
         let tmp = self.alloc_local(String::from("__try"), inner.ty, false, None, span);
+        let holder = |s: &Self| {
+            let local = HirExpr {
+                kind: HirExprKind::Local(tmp),
+                ty: s.locals[tmp.0 as usize].ty,
+                span,
+            };
+            if by_ptr.is_some() {
+                HirExpr {
+                    kind: HirExprKind::Deref(Box::new(local)),
+                    ty: eu_ty,
+                    span,
+                }
+            } else {
+                local
+            }
+        };
         let err_code = self.alloc_local(
             String::from("__try_err"),
             TypeId::ANYERROR,
@@ -2498,11 +2587,7 @@ impl<'a> FnAnalyzer<'a> {
             HirStmt::InitLocal {
                 local: err_code,
                 value: Some(HirExpr {
-                    kind: HirExprKind::ErrorUnionCode(Box::new(HirExpr {
-                        kind: HirExprKind::Local(tmp),
-                        ty: self.locals[tmp.0 as usize].ty,
-                        span,
-                    })),
+                    kind: HirExprKind::ErrorUnionCode(Box::new(holder(self))),
                     ty: TypeId::ANYERROR,
                     span,
                 }),
@@ -2574,25 +2659,84 @@ impl<'a> FnAnalyzer<'a> {
         }));
 
         let ok_val = HirExpr {
-            kind: HirExprKind::ErrorUnionPayload(Box::new(HirExpr {
-                kind: HirExprKind::Local(tmp),
-                ty: self.locals[tmp.0 as usize].ty,
-                span,
-            })),
+            kind: HirExprKind::ErrorUnionPayload(Box::new(holder(self))),
             ty: payload_ty,
             span,
         };
+        (stmts, ok_val)
+    }
 
-        HirExpr {
-            kind: HirExprKind::Block(HirBlock {
-                label: None,
-                stmts,
-                result: Some(Box::new(ok_val)),
-                ty: payload_ty,
-                span,
+    /// The constness and alignment the pointers a place is reached through give
+    /// `&place`; `None` alignment is the natural one.
+    fn place_ptr_attrs(&self, e: &HirExpr) -> (bool, Option<u64>) {
+        let t = &self.sema.types;
+        let within = |(c, a): (bool, Option<u64>), off: u64| {
+            (
+                c,
+                a.map(|a| {
+                    if off == 0 {
+                        a
+                    } else {
+                        a.min(1 << off.trailing_zeros())
+                    }
+                }),
+            )
+        };
+        let through = |ty: TypeId| match t.get(ty) {
+            TypeKind::Pointer(p) => Some((p.is_const, p.align.map(u64::from))),
+            _ => None,
+        };
+        match &e.kind {
+            HirExprKind::Deref(p) => through(p.ty).unwrap_or((false, None)),
+            HirExprKind::Local(lid) => (false, self.locals[lid.0 as usize].align),
+            HirExprKind::Field { base, field_idx } => {
+                let holder = match t.get(base.ty) {
+                    TypeKind::Pointer(p) => p.child,
+                    _ => base.ty,
+                };
+                let off = match t.get(holder) {
+                    TypeKind::Struct(s) => s.fields.get(*field_idx).map_or(0, |f| f.offset),
+                    _ => 0,
+                };
+                let base_attrs = through(base.ty).unwrap_or_else(|| self.place_ptr_attrs(base));
+                within(base_attrs, off)
+            }
+            HirExprKind::Index { base, index } => {
+                let esz = t.size_of(e.ty);
+                let off = match index.kind {
+                    HirExprKind::Int(i) => esz * i as u64,
+                    _ => esz,
+                };
+                let base_attrs = through(base.ty).unwrap_or_else(|| self.place_ptr_attrs(base));
+                within(base_attrs, off)
+            }
+            HirExprKind::ErrorUnionPayload(base) => within(
+                self.place_ptr_attrs(base),
+                t.error_union_payload_offset(e.ty),
+            ),
+            HirExprKind::OptionalUnwrap(base) => self.place_ptr_attrs(base),
+            _ => (false, None),
+        }
+    }
+
+    /// The type of `&place` for a place of type `child`.
+    fn place_ptr_ty(&mut self, place: &HirExpr, child: TypeId, want_const: bool) -> TypeId {
+        let (is_const, align) = self.place_ptr_attrs(place);
+        let natural = self.sema.types.align_of(child);
+        match align.filter(|&a| a < natural) {
+            None => self
+                .sema
+                .types
+                .intern_one_ptr(child, is_const || want_const),
+            Some(a) => self.sema.types.intern_ptr(PtrTypeInfo {
+                size: PtrSize::One,
+                is_const: is_const || want_const,
+                is_volatile: false,
+                is_allowzero: false,
+                align: Some(a as u32),
+                sentinel: None,
+                child,
             }),
-            ty: payload_ty,
-            span,
         }
     }
 

@@ -1434,6 +1434,24 @@ pub fn main() u8 {
 }
 
 #[test]
+fn address_of_try_points_into_the_error_union() {
+    run_zig_both(
+        r#"
+fn bump(p: *align(1) (anyerror!u32)) !void {
+    const q = &(try p.*);
+    q.* += 1;
+}
+pub fn main() u8 {
+    var e: anyerror!u32 = 10;
+    bump(&e) catch return 99;
+    return @intCast(e catch 0);
+}
+"#,
+        11,
+    );
+}
+
+#[test]
 fn overlapping_array_assignment_reads_the_source_first() {
     run_zig_both(
         r#"

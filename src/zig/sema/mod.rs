@@ -1536,6 +1536,137 @@ impl Sema {
     /// Coerce a `TypedComptime` value to target type `dst_ty` (handles `comptime_int`,
     /// `null` -> `?T`, `T` -> `?T`, `T` -> `E!T`, `E` -> `E!T`, `.lit` -> Enum/Union,
     /// `*[N]T` -> `[]T`, `*const [N:0]u8` -> `[]const u8`, array -> vector, etc.).
+    /// Whether integer `v` of type `src_ty` is a value of `dst_ty`.
+    pub fn int_value_fits(&self, v: i128, src_ty: TypeId, dst_ty: TypeId) -> bool {
+        let Some((signed, bits)) = self.types.int_info(dst_ty) else {
+            return true;
+        };
+        if v < 0 && self.types.int_info(src_ty) == Some((false, 128)) {
+            return !signed && bits >= 128;
+        }
+        comptime_val::int_fits(v, signed, bits)
+    }
+
+    /// Reports `v` of type `src_ty` unless it is a value of `dst_ty`.
+    pub fn check_int_fits(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: i128,
+        src_ty: TypeId,
+        dst_ty: TypeId,
+    ) -> bool {
+        if self.int_value_fits(v, src_ty, dst_ty) {
+            return true;
+        }
+        let name = self.types.type_name(dst_ty);
+        self.err(
+            file,
+            span,
+            format!("type `{name}` cannot represent integer value `{v}`"),
+        );
+        false
+    }
+
+    /// Integer literal `v` given integer type `ty`, reported when `ty` cannot
+    /// represent it.
+    pub fn int_lit(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: u128,
+        ty: TypeId,
+    ) -> Option<TypedComptime> {
+        if let Ok(iv) = i128::try_from(v) {
+            let fits = self.check_int_fits(file, span, iv, TypeId::COMPTIME_INT, ty);
+            return fits.then(|| TypedComptime::new(ty, ComptimeVal::Int(iv)));
+        }
+        // TODO(#2461): a `comptime_int` above i128::MAX is held as a `u128`.
+        let ty = if ty == TypeId::COMPTIME_INT {
+            TypeId::U128
+        } else {
+            ty
+        };
+        match self.types.int_info(ty) {
+            Some((false, 128)) => Some(TypedComptime::new(ty, ComptimeVal::Int(v as i128))),
+            Some((_, bits)) if bits <= 128 => {
+                let name = self.types.type_name(ty);
+                self.err(
+                    file,
+                    span,
+                    format!("type `{name}` cannot represent integer value `{v}`"),
+                );
+                None
+            }
+            _ => {
+                let msg = format!(
+                    "integer literal {v} of type `{}` is unsupported",
+                    self.types.type_name(ty)
+                );
+                self.err(file, span, msg);
+                None
+            }
+        }
+    }
+
+    /// `-v`, or `-%v` when `wrap`, for integer `v` of type `ty`; `None` once
+    /// an overflow is reported.
+    pub fn negate_int(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: i128,
+        ty: TypeId,
+        wrap: bool,
+    ) -> Option<i128> {
+        let exact = match self.types.int_info(ty) {
+            Some((false, _)) if !wrap => (v == 0).then_some(0),
+            Some((signed, bits)) if wrap => {
+                Some(comptime_val::wrap_int(v.wrapping_neg(), signed, bits))
+            }
+            Some((_, bits)) => v
+                .checked_neg()
+                .filter(|&r| comptime_val::int_fits(r, true, bits)),
+            None => v.checked_neg(),
+        };
+        if exact.is_none() {
+            let msg = if self.types.int_info(ty).is_some() {
+                format!("overflow of integer type `{}`", self.types.type_name(ty))
+            } else {
+                // TODO(#2461): comptime integers outside the i128 range.
+                String::from("comptime integer negation outside the i128 range is unsupported")
+            };
+            self.err(file, span, msg);
+        }
+        exact
+    }
+
+    /// The negative integer literal `-v` given result type `target`.
+    pub fn neg_int_lit(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: u128,
+        target: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        let ty = match target {
+            Some(t) if self.types.int_info(t).is_some() => t,
+            _ => TypeId::COMPTIME_INT,
+        };
+        if v > 1u128 << 127 {
+            // TODO(#2461): comptime integers outside the i128 range.
+            self.err(
+                file,
+                span,
+                "integer literal outside the i128 range is unsupported here",
+            );
+            return None;
+        }
+        let iv = (v as i128).wrapping_neg();
+        self.check_int_fits(file, span, iv, TypeId::COMPTIME_INT, ty)
+            .then(|| TypedComptime::new(ty, ComptimeVal::Int(iv)))
+    }
+
     pub fn coerce_comptime(
         &mut self,
         _file: FileId,
@@ -1558,6 +1689,7 @@ impl Sema {
         match self.types.get(dst_ty).clone() {
             TypeKind::Int { signed, bits } => {
                 if let Some(iv) = src.val.as_int() {
+                    self.check_int_fits(_file, span, iv, src.ty, dst_ty);
                     return TypedComptime::new(
                         dst_ty,
                         ComptimeVal::Int(comptime_val::wrap_int(iv, signed, bits)),

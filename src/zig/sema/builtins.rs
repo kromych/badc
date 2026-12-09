@@ -340,6 +340,9 @@ impl Sema {
                 let dst = target_ty.unwrap_or(TypeId::COMPTIME_INT);
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let iv = val.val.as_int()?;
+                if name == "intCast" && !self.check_int_fits(file, span, iv, val.ty, dst) {
+                    return None;
+                }
                 if let Some((signed, bits)) = self.types.int_info(dst) {
                     Some(TypedComptime::new(
                         dst,
@@ -513,7 +516,9 @@ impl Sema {
                 for &a in &args[1..] {
                     let cur = self.arg_val(file, cid, frame, a, Some(best.ty))?;
                     let pty = self.peer_type(best.ty, cur.ty);
-                    if cmp_comptime(&cur.val, &best.val) == Some(core::cmp::Ordering::Less) {
+                    if cmp_comptime(&self.types, &cur.val, cur.ty, &best.val, best.ty)
+                        == Some(core::cmp::Ordering::Less)
+                    {
                         best = TypedComptime::new(pty, cur.val);
                     } else {
                         best.ty = pty;
@@ -526,7 +531,9 @@ impl Sema {
                 for &a in &args[1..] {
                     let cur = self.arg_val(file, cid, frame, a, Some(best.ty))?;
                     let pty = self.peer_type(best.ty, cur.ty);
-                    if cmp_comptime(&cur.val, &best.val) == Some(core::cmp::Ordering::Greater) {
+                    if cmp_comptime(&self.types, &cur.val, cur.ty, &best.val, best.ty)
+                        == Some(core::cmp::Ordering::Greater)
+                    {
                         best = TypedComptime::new(pty, cur.val);
                     } else {
                         best.ty = pty;

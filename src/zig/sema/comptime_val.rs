@@ -414,6 +414,19 @@ pub fn saturate_int(v: i128, signed: bool, bits: u16) -> i128 {
     }
 }
 
+/// Whether integer `v` lies in the range of `(signed, bits)`. `v` is the
+/// value itself; a `u128` value at or above 2^127, which is stored as a
+/// negative `i128`, is passed through [`Sema::int_value_fits`].
+pub fn int_fits(v: i128, signed: bool, bits: u16) -> bool {
+    match (signed, bits) {
+        (_, 0) => v == 0,
+        (true, 128..) => true,
+        (false, 128..) => v >= 0,
+        (true, b) => (-(1i128 << (b - 1))..(1i128 << (b - 1))).contains(&v),
+        (false, b) => (0..(1i128 << b)).contains(&v),
+    }
+}
+
 /// Mask or sign-extend an integer value to fit `(signed, bits)`.
 pub fn wrap_int(v: i128, signed: bool, bits: u16) -> i128 {
     if bits == 0 {
@@ -437,9 +450,25 @@ pub fn wrap_int(v: i128, signed: bool, bits: u16) -> i128 {
 }
 
 /// Compare two comptime values when ordered comparison makes sense.
-pub fn cmp_comptime(a: &ComptimeVal, b: &ComptimeVal) -> Option<Ordering> {
+/// Orders two numbers of types `a_ty` and `b_ty`.
+pub fn cmp_comptime(
+    types: &TypeTable,
+    a: &ComptimeVal,
+    a_ty: TypeId,
+    b: &ComptimeVal,
+    b_ty: TypeId,
+) -> Option<Ordering> {
+    // A `u128` value at or above 2^127 is stored as a negative `i128`.
+    let high = |v: i128, ty: TypeId| v < 0 && types.int_info(ty) == Some((false, 128));
     match (a, b) {
-        (ComptimeVal::Int(x), ComptimeVal::Int(y)) => Some(x.cmp(y)),
+        (ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
+            Some(match (high(*x, a_ty), high(*y, b_ty)) {
+                (true, true) => (*x as u128).cmp(&(*y as u128)),
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => x.cmp(y),
+            })
+        }
         (ComptimeVal::Float(x), ComptimeVal::Float(y)) => x.partial_cmp(y),
         (ComptimeVal::Int(x), ComptimeVal::Float(y)) => (*x as f64).partial_cmp(y),
         (ComptimeVal::Float(x), ComptimeVal::Int(y)) => x.partial_cmp(&(*y as f64)),

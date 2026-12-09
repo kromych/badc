@@ -3278,7 +3278,7 @@ mod tests {
     #[test]
     fn a_program_imports_the_bundled_std_and_builtin() {
         let src = "const std = @import(\"std\");\nconst builtin = @import(\"builtin\");\n\
-                   export fn g() usize { return std.math.maxInt(u8) + @intFromBool(builtin.is_test); }";
+                   export fn g() usize { return std.math.maxInt(u8) + @as(usize, @intFromBool(builtin.is_test)); }";
         let opts = CompileOptions::default();
         analyze_graph(root_graph(src).expect("parse"), &opts).expect("analyze");
         let errs = analyze_graph(

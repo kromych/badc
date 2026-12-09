@@ -1228,3 +1228,60 @@ pub fn main() void {
         .collect();
     assert_eq!(lines.len(), 2, "{errs:?}");
 }
+
+#[test]
+fn comparisons_with_out_of_range_constants_fold() {
+    run_zig_both(
+        r#"
+var x: u8 = 100;
+var y: i8 = -5;
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (x < 300) r += 1;
+    if (300 > x) r += 2;
+    if (x != 356) r += 4;
+    if (y > -200) r += 8;
+    if (x >= -1) r += 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn comptime_u128_values_above_i128_max_divide_and_order() {
+    run_zig_both(
+        r#"
+const c: u128 = @as(u128, 1) << 127;
+var rt: u128 = @as(u128, 1) << 127;
+pub fn main() u8 {
+    const k = comptime c + (c - 1);
+    const d = comptime k / 3;
+    var r: u8 = 0;
+    if (k == 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff) r += 1;
+    if (d == 0x5555_5555_5555_5555_5555_5555_5555_5555) r += 2;
+    if (comptime (1 << 100) >> 99 == 2) r += 4;
+    if (comptime @as(u8, 200) << 1 == 144) r += 8;
+    if (comptime c > 1 and c >= c - 1) r += 16;
+    if (rt > 1 and comptime @max(c, 1) == c and comptime c % 10 == 8) r += 32;
+    return r;
+}
+"#,
+        63,
+    );
+}
+
+#[test]
+fn arithmetic_operands_do_not_take_the_result_type() {
+    run_zig_both(
+        r#"
+const S = struct { n: u16 };
+const s: S = .{ .n = 4000 };
+pub fn main() u8 {
+    return s.n / 100 + @typeInfo(u4000).int.bits / 100;
+}
+"#,
+        80,
+    );
+}

@@ -133,6 +133,56 @@ fn an_embedded_file_is_found_by_its_embedding_file() {
     assert_eq!(errs[0].message, "cannot embed `data.bin`: no such file");
 }
 
+/// An integer value outside its type is an error wherever it is known: in
+/// a coercion, in comptime arithmetic and in a comptime shift.
+#[test]
+fn integer_values_outside_their_type_are_diagnosed() {
+    let cases = [
+        (
+            "export fn f() u32 { const a: u8 = 300; return a; }",
+            "type `u8` cannot represent integer value `300`",
+        ),
+        (
+            "const c: u4 = 16; export fn f() u8 { return c; }",
+            "type `u4` cannot represent integer value `16`",
+        ),
+        (
+            "export fn f(x: u8) u8 { return x + 256; }",
+            "type `u8` cannot represent integer value `256`",
+        ),
+        (
+            "const a: u8 = 200; export fn f() u8 { return comptime a + a; }",
+            "overflow of integer type `u8`",
+        ),
+        (
+            "const b: i8 = -100; export fn f() i8 { return comptime b - 100; }",
+            "overflow of integer type `i8`",
+        ),
+        (
+            "const m: i8 = -128; export fn f() i8 { return comptime m / -1; }",
+            "overflow of integer type `i8`",
+        ),
+        (
+            "const a: u8 = 200; export fn f() u8 { return comptime a << 8; }",
+            "shift amount",
+        ),
+    ];
+    for (src, want) in cases {
+        let errs = analyze_source(src).expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+    for ok in [
+        "export fn f() i8 { const m: i8 = -128; return m; }",
+        "const a: u8 = 200; export fn f() u8 { return comptime a +% a; }",
+        "export fn f() u128 { return 0xffee_0000_0000_0000_0000_0000_0000_0001; }",
+    ] {
+        analyze_source(ok).unwrap_or_else(|e| panic!("{ok}: {e:?}"));
+    }
+}
+
 /// Each namespace is scanned once it exists: its comptime blocks run, its
 /// exported functions are analyzed, and in test mode its tests join the suite.
 #[test]

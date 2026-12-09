@@ -810,7 +810,13 @@ impl<'a> FnAnalyzer<'a> {
                                 .read_slot(slot)
                                 .cloned()
                                 .unwrap_or(ComptimeVal::Int(0));
-                            self.sema.apply_comptime_compound_op(*op, ty, cur, rv.val)
+                            match self
+                                .sema
+                                .apply_comptime_compound_op(self.file, span, *op, ty, cur, rv)
+                            {
+                                Some(v) => v,
+                                None => return,
+                            }
                         };
                         self.sema.heap.write_slot(slot, new_val);
                         return;
@@ -979,9 +985,12 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     }
                 } else {
+                    let cv = self.sema.int_lit(self.file, span, v, ty);
                     HirExpr {
-                        kind: HirExprKind::Int(v as i128),
-                        ty,
+                        kind: HirExprKind::Int(
+                            cv.as_ref().and_then(|c| c.val.as_int()).unwrap_or(0),
+                        ),
+                        ty: cv.map_or(ty, |c| c.ty),
                         span,
                     }
                 }
@@ -1490,6 +1499,20 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
         }
+        if matches!(op, UnaryOp::Neg | UnaryOp::NegWrap)
+            && let ExprKind::IntLit(v) =
+                self.sema.files[self.file.0 as usize].ast.expr(operand).kind
+            && target_ty.is_none_or(|t| !self.sema.types.is_float(t))
+        {
+            return match self.sema.neg_int_lit(self.file, span, v, target_ty) {
+                Some(cv) => HirExpr {
+                    kind: HirExprKind::Int(cv.val.as_int().unwrap_or(0)),
+                    ty: cv.ty,
+                    span,
+                },
+                None => self.void_expr(span),
+            };
+        }
         let inner = self.check_expr(operand, target_ty);
         let hop = match op {
             UnaryOp::Not => HirUnaryOp::Not,
@@ -1502,8 +1525,10 @@ impl<'a> FnAnalyzer<'a> {
         // literals keep their exact constant value during coercion.
         match (hop, &inner.kind) {
             (HirUnaryOp::Neg | HirUnaryOp::NegWrap, HirExprKind::Int(v)) => {
+                let wrap = hop == HirUnaryOp::NegWrap;
+                let r = self.sema.negate_int(self.file, span, *v, inner.ty, wrap);
                 return HirExpr {
-                    kind: HirExprKind::Int(v.wrapping_neg()),
+                    kind: HirExprKind::Int(r.unwrap_or(0)),
                     ty: inner.ty,
                     span,
                 };
@@ -1516,8 +1541,12 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             (HirUnaryOp::BitNot, HirExprKind::Int(v)) => {
+                let r = match self.sema.types.int_info(inner.ty) {
+                    Some((signed, bits)) => wrap_int(!*v, signed, bits),
+                    None => !*v,
+                };
                 return HirExpr {
-                    kind: HirExprKind::Int(!*v),
+                    kind: HirExprKind::Int(r),
                     ty: inner.ty,
                     span,
                 };
@@ -1945,8 +1974,8 @@ impl<'a> FnAnalyzer<'a> {
             return self.coerce_hir(rv, TypeId::BOOL);
         }
 
-        // Fold pure comptime arithmetic/bitwise/comparison expressions at full comptime
-        // precision (e.g. `180.0 / math.pi` in comptime_float) before coercing to `target_ty`
+        // Fold `comptime_int` and `comptime_float` operands at their own precision
+        // (e.g. `180.0 / math.pi`) before coercing to `target_ty`.
         if !matches!(op, BinaryOp::Orelse | BinaryOp::And | BinaryOp::Or)
             && let (Some(lv), Some(rv)) = (
                 self.try_eval_comptime(lhs_expr, None),
@@ -1955,116 +1984,10 @@ impl<'a> FnAnalyzer<'a> {
             && matches!(lv.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
             && matches!(rv.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
         {
-            let pty = self.sema.peer_type(lv.ty, rv.ty);
-            let folded = if pty == TypeId::COMPTIME_FLOAT {
-                let (Some(x), Some(y)) = (lv.val.as_float(), rv.val.as_float()) else {
-                    return self.void_expr(span);
-                };
-                match op {
-                    BinaryOp::Add => Some(TypedComptime::new(
-                        TypeId::COMPTIME_FLOAT,
-                        ComptimeVal::Float(x + y),
-                    )),
-                    BinaryOp::Sub => Some(TypedComptime::new(
-                        TypeId::COMPTIME_FLOAT,
-                        ComptimeVal::Float(x - y),
-                    )),
-                    BinaryOp::Mul => Some(TypedComptime::new(
-                        TypeId::COMPTIME_FLOAT,
-                        ComptimeVal::Float(x * y),
-                    )),
-                    BinaryOp::Div => Some(TypedComptime::new(
-                        TypeId::COMPTIME_FLOAT,
-                        ComptimeVal::Float(x / y),
-                    )),
-                    BinaryOp::Eq => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x == y)))
-                    }
-                    BinaryOp::Ne => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x != y)))
-                    }
-                    BinaryOp::Lt => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x < y)))
-                    }
-                    BinaryOp::Le => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x <= y)))
-                    }
-                    BinaryOp::Gt => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x > y)))
-                    }
-                    BinaryOp::Ge => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x >= y)))
-                    }
-                    _ => None,
-                }
-            } else if let (Some(x), Some(y)) = (lv.val.as_int(), rv.val.as_int()) {
-                match op {
-                    BinaryOp::Add | BinaryOp::AddWrap => Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(x.wrapping_add(y)),
-                    )),
-                    BinaryOp::Sub | BinaryOp::SubWrap => Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(x.wrapping_sub(y)),
-                    )),
-                    BinaryOp::Mul | BinaryOp::MulWrap => Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(x.wrapping_mul(y)),
-                    )),
-                    BinaryOp::Div if y != 0 => Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(x.wrapping_div(y)),
-                    )),
-                    BinaryOp::Rem if y != 0 => Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(x.wrapping_rem(y)),
-                    )),
-                    BinaryOp::BitAnd => Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(x & y),
-                    )),
-                    BinaryOp::BitOr => Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(x | y),
-                    )),
-                    BinaryOp::BitXor => Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(x ^ y),
-                    )),
-                    BinaryOp::Shl => Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(x.wrapping_shl(y as u32)),
-                    )),
-                    BinaryOp::Shr => Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(x.wrapping_shr(y as u32)),
-                    )),
-                    BinaryOp::Eq => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x == y)))
-                    }
-                    BinaryOp::Ne => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x != y)))
-                    }
-                    BinaryOp::Lt => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x < y)))
-                    }
-                    BinaryOp::Le => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x <= y)))
-                    }
-                    BinaryOp::Gt => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x > y)))
-                    }
-                    BinaryOp::Ge => {
-                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x >= y)))
-                    }
-                    _ => None,
-                }
-            } else {
-                None
+            return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
+                super::eval::EvalFlow::Value(cv) => self.comptime_to_hir(cv, target_ty, span),
+                _ => self.void_expr(span),
             };
-            if let Some(cv) = folded {
-                return self.comptime_to_hir(cv, target_ty, span);
-            }
         }
 
         // `orelse`: `opt orelse default`
@@ -2165,15 +2088,26 @@ impl<'a> FnAnalyzer<'a> {
             let rv = self.check_expr(rhs_expr, rt);
             (lv, rv)
         } else if matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr) {
-            let lv = self.check_expr(lhs_expr, target_ty);
+            let lv = self.check_expr(lhs_expr, None);
             let rv = self.check_expr(rhs_expr, None);
             (lv, rv)
         } else {
-            let lv = self.check_expr(lhs_expr, target_ty);
+            let lv = self.check_expr(lhs_expr, None);
+            let is_cmp = matches!(
+                op,
+                BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+            );
             let rhs_target = if matches!(self.sema.types.get(lv.ty), TypeKind::Pointer(_))
                 && matches!(op, BinaryOp::Add | BinaryOp::Sub)
             {
                 Some(TypeId::USIZE)
+            } else if is_cmp && self.sema.types.int_info(lv.ty).is_some() {
+                None
             } else {
                 Some(lv.ty)
             };
@@ -2306,6 +2240,24 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
+        if let Some(known) = self.cmp_out_of_range(hop, &l, &r) {
+            return HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: None,
+                    stmts: vec![HirStmt::Expr(l), HirStmt::Expr(r)],
+                    result: Some(Box::new(HirExpr {
+                        kind: HirExprKind::Bool(known),
+                        ty: TypeId::BOOL,
+                        span,
+                    })),
+                    ty: TypeId::BOOL,
+                    span,
+                }),
+                ty: TypeId::BOOL,
+                span,
+            };
+        }
+
         let pty = self.sema.peer_type(l.ty, r.ty);
         let pty = self.sema.default_runtime_type(pty);
         let l = self.coerce_hir(l, pty);
@@ -2335,6 +2287,31 @@ impl<'a> FnAnalyzer<'a> {
             ty: res_ty,
             span,
         }
+    }
+
+    /// The result of comparing an integer with a constant outside the range
+    /// of its type, which Zig compares by value rather than coercing.
+    fn cmp_out_of_range(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
+        let (c, c_ty, other_ty, c_left) = match (&l.kind, &r.kind) {
+            (HirExprKind::Int(c), _) if l.ty != r.ty => (*c, l.ty, r.ty, true),
+            (_, HirExprKind::Int(c)) if l.ty != r.ty => (*c, r.ty, l.ty, false),
+            _ => return None,
+        };
+        let types = &self.sema.types;
+        if types.int_info(other_ty).is_none() || self.sema.int_value_fits(c, c_ty, other_ty) {
+            return None;
+        }
+        let above = c >= 0 || types.int_info(c_ty) == Some((false, 128));
+        // Whether the constant is the greater operand.
+        let c_greater = above;
+        let left_greater = c_greater == c_left;
+        Some(match op {
+            HirBinOp::Eq => false,
+            HirBinOp::Ne => true,
+            HirBinOp::Lt | HirBinOp::Le => !left_greater,
+            HirBinOp::Gt | HirBinOp::Ge => left_greater,
+            _ => return None,
+        })
     }
 
     fn check_try(&mut self, inner_expr: ExprId, span: Span) -> HirExpr {
@@ -6220,6 +6197,7 @@ impl<'a> FnAnalyzer<'a> {
                 let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::I64);
                 let v = self.check_expr(args[0], None);
                 if let HirExprKind::Int(iv) = v.kind {
+                    self.sema.check_int_fits(self.file, span, iv, v.ty, dst);
                     let wrapped = if let Some((signed, bits)) = self.sema.types.int_info(dst) {
                         wrap_int(iv, signed, bits)
                     } else {
@@ -7072,6 +7050,8 @@ impl<'a> FnAnalyzer<'a> {
         // Numeric coercions (comptime_int -> int/float, int widening, float widening).
         if self.sema.types.is_int(expr.ty) && self.sema.types.is_int(dst_ty) {
             if let HirExprKind::Int(v) = expr.kind {
+                self.sema
+                    .check_int_fits(self.file, span, v, expr.ty, dst_ty);
                 return HirExpr {
                     kind: HirExprKind::Int(v),
                     ty: dst_ty,

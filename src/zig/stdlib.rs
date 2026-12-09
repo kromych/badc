@@ -47,6 +47,24 @@ pub const CpuArch = enum {{
     }}
 }};
 pub const Abi = enum {{ none, gnu, musl, msvc, other }};
+pub const CompilerBackend = enum(u64) {{
+    other = 0,
+    stage1 = 1,
+    stage2_llvm = 2,
+    stage2_c = 3,
+    stage2_wasm = 4,
+    stage2_arm = 5,
+    stage2_x86_64 = 6,
+    stage2_aarch64 = 7,
+    stage2_x86 = 8,
+    stage2_riscv64 = 9,
+    stage2_sparc64 = 10,
+    stage2_spirv = 11,
+    stage2_powerpc = 12,
+    stage2_loongarch = 13,
+    zsf_spork8 = 14,
+    _,
+}};
 
 pub const Os = struct {{
     tag: OsTag,
@@ -77,6 +95,7 @@ pub const is_test: bool = {is_test};
 pub const single_threaded: bool = true;
 pub const link_libc: bool = true;
 pub const zig_version: SemanticVersion = .{{ .major = 0, .minor = 17, .patch = 0 }};
+pub const zig_backend: CompilerBackend = .other;
 "#
     )
 }
@@ -90,6 +109,7 @@ pub const builtin = struct {
     pub const TypeId = @typeInfo(Type).@"union".tag_type.?;
     pub const Endian = _builtin.Endian;
     pub const OptimizeMode = _builtin.OptimizeMode;
+    pub const CompilerBackend = _builtin.CompilerBackend;
     pub const Signedness = enum { signed, unsigned };
     pub const CallingConvention = enum { auto, c, @"inline", naked };
     pub const SourceLocation = struct {
@@ -100,6 +120,7 @@ pub const builtin = struct {
         column: u32 = 0,
     };
 };
+pub const lang = builtin;
 
 pub const Target = struct {
     pub const Os = struct {
@@ -2979,6 +3000,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `builtin.zig_backend` names no upstream backend, and `std.lang` and
+    /// its alias `std.builtin` carry the backend enum.
+    #[test]
+    fn the_backend_is_other_and_std_lang_names_std_builtin() {
+        let src = "const std = @import(\"std\");\nconst builtin = @import(\"builtin\");\ncomptime {\n\
+            if (builtin.zig_backend != .other) @compileError(\"backend\");\n\
+            if (builtin.zig_backend == .stage2_llvm) @compileError(\"llvm\");\n\
+            if (@intFromEnum(std.lang.CompilerBackend.stage2_c) != 3) @compileError(\"stage2_c\");\n\
+            if (@intFromEnum(std.builtin.CompilerBackend.zsf_spork8) != 14) @compileError(\"spork8\");\n}";
+        analyze_graph(root_graph(src).expect("parse"), &CompileOptions::default())
+            .expect("zig_backend");
     }
 
     /// A root module reaches the bundled `std` and the `builtin` the

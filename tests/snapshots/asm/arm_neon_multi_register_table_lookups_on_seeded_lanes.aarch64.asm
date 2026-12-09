@@ -147,9 +147,8 @@ Disassembly of section .text:
                	movk	x3, #0x3a83, lsl #32
                	movk	x3, #0x3a8, lsl #48
                	umulh	x3, x1, x3
-               	mov	x17, #0x46              // =70
-               	mul	x3, x3, x17
-               	sub	x1, x1, x3
+               	mov	x4, #0x46               // =70
+               	msub	x1, x3, x4, x1
                	b	<addr>
                	ldr	q2, [sp, #0x160]
                	str	q2, [sp, #0x6c0]

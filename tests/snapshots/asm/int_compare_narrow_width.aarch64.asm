@@ -98,9 +98,8 @@ Disassembly of section .text:
                	mul	x2, x1, x17
                	asr	x2, x2, #34
                	add	x2, x2, x2, lsr #63
-               	mov	x17, #0x7               // =7
-               	mul	x2, x2, x17
-               	sub	x2, x1, x2
+               	mov	x3, #0x7                // =7
+               	msub	x2, x2, x3, x1
                	cmn	w2, #0x1
                	b.eq	<addr>
                	mov	x0, #0x1a               // =26

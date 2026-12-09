@@ -99,10 +99,9 @@ Disassembly of section .text:
                	mov	x0, #0x1                // =1
                	stur	x0, [x29, #-0x10]
                	ldur	x0, [x29, #-0x20]
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
-               	ldur	x1, [x29, #-0x18]
-               	add	x0, x0, x1
+               	mov	x1, #0xa                // =10
+               	ldur	x2, [x29, #-0x18]
+               	madd	x0, x0, x1, x2
                	add	x0, x0, #0x64
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10

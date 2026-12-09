@@ -111,8 +111,7 @@ Disassembly of section .text:
                	b.le	<addr>
                	mul	x3, x0, x5
                	lsr	x3, x3, #32
-               	mul	x6, x3, x4
-               	sub	x6, x0, x6
+               	msub	x6, x3, x4, x0
                	add	x1, x1, x6
                	cmp	w1, w2
                	b.gt	<addr>
@@ -391,8 +390,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mul	x2, x1, x4
                	lsr	x2, x2, #32
-               	mul	x5, x2, x3
-               	sub	x1, x1, x5
+               	msub	x1, x2, x3, x1
                	add	x0, x0, x1
                	cmp	w0, #0xa
                	b.gt	<addr>
@@ -410,8 +408,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mul	x2, x1, x4
                	lsr	x2, x2, #32
-               	mul	x5, x2, x3
-               	sub	x1, x1, x5
+               	msub	x1, x2, x3, x1
                	add	x0, x0, x1
                	cmp	w0, #0x9
                	b.gt	<addr>
@@ -427,8 +424,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mul	x2, x1, x4
                	lsr	x2, x2, #32
-               	mul	x5, x2, x3
-               	sub	x1, x1, x5
+               	msub	x1, x2, x3, x1
                	add	x0, x0, x1
                	cmp	w0, #0x1
                	b.gt	<addr>

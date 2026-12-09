@@ -39,8 +39,7 @@ Disassembly of section .text:
                	movk	x5, #0x1999, lsl #16
                	mul	x2, x1, x5
                	lsr	x2, x2, #32
-               	mul	x6, x2, x4
-               	sub	x1, x1, x6
+               	msub	x1, x2, x4, x1
                	ldrsw	x1, [x3, x1, lsl #2]
                	add	x0, x0, x1
                	cmp	w0, #0xc8
@@ -63,8 +62,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mul	x2, x1, x5
                	lsr	x2, x2, #32
-               	mul	x6, x2, x4
-               	sub	x1, x1, x6
+               	msub	x1, x2, x4, x1
                	ldrsw	x1, [x3, x1, lsl #2]
                	add	x0, x0, x1
                	cmp	w0, #0xc8

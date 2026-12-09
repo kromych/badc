@@ -165,16 +165,13 @@ Disassembly of section .text:
                	ldr	d0, [x2]
                	sub	x2, x29, #0x20
                	ldrsw	x2, [x29, #0x10]
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
-               	add	x0, x2, x0
-               	mov	x17, #0x64              // =100
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x3, #0xa                // =10
+               	madd	x0, x0, x3, x2
+               	mov	x2, #0x64               // =100
+               	madd	x0, x1, x2, x0
                	fcvtzs	x1, d0
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0x3e8              // =1000
+               	madd	x0, x1, x2, x0
                	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	add	sp, sp, #0xc0

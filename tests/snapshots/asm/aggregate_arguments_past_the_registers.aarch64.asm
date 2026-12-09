@@ -33,12 +33,10 @@ Disassembly of section .text:
                	add	x0, x0, x3, lsl #2
                	add	x1, x4, x4, lsl #2
                	add	x0, x0, x1
-               	mov	x17, #0x6               // =6
-               	mul	x1, x5, x17
-               	add	x0, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x6, x17
-               	add	x0, x0, x1
+               	mov	x1, #0x6                // =6
+               	madd	x0, x5, x1, x0
+               	mov	x1, #0x7                // =7
+               	madd	x0, x6, x1, x0
                	ldur	d0, [x29, #-0x20]
                	fcvtzs	x1, d0
                	add	x0, x0, x1, lsl #3
@@ -46,13 +44,11 @@ Disassembly of section .text:
                	add	x1, x1, x1, lsl #3
                	add	x0, x0, x1
                	ldur	x1, [x29, #-0x10]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xa                // =10
+               	madd	x0, x1, x2, x0
                	ldur	x1, [x29, #-0x8]
-               	mov	x17, #0xb               // =11
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xb                // =11
+               	madd	x0, x1, x2, x0
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -64,12 +60,10 @@ Disassembly of section .text:
                	add	x0, x0, x3, lsl #2
                	add	x1, x4, x4, lsl #2
                	add	x0, x0, x1
-               	mov	x17, #0x6               // =6
-               	mul	x1, x5, x17
-               	add	x0, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x6, x17
-               	add	x0, x0, x1
+               	mov	x1, #0x6                // =6
+               	madd	x0, x5, x1, x0
+               	mov	x1, #0x7                // =7
+               	madd	x0, x6, x1, x0
                	add	x0, x0, x7, lsl #3
                	ret
 

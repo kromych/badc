@@ -68,9 +68,8 @@ Disassembly of section .text:
                	tst	x2, #0x1
                	csel	x3, x1, x0, ne
                	csel	x0, x0, x1, ne
-               	mov	x17, #0xa               // =10
-               	mul	x1, x3, x17
-               	add	x0, x1, x0
+               	mov	x1, #0xa                // =10
+               	madd	x0, x3, x1, x0
                	ret
 
 <diamond>:

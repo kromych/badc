@@ -74,25 +74,20 @@ Disassembly of section .text:
                	add	x0, x0, x1
                	add	x1, x12, x12, lsl #2
                	add	x0, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x11, x17
-               	add	x0, x0, x1
+               	mov	x1, #0x7                // =7
+               	madd	x0, x11, x1, x0
                	add	x1, x10, x10, lsl #3
                	add	x0, x0, x1
-               	mov	x17, #0xb               // =11
-               	mul	x1, x9, x17
-               	add	x0, x0, x1
-               	mov	x17, #0xd               // =13
-               	mul	x1, x8, x17
-               	add	x0, x0, x1
-               	mov	x17, #0xf               // =15
-               	mul	x1, x7, x17
-               	add	x0, x0, x1
+               	mov	x1, #0xb                // =11
+               	madd	x0, x9, x1, x0
+               	mov	x1, #0xd                // =13
+               	madd	x0, x8, x1, x0
+               	mov	x1, #0xf                // =15
+               	madd	x0, x7, x1, x0
                	add	x1, x6, x6, lsl #4
                	add	x0, x0, x1
-               	mov	x17, #0x13              // =19
-               	mul	x1, x15, x17
-               	add	x0, x0, x1
+               	mov	x1, #0x13               // =19
+               	madd	x0, x15, x1, x0
                	ldp	x29, x30, [sp, #0x30]
                	ldr	x24, [sp, #0x20]
                	ldp	x22, x23, [sp, #0x10]

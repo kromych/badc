@@ -41,9 +41,8 @@ Disassembly of section .text:
 
 <to_local>:
                	add	x1, x0, #0x1
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
-               	add	x0, x0, x1
+               	mov	x2, #0x64               // =100
+               	madd	x0, x0, x2, x1
                	ret
 
 <through_member>:

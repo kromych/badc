@@ -60,8 +60,7 @@ Disassembly of section .text:
                	mov	x5, #0x14               // =20
                	mov	x6, #0x64               // =100
                	mov	x0, x4
-               	mul	x1, x0, x5
-               	add	x1, x3, x1
+               	madd	x1, x0, x5, x3
                	ldrsw	x7, [x1]
                	mul	x2, x0, x6
                	cmp	w7, w2
@@ -91,8 +90,7 @@ Disassembly of section .text:
                	mov	x5, #0x14               // =20
                	mov	x6, #0x64               // =100
                	mov	x0, x4
-               	mul	x1, x0, x5
-               	add	x1, x3, x1
+               	madd	x1, x0, x5, x3
                	ldrsw	x7, [x1]
                	mul	x2, x0, x6
                	cmp	w7, w2

@@ -15,12 +15,11 @@ Disassembly of section .text:
 
 <take_p1>:
                	lsr	x2, x1, #8
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
+               	mov	x3, #0x3e8              // =1000
                	and	x1, x1, #0xff
                	mov	x17, #0x64              // =100
                	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	madd	x0, x0, x3, x1
                	sxtw	x1, w2
                	add	x0, x0, x1
                	ret
@@ -28,11 +27,10 @@ Disassembly of section .text:
 <take_p2>:
                	lsr	x1, x0, #16
                	sxth	x0, w0
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
+               	mov	x2, #0x3e8              // =1000
                	mov	x17, #0xa               // =10
                	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	madd	x0, x0, x2, x1
                	sxtw	x0, w0
                	add	x0, x0, #0x3
                	ret
@@ -40,11 +38,10 @@ Disassembly of section .text:
 <take_p5>:
                	lsr	x1, x0, #16
                	and	x0, x0, #0xff
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
+               	mov	x2, #0x3e8              // =1000
                	mov	x17, #0xa               // =10
                	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	madd	x0, x0, x2, x1
                	sxtw	x0, w0
                	add	x0, x0, #0x3
                	ret

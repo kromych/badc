@@ -37,12 +37,10 @@ Disassembly of section .text:
                	ldr	x2, [x0, #0x8]
                	ldr	x0, [x0, #0x20]
                	add	x1, x1, #0x1
-               	mov	x17, #0xa               // =10
-               	mul	x2, x2, x17
-               	add	x1, x1, x2
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
-               	add	x0, x1, x0
+               	mov	x3, #0xa                // =10
+               	madd	x1, x2, x3, x1
+               	mov	x2, #0x64               // =100
+               	madd	x0, x0, x2, x1
                	ret
 
 <main>:

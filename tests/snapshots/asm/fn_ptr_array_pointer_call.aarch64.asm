@@ -17,16 +17,14 @@ Disassembly of section .text:
                	mov	x2, x0
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	mov	x17, #0xa               // =10
-               	mul	x2, x2, x17
-               	add	x1, x2, x1
+               	mov	x3, #0xa                // =10
+               	madd	x1, x2, x3, x1
                	str	w1, [x0]
                	ret
 
 <g>:
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xa                // =10
+               	madd	x0, x0, x2, x1
                	ret
 
 <main>:

@@ -149,3 +149,104 @@ fn derived_remainder_contracts() {
     assert_eq!((bb, c, neg), (1, 0, true));
     assert_eq!(live_muls(&func), 0);
 }
+
+#[test]
+fn immediate_multiply_contracts_and_rewrites_to_imm() {
+    let func = build(|b, x, y, _z| {
+        let m = b.binop_imm(BinOp::Mul, x, 10);
+        b.binop(BinOp::Sub, y, m)
+    });
+    let out = func.insts.len() as ValueId - 1;
+    let (a, bb, c, neg) = fused(&func, out).expect("sub of immediate mul contracts");
+    assert_eq!((a, c, neg), (0, 1, true));
+    assert!(matches!(func.insts[bb as usize], Inst::Imm(10)));
+    assert_eq!(live_muls(&func), 0);
+}
+
+#[test]
+fn dead_add_does_not_rewrite_live_immediate_multiply() {
+    let func = build(|b, x, y, _z| {
+        let m = b.binop_imm(BinOp::Mul, x, 24);
+        let _dead = b.binop(BinOp::Add, m, y);
+        b.binop(BinOp::Xor, m, y)
+    });
+    assert!(func.insts.iter().all(|i| !matches!(i, Inst::MulAdd { .. })));
+    assert!(func.insts.iter().any(|i| matches!(
+        i,
+        Inst::BinopI {
+            op: BinOp::Mul,
+            rhs_imm: 24,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn loop_invariant_mul_plus_varying_addend_stays_separate() {
+    use crate::c5::ir::{Block, InstSrc, Terminator};
+    let mut b = SsaBuilder::new(0, 1, false);
+    let _ = b.load_local(2, LoadKind::I64);
+    b.return_(0);
+    let mut func = b.finish();
+    func.blocks.clear();
+    *func.insts = alloc::vec![
+        Inst::LoadLocal {
+            off: 2,
+            disp: 0,
+            kind: LoadKind::I64,
+            volatile: false,
+        }, // v0: outer invariant k
+        Inst::Imm(0), // v1: init iv
+        Inst::Phi {
+            incoming: alloc::vec![(0, 1), (1, 5)],
+            kind: LoadKind::I64,
+        }, // v2: loop-varying iv
+        Inst::BinopI {
+            op: BinOp::Mul,
+            lhs: 0,
+            rhs_imm: 13,
+        }, // v3: invariant k * 13
+        Inst::Binop {
+            op: BinOp::Add,
+            lhs: 3,
+            rhs: 2,
+        }, // v4: k * 13 + iv (must not contract)
+        Inst::BinopI {
+            op: BinOp::Add,
+            lhs: 2,
+            rhs_imm: 1,
+        }, // v5: iv + 1
+        Inst::BinopI {
+            op: BinOp::Lt,
+            lhs: 5,
+            rhs_imm: 13,
+        }, // v6: cmp
+    ];
+    func.blocks.push(Block {
+        start_pc: 0,
+        inst_range: 0..2,
+        terminator: Terminator::Jmp(1),
+        term_src: InstSrc::default(),
+    });
+    func.blocks.push(Block {
+        start_pc: 1,
+        inst_range: 2..7,
+        terminator: Terminator::Bnz {
+            cond: 6,
+            target: 1,
+            fall_through: 2,
+        },
+        term_src: InstSrc::default(),
+    });
+    func.blocks.push(Block {
+        start_pc: 2,
+        inst_range: 7..7,
+        terminator: Terminator::Return(Some(4)),
+        term_src: InstSrc::default(),
+    });
+    run(core::slice::from_mut(&mut func));
+    assert!(
+        func.insts.iter().all(|i| !matches!(i, Inst::MulAdd { .. })),
+        "invariant multiply must stay separate from loop-varying addend"
+    );
+}

@@ -88,9 +88,8 @@ Disassembly of section .text:
                	mov	x1, x16
                	ldr	x1, [x1]
                	sub	x2, x29, #0x20
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0x3e8              // =1000
+               	madd	x0, x1, x2, x0
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	add	sp, sp, #0xc0

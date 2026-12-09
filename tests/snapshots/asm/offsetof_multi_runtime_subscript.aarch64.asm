@@ -122,8 +122,7 @@ Disassembly of section .text:
                	add	x1, x4, #0xac
                	add	x2, x0, x0, lsl #1
                	add	x6, x1, x2, lsl #2
-               	mul	x3, x0, x5
-               	add	x3, x4, x3
+               	madd	x3, x0, x5, x4
                	add	x7, x3, #0xac
                	cmp	w7, w6
                	b.ne	<addr>

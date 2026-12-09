@@ -157,25 +157,21 @@ Disassembly of section .text:
                	ldr	x5, [x0, #0x18]
                	sub	x0, x29, #0x48
                	ldr	x0, [x1]
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
-               	add	x2, x0, x2
+               	mov	x6, #0xa                // =10
+               	madd	x2, x0, x6, x2
                	sub	x0, x29, #0x28
                	stur	x2, [x29, #-0x28]
                	ldr	x2, [x1, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x2, x2, x17
-               	add	x2, x2, x3
+               	mov	x6, #0xa                // =10
+               	madd	x2, x2, x6, x3
                	stur	x2, [x29, #-0x20]
                	ldr	x2, [x1, #0x10]
-               	mov	x17, #0xa               // =10
-               	mul	x2, x2, x17
-               	add	x2, x2, x4
+               	mov	x3, #0xa                // =10
+               	madd	x2, x2, x3, x4
                	stur	x2, [x29, #-0x18]
                	ldr	x1, [x1, #0x18]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x1, x1, x5
+               	mov	x2, #0xa                // =10
+               	madd	x1, x1, x2, x5
                	ldrsw	x2, [x29, #0x18]
                	add	x1, x1, x2
                	stur	x1, [x29, #-0x10]

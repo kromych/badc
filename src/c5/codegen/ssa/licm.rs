@@ -331,6 +331,18 @@ fn plan_of(
     } else {
         Vec::new()
     };
+    let mut mul_add_imm = vec![false; func.insts.len()];
+    if !frame && target.is_aarch64() {
+        for inst in &func.insts {
+            if let Inst::MulAdd { a, b, .. } = *inst {
+                for op in [a, b] {
+                    if let Some(Inst::Imm(_)) = func.insts.get(op as usize) {
+                        mul_add_imm[op as usize] = true;
+                    }
+                }
+            }
+        }
+    }
     let data_sym = sym_of(&func.extern_imm_data_refs);
     let code_sym = sym_of(&func.extern_imm_code_refs);
     let tls_sym = sym_of(&func.extern_tls_refs);
@@ -400,8 +412,9 @@ fn plan_of(
                 Inst::ImmExtCode(import) => (Key::ExtCode(import), addr_cost(target), false),
                 Inst::TlsAddr(o) => (Key::Tls(o, sym(&tls_sym)), addr_cost(target), false),
                 // A one-instruction integer constant costs no more at the
-                // site than the register it would occupy across the loop.
-                Inst::Imm(k) if imm_cost(target, k) > 1 => {
+                // site than the register it would occupy across the loop,
+                // except a `MulAdd` multiplier contracted from `BinopI(Mul)`.
+                Inst::Imm(k) if imm_cost(target, k) > 1 || mul_add_imm[v as usize] => {
                     (Key::Imm(k, f32()), imm_cost(target, k), false)
                 }
                 Inst::BinopI { op, rhs_imm, .. } if materializes(v, op, rhs_imm) => {

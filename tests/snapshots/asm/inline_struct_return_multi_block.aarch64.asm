@@ -43,9 +43,8 @@ Disassembly of section .text:
                	adrp	x2, <page>
                	mov	x4, #0x1                // =1
                	str	w4, [x2, #0x20]
-               	mov	x17, #0x18              // =24
-               	mul	x0, x0, x17
-               	add	x0, x1, x0
+               	mov	x2, #0x18               // =24
+               	madd	x0, x0, x2, x1
                	ldr	w1, [x0]
                	cbnz	w1, <addr>
                	adrp	x1, <page>

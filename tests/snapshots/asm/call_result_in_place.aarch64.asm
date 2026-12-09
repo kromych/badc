@@ -139,25 +139,21 @@ Disassembly of section .text:
 <use>:
                	ldr	x1, [x0]
                	ldr	x2, [x0, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x2, x2, x17
-               	add	x1, x1, x2
+               	mov	x3, #0xa                // =10
+               	madd	x1, x2, x3, x1
                	ldr	x2, [x0, #0x10]
-               	mov	x17, #0x64              // =100
-               	mul	x2, x2, x17
-               	add	x1, x1, x2
+               	mov	x3, #0x64               // =100
+               	madd	x1, x2, x3, x1
                	ldr	x0, [x0, #0x18]
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
-               	add	x0, x1, x0
+               	mov	x2, #0x3e8              // =1000
+               	madd	x0, x0, x2, x1
                	ret
 
 <usep>:
                	ldr	x1, [x0]
                	ldr	x0, [x0, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
-               	add	x0, x1, x0
+               	mov	x2, #0xa                // =10
+               	madd	x0, x0, x2, x1
                	ret
 
 <fresh>:

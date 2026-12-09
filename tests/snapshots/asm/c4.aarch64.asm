@@ -460,14 +460,13 @@ Disassembly of section .text:
                	ldrb	w1, [x1]
                	cmp	w1, #0x39
                	b.gt	<addr>
-               	ldr	x1, [x0, #0x60]
-               	mov	x17, #0xa               // =10
-               	mul	x2, x1, x17
+               	ldr	x2, [x0, #0x60]
+               	mov	x3, #0xa                // =10
                	ldr	x1, [x20, #0x20]
                	add	x1, x1, #0x1
                	str	x1, [x20, #0x20]
                	ldurb	w1, [x1, #-0x1]
-               	add	x1, x2, x1
+               	madd	x1, x2, x3, x1
                	sub	x1, x1, #0x30
                	str	x1, [x0, #0x60]
                	ldr	x1, [x20, #0x20]
@@ -565,14 +564,13 @@ Disassembly of section .text:
                	cmp	w1, #0x5f
                	b.ne	<addr>
                	adrp	x1, <page>
-               	ldr	x2, [x1, #0x58]
-               	mov	x17, #0x93              // =147
-               	mul	x3, x2, x17
+               	ldr	x3, [x1, #0x58]
+               	mov	x4, #0x93               // =147
                	ldr	x2, [x0, #0x20]
                	add	x2, x2, #0x1
                	str	x2, [x0, #0x20]
                	ldurb	w2, [x2, #-0x1]
-               	add	x2, x3, x2
+               	madd	x2, x3, x4, x2
                	str	x2, [x1, #0x58]
                	ldr	x1, [x0, #0x20]
                	ldrb	w2, [x1]

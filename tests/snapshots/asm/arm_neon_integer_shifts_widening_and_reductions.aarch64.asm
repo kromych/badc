@@ -5119,9 +5119,8 @@ Disassembly of section .text:
                	b.hs	<addr>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	mov	x17, #0x28              // =40
-               	mul	x0, x0, x17
-               	add	x24, x1, x0
+               	mov	x2, #0x28               // =40
+               	madd	x24, x0, x2, x1
                	ldrsw	x21, [x24, #0x10]
                	ldrsw	x22, [x24, #0x14]
                	ldrsw	x26, [x24, #0x18]
@@ -5151,9 +5150,8 @@ Disassembly of section .text:
                	movk	x17, #0x2aaa, lsl #16
                	mul	x3, x2, x17
                	lsr	x3, x3, #32
-               	mov	x17, #0x6               // =6
-               	mul	x3, x3, x17
-               	sub	x2, x2, x3
+               	mov	x4, #0x6                // =6
+               	msub	x2, x3, x4, x2
                	add	x16, x1, x2, lsl #4
                	str	x16, [sp, #0xf0]
                	sub	x2, x29, #0xd0

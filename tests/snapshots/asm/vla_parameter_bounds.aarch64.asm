@@ -152,8 +152,7 @@ Disassembly of section .text:
                	add	x6, x2, #0xa
                	add	x7, x6, #0x2
                	str	w7, [x1, #0x18]
-               	mul	x1, x0, x4
-               	add	x1, x3, x1
+               	madd	x1, x0, x4, x3
                	add	x6, x6, #0x3
                	str	w6, [x1, #0x1c]
                	add	x2, x2, #0x14
@@ -207,8 +206,7 @@ Disassembly of section .text:
                	add	x1, x1, #0x14
                	add	x6, x1, #0x2
                	str	w6, [x2, #0x30]
-               	mul	x2, x0, x4
-               	add	x2, x3, x2
+               	madd	x2, x0, x4, x3
                	add	x6, x1, #0x3
                	str	w6, [x2, #0x34]
                	add	x1, x1, #0x4

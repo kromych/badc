@@ -98,8 +98,7 @@ Disassembly of section .text:
                	b.le	<addr>
                	mul	x4, x0, x6
                	lsr	x4, x4, #32
-               	mul	x8, x4, x5
-               	sub	x8, x0, x8
+               	msub	x8, x4, x5, x0
                	ldrsw	x8, [x7, x8, lsl #2]
                	add	x2, x2, x8
                	cmp	w2, w3

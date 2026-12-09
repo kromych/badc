@@ -360,23 +360,20 @@ Disassembly of section .text:
                	mov	x1, #0x0                // =0
                	sub	x2, x29, #0x2a8
                	mov	x0, x1
-               	mov	x17, #0x18              // =24
-               	mul	x3, x0, x17
-               	add	x3, x2, x3
+               	mov	x3, #0x18               // =24
+               	madd	x3, x0, x3, x2
                	add	x4, x0, #0x1
                	str	x4, [x3, #0x10]
                	lsl	x0, x0, #1
                	add	x5, x0, #0x1
-               	mov	x17, #0x18              // =24
-               	mul	x6, x5, x17
-               	add	x6, x2, x6
+               	mov	x6, #0x18               // =24
+               	madd	x6, x5, x6, x2
                	cmp	w5, #0x7
                	csel	x5, x6, x1, lt
                	str	x5, [x3]
                	add	x0, x0, #0x2
-               	mov	x17, #0x18              // =24
-               	mul	x5, x0, x17
-               	add	x5, x2, x5
+               	mov	x5, #0x18               // =24
+               	madd	x5, x0, x5, x2
                	cmp	w0, #0x7
                	csel	x0, x5, x1, lt
                	str	x0, [x3, #0x8]
@@ -425,24 +422,19 @@ Disassembly of section .text:
                	add	x1, x1, x4, lsl #2
                	add	x2, x5, x5, lsl #2
                	add	x1, x1, x2
-               	mov	x17, #0x6               // =6
-               	mul	x2, x6, x17
-               	add	x1, x1, x2
-               	mov	x17, #0x7               // =7
-               	mul	x2, x7, x17
-               	add	x1, x1, x2
+               	mov	x2, #0x6                // =6
+               	madd	x1, x6, x2, x1
+               	mov	x2, #0x7                // =7
+               	madd	x1, x7, x2, x1
                	add	x1, x1, x8, lsl #3
                	add	x2, x9, x9, lsl #3
                	add	x1, x1, x2
-               	mov	x17, #0xa               // =10
-               	mul	x2, x10, x17
-               	add	x1, x1, x2
-               	mov	x17, #0xb               // =11
-               	mul	x2, x11, x17
-               	add	x1, x1, x2
-               	mov	x17, #0xc               // =12
-               	mul	x0, x0, x17
-               	add	x0, x1, x0
+               	mov	x2, #0xa                // =10
+               	madd	x1, x10, x2, x1
+               	mov	x2, #0xb                // =11
+               	madd	x1, x11, x2, x1
+               	mov	x2, #0xc                // =12
+               	madd	x0, x0, x2, x1
                	cmp	x0, #0x29a
                	b.eq	<addr>
                	mov	x0, #0xd                // =13

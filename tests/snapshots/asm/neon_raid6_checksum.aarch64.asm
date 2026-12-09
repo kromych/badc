@@ -179,38 +179,30 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mul	x3, x6, x10
                	add	x4, x7, x6, lsl #9
-               	mul	x5, x0, x2
-               	add	x5, x3, x5
+               	madd	x5, x0, x2, x3
                	asr	x8, x0, #3
-               	mul	x8, x8, x1
-               	add	x5, x5, x8
+               	madd	x5, x8, x1, x5
                	add	x5, x5, #0x1
                	and	x5, x5, #0xff
                	strb	w5, [x4, x0]
                	add	x5, x0, #0x1
-               	mul	x8, x5, x2
-               	add	x8, x3, x8
+               	madd	x8, x5, x2, x3
                	asr	x9, x5, #3
-               	mul	x9, x9, x1
-               	add	x8, x8, x9
+               	madd	x8, x9, x1, x8
                	add	x8, x8, #0x1
                	and	x8, x8, #0xff
                	strb	w8, [x4, x5]
                	add	x5, x0, #0x2
-               	mul	x8, x5, x2
-               	add	x8, x3, x8
+               	madd	x8, x5, x2, x3
                	asr	x9, x5, #3
-               	mul	x9, x9, x1
-               	add	x8, x8, x9
+               	madd	x8, x9, x1, x8
                	add	x8, x8, #0x1
                	and	x8, x8, #0xff
                	strb	w8, [x4, x5]
                	add	x5, x0, #0x3
-               	mul	x8, x5, x2
-               	add	x8, x3, x8
+               	madd	x8, x5, x2, x3
                	asr	x9, x5, #3
-               	mul	x9, x9, x1
-               	add	x8, x8, x9
+               	madd	x8, x9, x1, x8
                	add	x8, x8, #0x1
                	and	x8, x8, #0xff
                	strb	w8, [x4, x5]

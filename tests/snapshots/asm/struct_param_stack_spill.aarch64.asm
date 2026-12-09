@@ -30,9 +30,8 @@ Disassembly of section .text:
                	add	x0, x0, x6
                	add	x0, x0, x7
                	ldur	x1, [x29, #-0x10]
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0x3e8              // =1000
+               	madd	x0, x1, x2, x0
                	ldur	x1, [x29, #-0x8]
                	add	x0, x0, x1
                	add	sp, sp, #0x10

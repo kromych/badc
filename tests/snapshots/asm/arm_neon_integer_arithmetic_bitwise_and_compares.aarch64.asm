@@ -4237,9 +4237,8 @@ Disassembly of section .text:
                	movk	x17, #0x2aaa, lsl #16
                	mul	x3, x0, x17
                	lsr	x3, x3, #32
-               	mov	x17, #0x6               // =6
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mov	x4, #0x6                // =6
+               	msub	x0, x3, x4, x0
                	add	x3, x1, x0, lsl #4
                	ldr	x4, [x20]
                	str	x2, [sp, #0x108]

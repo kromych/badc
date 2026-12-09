@@ -143,8 +143,7 @@ Disassembly of section .text:
                	fneg	d0, d0
                	fcmpe	d0, d1
                	b.pl	<addr>
-               	mul	x1, x2, x4
-               	add	x1, x3, x1
+               	madd	x1, x2, x4, x3
                	ldr	d0, [x1]
                	fmov	d18, x0
                	fmadd	d0, d0, d19, d18

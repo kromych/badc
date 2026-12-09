@@ -118,14 +118,14 @@ Disassembly of section .text:
                	sub	sp, sp, #0x40
                	mov	x16, sp
                	and	sp, x16, #0xffffffffffffffc0
-               	mov	x17, #0x7               // =7
-               	mul	x20, x0, x17
+               	mov	x20, x0
                	mov	x17, #0xb               // =11
-               	mul	x21, x0, x17
+               	mul	x21, x20, x17
                	mov	x0, sp
                	mov	x1, #0x6                // =6
                	bl	<addr>
-               	add	x0, x20, x21
+               	mov	x0, #0x7                // =7
+               	madd	x0, x20, x0, x21
                	mov	x1, sp
                	ldrb	w2, [sp]
                	add	x0, x0, x2

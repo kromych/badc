@@ -6094,9 +6094,8 @@ Disassembly of section .text:
                	mov	x22, x28
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	mov	x17, #0x28              // =40
-               	mul	x1, x28, x17
-               	add	x21, x0, x1
+               	mov	x1, #0x28               // =40
+               	madd	x21, x28, x1, x0
                	mov	x23, #0x0               // =0
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

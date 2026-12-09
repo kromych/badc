@@ -18,9 +18,8 @@ Disassembly of section .text:
                	add	x6, x6, x1
                	add	x7, x2, x2, lsl #2
                	add	x7, x7, x3
-               	mov	x17, #0x7               // =7
-               	mul	x8, x4, x17
-               	add	x8, x8, x5
+               	mov	x8, #0x7                // =7
+               	madd	x8, x4, x8, x5
                	eor	x9, x0, x2
                	eor	x0, x1, x3
                	eor	x3, x4, x5

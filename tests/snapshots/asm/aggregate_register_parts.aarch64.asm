@@ -273,7 +273,7 @@ Disassembly of section .text:
                	stp	x20, x21, [sp, #-0x50]!
                	stp	x22, x23, [sp, #0x10]
                	stp	x24, x25, [sp, #0x20]
-               	stp	x26, x27, [sp, #0x30]
+               	str	x26, [sp, #0x30]
                	stp	x29, x30, [sp, #0x40]
                	add	x29, sp, #0x40
                	mul	x20, x2, x3
@@ -285,8 +285,6 @@ Disassembly of section .text:
                	add	x24, x2, x7
                	eor	x25, x20, x21
                	eor	x26, x22, x23
-               	mov	x17, #0x7               // =7
-               	mul	x27, x24, x17
                	bl	<addr>
                	add	x2, x20, x21
                	add	x2, x2, x22
@@ -294,13 +292,13 @@ Disassembly of section .text:
                	add	x2, x2, x24
                	add	x2, x2, x25
                	add	x2, x2, x26
-               	add	x2, x2, x27
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
-               	add	x0, x2, x0
+               	mov	x3, #0x7                // =7
+               	madd	x2, x24, x3, x2
+               	mov	x3, #0x3e8              // =1000
+               	madd	x0, x0, x3, x2
                	add	x0, x0, x1
                	ldp	x29, x30, [sp, #0x40]
-               	ldp	x26, x27, [sp, #0x30]
+               	ldr	x26, [sp, #0x30]
                	ldp	x24, x25, [sp, #0x20]
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x50
@@ -393,13 +391,11 @@ Disassembly of section .text:
                	ldr	x0, [x0]
                	sub	x1, x29, #0x30
                	ldur	x1, [x29, #-0x8]
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	ldur	x2, [x29, #-0x10]
-               	add	x1, x1, x2
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
-               	add	x0, x1, x0
+               	mov	x2, #0x3e8              // =1000
+               	ldur	x3, [x29, #-0x10]
+               	madd	x1, x1, x2, x3
+               	mov	x2, #0x7                // =7
+               	madd	x0, x0, x2, x1
                	ldr	x1, [x29, #0x10]
                	add	x0, x0, x1
                	add	sp, sp, #0x30

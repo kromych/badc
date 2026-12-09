@@ -258,8 +258,7 @@ Disassembly of section .text:
                	mov	x4, #0xc                // =12
                	cmp	w1, w0
                	b.ge	<addr>
-               	mul	x5, x1, x4
-               	add	x5, x7, x5
+               	madd	x5, x1, x4, x7
                	str	x5, [x2, x1, lsl #3]
                	add	x1, x1, #0x1
                	cmp	w1, w0

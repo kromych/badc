@@ -26,9 +26,8 @@ Disassembly of section .text:
                	str	x20, [sp, #-0x20]!
                	stp	x29, x30, [sp, #0x10]
                	add	x29, sp, #0x10
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
-               	add	x20, x0, x1
+               	mov	x2, #0x7                // =7
+               	madd	x20, x0, x2, x1
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	bl	<addr>

@@ -883,34 +883,27 @@ Disassembly of section .text:
                	sub	x2, x29, #0x50
                	bl	<addr>
                	ldur	x0, [x29, #-0xd0]
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	ldur	x1, [x29, #-0xc8]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	ldur	x1, [x29, #-0xc0]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	ldur	x1, [x29, #-0xb8]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	ldur	x1, [x29, #-0xb0]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	ldur	x1, [x29, #-0xa8]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	ldur	x1, [x29, #-0xa0]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	ldur	x1, [x29, #-0x98]
-               	add	x0, x0, x1
+               	mov	x1, #0x1f               // =31
+               	ldur	x2, [x29, #-0xc8]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	ldur	x2, [x29, #-0xc0]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	ldur	x2, [x29, #-0xb8]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	ldur	x2, [x29, #-0xb0]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	ldur	x2, [x29, #-0xa8]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	ldur	x2, [x29, #-0xa0]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	ldur	x2, [x29, #-0x98]
+               	madd	x0, x0, x1, x2
                	mov	x17, #0x6c84            // =27780
                	movk	x17, #0x4a73, lsl #16
                	movk	x17, #0x5151, lsl #32

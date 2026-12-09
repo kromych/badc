@@ -177,9 +177,8 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x1, #0xd                // =13
                	sub	x2, x29, #0x28
-               	mul	x3, x0, x1
-               	ldursw	x4, [x29, #-0x8]
-               	add	x3, x3, x4
+               	ldursw	x3, [x29, #-0x8]
+               	madd	x3, x0, x1, x3
                	and	x3, x3, #0xff
                	strb	w3, [x2, x0]
                	add	x0, x0, #0x1

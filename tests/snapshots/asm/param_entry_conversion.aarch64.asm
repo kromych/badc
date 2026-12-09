@@ -58,25 +58,23 @@ Disassembly of section .text:
                	sxtw	x3, w3
                	sxtw	x2, w2
                	sxth	x1, w1
-               	mov	x17, #0x1000            // =4096
-               	movk	x17, #0xd4a5, lsl #16
-               	movk	x17, #0xe8, lsl #32
-               	mul	x0, x0, x17
+               	mov	x4, #0x1000             // =4096
+               	movk	x4, #0xd4a5, lsl #16
+               	movk	x4, #0xe8, lsl #32
                	mov	x17, #0x4240            // =16960
                	movk	x17, #0xf, lsl #16
                	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	madd	x0, x0, x4, x1
                	add	x1, x2, x2, lsl #1
                	add	x0, x0, x1
                	add	x0, x0, x3
                	ret
 
 <order>:
-               	mov	x17, #0x2710            // =10000
-               	mul	x0, x0, x17
+               	mov	x3, #0x2710             // =10000
                	mov	x17, #0x64              // =100
                	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	madd	x0, x0, x3, x1
                	add	x0, x0, x2
                	ret
 

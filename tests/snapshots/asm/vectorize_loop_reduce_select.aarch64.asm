@@ -619,8 +619,7 @@ Disassembly of section .text:
                	cbz	w2, <addr>
                	mul	x2, x0, x6
                	lsr	x2, x2, #32
-               	mul	x2, x2, x5
-               	sub	x2, x0, x2
+               	msub	x2, x2, x5, x0
                	cbnz	w2, <addr>
                	mov	x2, x1
                	b	<addr>

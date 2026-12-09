@@ -34,8 +34,7 @@ Disassembly of section .text:
                	mul	x2, x1, x4
                	asr	x2, x2, #34
                	add	x2, x2, x2, lsr #63
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldursw	x7, [x29, #-0xe0]
                	sdiv	w7, w1, w7
                	ldursw	x8, [x29, #-0xe0]
@@ -65,8 +64,7 @@ Disassembly of section .text:
                	mul	x2, x1, x4
                	asr	x2, x2, #34
                	add	x2, x2, x2, lsr #63
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldursw	x7, [x29, #-0xd8]
                	sdiv	w7, w1, w7
                	ldursw	x8, [x29, #-0xd8]
@@ -97,8 +95,7 @@ Disassembly of section .text:
                	asr	x2, x2, #34
                	add	x2, x2, x2, lsr #63
                	neg	x2, x2
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldursw	x7, [x29, #-0xd0]
                	sdiv	w7, w1, w7
                	ldursw	x8, [x29, #-0xd0]
@@ -241,8 +238,7 @@ Disassembly of section .text:
                	add	x2, x1, x1, lsl #30
                	asr	x2, x2, #61
                	add	x2, x2, x2, lsr #63
-               	mul	x5, x2, x3
-               	sub	x5, x1, x5
+               	msub	x5, x2, x3, x1
                	ldursw	x6, [x29, #-0xa8]
                	sdiv	w6, w1, w6
                	ldursw	x7, [x29, #-0xa8]
@@ -301,8 +297,7 @@ Disassembly of section .text:
                	lsr	x3, x2, #1
                	mul	x3, x3, x5
                	lsr	x3, x3, #33
-               	mul	x7, x3, x4
-               	sub	x2, x2, x7
+               	msub	x2, x3, x4, x2
                	ldur	w7, [x29, #-0x98]
                	udiv	w7, w1, w7
                	ldur	w8, [x29, #-0x98]
@@ -334,8 +329,7 @@ Disassembly of section .text:
                	sub	x7, x2, x3
                	add	x3, x3, x7, lsr #1
                	lsr	x3, x3, #2
-               	mul	x7, x3, x4
-               	sub	x2, x2, x7
+               	msub	x2, x3, x4, x2
                	ldur	w7, [x29, #-0x90]
                	udiv	w7, w1, w7
                	ldur	w8, [x29, #-0x90]
@@ -440,8 +434,7 @@ Disassembly of section .text:
                	mov	w3, w2
                	cmp	w3, w1
                	cset	x6, hs
-               	mul	x6, x6, x1
-               	sub	x3, x3, x6
+               	msub	x3, x6, x1, x3
                	ldur	w6, [x29, #-0x70]
                	udiv	w6, w2, w6
                	ldur	w7, [x29, #-0x70]
@@ -470,8 +463,7 @@ Disassembly of section .text:
                	mov	w3, w1
                	cmp	w3, w2
                	cset	x6, hs
-               	mul	x6, x6, x2
-               	sub	x3, x3, x6
+               	msub	x3, x6, x2, x3
                	ldur	w6, [x29, #-0x68]
                	udiv	w6, w1, w6
                	ldur	w7, [x29, #-0x68]
@@ -509,8 +501,7 @@ Disassembly of section .text:
                	smulh	x2, x1, x5
                	asr	x2, x2, #2
                	add	x2, x2, x2, lsr #63
-               	mul	x7, x2, x3
-               	sub	x7, x1, x7
+               	msub	x7, x2, x3, x1
                	ldur	x8, [x29, #-0x60]
                	sdiv	x8, x1, x8
                	ldur	x9, [x29, #-0x60]
@@ -557,8 +548,7 @@ Disassembly of section .text:
                	asr	x2, x2, #7
                	add	x2, x2, x2, lsr #63
                	neg	x2, x2
-               	mul	x7, x2, x3
-               	sub	x7, x1, x7
+               	msub	x7, x2, x3, x1
                	ldur	x8, [x29, #-0x58]
                	sdiv	x8, x1, x8
                	ldur	x9, [x29, #-0x58]
@@ -728,8 +718,7 @@ Disassembly of section .text:
                	lsr	x2, x1, #1
                	umulh	x2, x2, x5
                	lsr	x2, x2, #1
-               	mul	x7, x2, x3
-               	sub	x7, x1, x7
+               	msub	x7, x2, x3, x1
                	ldur	x8, [x29, #-0x38]
                	udiv	x8, x1, x8
                	ldur	x9, [x29, #-0x38]
@@ -776,8 +765,7 @@ Disassembly of section .text:
                	sub	x7, x0, x2
                	add	x2, x2, x7, lsr #1
                	lsr	x2, x2, #2
-               	mul	x7, x2, x3
-               	sub	x7, x0, x7
+               	msub	x7, x2, x3, x0
                	ldur	x8, [x29, #-0x30]
                	udiv	x8, x0, x8
                	ldur	x9, [x29, #-0x30]
@@ -818,8 +806,7 @@ Disassembly of section .text:
                	b.eq	<addr>
                	cmp	x1, x2
                	cset	x3, hs
-               	mul	x6, x3, x2
-               	sub	x6, x1, x6
+               	msub	x6, x3, x2, x1
                	ldur	x7, [x29, #-0x28]
                	udiv	x7, x1, x7
                	ldur	x8, [x29, #-0x28]
@@ -866,8 +853,7 @@ Disassembly of section .text:
                	add	x2, x2, x0
                	asr	x2, x2, #6
                	add	x2, x2, x2, lsr #63
-               	mul	x7, x2, x4
-               	sub	x7, x0, x7
+               	msub	x7, x2, x4, x0
                	ldur	x8, [x29, #-0x20]
                	sdiv	x8, x0, x8
                	ldur	x9, [x29, #-0x20]
@@ -913,8 +899,7 @@ Disassembly of section .text:
                	smulh	x2, x1, x5
                	add	x2, x2, x2, lsr #63
                	neg	x2, x2
-               	mul	x7, x2, x3
-               	sub	x7, x1, x7
+               	msub	x7, x2, x3, x1
                	ldur	x8, [x29, #-0x18]
                	sdiv	x8, x1, x8
                	ldur	x9, [x29, #-0x18]
@@ -960,8 +945,7 @@ Disassembly of section .text:
                	lsr	x2, x1, #2
                	umulh	x2, x2, x4
                	lsr	x2, x2, #2
-               	mul	x7, x2, x3
-               	sub	x7, x1, x7
+               	msub	x7, x2, x3, x1
                	ldur	x8, [x29, #-0x10]
                	udiv	x8, x1, x8
                	ldur	x9, [x29, #-0x10]
@@ -1008,8 +992,7 @@ Disassembly of section .text:
                	sub	x7, x0, x2
                	add	x2, x2, x7, lsr #1
                	lsr	x2, x2, #2
-               	mul	x7, x2, x3
-               	sub	x7, x0, x7
+               	msub	x7, x2, x3, x0
                	ldur	x8, [x29, #-0x8]
                	udiv	x8, x0, x8
                	ldur	x9, [x29, #-0x8]
@@ -1253,8 +1236,7 @@ Disassembly of section .text:
                	asr	x2, x2, #33
                	add	x2, x2, x2, lsr #63
                	neg	x2, x2
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldursw	x7, [x29, #-0xa0]
                	sdiv	x7, x1, x7
                	sxtb	x7, w7
@@ -1368,8 +1350,7 @@ Disassembly of section .text:
                	add	x2, x2, x2, lsr #63
                	neg	x2, x2
                	and	x6, x2, #0xff
-               	mul	x2, x2, x3
-               	sub	x2, x1, x2
+               	msub	x2, x2, x3, x1
                	ldursw	x7, [x29, #-0x80]
                	sdiv	x7, x1, x7
                	and	x7, x7, #0xff
@@ -1400,8 +1381,7 @@ Disassembly of section .text:
                	mul	x2, x1, x4
                	asr	x2, x2, #34
                	add	x2, x2, x2, lsr #63
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldursw	x7, [x29, #-0x78]
                	sdiv	x7, x1, x7
                	sxth	x7, w7
@@ -1456,8 +1436,7 @@ Disassembly of section .text:
                	and	x1, x1, #0xffff
                	mul	x2, x1, x4
                	lsr	x2, x2, #32
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldursw	x7, [x29, #-0x68]
                	sdiv	x7, x1, x7
                	and	x7, x7, #0xffff
@@ -1487,8 +1466,7 @@ Disassembly of section .text:
                	and	x1, x1, #0xffff
                	mul	x2, x1, x4
                	lsr	x2, x2, #32
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldur	w7, [x29, #-0x60]
                	udiv	w7, w1, w7
                	ldur	w8, [x29, #-0x60]
@@ -1627,8 +1605,7 @@ Disassembly of section .text:
                	sub	x6, x1, x2
                	add	x2, x2, x6, lsr #1
                	lsr	x2, x2, #2
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldur	x7, [x29, #-0x38]
                	udiv	x7, x1, x7
                	ldur	x8, [x29, #-0x38]
@@ -1660,8 +1637,7 @@ Disassembly of section .text:
                	sub	x6, x1, x2
                	add	x2, x2, x6, lsr #1
                	lsr	x2, x2, #2
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldur	x7, [x29, #-0x30]
                	sdiv	x7, x1, x7
                	ldur	x8, [x29, #-0x30]
@@ -1694,8 +1670,7 @@ Disassembly of section .text:
                	asr	x2, x2, #1
                	add	x2, x2, x2, lsr #63
                	neg	x2, x2
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldur	x7, [x29, #-0x28]
                	sdiv	x7, x1, x7
                	ldur	x8, [x29, #-0x28]
@@ -1725,8 +1700,7 @@ Disassembly of section .text:
                	lsr	x2, x1, #1
                	mul	x2, x2, x4
                	lsr	x2, x2, #33
-               	mul	x6, x2, x3
-               	sub	x6, x1, x6
+               	msub	x6, x2, x3, x1
                	ldur	x7, [x29, #-0x20]
                	udiv	x7, x1, x7
                	ldur	x8, [x29, #-0x20]
@@ -1799,8 +1773,7 @@ Disassembly of section .text:
                	asr	x2, x2, #2
                	add	x2, x2, x2, lsr #63
                	neg	x2, x2
-               	mul	x7, x2, x3
-               	sub	x7, x1, x7
+               	msub	x7, x2, x3, x1
                	ldursw	x8, [x29, #-0x10]
                	sdiv	x8, x1, x8
                	ldursw	x9, [x29, #-0x10]
@@ -1846,8 +1819,7 @@ Disassembly of section .text:
                	lsr	x2, x1, #1
                	umulh	x2, x2, x5
                	lsr	x2, x2, #1
-               	mul	x7, x2, x3
-               	sub	x7, x1, x7
+               	msub	x7, x2, x3, x1
                	ldursw	x8, [x29, #-0x8]
                	udiv	x8, x1, x8
                	ldursw	x9, [x29, #-0x8]
@@ -2204,8 +2176,7 @@ Disassembly of section .text:
                	mul	x3, x2, x1
                	asr	x3, x3, #34
                	add	x3, x3, x3, lsr #63
-               	mul	x3, x3, x4
-               	sub	x2, x2, x3
+               	msub	x2, x3, x4, x2
                	stur	w2, [x29, #-0x28]
                	ldursw	x2, [x29, #-0x20]
                	ldursw	x3, [x29, #-0x18]
@@ -2271,8 +2242,7 @@ Disassembly of section .text:
                	asr	x3, x3, #33
                	add	x3, x3, x3, lsr #63
                	neg	x3, x3
-               	mul	x3, x3, x5
-               	sub	x1, x1, x3
+               	msub	x1, x3, x5, x1
                	str	w1, [x2, x0, lsl #2]
                	cmp	w1, w7
                	b.ne	<addr>

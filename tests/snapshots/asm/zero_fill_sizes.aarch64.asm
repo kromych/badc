@@ -170,9 +170,8 @@ Disassembly of section .text:
                	sub	x3, x0, x2
                	add	x2, x2, x3, lsr #1
                	lsr	x2, x2, #9
-               	mov	x17, #0x3fd             // =1021
-               	mul	x2, x2, x17
-               	sub	x2, x0, x2
+               	mov	x3, #0x3fd              // =1021
+               	msub	x2, x2, x3, x0
                	str	w0, [x1, x2, lsl #2]
                	ldrsw	x0, [sp, #0x8]
                	ldursw	x1, [x29, #-0x8]

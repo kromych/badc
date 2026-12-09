@@ -69,17 +69,14 @@ Disassembly of section .text:
                	str	x6, [x0]
                	mov	x6, #0x4d               // =77
                	str	x6, [x0, #0x20]
-               	mov	x17, #0x2710            // =10000
-               	mul	x0, x1, x17
+               	mov	x0, #0x2710             // =10000
                	mov	x17, #0x3e8             // =1000
-               	mul	x1, x2, x17
-               	add	x0, x0, x1
-               	mov	x17, #0x64              // =100
-               	mul	x1, x3, x17
-               	add	x0, x0, x1
-               	mov	x17, #0xa               // =10
-               	mul	x1, x4, x17
-               	add	x0, x0, x1
+               	mul	x2, x2, x17
+               	madd	x0, x1, x0, x2
+               	mov	x1, #0x64               // =100
+               	madd	x0, x3, x1, x0
+               	mov	x1, #0xa                // =10
+               	madd	x0, x4, x1, x0
                	add	x0, x0, x5
                	ret
 

@@ -2963,9 +2963,8 @@ Disassembly of section .text:
                	movk	x1, #0xc06a, lsl #32
                	movk	x1, #0x20, lsl #48
                	umulh	x3, x2, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x3, x3, x17
-               	sub	x2, x2, x3
+               	mov	x4, #0x7d1              // =2001
+               	msub	x2, x3, x4, x2
                	sub	x2, x2, #0x3e8
                	scvtf	s1, x2
                	fmov	s0, #8.00000000
@@ -2989,9 +2988,8 @@ Disassembly of section .text:
                	movk	x2, #0x8937, lsl #32
                	movk	x2, #0x41, lsl #48
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fmov	s1, #4.00000000
@@ -3011,9 +3009,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -3032,9 +3029,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s2, s2, s1
@@ -3053,9 +3049,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -3074,9 +3069,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s1, s2, s1
@@ -3095,9 +3089,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s1, x3
                	fdiv	s0, s1, s0
@@ -3116,9 +3109,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x0, x3, #11
                	umulh	x3, x0, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mov	x4, #0x3e8              // =1000
+               	msub	x0, x3, x4, x0
                	add	x0, x0, #0x1
                	ucvtf	s1, x0
                	fmov	s0, #4.00000000
@@ -3139,9 +3131,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fmov	s1, #8.00000000
@@ -3161,9 +3152,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -3182,9 +3172,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s1
@@ -3203,9 +3192,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -3224,9 +3212,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s1
@@ -3245,9 +3232,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s0, s2, s0
@@ -3266,9 +3252,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x0, x3, #11
                	umulh	x1, x0, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x3, #0x7d1              // =2001
+               	msub	x0, x1, x3, x0
                	sub	x0, x0, #0x3e8
                	scvtf	s0, x0
                	fdiv	s0, s0, s1
@@ -3289,9 +3274,8 @@ Disassembly of section .text:
                	str	x1, [x0, #0x10]
                	lsr	x0, x1, #11
                	umulh	x1, x0, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x3e8              // =1000
+               	msub	x0, x1, x2, x0
                	add	x0, x0, #0x1
                	ucvtf	s0, x0
                	fmov	s1, #4.00000000
@@ -3530,9 +3514,8 @@ Disassembly of section .text:
                	movk	x1, #0xc06a, lsl #32
                	movk	x1, #0x20, lsl #48
                	umulh	x3, x2, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x3, x3, x17
-               	sub	x2, x2, x3
+               	mov	x4, #0x7d1              // =2001
+               	msub	x2, x3, x4, x2
                	sub	x2, x2, #0x3e8
                	scvtf	s1, x2
                	fmov	s0, #8.00000000
@@ -3556,9 +3539,8 @@ Disassembly of section .text:
                	movk	x2, #0x8937, lsl #32
                	movk	x2, #0x41, lsl #48
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fmov	s1, #4.00000000
@@ -3578,9 +3560,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -3599,9 +3580,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s2, s2, s1
@@ -3620,9 +3600,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -3641,9 +3620,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s1, s2, s1
@@ -3662,9 +3640,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s1, x3
                	fdiv	s0, s1, s0
@@ -3683,9 +3660,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x0, x3, #11
                	umulh	x3, x0, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mov	x4, #0x3e8              // =1000
+               	msub	x0, x3, x4, x0
                	add	x0, x0, #0x1
                	ucvtf	s1, x0
                	fmov	s0, #4.00000000
@@ -3706,9 +3682,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fmov	s1, #8.00000000
@@ -3728,9 +3703,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -3749,9 +3723,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s1
@@ -3770,9 +3743,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -3791,9 +3763,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s1
@@ -3812,9 +3783,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s0, s2, s0
@@ -3833,9 +3803,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x0, x3, #11
                	umulh	x3, x0, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mov	x4, #0x7d1              // =2001
+               	msub	x0, x3, x4, x0
                	sub	x0, x0, #0x3e8
                	scvtf	s0, x0
                	fdiv	s0, s0, s1
@@ -3855,9 +3824,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s1, x3
                	fmov	s0, #4.00000000
@@ -3877,9 +3845,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fmov	s1, #8.00000000
@@ -3899,9 +3866,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -3920,9 +3886,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s1
@@ -3941,9 +3906,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -3962,9 +3926,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s1, s2, s1
@@ -3983,9 +3946,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s1, x3
                	fdiv	s0, s1, s0
@@ -4004,9 +3966,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x0, x3, #11
                	umulh	x3, x0, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mov	x4, #0x7d1              // =2001
+               	msub	x0, x3, x4, x0
                	sub	x0, x0, #0x3e8
                	scvtf	s1, x0
                	fmov	s0, #8.00000000
@@ -4027,9 +3988,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fmov	s1, #4.00000000
@@ -4049,9 +4009,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -4070,9 +4029,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s2, s2, s1
@@ -4091,9 +4049,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s2, s2, s0
@@ -4112,9 +4069,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	s2, x3
                	fdiv	s2, s2, s1
@@ -4133,9 +4089,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	s2, x3
                	fdiv	s0, s2, s0
@@ -4154,9 +4109,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x0, x3, #11
                	umulh	x3, x0, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mov	x4, #0x3e8              // =1000
+               	msub	x0, x3, x4, x0
                	add	x0, x0, #0x1
                	ucvtf	s0, x0
                	fdiv	s0, s0, s1
@@ -4177,9 +4131,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x1, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x1, x1, x17
-               	sub	x1, x3, x1
+               	mov	x4, #0x7d1              // =2001
+               	msub	x1, x1, x4, x3
                	sub	x1, x1, #0x3e8
                	scvtf	s0, x1
                	fmov	s1, #8.00000000
@@ -4200,9 +4153,8 @@ Disassembly of section .text:
                	str	x1, [x0, #0x10]
                	lsr	x0, x1, #11
                	umulh	x1, x0, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x3e8              // =1000
+               	msub	x0, x1, x2, x0
                	add	x0, x0, #0x1
                	ucvtf	s0, x0
                	fmov	s1, #4.00000000
@@ -4354,9 +4306,8 @@ Disassembly of section .text:
                	movk	x1, #0xc06a, lsl #32
                	movk	x1, #0x20, lsl #48
                	umulh	x3, x2, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x3, x3, x17
-               	sub	x2, x2, x3
+               	mov	x4, #0x7d1              // =2001
+               	msub	x2, x3, x4, x2
                	sub	x2, x2, #0x3e8
                	scvtf	d1, x2
                	fmov	d0, #8.00000000
@@ -4380,9 +4331,8 @@ Disassembly of section .text:
                	movk	x2, #0x8937, lsl #32
                	movk	x2, #0x41, lsl #48
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	d2, x3
                	fmov	d1, #4.00000000
@@ -4402,9 +4352,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	d2, x3
                	fdiv	d2, d2, d0
@@ -4423,9 +4372,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	d2, x3
                	fdiv	d2, d2, d1
@@ -4444,9 +4392,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	d2, x3
                	fdiv	d2, d2, d0
@@ -4465,9 +4412,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	d2, x3
                	fdiv	d1, d2, d1
@@ -4486,9 +4432,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x1, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x1, x1, x17
-               	sub	x1, x3, x1
+               	mov	x4, #0x7d1              // =2001
+               	msub	x1, x1, x4, x3
                	sub	x1, x1, #0x3e8
                	scvtf	d1, x1
                	fdiv	d0, d1, d0
@@ -4507,9 +4452,8 @@ Disassembly of section .text:
                	str	x1, [x0, #0x10]
                	lsr	x0, x1, #11
                	umulh	x1, x0, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x3e8              // =1000
+               	msub	x0, x1, x2, x0
                	add	x0, x0, #0x1
                	ucvtf	d0, x0
                	fmov	d1, #4.00000000
@@ -4715,9 +4659,8 @@ Disassembly of section .text:
                	movk	x1, #0xc06a, lsl #32
                	movk	x1, #0x20, lsl #48
                	umulh	x3, x2, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x3, x3, x17
-               	sub	x2, x2, x3
+               	mov	x4, #0x7d1              // =2001
+               	msub	x2, x3, x4, x2
                	sub	x2, x2, #0x3e8
                	scvtf	d1, x2
                	fmov	d0, #8.00000000
@@ -4741,9 +4684,8 @@ Disassembly of section .text:
                	movk	x2, #0x8937, lsl #32
                	movk	x2, #0x41, lsl #48
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	d2, x3
                	fmov	d1, #4.00000000
@@ -4763,9 +4705,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	d2, x3
                	fdiv	d2, d2, d0
@@ -4784,9 +4725,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	d2, x3
                	fdiv	d2, d2, d1
@@ -4805,9 +4745,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	d2, x3
                	fdiv	d2, d2, d0
@@ -4826,9 +4765,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	d2, x3
                	fdiv	d1, d2, d1
@@ -4847,9 +4785,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	d1, x3
                	fdiv	d0, d1, d0
@@ -4868,9 +4805,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x0, x3, #11
                	umulh	x3, x0, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mov	x4, #0x3e8              // =1000
+               	msub	x0, x3, x4, x0
                	add	x0, x0, #0x1
                	ucvtf	d1, x0
                	fmov	d0, #4.00000000
@@ -4891,9 +4827,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	d2, x3
                	fmov	d1, #8.00000000
@@ -4913,9 +4848,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	d2, x3
                	fdiv	d2, d2, d0
@@ -4934,9 +4868,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	d2, x3
                	fdiv	d2, d2, d1
@@ -4955,9 +4888,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	d2, x3
                	fdiv	d2, d2, d0
@@ -4976,9 +4908,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x7d1              // =2001
+               	msub	x3, x4, x5, x3
                	sub	x3, x3, #0x3e8
                	scvtf	d2, x3
                	fdiv	d2, d2, d1
@@ -4997,9 +4928,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x3, x3, #11
                	umulh	x4, x3, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x4, x17
-               	sub	x3, x3, x4
+               	mov	x5, #0x3e8              // =1000
+               	msub	x3, x4, x5, x3
                	add	x3, x3, #0x1
                	ucvtf	d2, x3
                	fdiv	d0, d2, d0
@@ -5018,9 +4948,8 @@ Disassembly of section .text:
                	str	x3, [x0, #0x10]
                	lsr	x0, x3, #11
                	umulh	x1, x0, x1
-               	mov	x17, #0x7d1             // =2001
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x3, #0x7d1              // =2001
+               	msub	x0, x1, x3, x0
                	sub	x0, x0, #0x3e8
                	scvtf	d0, x0
                	fdiv	d0, d0, d1
@@ -5041,9 +4970,8 @@ Disassembly of section .text:
                	str	x1, [x0, #0x10]
                	lsr	x0, x1, #11
                	umulh	x1, x0, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x3e8              // =1000
+               	msub	x0, x1, x2, x0
                	add	x0, x0, #0x1
                	ucvtf	d0, x0
                	fmov	d1, #4.00000000

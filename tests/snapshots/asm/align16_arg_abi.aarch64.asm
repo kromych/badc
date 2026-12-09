@@ -14,12 +14,10 @@ Disassembly of section .text:
                	brk	#0x1
 
 <after_one>:
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x3, x17
-               	add	x1, x1, x2
-               	mov	x17, #0x7               // =7
-               	mul	x2, x4, x17
-               	add	x1, x1, x2
+               	mov	x1, #0x3e8              // =1000
+               	madd	x1, x3, x1, x2
+               	mov	x2, #0x7                // =7
+               	madd	x1, x4, x2, x1
                	cmp	x0, #0x0
                	cset	x0, ne
                	add	x0, x1, x0
@@ -28,13 +26,11 @@ Disassembly of section .text:
 <after_five>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	mov	x17, #0x3e8             // =1000
-               	mul	x5, x7, x17
-               	add	x5, x5, x6
+               	mov	x5, #0x3e8              // =1000
+               	madd	x5, x7, x5, x6
                	ldr	x6, [x29, #0x10]
-               	mov	x17, #0x7               // =7
-               	mul	x6, x6, x17
-               	add	x5, x5, x6
+               	mov	x7, #0x7                // =7
+               	madd	x5, x6, x7, x5
                	add	x0, x5, x0
                	add	x0, x0, x1, lsl #1
                	add	x1, x2, x2, lsl #1
@@ -56,13 +52,11 @@ Disassembly of section .text:
                	str	x17, [x16, #0x8]
                	ldur	x7, [x29, #-0x10]
                	ldur	x8, [x29, #-0x8]
-               	mov	x17, #0x3e8             // =1000
-               	mul	x8, x8, x17
-               	add	x7, x8, x7
+               	mov	x9, #0x3e8              // =1000
+               	madd	x7, x8, x9, x7
                	ldr	x8, [x29, #0x20]
-               	mov	x17, #0x7               // =7
-               	mul	x8, x8, x17
-               	add	x7, x7, x8
+               	mov	x9, #0x7                // =7
+               	madd	x7, x8, x9, x7
                	add	x0, x7, x0
                	add	x0, x0, x1, lsl #1
                	add	x1, x2, x2, lsl #1
@@ -70,21 +64,18 @@ Disassembly of section .text:
                	add	x0, x0, x3, lsl #2
                	add	x1, x4, x4, lsl #2
                	add	x0, x0, x1
-               	mov	x17, #0x6               // =6
-               	mul	x1, x5, x17
-               	add	x0, x0, x1
+               	mov	x1, #0x6                // =6
+               	madd	x0, x5, x1, x0
                	add	x0, x0, x6, lsl #3
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <after_double>:
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x3, x17
-               	add	x1, x1, x2
-               	mov	x17, #0x7               // =7
-               	mul	x2, x4, x17
-               	add	x1, x1, x2
+               	mov	x1, #0x3e8              // =1000
+               	madd	x1, x3, x1, x2
+               	mov	x2, #0x7                // =7
+               	madd	x1, x4, x2, x1
                	add	x0, x0, x0, lsl #1
                	add	x0, x1, x0
                	fcvtzs	x1, d0
@@ -109,34 +100,28 @@ Disassembly of section .text:
                	ret
 
 <wrapped>:
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x3, x17
-               	add	x1, x1, x2
-               	mov	x17, #0x7               // =7
-               	mul	x2, x4, x17
-               	add	x1, x1, x2
+               	mov	x1, #0x3e8              // =1000
+               	madd	x1, x3, x1, x2
+               	mov	x2, #0x7                // =7
+               	madd	x1, x4, x2, x1
                	add	x0, x0, x0, lsl #1
                	add	x0, x1, x0
                	ret
 
 <member_aligned>:
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x3, x17
-               	add	x1, x1, x2
-               	mov	x17, #0x7               // =7
-               	mul	x2, x4, x17
-               	add	x1, x1, x2
+               	mov	x1, #0x3e8              // =1000
+               	madd	x1, x3, x1, x2
+               	mov	x2, #0x7                // =7
+               	madd	x1, x4, x2, x1
                	add	x0, x0, x0, lsl #1
                	add	x0, x1, x0
                	ret
 
 <whole_aligned>:
-               	mov	x17, #0x3e8             // =1000
-               	mul	x2, x2, x17
-               	add	x1, x2, x1
-               	mov	x17, #0x7               // =7
-               	mul	x2, x3, x17
-               	add	x1, x1, x2
+               	mov	x4, #0x3e8              // =1000
+               	madd	x1, x2, x4, x1
+               	mov	x2, #0x7                // =7
+               	madd	x1, x3, x2, x1
                	add	x0, x0, x0, lsl #1
                	add	x0, x1, x0
                	ret
@@ -151,14 +136,12 @@ Disassembly of section .text:
                	ldr	x17, [x29, #0x20]
                	str	x17, [x16, #0x8]
                	ldur	x8, [x29, #-0x8]
-               	mov	x17, #0x3e8             // =1000
-               	mul	x8, x8, x17
-               	ldur	x9, [x29, #-0x10]
-               	add	x8, x8, x9
+               	mov	x9, #0x3e8              // =1000
+               	ldur	x10, [x29, #-0x10]
+               	madd	x8, x8, x9, x10
                	ldr	x9, [x29, #0x28]
-               	mov	x17, #0x7               // =7
-               	mul	x9, x9, x17
-               	add	x8, x8, x9
+               	mov	x10, #0x7               // =7
+               	madd	x8, x9, x10, x8
                	ldr	x9, [x29, #0x10]
                	add	x9, x9, x9, lsl #1
                	add	x8, x8, x9
@@ -283,13 +266,11 @@ Disassembly of section .text:
                	mov	x3, x16
                	ldr	x3, [x3]
                	sub	x4, x29, #0x20
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
-               	add	x0, x0, x2
+               	mov	x4, #0x3e8              // =1000
+               	madd	x0, x0, x4, x2
                	add	x0, x1, x0
-               	mov	x17, #0x7               // =7
-               	mul	x1, x3, x17
-               	add	x0, x0, x1
+               	mov	x1, #0x7                // =7
+               	madd	x0, x3, x1, x0
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	add	sp, sp, #0xc0

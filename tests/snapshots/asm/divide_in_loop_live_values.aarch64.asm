@@ -58,37 +58,33 @@ Disassembly of section .text:
                	udiv	x6, x5, x2
                	udiv	x17, x5, x2
                	msub	x5, x17, x2, x5
-               	mul	x4, x4, x3
                	add	x5, x5, #0x1
                	udiv	x5, x6, x5
-               	add	x5, x4, x5
+               	madd	x5, x4, x3, x5
                	add	x4, x1, #0x1
                	ldr	x4, [x0, x4, lsl #3]
                	udiv	x6, x4, x2
                	udiv	x17, x4, x2
                	msub	x4, x17, x2, x4
-               	mul	x5, x5, x3
                	add	x4, x4, #0x1
                	udiv	x4, x6, x4
-               	add	x5, x5, x4
+               	madd	x5, x5, x3, x4
                	add	x4, x1, #0x2
                	ldr	x4, [x0, x4, lsl #3]
                	udiv	x6, x4, x2
                	udiv	x17, x4, x2
                	msub	x4, x17, x2, x4
-               	mul	x5, x5, x3
                	add	x4, x4, #0x1
                	udiv	x4, x6, x4
-               	add	x5, x5, x4
+               	madd	x5, x5, x3, x4
                	add	x4, x1, #0x3
                	ldr	x4, [x0, x4, lsl #3]
                	udiv	x6, x4, x2
                	udiv	x17, x4, x2
                	msub	x4, x17, x2, x4
-               	mul	x5, x5, x3
                	add	x4, x4, #0x1
                	udiv	x4, x6, x4
-               	add	x4, x5, x4
+               	madd	x4, x5, x3, x4
                	add	x1, x1, #0x4
                	cmp	w1, #0x40
                	b.lt	<addr>
@@ -161,21 +157,18 @@ Disassembly of section .text:
                	mul	x4, x1, x2
                	asr	x4, x4, #34
                	add	x4, x4, x4, lsr #63
-               	mul	x4, x4, x5
-               	sub	x1, x1, x4
+               	msub	x1, x4, x5, x1
                	add	x1, x10, x1
                	add	x20, x20, x1
-               	mul	x4, x21, x7
                	ldr	x1, [x9, x0, lsl #3]
+               	umulh	x4, x1, x3
+               	lsr	x4, x4, #2
                	umulh	x10, x1, x3
                	lsr	x10, x10, #2
-               	umulh	x11, x1, x3
-               	lsr	x11, x11, #2
-               	mul	x11, x11, x6
-               	sub	x1, x1, x11
+               	msub	x1, x10, x6, x1
                	add	x1, x1, #0x1
-               	udiv	x1, x10, x1
-               	add	x21, x4, x1
+               	udiv	x1, x4, x1
+               	madd	x21, x21, x7, x1
                	add	x0, x0, #0x1
                	cmp	w0, #0x40
                	b.lt	<addr>

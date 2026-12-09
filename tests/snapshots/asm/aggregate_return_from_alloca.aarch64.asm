@@ -450,8 +450,7 @@ Disassembly of section .text:
                	add	x0, x2, #0x8
                	and	x0, x0, #0xff
                	strb	w0, [x3, #0x8]
-               	mul	x0, x1, x5
-               	add	x3, x20, x0
+               	madd	x3, x1, x5, x20
                	add	x0, x2, #0x9
                	and	x0, x0, #0xff
                	strb	w0, [x3, #0x9]

@@ -113,14 +113,14 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
-               	mov	x17, #0x2710            // =10000
-               	mul	x22, x0, x17
+               	mov	x22, x0
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
                	mov	x17, #0x64              // =100
                	mul	x0, x0, x17
-               	add	x22, x22, x0
+               	mov	x1, #0x2710             // =10000
+               	madd	x22, x22, x1, x0
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
@@ -142,8 +142,7 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	blr	x2
-               	mov	x17, #0x2710            // =10000
-               	mul	x22, x0, x17
+               	mov	x22, x0
                	adrp	x0, <page>
                	ldr	x2, [x0, #0x18]
                	mov	x0, x20
@@ -151,7 +150,8 @@ Disassembly of section .text:
                	blr	x2
                	mov	x17, #0x64              // =100
                	mul	x0, x0, x17
-               	add	x22, x22, x0
+               	mov	x1, #0x2710             // =10000
+               	madd	x22, x22, x1, x0
                	adrp	x0, <page>
                	ldr	x2, [x0, #0x20]
                	mov	x0, x20
@@ -189,31 +189,27 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	blr	x2
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
-               	add	x22, x22, x0
+               	mov	x1, #0x64               // =100
+               	madd	x22, x0, x1, x22
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
-               	mov	x17, #0x2710            // =10000
-               	mul	x0, x0, x17
-               	add	x22, x22, x0
+               	mov	x1, #0x2710             // =10000
+               	madd	x22, x0, x1, x22
                	adrp	x0, <page>
                	ldr	x2, [x0, #0x10]
                	mov	x0, x20
                	mov	x1, x21
                	blr	x2
-               	mov	x17, #0x4240            // =16960
-               	movk	x17, #0xf, lsl #16
-               	mul	x0, x0, x17
-               	add	x22, x22, x0
+               	mov	x1, #0x4240             // =16960
+               	movk	x1, #0xf, lsl #16
+               	madd	x22, x0, x1, x22
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
-               	mov	x17, #0xe100            // =57600
-               	movk	x17, #0x5f5, lsl #16
-               	mul	x0, x0, x17
-               	add	x0, x22, x0
+               	mov	x1, #0xe100             // =57600
+               	movk	x1, #0x5f5, lsl #16
+               	madd	x0, x0, x1, x22
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x30
@@ -243,13 +239,12 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
-               	add	x0, x22, x0
-               	mov	x17, #0x64              // =100
-               	mul	x22, x0, x17
+               	add	x22, x22, x0
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
-               	add	x0, x22, x0
+               	mov	x1, #0x64               // =100
+               	madd	x0, x22, x1, x0
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x30
@@ -265,14 +260,14 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
-               	mov	x17, #0x2710            // =10000
-               	mul	x22, x0, x17
+               	mov	x22, x0
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
                	mov	x17, #0x64              // =100
                	mul	x0, x0, x17
-               	add	x22, x22, x0
+               	mov	x1, #0x2710             // =10000
+               	madd	x22, x22, x1, x0
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>

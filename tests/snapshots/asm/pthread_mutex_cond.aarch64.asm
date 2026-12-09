@@ -688,20 +688,19 @@ Disassembly of section .text:
                	bl	<addr>
                	ldur	x0, [x29, #-0x10]
                	ldur	x1, [x29, #-0x70]
-               	sub	x0, x0, x1
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x0, x17
+               	sub	x1, x0, x1
+               	mov	x2, #0x3e8              // =1000
                	ldur	x0, [x29, #-0x8]
-               	ldur	x2, [x29, #-0x68]
-               	sub	x0, x0, x2
-               	mov	x2, #0x34db             // =13531
-               	movk	x2, #0xd7b6, lsl #16
-               	movk	x2, #0xde82, lsl #32
-               	movk	x2, #0x431b, lsl #48
-               	smulh	x0, x0, x2
+               	ldur	x3, [x29, #-0x68]
+               	sub	x0, x0, x3
+               	mov	x3, #0x34db             // =13531
+               	movk	x3, #0xd7b6, lsl #16
+               	movk	x3, #0xde82, lsl #32
+               	movk	x3, #0x431b, lsl #48
+               	smulh	x0, x0, x3
                	asr	x0, x0, #18
                	add	x0, x0, x0, lsr #63
-               	add	x0, x1, x0
+               	madd	x0, x1, x2, x0
                	cmp	x0, #0x32
                	b.ge	<addr>
                	mov	x0, #0xa4               // =164
@@ -784,20 +783,19 @@ Disassembly of section .text:
                	bl	<addr>
                	ldur	x0, [x29, #-0x60]
                	ldur	x1, [x29, #-0x80]
-               	sub	x0, x0, x1
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x0, x17
+               	sub	x1, x0, x1
+               	mov	x2, #0x3e8              // =1000
                	ldur	x0, [x29, #-0x58]
-               	ldur	x2, [x29, #-0x78]
-               	sub	x0, x0, x2
-               	mov	x2, #0x34db             // =13531
-               	movk	x2, #0xd7b6, lsl #16
-               	movk	x2, #0xde82, lsl #32
-               	movk	x2, #0x431b, lsl #48
-               	smulh	x0, x0, x2
+               	ldur	x3, [x29, #-0x78]
+               	sub	x0, x0, x3
+               	mov	x3, #0x34db             // =13531
+               	movk	x3, #0xd7b6, lsl #16
+               	movk	x3, #0xde82, lsl #32
+               	movk	x3, #0x431b, lsl #48
+               	smulh	x0, x0, x3
                	asr	x0, x0, #18
                	add	x0, x0, x0, lsr #63
-               	add	x0, x1, x0
+               	madd	x0, x1, x2, x0
                	cmp	x0, #0x32
                	b.ge	<addr>
                	mov	x0, #0xad               // =173

@@ -263,10 +263,9 @@ Disassembly of section .text:
                	and	x0, x0, #0x1f
                	ldur	x16, [x29, #-0x40]
                	add	x0, x16, x0
+               	mov	x1, #0x64               // =100
                	ldur	x16, [x29, #-0x38]
-               	mov	x17, #0x64              // =100
-               	mul	x1, x16, x17
-               	add	x16, x0, x1
+               	madd	x16, x16, x1, x0
                	stur	x16, [x29, #-0x38]
                	mov	x0, sp
                	mov	x1, #0x3                // =3

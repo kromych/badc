@@ -39,9 +39,8 @@ Disassembly of section .text:
                	movk	x2, #0xc30c, lsl #32
                	movk	x2, #0xc30, lsl #48
                	umulh	x2, x0, x2
-               	mov	x17, #0x15              // =21
-               	mul	x2, x2, x17
-               	sub	x0, x0, x2
+               	mov	x3, #0x15               // =21
+               	msub	x0, x2, x3, x0
                	ldr	x0, [x1, x0, lsl #3]
                	ret
                	cmp	w2, #0x1
@@ -101,9 +100,8 @@ Disassembly of section .text:
                	movk	x3, #0xaaaa, lsl #32
                	movk	x3, #0xaaa, lsl #48
                	umulh	x3, x1, x3
-               	mov	x17, #0x18              // =24
-               	mul	x3, x3, x17
-               	sub	x1, x1, x3
+               	mov	x4, #0x18               // =24
+               	msub	x1, x3, x4, x1
                	ldr	w1, [x2, x1, lsl #2]
                	fmov	s0, w1
                	ldr	x1, [x0, #0x10]
@@ -121,9 +119,8 @@ Disassembly of section .text:
                	movk	x3, #0xaaaa, lsl #32
                	movk	x3, #0xaaa, lsl #48
                	umulh	x3, x1, x3
-               	mov	x17, #0x18              // =24
-               	mul	x3, x3, x17
-               	sub	x1, x1, x3
+               	mov	x4, #0x18               // =24
+               	msub	x1, x3, x4, x1
                	ldr	w1, [x2, x1, lsl #2]
                	mov	v0.s[1], w1
                	ldr	x1, [x0, #0x10]
@@ -141,9 +138,8 @@ Disassembly of section .text:
                	movk	x3, #0xaaaa, lsl #32
                	movk	x3, #0xaaa, lsl #48
                	umulh	x3, x1, x3
-               	mov	x17, #0x18              // =24
-               	mul	x3, x3, x17
-               	sub	x1, x1, x3
+               	mov	x4, #0x18               // =24
+               	msub	x1, x3, x4, x1
                	ldr	w1, [x2, x1, lsl #2]
                	mov	v0.s[2], w1
                	ldr	x1, [x0, #0x10]
@@ -161,9 +157,8 @@ Disassembly of section .text:
                	movk	x1, #0xaaaa, lsl #32
                	movk	x1, #0xaaa, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x18              // =24
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x3, #0x18               // =24
+               	msub	x0, x1, x3, x0
                	ldr	w0, [x2, x0, lsl #2]
                	mov	v0.s[3], w0
                	ret
@@ -246,9 +241,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	ret
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -276,9 +270,8 @@ Disassembly of section .text:
                	movk	x3, #0xaaaa, lsl #32
                	movk	x3, #0xaaa, lsl #48
                	umulh	x3, x0, x3
-               	mov	x17, #0x18              // =24
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mov	x4, #0x18               // =24
+               	msub	x0, x3, x4, x0
                	ldr	w0, [x2, x0, lsl #2]
                	ldr	x2, [x1, #0x10]
                	eor	x2, x2, x2, lsl #13
@@ -295,9 +288,8 @@ Disassembly of section .text:
                	movk	x2, #0xaaaa, lsl #32
                	movk	x2, #0xaaa, lsl #48
                	umulh	x2, x1, x2
-               	mov	x17, #0x18              // =24
-               	mul	x2, x2, x17
-               	sub	x1, x1, x2
+               	mov	x4, #0x18               // =24
+               	msub	x1, x2, x4, x1
                	ldr	w1, [x3, x1, lsl #2]
                	mov	w0, w0
                	orr	x0, x0, x1, lsl #32
@@ -604,9 +596,8 @@ Disassembly of section .text:
                	movk	x2, #0x2e8b, lsl #48
                	umulh	x1, x1, x2
                	lsr	x1, x1, #1
-               	mov	x17, #0x16              // =22
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x16               // =22
+               	msub	x0, x1, x2, x0
                	sub	x0, x0, #0x8
                	sub	x1, x0, #0x3
                	mov	x0, #0x0                // =0
@@ -648,9 +639,8 @@ Disassembly of section .text:
                	movk	x2, #0x2e8b, lsl #48
                	umulh	x1, x1, x2
                	lsr	x1, x1, #1
-               	mov	x17, #0x16              // =22
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x16               // =22
+               	msub	x0, x1, x2, x0
                	sub	x0, x0, #0x8
                	sub	x1, x0, #0x3
                	mov	x0, #0x0                // =0
@@ -692,9 +682,8 @@ Disassembly of section .text:
                	movk	x2, #0x2e8b, lsl #48
                	umulh	x1, x1, x2
                	lsr	x1, x1, #1
-               	mov	x17, #0x16              // =22
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x16               // =22
+               	msub	x0, x1, x2, x0
                	sub	x0, x0, #0x8
                	sub	x1, x0, #0x3
                	mov	x0, #0x0                // =0
@@ -736,9 +725,8 @@ Disassembly of section .text:
                	movk	x2, #0x2e8b, lsl #48
                	umulh	x1, x1, x2
                	lsr	x1, x1, #1
-               	mov	x17, #0x16              // =22
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x16               // =22
+               	msub	x0, x1, x2, x0
                	sub	x0, x0, #0x8
                	sub	x1, x0, #0x3
                	mov	x0, #0x0                // =0
@@ -1225,9 +1213,8 @@ Disassembly of section .text:
                	movk	x2, #0x435e, lsl #32
                	movk	x2, #0xd79, lsl #48
                	umulh	x1, x1, x2
-               	mov	x17, #0x26              // =38
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x26               // =38
+               	msub	x0, x1, x2, x0
                	sub	x0, x0, #0x10
                	sub	x1, x0, #0x3
                	mov	x0, #0x0                // =0
@@ -1268,9 +1255,8 @@ Disassembly of section .text:
                	movk	x2, #0x435e, lsl #32
                	movk	x2, #0xd79, lsl #48
                	umulh	x1, x1, x2
-               	mov	x17, #0x26              // =38
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x26               // =38
+               	msub	x0, x1, x2, x0
                	sub	x0, x0, #0x10
                	sub	x1, x0, #0x3
                	mov	x0, #0x0                // =0
@@ -1311,9 +1297,8 @@ Disassembly of section .text:
                	movk	x2, #0x435e, lsl #32
                	movk	x2, #0xd79, lsl #48
                	umulh	x1, x1, x2
-               	mov	x17, #0x26              // =38
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x26               // =38
+               	msub	x0, x1, x2, x0
                	sub	x0, x0, #0x10
                	sub	x1, x0, #0x3
                	mov	x0, #0x0                // =0
@@ -1354,9 +1339,8 @@ Disassembly of section .text:
                	movk	x2, #0x435e, lsl #32
                	movk	x2, #0xd79, lsl #48
                	umulh	x1, x1, x2
-               	mov	x17, #0x26              // =38
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x26               // =38
+               	msub	x0, x1, x2, x0
                	sub	x0, x0, #0x10
                	sub	x1, x0, #0x3
                	mov	x0, #0x0                // =0
@@ -1387,9 +1371,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1405,9 +1388,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1423,9 +1405,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1441,9 +1422,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1459,9 +1439,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1477,9 +1456,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1495,9 +1473,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1513,9 +1490,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1531,9 +1507,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1549,9 +1524,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1567,9 +1541,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1585,9 +1558,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1603,9 +1575,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1621,9 +1592,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1639,9 +1609,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1657,9 +1626,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1675,9 +1643,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1693,9 +1660,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1711,9 +1677,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1729,9 +1694,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1747,9 +1711,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1765,9 +1728,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1783,9 +1745,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1801,9 +1762,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1819,9 +1779,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1837,9 +1796,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1855,9 +1813,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1873,9 +1830,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1891,9 +1847,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1909,9 +1864,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1927,9 +1881,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1945,9 +1898,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1963,9 +1915,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1981,9 +1932,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -1999,9 +1949,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6
@@ -2017,9 +1966,8 @@ Disassembly of section .text:
                	movk	x1, #0x4924, lsl #32
                	movk	x1, #0x2492, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	msub	x0, x1, x2, x0
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	ubfx	x0, x0, #8, #6

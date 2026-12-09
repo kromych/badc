@@ -173,11 +173,10 @@ Disassembly of section .text:
                	br	x6
                	b	<addr>
                	ldur	x0, [x1, #-0x8]
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
+               	mov	x1, #0x3e8              // =1000
                	mov	x17, #0xa               // =10
-               	mul	x1, x5, x17
-               	add	x0, x0, x1
+               	mul	x2, x5, x17
+               	madd	x0, x0, x1, x2
                	add	x0, x0, x3
                	ret
 
@@ -324,11 +323,10 @@ Disassembly of section .text:
                	cmp	x4, #0xd
                	b.lo	<addr>
                	ldur	x0, [x1, #-0x8]
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
+               	mov	x1, #0x3e8              // =1000
                	mov	x17, #0xa               // =10
-               	mul	x1, x2, x17
-               	add	x0, x0, x1
+               	mul	x2, x2, x17
+               	madd	x0, x0, x1, x2
                	add	x0, x0, x5
                	ret
 
@@ -362,14 +360,12 @@ Disassembly of section .text:
                	ldr	x6, [x8, x6, lsl #3]
                	br	x6
                	b	<addr>
-               	mov	x17, #0x2710            // =10000
-               	mul	x0, x2, x17
+               	mov	x0, #0x2710             // =10000
                	mov	x17, #0x3e8             // =1000
                	mul	x1, x5, x17
-               	add	x0, x0, x1
-               	mov	x17, #0xa               // =10
-               	mul	x1, x3, x17
-               	add	x0, x0, x1
+               	madd	x0, x2, x0, x1
+               	mov	x1, #0xa                // =10
+               	madd	x0, x3, x1, x0
                	add	x0, x0, x4
                	ret
 

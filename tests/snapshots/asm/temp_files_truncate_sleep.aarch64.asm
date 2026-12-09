@@ -251,13 +251,12 @@ Disassembly of section .text:
                	ldr	x0, [sp, #0x38]
                	ldr	x1, [sp, #0x28]
                	sub	x0, x0, x1
-               	mov	x17, #0xca00            // =51712
-               	movk	x17, #0x3b9a, lsl #16
-               	mul	x0, x0, x17
-               	ldr	x1, [sp, #0x40]
-               	ldr	x2, [sp, #0x30]
-               	sub	x1, x1, x2
-               	add	x0, x0, x1
+               	mov	x1, #0xca00             // =51712
+               	movk	x1, #0x3b9a, lsl #16
+               	ldr	x2, [sp, #0x40]
+               	ldr	x3, [sp, #0x30]
+               	sub	x2, x2, x3
+               	madd	x0, x0, x1, x2
                	mov	x17, #0x8480            // =33920
                	movk	x17, #0x1e, lsl #16
                	cmp	x0, x17

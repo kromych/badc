@@ -109,14 +109,12 @@ Disassembly of section .text:
                	ldrsw	x2, [x2]
                	sub	x3, x29, #0x20
                	ldrsw	x3, [x29, #0x10]
-               	mov	x17, #0x3e8             // =1000
-               	mul	x3, x3, x17
+               	mov	x4, #0x3e8              // =1000
                	mov	x17, #0x64              // =100
                	mul	x0, x0, x17
-               	add	x0, x3, x0
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	madd	x0, x3, x4, x0
+               	mov	x3, #0xa                // =10
+               	madd	x0, x1, x3, x0
                	add	x0, x0, x2
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10

@@ -2334,164 +2334,146 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lt	<addr>
-               	sub	x4, x29, #0x1b0
+               	sub	x5, x29, #0x1b0
                	sub	x2, x29, #0x70
                	ldrb	w0, [sp]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
                	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	lsr	x4, x3, #32
+               	mov	x3, #0x7                // =7
+               	msub	x0, x4, x3, x0
                	sturb	w0, [x29, #-0x70]
                	ldrb	w0, [sp, #0x1]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x6f]
                	ldrb	w0, [sp, #0x2]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x6e]
                	ldrb	w0, [sp, #0x3]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x6d]
                	ldrb	w0, [sp, #0x4]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x6c]
                	ldrb	w0, [sp, #0x5]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x6b]
                	ldrb	w0, [sp, #0x6]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x6a]
                	ldrb	w0, [sp, #0x7]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x69]
                	ldrb	w0, [sp, #0x8]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x68]
                	ldrb	w0, [sp, #0x9]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x67]
                	ldrb	w0, [sp, #0xa]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x66]
                	ldrb	w0, [sp, #0xb]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x65]
                	ldrb	w0, [sp, #0xc]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x64]
                	ldrb	w0, [sp, #0xd]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x63]
                	ldrb	w0, [sp, #0xe]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x62]
                	ldrb	w0, [sp, #0xf]
                	mov	x17, #0x4925            // =18725
                	movk	x17, #0x2492, lsl #16
-               	mul	x3, x0, x17
-               	lsr	x3, x3, #32
-               	mov	x17, #0x7               // =7
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mul	x4, x0, x17
+               	lsr	x4, x4, #32
+               	mov	x6, #0x7                // =7
+               	msub	x0, x4, x6, x0
                	sturb	w0, [x29, #-0x61]
                	sub	x0, x29, #0x90
                	ldp	x16, x17, [x2]
                	stp	x16, x17, [x0]
                	mov	x0, #0x0                // =0
-               	mov	x5, #0x7                // =7
                	mov	x6, #0x4925             // =18725
                	movk	x6, #0x2492, lsl #16
-               	ldrb	w2, [x4, x0]
-               	mul	x3, x2, x6
-               	lsr	x3, x3, #32
-               	mul	x3, x3, x5
-               	sub	x2, x2, x3
+               	ldrb	w2, [x5, x0]
+               	mul	x4, x2, x6
+               	lsr	x4, x4, #32
+               	msub	x2, x4, x3, x2
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10

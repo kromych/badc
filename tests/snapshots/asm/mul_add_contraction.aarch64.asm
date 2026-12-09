@@ -46,8 +46,7 @@ Disassembly of section .text:
                	cmp	w3, w6
                	b.ne	<addr>
                	sub	x1, x2, x1
-               	mul	x2, x0, x5
-               	add	x2, x4, x2
+               	madd	x2, x0, x5, x4
                	ldrsw	x2, [x2, #0x10]
                	cmp	w1, w2
                	b.ne	<addr>
@@ -87,8 +86,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x1, x0
                	ldrsw	x4, [x2, x0, lsl #2]
-               	mul	x4, x4, x3
-               	add	x1, x1, x4
+               	madd	x1, x4, x3, x1
                	add	x0, x0, #0x1
                	cmp	w0, #0x3
                	b.lt	<addr>

@@ -18,8 +18,7 @@ Disassembly of section .text:
                	mov	x3, #0x38               // =56
                	adrp	x4, <page>
                	add	x4, x4, <lo12>
-               	mul	x0, x5, x3
-               	add	x1, x4, x0
+               	madd	x1, x5, x3, x4
                	add	x2, x5, #0x1
                	ldr	d5, [x1]
                	ldr	d6, [x1, #0x8]
@@ -27,8 +26,7 @@ Disassembly of section .text:
                	ldr	d0, [x1, #0x30]
                	cmp	w2, #0x5
                	b.ge	<addr>
-               	mul	x0, x2, x3
-               	add	x0, x4, x0
+               	madd	x0, x2, x3, x4
                	ldr	d1, [x0]
                	fsub	d2, d5, d1
                	ldr	d1, [x0, #0x8]
@@ -116,31 +114,28 @@ Disassembly of section .text:
                	ret
 
 <wrapped>:
-               	sxtw	x3, w0
-               	cmp	w3, #0x0
+               	sxtw	x5, w0
+               	cmp	w5, #0x0
                	b.lt	<addr>
-               	cmp	w3, #0x7
+               	cmp	w5, #0x7
                	b.le	<addr>
                	mov	x0, #-0x1               // =-1
                	ret
                	mov	x0, #0x0                // =0
-               	adrp	x4, <page>
-               	add	x4, x4, <lo12>
-               	mov	x17, #0x38              // =56
-               	mul	x3, x3, x17
-               	add	x3, x4, x3
-               	mov	x5, #0x38               // =56
-               	add	x1, x1, #0x1
-               	mul	x1, x1, x5
-               	add	x4, x4, x1
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
+               	mov	x4, #0x38               // =56
+               	madd	x5, x5, x4, x3
+               	add	x6, x1, #0x1
                	mov	x1, x0
                	cmp	w0, w2
                	b.ge	<addr>
-               	ldr	x5, [x3, #0x8]
-               	add	x1, x1, x5
-               	add	x5, x0, #0x64
-               	sxtw	x5, w5
-               	str	x5, [x4]
+               	ldr	x7, [x5, #0x8]
+               	add	x1, x1, x7
+               	madd	x7, x6, x4, x3
+               	add	x8, x0, #0x64
+               	sxtw	x8, w8
+               	str	x8, [x7]
                	add	x0, x0, #0x1
                	cmp	w0, w2
                	b.lt	<addr>
@@ -157,8 +152,7 @@ Disassembly of section .text:
                	b.ge	<addr>
                	ldr	d1, [x0, #0x30]
                	fadd	d0, d0, d1
-               	mul	x5, x2, x3
-               	add	x5, x4, x5
+               	madd	x5, x2, x3, x4
                	str	d0, [x5, #0x18]
                	add	x2, x2, #0x1
                	cmp	w2, w1
@@ -237,11 +231,9 @@ Disassembly of section .text:
                	add	x5, x5, <lo12>
                	adrp	x6, <page>
                	add	x6, x6, <lo12>
-               	mul	x1, x0, x4
-               	add	x1, x6, x1
+               	madd	x1, x0, x4, x6
                	ldr	d0, [x1, #0x18]
-               	mul	x2, x0, x3
-               	add	x2, x5, x2
+               	madd	x2, x0, x3, x5
                	ldr	d1, [x2]
                	fcmp	d0, d1
                	b.ne	<addr>

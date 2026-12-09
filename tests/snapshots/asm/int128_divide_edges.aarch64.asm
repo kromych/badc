@@ -1649,8 +1649,7 @@ Disassembly of section .text:
                	movk	x1, #0x6666, lsl #48
                	umulh	x0, x0, x1
                	lsr	x23, x0, #1
-               	mul	x0, x23, x26
-               	sub	x0, x20, x0
+               	msub	x0, x23, x26, x20
                	mov	x3, #0xa0000000         // =2684354560
                	lsr	x1, x21, #1
                	lsl	x0, x0, #60
@@ -1669,9 +1668,8 @@ Disassembly of section .text:
                	cbnz	x4, <addr>
                	lsl	x1, x2, #32
                	orr	x1, x1, x5, lsr #32
-               	mov	x17, #-0x6000000000000000 // =-6917529027641081856
-               	mul	x2, x0, x17
-               	sub	x2, x1, x2
+               	mov	x2, #-0x6000000000000000 // =-6917529027641081856
+               	msub	x2, x0, x2, x1
                	lsr	x1, x2, #29
                	umulh	x1, x1, x27
                	msub	x2, x1, x3, x2
@@ -1706,8 +1704,7 @@ Disassembly of section .text:
                	movk	x1, #0x6666, lsl #48
                	umulh	x0, x0, x1
                	lsr	x2, x0, #1
-               	mul	x0, x2, x26
-               	sub	x0, x20, x0
+               	msub	x0, x2, x26, x20
                	mov	x3, #0xa0000000         // =2684354560
                	lsr	x1, x21, #1
                	lsl	x0, x0, #60
@@ -1726,9 +1723,8 @@ Disassembly of section .text:
                	cbnz	x4, <addr>
                	lsl	x1, x2, #32
                	orr	x1, x1, x5, lsr #32
-               	mov	x17, #-0x6000000000000000 // =-6917529027641081856
-               	mul	x2, x0, x17
-               	sub	x2, x1, x2
+               	mov	x2, #-0x6000000000000000 // =-6917529027641081856
+               	msub	x2, x0, x2, x1
                	lsr	x1, x2, #29
                	umulh	x1, x1, x27
                	msub	x2, x1, x3, x2
@@ -1741,8 +1737,7 @@ Disassembly of section .text:
                	lsr	x4, x1, #32
                	cbnz	x4, <addr>
                	orr	x1, x1, x0, lsl #32
-               	mul	x0, x1, x26
-               	sub	x0, x21, x0
+               	msub	x0, x1, x26, x21
                	ldur	x1, [x29, #-0x40]
                	ldur	x2, [x29, #-0x38]
                	eor	x0, x0, x1
@@ -1754,8 +1749,7 @@ Disassembly of section .text:
                	b.lo	<addr>
                	umulh	x0, x20, x25
                	lsr	x23, x0, #29
-               	mul	x0, x23, x22
-               	sub	x0, x20, x0
+               	msub	x0, x23, x22, x20
                	mov	x3, #0x281c             // =10268
                	movk	x3, #0xee6b, lsl #16
                	lsr	x1, x21, #1
@@ -1776,10 +1770,9 @@ Disassembly of section .text:
                	cbnz	x4, <addr>
                	lsl	x1, x2, #32
                	orr	x1, x1, x5, lsr #32
-               	mov	x17, #0x281c00000000    // =44100724195328
-               	movk	x17, #0xee6b, lsl #48
-               	mul	x2, x0, x17
-               	sub	x2, x1, x2
+               	mov	x2, #0x281c00000000     // =44100724195328
+               	movk	x2, #0xee6b, lsl #48
+               	msub	x2, x0, x2, x1
                	lsr	x1, x2, #2
                	umulh	x1, x1, x28
                	lsr	x1, x1, #28
@@ -1810,8 +1803,7 @@ Disassembly of section .text:
                	b.lo	<addr>
                	umulh	x0, x20, x25
                	lsr	x2, x0, #29
-               	mul	x0, x2, x22
-               	sub	x0, x20, x0
+               	msub	x0, x2, x22, x20
                	mov	x3, #0x281c             // =10268
                	movk	x3, #0xee6b, lsl #16
                	lsr	x1, x21, #1
@@ -1832,10 +1824,9 @@ Disassembly of section .text:
                	cbnz	x4, <addr>
                	lsl	x1, x2, #32
                	orr	x1, x1, x5, lsr #32
-               	mov	x17, #0x281c00000000    // =44100724195328
-               	movk	x17, #0xee6b, lsl #48
-               	mul	x2, x0, x17
-               	sub	x2, x1, x2
+               	mov	x2, #0x281c00000000     // =44100724195328
+               	movk	x2, #0xee6b, lsl #48
+               	msub	x2, x0, x2, x1
                	lsr	x1, x2, #2
                	umulh	x1, x1, x28
                	lsr	x1, x1, #28
@@ -1880,9 +1871,8 @@ Disassembly of section .text:
                	lsr	x6, x1, #32
                	cbz	x6, <addr>
                	orr	x1, x2, x4, lsl #32
-               	mov	x17, #-0x3fffffffffffffff // =-4611686018427387903
-               	mul	x2, x0, x17
-               	sub	x2, x1, x2
+               	mov	x2, #-0x3fffffffffffffff // =-4611686018427387903
+               	msub	x2, x0, x2, x1
                	lsr	x1, x2, #30
                	mov	x4, #0x5556             // =21846
                	movk	x4, #0x5555, lsl #16
@@ -1958,9 +1948,8 @@ Disassembly of section .text:
                	lsr	x7, x1, #32
                	cbz	x7, <addr>
                	orr	x1, x2, x5, lsl #32
-               	mov	x17, #-0x3fffffffffffffff // =-4611686018427387903
-               	mul	x2, x0, x17
-               	sub	x2, x1, x2
+               	mov	x2, #-0x3fffffffffffffff // =-4611686018427387903
+               	msub	x2, x0, x2, x1
                	lsr	x1, x2, #30
                	mov	x5, #0x5556             // =21846
                	movk	x5, #0x5555, lsl #16
@@ -2122,8 +2111,7 @@ Disassembly of section .text:
                	b	<addr>
                	umulh	x0, x21, x25
                	lsr	x1, x0, #29
-               	mul	x0, x1, x22
-               	sub	x0, x21, x0
+               	msub	x0, x1, x22, x21
                	b	<addr>
                	mov	x0, x20
                	b	<addr>
@@ -2141,8 +2129,7 @@ Disassembly of section .text:
                	movk	x1, #0x6666, lsl #48
                	umulh	x0, x0, x1
                	lsr	x1, x0, #1
-               	mul	x0, x1, x26
-               	sub	x0, x21, x0
+               	msub	x0, x1, x26, x21
                	b	<addr>
                	mov	x0, x20
                	b	<addr>

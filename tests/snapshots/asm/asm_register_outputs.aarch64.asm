@@ -77,9 +77,8 @@ Disassembly of section .text:
                	ldr	x0, [x0, #0x28]
                	mov	x0, x0
                	add	x1, x0, #0x1
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
-               	add	x0, x0, x1
+               	mov	x2, #0x64               // =100
+               	madd	x0, x0, x2, x1
                	mov	x17, #0x1093            // =4243
                	cmp	x0, x17
                	b.eq	<addr>

@@ -93,11 +93,10 @@ Disassembly of section .text:
                	str	x4, [x1]
                	str	x2, [x1, #0x8]
                	str	x3, [x1, #0x10]
-               	mov	x17, #0x64              // =100
-               	mul	x0, x4, x17
+               	mov	x0, #0x64               // =100
                	mov	x17, #0xa               // =10
                	mul	x1, x2, x17
-               	add	x0, x0, x1
+               	madd	x0, x4, x0, x1
                	add	x0, x0, x3
                	ret
                	mov	x2, x6

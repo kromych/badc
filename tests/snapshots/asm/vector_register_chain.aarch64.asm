@@ -119,8 +119,7 @@ Disassembly of section .text:
                	movi	v2.16b, #0x25
                	movi	v3.16b, #0x5
                	movi	v4.2d, #0xffffffffffffffff
-               	mul	x0, x4, x6
-               	add	x1, x7, x0
+               	madd	x1, x4, x6, x7
                	str	x1, [x8, x4, lsl #3]
                	mov	x2, #0x30               // =48
                	mov	x0, #0x0                // =0

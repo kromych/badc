@@ -30,12 +30,11 @@ Disassembly of section .text:
                	cmp	w0, #0x3
                	b.lt	<addr>
                	ldursw	x0, [x29, #-0x10]
-               	mov	x17, #0x86a0            // =34464
-               	movk	x17, #0x1, lsl #16
-               	mul	x0, x3, x17
+               	mov	x0, #0x86a0             // =34464
+               	movk	x0, #0x1, lsl #16
                	mov	x17, #0xa               // =10
                	mul	x1, x4, x17
-               	add	x0, x0, x1
+               	madd	x0, x3, x0, x1
                	add	x0, x0, x2
                	mov	x17, #0xcd17            // =52503
                	movk	x17, #0x6b, lsl #16
@@ -55,11 +54,10 @@ Disassembly of section .text:
                	b.lt	<addr>
                	ldursw	x0, [x29, #-0x8]
                	and	x0, x2, #0xff
-               	mov	x17, #0x86a0            // =34464
-               	movk	x17, #0x1, lsl #16
-               	mul	x0, x0, x17
-               	and	x1, x2, #0xffff
-               	add	x0, x0, x1
+               	mov	x1, #0x86a0             // =34464
+               	movk	x1, #0x1, lsl #16
+               	and	x2, x2, #0xffff
+               	madd	x0, x0, x1, x2
                	mov	x17, #0x6c65            // =27749
                	movk	x17, #0x69, lsl #16
                	cmp	w0, w17

@@ -22,9 +22,8 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	ldr	x1, [x0]
                	ldr	x0, [x0, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x1, x0
+               	mov	x2, #0xa                // =10
+               	madd	x0, x1, x2, x0
                	ret
 
 <use_big>:
@@ -35,34 +34,28 @@ Disassembly of section .text:
                	ldr	x3, [x0, #0x10]
                	ldr	x4, [x0, #0x18]
                	ldr	x0, [x0, #0x20]
-               	mov	x17, #0xa               // =10
-               	mul	x2, x2, x17
-               	add	x1, x1, x2
-               	mov	x17, #0x64              // =100
-               	mul	x2, x3, x17
-               	add	x1, x1, x2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x2, x4, x17
-               	add	x1, x1, x2
-               	mov	x17, #0x2710            // =10000
-               	mul	x0, x0, x17
-               	add	x0, x1, x0
+               	mov	x5, #0xa                // =10
+               	madd	x1, x2, x5, x1
+               	mov	x2, #0x64               // =100
+               	madd	x1, x3, x2, x1
+               	mov	x2, #0x3e8              // =1000
+               	madd	x1, x4, x2, x1
+               	mov	x2, #0x2710             // =10000
+               	madd	x0, x0, x2, x1
                	ret
 
 <use_hint>:
                	ldr	x1, [x0]
                	ldr	x0, [x0, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x1, x0
+               	mov	x2, #0xa                // =10
+               	madd	x0, x1, x2, x0
                	ret
 
 <use_twice>:
                	ldr	x1, [x0]
                	ldr	x0, [x0, #0x8]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x1, x0
+               	mov	x2, #0xa                // =10
+               	madd	x0, x1, x2, x0
                	ret
 
 <use_pick>:
@@ -72,9 +65,8 @@ Disassembly of section .text:
                	csel	x3, x0, x2, ne
                	cmp	w1, #0x0
                	csel	x0, x2, x0, ne
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
-               	add	x0, x0, x3
+               	mov	x1, #0xa                // =10
+               	madd	x0, x0, x1, x3
                	ret
 
 <main>:

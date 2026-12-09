@@ -50,9 +50,8 @@ Disassembly of section .text:
                	movk	x17, #0x2492, lsl #16
                	mul	x0, x1, x17
                	lsr	x0, x0, #32
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
-               	sub	x0, x1, x0
+               	mov	x2, #0x7                // =7
+               	msub	x0, x0, x2, x1
                	cmp	w0, #0x2
                	b.eq	<addr>
                	mov	x0, #0x7                // =7

@@ -1001,9 +1001,8 @@ Disassembly of section .text:
                	str	w22, [x20]
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0x88]
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
-               	add	x0, x22, x0
+               	mov	x1, #0x64               // =100
+               	madd	x0, x0, x1, x22
                	adrp	x1, <addr>
                	add	x1, x1, <lo12>
                	ldrsw	x1, [x1, x21, lsl #2]

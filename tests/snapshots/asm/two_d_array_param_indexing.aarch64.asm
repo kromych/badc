@@ -40,8 +40,7 @@ Disassembly of section .text:
                	mov	x3, #0xc                // =12
                	mov	x4, #0x64               // =100
                	sub	x5, x29, #0x78
-               	mul	x1, x0, x3
-               	add	x1, x5, x1
+               	madd	x1, x0, x3, x5
                	mul	x2, x0, x4
                	str	w2, [x1]
                	add	x6, x2, #0x1

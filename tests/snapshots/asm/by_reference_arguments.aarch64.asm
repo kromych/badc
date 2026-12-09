@@ -127,11 +127,9 @@ Disassembly of section .text:
                	ldr	x10, [sp], #0x10
                	mov	x9, x16
                	ldr	x9, [x9, #0x8]
-               	mul	x2, x2, x6
                	mul	x7, x7, x5
-               	add	x2, x2, x7
-               	mul	x3, x3, x4
-               	add	x2, x2, x3
+               	madd	x2, x2, x6, x7
+               	madd	x2, x3, x4, x2
                	sxtw	x3, w8
                	add	x2, x2, x3
                	add	x2, x2, x9

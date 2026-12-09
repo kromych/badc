@@ -17,12 +17,11 @@ Disassembly of section .text:
                	mov	x0, #0x1                // =1
                	str	w0, [x1]
                	ldr	x0, [x2]
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
-               	ldr	x1, [x4]
+               	mov	x1, #0x3e8              // =1000
+               	ldr	x2, [x4]
                	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mul	x2, x2, x17
+               	madd	x0, x0, x1, x2
                	add	x0, x0, x3
                	add	x0, x0, x5
                	ret

@@ -183,28 +183,22 @@ Disassembly of section .text:
                	add	x1, x1, x3
                	add	x3, x23, x23, lsl #2
                	add	x1, x1, x3
-               	mov	x17, #0x7               // =7
-               	mul	x3, x25, x17
-               	add	x1, x1, x3
+               	mov	x3, #0x7                // =7
+               	madd	x1, x25, x3, x1
                	add	x3, x21, x21, lsl #3
                	add	x1, x1, x3
-               	mov	x17, #0xb               // =11
-               	mul	x3, x20, x17
-               	add	x1, x1, x3
-               	mov	x17, #0xd               // =13
-               	mul	x3, x28, x17
-               	add	x1, x1, x3
-               	mov	x17, #0xf               // =15
-               	mul	x0, x0, x17
-               	add	x0, x1, x0
+               	mov	x3, #0xb                // =11
+               	madd	x1, x20, x3, x1
+               	mov	x3, #0xd                // =13
+               	madd	x1, x28, x3, x1
+               	mov	x3, #0xf                // =15
+               	madd	x0, x0, x3, x1
                	add	x1, x24, x24, lsl #4
                	add	x0, x0, x1
-               	mov	x17, #0x13              // =19
-               	mul	x1, x4, x17
-               	add	x0, x0, x1
-               	mov	x17, #0x15              // =21
-               	mul	x1, x2, x17
-               	add	x0, x0, x1
+               	mov	x1, #0x13               // =19
+               	madd	x0, x4, x1, x0
+               	mov	x1, #0x15               // =21
+               	madd	x0, x2, x1, x0
                	ldp	x29, x30, [sp, #0x80]
                	ldr	x28, [sp, #0x40]
                	ldp	x26, x27, [sp, #0x30]
@@ -437,27 +431,27 @@ Disassembly of section .text:
                	mov	x2, #0x4925             // =18725
                	movk	x2, #0x2492, lsl #16
                	sub	x3, x29, #0xc8
-               	mul	x4, x0, x1
-               	mul	x5, x0, x2
-               	add	x4, x4, x5, lsr #32
+               	mul	x4, x0, x2
+               	lsr	x4, x4, #32
+               	madd	x4, x0, x1, x4
                	and	x4, x4, #0x7
                	strb	w4, [x3, x0]
                	add	x4, x0, #0x1
-               	mul	x5, x4, x1
-               	mul	x6, x4, x2
-               	add	x5, x5, x6, lsr #32
+               	mul	x5, x4, x2
+               	lsr	x5, x5, #32
+               	madd	x5, x4, x1, x5
                	and	x5, x5, #0x7
                	strb	w5, [x3, x4]
                	add	x4, x0, #0x2
-               	mul	x5, x4, x1
-               	mul	x6, x4, x2
-               	add	x5, x5, x6, lsr #32
+               	mul	x5, x4, x2
+               	lsr	x5, x5, #32
+               	madd	x5, x4, x1, x5
                	and	x5, x5, #0x7
                	strb	w5, [x3, x4]
                	add	x4, x0, #0x3
-               	mul	x5, x4, x1
-               	mul	x6, x4, x2
-               	add	x5, x5, x6, lsr #32
+               	mul	x5, x4, x2
+               	lsr	x5, x5, #32
+               	madd	x5, x4, x1, x5
                	and	x5, x5, #0x7
                	strb	w5, [x3, x4]
                	add	x0, x0, #0x4

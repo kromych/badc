@@ -38,9 +38,8 @@ Disassembly of section .text:
                	fcvtzu	x1, d0
                	add	x0, x0, x1
                	ldur	x1, [x29, #-0x8]
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	madd	x0, x1, x2, x0
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret

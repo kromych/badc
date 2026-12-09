@@ -127,9 +127,8 @@ Disassembly of section .text:
                	movk	x4, #0x9e37, lsl #16
                	subs	x2, x2, #0x1
                	b.lo	<addr>
-               	mul	x0, x0, x4
                	ldrb	w5, [x1], #0x1
-               	add	x0, x0, x5
+               	madd	x0, x0, x4, x5
                	mov	w5, w0
                	add	x3, x3, x5, lsr #5
                	subs	x2, x2, #0x1
@@ -149,9 +148,8 @@ Disassembly of section .text:
                	subs	x2, x2, #0x1
                	b.lo	<addr>
                	ldur	w3, [x29, #-0x8]
-               	mul	x3, x3, x0
                	ldrb	w4, [x1], #0x1
-               	add	x3, x3, x4
+               	madd	x3, x3, x0, x4
                	stur	w3, [x29, #-0x8]
                	ldur	x3, [x29, #-0x10]
                	ldur	w4, [x29, #-0x8]

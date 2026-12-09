@@ -158,66 +158,51 @@ Disassembly of section .text:
                	ldr	q1, [x7]
                	bl	<addr>
                	umov	w0, v0.b[0]
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[1]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[2]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[3]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[4]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[5]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[6]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[7]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[8]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[9]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[10]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[11]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[12]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[13]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[14]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	umov	w1, v0.b[15]
-               	add	x20, x0, x1
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[1]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[2]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[3]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[4]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[5]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[6]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[7]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[8]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[9]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[10]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[11]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[12]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[13]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[14]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	umov	w2, v0.b[15]
+               	madd	x20, x0, x1, x2
                	sub	x7, x29, #0x30
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
@@ -254,54 +239,40 @@ Disassembly of section .text:
                	ldr	q1, [x0]
                	bl	<addr>
                	ldr	q1, [sp, #0x90]
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x20, x17
+               	mov	x0, #0x1f               // =31
                	smov	x1, v1.s[0]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	smov	x1, v1.s[1]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	smov	x1, v1.s[2]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	smov	x1, v1.s[3]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	add	x0, x0, x21
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	add	x0, x0, x22
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	add	x0, x0, x23
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	add	x0, x0, x24
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	add	x0, x0, x25
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	add	x0, x0, x26
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	add	x0, x0, x27
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	add	x0, x0, x28
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	smov	x1, v0.s[0]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	smov	x1, v0.s[1]
-               	add	x20, x0, x1
+               	madd	x0, x20, x0, x1
+               	mov	x1, #0x1f               // =31
+               	smov	x2, v1.s[1]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	smov	x2, v1.s[2]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	smov	x2, v1.s[3]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	madd	x0, x0, x1, x21
+               	mov	x1, #0x1f               // =31
+               	madd	x0, x0, x1, x22
+               	mov	x1, #0x1f               // =31
+               	madd	x0, x0, x1, x23
+               	mov	x1, #0x1f               // =31
+               	madd	x0, x0, x1, x24
+               	mov	x1, #0x1f               // =31
+               	madd	x0, x0, x1, x25
+               	mov	x1, #0x1f               // =31
+               	madd	x0, x0, x1, x26
+               	mov	x1, #0x1f               // =31
+               	madd	x0, x0, x1, x27
+               	mov	x1, #0x1f               // =31
+               	madd	x0, x0, x1, x28
+               	mov	x1, #0x1f               // =31
+               	smov	x2, v0.s[0]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	smov	x2, v0.s[1]
+               	madd	x20, x0, x1, x2
                	sub	x0, x29, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
@@ -326,18 +297,15 @@ Disassembly of section .text:
                	ldr	q0, [x7]
                	ldr	q1, [x0]
                	bl	<addr>
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x20, x17
+               	mov	x0, #0x1f               // =31
                	mov	w1, v0.s[0]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	mov	w1, v0.s[2]
-               	add	x0, x0, x1
-               	mov	x17, #0x1f              // =31
-               	mul	x0, x0, x17
-               	mov	w1, v0.s[3]
-               	add	x0, x0, x1
+               	madd	x0, x20, x0, x1
+               	mov	x1, #0x1f               // =31
+               	mov	w2, v0.s[2]
+               	madd	x0, x0, x1, x2
+               	mov	x1, #0x1f               // =31
+               	mov	w2, v0.s[3]
+               	madd	x0, x0, x1, x2
                	mov	x17, #0xf746            // =63302
                	movk	x17, #0xcd89, lsl #16
                	cmp	w0, w17

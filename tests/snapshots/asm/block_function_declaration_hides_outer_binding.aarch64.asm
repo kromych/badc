@@ -76,12 +76,11 @@ Disassembly of section .text:
                	ret
 
 <unproto>:
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
+               	mov	x1, #0x64               // =100
                	fmov	d1, #10.00000000
                	fmul	d0, d0, d1
-               	fcvtzs	x1, d0
-               	add	x0, x0, x1
+               	fcvtzs	x2, d0
+               	madd	x0, x0, x1, x2
                	ret
 
 <big>:

@@ -156,9 +156,8 @@ Disassembly of section .text:
                	lsr	x2, x1, #32
                	cbz	x2, <addr>
                	orr	x1, x5, x6, lsl #32
-               	mov	x17, #-0x7fffffffffffffff // =-9223372036854775807
-               	mul	x2, x0, x17
-               	sub	x2, x1, x2
+               	mov	x2, #-0x7fffffffffffffff // =-9223372036854775807
+               	msub	x2, x0, x2, x1
                	lsr	x1, x2, #31
                	sub	x2, x2, x1, lsl #31
                	lsr	x5, x1, #32
@@ -221,9 +220,8 @@ Disassembly of section .text:
                	lsr	x2, x1, #32
                	cbz	x2, <addr>
                	orr	x1, x5, x6, lsl #32
-               	mov	x17, #-0x7fffffffffffffff // =-9223372036854775807
-               	mul	x2, x0, x17
-               	sub	x2, x1, x2
+               	mov	x2, #-0x7fffffffffffffff // =-9223372036854775807
+               	msub	x2, x0, x2, x1
                	lsr	x1, x2, #31
                	sub	x2, x2, x1, lsl #31
                	lsr	x5, x1, #32
@@ -293,9 +291,8 @@ Disassembly of section .text:
                	add	x0, x0, x4
                	lsr	x6, x0, #32
                	cbz	x6, <addr>
-               	mov	x17, #-0x7fffffffffffffff // =-9223372036854775807
-               	mul	x0, x1, x17
-               	sub	x2, x2, x0
+               	mov	x0, #-0x7fffffffffffffff // =-9223372036854775807
+               	msub	x2, x1, x0, x2
                	lsr	x0, x2, #31
                	sub	x2, x2, x0, lsl #31
                	lsr	x6, x0, #32
@@ -352,9 +349,8 @@ Disassembly of section .text:
                	add	x0, x0, x5
                	lsr	x6, x0, #32
                	cbz	x6, <addr>
-               	mov	x17, #-0x7fffffffffffffff // =-9223372036854775807
-               	mul	x0, x1, x17
-               	sub	x2, x2, x0
+               	mov	x0, #-0x7fffffffffffffff // =-9223372036854775807
+               	msub	x2, x1, x0, x2
                	lsr	x0, x2, #31
                	sub	x2, x2, x0, lsl #31
                	lsr	x6, x0, #32
@@ -582,9 +578,8 @@ Disassembly of section .text:
                	lsr	x8, x1, #32
                	cbz	x8, <addr>
                	orr	x1, x7, x4, lsl #32
-               	mov	x17, #-0x7fffffffffffffff // =-9223372036854775807
-               	mul	x4, x0, x17
-               	sub	x4, x1, x4
+               	mov	x4, #-0x7fffffffffffffff // =-9223372036854775807
+               	msub	x4, x0, x4, x1
                	lsr	x1, x4, #31
                	sub	x4, x4, x1, lsl #31
                	lsr	x7, x1, #32

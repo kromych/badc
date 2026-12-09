@@ -69,7 +69,7 @@ use super::super::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind,
     Terminator, ValueId,
 };
-use super::alias::{Access, Alias, Effect};
+use super::alias::{Access, Alias, CallSummaries, Effect};
 use super::mem2reg::{Preds, SuccGraph, dominators};
 use super::reg_alloc::{Allocation, Place};
 use super::tape::{At, Insertion, Undo};
@@ -571,10 +571,124 @@ struct LoadHoist {
 /// the loaded bytes ([`Alias`]), and the copy reads where the loop's reads
 /// would: past the destination's last write, with no write on a way from
 /// there into the loop that does not run the copy again.
+fn non_trapping_prefix_inst(func: &FunctionSsa, v: ValueId) -> bool {
+    match func.insts[v as usize] {
+        Inst::Phi { .. }
+        | Inst::Imm(_)
+        | Inst::Undef
+        | Inst::ImmData(_)
+        | Inst::ImmCode(_)
+        | Inst::ImmExtCode(_)
+        | Inst::BlockAddr(_)
+        | Inst::LocalAddr(_)
+        | Inst::TlsAddr(_)
+        | Inst::Copy { .. }
+        | Inst::Extend { .. }
+        | Inst::Neg(_)
+        | Inst::Fneg(_)
+        | Inst::ShiftOp { .. }
+        | Inst::BitField { .. }
+        | Inst::Bswap { .. }
+        | Inst::BitCount { .. }
+        | Inst::Select { .. }
+        | Inst::FpCast { .. }
+        | Inst::LoadLocal {
+            volatile: false, ..
+        }
+        | Inst::ParamRef { .. }
+        | Inst::ParamPart { .. }
+        | Inst::RetPart { .. } => true,
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => {
+            !matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
+                && (!func.fenv_access || !crate::c5::ir::is_fp_arith_op(op))
+        }
+        _ => false,
+    }
+}
+
+/// True when hoisting `v` (an invariant pointer `Inst::Load` in block `b` of
+/// natural loop `lp`) into `dest` at `pos` cannot introduce a fault that did
+/// not already occur on entry to `lp`.
+fn fault_safe_ptr_load(
+    func: &FunctionSsa,
+    lp: &crate::c5::codegen::passes::layout::NaturalLoop,
+    dest: BlockId,
+    pos: ValueId,
+    b: BlockId,
+    v: ValueId,
+) -> bool {
+    let Inst::Load {
+        addr,
+        disp,
+        kind,
+        volatile: false,
+        pc_rel,
+        ..
+    } = func.insts[v as usize]
+    else {
+        return false;
+    };
+    let dest_range = func.blocks[dest as usize].inst_range.clone();
+    // 1. Non-speculative: `dest` unconditionally jumps to `lp.header`, no
+    // instruction after `pos` in `dest` can trap, and `v` executes in
+    // `lp.header` before any trapping or side-effecting instruction.
+    if b == lp.header
+        && matches!(func.blocks[dest as usize].terminator, Terminator::Jmp(t) if t == lp.header)
+        && (pos..dest_range.end).all(|u| non_trapping_prefix_inst(func, u))
+        && (func.blocks[b as usize].inst_range.start..v).all(|u| non_trapping_prefix_inst(func, u))
+    {
+        return true;
+    }
+    // 2. Already dereferenced at the same `(addr, disp)` in `dest` before `pos`
+    // with no intervening call or inline asm that could unmap/free it.
+    let width = kind.bytes();
+    for u in (dest_range.start..pos.min(dest_range.end)).rev() {
+        match func.insts[u as usize] {
+            Inst::Call { .. }
+            | Inst::CallExt { .. }
+            | Inst::CallIndirect { .. }
+            | Inst::InlineAsm { .. } => break,
+            Inst::Load {
+                addr: a2,
+                disp: d2,
+                kind: k2,
+                volatile: false,
+                pc_rel: p2,
+                ..
+            } if a2 == addr && d2 == disp && p2 == pc_rel && k2.bytes() >= width => {
+                return true;
+            }
+            Inst::Store {
+                addr: a2,
+                disp: d2,
+                kind: k2,
+                volatile: false,
+                pc_rel: p2,
+                ..
+            } if a2 == addr && d2 == disp && p2 == pc_rel && k2.bytes() >= width => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
 fn plan_loads(
     func: &FunctionSsa,
     data_len: usize,
     objects: &[(i64, i64)],
+    weights: &Weights,
+) -> Vec<LoadHoist> {
+    plan_loads_with(func, data_len, objects, &CallSummaries::empty(), weights)
+}
+
+fn plan_loads_with(
+    func: &FunctionSsa,
+    data_len: usize,
+    objects: &[(i64, i64)],
+    summaries: &CallSummaries,
     weights: &Weights,
 ) -> Vec<LoadHoist> {
     if func.has_returns_twice_call || func.blocks.len() < 2 {
@@ -594,17 +708,17 @@ fn plan_loads(
             block_of[v as usize] = b as BlockId;
         }
     }
-    let mut alias = Alias::new(func, objects);
-    // Per loop, the writes its body makes, or `None` when one is unknown or
-    // there are more than a load is checked against.
-    let writes: Vec<Option<Vec<Access>>> = (loops.iter())
+    let mut alias = Alias::with_summaries(func, objects, summaries);
+    // Per loop, the writes/calls its body makes, or `None` when one is unknown
+    // or there are more than a load is checked against.
+    let writes: Vec<Option<Vec<Effect>>> = (loops.iter())
         .map(|l| {
             let mut out = Vec::new();
             for &b in &l.body {
                 for v in func.blocks[b as usize].inst_range.clone() {
                     match alias.effect(func, v, b) {
                         Effect::None => {}
-                        Effect::Write(a) => out.push(a),
+                        eff @ (Effect::Write(_) | Effect::Call(..)) => out.push(eff),
                         Effect::Unknown => return None,
                     }
                 }
@@ -618,7 +732,7 @@ fn plan_loads(
     let succ = &graph;
     let block_writes = |b: BlockId| {
         (func.blocks[b as usize].inst_range.clone())
-            .any(|v| func.insts[v as usize].may_write_memory())
+            .any(|v| !matches!(alias.effect(func, v, b), Effect::None))
     };
     // Per loop, where a copy before it goes, or `None` when a write reaches
     // the loop past every place in its destination.
@@ -632,7 +746,7 @@ fn plan_loads(
             let range = func.blocks[dest as usize].inst_range.clone();
             let at = match (at..range.end)
                 .rev()
-                .find(|&v| func.insts[v as usize].may_write_memory())
+                .find(|&v| !matches!(alias.effect(func, v, dest), Effect::None))
             {
                 Some(w) if w + 1 == range.end => At::After(w),
                 Some(w) => At::Before(w + 1),
@@ -691,20 +805,34 @@ fn plan_loads(
             };
             // The outermost loop the address is invariant in and no write
             // of which reaches the bytes; an address value must also keep
-            // the copy inside its object wherever the copy runs.
+            // the copy inside its object or be non-speculative/pre-dereferenced.
             let Some(&l) = nest.iter().find(|&&l| {
                 let dest = idom[loops[l].header as usize];
                 let Some(ws) = writes[l].as_ref().filter(|_| dest != NO_BLOCK) else {
                     return false;
                 };
-                let access = access.clone().at(dest);
-                if let Some(ops) = addr
-                    && (ops.iter().any(|&a| loops[l].contains(block_of[a as usize]))
-                        || !alias.in_object(func, &access))
-                {
+                let Some(at) = entries[l] else {
                     return false;
+                };
+                let pos = match at {
+                    At::Before(p) => p,
+                    _ => func.blocks[dest as usize].inst_range.end,
+                };
+                let access = access.clone().at(dest);
+                if let Some(ops) = addr {
+                    if ops.iter().any(|&a| {
+                        loops[l].contains(block_of[a as usize])
+                            || (block_of[a as usize] == dest && a >= pos)
+                    }) {
+                        return false;
+                    }
+                    if !alias.in_object(func, &access)
+                        && !fault_safe_ptr_load(func, &loops[l], dest, pos, b, v)
+                    {
+                        return false;
+                    }
                 }
-                ws.iter().all(|w| alias.disjoint(func, &access, w))
+                ws.iter().all(|w| alias.effect_disjoint(func, &access, w))
             }) else {
                 continue;
             };
@@ -716,12 +844,6 @@ fn plan_loads(
                 At::Before(p) => p,
                 _ => func.blocks[dest as usize].inst_range.end,
             };
-            if addr.is_some_and(|ops| {
-                ops.iter()
-                    .any(|&a| block_of[a as usize] == dest && a >= pos)
-            }) {
-                continue;
-            }
             // The address is reused where it precedes the copy outside the
             // loop, and rematerialized beside the copy otherwise.
             let remat = data.and_then(|(a, k)| {
@@ -1587,6 +1709,7 @@ fn placement_cost(func: &FunctionSsa, alloc: &Allocation, target: Target) -> u64
 /// allocation carries the lower [`placement_cost`], leaving `func`
 /// matching the returned allocation, and finishes through the
 /// live-range split so both retries share one baseline allocation.
+#[cfg(test)]
 pub(crate) fn allocate_hoisted(
     func: &mut FunctionSsa,
     target: Target,
@@ -1594,12 +1717,30 @@ pub(crate) fn allocate_hoisted(
     data_len: usize,
     objects: &[(i64, i64)],
 ) -> Allocation {
+    allocate_hoisted_with_summaries(
+        func,
+        target,
+        fixed,
+        data_len,
+        objects,
+        &CallSummaries::empty(),
+    )
+}
+
+pub(crate) fn allocate_hoisted_with_summaries(
+    func: &mut FunctionSsa,
+    target: Target,
+    fixed: FixedRegs,
+    data_len: usize,
+    objects: &[(i64, i64)],
+    summaries: &CallSummaries,
+) -> Allocation {
     let weights = Weights::new();
     let hoists = plan(func, target, fixed, &weights);
     // The loads are planned past the materializations, whose copies are
     // what makes an address invariant.
     let early = if hoists.is_empty() {
-        plan_loads(func, data_len, objects, &weights)
+        plan_loads_with(func, data_len, objects, summaries, &weights)
     } else {
         Vec::new()
     };
@@ -1628,7 +1769,7 @@ pub(crate) fn allocate_hoisted(
     let loads = if hoists.is_empty() {
         early
     } else {
-        plan_loads(func, data_len, objects, &weights)
+        plan_loads_with(func, data_len, objects, summaries, &weights)
     };
     let both = (!loads.is_empty()).then(|| {
         let now = mat.as_ref().map_or(&base, |(_, alt, _)| alt);
@@ -1917,22 +2058,25 @@ fn plan_rmw(
                 }
             }
             for v in func.blocks[b as usize].inst_range.clone() {
-                match alias.effect(func, v, b) {
-                    Effect::Unknown => {
-                        ok = false;
-                        break;
-                    }
-                    Effect::None | Effect::Write(_) => {}
-                }
                 if matches!(
                     func.insts[v as usize],
-                    Inst::Load { volatile: true, .. }
+                    Inst::Call { .. }
+                        | Inst::CallExt { .. }
+                        | Inst::CallIndirect { .. }
+                        | Inst::Load { volatile: true, .. }
                         | Inst::LoadLocal { volatile: true, .. }
                         | Inst::SegLoad { .. }
                         | Inst::SegStore { .. }
                 ) {
                     ok = false;
                     break;
+                }
+                match alias.effect(func, v, b) {
+                    Effect::Call(..) | Effect::Unknown => {
+                        ok = false;
+                        break;
+                    }
+                    Effect::None | Effect::Write(_) => {}
                 }
                 if let Some(acc) = alias.access(func, v, b) {
                     all_accesses.push((b, v, acc));

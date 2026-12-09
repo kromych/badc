@@ -289,6 +289,12 @@ impl BlockCtx<'_, '_> {
                     }
                     continue;
                 }
+                if matches!(
+                    inst,
+                    Inst::Call { .. } | Inst::CallExt { .. } | Inst::CallIndirect { .. }
+                ) {
+                    return false;
+                }
                 match self.facts.alias.effect(self.func, u, self.block) {
                     Effect::None => {}
                     Effect::Write(acc_w) => {
@@ -296,7 +302,7 @@ impl BlockCtx<'_, '_> {
                             return false;
                         }
                     }
-                    Effect::Unknown => return false,
+                    Effect::Call(..) | Effect::Unknown => return false,
                 }
             }
         }
@@ -317,8 +323,8 @@ impl BlockCtx<'_, '_> {
                 }
                 match self.facts.alias.effect(self.func, u, self.block) {
                     Effect::None => {}
-                    Effect::Write(acc_w) => {
-                        if !self.facts.alias.disjoint(self.func, &acc_w, &acc_l) {
+                    eff @ (Effect::Write(_) | Effect::Call(..)) => {
+                        if !self.facts.alias.effect_disjoint(self.func, &acc_l, &eff) {
                             return false;
                         }
                     }

@@ -3327,6 +3327,99 @@ fn report_function_diagnostics(
     }
 }
 
+/// The rewrites and marks `f` takes once every mid-end fold has run: the
+/// branch-condition forms, the static asm operands, the indexed, absolute and
+/// PC-relative addressing forms, and the general-registers-only and TLS-model
+/// settings.
+fn prepare_for_allocation(
+    f: &mut FunctionSsa,
+    target: super::Target,
+    native: &super::NativeOptions,
+    (abs32, extern_abs): (bool, bool),
+) -> Result<(), crate::c5::error::C5Error> {
+    super::super::passes::constfold_branch::strip_zero_test_conds(f);
+    super::super::passes::constfold_branch::low_word_xor_to_compare(f, target.is_x86_64());
+    if native.optimizes() {
+        super::super::passes::constfold_branch::test_decrements(f);
+    }
+    crate::c5::asm::mark_static_operands(f);
+    if target.is_x86_64() && native.optimizes() {
+        super::super::passes::index_fold::fold_indexed_disp(f);
+    }
+    if abs32 {
+        super::super::passes::index_fold::mark_abs_bases(f, extern_abs);
+    }
+    if target.is_x86_64() {
+        super::super::passes::index_fold::mark_pc_rel_accesses(f, native.strict_align, extern_abs);
+    }
+    f.general_regs_only = native.no_fp_regs;
+    if native.no_fp_regs && super::super::passes::general_regs::run(f).is_err() {
+        return Err(crate::c5::error::C5Error::hard(
+            Code::GENERAL_REGS_ONLY,
+            alloc::format!(
+                "function `{}` computes a floating-point value, which needs the \
+                 floating-point registers -mno-sse / -mgeneral-regs-only withhold",
+                f.name
+            ),
+        ));
+    }
+    f.tls_dynamic = native.pic
+        && !native.pie
+        && matches!(
+            target,
+            super::Target::LinuxX64 | super::Target::LinuxAarch64
+        );
+    Ok(())
+}
+
+/// Allocates every function of the unit. At -O the operand-free values are
+/// set again past the calls they would otherwise cross, then each function is
+/// allocated and reallocated with its loop-invariant materializations hoisted
+/// and with the spilled values' call-free reuse runs split out; a retry is
+/// kept only when it lowers the function's loop-weighted cost.
+fn allocate_unit(
+    pipeline: super::pipeline::Pipeline,
+    ssa_funcs: &mut alloc::vec::Vec<FunctionSsa>,
+    program: &super::super::program::Program,
+    target: super::Target,
+    native: &super::NativeOptions,
+    objects: &[(i64, i64)],
+) -> alloc::vec::Vec<Allocation> {
+    let data_len = program.data.len() + program.zero_fill_len;
+    let call_summaries = if native.optimizes() {
+        super::alias::CallSummaries::compute(ssa_funcs, program, objects)
+    } else {
+        super::alias::CallSummaries::empty()
+    };
+    pipeline.run("ssa::reg_alloc::allocate", ssa_funcs, |funcs| {
+        funcs
+            .iter_mut()
+            .map(|f| {
+                if target.is_x86_64() {
+                    super::vector_slots::fp_lane_loads(f);
+                    f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
+                }
+                super::mem2reg::zero_read_undefs(f);
+                if native.optimizes() && !f.has_seh() {
+                    let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
+                    super::pressure_order::lower_peaks(f, capacity);
+                    super::remat::split_across_calls(f, target);
+                    super::licm::allocate_hoisted_with_summaries(
+                        f,
+                        target,
+                        native.fixed_regs,
+                        data_len,
+                        objects,
+                        &call_summaries,
+                    )
+                } else {
+                    super::reg_alloc::allocate(f, target, native.fixed_regs)
+                }
+            })
+            .collect()
+    })
+}
+
 /// Lower one translation unit: SSA production, the optimizer pipeline,
 /// register allocation, the per-function walk, and the post-walk fixup and
 /// trampoline passes.
@@ -3512,77 +3605,9 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     let abs32 = native.abs32_addrs(target);
     let extern_abs = abs32 && native.code_model == super::super::CodeModel::Kernel;
     for f in ssa_funcs.iter_mut() {
-        super::super::passes::constfold_branch::strip_zero_test_conds(f);
-        super::super::passes::constfold_branch::low_word_xor_to_compare(f, target.is_x86_64());
-        if native.optimizes() {
-            super::super::passes::constfold_branch::test_decrements(f);
-        }
-        crate::c5::asm::mark_static_operands(f);
-        if target.is_x86_64() && native.optimizes() {
-            super::super::passes::index_fold::fold_indexed_disp(f);
-        }
-        if abs32 {
-            super::super::passes::index_fold::mark_abs_bases(f, extern_abs);
-        }
-        if target.is_x86_64() {
-            super::super::passes::index_fold::mark_pc_rel_accesses(
-                f,
-                native.strict_align,
-                extern_abs,
-            );
-        }
-        f.general_regs_only = native.no_fp_regs;
-        if native.no_fp_regs && super::super::passes::general_regs::run(f).is_err() {
-            return Err(C5Error::hard(
-                Code::GENERAL_REGS_ONLY,
-                alloc::format!(
-                    "function `{}` computes a floating-point value, which needs the \
-                     floating-point registers -mno-sse / -mgeneral-regs-only withhold",
-                    f.name
-                ),
-            ));
-        }
-        f.tls_dynamic = native.pic
-            && !native.pie
-            && matches!(
-                target,
-                super::Target::LinuxX64 | super::Target::LinuxAarch64
-            );
+        prepare_for_allocation(f, target, &native, (abs32, extern_abs))?;
     }
-    // At -O the operand-free values are set again past the calls they
-    // would otherwise cross, then each function is allocated and
-    // reallocated with its loop-invariant materializations hoisted and
-    // with the spilled values' call-free reuse runs split out; a retry
-    // is kept only when it lowers the function's loop-weighted cost.
-    let data_len = program.data.len() + program.zero_fill_len;
-    let ssa_allocs: alloc::vec::Vec<super::reg_alloc::Allocation> =
-        pipeline.run("ssa::reg_alloc::allocate", &mut ssa_funcs, |funcs| {
-            funcs
-                .iter_mut()
-                .map(|f| {
-                    if target.is_x86_64() {
-                        super::vector_slots::fp_lane_loads(f);
-                        f.frees_rbp =
-                            super::super::x86_64::emit::frame_pointer_free(f, target, &native);
-                    }
-                    super::mem2reg::zero_read_undefs(f);
-                    if native.optimizes() && !f.has_seh() {
-                        let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
-                        super::pressure_order::lower_peaks(f, capacity);
-                        super::remat::split_across_calls(f, target);
-                        super::licm::allocate_hoisted(
-                            f,
-                            target,
-                            native.fixed_regs,
-                            data_len,
-                            &objects,
-                        )
-                    } else {
-                        super::reg_alloc::allocate(f, target, native.fixed_regs)
-                    }
-                })
-                .collect()
-        });
+    let ssa_allocs = allocate_unit(pipeline, &mut ssa_funcs, program, target, &native, &objects);
     #[cfg(feature = "std")]
     if super::dump::enabled(&native) {
         b.dump_unit(program, &ssa_funcs, &ssa_allocs, &mut ssa_dump);

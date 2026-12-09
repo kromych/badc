@@ -14,13 +14,14 @@ Disassembly of section .text:
                	brk	#0x1
 
 <main>:
-               	adrp	x1, <page>
+               	adrp	x2, <page>
                	mov	x0, #0x64               // =100
-               	ldr	x2, [x1, #0x20]
-               	add	x2, x2, x0
-               	str	x2, [x1, #0x20]
+               	cbz	x0, <addr>
+               	ldr	x1, [x2, #0x20]
+               	add	x1, x1, x0
                	sub	x0, x0, #0x1
-               	cbnz	w0, <addr>
+               	cbnz	x0, <addr>
+               	str	x1, [x2, #0x20]
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
                	mov	x17, #0x13ba            // =5050

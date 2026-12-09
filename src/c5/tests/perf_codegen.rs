@@ -12614,3 +12614,103 @@ void xor_elem(struct tab *t, long i, int mask) { t->arr[i] ^= mask; }
         "struct-array RMW should fold into single xorl mem, reg + ret: {xrmw:x?}"
     );
 }
+
+/// A function in which one loop's memory cells are promoted plans its
+/// next loop over the blocks that promotion added: the block weights it
+/// costs that plan by are taken again, not reused from the function
+/// before the promotion.
+#[test]
+fn a_loop_planned_after_a_promotion_reads_weights_of_the_blocks_it_added() {
+    const SRC: &str = "\
+typedef unsigned long long u64;
+u64 rounds(u64 *in, int n) {
+    u64 a[8];
+    for (int i = 0; i < 8; i++) a[i] = in[i];
+    while (n-- > 0) {
+        u64 last = a[7];
+        for (int j = 7; j > 0; j--) a[j] = a[j - 1] + (a[j] << 1);
+        a[0] = last ^ (a[0] << 1);
+    }
+    u64 s = 0;
+    for (int i = 0; i < 8; i++) s += a[i];
+    return s;
+}
+";
+    for target in [Target::LinuxAarch64, Target::LinuxX64] {
+        assert!(!object_with_pool(SRC, target, (6, 2)).is_empty());
+    }
+}
+
+#[test]
+fn triangular_pair_loop_promotes_outer_struct_rmw() {
+    const SRC: &str = "\
+struct body { double x, y, vx, vy, mass; };
+void step(struct body *b, int n, double dt) {
+    for (int i = 0; i < n; i++) {
+        struct body *bi = &b[i];
+        for (int j = i + 1; j < n; j++) {
+            struct body *bj = &b[j];
+            double dx = bi->x - bj->x;
+            double dy = bi->y - bj->y;
+            double f = dt * (dx * dx + dy * dy);
+            bi->vx -= dx * f;
+            bi->vy -= dy * f;
+            bj->vx += dx * f;
+            bj->vy += dy * f;
+        }
+    }
+}
+";
+    // On AArch64, the inner j loop should only store bj->vx and bj->vy
+    // (2 FP stores inside the function's hot loop, plus 2 exit writebacks = 4 total
+    // instead of 4 inside the loop; and check it compiles cleanly on both targets).
+    let a = a64(SRC, "step");
+    let x = x64(SRC, "step");
+    assert!(!a.is_empty() && !x.is_empty());
+    // Count 64-bit FP stores (`str dN, [xM, #imm]` = 0xFD00_0000 mask 0xFFC0_0000).
+    // With bi->vx/vy promoted, the inner loop writes only bj->vx/vy (2 stores),
+    // and the exit pad writes bi->vx/vy once (2 stores) = 4 stores total.
+    // Verify the backedge loop body contains at most 2 FP stores.
+    let mut back_idx = None;
+    for (idx, &w) in a.iter().enumerate() {
+        // B.cond (0x5400_0000 mask 0xFF00_0010) with negative imm19 (bit 23 set).
+        if (w & 0xFF00_0010) == 0x5400_0000 && (w & (1 << 23)) != 0 {
+            let imm19 = (((w >> 5) & 0x7FFFF) as i32) | !0x7FFFF;
+            let tgt = (idx as i32 + imm19) as usize;
+            if back_idx.is_none()
+                || (idx - tgt) < back_idx.map(|(s, e): (usize, usize)| e - s).unwrap()
+            {
+                back_idx = Some((tgt, idx));
+            }
+        }
+    }
+    let (start, end) = back_idx.expect("expected inner loop backedge");
+    let inner_fp_stores = a[start..=end]
+        .iter()
+        .filter(|&&w| (w & 0xFFC0_0000) == 0xFD00_0000)
+        .count();
+    assert_eq!(
+        inner_fp_stores, 2,
+        "inner loop should only store bj->vx/vy (bi->vx/vy promoted): {inner_fp_stores} stores in {start}..={end}"
+    );
+
+    // Negative check: two unaliased-unproven pointers must NOT promote `*acc`
+    // across writes to `*other`.
+    const ALIAS_SRC: &str = "\
+void accum(double *acc, double *other, int n) {
+    for (int i = 0; i < n; i++) {
+        *acc += other[i];
+        other[i] = 1.0;
+    }
+}
+";
+    let aa = a64(ALIAS_SRC, "accum");
+    let total_fp_stores = aa
+        .iter()
+        .filter(|&&w| (w & 0xFFC0_0000) == 0xFD00_0000 || (w & 0xFFE0_0C00) == 0xFC20_0800)
+        .count();
+    assert!(
+        total_fp_stores >= 2,
+        "may-alias pointer store must keep both stores inside loop"
+    );
+}

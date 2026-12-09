@@ -3059,6 +3059,28 @@ pub(crate) struct A64Unwind {
     pub saves: Vec<A64Save>,
 }
 
+impl A64Unwind {
+    /// SP-relative byte offset of the virtual frame base in a pointerless
+    /// AArch64 frame (`sp + moved`); `None` when the prologue sets `x29`.
+    pub(crate) fn sp_frame_base(&self) -> Option<i64> {
+        let mut moved = 0i64;
+        for &step in &self.steps {
+            match step {
+                A64Step::Alloc(n) => moved += i64::from(n),
+                A64Step::SaveReg {
+                    pre: true, bytes, ..
+                } => moved += i64::from(bytes),
+                A64Step::SetFp | A64Step::AddFp(_) | A64Step::SaveFpLrX(_) => return None,
+                A64Step::Nop
+                | A64Step::PacSignLr
+                | A64Step::SaveReg { pre: false, .. }
+                | A64Step::SaveFpLr(_) => {}
+            }
+        }
+        Some(moved)
+    }
+}
+
 /// A callee save the prologue makes at the frame bottom, after the steps
 /// end: `reg`, and `reg2` in the slot above it, x or (`fp`) d registers,
 /// `below_fp` bytes below x29, stored by the instruction ending at `at`
@@ -5042,9 +5064,11 @@ pub struct NativeOptions {
     /// walking the call chain relies on.
     pub sibling_calls: bool,
     /// `-fomit-frame-pointer` (`Some(true)`) or `-fno-omit-frame-pointer`
-    /// (`Some(false)`); `None` omits it under `-O`. An x86-64 System V or
-    /// Win64 function whose body keeps rsp fixed then addresses its frame
-    /// from rsp and keeps no rbp record (`x86_64::emit::frame`).
+    /// (`Some(false)`); `None` omits it under `-O`. An x86-64 System V,
+    /// Win64, or Linux AArch64 function whose body keeps the stack pointer
+    /// fixed then addresses its frame from sp and keeps no frame record
+    /// (`x86_64::emit::frame`, `aarch64::emit::frame`); macOS and Windows
+    /// ARM64 keep the x29 frame record as those ABIs require.
     pub omit_frame_pointer: Option<bool>,
     /// `-mno-red-zone` (false): x86-64 code stores nothing below rsp, as
     /// code that runs where an interrupt or exception pushes onto the

@@ -1517,16 +1517,29 @@ impl RegBanks {
         Self::with_fp_saved(target, fixed, |r| fp_callee_saved(target, r))
     }
 
-    /// With rbp as a callee-saved register where `func` keeps no frame
-    /// pointer (`FunctionSsa::frees_rbp`) and `-ffixed-` leaves it.
-    pub(crate) fn with_free_rbp(mut self, func: &FunctionSsa, fixed: FixedRegs) -> Self {
-        if func.frees_rbp && !fixed.has_gpr(5) {
-            let pos = self
-                .callee_gprs
-                .iter()
-                .position(|&r| r >= 8)
-                .unwrap_or(self.callee_gprs.len());
-            self.callee_gprs.insert(pos, 5);
+    /// With the frame pointer (`rbp` on x86-64, `x29` on Linux AArch64) as a
+    /// callee-saved register where `func` keeps no frame pointer
+    /// (`FunctionSsa::frees_rbp`) and `-ffixed-` leaves it.
+    pub(crate) fn with_free_rbp(
+        mut self,
+        func: &FunctionSsa,
+        target: Target,
+        fixed: FixedRegs,
+    ) -> Self {
+        if !func.frees_rbp {
+            return self;
+        }
+        if target.is_x86_64() {
+            if !fixed.has_gpr(5) {
+                let pos = self
+                    .callee_gprs
+                    .iter()
+                    .position(|&r| r >= 8)
+                    .unwrap_or(self.callee_gprs.len());
+                self.callee_gprs.insert(pos, 5);
+            }
+        } else if target == Target::LinuxAarch64 && !fixed.has_gpr(29) {
+            self.callee_gprs.push(29);
         }
         self
     }
@@ -2456,7 +2469,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     let banks = if func.sve_pcs.is_some() && !super::sve_alloc::reaches_other_pcs(func, target) {
         RegBanks::sve_pcs(target, fixed)
     } else {
-        RegBanks::new(target, fixed).with_free_rbp(func, fixed)
+        RegBanks::new(target, fixed).with_free_rbp(func, target, fixed)
     };
     if n_insts == 0 {
         return Allocation {
@@ -3135,7 +3148,7 @@ impl RoundInput<'_> {
         // registers AAPCS64 / SysV / Win64 require the callee to
         // preserve.
         // The set is the definition's own convention's (`conv_target`).
-        let conv_banks = RegBanks::new(conv_target, fixed).with_free_rbp(func, fixed);
+        let conv_banks = RegBanks::new(conv_target, fixed).with_free_rbp(func, conv_target, fixed);
         let mut gpr_used_callee: Vec<u8> = gpr_used
             .into_iter()
             .filter(|r| conv_banks.callee_gprs.contains(r))

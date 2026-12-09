@@ -396,7 +396,7 @@ pub(crate) fn emit_function(
         jump_table_fixups: Vec::new(),
         fp_literals: Vec::new(),
         deferred_regions: Vec::new(),
-        binary128_calls: (!func.is_naked && !is_full_leaf(frame, alloc)).then(Vec::new),
+        binary128_calls: (!func.is_naked && saves_lr(frame, alloc)).then(Vec::new),
         seh_placed: Vec::new(),
         seh_body_end: 0,
         unwind: Vec::new(),
@@ -2011,7 +2011,7 @@ fn emit_struct_param_scatter(
                     for (load, store) in [8, 4, 2, 1].map(int_unit_ops) {
                         while o + load.size() <= run {
                             let at = src + i64::from(pos + o);
-                            emit_mem(code, load, 17, Reg(29), at, Reg(17));
+                            emit_frame_mem(code, load, 17, FrameLoc::at_fp(frame, at), Reg(17));
                             emit(
                                 code,
                                 super::encode::enc_mem(store, 17, Reg(16), store.scaled(o)),
@@ -2053,7 +2053,17 @@ fn emit_prologue_saved_regs(
         pre == 0 || !plan.is_empty(),
         "a pre-index with no callee save"
     );
+    let base_at = code.len();
     let (sbase, shift) = save_base(code, alloc, frame, pre);
+    if let SaveRecord::Steps(uw) = &mut rec {
+        let n = (code.len() - base_at) / 4;
+        uw.extend(core::iter::repeat_n(super::A64Step::Nop, n));
+    }
+    let sp_shift = if frame.saves_top != 0 {
+        0
+    } else {
+        frame.outgoing_bytes
+    };
     for (i, s) in plan.into_iter().enumerate() {
         let off = s.off + shift;
         let neg = -(pre as i32);
@@ -2075,7 +2085,7 @@ fn emit_prologue_saved_regs(
                 reg: s.r,
                 reg2: s.r2,
                 pre: first,
-                bytes: if first { pre } else { off },
+                bytes: if first { pre } else { s.off + sp_shift },
             }),
             // sp is `x29 - frame_bytes`, and the slot `out + s.off` above it.
             SaveRecord::Bottom(saves) => saves.push(super::A64Save {
@@ -2103,7 +2113,9 @@ enum SaveRecord<'a> {
 fn save_base(code: &mut CodeBuf, alloc: &Allocation, frame: Frame, pre: u32) -> (Reg, u32) {
     let out = frame.outgoing_bytes;
     let saved_fpr_bytes = super::ssa::emit_common::slots16(alloc.fp_used.len() as u32);
-    let saved_gpr_bytes = super::ssa::emit_common::slots16(alloc.gpr_used.len() as u32);
+    let saved_gpr_bytes = super::ssa::emit_common::slots16(
+        (alloc.gpr_used.len() + usize::from(frame.omit_fp && frame.keeps_record)) as u32,
+    );
     if frame.saves_top != 0 {
         (Reg(31), 0)
     } else if pre == 0 && out + saved_fpr_bytes + saved_gpr_bytes > 512 {
@@ -2246,7 +2258,10 @@ fn restore_dynamic_sp(code: &mut CodeBuf, frame: Frame) {
 
 /// Whether the epilogue restores a callee-saved register.
 fn restores_regs(alloc: &Allocation, frame: Frame) -> bool {
-    frame.uses_x19 || !alloc.gpr_used.is_empty() || !alloc.fp_used.is_empty()
+    frame.uses_x19
+        || !alloc.gpr_used.is_empty()
+        || !alloc.fp_used.is_empty()
+        || (frame.omit_fp && frame.keeps_record)
 }
 
 /// Restore what `emit_prologue_saved_regs` saved, in mirror order so the
@@ -2264,10 +2279,20 @@ fn emit_epilogue_restore_regs(
     // The locals base holds the frame bottom; else the mirror of the
     // prologue's base selection, x16 being free here (the canary check
     // clears it, the dynamic-sp restore last used it).
+    let base_at = code.len();
     let (sbase, shift) = if post == 0 && frame.local_base {
         (Reg(19), frame.outgoing_bytes)
     } else {
         save_base(code, alloc, frame, post)
+    };
+    if let Some(uw) = uw.as_deref_mut() {
+        let n = (code.len() - base_at) / 4;
+        uw.extend(core::iter::repeat_n(super::A64Step::Nop, n));
+    }
+    let sp_shift = if frame.saves_top != 0 {
+        0
+    } else {
+        frame.outgoing_bytes
     };
     let plan = save_plan(alloc, frame);
     let mut x19_off = None;
@@ -2285,7 +2310,7 @@ fn emit_epilogue_restore_regs(
                 reg: s.r,
                 reg2: s.r2,
                 pre: last,
-                bytes: if last { post } else { off },
+                bytes: if last { post } else { s.off + sp_shift },
             });
         }
         let word = match (s.fp, s.r2, last) {
@@ -2324,7 +2349,12 @@ pub(super) fn frame_fold_bytes(alloc: &Allocation, frame: Frame) -> u32 {
         return 0;
     };
     debug_assert!(frame.frame_bytes >= 16, "saves imply a non-empty frame");
-    let limit = if first.r2.is_some() { 480 } else { 224 };
+    let limit = match (frame.omit_fp, first.r2.is_some()) {
+        (true, true) => 496,
+        (true, false) => 240,
+        (false, true) => 480,
+        (false, false) => 224,
+    };
     if frame.frame_bytes <= limit {
         frame.frame_bytes
     } else {
@@ -2346,6 +2376,31 @@ fn emit_frame_and_saves(
     uw: &mut Vec<super::A64Step>,
     saves: &mut Vec<super::A64Save>,
 ) -> usize {
+    if frame.omit_fp {
+        let fold = frame_fold_bytes(alloc, frame);
+        if fold != 0 {
+            emit_prologue_saved_regs(code, alloc, frame, fold, SaveRecord::Steps(uw));
+            return code.len();
+        }
+        if frame.frame_bytes > 0 {
+            let mut left = frame.frame_bytes;
+            let probe = left > MAX_UNPROBED_STACK_STEP;
+            while left > 0 {
+                let step = left.min(STACK_PROBE_PAGE);
+                emit_sub_sp_imm(code, step);
+                uw.push(super::A64Step::Alloc(step));
+                if probe && (step == STACK_PROBE_PAGE || step > MAX_UNPROBED_STACK_STEP) {
+                    emit_stack_probe(code);
+                    uw.push(super::A64Step::Nop);
+                }
+                left -= step;
+            }
+        }
+        if restores_regs(alloc, frame) {
+            emit_prologue_saved_regs(code, alloc, frame, 0, SaveRecord::Steps(uw));
+        }
+        return code.len();
+    }
     let block = frame_fold_bytes(alloc, frame).max(frame.saves_top);
     if block != 0 {
         emit_prologue_saved_regs(code, alloc, frame, block + 16, SaveRecord::Steps(uw));
@@ -2530,6 +2585,41 @@ pub(super) fn emit_frame_exit(
     // The folded shape restores fp/lr first (the lr load feeds `ret`) and
     // tears the frame down with the last restore's post-index.
     let fold = frame_fold_bytes(alloc, frame);
+    if frame.omit_fp {
+        if fold != 0 {
+            emit_epilogue_restore_regs(code, alloc, frame, fold, uw.as_deref_mut());
+        } else {
+            if restores_regs(alloc, frame) {
+                emit_epilogue_restore_regs(code, alloc, frame, 0, uw.as_deref_mut());
+            }
+            if frame.frame_bytes > 0 {
+                if super::encode::add_sub_imm24_in_range(frame.frame_bytes) {
+                    let high = frame.frame_bytes & !0xfff;
+                    let low = frame.frame_bytes & 0xfff;
+                    if high != 0 {
+                        emit(
+                            code,
+                            super::encode::enc_add_imm_lsl12(Reg::SP, Reg::SP, high >> 12),
+                        );
+                        push_steps(&mut uw, &[S::Alloc(high)]);
+                    }
+                    if low != 0 {
+                        emit(code, enc_add_imm(Reg::SP, Reg::SP, low));
+                        push_steps(&mut uw, &[S::Alloc(low)]);
+                    }
+                } else {
+                    let at = code.len();
+                    super::encode::emit_add_sp_imm_scratch(code, frame.frame_bytes, Reg(16));
+                    push_sp_from_fp(&mut uw, code, at, S::Alloc(frame.frame_bytes));
+                }
+            }
+        }
+        if signs {
+            emit(code, super::encode::pac_pair(abi.hardening).1);
+            push_steps(&mut uw, &[S::PacSignLr]);
+        }
+        return start;
+    }
     if frame.saves_top != 0 {
         // sp from fp in every frame, as the unwind codes recover it.
         let top = frame.saves_top;

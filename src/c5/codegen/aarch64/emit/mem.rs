@@ -939,7 +939,7 @@ impl FrameLoc {
             .local_base
             .then(|| (Reg(19), disp + i64::from(frame.frame_bytes)));
         Self {
-            fp: Some(disp),
+            fp: (!frame.omit_fp).then_some(disp),
             base,
             sp,
         }

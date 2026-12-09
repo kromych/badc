@@ -733,7 +733,18 @@ pub(crate) fn body_keeps_frame_record(
         Inst::Call { .. } | Inst::CallExt { .. } => !tail_calls.contains(&pc),
         Inst::CallIndirect { .. } => true,
         Inst::TlsAddr(_) => super::reg_alloc::tls_addr_is_call(target, func),
-        Inst::InlineAsm { asm, .. } => asm.clobbers_sp(target),
+        Inst::InlineAsm { asm, .. } => {
+            asm.clobbers_sp(target)
+                || (target.is_aarch64()
+                    && (asm.clobber_regs & (1 << 30) != 0
+                        || asm.operands.iter().any(|o| {
+                            matches!(
+                                o.constraint,
+                                super::super::ir::AsmConstraint::Fixed(30)
+                                    | super::super::ir::AsmConstraint::Bound(30)
+                            )
+                        })))
+        }
         // An unknown discriminant has no lowering; the emit refuses it.
         Inst::Intrinsic { kind, .. } => {
             crate::c5::op::Intrinsic::from_i64(*kind).is_none_or(&intrinsic_keeps_frame)
@@ -3425,6 +3436,9 @@ fn allocate_unit(
                 if target.is_x86_64() {
                     super::vector_slots::fp_lane_loads(f);
                     f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
+                } else if target == super::super::Target::LinuxAarch64 {
+                    f.frees_rbp =
+                        super::super::aarch64::emit::frame_pointer_free(f, target, native);
                 }
                 super::mem2reg::zero_read_undefs(f);
                 if native.optimizes() && !f.has_seh() {

@@ -13913,3 +13913,128 @@ long f(long n, long m) {
         emit_native_with_options(&program, target, opts).expect("emit relocatable");
     }
 }
+
+#[test]
+fn a64_omit_frame_pointer_frees_x29_on_linux_only() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "int g(int);\n\
+int f(int x) { return g(x) + 1; }\n\
+int f2(int x) { return g(x) + x; }\n";
+    let emit = |target: Target, omit: Option<bool>| {
+        let program = Compiler::with_options(
+            SRC.to_string(),
+            target,
+            CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            omit_frame_pointer: omit,
+            ..NativeOptions::new().with_optimize()
+        };
+        emit_native_with_options(&program, target, opts).expect("emit")
+    };
+    let mov_fp_sp = 0x9100_03FDu32;
+    let obj_linux = emit(Target::LinuxAarch64, Some(true));
+    let ws_f = function_words(&obj_linux, "f");
+    assert_eq!(ws_f.len(), 5, "linux f should omit x29: {ws_f:08x?}");
+    assert_eq!(ws_f[0], 0xF81F_0FFE, "str x30, [sp, #-16]!: {ws_f:08x?}");
+    assert!(!ws_f.contains(&mov_fp_sp), "linux f sets x29: {ws_f:08x?}");
+    let ws_f2 = function_words(&obj_linux, "f2");
+    assert!(
+        !ws_f2.iter().any(|&w| a64_is_frame_record(w)) && !ws_f2.contains(&mov_fp_sp),
+        "linux f2 should pair callee-saved reg with x30: {ws_f2:08x?}"
+    );
+    // Without the flag, as with `-fno-omit-frame-pointer`, Linux keeps the
+    // record, as gcc and clang do.
+    for omit in [None, Some(false)] {
+        let ws_keep = function_words(&emit(Target::LinuxAarch64, omit), "f");
+        assert!(
+            ws_keep.iter().any(|&w| a64_is_frame_record(w)) && ws_keep.contains(&mov_fp_sp),
+            "linux {omit:?} should keep x29: {ws_keep:08x?}"
+        );
+    }
+    // macOS and Windows ARM64 always keep the x29 frame record.
+    for target in [Target::MacOSAarch64, Target::WindowsAarch64] {
+        let obj = emit(target, Some(true));
+        let ws = function_words(&obj, "f");
+        assert!(
+            ws.iter().any(|&w| a64_is_frame_record(w)) && ws.contains(&mov_fp_sp),
+            "{target:?} must keep x29 frame record: {ws:08x?}"
+        );
+    }
+}
+
+#[test]
+fn a64_omit_fp_leaf_binary128_never_clobbers_unsaved_lr() {
+    let is_bl_or_blr =
+        |w: u32| (w & 0xFC00_0000) == 0x9400_0000 || (w & 0xFFFF_FC1F) == 0xD63F_0000;
+    // Any store mentioning x30: `stp/str ... x30, [sp, ...]`.
+    let saves_x30 = |w: u32| {
+        let is_str_x = (w & 0xFFC0_0000) == 0xF900_0000
+            || (w & 0xFFE0_0C00) == 0xF800_0C00
+            || (w & 0xFFE0_0C00) == 0xF800_0400;
+        let is_stp_x = (w & 0xFF40_0000) == 0xA900_0000;
+        let rt = w & 31;
+        let rt2 = (w >> 10) & 31;
+        (is_str_x && rt == 30) || (is_stp_x && (rt == 30 || rt2 == 30))
+    };
+    let mut m = Misses::default();
+    for (fixture, funcs) in [
+        ("frame_slots_without_a_red_zone.c", &["widen", "narrow"][..]),
+        ("frame_without_pointer_borrows.c", &["x87"][..]),
+    ] {
+        let src = super::load_fixture(fixture);
+        for &name in funcs {
+            let ws = a64(&src, name);
+            let calls = ws.iter().any(|&w| is_bl_or_blr(w));
+            let saves = ws.iter().any(|&w| saves_x30(w));
+            m.expect(!calls || saves, || {
+                format!("{fixture}::{name} emits bl/blr without saving x30: {ws:08x?}")
+            });
+        }
+    }
+    m.finish();
+}
+
+/// An asm statement that clobbers x30 keeps the frame record, so even under
+/// `-fomit-frame-pointer` the prologue saves the return address it overwrites.
+#[test]
+fn a64_asm_clobbering_x30_saves_lr() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "void clobber(void) { __asm__ volatile(\"\" ::: \"x30\"); }\n";
+    let target = Target::LinuxAarch64;
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        target,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        omit_frame_pointer: Some(true),
+        ..NativeOptions::new().with_optimize()
+    };
+    let obj = crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        emit_native_with_options(&program, target, opts)
+    })
+    .expect("emit");
+    let ws = function_words(&obj, "clobber");
+    // An stp or str off sp whose register list holds x30.
+    let saves_lr = |w: &u32| {
+        let stp = matches!(w & 0xFFC0_0000, 0xA980_0000 | 0xA900_0000)
+            && (w & 31 == 30 || (w >> 10) & 31 == 30);
+        let str_pre = w & 0xFFE0_0C00 == 0xF800_0C00 && w & 31 == 30;
+        (stp || str_pre) && (w >> 5) & 31 == 31
+    };
+    assert!(
+        ws.iter().any(saves_lr),
+        "clobber should save x30 in its prologue: {ws:08x?}"
+    );
+}

@@ -147,6 +147,7 @@ const DW_FORM_SDATA: u8 = 0x0d;
 const DW_OP_REG29: u8 = 0x6d; // aarch64 frame pointer x29
 const DW_OP_REG6: u8 = 0x56; // x86_64 frame pointer rbp
 const DW_OP_BREG7: u8 = 0x77; // x86_64 rsp plus an offset
+const DW_OP_BREG31: u8 = 0x8f; // aarch64 sp plus an offset
 const DW_OP_ADDR: u8 = 0x03; // addr <target address size>
 const DW_OP_CONST8U: u8 = 0x0e; // const8u <8-byte operand>
 const DW_OP_GNU_PUSH_TLS_ADDRESS: u8 = 0xe0;
@@ -1134,13 +1135,23 @@ impl RelocInfoUnit<'_> {
             if !has_children {
                 continue;
             }
-            // An x86-64 frame with no pointer: rsp plus the prologue's
-            // movement, where rbp would stand.
-            let sp_base = (usize::try_from(lo).ok())
-                .and_then(|lo| build.fn_unwind_at(lo))
-                .and_then(|u| u.sp_frame_base());
-            if let Some(off) = sp_base {
-                let mut expr = alloc::vec![DW_OP_BREG7];
+            // A frame with no pointer: sp plus the prologue's movement, where
+            // the frame pointer would stand.
+            let sp_base = usize::try_from(lo).ok().and_then(|lo| {
+                if self.frame_base_op == DW_OP_REG6 {
+                    build
+                        .fn_unwind_at(lo)
+                        .and_then(|u| u.sp_frame_base())
+                        .map(|off| (DW_OP_BREG7, off))
+                } else {
+                    build
+                        .a64_unwind_at(lo)
+                        .and_then(|u| u.sp_frame_base())
+                        .map(|off| (DW_OP_BREG31, off))
+                }
+            });
+            if let Some((breg, off)) = sp_base {
+                let mut expr = alloc::vec![breg];
                 write_sleb128(&mut expr, off);
                 write_uleb128(&mut self.body, expr.len() as u64);
                 self.body.extend_from_slice(&expr);

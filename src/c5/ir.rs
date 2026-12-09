@@ -2330,7 +2330,16 @@ impl AsmBlock {
     /// True when the template names an x86-64 frame-pointer register (`rbp`,
     /// `ebp`, `bp`, `bpl`), including inside directives such as `.cfi_*`.
     pub fn references_bp(&self) -> bool {
-        const NAMES: [&[u8]; 4] = [b"rbp", b"ebp", b"bp", b"bpl"];
+        self.references_any(&[b"rbp", b"ebp", b"bp", b"bpl"])
+    }
+
+    /// True when the template names an AArch64 frame-pointer register (`x29`,
+    /// `w29`, `fp`), including inside directives such as `.cfi_*`.
+    pub fn references_x29(&self) -> bool {
+        self.references_any(&[b"x29", b"w29", b"fp"])
+    }
+
+    fn references_any(&self, names: &[&[u8]]) -> bool {
         let t = &self.template;
         let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
         let mut i = 0;
@@ -2343,7 +2352,7 @@ impl AsmBlock {
             while i < t.len() && is_word(t[i]) {
                 i += 1;
             }
-            if NAMES.iter().any(|n| t[start..i].eq_ignore_ascii_case(n)) {
+            if names.iter().any(|n| t[start..i].eq_ignore_ascii_case(n)) {
                 return true;
             }
         }

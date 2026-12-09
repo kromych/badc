@@ -140,7 +140,7 @@ impl<'o> Facts<'o> {
                 func.insts[u].for_each_operand(|op| {
                     if op != NO_VALUE
                         && let Some(list) = users.get_mut(op as usize)
-                        && !list.contains(&pc)
+                        && list.last() != Some(&pc)
                     {
                         list.push(pc);
                     }

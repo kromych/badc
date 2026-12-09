@@ -81,6 +81,30 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     drop_call_arg_reextends(funcs);
 }
 
+/// Lightweight late cleanup of redundant extends and 32-bit masks introduced
+/// by post-extend passes (store forwarding, constant divmod, CSE, if-convert).
+pub(crate) fn run_late(funcs: &mut [FunctionSsa]) {
+    for func in funcs.iter_mut() {
+        let has_cand = func.insts.iter().any(|i| {
+            matches!(
+                i,
+                Inst::Extend { .. }
+                    | Inst::BinopI {
+                        op: BinOp::And,
+                        rhs_imm: 0xffff_ffff,
+                        ..
+                    }
+            )
+        });
+        if !has_cand {
+            continue;
+        }
+        super::narrow::mark_compares(func, true);
+        super::narrow::mark_narrow_divs(func);
+        run_one(func);
+    }
+}
+
 /// Mark `v`'s upper bits as observed and enqueue it for propagation.
 fn observe(hi: &mut [bool], work: &mut Vec<ValueId>, v: ValueId) {
     if (v as usize) < hi.len() && !hi[v as usize] {

@@ -622,9 +622,9 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     terminator Bz { cond=v518, target=b54, fall=b56 }
   block 56  start_pc=0
     v528 Imm(0)                                           -> -
-    v529 Extend { value=v475, kind=I32 }                  -> x0
+    v529 Extend { value=v475, kind=I32 }                  -> -
     v530 Imm(-70000)                                      -> -
-    v531 BinopI { op=eq, lhs=v529, rhs_imm=-70000 }       -> x0 [cmp32]
+    v531 BinopI { op=eq, lhs=v475, rhs_imm=-70000 }       -> x0 [cmp32]
     v532 BinopI { op=ne, lhs=v531, rhs_imm=0 }            -> - [cmp32]
     v533 Imm(0)                                           -> -
     v534 Imm(0)                                           -> -

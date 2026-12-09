@@ -1568,7 +1568,7 @@ fn ent_pc=492 n_params=0 variadic=false locals=80
     v1367 LoadLocal { off=-40, disp=120, kind=U32 }        -> x1
     v1368 Binop { op=mul, lhs=v1360, rhs=v1367 }           -> x0
     v1369 StoreLocal { off=-40, disp=136, value=v1368, kind=I32 } -> -
-    v1370 BinopI { op=and, lhs=v1368, rhs_imm=4294967295 } -> x1
+    v1370 BinopI { op=and, lhs=v1368, rhs_imm=4294967295 } -> -
     v1371 Imm(2)                                           -> -
     v1372 Imm(3)                                           -> -
     v1373 Imm(3)                                           -> -
@@ -1580,7 +1580,7 @@ fn ent_pc=492 n_params=0 variadic=false locals=80
     v1379 Imm(3)                                           -> -
     v1380 Imm(12)                                          -> -
     v1381 BinopI { op=add, lhs=v1378, rhs_imm=12 }         -> -
-    v1382 LoadLocal { off=-40, disp=140, kind=U32 }        -> x0
+    v1382 LoadLocal { off=-40, disp=140, kind=U32 }        -> x1
     v1383 LocalAddr(-40)                                   -> -
     v1384 Imm(112)                                         -> -
     v1385 BinopI { op=add, lhs=v1317, rhs_imm=112 }        -> -
@@ -1588,7 +1588,7 @@ fn ent_pc=492 n_params=0 variadic=false locals=80
     v1387 Imm(12)                                          -> -
     v1388 BinopI { op=add, lhs=v1385, rhs_imm=12 }         -> -
     v1389 LoadLocal { off=-40, disp=124, kind=U32 }        -> x2
-    v1390 Binop { op=mul, lhs=v1382, rhs=v1389 }           -> x0
+    v1390 Binop { op=mul, lhs=v1382, rhs=v1389 }           -> x1
     v1391 StoreLocal { off=-40, disp=140, value=v1390, kind=I32 } -> -
     v1392 BinopI { op=and, lhs=v1390, rhs_imm=4294967295 } -> -
     v1393 Imm(3)                                           -> -
@@ -1607,7 +1607,7 @@ fn ent_pc=492 n_params=0 variadic=false locals=80
     v1406 Imm(8)                                           -> -
     v1407 BinopI { op=add, lhs=v1398, rhs_imm=136 }        -> -
     v1408 LoadLocal { off=-40, disp=136, kind=U32 }        -> -
-    v1409 StoreLocal { off=-40, disp=148, value=v1370, kind=I32 } -> -
+    v1409 StoreLocal { off=-40, disp=148, value=v1368, kind=I32 } -> -
     v1410 Imm(0)                                           -> x0
     v1411 Imm(0)                                           -> -
     terminator Jmp(b13)

@@ -80,7 +80,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=8
     v66  Imm(12)                                          -> -
     v67  BinopI { op=add, lhs=v15, rhs_imm=92 }           -> -
     v68  Load { addr=v15, disp=92, kind=I32 pc_rel }      -> -
-    v69  Imm(0)                                           -> - [cmp32]
+    v69  Imm(0)                                           -> -
     v70  Imm(1)                                           -> -
     v71  Imm(0)                                           -> -
     terminator Jmp(b5)
@@ -94,8 +94,8 @@ fn ent_pc=2 n_params=0 variadic=false locals=8
     v78  Imm(12)                                          -> -
     v79  BinopI { op=add, lhs=v15, rhs_imm=92 }           -> -
     v80  Load { addr=v15, disp=92, kind=I32 pc_rel }      -> -
-    v81  Imm(0)                                           -> - [cmp32]
-    v82  Imm(0)                                           -> - [cmp32]
+    v81  Imm(0)                                           -> -
+    v82  Imm(0)                                           -> -
     v83  Imm(0)                                           -> -
     v84  Imm(0)                                           -> -
     v85  Imm(0)                                           -> -
@@ -110,7 +110,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=8
     v92  Imm(12)                                          -> -
     v93  BinopI { op=add, lhs=v15, rhs_imm=92 }           -> -
     v94  Load { addr=v15, disp=92, kind=I32 pc_rel }      -> -
-    v95  Imm(0)                                           -> - [cmp32]
+    v95  Imm(0)                                           -> -
     v96  Imm(0)                                           -> -
     v97  Imm(0)                                           -> -
     v98  Imm(0)                                           -> -

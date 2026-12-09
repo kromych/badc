@@ -160,7 +160,7 @@ Disassembly of section .text:
                	xorl	%edx, %edx
                	movl	$0x14, %esi
                	leaq	<rip>, %r8 # <addr>
-               	cmpq	$0x10, %rsi
+               	cmpl	$0x10, %esi
                	jl	<addr>
                	movq	%rsi, %rdx
                	andq	$-0x8, %rdx
@@ -208,7 +208,7 @@ Disassembly of section .text:
                	movl	%esi, (%r8,%rdx,4)
                	incq	%rdx
                	vzeroupper
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$0x14, %edx
                	jl	<addr>
                	leaq	<rip>, %rdx # <addr>

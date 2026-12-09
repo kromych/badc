@@ -23,8 +23,8 @@ fn ent_pc=1 n_params=1 variadic=false locals=0
     v4   Load { addr=v1, disp=0, kind=I32 }               -> x0
     v5   BinopI { op=add, lhs=v4, rhs_imm=-1 }            -> x0
     v6   Store { addr=v1, disp=0, value=v5, kind=I32 }    -> -
-    v7   Extend { value=v5, kind=I32 }                    -> x0
-    v8   BinopI { op=le, lhs=v7, rhs_imm=0 }              -> x0 [cmp32]
+    v7   Extend { value=v5, kind=I32 }                    -> -
+    v8   BinopI { op=le, lhs=v5, rhs_imm=0 }              -> x0 [cmp32]
     v9   Extend { value=v8, kind=I32 }                    -> -
     terminator Return(v8)
 ; --- SSA dump (ok=true) ent_pc=2 ---

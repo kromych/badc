@@ -39,7 +39,7 @@ Disassembly of section .text:
 <compare_in_a_loop>:
                	movslq	%edx, %rdx
                	xorl	%eax, %eax
-               	cmpq	$0x10, %rdx
+               	cmpl	$0x10, %edx
                	jl	<addr>
                	movq	%rdx, %rax
                	andq	$-0x8, %rax

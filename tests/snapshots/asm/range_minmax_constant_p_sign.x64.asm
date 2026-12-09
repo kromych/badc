@@ -33,7 +33,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	jle	<addr>
                	movl	$0x1000, %edx           # imm = 0x1000
-               	cmpq	%rdx, %rax
+               	cmpl	%edx, %eax
                	cmovbq	%rax, %rdx
                	addq	%rdx, %rcx
                	subq	%rdx, %rax
@@ -49,7 +49,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	jle	<addr>
                	movl	$0x1000, %edx           # imm = 0x1000
-               	cmpq	%rdx, %rax
+               	cmpl	%edx, %eax
                	cmovbq	%rax, %rdx
                	addq	%rdx, %rcx
                	subq	%rdx, %rax
@@ -65,11 +65,10 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	jle	<addr>
                	movl	$0x1000, %edx           # imm = 0x1000
-               	cmpq	%rdx, %rax
+               	cmpl	%edx, %eax
                	cmovbq	%rax, %rdx
                	addq	%rdx, %rcx
                	subq	%rdx, %rax
-               	nopw	(%rax,%rax)
                	testl	%eax, %eax
                	jg	<addr>
                	testq	%rcx, %rcx

@@ -94,7 +94,7 @@ fn ent_pc=0 n_params=4 variadic=false locals=0
     v80  Imm(0)                                           -> -
     v81  Imm(0)                                           -> -
     v82  Imm(0)                                           -> -
-    v83  Imm(1)                                           -> x2 [cmp32]
+    v83  Imm(1)                                           -> x2
     v84  Select { cond=v79, a=v83, b=v52, kind=I64 }      -> x0
     terminator Jmp(b5)
   block 5  start_pc=0
@@ -211,7 +211,7 @@ fn ent_pc=1 n_params=5 variadic=false locals=0
     v88  Imm(0)                                           -> -
     v89  Imm(0)                                           -> x0
     v90  Imm(0)                                           -> -
-    v91  Imm(1)                                           -> x2 [cmp32]
+    v91  Imm(1)                                           -> x2
     v92  Select { cond=v87, a=v91, b=v89, kind=I64 }      -> x2
     terminator Jmp(b5)
   block 5  start_pc=0
@@ -219,7 +219,7 @@ fn ent_pc=1 n_params=5 variadic=false locals=0
     v105 Imm(0)                                           -> -
     v106 Imm(0)                                           -> -
     v107 Imm(0)                                           -> -
-    v108 Imm(1)                                           -> x1 [cmp32]
+    v108 Imm(1)                                           -> x1
     v109 Select { cond=v92, a=v108, b=v89, kind=I64 }     -> x0
     terminator Jmp(b6)
   block 6  start_pc=0

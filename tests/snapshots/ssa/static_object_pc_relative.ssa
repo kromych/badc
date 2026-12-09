@@ -203,9 +203,9 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v2   Load { addr=v1, disp=0, kind=I32 pc_rel }        -> x0
     v3   BinopI { op=add, lhs=v2, rhs_imm=1 }             -> x0
     v4   Store { addr=v1, disp=0, value=v3, kind=I32 pc_rel } -> -
-    v5   Extend { value=v3, kind=I32 }                    -> x0
-    v6   Extend { value=v5, kind=I32 }                    -> -
-    terminator Return(v5)
+    v5   Extend { value=v3, kind=I32 }                    -> -
+    v6   Extend { value=v3, kind=I32 }                    -> -
+    terminator Return(v3)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=vol
 fn ent_pc=6 n_params=0 variadic=false locals=0

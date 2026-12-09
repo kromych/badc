@@ -226,7 +226,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v131 Store { addr=v129, disp=0, value=v130, kind=I32 pc_rel } -> -
     v132 ImmData(96)                                      -> -
     v133 Load { addr=v129, disp=0, kind=U32 pc_rel }      -> -
-    v134 Imm(0)                                           -> - [cmp32]
+    v134 Imm(0)                                           -> -
     terminator Jmp(b20)
   block 20  start_pc=0
     v137 ImmData(32)                                      -> -

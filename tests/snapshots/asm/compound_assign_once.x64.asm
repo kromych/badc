@@ -234,29 +234,29 @@ Disassembly of section .text:
                	andl	$-0x80, %eax
                	orl	%ecx, %eax
                	movl	%eax, <rip> # <addr>
-               	movl	%eax, %ecx
-               	shlq	$0x39, %rax
-               	sarq	$0x39, %rax
-               	cmpl	$0x3, %eax
+               	movq	%rax, %rcx
+               	shlq	$0x39, %rcx
+               	sarq	$0x39, %rcx
+               	cmpl	$0x3, %ecx
                	je	<addr>
                	movl	$0x6, %eax
                	jmp	<addr>
-               	andl	$-0x80, %ecx
-               	orl	$0x3, %ecx
-               	movq	%rcx, %rax
-               	shlq	$0x39, %rax
-               	sarq	$0x39, %rax
-               	xorps	%xmm0, %xmm0
-               	cvtsi2sd	%rax, %xmm0
-               	vmulsd	<rip>, %xmm0, %xmm0
-               	cvttsd2si	%xmm0, %rax
-               	andl	$0x7f, %eax
-               	andl	$-0x80, %ecx
-               	orl	%eax, %ecx
-               	movl	%ecx, <rip> # <addr>
+               	andl	$-0x80, %eax
+               	orl	$0x3, %eax
+               	movq	%rax, %rcx
                	shlq	$0x39, %rcx
                	sarq	$0x39, %rcx
-               	cmpl	$0x4, %ecx
+               	xorps	%xmm0, %xmm0
+               	cvtsi2sd	%rcx, %xmm0
+               	vmulsd	<rip>, %xmm0, %xmm0
+               	cvttsd2si	%xmm0, %rcx
+               	andl	$0x7f, %ecx
+               	andl	$-0x80, %eax
+               	orl	%ecx, %eax
+               	movl	%eax, <rip> # <addr>
+               	shlq	$0x39, %rax
+               	sarq	$0x39, %rax
+               	cmpl	$0x4, %eax
                	je	<addr>
                	movl	$0x7, %eax
                	jmp	<addr>

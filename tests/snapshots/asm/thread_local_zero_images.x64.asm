@@ -31,10 +31,9 @@ Disassembly of section .text:
                	movl	(%rax), %ecx
                	incl	%ecx
                	movl	%ecx, (%rax)
-               	movq	%rcx, %rax
-               	movq	%fs:0x0, %rcx
-               	addq	$-0xe8, %rcx
-               	movl	(%rcx), %ecx
+               	movq	%fs:0x0, %rax
+               	addq	$-0xe8, %rax
+               	movl	(%rax), %eax
                	addl	%ecx, %eax
                	retq
 

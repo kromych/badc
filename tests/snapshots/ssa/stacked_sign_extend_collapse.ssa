@@ -86,7 +86,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v56  Store { addr=v55, disp=0, value=v54, kind=I64 pc_rel } -> -
     v57  ImmData(32)                                      -> -
     v58  Load { addr=v55, disp=0, kind=I64 pc_rel }       -> -
-    v59  BinopI { op=ne, lhs=v54, rhs_imm=-294967296 }    -> x0
+    v59  BinopI { op=ne, lhs=v54, rhs_imm=-294967296 }    -> x0 [cmp32]
     terminator Bz { cond=v59, target=b14, fall=b13 }
   block 13  start_pc=0
     v60  Imm(7)                                           -> x0

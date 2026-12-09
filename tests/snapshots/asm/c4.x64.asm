@@ -408,13 +408,13 @@ Disassembly of section .text:
                	jne	<addr>
                	jmp	<addr>
                	nopl	(%rax,%rax)
-               	cmpq	$0x30, %rax
+               	cmpl	$0x30, %eax
                	jl	<addr>
                	movq	<rip>, %rax # <addr>
                	cmpq	$0x39, %rax
                	jle	<addr>
                	movq	<rip>, %rax # <addr>
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	cmpq	$0x61, %rax
                	jl	<addr>
                	cmpq	$0x66, %rax

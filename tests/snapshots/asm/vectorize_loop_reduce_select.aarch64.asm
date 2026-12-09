@@ -16,7 +16,7 @@ Disassembly of section .text:
 <sum_i32>:
                	sxtw	x1, w1
                	mov	x3, #0x0                // =0
-               	cmp	x1, #0x8
+               	cmp	w1, #0x8
                	b.lt	<addr>
                	and	x3, x1, #0xfffffffffffffffc
                	lsl	x5, x3, #2
@@ -44,7 +44,7 @@ Disassembly of section .text:
 <xor_u32>:
                	sxtw	x1, w1
                	mov	x3, #0x0                // =0
-               	cmp	x1, #0x8
+               	cmp	w1, #0x8
                	b.lt	<addr>
                	and	x3, x1, #0xfffffffffffffffc
                	lsl	x5, x3, #2
@@ -76,7 +76,7 @@ Disassembly of section .text:
                	mov	x4, x0
                	sxtw	x2, w2
                	mov	x0, #0x0                // =0
-               	cmp	x2, #0x4
+               	cmp	w2, #0x4
                	b.lt	<addr>
                	and	x0, x2, #0xfffffffffffffffe
                	lsl	x5, x0, #3
@@ -131,7 +131,7 @@ Disassembly of section .text:
 <blend_gt_s32>:
                	sxtw	x5, w5
                	mov	x6, #0x0                // =0
-               	cmp	x5, #0x8
+               	cmp	w5, #0x8
                	b.lt	<addr>
                	and	x6, x5, #0xfffffffffffffffc
                	lsl	x8, x6, #2
@@ -168,7 +168,7 @@ Disassembly of section .text:
 <blend_hi_u32>:
                	sxtw	x5, w5
                	mov	x6, #0x0                // =0
-               	cmp	x5, #0x8
+               	cmp	w5, #0x8
                	b.lt	<addr>
                	and	x6, x5, #0xfffffffffffffffc
                	lsl	x8, x6, #2
@@ -205,7 +205,7 @@ Disassembly of section .text:
 <iv_affine_i32>:
                	sxtw	x4, w1
                	sxtw	x2, w2
-               	cmp	x4, x2
+               	cmp	w4, w2
                	cset	x3, lt
                	sub	x1, x2, x4
                	cmp	x1, #0x8
@@ -251,7 +251,7 @@ Disassembly of section .text:
                	mov	x3, x0
                	sxtw	x1, w1
                	mov	x0, #0x0                // =0
-               	cmp	x1, #0x20
+               	cmp	w1, #0x20
                	b.lt	<addr>
                	and	x0, x1, #0xfffffffffffffff0
                	mov	x2, #0x0                // =0
@@ -287,7 +287,7 @@ Disassembly of section .text:
 <sum_u8_to_i64>:
                	sxtw	x1, w1
                	mov	x3, #0x0                // =0
-               	cmp	x1, #0x20
+               	cmp	w1, #0x20
                	b.lt	<addr>
                	and	x3, x1, #0xfffffffffffffff0
                	mov	x4, #0x0                // =0

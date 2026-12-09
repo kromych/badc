@@ -179,13 +179,12 @@ Disassembly of section .text:
                	and	x0, x0, #0xffffffffffffff80
                	orr	x0, x0, x2
                	str	w0, [x1, #0x8]
-               	mov	w2, w0
-               	sbfx	x0, x0, #0, #7
-               	cmp	w0, #0x3
+               	sbfx	x2, x0, #0, #7
+               	cmp	w2, #0x3
                	b.eq	<addr>
                	mov	x0, #0x6                // =6
                	b	<addr>
-               	and	x0, x2, #0xffffffffffffff80
+               	and	x0, x0, #0xffffffffffffff80
                	orr	x0, x0, #0x3
                	sbfx	x2, x0, #0, #7
                	scvtf	d1, x2

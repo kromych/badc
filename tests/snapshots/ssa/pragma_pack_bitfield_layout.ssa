@@ -142,8 +142,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=18
   block 5  start_pc=0
     v127 LocalAddr(-17)                                   -> -
     v128 LoadLocal { off=-17, kind=I8 }                   -> -
-    v129 Imm(0)                                           -> - [cmp32]
-    v130 Imm(0)                                           -> - [cmp32]
+    v129 Imm(0)                                           -> -
+    v130 Imm(0)                                           -> -
     v131 Imm(0)                                           -> -
     v132 Imm(0)                                           -> -
     v133 Imm(0)                                           -> -
@@ -168,7 +168,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=18
     v148 LocalAddr(-17)                                   -> -
     v149 BinopI { op=add, lhs=v127, rhs_imm=3 }           -> -
     v150 LoadLocal { off=-17, disp=3, kind=I16 }          -> -
-    v151 Imm(0)                                           -> - [cmp32]
+    v151 Imm(0)                                           -> -
     v152 Imm(0)                                           -> -
     v153 Imm(0)                                           -> -
     v154 Imm(0)                                           -> -
@@ -244,7 +244,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=18
     v232 LocalAddr(-14)                                   -> -
     v233 BinopI { op=add, lhs=v220, rhs_imm=9 }           -> -
     v234 LoadLocal { off=-14, disp=9, kind=I8 }           -> -
-    v235 Imm(0)                                           -> - [cmp32]
+    v235 Imm(0)                                           -> -
     v236 Imm(0)                                           -> -
     v237 Imm(0)                                           -> -
     v238 Imm(0)                                           -> -
@@ -648,7 +648,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=18
     v612 LocalAddr(-16)                                   -> -
     v613 BinopI { op=add, lhs=v600, rhs_imm=3 }           -> -
     v614 LoadLocal { off=-16, disp=3, kind=I8 }           -> -
-    v615 Imm(0)                                           -> - [cmp32]
+    v615 Imm(0)                                           -> -
     v616 Imm(0)                                           -> -
     v617 Imm(0)                                           -> -
     v618 Imm(0)                                           -> -
@@ -710,7 +710,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=18
     v682 LocalAddr(-8)                                    -> -
     v683 BinopI { op=add, lhs=v670, rhs_imm=9 }           -> -
     v684 LoadLocal { off=-8, disp=9, kind=I8 }            -> -
-    v685 Imm(0)                                           -> - [cmp32]
+    v685 Imm(0)                                           -> -
     v686 Imm(0)                                           -> -
     v687 Imm(0)                                           -> -
     v688 Imm(0)                                           -> -
@@ -1168,8 +1168,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=18
     v1124 Imm(32765)                                       -> -
     v1125 Imm(-1688849860263936)                           -> -
     v1126 Imm(-3)                                          -> -
-    v1127 Imm(0)                                           -> - [cmp32]
-    v1128 Imm(0)                                           -> - [cmp32]
+    v1127 Imm(0)                                           -> -
+    v1128 Imm(0)                                           -> -
     v1129 Imm(0)                                           -> -
     v1130 Imm(0)                                           -> -
     v1131 Imm(0)                                           -> -

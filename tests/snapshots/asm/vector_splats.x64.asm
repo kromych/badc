@@ -206,8 +206,7 @@ Disassembly of section .text:
                	movups	%xmm0, (%rsp)
                	andq	$0x3, %rsi
                	movl	(%rsp,%rsi,4), %eax
-               	movq	%rdi, %rcx
-               	addl	%ecx, %eax
+               	addl	%edi, %eax
                	addq	$0x18, %rsp
                	retq
 

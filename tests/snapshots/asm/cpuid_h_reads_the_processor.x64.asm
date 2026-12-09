@@ -207,8 +207,7 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	cpuid
                	movl	%ebx, 0x58(%rsp)
-               	movl	%ebx, %eax
-               	cmpl	%esi, %eax
+               	cmpl	%esi, %ebx
                	jne	<addr>
                	cmpl	%edi, %ecx
                	jne	<addr>

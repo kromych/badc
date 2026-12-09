@@ -44,8 +44,7 @@ Disassembly of section .text:
                	retq
                	addl	%esi, %edx
                	movl	%edx, (%rcx)
-               	movq	%rdx, %rcx
-               	cmpl	$0x4, %ecx
+               	cmpl	$0x4, %edx
                	je	<addr>
                	movl	$0x3, %eax
                	retq

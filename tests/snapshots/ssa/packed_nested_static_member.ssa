@@ -54,9 +54,9 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v22  BinopI { op=mul, lhs=v1, rhs_imm=25 }            -> -
     v23  Binop { op=add, lhs=v3, rhs=v5 }                 -> -
     v24  BinopI { op=add, lhs=v6, rhs_imm=1 }             -> -
-    v25  Extend { value=v10, kind=I32 }                   -> x0
+    v25  Extend { value=v10, kind=I32 }                   -> -
     v26  Imm(20)                                          -> -
-    v27  BinopI { op=add, lhs=v25, rhs_imm=20 }           -> x0
+    v27  BinopI { op=add, lhs=v10, rhs_imm=20 }           -> x0
     v28  Extend { value=v27, kind=I32, nsw }              -> -
     v29  Extend { value=v27, kind=I32 }                   -> -
     terminator Return(v27)

@@ -195,7 +195,7 @@ Disassembly of section .text:
                	mov	x1, #0x12c              // =300
                	mov	x2, #0x25               // =37
                	sub	x3, x29, #0x130
-               	cmp	x1, #0x20
+               	cmp	w1, #0x20
                	b.lt	<addr>
                	and	x0, x1, #0xfffffffffffffff0
                	sub	x4, x29, #0x130

@@ -34,12 +34,11 @@ Disassembly of section .text:
                	retq
 
 <bump_y>:
-               	movq	%fs:0x0, %rax
-               	addq	$-0x10, %rax
-               	movl	(%rax), %ecx
-               	addl	$0x2, %ecx
-               	movl	%ecx, (%rax)
-               	movq	%rcx, %rax
+               	movq	%fs:0x0, %rcx
+               	addq	$-0x10, %rcx
+               	movl	(%rcx), %eax
+               	addl	$0x2, %eax
+               	movl	%eax, (%rcx)
                	retq
 
 <main>:

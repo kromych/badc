@@ -28,7 +28,7 @@ Disassembly of section .text:
                	add	x5, x5, <lo12>
                	adrp	x6, <page>
                	add	x6, x6, <lo12>
-               	cmp	x2, #0x8
+               	cmp	w2, #0x8
                	b.lt	<addr>
                	and	x3, x2, #0xfffffffffffffffc
                	lsl	x7, x3, #2

@@ -19,8 +19,7 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	add	x1, x1, #0x5
                	str	w1, [x0, #0x20]
-               	mov	x0, x1
-               	cmp	w0, #0x6
+               	cmp	w1, #0x6
                	mov	x17, #0x1               // =1
                	csel	x0, xzr, x17, eq
                	ret

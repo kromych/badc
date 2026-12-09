@@ -35,7 +35,7 @@ Disassembly of section .text:
                	subq	$0x330, %rsp            # imm = 0x330
                	xorl	%eax, %eax
                	movl	$0x2328, %ecx           # imm = 0x2328
-               	cmpq	$0x40, %rcx
+               	cmpl	$0x40, %ecx
                	jl	<addr>
                	movq	%rcx, %rax
                	andq	$-0x20, %rax

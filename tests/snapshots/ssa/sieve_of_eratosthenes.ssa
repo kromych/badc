@@ -57,9 +57,9 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     terminator Jmp(b8)
   block 8  start_pc=0
     v70  Imm(100000)                                      -> x2
-    v71  Binop { op=lt, lhs=v18, rhs=v70 }                -> x6
+    v71  Binop { op=lt, lhs=v18, rhs=v70 }                -> x6 [cmp32]
     v72  Binop { op=sub, lhs=v70, rhs=v18 }               -> x2
-    v73  BinopI { op=uge, lhs=v72, rhs_imm=64 }           -> x8
+    v73  BinopI { op=uge, lhs=v72, rhs_imm=64 }           -> x8 [cmp32]
     v74  ImmData(16)                                      -> x7
     v75  Binop { op=and, lhs=v71, rhs=v73 }               -> x6
     terminator Bz { cond=v75, target=b19, fall=b9 }

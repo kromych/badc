@@ -28,14 +28,11 @@ Disassembly of section .text:
                	b.ne	<addr>
                	cmp	w4, #0x7
                	b.ne	<addr>
-               	mov	x2, x5
-               	cmp	w2, #0x5
+               	cmp	w5, #0x5
                	b.ne	<addr>
-               	mov	x2, x6
-               	cmp	w2, #0x6
+               	cmp	w6, #0x6
                	b.ne	<addr>
-               	mov	x2, x7
-               	cmp	w2, #0x9
+               	cmp	w7, #0x9
                	b.ne	<addr>
                	ldrh	w2, [x0, #0x6]
                	cbnz	w2, <addr>

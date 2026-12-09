@@ -40,8 +40,7 @@ Disassembly of section .text:
                	incl	%ecx
                	addl	$0x3, %ecx
                	movl	%ecx, (%rax)
-               	movq	%rcx, %rax
-               	cmpl	$0xb, %eax
+               	cmpl	$0xb, %ecx
                	jne	<addr>
                	xorl	%eax, %eax
                	popq	%r11

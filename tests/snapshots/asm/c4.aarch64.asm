@@ -489,9 +489,9 @@ Disassembly of section .text:
                	cmp	w3, #0x58
                	b.ne	<addr>
                	b	<addr>
-               	cmp	x3, #0x30
+               	cmp	w3, #0x30
                	b.lt	<addr>
-               	cmp	x3, #0x39
+               	cmp	w3, #0x39
                	b.le	<addr>
                	ldr	x3, [x2, #0x58]
                	cmp	x3, #0x61

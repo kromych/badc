@@ -86,7 +86,7 @@ Disassembly of section .text:
                	pushq	%rbx
                	xorl	%edx, %edx
                	movl	$0x27, %eax
-               	cmpq	$0x20, %rax
+               	cmpl	$0x20, %eax
                	jl	<addr>
                	andq	$-0x10, %rax
                	leaq	0x10(%rsp), %rsi

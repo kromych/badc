@@ -15,7 +15,7 @@ fn ent_pc=0 n_params=1 variadic=false locals=1
     v9   Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
-    v167 BinopI { op=ge, lhs=v1, rhs_imm=16 }             -> x1
+    v167 BinopI { op=ge, lhs=v1, rhs_imm=16 }             -> x1 [cmp32]
     terminator Bz { cond=v167, target=b29, fall=b2 }
   block 2  start_pc=0
     v168 BinopI { op=and, lhs=v1, rhs_imm=-8 }            -> x0

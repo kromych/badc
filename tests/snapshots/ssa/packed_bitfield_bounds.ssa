@@ -1564,8 +1564,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v1461 Load { addr=v1945, disp=-1, kind=U8 }            -> -
     v1462 Imm(85)                                          -> -
     v1463 Imm(85)                                          -> -
-    v1464 Imm(0)                                           -> - [cmp32]
-    v1465 Imm(0)                                           -> - [cmp32]
+    v1464 Imm(0)                                           -> -
+    v1465 Imm(0)                                           -> -
     v1466 Imm(0)                                           -> -
     v1467 Imm(0)                                           -> -
     v1468 Imm(0)                                           -> -
@@ -1581,11 +1581,11 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v1476 Load { addr=v1945, disp=-1, kind=U8 }            -> -
     v1477 Imm(0)                                           -> -
     v1478 Imm(0)                                           -> -
-    v1479 Imm(1)                                           -> - [cmp32]
-    v1480 Imm(1)                                           -> - [cmp32]
+    v1479 Imm(1)                                           -> -
+    v1480 Imm(1)                                           -> -
     v1481 Imm(0)                                           -> -
     v1482 Imm(0)                                           -> -
-    v1483 Imm(0)                                           -> - [cmp32]
+    v1483 Imm(0)                                           -> -
     v1484 Imm(0)                                           -> -
     v1485 Imm(0)                                           -> -
     v1486 Imm(0)                                           -> -

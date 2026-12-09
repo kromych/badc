@@ -58,8 +58,7 @@ Disassembly of section .text:
                	ldrsw	x1, [x0, #0x20]
                	add	x1, x1, #0x1
                	str	w1, [x0, #0x20]
-               	mov	x0, x1
-               	cmp	w0, #0x1
+               	cmp	w1, #0x1
                	b.eq	<addr>
                	mov	x0, #0x34               // =52
                	ret

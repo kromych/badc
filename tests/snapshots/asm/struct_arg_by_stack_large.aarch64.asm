@@ -148,7 +148,7 @@ Disassembly of section .text:
                	mov	x2, #0x7                // =7
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
-               	cmp	x1, #0x20
+               	cmp	w1, #0x20
                	b.lo	<addr>
                	and	x0, x1, #0xfffffffffffffff0
                	adrp	x4, <page>
@@ -212,7 +212,7 @@ Disassembly of section .text:
                	mov	x2, #0x7                // =7
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
-               	cmp	x1, #0x20
+               	cmp	w1, #0x20
                	b.lo	<addr>
                	and	x0, x1, #0xfffffffffffffff0
                	adrp	x4, <page>
@@ -276,7 +276,7 @@ Disassembly of section .text:
                	mov	x3, #0x7                // =7
                	adrp	x4, <page>
                	add	x4, x4, <lo12>
-               	cmp	x2, #0x20
+               	cmp	w2, #0x20
                	b.lo	<addr>
                	and	x0, x2, #0xfffffffffffffff0
                	adrp	x5, <page>

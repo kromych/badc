@@ -141,7 +141,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=3
     v118 Imm(12)                                          -> -
     v119 BinopI { op=add, lhs=v87, rhs_imm=92 }           -> -
     v120 Load { addr=v87, disp=92, kind=I32 pc_rel }      -> -
-    v121 Imm(0)                                           -> - [cmp32]
+    v121 Imm(0)                                           -> -
     v122 Imm(0)                                           -> -
     v123 Imm(0)                                           -> -
     v124 Imm(0)                                           -> -

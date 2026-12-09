@@ -688,8 +688,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=1
     v497 BinopI { op=and, lhs=v6, rhs_imm=4294967295 }    -> -
     v498 BinopI { op=and, lhs=v6, rhs_imm=4294967295 }    -> -
     v499 BinopI { op=and, lhs=v6, rhs_imm=4294967295 }    -> -
-    v500 Imm(0)                                           -> - [cmp32]
-    v501 Imm(0)                                           -> - [cmp32]
+    v500 Imm(0)                                           -> -
+    v501 Imm(0)                                           -> -
     v502 Imm(0)                                           -> -
     v503 Imm(0)                                           -> -
     v504 Imm(0)                                           -> -
@@ -1184,8 +1184,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=1
     v766 Imm(0)                                           -> -
     v767 BinopI { op=and, lhs=v12, rhs_imm=4294967295 }   -> -
     v768 BinopI { op=and, lhs=v12, rhs_imm=4294967295 }   -> -
-    v769 Imm(0)                                           -> - [cmp32]
-    v770 Imm(0)                                           -> - [cmp32]
+    v769 Imm(0)                                           -> -
+    v770 Imm(0)                                           -> -
     v771 Imm(0)                                           -> -
     v772 Imm(0)                                           -> -
     v773 Imm(0)                                           -> -
@@ -1321,8 +1321,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=1
     v887 Imm(0)                                           -> -
     v888 Imm(0)                                           -> -
     v889 Imm(0)                                           -> -
-    v890 Imm(0)                                           -> - [cmp32]
-    v891 Imm(0)                                           -> - [cmp32]
+    v890 Imm(0)                                           -> -
+    v891 Imm(0)                                           -> -
     v892 Imm(0)                                           -> -
     v893 Imm(0)                                           -> -
     v894 Imm(0)                                           -> -
@@ -1331,8 +1331,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=1
     terminator Jmp(b87)
   block 87  start_pc=0
     v897 Imm(0)                                           -> -
-    v898 Imm(0)                                           -> - [cmp32]
-    v899 Imm(0)                                           -> - [cmp32]
+    v898 Imm(0)                                           -> -
+    v899 Imm(0)                                           -> -
     v900 Imm(0)                                           -> -
     v901 Imm(0)                                           -> -
     v902 Imm(0)                                           -> -

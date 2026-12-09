@@ -68,7 +68,6 @@ Disassembly of section .text:
                	ror	w1, w1, #0x10
                	str	w1, [x0, #0xc]
                	ldr	w2, [x0, #0x8]
-               	mov	w1, w1
                	add	x1, x2, x1
                	str	w1, [x0, #0x8]
                	mov	w1, w1

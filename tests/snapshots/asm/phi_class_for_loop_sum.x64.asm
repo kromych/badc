@@ -28,7 +28,7 @@ Disassembly of section .text:
 <test>:
                	movslq	%edi, %rdi
                	xorl	%eax, %eax
-               	cmpq	$0x8, %rdi
+               	cmpl	$0x8, %edi
                	jl	<addr>
                	movq	%rdi, %rcx
                	andq	$-0x4, %rcx

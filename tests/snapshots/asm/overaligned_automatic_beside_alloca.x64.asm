@@ -26,9 +26,9 @@ Disassembly of section .text:
                	int3
 
 <touch>:
+               	movsbq	%sil, %rax
                	movb	%sil, (%rdi)
-               	movl	<rip>, %eax # <addr>
-               	movsbq	%sil, %rcx
+               	movl	<rip>, %ecx # <addr>
                	addl	%ecx, %eax
                	movl	%eax, <rip> # <addr>
                	retq

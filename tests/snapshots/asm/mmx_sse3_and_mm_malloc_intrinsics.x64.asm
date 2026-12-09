@@ -334,7 +334,7 @@ Disassembly of section .text:
                	jne	<addr>
                	xorl	%eax, %eax
                	movl	$0x64, %ecx
-               	cmpq	$0x40, %rcx
+               	cmpl	$0x40, %ecx
                	jl	<addr>
                	movq	%rcx, %rax
                	andq	$-0x20, %rax
@@ -473,7 +473,7 @@ Disassembly of section .text:
                	addq	$0x20, %rcx
                	cmpq	%rax, %rcx
                	jne	<addr>
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	cmpl	$0x64, %eax
                	jge	<addr>
                	movb	%al, (%rdx,%rax)

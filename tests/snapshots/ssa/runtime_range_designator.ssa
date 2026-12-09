@@ -202,7 +202,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=9
     v183 Imm(0)                                           -> -
     v184 ImmData(16)                                      -> -
     v185 Imm(2)                                           -> -
-    v186 Imm(0)                                           -> - [cmp32]
+    v186 Imm(0)                                           -> -
     terminator Jmp(b5)
   block 5  start_pc=0
     v440 Imm(0)                                           -> -
@@ -390,8 +390,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=9
     v277 Imm(0)                                           -> -
     v278 Imm(12)                                          -> -
     v279 ImmData(16)                                      -> -
-    v280 Extend { value=v254, kind=I32 }                  -> x0
-    v281 BinopI { op=add, lhs=v280, rhs_imm=1 }           -> x0
+    v280 Extend { value=v254, kind=I32 }                  -> -
+    v281 BinopI { op=add, lhs=v254, rhs_imm=1 }           -> x0
     v282 Imm(0)                                           -> -
     v283 Imm(12)                                          -> -
     v284 Imm(12)                                          -> -
@@ -408,8 +408,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=9
     v295 Imm(0)                                           -> -
     v296 Imm(12)                                          -> -
     v297 ImmData(16)                                      -> -
-    v298 Extend { value=v281, kind=I32 }                  -> x0
-    v299 BinopI { op=add, lhs=v298, rhs_imm=1 }           -> x0
+    v298 Extend { value=v281, kind=I32 }                  -> -
+    v299 BinopI { op=add, lhs=v281, rhs_imm=1 }           -> x0
     v300 Store { addr=v252, disp=0, value=v299, kind=I32 pc_rel } -> -
     v301 Imm(12)                                          -> -
     v302 Imm(12)                                          -> -

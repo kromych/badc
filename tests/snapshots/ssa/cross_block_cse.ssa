@@ -451,8 +451,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=6
     v373 Imm(135)                                         -> -
     v374 Imm(0)                                           -> -
     v375 ImmData(64)                                      -> -
-    v376 Extend { value=v360, kind=I32 }                  -> x0
-    v377 BinopI { op=ne, lhs=v376, rhs_imm=1 }            -> x0 [cmp32]
+    v376 Extend { value=v360, kind=I32 }                  -> -
+    v377 BinopI { op=ne, lhs=v360, rhs_imm=1 }            -> x0 [cmp32]
     terminator Bz { cond=v377, target=b14, fall=b13 }
   block 13  start_pc=0
     v390 Imm(8)                                           -> x0

@@ -8766,7 +8766,7 @@ fn ent_pc=504 n_params=0 variadic=false locals=4
     v727 Imm(0)                                           -> -
     v728 BinopI { op=and, lhs=v26, rhs_imm=4294967295 }   -> -
     v729 Extend { value=v26, kind=I32 }                   -> -
-    v730 Imm(0)                                           -> - [cmp32]
+    v730 Imm(0)                                           -> -
     v731 Imm(1)                                           -> -
     v732 Imm(0)                                           -> -
     terminator Jmp(b49)
@@ -8781,8 +8781,8 @@ fn ent_pc=504 n_params=0 variadic=false locals=4
     v740 Imm(4)                                           -> -
     v741 BinopI { op=and, lhs=v84, rhs_imm=4294967295 }   -> -
     v742 Extend { value=v84, kind=I32 }                   -> -
-    v743 Imm(0)                                           -> - [cmp32]
-    v744 Imm(0)                                           -> - [cmp32]
+    v743 Imm(0)                                           -> -
+    v744 Imm(0)                                           -> -
     v745 Imm(0)                                           -> -
     v746 Imm(0)                                           -> -
     v747 Imm(0)                                           -> -
@@ -8800,8 +8800,8 @@ fn ent_pc=504 n_params=0 variadic=false locals=4
     v757 Imm(8)                                           -> -
     v758 BinopI { op=and, lhs=v142, rhs_imm=4294967295 }  -> -
     v759 Extend { value=v142, kind=I32 }                  -> -
-    v760 Imm(0)                                           -> - [cmp32]
-    v761 Imm(0)                                           -> - [cmp32]
+    v760 Imm(0)                                           -> -
+    v761 Imm(0)                                           -> -
     v762 Imm(0)                                           -> -
     v763 Imm(0)                                           -> -
     v764 Imm(0)                                           -> -
@@ -8818,7 +8818,7 @@ fn ent_pc=504 n_params=0 variadic=false locals=4
     v773 Imm(12)                                          -> -
     v774 BinopI { op=and, lhs=v200, rhs_imm=4294967295 }  -> -
     v775 Extend { value=v200, kind=I32 }                  -> -
-    v776 Imm(0)                                           -> - [cmp32]
+    v776 Imm(0)                                           -> -
     v777 Imm(0)                                           -> -
     v778 Imm(0)                                           -> -
     v779 Imm(0)                                           -> -

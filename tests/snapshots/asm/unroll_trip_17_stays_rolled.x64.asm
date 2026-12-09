@@ -29,7 +29,7 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	movl	$0x11, %eax
                	leaq	<rip>, %rsi # <addr>
-               	cmpq	$0x8, %rax
+               	cmpl	$0x8, %eax
                	jl	<addr>
                	andq	$-0x4, %rax
                	movq	%rax, %rdi
@@ -56,7 +56,7 @@ Disassembly of section .text:
                	vmovups	%ymm0, (%r9)
                	vpaddq	%ymm1, %ymm0, %ymm0
                	addq	$0x20, %rdx
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpq	%rdi, %rdx
                	jne	<addr>
                	cmpl	$0x11, %eax
@@ -69,7 +69,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movl	$0x11, %edx
                	leaq	<rip>, %rsi # <addr>
-               	cmpq	$0x8, %rdx
+               	cmpl	$0x8, %edx
                	jl	<addr>
                	movq	%rdx, %rax
                	andq	$-0x4, %rax
@@ -82,7 +82,7 @@ Disassembly of section .text:
                	vmovups	(%r8), %ymm1
                	vpaddq	%ymm1, %ymm0, %ymm0
                	addq	$0x20, %rcx
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpq	%rdx, %rcx
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1

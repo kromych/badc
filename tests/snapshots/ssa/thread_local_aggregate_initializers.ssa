@@ -17,11 +17,11 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v3   Load { addr=v1, disp=0, kind=I32 }               -> x1
     v4   BinopI { op=add, lhs=v3, rhs_imm=1 }             -> x1
     v5   Store { addr=v1, disp=0, value=v4, kind=I32 }    -> -
-    v6   Extend { value=v4, kind=I32 }                    -> x1
+    v6   Extend { value=v4, kind=I32 }                    -> -
     v7   Imm(4)                                           -> -
     v8   BinopI { op=add, lhs=v1, rhs_imm=4 }             -> -
     v9   Load { addr=v1, disp=4, kind=I32 }               -> x0
-    v10  Binop { op=add, lhs=v6, rhs=v9 }                 -> x0
+    v10  Binop { op=add, lhs=v4, rhs=v9 }                 -> x0
     v11  Extend { value=v10, kind=I32, nsw }              -> -
     v12  TlsAddr(128)                                     -> x1
     v13  Imm(8)                                           -> -

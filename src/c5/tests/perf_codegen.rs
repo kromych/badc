@@ -1008,6 +1008,30 @@ fn unsigned_chain_masks_once_per_iteration() {
     m.finish();
 }
 
+/// The 32-bit value a store forwards to a later read of its location is
+/// not masked where every reader sees only the low word: the extension
+/// standing for the read is removed after store forwarding runs.
+#[test]
+fn forwarded_word_read_at_32_bits_is_not_masked() {
+    const SRC: &str = "unsigned twice(unsigned *s, unsigned x) { s[0] = x * 3; return s[0] + 1; }\n\
+        void accumulate(unsigned *s, unsigned x) { s[0] = x ^ s[1]; s[2] += s[0]; }\n";
+    // x86-64 `mov r32, r32`; AArch64 `mov wd, wm` (`orr wd, wzr, wm`).
+    let x64_mask = |i: &X64Insn| matches!(i.op, 0x89 | 0x8B) && !i.rex_w() && i.reg_form();
+    let a64_mask = |w: u32| w & 0xFFE0_FFE0 == 0x2A00_03E0;
+    let mut m = Misses::default();
+    for name in ["twice", "accumulate"] {
+        let insns = x64(SRC, name);
+        m.expect(!insns.iter().any(x64_mask), || {
+            format!("x86-64 {name}: {insns:x?}")
+        });
+        let ws = a64(SRC, name);
+        m.expect(!ws.iter().any(|&w| a64_mask(w)), || {
+            format!("aarch64 {name}: {ws:08x?}")
+        });
+    }
+    m.finish();
+}
+
 /// A parameter's home is written at the object's width, as the body's
 /// stores of it are, so an assigned one leaves its slot whatever its type:
 /// unsigned, `_Bool`, an enumeration, and `long` where it is 32 bits wide.

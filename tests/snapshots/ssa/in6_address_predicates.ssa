@@ -1559,7 +1559,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v1166 BinopI { op=and, lhs=v79, rhs_imm=4294967295 }   -> -
     v1167 Imm(0)                                           -> -
     v1168 BinopI { op=and, lhs=v79, rhs_imm=4294967295 }   -> -
-    v1169 Imm(1)                                           -> - [cmp32]
+    v1169 Imm(1)                                           -> -
     v1170 Imm(0)                                           -> -
     terminator Jmp(b66)
   block 66  start_pc=0
@@ -1570,8 +1570,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v1175 Imm(0)                                           -> -
     v1176 Imm(0)                                           -> -
     v1177 BinopI { op=and, lhs=v66, rhs_imm=4294967295 }   -> -
-    v1178 Imm(1)                                           -> - [cmp32]
-    v1179 Imm(1)                                           -> - [cmp32]
+    v1178 Imm(1)                                           -> -
+    v1179 Imm(1)                                           -> -
     v1180 Imm(0)                                           -> -
     v1181 Imm(0)                                           -> -
     v1182 Imm(0)                                           -> -
@@ -1586,8 +1586,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v1189 Imm(0)                                           -> -
     v1190 Imm(0)                                           -> -
     v1191 BinopI { op=and, lhs=v80, rhs_imm=4294967295 }   -> -
-    v1192 Imm(1)                                           -> - [cmp32]
-    v1193 Imm(1)                                           -> - [cmp32]
+    v1192 Imm(1)                                           -> -
+    v1193 Imm(1)                                           -> -
     v1194 Imm(0)                                           -> -
     v1195 Imm(0)                                           -> -
     v1196 Imm(0)                                           -> -
@@ -1602,12 +1602,12 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v1203 Imm(0)                                           -> -
     v1204 Imm(0)                                           -> -
     v1205 BinopI { op=and, lhs=v72, rhs_imm=4294967295 }   -> -
-    v1206 Imm(1)                                           -> - [cmp32]
-    v1207 Imm(1)                                           -> - [cmp32]
+    v1206 Imm(1)                                           -> -
+    v1207 Imm(1)                                           -> -
     v1208 Imm(0)                                           -> -
     v1209 Imm(0)                                           -> -
     v1210 Imm(0)                                           -> -
-    v1211 Imm(0)                                           -> - [cmp32]
+    v1211 Imm(0)                                           -> -
     v1212 Imm(0)                                           -> -
     terminator Jmp(b69)
   block 69  start_pc=0

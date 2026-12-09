@@ -126,8 +126,7 @@ Disassembly of section .text:
                	and	x0, x0, #0xff
                	cmp	w0, #0x6
                	b.ne	<addr>
-               	mov	x0, x1
-               	cmp	w0, #0x4d
+               	cmp	w1, #0x4d
                	b.eq	<addr>
                	mov	x0, #0xb                // =11
                	add	sp, sp, #0x20
@@ -142,8 +141,7 @@ Disassembly of section .text:
                	sxth	x0, w0
                	cmp	w0, #0x4
                	b.ne	<addr>
-               	mov	x0, x1
-               	cmp	w0, #0xb
+               	cmp	w1, #0xb
                	b.eq	<addr>
                	mov	x0, #0xc                // =12
                	add	sp, sp, #0x20

@@ -57,7 +57,7 @@ Disassembly of section .text:
                	bl	<addr>
                	mov	x1, #0x0                // =0
                	mov	x0, #0x40               // =64
-               	cmp	x0, #0x20
+               	cmp	w0, #0x20
                	b.lo	<addr>
                	add	x0, x20, x22
                	cmp	x0, x21

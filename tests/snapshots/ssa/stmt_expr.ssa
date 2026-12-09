@@ -8,9 +8,9 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v2   Load { addr=v1, disp=0, kind=I32 pc_rel }        -> x0
     v3   BinopI { op=add, lhs=v2, rhs_imm=1 }             -> x0
     v4   Store { addr=v1, disp=0, value=v3, kind=I32 pc_rel } -> -
-    v5   Extend { value=v3, kind=I32 }                    -> x0
-    v6   Extend { value=v5, kind=I32 }                    -> -
-    terminator Return(v5)
+    v5   Extend { value=v3, kind=I32 }                    -> -
+    v6   Extend { value=v3, kind=I32 }                    -> -
+    terminator Return(v3)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=main
 fn ent_pc=1 n_params=0 variadic=false locals=0
@@ -120,13 +120,13 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v101 Imm(8)                                           -> -
     v102 Imm(0)                                           -> -
     v103 Imm(0)                                           -> -
-    v104 Imm(0)                                           -> - [cmp32]
+    v104 Imm(0)                                           -> -
     v105 Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
     v107 ImmData(16)                                      -> -
     v108 Load { addr=v72, disp=0, kind=I32 pc_rel }       -> -
-    v109 Imm(0)                                           -> - [cmp32]
+    v109 Imm(0)                                           -> -
     v110 Imm(0)                                           -> -
     v111 Imm(0)                                           -> -
     v112 Imm(0)                                           -> -
@@ -160,14 +160,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v139 Imm(200)                                         -> -
     v140 Imm(0)                                           -> -
     v141 Imm(0)                                           -> -
-    v142 Imm(0)                                           -> - [cmp32]
+    v142 Imm(0)                                           -> -
     v143 Imm(1)                                           -> -
     v144 Imm(0)                                           -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v145 Imm(0)                                           -> -
-    v146 Imm(0)                                           -> - [cmp32]
-    v147 Imm(0)                                           -> - [cmp32]
+    v146 Imm(0)                                           -> -
+    v147 Imm(0)                                           -> -
     v148 Imm(0)                                           -> -
     v149 Imm(0)                                           -> -
     v150 Imm(0)                                           -> -
@@ -215,13 +215,13 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v186 Imm(5)                                           -> -
     v187 Imm(0)                                           -> -
     v188 Imm(0)                                           -> -
-    v189 Imm(0)                                           -> - [cmp32]
+    v189 Imm(0)                                           -> -
     v190 Imm(0)                                           -> -
     terminator Jmp(b7)
   block 7  start_pc=0
     v191 ImmData(16)                                      -> -
     v192 Load { addr=v152, disp=0, kind=I32 pc_rel }      -> -
-    v193 Imm(0)                                           -> - [cmp32]
+    v193 Imm(0)                                           -> -
     v194 Imm(0)                                           -> -
     v195 Imm(0)                                           -> -
     v196 Imm(0)                                           -> -
@@ -241,12 +241,12 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v209 Load { addr=v208, disp=0, kind=I32 pc_rel }      -> x1
     v210 BinopI { op=add, lhs=v209, rhs_imm=1 }           -> x1
     v211 Store { addr=v208, disp=0, value=v210, kind=I32 pc_rel } -> -
-    v212 Extend { value=v210, kind=I32 }                  -> x1
-    v213 Extend { value=v212, kind=I32 }                  -> -
-    v214 Extend { value=v212, kind=I32 }                  -> -
+    v212 Extend { value=v210, kind=I32 }                  -> -
+    v213 Extend { value=v210, kind=I32 }                  -> -
+    v214 Extend { value=v210, kind=I32 }                  -> -
     v215 ImmData(16)                                      -> -
     v216 Load { addr=v208, disp=0, kind=I32 pc_rel }      -> -
-    v217 BinopI { op=ne, lhs=v212, rhs_imm=2 }            -> x1 [cmp32]
+    v217 BinopI { op=ne, lhs=v210, rhs_imm=2 }            -> x1 [cmp32]
     terminator Bz { cond=v217, target=b10, fall=b9 }
   block 9  start_pc=0
     v218 Imm(6)                                           -> x0

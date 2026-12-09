@@ -116,22 +116,22 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v170, target=b9, fall=b3 }
   block 3  start_pc=0
     v175 BinopI { op=add, lhs=v1, rhs_imm=36 }            -> -
-    v176 Extend { value=v9, kind=I32 }                    -> x1
-    v177 BinopI { op=eq, lhs=v176, rhs_imm=5 }            -> x1 [cmp32]
+    v176 Extend { value=v9, kind=I32 }                    -> -
+    v177 BinopI { op=eq, lhs=v9, rhs_imm=5 }              -> x1 [cmp32]
     v178 Imm(0)                                           -> -
     v179 Imm(0)                                           -> -
     terminator Bz { cond=v177, target=b9, fall=b4 }
   block 4  start_pc=0
     v180 BinopI { op=add, lhs=v1, rhs_imm=44 }            -> -
-    v181 Extend { value=v11, kind=I32 }                   -> x1
-    v182 BinopI { op=eq, lhs=v181, rhs_imm=6 }            -> x1 [cmp32]
+    v181 Extend { value=v11, kind=I32 }                   -> -
+    v182 BinopI { op=eq, lhs=v11, rhs_imm=6 }             -> x1 [cmp32]
     v183 Imm(0)                                           -> -
     v184 Imm(0)                                           -> -
     terminator Bz { cond=v182, target=b9, fall=b5 }
   block 5  start_pc=0
     v185 BinopI { op=add, lhs=v1, rhs_imm=152 }           -> -
-    v186 Extend { value=v13, kind=I32 }                   -> x1
-    v187 BinopI { op=eq, lhs=v186, rhs_imm=9 }            -> x1 [cmp32]
+    v186 Extend { value=v13, kind=I32 }                   -> -
+    v187 BinopI { op=eq, lhs=v13, rhs_imm=9 }             -> x1 [cmp32]
     v188 Imm(0)                                           -> -
     v189 Imm(0)                                           -> -
     terminator Bz { cond=v187, target=b9, fall=b6 }

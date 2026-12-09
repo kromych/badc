@@ -48,11 +48,11 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	movl	$0x2, %eax
                	movl	$0x186a0, %edx          # imm = 0x186A0
-               	cmpq	%rdx, %rax
+               	cmpl	%edx, %eax
                	setl	%sil
                	movzbq	%sil, %rsi
                	subq	%rax, %rdx
-               	cmpq	$0x40, %rdx
+               	cmpl	$0x40, %edx
                	setae	%r8b
                	movzbq	%r8b, %r8
                	leaq	<rip>, %rdi # <addr>

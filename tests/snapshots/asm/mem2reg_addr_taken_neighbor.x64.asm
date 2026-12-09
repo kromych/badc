@@ -27,8 +27,7 @@ Disassembly of section .text:
 
 <g>:
                	shll	%edi
-               	movq	%rdi, %rax
-               	addl	%edi, %eax
+               	leal	(%rdi,%rdi), %eax
                	addl	%edi, %eax
                	retq
 

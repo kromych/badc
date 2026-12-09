@@ -16,7 +16,7 @@ Disassembly of section .text:
 <add_f32_restrict>:
                	sxtw	x3, w3
                	mov	x4, #0x0                // =0
-               	cmp	x3, #0x8
+               	cmp	w3, #0x8
                	b.lt	<addr>
                	and	x4, x3, #0xfffffffffffffffc
                	lsl	x6, x4, #2
@@ -45,7 +45,7 @@ Disassembly of section .text:
 <scale_bias_f64_may_alias>:
                	sxtw	x2, w2
                	mov	x3, #0x0                // =0
-               	cmp	x2, #0x4
+               	cmp	w2, #0x4
                	b.lt	<addr>
                	and	x4, x2, #0xfffffffffffffffe
                	lsl	x5, x4, #3
@@ -82,7 +82,7 @@ Disassembly of section .text:
 <sdiv_pow2_i32>:
                	sxtw	x3, w3
                	mov	x4, #0x0                // =0
-               	cmp	x3, #0x8
+               	cmp	w3, #0x8
                	b.lt	<addr>
                	and	x4, x3, #0xfffffffffffffffc
                	lsl	x7, x4, #2
@@ -127,7 +127,7 @@ Disassembly of section .text:
 <header_iv_extend>:
                	sxtw	x2, w2
                	mov	x3, #0x0                // =0
-               	cmp	x2, #0x8
+               	cmp	w2, #0x8
                	b.lt	<addr>
                	and	x3, x2, #0xfffffffffffffffc
                	lsl	x5, x3, #2
@@ -560,7 +560,7 @@ Disassembly of section .text:
                	mov	x2, #0x0                // =0
                	mov	x0, #0x19               // =25
                	mov	x4, #0xa                // =10
-               	cmp	x0, #0x8
+               	cmp	w0, #0x8
                	b.lt	<addr>
                	and	x0, x0, #0xfffffffffffffffc
                	lsl	x3, x0, #2

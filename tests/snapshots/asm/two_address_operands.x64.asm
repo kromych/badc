@@ -64,7 +64,7 @@ Disassembly of section .text:
 <ones>:
                	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	cmpq	$0x8, %rsi
+               	cmpl	$0x8, %esi
                	jl	<addr>
                	movq	%rsi, %rdx
                	andq	$-0x4, %rdx
@@ -111,7 +111,7 @@ Disassembly of section .text:
                	addq	%rdx, %rcx
                	incq	%rax
                	vzeroupper
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax

@@ -84,7 +84,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v74  Extend { value=v37, kind=I32, nsw }              -> -
     v75  Extend { value=v37, kind=I32 }                   -> -
     v76  Extend { value=v37, kind=I32 }                   -> -
-    v77  Imm(0)                                           -> - [cmp32]
+    v77  Imm(0)                                           -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v79  Imm(0)                                           -> x0

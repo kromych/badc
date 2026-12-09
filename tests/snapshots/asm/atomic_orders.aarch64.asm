@@ -296,10 +296,9 @@ Disassembly of section .text:
                	movk	x17, #0xfffe, lsl #16
                	cmp	w0, w17
                	b.ne	<addr>
-               	mov	x0, x1
                	mov	x17, #-0x1170           // =-4464
                	movk	x17, #0xfffe, lsl #16
-               	cmp	w0, w17
+               	cmp	w1, w17
                	b.ne	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

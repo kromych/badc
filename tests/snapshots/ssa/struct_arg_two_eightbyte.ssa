@@ -94,7 +94,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v76  Load { addr=v41, disp=0, kind=U32 pc_rel }       -> -
     v77  Imm(0)                                           -> -
     v78  Imm(0)                                           -> -
-    v79  Imm(0)                                           -> - [cmp32]
+    v79  Imm(0)                                           -> -
     v80  Imm(0)                                           -> -
     v81  Imm(0)                                           -> -
     v82  Imm(0)                                           -> -
@@ -158,7 +158,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v134 Load { addr=v106, disp=0, kind=U32 pc_rel }      -> -
     v135 Imm(0)                                           -> -
     v136 Imm(0)                                           -> -
-    v137 Imm(0)                                           -> - [cmp32]
+    v137 Imm(0)                                           -> -
     v138 Imm(0)                                           -> -
     v139 Imm(0)                                           -> -
     v140 Imm(0)                                           -> -

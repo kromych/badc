@@ -32,7 +32,7 @@ Disassembly of section .text:
                	mov	sp, x3
                	mov	x1, #0x0                // =0
                	mov	x4, #0xa                // =10
-               	cmp	x0, #0x8
+               	cmp	w0, #0x8
                	b.lt	<addr>
                	and	x1, x0, #0xfffffffffffffffc
                	lsl	x5, x1, #2

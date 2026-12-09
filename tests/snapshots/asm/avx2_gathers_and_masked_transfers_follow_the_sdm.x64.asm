@@ -8628,11 +8628,11 @@ Disassembly of section .text:
                	vmovups	(%rdx), %ymm14
                	vmovups	%ymm14, (%rsi)
                	movq	-0x40(%rbp), %rax
+               	movswq	%ax, %rcx
                	movw	%ax, -0x6(%rbp)
                	vmovups	0x20(%rsp), %ymm0
-               	movswq	%ax, %rax
                	vextracti128	$0x1, %ymm0, %xmm1
-               	vpinsrw	$0x5, %eax, %xmm1, %xmm1
+               	vpinsrw	$0x5, %ecx, %xmm1, %xmm1
                	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
                	vmovups	%ymm0, (%rsp)
                	leaq	(%rsp), %rdi

@@ -482,9 +482,9 @@ Disassembly of section .text:
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%r8, %rsp
+               	movsbq	%cl, %r9
                	movb	%cl, (%r8)
-               	movsbq	%cl, %r8
-               	movl	%r8d, <rip> # <addr>
+               	movl	%r9d, <rip> # <addr>
                	nopl	(%rax,%rax)
                	testb	$0x1, %cl
                	je	<addr>
@@ -508,9 +508,9 @@ Disassembly of section .text:
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%r8, %rsp
+               	movsbq	%cl, %r9
                	movb	%cl, 0x7ff(%r8)
-               	movsbq	%cl, %r8
-               	movl	%r8d, <rip> # <addr>
+               	movl	%r9d, <rip> # <addr>
                	incl	%eax
                	movq	%rdi, %rsp
                	incl	%ecx
@@ -537,9 +537,9 @@ Disassembly of section .text:
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%r8, %rsp
+               	movsbq	%cl, %r9
                	movb	%cl, (%r8)
-               	movsbq	%cl, %r8
-               	movl	%r8d, <rip> # <addr>
+               	movl	%r9d, <rip> # <addr>
                	nopl	(%rax,%rax)
                	testb	$0x1, %cl
                	je	<addr>

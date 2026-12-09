@@ -579,8 +579,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
     v24  BinopI { op=eq, lhs=v20, rhs_imm=0 }             -> - [cmp32]
     v25  Imm(0)                                           -> -
     v26  Imm(0)                                           -> -
-    v27  Extend { value=v17, kind=I32 }                   -> x1
-    v28  BinopI { op=eq, lhs=v27, rhs_imm=1 }             -> x1 [cmp32]
+    v27  Extend { value=v17, kind=I32 }                   -> -
+    v28  BinopI { op=eq, lhs=v17, rhs_imm=1 }             -> x1 [cmp32]
     v29  BinopI { op=eq, lhs=v20, rhs_imm=0 }             -> - [cmp32]
     v30  Select { cond=v20, a=v1, b=v28, kind=I64 }       -> x2 [cmp32]
     terminator Jmp(b1)
@@ -603,8 +603,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 3  start_pc=0
     v236 ImmData(216)                                     -> -
     v237 ImmData(212)                                     -> -
-    v238 Extend { value=v41, kind=I32 }                   -> x1
-    v239 Store { addr=v232, disp=0, value=v238, kind=I32 pc_rel } -> -
+    v238 Extend { value=v41, kind=I32 }                   -> -
+    v239 Store { addr=v232, disp=0, value=v41, kind=I32 pc_rel } -> -
     terminator Jmp(b4)
   block 4  start_pc=0
     v44  ImmData(224)                                     -> -
@@ -669,8 +669,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 8  start_pc=0
     v244 ImmData(216)                                     -> -
     v245 ImmData(212)                                     -> -
-    v246 Extend { value=v89, kind=I32 }                   -> x0
-    v247 Store { addr=v240, disp=0, value=v246, kind=I32 pc_rel } -> -
+    v246 Extend { value=v89, kind=I32 }                   -> -
+    v247 Store { addr=v240, disp=0, value=v89, kind=I32 pc_rel } -> -
     terminator Jmp(b9)
   block 9  start_pc=0
     v92  ImmData(224)                                     -> -
@@ -760,8 +760,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 19  start_pc=0
     v296 ImmData(216)                                     -> -
     v297 ImmData(212)                                     -> -
-    v298 Extend { value=v106, kind=I32 }                  -> x0
-    v299 Store { addr=v292, disp=0, value=v298, kind=I32 pc_rel } -> -
+    v298 Extend { value=v106, kind=I32 }                  -> -
+    v299 Store { addr=v292, disp=0, value=v106, kind=I32 pc_rel } -> -
     terminator Jmp(b20)
   block 20  start_pc=0
     v109 ImmData(224)                                     -> -
@@ -832,8 +832,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 24  start_pc=0
     v304 ImmData(216)                                     -> -
     v305 ImmData(212)                                     -> -
-    v306 Extend { value=v160, kind=I32 }                  -> x0
-    v307 Store { addr=v300, disp=0, value=v306, kind=I32 pc_rel } -> -
+    v306 Extend { value=v160, kind=I32 }                  -> -
+    v307 Store { addr=v300, disp=0, value=v160, kind=I32 pc_rel } -> -
     terminator Jmp(b25)
   block 25  start_pc=0
     v163 Imm(0)                                           -> -
@@ -889,8 +889,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 31  start_pc=0
     v1192 ImmData(216)                                     -> -
     v1193 ImmData(212)                                     -> -
-    v1194 Extend { value=v326, kind=I32 }                  -> x0
-    v1195 Store { addr=v1188, disp=0, value=v1194, kind=I32 pc_rel } -> -
+    v1194 Extend { value=v326, kind=I32 }                  -> -
+    v1195 Store { addr=v1188, disp=0, value=v326, kind=I32 pc_rel } -> -
     terminator Jmp(b32)
   block 32  start_pc=0
     v329 ImmData(208)                                     -> -
@@ -950,8 +950,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 38  start_pc=0
     v1200 ImmData(216)                                     -> -
     v1201 ImmData(212)                                     -> -
-    v1202 Extend { value=v365, kind=I32 }                  -> x0
-    v1203 Store { addr=v1196, disp=0, value=v1202, kind=I32 pc_rel } -> -
+    v1202 Extend { value=v365, kind=I32 }                  -> -
+    v1203 Store { addr=v1196, disp=0, value=v365, kind=I32 pc_rel } -> -
     terminator Jmp(b39)
   block 39  start_pc=0
     v368 ImmData(208)                                     -> -
@@ -1011,8 +1011,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 45  start_pc=0
     v1208 ImmData(216)                                     -> -
     v1209 ImmData(212)                                     -> -
-    v1210 Extend { value=v404, kind=I32 }                  -> x0
-    v1211 Store { addr=v1204, disp=0, value=v1210, kind=I32 pc_rel } -> -
+    v1210 Extend { value=v404, kind=I32 }                  -> -
+    v1211 Store { addr=v1204, disp=0, value=v404, kind=I32 pc_rel } -> -
     terminator Jmp(b46)
   block 46  start_pc=0
     v407 ImmData(208)                                     -> -
@@ -1094,8 +1094,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 55  start_pc=0
     v1216 ImmData(216)                                     -> -
     v1217 ImmData(212)                                     -> -
-    v1218 Extend { value=v456, kind=I32 }                  -> x0
-    v1219 Store { addr=v1212, disp=0, value=v1218, kind=I32 pc_rel } -> -
+    v1218 Extend { value=v456, kind=I32 }                  -> -
+    v1219 Store { addr=v1212, disp=0, value=v456, kind=I32 pc_rel } -> -
     terminator Jmp(b56)
   block 56  start_pc=0
     v459 ImmData(208)                                     -> -
@@ -1155,8 +1155,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 62  start_pc=0
     v1224 ImmData(216)                                     -> -
     v1225 ImmData(212)                                     -> -
-    v1226 Extend { value=v495, kind=I32 }                  -> x0
-    v1227 Store { addr=v1220, disp=0, value=v1226, kind=I32 pc_rel } -> -
+    v1226 Extend { value=v495, kind=I32 }                  -> -
+    v1227 Store { addr=v1220, disp=0, value=v495, kind=I32 pc_rel } -> -
     terminator Jmp(b63)
   block 63  start_pc=0
     v498 ImmData(208)                                     -> -
@@ -1275,8 +1275,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 69  start_pc=0
     v1232 ImmData(216)                                     -> -
     v1233 ImmData(212)                                     -> -
-    v1234 Extend { value=v593, kind=I32 }                  -> x0
-    v1235 Store { addr=v1228, disp=0, value=v1234, kind=I32 pc_rel } -> -
+    v1234 Extend { value=v593, kind=I32 }                  -> -
+    v1235 Store { addr=v1228, disp=0, value=v593, kind=I32 pc_rel } -> -
     terminator Jmp(b70)
   block 70  start_pc=0
     v596 ImmData(208)                                     -> -
@@ -1411,8 +1411,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 76  start_pc=0
     v1240 ImmData(216)                                     -> -
     v1241 ImmData(212)                                     -> -
-    v1242 Extend { value=v707, kind=I32 }                  -> x0
-    v1243 Store { addr=v1236, disp=0, value=v1242, kind=I32 pc_rel } -> -
+    v1242 Extend { value=v707, kind=I32 }                  -> -
+    v1243 Store { addr=v1236, disp=0, value=v707, kind=I32 pc_rel } -> -
     terminator Jmp(b77)
   block 77  start_pc=0
     v710 ImmData(208)                                     -> -
@@ -1519,8 +1519,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 83  start_pc=0
     v1248 ImmData(216)                                     -> -
     v1249 ImmData(212)                                     -> -
-    v1250 Extend { value=v793, kind=I32 }                  -> x0
-    v1251 Store { addr=v1244, disp=0, value=v1250, kind=I32 pc_rel } -> -
+    v1250 Extend { value=v793, kind=I32 }                  -> -
+    v1251 Store { addr=v1244, disp=0, value=v793, kind=I32 pc_rel } -> -
     terminator Jmp(b84)
   block 84  start_pc=0
     v796 ImmData(208)                                     -> -
@@ -1636,8 +1636,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 90  start_pc=0
     v1256 ImmData(216)                                     -> -
     v1257 ImmData(212)                                     -> -
-    v1258 Extend { value=v888, kind=I32 }                  -> x0
-    v1259 Store { addr=v1252, disp=0, value=v1258, kind=I32 pc_rel } -> -
+    v1258 Extend { value=v888, kind=I32 }                  -> -
+    v1259 Store { addr=v1252, disp=0, value=v888, kind=I32 pc_rel } -> -
     terminator Jmp(b91)
   block 91  start_pc=0
     v891 ImmData(208)                                     -> -
@@ -1728,8 +1728,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 97  start_pc=0
     v1264 ImmData(216)                                     -> -
     v1265 ImmData(212)                                     -> -
-    v1266 Extend { value=v958, kind=I32 }                  -> x0
-    v1267 Store { addr=v1260, disp=0, value=v1266, kind=I32 pc_rel } -> -
+    v1266 Extend { value=v958, kind=I32 }                  -> -
+    v1267 Store { addr=v1260, disp=0, value=v958, kind=I32 pc_rel } -> -
     terminator Jmp(b98)
   block 98  start_pc=0
     v961 ImmData(208)                                     -> -
@@ -1833,8 +1833,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 104  start_pc=0
     v1272 ImmData(216)                                     -> -
     v1273 ImmData(212)                                     -> -
-    v1274 Extend { value=v1041, kind=I32 }                 -> x0
-    v1275 Store { addr=v1268, disp=0, value=v1274, kind=I32 pc_rel } -> -
+    v1274 Extend { value=v1041, kind=I32 }                 -> -
+    v1275 Store { addr=v1268, disp=0, value=v1041, kind=I32 pc_rel } -> -
     terminator Jmp(b105)
   block 105  start_pc=0
     v1044 ImmData(208)                                     -> -
@@ -1893,8 +1893,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 111  start_pc=0
     v1280 ImmData(216)                                     -> -
     v1281 ImmData(212)                                     -> -
-    v1282 Extend { value=v1079, kind=I32 }                 -> x0
-    v1283 Store { addr=v1276, disp=0, value=v1282, kind=I32 pc_rel } -> -
+    v1282 Extend { value=v1079, kind=I32 }                 -> -
+    v1283 Store { addr=v1276, disp=0, value=v1079, kind=I32 pc_rel } -> -
     terminator Jmp(b112)
   block 112  start_pc=0
     v1082 ImmData(208)                                     -> -
@@ -1953,8 +1953,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 118  start_pc=0
     v1288 ImmData(216)                                     -> -
     v1289 ImmData(212)                                     -> -
-    v1290 Extend { value=v1117, kind=I32 }                 -> x0
-    v1291 Store { addr=v1284, disp=0, value=v1290, kind=I32 pc_rel } -> -
+    v1290 Extend { value=v1117, kind=I32 }                 -> -
+    v1291 Store { addr=v1284, disp=0, value=v1117, kind=I32 pc_rel } -> -
     terminator Jmp(b119)
   block 119  start_pc=0
     v1120 ImmData(208)                                     -> -
@@ -2012,8 +2012,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 125  start_pc=0
     v1296 ImmData(216)                                     -> -
     v1297 ImmData(212)                                     -> -
-    v1298 Extend { value=v1154, kind=I32 }                 -> x0
-    v1299 Store { addr=v1292, disp=0, value=v1298, kind=I32 pc_rel } -> -
+    v1298 Extend { value=v1154, kind=I32 }                 -> -
+    v1299 Store { addr=v1292, disp=0, value=v1154, kind=I32 pc_rel } -> -
     terminator Jmp(b126)
   block 126  start_pc=0
     v1157 ImmData(208)                                     -> -
@@ -2123,8 +2123,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 136  start_pc=0
     v1184 ImmData(216)                                     -> -
     v1185 ImmData(212)                                     -> -
-    v1186 Extend { value=v218, kind=I32 }                  -> x0
-    v1187 Store { addr=v1180, disp=0, value=v1186, kind=I32 pc_rel } -> -
+    v1186 Extend { value=v218, kind=I32 }                  -> -
+    v1187 Store { addr=v1180, disp=0, value=v218, kind=I32 pc_rel } -> -
     terminator Jmp(b127)
   block 137  start_pc=0
     terminator Jmp(b134)
@@ -2290,8 +2290,8 @@ fn ent_pc=33 n_params=0 variadic=false locals=1
   block 161  start_pc=0
     v1176 ImmData(216)                                     -> -
     v1177 ImmData(212)                                     -> -
-    v1178 Extend { value=v196, kind=I32 }                  -> x0
-    v1179 Store { addr=v1172, disp=0, value=v1178, kind=I32 pc_rel } -> -
+    v1178 Extend { value=v196, kind=I32 }                  -> -
+    v1179 Store { addr=v1172, disp=0, value=v196, kind=I32 pc_rel } -> -
     terminator Jmp(b162)
   block 162  start_pc=0
     v199 ImmData(216)                                     -> -

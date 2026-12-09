@@ -302,12 +302,11 @@ Disassembly of section .text:
                	movl	0x368(%rsp), %ecx
                	imull	%ecx, %eax
                	movl	%eax, 0x378(%rsp)
-               	movl	%eax, %ecx
-               	movl	0x37c(%rsp), %eax
+               	movl	0x37c(%rsp), %ecx
                	movl	0x36c(%rsp), %edx
-               	imull	%edx, %eax
-               	movl	%eax, 0x37c(%rsp)
-               	movl	%ecx, 0x384(%rsp)
+               	imull	%edx, %ecx
+               	movl	%ecx, 0x37c(%rsp)
+               	movl	%eax, 0x384(%rsp)
                	xorl	%eax, %eax
                	jmp	<addr>
                	movl	%ecx, 0x390(%rsp,%rax,4)
@@ -371,7 +370,7 @@ Disassembly of section .text:
                	subl	%esi, %edx
                	movl	%edx, 0x3f0(%rsp,%rax,4)
                	incq	%rax
-               	nopl	(%rax,%rax)
+               	nopl	(%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax

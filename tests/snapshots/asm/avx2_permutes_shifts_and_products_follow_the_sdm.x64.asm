@@ -1174,7 +1174,7 @@ Disassembly of section .text:
                	movl	$0x15, %ecx
                	movabsq	$-0x340d631b7bdddcdb, %rdx # imm = 0xCBF29CE484222325
                	leaq	<rip>, %rsi # <addr>
-               	cmpq	$0x8, %rcx
+               	cmpl	$0x8, %ecx
                	jl	<addr>
                	movq	%rcx, %rax
                	andq	$-0x4, %rax
@@ -1188,9 +1188,9 @@ Disassembly of section .text:
                	leaq	(%r8,%rcx), %r9
                	vmovups	%ymm0, (%r9)
                	addq	$0x20, %rcx
-               	nopw	(%rax,%rax)
                	cmpq	%rdi, %rcx
                	jne	<addr>
+               	nopl	(%rax,%rax)
                	cmpl	$0x15, %eax
                	jge	<addr>
                	movq	%rdx, (%rsi,%rax,8)
@@ -1199,9 +1199,9 @@ Disassembly of section .text:
                	cmpl	$0x15, %eax
                	jl	<addr>
                	xorl	%ebx, %ebx
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	incl	%ebx
+               	nopl	(%rax)
                	cmpl	$0x190, %ebx            # imm = 0x190
                	jl	<addr>
                	xorl	%eax, %eax

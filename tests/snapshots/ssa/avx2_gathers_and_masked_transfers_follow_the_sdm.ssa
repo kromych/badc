@@ -18775,7 +18775,7 @@ fn ent_pc=1346 n_params=0 variadic=false locals=13
     v983 LocalAddr(-8)                                    -> -
     v984 Imm(0)                                           -> -
     v985 LoadLocal { off=-8, kind=I64 }                   -> x0
-    v986 Extend { value=v985, kind=I16 }                  -> -
+    v986 Extend { value=v985, kind=I16 }                  -> x1
     v987 StoreLocal { off=-4, disp=26, value=v985, kind=I16 } -> -
     v988 LocalAddr(-105)                                  -> -
     v989 LocalAddr(-8)                                    -> -
@@ -18795,10 +18795,10 @@ fn ent_pc=1346 n_params=0 variadic=false locals=13
     v1003 Imm(13)                                          -> -
     v1004 Imm(26)                                          -> -
     v1005 Imm(26)                                          -> -
-    v1006 Extend { value=v985, kind=I16 }                  -> x0
+    v1006 Extend { value=v985, kind=I16 }                  -> -
     v1007 Imm(0)                                           -> -
     v1008 VecExtract { vec=v994, off=16, kind=V128, bytes=32 } -> d1
-    v1009 VecInsert { vec=v1008, value=v1006, off=10, kind=I16, bytes=16 } -> d1
+    v1009 VecInsert { vec=v1008, value=v986, off=10, kind=I16, bytes=16 } -> d1
     v1010 VecInsert { vec=v994, value=v1009, off=16, kind=V128, bytes=32 } -> d0
     v1011 Imm(0)                                           -> -
     v1012 Imm(0)                                           -> -

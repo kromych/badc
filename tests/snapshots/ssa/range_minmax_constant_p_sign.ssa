@@ -22,8 +22,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v37  Imm(3)                                           -> -
     v38  Imm(1)                                           -> -
     v39  Imm(0)                                           -> -
-    v40  Binop { op=ult, lhs=v27, rhs=v31 }               -> -
-    v41  Binop { op=ult, lhs=v27, rhs=v31 }               -> x6
+    v40  Binop { op=ult, lhs=v27, rhs=v31 }               -> - [cmp32]
+    v41  Binop { op=ult, lhs=v27, rhs=v31 }               -> x6 [cmp32]
     v42  Select { cond=v41, a=v27, b=v31, kind=I64 }      -> x2
     terminator Jmp(b2)
   block 2  start_pc=0
@@ -64,8 +64,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v60  Imm(3)                                           -> -
     v61  Imm(1)                                           -> -
     v62  Imm(0)                                           -> -
-    v63  Binop { op=ult, lhs=v50, rhs=v54 }               -> -
-    v64  Binop { op=ult, lhs=v50, rhs=v54 }               -> x6
+    v63  Binop { op=ult, lhs=v50, rhs=v54 }               -> - [cmp32]
+    v64  Binop { op=ult, lhs=v50, rhs=v54 }               -> x6 [cmp32]
     v65  Select { cond=v64, a=v50, b=v54, kind=I64 }      -> x2
     terminator Jmp(b8)
   block 8  start_pc=0
@@ -106,8 +106,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v83  Imm(3)                                           -> -
     v84  Imm(1)                                           -> -
     v85  Imm(0)                                           -> -
-    v86  Binop { op=ult, lhs=v73, rhs=v77 }               -> -
-    v87  Binop { op=ult, lhs=v73, rhs=v77 }               -> x6
+    v86  Binop { op=ult, lhs=v73, rhs=v77 }               -> - [cmp32]
+    v87  Binop { op=ult, lhs=v73, rhs=v77 }               -> x6 [cmp32]
     v88  Select { cond=v87, a=v73, b=v77, kind=I64 }      -> x2
     terminator Jmp(b14)
   block 14  start_pc=0

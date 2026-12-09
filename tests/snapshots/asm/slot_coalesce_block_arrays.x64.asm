@@ -28,7 +28,7 @@ Disassembly of section .text:
 <tally>:
                	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	cmpq	$0x8, %rsi
+               	cmpl	$0x8, %esi
                	jl	<addr>
                	movq	%rsi, %rax
                	andq	$-0x4, %rax

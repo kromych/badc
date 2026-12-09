@@ -1412,7 +1412,7 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%eax, %eax
                	movl	$0x50, %ecx
-               	cmpq	$0x40, %rcx
+               	cmpl	$0x40, %ecx
                	jl	<addr>
                	movq	%rcx, %rax
                	andq	$-0x20, %rax
@@ -1450,7 +1450,7 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	incq	%r8
@@ -1461,7 +1461,7 @@ Disassembly of section .text:
                	andq	$-0x20, %rbx
                	xorl	%eax, %eax
                	movl	$0x50, %ecx
-               	cmpq	$0x40, %rcx
+               	cmpl	$0x40, %ecx
                	jl	<addr>
                	leaq	0x118(%rsp), %rcx
                	leaq	0x208(%rsp), %rdx
@@ -1475,7 +1475,7 @@ Disassembly of section .text:
                	cmpq	%rbx, %rax
                	jne	<addr>
                	movq	%rbx, %rax
-               	nopl	(%rax,%rax)
+               	nopw	(%rax,%rax)
                	cmpl	$0x50, %eax
                	jge	<addr>
                	movzbq	0x118(%rsp,%rax), %rdx

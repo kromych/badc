@@ -56,7 +56,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	madd	x4, x7, x12, x11
                	mul	x5, x7, x10
-               	cmp	x6, #0x8
+               	cmp	w6, #0x8
                	b.lt	<addr>
                	madd	x3, x7, x12, x11
                	mov	x0, #0x0                // =0
@@ -102,7 +102,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	madd	x4, x7, x20, x21
                	madd	x5, x7, x12, x11
-               	cmp	x6, #0x8
+               	cmp	w6, #0x8
                	b.lt	<addr>
                	madd	x3, x7, x12, x11
                	madd	x9, x7, x20, x21
@@ -226,7 +226,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	madd	x4, x8, x9, x22
                	madd	x5, x8, x12, x11
-               	cmp	x6, #0x8
+               	cmp	w6, #0x8
                	b.lt	<addr>
                	madd	x3, x8, x12, x11
                	madd	x13, x8, x9, x22
@@ -266,7 +266,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	madd	x4, x8, x9, x23
                	madd	x5, x8, x12, x11
-               	cmp	x6, #0x8
+               	cmp	w6, #0x8
                	b.lt	<addr>
                	madd	x3, x8, x12, x11
                	madd	x13, x8, x9, x23
@@ -322,8 +322,8 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x90
                	ret
                	add	x3, x6, x6, lsl #1
-               	sxtw	x4, w3
-               	lsl	x4, x4, #2
+               	sxtw	x3, w3
+               	lsl	x4, x3, #2
                	ldur	x16, [x29, #-0x20]
                	cmp	x16, x4
                	b.ne	<addr>
@@ -358,8 +358,7 @@ Disassembly of section .text:
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x90
                	ret
-               	sxtw	x2, w3
-               	lsl	x2, x2, #2
+               	lsl	x2, x3, #2
                	ldur	x16, [x29, #-0x30]
                	cmp	x16, x2
                	b.ne	<addr>

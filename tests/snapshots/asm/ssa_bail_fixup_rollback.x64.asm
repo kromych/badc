@@ -67,7 +67,7 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%eax, %eax
                	movl	$0x40, %ecx
-               	cmpq	$0x40, %rcx
+               	cmpl	$0x40, %ecx
                	jb	<addr>
                	leaq	0x30(%rsp), %rcx
                	leaq	(%rbx,%r12), %rdx
@@ -95,6 +95,7 @@ Disassembly of section .text:
                	movzbq	0x30(%rsp,%rax), %rcx
                	movb	%cl, (%rbx,%rax)
                	incq	%rax
+               	nop
                	cmpl	$0x40, %eax
                	jb	<addr>
                	xorl	%eax, %eax

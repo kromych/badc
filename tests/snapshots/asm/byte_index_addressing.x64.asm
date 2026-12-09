@@ -156,7 +156,7 @@ Disassembly of section .text:
 <count_zero>:
                	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	cmpq	$0x40, %rsi
+               	cmpl	$0x40, %esi
                	jl	<addr>
                	movq	%rsi, %rax
                	andq	$-0x20, %rax

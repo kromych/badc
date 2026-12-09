@@ -1659,8 +1659,8 @@ fn ent_pc=30 n_params=2 variadic=false locals=0
     v38  LocalAddr(-5)                                    -> -
     v39  Imm(8)                                           -> -
     v40  BinopI { op=add, lhs=v29, rhs_imm=8 }            -> -
-    v41  Extend { value=v1, kind=I32 }                    -> x1
-    v42  Binop { op=add, lhs=v37, rhs=v41 }               -> x0
+    v41  Extend { value=v1, kind=I32 }                    -> -
+    v42  Binop { op=add, lhs=v37, rhs=v1 }                -> x0
     v43  Extend { value=v42, kind=I32, nsw }              -> -
     v44  Extend { value=v42, kind=I32 }                   -> -
     v45  LifetimeEnd(-5)                                  -> -

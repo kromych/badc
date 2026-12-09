@@ -874,6 +874,11 @@ pub(crate) static O: &[Pass] = &[
             }
         },
     },
+    Pass {
+        name: "passes::drop_redundant_extend::run_late",
+        when: always,
+        run: |_, funcs| passes::drop_redundant_extend::run_late(funcs),
+    },
 ];
 
 /// -O after the target's own passes.

@@ -14,13 +14,12 @@ Disassembly of section .text:
                	brk	#0x1
 
 <counter>:
-               	mrs	x0, TPIDR_EL0
-               	add	x0, x0, #0x0, lsl #12   // =0x0
-               	add	x0, x0, #0x10
-               	ldrsw	x1, [x0]
-               	add	x1, x1, #0x1
-               	str	w1, [x0]
-               	mov	x0, x1
+               	mrs	x1, TPIDR_EL0
+               	add	x1, x1, #0x0, lsl #12   // =0x0
+               	add	x1, x1, #0x10
+               	ldrsw	x0, [x1]
+               	add	x0, x0, #0x1
+               	str	w0, [x1]
                	ret
 
 <array_and_struct>:

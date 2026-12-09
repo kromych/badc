@@ -28,8 +28,7 @@ Disassembly of section .text:
                	ldrsw	x1, [x0, #0x20]
                	add	x1, x1, #0xa
                	str	w1, [x0, #0x20]
-               	mov	x0, x1
-               	cmp	w0, #0xa
+               	cmp	w1, #0xa
                	mov	x17, #0x1               // =1
                	csel	x0, xzr, x17, eq
                	ret

@@ -17,7 +17,7 @@ Disassembly of section .text:
                	mov	x3, x0
                	sxtw	x1, w1
                	mov	x0, #0x0                // =0
-               	cmp	x1, #0x4
+               	cmp	w1, #0x4
                	b.lt	<addr>
                	and	x0, x1, #0xfffffffffffffffe
                	lsl	x4, x0, #3

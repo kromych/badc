@@ -115,9 +115,8 @@ Disassembly of section .text:
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	ldrb	w2, [x3, x0]
-               	sxtb	x4, w2
                	sxtb	x2, w2
-               	cmp	w4, w1
+               	cmp	w2, w1
                	csel	x1, x2, x1, lt
                	add	x0, x0, #0x1
                	cmp	w0, #0x10

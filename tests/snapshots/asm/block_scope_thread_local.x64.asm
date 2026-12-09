@@ -26,12 +26,11 @@ Disassembly of section .text:
                	int3
 
 <counter>:
-               	movq	%fs:0x0, %rax
-               	addq	$-0x70, %rax
-               	movl	(%rax), %ecx
-               	incl	%ecx
-               	movl	%ecx, (%rax)
-               	movq	%rcx, %rax
+               	movq	%fs:0x0, %rcx
+               	addq	$-0x70, %rcx
+               	movl	(%rcx), %eax
+               	incl	%eax
+               	movl	%eax, (%rcx)
                	retq
 
 <array_and_struct>:

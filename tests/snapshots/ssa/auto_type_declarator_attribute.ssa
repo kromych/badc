@@ -60,8 +60,8 @@ fn ent_pc=2 n_params=0 variadic=false locals=4
     v36  BinopI { op=add, lhs=v21, rhs_imm=1 }            -> x0
     v37  Store { addr=v20, disp=0, value=v36, kind=I32 pc_rel } -> -
     v38  ImmData(32)                                      -> -
-    v39  Extend { value=v36, kind=I32 }                   -> x0
-    v40  BinopI { op=ne, lhs=v39, rhs_imm=1 }             -> x1 [cmp32]
+    v39  Extend { value=v36, kind=I32 }                   -> -
+    v40  BinopI { op=ne, lhs=v36, rhs_imm=1 }             -> x1 [cmp32]
     terminator Bz { cond=v40, target=b11, fall=b10 }
   block 10  start_pc=0
     v41  Imm(5)                                           -> x0
@@ -79,7 +79,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=4
     v49  LocalAddr(-3)                                    -> -
     v50  ImmData(32)                                      -> -
     v51  Load { addr=v20, disp=0, kind=I32 pc_rel }       -> -
-    v52  BinopI { op=add, lhs=v39, rhs_imm=1 }            -> x0
+    v52  BinopI { op=add, lhs=v36, rhs_imm=1 }            -> x0
     v53  Store { addr=v20, disp=0, value=v52, kind=I32 pc_rel } -> -
     v54  Imm(0)                                           -> -
     v55  Imm(6)                                           -> x0
@@ -88,11 +88,11 @@ fn ent_pc=2 n_params=0 variadic=false locals=4
     v56  LocalAddr(-3)                                    -> -
     v57  ImmData(32)                                      -> -
     v58  Load { addr=v20, disp=0, kind=I32 pc_rel }       -> -
-    v59  BinopI { op=add, lhs=v39, rhs_imm=1 }            -> x0
+    v59  BinopI { op=add, lhs=v36, rhs_imm=1 }            -> x0
     v60  Store { addr=v20, disp=0, value=v59, kind=I32 pc_rel } -> -
     v61  ImmData(32)                                      -> -
-    v62  Extend { value=v59, kind=I32 }                   -> x0
-    v63  BinopI { op=ne, lhs=v62, rhs_imm=2 }             -> x1 [cmp32]
+    v62  Extend { value=v59, kind=I32 }                   -> -
+    v63  BinopI { op=ne, lhs=v59, rhs_imm=2 }             -> x1 [cmp32]
     terminator Bz { cond=v63, target=b15, fall=b14 }
   block 14  start_pc=0
     v64  Imm(7)                                           -> x0
@@ -114,7 +114,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=4
     v90  LocalAddr(-2)                                    -> -
     v91  ImmData(32)                                      -> -
     v92  Load { addr=v20, disp=0, kind=I32 pc_rel }       -> -
-    v93  BinopI { op=add, lhs=v62, rhs_imm=1 }            -> x0
+    v93  BinopI { op=add, lhs=v59, rhs_imm=1 }            -> x0
     v94  Store { addr=v20, disp=0, value=v93, kind=I32 pc_rel } -> -
     v95  Imm(0)                                           -> -
     v96  Imm(8)                                           -> x0
@@ -132,8 +132,8 @@ fn ent_pc=2 n_params=0 variadic=false locals=4
     v83  Imm(1)                                           -> -
     v84  Imm(0)                                           -> -
     v85  ImmData(32)                                      -> -
-    v86  Extend { value=v79, kind=I32 }                   -> x0
-    v87  BinopI { op=ne, lhs=v86, rhs_imm=3 }             -> x1 [cmp32]
+    v86  Extend { value=v79, kind=I32 }                   -> -
+    v87  BinopI { op=ne, lhs=v79, rhs_imm=3 }             -> x1 [cmp32]
     terminator Bz { cond=v87, target=b19, fall=b18 }
   block 18  start_pc=0
     v97  Imm(9)                                           -> x0
@@ -146,11 +146,11 @@ fn ent_pc=2 n_params=0 variadic=false locals=4
     v102 LocalAddr(-1)                                    -> -
     v103 ImmData(32)                                      -> -
     v104 Load { addr=v77, disp=0, kind=I32 pc_rel }       -> -
-    v105 BinopI { op=add, lhs=v86, rhs_imm=1 }            -> x0
+    v105 BinopI { op=add, lhs=v79, rhs_imm=1 }            -> x0
     v106 Store { addr=v77, disp=0, value=v105, kind=I32 pc_rel } -> -
     v107 ImmData(32)                                      -> -
-    v108 Extend { value=v105, kind=I32 }                  -> x0
-    v109 BinopI { op=ne, lhs=v108, rhs_imm=4 }            -> x0 [cmp32]
+    v108 Extend { value=v105, kind=I32 }                  -> -
+    v109 BinopI { op=ne, lhs=v105, rhs_imm=4 }            -> x0 [cmp32]
     terminator Bz { cond=v109, target=b21, fall=b20 }
   block 20  start_pc=0
     v110 Imm(11)                                          -> x0

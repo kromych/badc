@@ -410,10 +410,10 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v478 BinopI { op=and, lhs=v466, rhs_imm=-128 }        -> x0
     v479 Binop { op=or, lhs=v478, rhs=v475 }              -> x0
     v480 Store { addr=v440, disp=8, value=v479, kind=I32 pc_rel } -> -
-    v481 BinopI { op=and, lhs=v479, rhs_imm=4294967295 }  -> x1
-    v482 BinopI { op=shl, lhs=v479, rhs_imm=57 }          -> x0
-    v483 BinopI { op=shr, lhs=v482, rhs_imm=57 }          -> x0
-    v484 BinopI { op=ne, lhs=v483, rhs_imm=3 }            -> x0 [cmp32]
+    v481 BinopI { op=and, lhs=v479, rhs_imm=4294967295 }  -> -
+    v482 BinopI { op=shl, lhs=v479, rhs_imm=57 }          -> x1
+    v483 BinopI { op=shr, lhs=v482, rhs_imm=57 }          -> x1
+    v484 BinopI { op=ne, lhs=v483, rhs_imm=3 }            -> x1 [cmp32]
     terminator Bz { cond=v484, target=b32, fall=b31 }
   block 31  start_pc=0
     v485 Imm(6)                                           -> x0
@@ -423,24 +423,24 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v487 ImmData(16)                                      -> -
     v488 BinopI { op=add, lhs=v440, rhs_imm=8 }           -> -
     v489 Load { addr=v440, disp=8, kind=U32 pc_rel }      -> -
-    v490 BinopI { op=and, lhs=v481, rhs_imm=-128 }        -> x1
-    v491 BinopI { op=or, lhs=v490, rhs_imm=3 }            -> x1
+    v490 BinopI { op=and, lhs=v479, rhs_imm=-128 }        -> x0
+    v491 BinopI { op=or, lhs=v490, rhs_imm=3 }            -> x0
     v492 Imm(0)                                           -> -
     v493 Load { addr=v440, disp=8, kind=U32 pc_rel }      -> -
-    v494 BinopI { op=shl, lhs=v491, rhs_imm=57 }          -> x0
-    v495 BinopI { op=shr, lhs=v494, rhs_imm=57 }          -> x0
+    v494 BinopI { op=shl, lhs=v491, rhs_imm=57 }          -> x1
+    v495 BinopI { op=shr, lhs=v494, rhs_imm=57 }          -> x1
     v496 FpCast { kind=IntToFp, value=v495 }              -> d0
     v497 Imm(4609434218613702656)                         -> -
     v498 Binop { op=fmul, lhs=v496, rhs=v497 }            -> d0
-    v499 FpCast { kind=FpToInt, value=v498 }              -> x0
-    v500 BinopI { op=and, lhs=v499, rhs_imm=127 }         -> x0
+    v499 FpCast { kind=FpToInt, value=v498 }              -> x1
+    v500 BinopI { op=and, lhs=v499, rhs_imm=127 }         -> x1
     v501 Load { addr=v440, disp=8, kind=U32 pc_rel }      -> -
-    v502 BinopI { op=and, lhs=v491, rhs_imm=-128 }        -> x1
-    v503 Binop { op=or, lhs=v502, rhs=v500 }              -> x1
+    v502 BinopI { op=and, lhs=v491, rhs_imm=-128 }        -> x0
+    v503 Binop { op=or, lhs=v502, rhs=v500 }              -> x0
     v504 Store { addr=v440, disp=8, value=v503, kind=I32 pc_rel } -> -
     v505 Load { addr=v440, disp=8, kind=U32 pc_rel }      -> -
-    v506 BinopI { op=shl, lhs=v503, rhs_imm=57 }          -> x1
-    v507 BinopI { op=shr, lhs=v506, rhs_imm=57 }          -> x1
+    v506 BinopI { op=shl, lhs=v503, rhs_imm=57 }          -> x0
+    v507 BinopI { op=shr, lhs=v506, rhs_imm=57 }          -> x0
     v508 BinopI { op=ne, lhs=v507, rhs_imm=4 }            -> x0 [cmp32]
     terminator Bz { cond=v508, target=b34, fall=b33 }
   block 33  start_pc=0
@@ -693,8 +693,8 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     terminator Jmp(b42)
   block 42  start_pc=0
     v151 ImmData(16)                                      -> -
-    v152 Extend { value=v147, kind=I32 }                  -> x0
-    v153 BinopI { op=ne, lhs=v152, rhs_imm=5 }            -> x0 [cmp32]
+    v152 Extend { value=v147, kind=I32 }                  -> -
+    v153 BinopI { op=ne, lhs=v147, rhs_imm=5 }            -> x0 [cmp32]
     v154 Imm(0)                                           -> -
     terminator Bz { cond=v153, target=b44, fall=b43 }
   block 43  start_pc=0

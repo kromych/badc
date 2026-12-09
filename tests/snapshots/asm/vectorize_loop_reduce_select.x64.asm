@@ -28,7 +28,7 @@ Disassembly of section .text:
 <sum_i32>:
                	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	cmpq	$0x10, %rsi
+               	cmpl	$0x10, %esi
                	jl	<addr>
                	movq	%rsi, %rax
                	andq	$-0x8, %rax
@@ -51,8 +51,7 @@ Disassembly of section .text:
                	vpaddd	%xmm1, %xmm0, %xmm0
                	vmovd	%xmm0, %ecx
                	movslq	%ecx, %rcx
-               	addl	%edx, %ecx
-               	movq	%rcx, %rdx
+               	addl	%ecx, %edx
                	cmpl	%esi, %eax
                	jge	<addr>
                	movl	(%rdi,%rax,4), %ecx
@@ -67,7 +66,7 @@ Disassembly of section .text:
 <xor_u32>:
                	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	cmpq	$0x10, %rsi
+               	cmpl	$0x10, %esi
                	jl	<addr>
                	movq	%rsi, %rax
                	andq	$-0x8, %rax
@@ -90,8 +89,7 @@ Disassembly of section .text:
                	vpxor	%xmm1, %xmm0, %xmm0
                	vmovd	%xmm0, %ecx
                	movslq	%ecx, %rcx
-               	xorl	%edx, %ecx
-               	movq	%rcx, %rdx
+               	xorl	%ecx, %edx
                	cmpl	%esi, %eax
                	jge	<addr>
                	movl	(%rdi,%rax,4), %ecx
@@ -106,7 +104,7 @@ Disassembly of section .text:
 <ordered_row_f64>:
                	movslq	%edx, %rdx
                	xorl	%eax, %eax
-               	cmpq	$0x8, %rdx
+               	cmpl	$0x8, %edx
                	jl	<addr>
                	movq	%rdx, %rax
                	andq	$-0x4, %rax
@@ -187,7 +185,7 @@ Disassembly of section .text:
                	pushq	%rbx
                	movslq	%r9d, %r9
                	xorl	%eax, %eax
-               	cmpq	$0x10, %r9
+               	cmpl	$0x10, %r9d
                	jl	<addr>
                	movq	%r9, %rax
                	andq	$-0x8, %rax
@@ -235,7 +233,7 @@ Disassembly of section .text:
                	pushq	%rbx
                	movslq	%r9d, %r9
                	xorl	%eax, %eax
-               	cmpq	$0x10, %r9
+               	cmpl	$0x10, %r9d
                	jl	<addr>
                	movq	%r9, %rax
                	andq	$-0x8, %rax
@@ -287,7 +285,7 @@ Disassembly of section .text:
 <iv_affine_i32>:
                	movslq	%esi, %rcx
                	movslq	%edx, %rdx
-               	cmpq	%rdx, %rcx
+               	cmpl	%edx, %ecx
                	setl	%sil
                	movzbq	%sil, %rsi
                	movq	%rdx, %rax
@@ -336,7 +334,7 @@ Disassembly of section .text:
                	vmovups	%ymm4, (%r9)
                	vpaddd	%ymm1, %ymm0, %ymm0
                	addq	$0x20, %rax
-               	nop
+               	nopl	(%rax)
                	cmpq	%r8, %rax
                	jne	<addr>
                	cmpl	%edx, %esi
@@ -358,7 +356,7 @@ Disassembly of section .text:
 <count_zero_u8>:
                	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	cmpq	$0x40, %rsi
+               	cmpl	$0x40, %esi
                	jl	<addr>
                	movq	%rsi, %rax
                	andq	$-0x20, %rax
@@ -401,7 +399,7 @@ Disassembly of section .text:
 <sum_u8_to_i64>:
                	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	cmpq	$0x40, %rsi
+               	cmpl	$0x40, %esi
                	jl	<addr>
                	movq	%rsi, %rax
                	andq	$-0x20, %rax
@@ -478,7 +476,7 @@ Disassembly of section .text:
                	pushq	%rbx
                	xorl	%eax, %eax
                	movl	$0x44, %ecx
-               	cmpq	$0x10, %rcx
+               	cmpl	$0x10, %ecx
                	jl	<addr>
                	movq	%rcx, %rax
                	andq	$-0x8, %rax
@@ -572,6 +570,7 @@ Disassembly of section .text:
                	movq	%r13, %rsi
                	leaq	0x8b8(%rsp), %rdi
                	movl	$0xcafebabe, %edx       # imm = 0xCAFEBABE
+               	nop
                	callq	<addr>
                	cmpl	%ebx, %eax
                	jne	<addr>

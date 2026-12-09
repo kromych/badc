@@ -12,7 +12,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v6   Store { addr=v3, disp=0, value=v5, kind=I32 pc_rel } -> -
     v7   BinopI { op=and, lhs=v3, rhs_imm=63 }            -> x1
     v8   BinopI { op=eq, lhs=v7, rhs_imm=0 }              -> - [cmp32]
-    v9   Imm(1)                                           -> x2 [cmp32]
+    v9   Imm(1)                                           -> x2
     v10  BinopI { op=eq, lhs=v7, rhs_imm=0 }              -> - [cmp32]
     v11  Select { cond=v7, a=v4, b=v9, kind=I64 }         -> x2 [cmp32]
     terminator Jmp(b1)
@@ -27,7 +27,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v32  BinopI { op=and, lhs=v29, rhs_imm=127 }          -> x1
     v33  BinopI { op=eq, lhs=v32, rhs_imm=0 }             -> - [cmp32]
     v34  Imm(0)                                           -> -
-    v35  Imm(1)                                           -> x6 [cmp32]
+    v35  Imm(1)                                           -> x6
     v36  BinopI { op=eq, lhs=v32, rhs_imm=0 }             -> - [cmp32]
     v37  Select { cond=v32, a=v4, b=v35, kind=I64 }       -> x6 [cmp32]
     terminator Jmp(b2)

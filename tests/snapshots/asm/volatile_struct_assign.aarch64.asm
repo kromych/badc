@@ -28,8 +28,7 @@ Disassembly of section .text:
                	str	w2, [x0, #0x4]
                	cmp	w1, #0x3
                	b.ne	<addr>
-               	mov	x1, x2
-               	cmp	w1, #0x4
+               	cmp	w2, #0x4
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
                	add	sp, sp, #0x10

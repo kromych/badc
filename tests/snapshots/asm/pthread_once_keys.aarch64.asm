@@ -86,8 +86,7 @@ Disassembly of section .text:
                	ldrsw	x2, [x1, #0xbc]
                	add	x2, x2, #0x1
                	str	w2, [x1, #0xbc]
-               	mov	x1, x2
-               	cmp	w1, #0x1
+               	cmp	w2, #0x1
                	b.ne	<addr>
                	adrp	x0, <page>
                	ldr	w0, [x0, #0x98]

@@ -16,7 +16,7 @@ fn ent_pc=0 n_params=4 variadic=false locals=0
     v10  Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
-    v30  BinopI { op=ge, lhs=v7, rhs_imm=16 }             -> x8
+    v30  BinopI { op=ge, lhs=v7, rhs_imm=16 }             -> x8 [cmp32]
     terminator Bz { cond=v30, target=b10, fall=b2 }
   block 2  start_pc=0
     v31  BinopI { op=and, lhs=v7, rhs_imm=-8 }            -> x0
@@ -88,7 +88,7 @@ fn ent_pc=1 n_params=5 variadic=false locals=0
     v12  Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
-    v32  BinopI { op=ge, lhs=v9, rhs_imm=8 }              -> x1
+    v32  BinopI { op=ge, lhs=v9, rhs_imm=8 }              -> x1 [cmp32]
     terminator Bz { cond=v32, target=b11, fall=b2 }
   block 2  start_pc=0
     v33  BinopI { op=and, lhs=v9, rhs_imm=-4 }            -> x1
@@ -165,7 +165,7 @@ fn ent_pc=2 n_params=4 variadic=false locals=0
     v10  Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
-    v45  BinopI { op=ge, lhs=v7, rhs_imm=16 }             -> x8
+    v45  BinopI { op=ge, lhs=v7, rhs_imm=16 }             -> x8 [cmp32]
     terminator Bz { cond=v45, target=b10, fall=b2 }
   block 2  start_pc=0
     v46  BinopI { op=and, lhs=v7, rhs_imm=-8 }            -> x0
@@ -258,7 +258,7 @@ fn ent_pc=3 n_params=3 variadic=false locals=0
     v8   Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
-    v28  BinopI { op=ge, lhs=v5, rhs_imm=16 }             -> x1
+    v28  BinopI { op=ge, lhs=v5, rhs_imm=16 }             -> x1 [cmp32]
     terminator Bz { cond=v28, target=b10, fall=b2 }
   block 2  start_pc=0
     v29  BinopI { op=and, lhs=v5, rhs_imm=-8 }            -> x0
@@ -1344,9 +1344,9 @@ fn ent_pc=12 n_params=0 variadic=false locals=269
     terminator Jmp(b31)
   block 31  start_pc=0
     v1228 Imm(36)                                          -> x1
-    v1229 Binop { op=lt, lhs=v320, rhs=v1228 }             -> x2
+    v1229 Binop { op=lt, lhs=v320, rhs=v1228 }             -> x2 [cmp32]
     v1230 Binop { op=sub, lhs=v1228, rhs=v320 }            -> x1
-    v1231 BinopI { op=uge, lhs=v1230, rhs_imm=16 }         -> x6
+    v1231 BinopI { op=uge, lhs=v1230, rhs_imm=16 }         -> x6 [cmp32]
     v1232 Binop { op=and, lhs=v1229, rhs=v1231 }           -> x2
     terminator Bz { cond=v1232, target=b102, fall=b32 }
   block 32  start_pc=0
@@ -1469,7 +1469,7 @@ fn ent_pc=12 n_params=0 variadic=false locals=269
     terminator Jmp(b45)
   block 45  start_pc=0
     v1261 Imm(25)                                          -> x0
-    v1262 BinopI { op=ge, lhs=v1261, rhs_imm=16 }          -> x1
+    v1262 BinopI { op=ge, lhs=v1261, rhs_imm=16 }          -> x1 [cmp32]
     terminator Bz { cond=v1262, target=b100, fall=b46 }
   block 46  start_pc=0
     v1263 BinopI { op=and, lhs=v1261, rhs_imm=-8 }         -> x0

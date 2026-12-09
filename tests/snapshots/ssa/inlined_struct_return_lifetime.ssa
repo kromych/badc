@@ -126,7 +126,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=1
     v11  Store { addr=v9, disp=0, value=v10, kind=I16 pc_rel } -> -
     v12  ImmData(16)                                      -> -
     v13  Load { addr=v9, disp=0, kind=I16 pc_rel }        -> -
-    v14  Imm(0)                                           -> - [cmp32]
+    v14  Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
     v19  ImmData(18)                                      -> -

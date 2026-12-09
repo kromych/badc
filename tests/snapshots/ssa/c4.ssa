@@ -760,7 +760,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
   block 112  start_pc=0
     v341 ImmData(1800)                                    -> -
     v342 Load { addr=v275, disp=0, kind=I64 pc_rel }      -> -
-    v343 BinopI { op=ge, lhs=v325, rhs_imm=48 }           -> x0
+    v343 BinopI { op=ge, lhs=v325, rhs_imm=48 }           -> x0 [cmp32]
     v344 Imm(0)                                           -> -
     v345 Imm(0)                                           -> -
     terminator Bz { cond=v343, target=b114, fall=b113 }

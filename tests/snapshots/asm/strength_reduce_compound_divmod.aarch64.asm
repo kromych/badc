@@ -395,25 +395,24 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x2, #0x1                // =1
                	movk	x2, #0x8000, lsl #16
-               	adrp	x4, <page>
-               	add	x4, x4, <lo12>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
                	stur	w2, [x29, #-0x78]
-               	ldr	x1, [x4, x0, lsl #3]
+               	ldr	x1, [x3, x0, lsl #3]
+               	cmp	w1, w2
+               	cset	x4, hs
                	cmp	w1, w2
                	cset	x5, hs
-               	mov	w3, w1
-               	cmp	w3, w2
-               	cset	x6, hs
-               	add	x6, x6, x6, lsl #31
-               	sub	x3, x3, x6
+               	add	x5, x5, x5, lsl #31
+               	sub	x5, x1, x5
                	ldur	w6, [x29, #-0x78]
                	udiv	w6, w1, w6
                	ldur	w7, [x29, #-0x78]
                	udiv	w17, w1, w7
                	msub	w1, w17, w7, w1
-               	cmp	w5, w6
+               	cmp	w4, w6
                	b.ne	<addr>
-               	cmp	w3, w1
+               	cmp	w5, w1
                	b.ne	<addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x18
@@ -423,26 +422,25 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	str	w1, [x0, #0xe0]
                	mov	x0, #0x0                // =0
-               	mov	x1, #0x2800             // =10240
-               	movk	x1, #0xee6b, lsl #16
-               	adrp	x4, <page>
-               	add	x4, x4, <lo12>
-               	stur	w1, [x29, #-0x70]
-               	ldr	x2, [x4, x0, lsl #3]
-               	cmp	w2, w1
+               	mov	x2, #0x2800             // =10240
+               	movk	x2, #0xee6b, lsl #16
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
+               	stur	w2, [x29, #-0x70]
+               	ldr	x1, [x3, x0, lsl #3]
+               	cmp	w1, w2
+               	cset	x4, hs
+               	cmp	w1, w2
                	cset	x5, hs
-               	mov	w3, w2
-               	cmp	w3, w1
-               	cset	x6, hs
-               	msub	x3, x6, x1, x3
+               	msub	x5, x5, x2, x1
                	ldur	w6, [x29, #-0x70]
-               	udiv	w6, w2, w6
+               	udiv	w6, w1, w6
                	ldur	w7, [x29, #-0x70]
-               	udiv	w17, w2, w7
-               	msub	w2, w17, w7, w2
-               	cmp	w5, w6
+               	udiv	w17, w1, w7
+               	msub	w1, w17, w7, w1
+               	cmp	w4, w6
                	b.ne	<addr>
-               	cmp	w3, w2
+               	cmp	w5, w1
                	b.ne	<addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x18
@@ -453,25 +451,24 @@ Disassembly of section .text:
                	str	w1, [x0, #0xe0]
                	mov	x0, #0x0                // =0
                	mov	x2, #0xffffffff         // =4294967295
-               	adrp	x4, <page>
-               	add	x4, x4, <lo12>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
                	mov	x1, #0xffffffff         // =4294967295
                	stur	w1, [x29, #-0x68]
-               	ldr	x1, [x4, x0, lsl #3]
+               	ldr	x1, [x3, x0, lsl #3]
+               	cmp	w1, w2
+               	cset	x4, hs
                	cmp	w1, w2
                	cset	x5, hs
-               	mov	w3, w1
-               	cmp	w3, w2
-               	cset	x6, hs
-               	msub	x3, x6, x2, x3
+               	msub	x5, x5, x2, x1
                	ldur	w6, [x29, #-0x68]
                	udiv	w6, w1, w6
                	ldur	w7, [x29, #-0x68]
                	udiv	w17, w1, w7
                	msub	w1, w17, w7, w1
-               	cmp	w5, w6
+               	cmp	w4, w6
                	b.ne	<addr>
-               	cmp	w3, w1
+               	cmp	w5, w1
                	b.ne	<addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x18

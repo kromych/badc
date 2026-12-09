@@ -43,7 +43,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v671 Binop { op=mul, lhs=v31, rhs=v13 }               -> x6
     v672 Binop { op=add, lhs=v21, rhs=v671 }              -> x7
     v673 BinopI { op=mul, lhs=v31, rhs_imm=10 }           -> x8
-    v674 BinopI { op=ge, lhs=v6, rhs_imm=16 }             -> x6
+    v674 BinopI { op=ge, lhs=v6, rhs_imm=16 }             -> x6 [cmp32]
     terminator Bz { cond=v674, target=b10, fall=b3 }
   block 3  start_pc=0
     v675 BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> -
@@ -143,7 +143,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v701 Binop { op=add, lhs=v700, rhs=v699 }             -> x7
     v702 Binop { op=mul, lhs=v75, rhs=v13 }               -> x2
     v703 Binop { op=add, lhs=v21, rhs=v702 }              -> x8
-    v704 BinopI { op=ge, lhs=v6, rhs_imm=16 }             -> x2
+    v704 BinopI { op=ge, lhs=v6, rhs_imm=16 }             -> x2 [cmp32]
     terminator Bz { cond=v704, target=b24, fall=b16 }
   block 16  start_pc=0
     v705 BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> -
@@ -349,7 +349,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v727 Binop { op=add, lhs=v726, rhs=v725 }             -> x7
     v728 Binop { op=mul, lhs=v209, rhs=v13 }              -> x6
     v729 Binop { op=add, lhs=v21, rhs=v728 }              -> x8
-    v730 BinopI { op=ge, lhs=v6, rhs_imm=16 }             -> x6
+    v730 BinopI { op=ge, lhs=v6, rhs_imm=16 }             -> x6 [cmp32]
     terminator Bz { cond=v730, target=b47, fall=b39 }
   block 39  start_pc=0
     v731 BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> -
@@ -440,7 +440,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v753 Binop { op=add, lhs=v162, rhs=v752 }             -> x7
     v754 Binop { op=mul, lhs=v246, rhs=v13 }              -> x6
     v755 Binop { op=add, lhs=v21, rhs=v754 }              -> x8
-    v756 BinopI { op=ge, lhs=v6, rhs_imm=16 }             -> x6
+    v756 BinopI { op=ge, lhs=v6, rhs_imm=16 }             -> x6 [cmp32]
     terminator Bz { cond=v756, target=b61, fall=b53 }
   block 53  start_pc=0
     v757 BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> -

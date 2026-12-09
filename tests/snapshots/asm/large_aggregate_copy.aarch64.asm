@@ -24,7 +24,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x2, #0x2328             // =9000
                	mov	x3, sp
-               	cmp	x2, #0x20
+               	cmp	w2, #0x20
                	b.lt	<addr>
                	and	x0, x2, #0xfffffffffffffff0
                	mov	x4, sp

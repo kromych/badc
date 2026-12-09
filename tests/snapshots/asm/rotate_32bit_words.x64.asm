@@ -92,7 +92,6 @@ Disassembly of section .text:
                	rorl	$0x10, %eax
                	movl	%eax, 0xc(%rdi)
                	movl	0x8(%rdi), %ecx
-               	movl	%eax, %eax
                	addl	%ecx, %eax
                	movl	%eax, 0x8(%rdi)
                	movl	%eax, %ecx

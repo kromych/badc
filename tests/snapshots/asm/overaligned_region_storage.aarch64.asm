@@ -16,7 +16,7 @@ Disassembly of section .text:
 <fill>:
                	sxtw	x1, w1
                	mov	x3, #0x0                // =0
-               	cmp	x1, #0x20
+               	cmp	w1, #0x20
                	b.lt	<addr>
                	and	x3, x1, #0xfffffffffffffff0
                	mov	x4, #0x0                // =0

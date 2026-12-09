@@ -318,7 +318,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
   block 21  start_pc=0
     v275 ImmData(576)                                     -> -
     v276 Load { addr=v246, disp=0, kind=I32 pc_rel }      -> -
-    v277 Imm(0)                                           -> - [cmp32]
+    v277 Imm(0)                                           -> -
     v278 Imm(0)                                           -> -
     v279 Imm(0)                                           -> -
     v280 Imm(0)                                           -> -

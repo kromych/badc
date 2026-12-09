@@ -187,21 +187,21 @@ Disassembly of section .text:
                	callq	<addr>
                	movl	<rip>, %eax # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x6e, %eax
                	jne	<addr>
                	callq	<addr>
                	movl	<rip>, %eax # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x6e, %eax
                	je	<addr>
                	movl	$0x7, %eax

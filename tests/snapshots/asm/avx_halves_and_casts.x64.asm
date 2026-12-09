@@ -286,19 +286,19 @@ Disassembly of section .text:
                	retq
                	movl	-0xd0(%rbp), %eax
                	movl	-0xcc(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xc8(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xc4(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xc0(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xbc(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xb8(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xb4(%rbp), %ecx
-               	leaq	(%rax,%rcx), %r10
+               	leal	(%rax,%rcx), %r10d
                	movq	%r10, -0x108(%rbp)
                	leaq	(%rsp), %r9
                	movq	%r9, %r10

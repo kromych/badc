@@ -31,36 +31,36 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	imulq	$0x30, %rcx, %rdi
                	leaq	(%rdx,%rdi), %rsi
-               	leaq	0x1(%rax), %r8
+               	leal	0x1(%rax), %r8d
                	movl	%eax, (%rsi)
-               	leaq	0x1(%r8), %rax
+               	leal	0x1(%r8), %eax
                	movl	%r8d, 0x4(%rsi)
-               	leaq	0x1(%rax), %r8
+               	leal	0x1(%rax), %r8d
                	movl	%eax, 0x8(%rsi)
                	leaq	(%rdx,%rdi), %rax
-               	leaq	0x1(%r8), %rsi
+               	leal	0x1(%r8), %esi
                	movl	%r8d, 0xc(%rax)
-               	leaq	0x1(%rsi), %rdi
+               	leal	0x1(%rsi), %edi
                	movl	%esi, 0x10(%rax)
-               	leaq	0x1(%rdi), %rsi
+               	leal	0x1(%rdi), %esi
                	movl	%edi, 0x14(%rax)
                	imulq	$0x30, %rcx, %rdi
                	leaq	(%rdx,%rdi), %rax
-               	leaq	0x1(%rsi), %r8
+               	leal	0x1(%rsi), %r8d
                	movl	%esi, 0x18(%rax)
-               	leaq	0x1(%r8), %rsi
+               	leal	0x1(%r8), %esi
                	movl	%r8d, 0x1c(%rax)
-               	leaq	0x1(%rsi), %r8
+               	leal	0x1(%rsi), %r8d
                	movl	%esi, 0x20(%rax)
                	leaq	(%rdx,%rdi), %rsi
-               	leaq	0x1(%r8), %rax
+               	leal	0x1(%r8), %eax
                	movl	%r8d, 0x24(%rsi)
-               	leaq	0x1(%rax), %rdi
+               	leal	0x1(%rax), %edi
                	movl	%eax, 0x28(%rsi)
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	movl	%edi, 0x2c(%rsi)
                	incq	%rcx
-               	nop
+               	nopw	(%rax,%rax)
                	cmpl	$0x2, %ecx
                	jl	<addr>
                	movl	<rip>, %eax # <addr>

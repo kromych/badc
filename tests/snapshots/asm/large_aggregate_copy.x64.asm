@@ -181,8 +181,8 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x2328, %eax           # imm = 0x2328
                	jge	<addr>
-               	movq	%rax, %rdx
-               	andq	$0x7f, %rdx
+               	movl	%eax, %edx
+               	andl	$0x7f, %edx
                	movb	%dl, -0x2330(%rbp,%rax)
                	incq	%rax
                	vzeroupper

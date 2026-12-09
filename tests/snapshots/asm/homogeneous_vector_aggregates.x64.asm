@@ -83,9 +83,9 @@ Disassembly of section .text:
                	movss	0xc(%rcx), %xmm0
                	cvtss2sd	%xmm0, %xmm0
                	vaddsd	%xmm0, %xmm1, %xmm0
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %ecx
-               	nopl	(%rax,%rax)
+               	nopw	(%rax,%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
@@ -143,7 +143,7 @@ Disassembly of section .text:
                	cvtss2sd	%xmm1, %xmm1
                	vfmadd231sd	<rip>, %xmm0, %xmm1 # xmm1 = (xmm0 * mem) + xmm1
                	movl	0x14(%rcx), %edx
-               	imulq	$0xa, %rdx, %rdx
+               	imull	$0xa, %edx, %edx
                	movslq	%edx, %rdx
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rdx, %xmm0
@@ -151,9 +151,9 @@ Disassembly of section .text:
                	movss	(%rcx), %xmm1
                	cvtss2sd	%xmm1, %xmm1
                	addsd	%xmm1, %xmm0
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %ecx
-               	nopw	(%rax,%rax)
+               	nopl	(%rax,%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
@@ -214,7 +214,7 @@ Disassembly of section .text:
                	movss	0x10(%rcx), %xmm1
                	cvtss2sd	%xmm1, %xmm1
                	addsd	%xmm1, %xmm0
-               	incq	%rax
+               	incl	%eax
                	movl	-0xe0(%rbp), %ecx
                	cmpl	%ecx, %eax
                	jl	<addr>

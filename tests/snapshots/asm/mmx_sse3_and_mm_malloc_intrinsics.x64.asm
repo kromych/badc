@@ -245,17 +245,16 @@ Disassembly of section .text:
                	leaq	0x18(%rsp), %rax
                	stmxcsr	(%rax)
                	movl	0x18(%rsp), %eax
-               	movl	$0xffffffbf, %r11d      # imm = 0xFFFFFFBF
-               	andq	%r11, %rax
-               	orq	$0x40, %rax
+               	andl	$-0x41, %eax
+               	orl	$0x40, %eax
                	movl	%eax, 0x18(%rsp)
                	leaq	0x18(%rsp), %rax
                	ldmxcsr	(%rax)
                	leaq	0x18(%rsp), %rax
                	stmxcsr	(%rax)
                	movl	0x18(%rsp), %ecx
-               	andq	$0x40, %rcx
-               	xorq	$0x40, %rcx
+               	andl	$0x40, %ecx
+               	xorl	$0x40, %ecx
                	movl	%edx, 0x18(%rsp)
                	leaq	0x18(%rsp), %rax
                	ldmxcsr	(%rax)

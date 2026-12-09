@@ -72,7 +72,7 @@ Disassembly of section .text:
                	movq	%rcx, (%rsp)
                	callq	<addr>
                	movq	(%rsp), %rcx
-               	andq	$0xffff, %rax           # imm = 0xFFFF
+               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movq	%rax, %r10
                	movq	0x8(%rsp), %rax
                	cmpl	%r10d, %eax

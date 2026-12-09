@@ -32,14 +32,14 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	leaq	0x1(%rax), %rcx
+               	leal	0x1(%rax), %ecx
                	movl	%ecx, <rip> # <addr>
                	cmpl	$0x11d7, %eax           # imm = 0x11D7
                	je	<addr>
                	movl	$0x2, %eax
                	retq
                	movq	%rcx, %rax
-               	leaq	0x1(%rax), %rcx
+               	leal	0x1(%rax), %ecx
                	movl	%ecx, <rip> # <addr>
                	cmpl	$0x11d8, %eax           # imm = 0x11D8
                	je	<addr>

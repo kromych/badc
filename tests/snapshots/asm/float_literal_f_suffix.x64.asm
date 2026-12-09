@@ -70,9 +70,8 @@ Disassembly of section .text:
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rcx
                	vaddsd	(%rcx), %xmm0, %xmm0
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %ecx
-               	nopl	(%rax,%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax

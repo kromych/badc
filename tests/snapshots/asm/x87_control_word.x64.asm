@@ -44,8 +44,8 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	addq	$0x18, %rsp
                	retq
-               	movq	%rsi, %rax
-               	andq	$0xfff, %rax            # imm = 0xFFF
+               	movl	%esi, %eax
+               	andl	$0xfff, %eax            # imm = 0xFFF
                	cmpl	$0x37f, %eax            # imm = 0x37F
                	je	<addr>
                	leaq	<rip>, %rdi

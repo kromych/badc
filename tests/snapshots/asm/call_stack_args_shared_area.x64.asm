@@ -89,8 +89,8 @@ Disassembly of section .text:
                	movl	$0x6, %r8d
                	movl	$0x5, %r9d
                	callq	*%rax
-               	addq	%rbx, %rax
-               	subq	$0x6e, %rax
+               	addl	%ebx, %eax
+               	subl	$0x6e, %eax
                	addq	$0x30, %rsp
                	popq	%rbx
                	addq	$0x10, %rsp

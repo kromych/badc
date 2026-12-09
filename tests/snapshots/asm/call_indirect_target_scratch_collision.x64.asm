@@ -28,7 +28,7 @@ Disassembly of section .text:
 <sink_op>:
                	xorl	%eax, %eax
                	movsbq	(%rsi), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movl	%ecx, (%r8)
                	retq
 

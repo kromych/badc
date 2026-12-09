@@ -57,27 +57,27 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	retq
                	leaq	<rip>, %rcx # <addr>
-               	leaq	0x8000(%rcx), %rdx
+               	leal	0x8000(%rcx), %edx
                	testl	$0x3fff, %edx           # imm = 0x3FFF
                	je	<addr>
                	movl	$0x7, %eax
                	retq
-               	leaq	0xc000(%rcx), %rdx
+               	leal	0xc000(%rcx), %edx
                	testl	$0x3fff, %edx           # imm = 0x3FFF
                	je	<addr>
                	movl	$0x8, %eax
                	retq
-               	addq	$0x10000, %rcx          # imm = 0x10000
+               	addl	$0x10000, %ecx          # imm = 0x10000
                	testl	$0x3fff, %ecx           # imm = 0x3FFF
                	je	<addr>
                	movl	$0x9, %eax
                	retq
-               	leaq	0x1(%rax), %rcx
+               	leal	0x1(%rax), %ecx
                	testl	$0x3fff, %ecx           # imm = 0x3FFF
                	jne	<addr>
                	movl	$0x14, %eax
                	retq
-               	addq	$0x2000, %rax           # imm = 0x2000
+               	addl	$0x2000, %eax           # imm = 0x2000
                	testl	$0x3fff, %eax           # imm = 0x3FFF
                	jne	<addr>
                	movl	$0x15, %eax

@@ -36,12 +36,12 @@ Disassembly of section .text:
                	callq	<addr>
                	testl	%eax, %eax
                	jne	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
                	retq
-               	leaq	0x1(%rbx), %rax
+               	leal	0x1(%rbx), %eax
                	popq	%rbx
                	retq

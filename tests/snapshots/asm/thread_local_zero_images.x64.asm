@@ -29,13 +29,13 @@ Disassembly of section .text:
                	movq	%fs:0x0, %rax
                	addq	$-0x1c, %rax
                	movl	(%rax), %ecx
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, (%rax)
                	movq	%rcx, %rax
                	movq	%fs:0x0, %rcx
                	addq	$-0xe8, %rcx
                	movl	(%rcx), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	retq
 
 <main>:
@@ -126,10 +126,10 @@ Disassembly of section .text:
                	retq
                	movsbq	0x63(%rcx), %rax
                	movsbq	0x1f(%rdx), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	(%rsi), %ecx
-               	addq	%rcx, %rax
-               	addq	$0x9, %rax
+               	addl	%ecx, %eax
+               	addl	$0x9, %eax
                	cmpl	$0x10, %eax
                	je	<addr>
                	movl	$0x8, %eax

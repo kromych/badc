@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <slowpath_handler>:
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	movl	$0x0, (%rdi)
                	retq

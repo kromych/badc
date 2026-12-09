@@ -40,7 +40,7 @@ Disassembly of section .text:
                	movsbq	<rip>, %rcx # <addr>
                	cmpl	$-0x1, %ecx
                	je	<addr>
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	retq
                	movl	$0x1, %eax
                	movsbq	<rip>, %rcx # <addr>
@@ -91,7 +91,7 @@ Disassembly of section .text:
                	movsbq	<rip>, %r8 # <addr>
                	cmpl	$0x68, %r8d
                	je	<addr>
-               	leaq	0x1e(%rcx), %rax
+               	leal	0x1e(%rcx), %eax
                	retq
                	movsbq	<rip>, %rcx # <addr>
                	cmpl	$0x65, %ecx
@@ -134,7 +134,7 @@ Disassembly of section .text:
                	incq	%rax
                	incq	%rcx
                	movsbq	(%rax), %rdx
-               	nopw	(%rax,%rax)
+               	nopl	(%rax,%rax)
                	testq	%rdx, %rdx
                	jne	<addr>
                	movsbq	(%rax), %rax

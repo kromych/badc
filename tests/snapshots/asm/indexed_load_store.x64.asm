@@ -46,14 +46,14 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	movq	%rcx, %rax
                	movl	(%rsp,%rax,4), %edi
-               	addq	$0x3, %rdi
+               	addl	$0x3, %edi
                	movl	0x20(%rsp,%rax,4), %r8d
-               	subq	$0x3, %r8
+               	subl	$0x3, %r8d
                	movl	%r8d, (%rsp,%rax,4)
                	movl	%edi, 0x20(%rsp,%rax,4)
                	movl	(%rsp,%rax,4), %r8d
-               	imulq	%rdi, %r8
-               	addq	%r8, %rcx
+               	imull	%edi, %r8d
+               	addl	%r8d, %ecx
                	incq	%rax
                	cmpl	$0x8, %eax
                	jl	<addr>

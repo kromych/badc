@@ -42,7 +42,7 @@ Disassembly of section .text:
                	retq
 
 <pick>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <main>:

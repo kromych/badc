@@ -48,7 +48,7 @@ Disassembly of section .text:
                	cmpl	$0x22, %eax
                	jne	<addr>
                	xorl	%eax, %eax
-               	incq	%rax
+               	incl	%eax
                	addq	$0x48, %rsp
                	retq
                	callq	<addr>

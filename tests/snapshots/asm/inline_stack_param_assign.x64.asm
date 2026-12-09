@@ -27,17 +27,17 @@ Disassembly of section .text:
 
 <mash_outline>:
                	movswq	%r8w, %r8
-               	subq	%rsi, %r8
+               	subl	%esi, %r8d
                	movswq	%r8w, %r10
-               	andq	$0xff, %r9
-               	leaq	0x3(%r9), %r8
+               	andl	$0xff, %r9d
+               	leal	0x3(%r9), %r8d
                	andq	$0xff, %r8
                	movzwq	0x10(%rsp), %rax
-               	shlq	%rax
+               	shll	%eax
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	movw	%ax, 0x10(%rsp)
                	movl	0x18(%rsp), %esi
-               	addq	%rdi, %rsi
+               	addl	%edi, %esi
                	movl	%esi, 0x18(%rsp)
                	movslq	%esi, %rdi
                	movq	0x20(%rsp), %rsi
@@ -64,7 +64,7 @@ Disassembly of section .text:
                	movl	$0xb2d05e00, %ecx       # imm = 0xB2D05E00
                	movq	%rax, 0x50(%rsp)
                	movq	%rcx, 0x58(%rsp)
-               	leaq	0x9(%rdi), %rcx
+               	leal	0x9(%rdi), %ecx
                	movsbq	0x50(%rsp), %rdx
                	addq	$0x18574, %rdx          # imm = 0x18574
                	movl	0x58(%rsp), %esi

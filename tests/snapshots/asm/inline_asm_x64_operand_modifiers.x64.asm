@@ -30,7 +30,7 @@ Disassembly of section .text:
                	movw	$0x8002, 0x8(%rsp)      # imm = 0x8002
                	movl	$0x81, %eax
                	shrb	%al
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	cmpl	$0x40, %eax
                	je	<addr>
                	movl	$0x1, %eax
@@ -38,7 +38,7 @@ Disassembly of section .text:
                	retq
                	movl	$0x8001, %eax           # imm = 0x8001
                	shrw	%ax
-               	andq	$0xffff, %rax           # imm = 0xFFFF
+               	andl	$0xffff, %eax           # imm = 0xFFFF
                	cmpl	$0x4000, %eax           # imm = 0x4000
                	je	<addr>
                	movl	$0x2, %eax
@@ -69,7 +69,7 @@ Disassembly of section .text:
                	retq
                	movl	$0x12345678, %edx       # imm = 0x12345678
                	movb	%dh, %al
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	cmpl	$0x56, %eax
                	je	<addr>
                	movl	$0x6, %eax

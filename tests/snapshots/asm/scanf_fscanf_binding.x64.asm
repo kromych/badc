@@ -43,6 +43,6 @@ Disassembly of section .text:
                	callq	<addr>
                	movl	(%rsp), %eax
                	movl	0x8(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	addq	$0x18, %rsp
                	retq

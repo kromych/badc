@@ -86,7 +86,7 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	sete	%cl
                	movzbq	%cl, %rcx
-               	decq	%rcx
+               	decl	%ecx
                	cmpq	$-0x1, %rax
                	jne	<addr>
                	cmpl	$-0x1, %ecx

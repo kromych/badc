@@ -50,11 +50,10 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	cmpl	%esi, %eax
                	jge	<addr>
-               	leaq	(%rcx,%rcx,2), %rcx
+               	leal	(%rcx,%rcx,2), %ecx
                	movsbq	(%rdi,%rax), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
@@ -126,18 +125,17 @@ Disassembly of section .text:
                	jge	<addr>
                	cmpl	$0x16, %eax
                	jge	<addr>
-               	leaq	0x1(%rax), %rdx
+               	leal	0x1(%rax), %edx
                	movb	%dl, 0x48(%rsp,%rax)
-               	movq	%rax, %rdx
-               	shlq	%rdx
-               	incq	%rdx
+               	movl	%eax, %edx
+               	shll	%edx
+               	incl	%edx
                	movb	%dl, 0x60(%rsp,%rax)
                	cmpl	$0x11, %eax
                	jge	<addr>
                	movl	$0x28, %ecx
-               	subq	%rax, %rcx
+               	subl	%eax, %ecx
                	movb	%cl, 0x78(%rsp,%rax)
-               	nop
                	jmp	<addr>
                	leaq	0x30(%rsp), %r9
                	movq	%r9, %r10

@@ -29,7 +29,7 @@ Disassembly of section .text:
                	pushq	%rax
                	movq	%rdi, %rsi
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
@@ -38,7 +38,7 @@ Disassembly of section .text:
 <via_return>:
                	pushq	%rax
                	movl	<rip>, %eax # <addr>
-               	leaq	0x4(%rax), %rdi
+               	leal	0x4(%rax), %edi
                	callq	<addr>
                	ud2
 

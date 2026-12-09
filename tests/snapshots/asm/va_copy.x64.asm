@@ -80,8 +80,8 @@ Disassembly of section .text:
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rdx
                	movl	(%rdx), %edx
-               	addq	%rdx, %rcx
-               	incq	%rax
+               	addl	%edx, %ecx
+               	incl	%eax
                	movl	-0xe0(%rbp), %edx
                	cmpl	%edx, %eax
                	jl	<addr>

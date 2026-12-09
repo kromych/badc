@@ -36,7 +36,7 @@ Disassembly of section .text:
                	movups	%xmm14, 0x20(%rcx)
                	movups	%xmm14, 0x30(%rcx)
                	movl	<rip>, %edx # <addr>
-               	incq	%rdx
+               	incl	%edx
                	movl	%edx, <rip> # <addr>
                	movl	$0xd, 0x10(%rsp)
                	movq	$0x9, 0x18(%rsp)
@@ -64,7 +64,7 @@ Disassembly of section .text:
                	movups	%xmm14, (%rdx)
                	movups	%xmm14, 0x10(%rdx)
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	movabsq	$0x50000001d, %rcx      # imm = 0x50000001D
                	movq	%rcx, 0x30(%rsp)
@@ -92,7 +92,7 @@ Disassembly of section .text:
                	cmpl	$0x5, %ecx
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$0x3, %eax
                	jl	<addr>
                	cmpl	$0x0, 0x48(%rsp)
@@ -134,7 +134,7 @@ Disassembly of section .text:
                	movups	%xmm14, 0x30(%rax)
                	movups	%xmm14, 0x40(%rax)
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	movl	$0xd, 0x10(%rsp)
                	movq	$0x9, 0x18(%rsp)
@@ -170,7 +170,7 @@ Disassembly of section .text:
                	cmpq	$0x9, %rcx
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$0x3, %eax
                	jle	<addr>
                	movl	0x40(%rsp), %eax
@@ -187,7 +187,7 @@ Disassembly of section .text:
                	movups	%xmm14, 0x10(%rax)
                	movups	%xmm14, 0x20(%rax)
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	movl	$0xd, 0x20(%rsp)
                	movq	$0x1, 0x28(%rsp)
@@ -200,7 +200,7 @@ Disassembly of section .text:
                	xorps	%xmm14, %xmm14
                	movups	%xmm14, (%rcx)
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	movl	$0x11, 0x30(%rsp)
                	movq	$0x2, 0x38(%rsp)

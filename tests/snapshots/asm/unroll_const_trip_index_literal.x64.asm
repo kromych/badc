@@ -117,7 +117,7 @@ Disassembly of section .text:
                	cmpq	%r9, %r10
                	jne	<addr>
                	movl	0x4(%rsi), %esi
-               	leaq	0x20(%rax), %r10
+               	leal	0x20(%rax), %r10d
                	nop
                	cmpl	%r10d, %esi
                	jne	<addr>

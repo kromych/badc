@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <movable>:
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	movq	(%rdi), %rax
                	testq	%rax, %rax
@@ -37,7 +37,7 @@ Disassembly of section .text:
 
 <enable>:
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	retq
 
@@ -82,20 +82,20 @@ Disassembly of section .text:
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, 0x30(%rsp)
                	callq	<addr>
-               	leaq	(%rbx,%r12), %rcx
-               	addq	%r13, %rcx
-               	addq	%r14, %rcx
-               	addq	%r15, %rcx
-               	addq	%rbp, %rcx
-               	addq	0x38(%rsp), %rcx
-               	addq	0x30(%rsp), %rcx
-               	addq	%rcx, %rax
+               	leal	(%rbx,%r12), %ecx
+               	addl	%r13d, %ecx
+               	addl	%r14d, %ecx
+               	addl	%r15d, %ecx
+               	addl	%ebp, %ecx
+               	addl	0x38(%rsp), %ecx
+               	addl	0x30(%rsp), %ecx
+               	addl	%ecx, %eax
                	xorl	%ecx, %ecx
                	movl	$0x4, %edx
                	movl	<rip>, %esi # <addr>
                	cmpl	$0x2, %esi
                	cmovneq	%rdx, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	popq	%rbx
                	popq	%rbp
                	popq	%r12

@@ -104,6 +104,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	addq	$0x18, %rsp
                	retq

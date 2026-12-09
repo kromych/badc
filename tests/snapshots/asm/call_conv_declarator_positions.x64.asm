@@ -81,7 +81,7 @@ Disassembly of section .text:
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rcx, %xmm0
                	vfmadd231sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm1 * mem) + xmm0
-               	imulq	$0x64, %r8, %rax
+               	imull	$0x64, %r8d, %eax
                	movslq	%eax, %rax
                	xorps	%xmm1, %xmm1
                	cvtsi2sd	%rax, %xmm1
@@ -97,7 +97,7 @@ Disassembly of section .text:
                	xorps	%xmm2, %xmm2
                	cvtsi2sd	%rdi, %xmm2
                	vfnmadd132sd	<rip>, %xmm2, %xmm0 # xmm0 = -(xmm0 * mem) + xmm2
-               	imulq	$0x64, %rsi, %rax
+               	imull	$0x64, %esi, %eax
                	movslq	%eax, %rax
                	xorps	%xmm2, %xmm2
                	cvtsi2sd	%rax, %xmm2

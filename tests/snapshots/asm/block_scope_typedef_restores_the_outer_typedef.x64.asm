@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <inc>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <main>:
@@ -36,6 +36,6 @@ Disassembly of section .text:
                	cmpl	$0x2, %eax
                	setne	%al
                	movzbq	%al, %rax
-               	shlq	%rax
+               	shll	%eax
                	popq	%r11
                	retq

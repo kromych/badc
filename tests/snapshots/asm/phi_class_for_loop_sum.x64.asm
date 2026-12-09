@@ -63,8 +63,8 @@ Disassembly of section .text:
                	vmovq	%xmm0, %rax
                	cmpl	%edi, %ecx
                	jge	<addr>
-               	addq	%rcx, %rax
-               	incq	%rcx
+               	addl	%ecx, %eax
+               	incl	%ecx
                	vzeroupper
                	cmpl	%edi, %ecx
                	jl	<addr>
@@ -75,8 +75,8 @@ Disassembly of section .text:
 <main>:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	addq	%rcx, %rax
-               	incq	%rcx
+               	addl	%ecx, %eax
+               	incl	%ecx
                	cmpl	$0xa, %ecx
                	jl	<addr>
                	retq

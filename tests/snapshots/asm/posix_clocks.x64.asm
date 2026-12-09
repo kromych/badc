@@ -77,15 +77,15 @@ Disassembly of section .text:
                	nopl	(%rax)
                	cmpq	$0x0, 0x48(%rsp)
                	jne	<addr>
-               	leaq	0x1e(%rbx), %rax
+               	leal	0x1e(%rbx), %eax
                	popq	%rbx
                	addq	$0xd0, %rsp
                	retq
-               	leaq	0x14(%rbx), %rax
+               	leal	0x14(%rbx), %eax
                	popq	%rbx
                	addq	$0xd0, %rsp
                	retq
-               	leaq	0xa(%rbx), %rax
+               	leal	0xa(%rbx), %eax
                	popq	%rbx
                	addq	$0xd0, %rsp
                	retq
@@ -262,9 +262,9 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%eax, %eax
                	movl	0xc8(%rsp), %ecx
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, 0xc8(%rsp)
-               	incq	%rax
+               	incl	%eax
                	cmpl	$0x186a0, %eax          # imm = 0x186A0
                	jl	<addr>
                	movl	$0x2, %edi
@@ -276,7 +276,6 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	0x38(%rsp), %rax
                	movq	0x28(%rsp), %rcx
-               	nopl	(%rax,%rax)
                	cmpq	%rcx, %rax
                	jne	<addr>
                	movl	$0x1, %edi

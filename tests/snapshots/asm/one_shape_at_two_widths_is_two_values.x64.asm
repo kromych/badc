@@ -32,8 +32,8 @@ Disassembly of section .text:
                	cmpq	%rsi, %rdi
                	setl	%al
                	movzbq	%al, %rax
-               	shlq	%rax
-               	addq	%rcx, %rax
+               	shll	%eax
+               	addl	%ecx, %eax
                	retq
 
 <compare_in_a_loop>:
@@ -194,7 +194,7 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x0, 0x1c(%rsp)
                	je	<addr>
-               	orq	$0x10, %rbx
+               	orl	$0x10, %ebx
                	movq	%rbx, %rax
                	popq	%rbx
                	popq	%r12

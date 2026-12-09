@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <export_me>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	retq
 
 <main>:

@@ -36,7 +36,7 @@ Disassembly of section .text:
                	movq	%rdi, %r12
                	movslq	%esi, %r13
                	xorl	%ebx, %ebx
-               	leaq	0x1(%r13), %r15
+               	leal	0x1(%r13), %r15d
                	movq	%rbx, %r14
                	jmp	<addr>
                	incq	%rbx
@@ -45,8 +45,8 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	cmpl	%r13d, %eax
                	jge	<addr>
-               	movq	%r13, %rdx
-               	subq	%rax, %rdx
+               	movl	%r13d, %edx
+               	subl	%eax, %edx
                	movslq	(%r12,%rax,4), %rsi
                	movq	%rbx, %rcx
                	subq	%rsi, %rcx
@@ -67,7 +67,7 @@ Disassembly of section .text:
                	movq	%r12, %rdi
                	movq	%r15, %rsi
                	callq	<addr>
-               	addq	%rax, %r14
+               	addl	%eax, %r14d
                	jmp	<addr>
                	movq	%r14, %rax
                	popq	%rbx

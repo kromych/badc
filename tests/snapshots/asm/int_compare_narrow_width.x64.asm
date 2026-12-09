@@ -97,15 +97,15 @@ Disassembly of section .text:
                	movl	$0x10, %eax
                	addq	$0x18, %rsp
                	retq
-               	movq	%rax, %rdx
-               	imulq	%rax, %rdx
+               	movl	%eax, %edx
+               	imull	%eax, %edx
                	cmpl	$0x90, %edx
                	je	<addr>
                	movl	$0x15, %eax
                	addq	$0x18, %rsp
                	retq
-               	movq	%rax, %rdx
-               	shlq	$0x4, %rdx
+               	movl	%eax, %edx
+               	shll	$0x4, %edx
                	cmpl	$0xc0, %edx
                	je	<addr>
                	movl	$0x17, %eax
@@ -123,10 +123,10 @@ Disassembly of section .text:
                	sarq	$0x22, %rdx
                	movq	%rdx, %rsi
                	shrq	$0x3f, %rsi
-               	addq	%rsi, %rdx
-               	imulq	$0x7, %rdx, %rdx
-               	movq	%rcx, %rsi
-               	subq	%rdx, %rsi
+               	addl	%esi, %edx
+               	imull	$0x7, %edx, %edx
+               	movl	%ecx, %esi
+               	subl	%edx, %esi
                	cmpl	$-0x1, %esi
                	je	<addr>
                	movl	$0x1a, %eax
@@ -135,7 +135,7 @@ Disassembly of section .text:
                	movq	<rip>, %rdx # <addr>
                	movsbq	%dl, %rdx
                	movq	<rip>, %rsi # <addr>
-               	andq	$0xff, %rsi
+               	andl	$0xff, %esi
                	movq	<rip>, %r8 # <addr>
                	movswq	%r8w, %r8
                	testl	%edx, %edx
@@ -204,10 +204,11 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x14, %edx
                	jge	<addr>
-               	leaq	(%rdx,%rdx,2), %rsi
+               	leal	(%rdx,%rdx,2), %esi
                	movl	%esi, (%r8,%rdx,4)
                	incq	%rdx
                	vzeroupper
+               	nopl	(%rax)
                	cmpl	$0x14, %edx
                	jl	<addr>
                	leaq	<rip>, %rdx # <addr>
@@ -224,10 +225,10 @@ Disassembly of section .text:
                	movl	$0x22, %eax
                	addq	$0x18, %rsp
                	retq
-               	leaq	-0x5(%rax), %rsi
+               	leal	-0x5(%rax), %esi
                	movslq	%esi, %rsi
                	movl	(%rdx,%rsi,4), %edi
-               	addq	%rdi, %rcx
+               	addl	%edi, %ecx
                	movl	%ecx, (%rdx,%rsi,4)
                	movl	<rip>, %ecx # <addr>
                	cmpl	$0x80000016, %ecx       # imm = 0x80000016

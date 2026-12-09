@@ -32,7 +32,7 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	shlq	$0x4, %rdx
                	addq	%rdx, %rcx
-               	imulq	$0xa, %rax, %rdx
+               	imull	$0xa, %eax, %edx
                	movl	%edx, (%rcx)
                	movq	$0x1, 0x8(%rcx)
                	incq	%rax

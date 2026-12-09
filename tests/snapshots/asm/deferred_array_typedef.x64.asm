@@ -33,7 +33,7 @@ Disassembly of section .text:
                	shlq	$0x4, %rsi
                	addq	%rdx, %rsi
                	movl	0xc(%rsi), %esi
-               	addq	%rsi, %rcx
+               	addl	%esi, %ecx
                	incq	%rax
                	nop
                	cmpl	$0x3, %eax

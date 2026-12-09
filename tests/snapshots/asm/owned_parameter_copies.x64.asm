@@ -183,10 +183,10 @@ Disassembly of section .text:
                	movzbq	0x42(%rsp), %r10
                	movb	%r10b, 0x1a(%rsp)
                	movsbq	0x1a(%rsp), %rax
-               	xorq	$0x1, %rax
+               	xorl	$0x1, %eax
                	movb	%al, 0x1a(%rsp)
                	movsbq	0x8(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	addq	$0x28, %rsp
                	retq
 
@@ -202,9 +202,9 @@ Disassembly of section .text:
                	movb	%r10b, 0x1a(%rsp)
                	movb	$0x7a, 0xb(%rsp)
                	movsbq	0x1a(%rsp), %rax
-               	addq	$0x7a, %rax
+               	addl	$0x7a, %eax
                	movsbq	0xa(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	addq	$0x28, %rsp
                	retq
 

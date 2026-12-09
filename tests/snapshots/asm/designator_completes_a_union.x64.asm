@@ -57,7 +57,7 @@ Disassembly of section .text:
                	movq	%rcx, %r10
                	cmovpq	%rax, %r10
                	cmoveq	%r10, %rax
-               	imulq	$0x14, %rax, %rax
+               	imull	$0x14, %eax, %eax
                	addq	$0x18, %rsp
                	retq
                	movl	$0xb, %eax

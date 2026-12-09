@@ -41,9 +41,10 @@ Disassembly of section .text:
                	jne	<addr>
                	testq	%rdi, %rdi
                	je	<addr>
-               	incq	%rax
+               	incl	%eax
                	movl	$0x2, %ecx
                	subq	$0x1, %rdi
+               	nop
                	jae	<addr>
                	jmp	<addr>
                	movq	%rdx, %rcx

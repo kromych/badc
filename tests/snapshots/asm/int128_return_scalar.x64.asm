@@ -40,9 +40,9 @@ Disassembly of section .text:
                	sarq	$0x3f, %rax
                	movq	%rax, %rcx
                	sarq	$0x3f, %rcx
-               	notq	%rax
-               	notq	%rcx
-               	orq	%rcx, %rax
+               	notl	%eax
+               	notl	%ecx
+               	orl	%ecx, %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x3, %eax

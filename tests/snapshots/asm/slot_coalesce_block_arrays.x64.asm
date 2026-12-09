@@ -73,12 +73,12 @@ Disassembly of section .text:
                	jl	<addr>
                	cmpl	%edx, %eax
                	jge	<addr>
-               	leaq	(%rax,%rax,2), %rsi
+               	leal	(%rax,%rax,2), %esi
                	movslq	%esi, %rsi
                	addq	$0x3e8, %rsi            # imm = 0x3E8
                	movq	%rsi, (%rsp,%rax,8)
                	incq	%rax
-               	nop
+               	nopl	(%rax)
                	cmpl	%edx, %eax
                	jl	<addr>
                	movq	%rdx, %rsi
@@ -206,7 +206,7 @@ Disassembly of section .text:
                	movq	%rbx, %rsi
                	xorq	%rax, %rsi
                	addq	%rsi, %rdx
-               	leaq	(%rax,%rax,2), %rsi
+               	leal	(%rax,%rax,2), %esi
                	movslq	%esi, %rsi
                	addq	$0x3e8, %rsi            # imm = 0x3E8
                	addq	%rsi, %rdx

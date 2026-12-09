@@ -28,13 +28,13 @@ Disassembly of section .text:
 <worker>:
                	subq	$0x70, %rsp
                	pushq	%rbx
-               	andq	$0xff, %rdi
+               	andl	$0xff, %edi
                	movb	%dil, 0x30(%rsp)
                	movb	%dil, 0x31(%rsp)
                	movb	%dil, 0x32(%rsp)
                	xorl	%ebx, %ebx
                	jmp	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	cmpl	$0x4e20, %ebx           # imm = 0x4E20
                	jge	<addr>
                	leaq	<rip>, %rax # <addr>
@@ -53,7 +53,7 @@ Disassembly of section .text:
                	movl	(%rdx), %ecx
                	jmp	<addr>
                	movq	%rax, %rcx
-               	leaq	(%rcx,%rcx,2), %rsi
+               	leal	(%rcx,%rcx,2), %esi
                	movl	%ecx, %eax
                	lock
                	cmpxchgl	%esi, (%rdx)
@@ -61,6 +61,7 @@ Disassembly of section .text:
                	jne	<addr>
                	leaq	<rip>, %rdx # <addr>
                	movq	(%rdx), %rcx
+               	nop
                	jmp	<addr>
                	movq	%rax, %rcx
                	movq	%rcx, %xmm0
@@ -69,6 +70,7 @@ Disassembly of section .text:
                	movq	%rcx, %rax
                	lock
                	cmpxchgq	%rsi, (%rdx)
+               	nop
                	cmpq	%rcx, %rax
                	jne	<addr>
                	leaq	<rip>, %rdx # <addr>
@@ -112,7 +114,7 @@ Disassembly of section .text:
                	movq	-0x50(%rsp), %rax
                	movq	-0x48(%rsp), %rbx
                	movq	%r10, %rsi
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	testq	%rsi, %rsi
                	je	<addr>
                	leaq	<rip>, %rdi # <addr>
@@ -287,11 +289,12 @@ Disassembly of section .text:
                	retq
                	xorl	%eax, %eax
                	movl	$0x1, %ecx
-               	leaq	(%rcx,%rcx,2), %rcx
-               	leaq	(%rcx,%rcx,2), %rcx
-               	leaq	(%rcx,%rcx,2), %rcx
-               	leaq	(%rcx,%rcx,2), %rcx
-               	addq	$0x4, %rax
+               	leal	(%rcx,%rcx,2), %ecx
+               	leal	(%rcx,%rcx,2), %ecx
+               	leal	(%rcx,%rcx,2), %ecx
+               	leal	(%rcx,%rcx,2), %ecx
+               	addl	$0x4, %eax
+               	nopl	(%rax)
                	cmpl	$0x9c40, %eax           # imm = 0x9C40
                	jl	<addr>
                	leaq	<rip>, %rax # <addr>

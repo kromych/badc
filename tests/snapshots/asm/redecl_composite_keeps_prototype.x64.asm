@@ -26,15 +26,15 @@ Disassembly of section .text:
                	int3
 
 <take_wrap>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <take_wrap2>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	retq
 
 <take_wrap3>:
-               	leaq	0x3(%rdi), %rax
+               	leal	0x3(%rdi), %eax
                	retq
 
 <take_pairw>:
@@ -46,7 +46,7 @@ Disassembly of section .text:
                	retq
 
 <add2>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	retq
 
 <main>:

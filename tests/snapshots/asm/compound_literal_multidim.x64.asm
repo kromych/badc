@@ -29,15 +29,15 @@ Disassembly of section .text:
                	movq	<rip>, %rax # <addr>
                	movsbq	(%rax), %rcx
                	movsbq	0x1(%rax), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movsbq	0x2(%rax), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movsbq	0x3(%rax), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movsbq	0x4(%rax), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movsbq	0x5(%rax), %rax
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x15, %eax
                	jne	<addr>
                	movq	<rip>, %rax # <addr>

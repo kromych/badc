@@ -27,43 +27,43 @@ Disassembly of section .text:
 
 <main>:
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x2, %eax
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x3, %eax
                	je	<addr>
                	movl	$0x3, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	%eax, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0xca, %eax
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	leaq	0x1(%rcx), %rax
+               	leal	0x1(%rcx), %eax
                	movl	%eax, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	%eax, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x131, %eax            # imm = 0x131
                	je	<addr>
                	movl	$0x5, %eax
@@ -72,45 +72,45 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movl	%eax, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	movl	<rip>, %edx # <addr>
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movl	%ecx, <rip> # <addr>
                	movl	<rip>, %edx # <addr>
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	cmpl	$0xca, %ecx
                	je	<addr>
                	movl	$0x6, %eax
                	retq
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	cmpl	$0x1, %ecx
                	je	<addr>
                	movl	$0x7, %eax
                	retq
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	cmpl	$0x2, %ecx
                	je	<addr>
                	movl	$0x8, %eax
                	retq
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	cmpl	$0x3e9, %ecx            # imm = 0x3E9
                	je	<addr>
                	movl	$0x9, %eax
                	retq
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	cmpl	$0x3ea, %ecx            # imm = 0x3EA
                	je	<addr>
                	movl	$0xa, %eax
                	retq
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	cmpl	$0x3, %ecx
                	je	<addr>

@@ -64,7 +64,7 @@ Disassembly of section .text:
                	movq	0xc0(%rsp), %r10
                	movzbq	(%r10,%r9), %r10
                	movq	%r10, 0xc8(%rsp)
-               	andq	$0x7, %r10
+               	andl	$0x7, %r10d
                	movq	%r10, 0xc8(%rsp)
                	cmpl	$0x3, %r10d
                	jl	<addr>
@@ -270,7 +270,7 @@ Disassembly of section .text:
                	movq	%r12, %r14
                	xorq	%r10, %r14
                	movq	%r14, (%rax,%r11,8)
-               	leaq	0x3(%r9), %r11
+               	leal	0x3(%r9), %r11d
                	andq	$0x7, %r11
                	imulq	%r10, %rbx
                	addq	%r12, %rbx
@@ -358,10 +358,10 @@ Disassembly of section .text:
                	cmpq	%r15, %r12
                	jge	<addr>
                	movzbq	(%r14,%r12), %rax
-               	andq	$0x7, %rax
+               	andl	$0x7, %eax
                	cmpl	$0x3, %eax
                	jl	<addr>
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x5, %eax
                	jl	<addr>
                	cmpl	$0x6, %eax
@@ -520,7 +520,7 @@ Disassembly of section .text:
                	movq	%rax, %r8
                	xorq	%rcx, %r8
                	movq	%r8, (%rdx)
-               	leaq	0x3(%r12), %rdx
+               	leal	0x3(%r12), %edx
                	andq	$0x7, %rdx
                	shlq	$0x3, %rdx
                	addq	%r13, %rdx
@@ -576,32 +576,32 @@ Disassembly of section .text:
                	subq	$0x1c0, %rsp            # imm = 0x1C0
                	pushq	%rbx
                	xorl	%eax, %eax
-               	imulq	$0xd, %rax, %rsi
+               	imull	$0xd, %eax, %esi
                	imulq	$0x24924925, %rax, %rdx # imm = 0x24924925
                	shrq	$0x20, %rdx
-               	addq	%rsi, %rdx
-               	andq	$0x7, %rdx
+               	addl	%esi, %edx
+               	andl	$0x7, %edx
                	movb	%dl, 0xf8(%rsp,%rax)
                	leaq	0x1(%rax), %rdx
-               	imulq	$0xd, %rdx, %rsi
+               	imull	$0xd, %edx, %esi
                	imulq	$0x24924925, %rdx, %rdx # imm = 0x24924925
                	shrq	$0x20, %rdx
-               	addq	%rsi, %rdx
-               	andq	$0x7, %rdx
+               	addl	%esi, %edx
+               	andl	$0x7, %edx
                	movb	%dl, 0xf9(%rsp,%rax)
                	leaq	0x2(%rax), %rdx
-               	imulq	$0xd, %rdx, %rsi
+               	imull	$0xd, %edx, %esi
                	imulq	$0x24924925, %rdx, %rdx # imm = 0x24924925
                	shrq	$0x20, %rdx
-               	addq	%rsi, %rdx
-               	andq	$0x7, %rdx
+               	addl	%esi, %edx
+               	andl	$0x7, %edx
                	movb	%dl, 0xfa(%rsp,%rax)
                	leaq	0x3(%rax), %rdx
-               	imulq	$0xd, %rdx, %rsi
+               	imull	$0xd, %edx, %esi
                	imulq	$0x24924925, %rdx, %rdx # imm = 0x24924925
                	shrq	$0x20, %rdx
-               	addq	%rsi, %rdx
-               	andq	$0x7, %rdx
+               	addl	%esi, %edx
+               	andl	$0x7, %edx
                	movb	%dl, 0xfb(%rsp,%rax)
                	addq	$0x4, %rax
                	cmpl	$0xc8, %eax

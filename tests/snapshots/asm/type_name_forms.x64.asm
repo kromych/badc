@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <add1>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <sum_va>:
@@ -101,11 +101,11 @@ Disassembly of section .text:
                	movsbq	(%rax), %rdi
                	callq	*%rcx
                	movl	0x4(%r12), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movslq	%eax, %rax
                	addq	%rax, %rbx
                	movl	-0xd0(%rbp), %eax
-               	leaq	-0x1(%rax), %rcx
+               	leal	-0x1(%rax), %ecx
                	movl	%ecx, -0xd0(%rbp)
                	testl	%eax, %eax
                	jg	<addr>

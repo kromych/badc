@@ -136,7 +136,7 @@ Disassembly of section .text:
                	movl	<rip>, %eax # <addr>
                	movq	<rip>, %rcx # <addr>
                	movl	(%rcx), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x3, %eax
                	je	<addr>
                	movl	$0x1a, %eax

@@ -182,7 +182,7 @@ Disassembly of section .text:
                	movl	%edi, -0xff8(%rbp,%rdx,4)
                	movl	-0xff8(%rbp), %eax
                	movl	-0x8(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	leave
                	retq
 
@@ -267,7 +267,7 @@ Disassembly of section .text:
                	movl	$0x0, (%r10)
                	movq	<rip>, %rax # <addr>
                	movq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	retq

@@ -10632,9 +10632,11 @@ long mix(int n) {\n\
 }\n";
     let insns = x64(SRC, "mix");
     let fr = x64_frame_reg(&insns);
-    // Every indexed access names the frame register as its SIB base.
+    // Every indexed access (excluding multi-byte NOPs `0f 1f`) names the frame
+    // register as its SIB base.
     let indexed = |i: &X64Insn| {
-        i.modrm.is_some_and(|m| m >> 6 != 3 && m & 7 == 4)
+        i.op != 0x0f1f
+            && i.modrm.is_some_and(|m| m >> 6 != 3 && m & 7 == 4)
             && i.sib.is_some_and(|b| (b >> 3) & 7 != 4)
     };
     let stray = (insns.iter())
@@ -12411,4 +12413,23 @@ void check_overflow(long x, long y) {
             "{name} should fuse negated flag output into inverted jcc without setcc: {x:x?}"
         );
     }
+}
+
+#[test]
+fn x64_u32_high_dead_alu_folds_inline_immediate() {
+    const SRC: &str = "\
+unsigned int mix(unsigned int x) {
+    return (x * 0xcc9e2d51u) + 0xe6546b64u;
+}
+";
+    let insns = x64(SRC, "mix");
+    // 32-bit `imull $imm32, %edi, %eax` (`69 /r id`, !rex_w) and 32-bit add/lea.
+    assert!(
+        insns.iter().any(|i| i.op == 0x69 && !i.rex_w()),
+        "expected 32-bit imull with inline immediate: {insns:x?}"
+    );
+    assert!(
+        insns.len() <= 4,
+        "expected no immediate-materializing movs: {insns:x?}"
+    );
 }

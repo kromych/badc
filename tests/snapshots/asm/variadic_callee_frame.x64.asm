@@ -132,13 +132,13 @@ Disassembly of section .text:
                	leaq	(%rsp), %rax
                	movb	%cl, (%rsp)
                	movq	%rax, <rip> # <addr>
-               	andq	$0x3f, %rax
+               	andl	$0x3f, %eax
                	movsbq	(%rsp), %rdx
-               	addq	%rdx, %rax
-               	subq	%rcx, %rax
+               	addl	%edx, %eax
+               	subl	%ecx, %eax
                	movl	-0xd0(%rbp), %ecx
-               	addq	%rcx, %rax
-               	subq	$0x4, %rax
+               	addl	%ecx, %eax
+               	subl	$0x4, %eax
                	leave
                	retq
 

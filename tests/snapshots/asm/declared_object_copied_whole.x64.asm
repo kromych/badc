@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <chain>:
-               	andq	$0x1, %rdi
+               	andl	$0x1, %edi
                	movb	%dil, <rip> # <addr>
                	movb	%dil, <rip> # <addr>
                	retq
@@ -41,18 +41,18 @@ Disassembly of section .text:
                	movups	%xmm14, 0x40(%rax)
                	movq	$0x0, 0x50(%rax)
                	movl	%edi, <rip> # <addr>
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	movl	%eax, <rip> # <addr>
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	movl	%eax, <rip> # <addr>
-               	leaq	0x3(%rdi), %rax
+               	leal	0x3(%rdi), %eax
                	movl	%eax, <rip> # <addr>
                	retq
 
 <to_local>:
-               	leaq	0x1(%rdi), %rax
-               	imulq	$0x64, %rdi, %rcx
-               	addq	%rcx, %rax
+               	leal	0x1(%rdi), %eax
+               	imull	$0x64, %edi, %ecx
+               	addl	%ecx, %eax
                	retq
 
 <through_member>:
@@ -64,26 +64,26 @@ Disassembly of section .text:
                	movups	%xmm14, 0x40(%rdi)
                	movq	$0x0, 0x50(%rdi)
                	movl	%esi, 0x54(%rdi)
-               	leaq	0x1(%rsi), %rax
+               	leal	0x1(%rsi), %eax
                	movl	%eax, 0x44(%rdi)
                	retq
 
 <main>:
                	subq	$0x68, %rsp
                	movzbq	<rip>, %rax # <addr>
-               	andq	$-0x2, %rax
+               	andl	$-0x2, %eax
                	movb	%al, <rip> # <addr>
                	movzbq	<rip>, %rax # <addr>
-               	andq	$-0x2, %rax
+               	andl	$-0x2, %eax
                	movb	%al, <rip> # <addr>
                	movl	<rip>, %edi # <addr>
                	callq	<addr>
                	movzbq	<rip>, %rax # <addr>
-               	andq	$0x1, %rax
+               	andl	$0x1, %eax
                	cmpl	$0x1, %eax
                	jne	<addr>
                	movzbq	<rip>, %rax # <addr>
-               	andq	$0x1, %rax
+               	andl	$0x1, %eax
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0x1, %eax

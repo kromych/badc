@@ -29,8 +29,7 @@ Disassembly of section .text:
                	subq	$0x18, %rsp
                	movl	$0x7fc00000, (%rsp)     # imm = 0x7FC00000
                	movl	(%rsp), %eax
-               	movl	$0xffc00000, %r11d      # imm = 0xFFC00000
-               	andq	%r11, %rax
+               	andl	$0xffc00000, %eax       # imm = 0xFFC00000
                	cmpl	$0x7fc00000, %eax       # imm = 0x7FC00000
                	je	<addr>
                	movl	$0x7, %eax

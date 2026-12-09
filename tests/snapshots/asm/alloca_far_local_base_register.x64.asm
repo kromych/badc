@@ -79,9 +79,9 @@ Disassembly of section .text:
                	retq
                	movq	-0x1020(%rbp), %rax
                	movq	-0x1018(%rbp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movq	-0x1010(%rbp), %rcx
-               	addq	%rcx, %rax
-               	subq	$0x16, %rax
+               	addl	%ecx, %eax
+               	subl	$0x16, %eax
                	leave
                	retq

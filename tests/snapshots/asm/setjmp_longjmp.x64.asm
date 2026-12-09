@@ -42,7 +42,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	jne	<addr>
                	movl	-0xd8(%rbp), %eax
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, -0xd8(%rbp)
                	leaq	-0xd0(%rbp), %rdi
                	movl	$0x7, %esi

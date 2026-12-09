@@ -26,8 +26,8 @@ Disassembly of section .text:
                	int3
 
 <makeq>:
-               	movq	%rdi, %rcx
-               	negq	%rcx
+               	movl	%edi, %ecx
+               	negl	%ecx
                	movl	%edi, %eax
                	shlq	$0x20, %rcx
                	orq	%rcx, %rax
@@ -65,7 +65,7 @@ Disassembly of section .text:
                	movsbq	0x20(%rsp), %rbx
                	testl	%ebx, %ebx
                	cmovleq	%r11, %r10
-               	leaq	(%r10,%r10,4), %r10
+               	leal	(%r10,%r10,4), %r10d
                	movslq	%r10d, %r10
                	addq	%r10, %rax
                	movsbq	0x20(%rsp), %r10

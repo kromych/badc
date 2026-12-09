@@ -45,8 +45,8 @@ Disassembly of section .text:
                	cmpl	$0x80, %eax
                	jl	<addr>
                	movzbq	(%rsp), %rax
-               	orq	$0x1, %rax
-               	orq	$0x80, %rax
+               	orl	$0x1, %eax
+               	orl	$0x80, %eax
                	movb	%al, (%rsp)
                	orb	$0x1, 0x1(%rsp)
                	orb	$0x10, 0xc(%rsp)
@@ -85,7 +85,7 @@ Disassembly of section .text:
                	movl	$0xd, %eax
                	addq	$0x88, %rsp
                	retq
-               	andq	$-0x81, %rax
+               	andl	$0xffffff7f, %eax       # imm = 0xFFFFFF7F
                	movb	%al, (%rsp)
                	testb	$-0x80, %al
                	je	<addr>
@@ -102,7 +102,7 @@ Disassembly of section .text:
                	movl	$0x17, %eax
                	addq	$0x88, %rsp
                	retq
-               	orq	$0x1, %rax
+               	orl	$0x1, %eax
                	movb	%al, (%rsp)
                	movl	$0x80, %ecx
                	xorl	%eax, %eax

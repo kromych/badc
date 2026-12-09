@@ -184,7 +184,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	0x38(%rsp), %r13
                	movq	(%r12), %rax
-               	subq	%rax, %r13
+               	subl	%eax, %r13d
                	movsd	%xmm0, 0x28(%rsp)
                	callq	<addr>
                	movsd	0x28(%rsp), %xmm0
@@ -252,7 +252,7 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	addq	$0xc8, %rax
+               	addl	$0xc8, %eax
                	popq	%rbx
                	popq	%r12
                	popq	%r13
@@ -285,7 +285,7 @@ Disassembly of section .text:
                	callq	<addr>
                	testq	%rbx, %rbx
                	je	<addr>
-               	leaq	0xdc(%rbx), %rax
+               	leal	0xdc(%rbx), %eax
                	popq	%rbx
                	popq	%r12
                	popq	%r13
@@ -348,9 +348,9 @@ Disassembly of section .text:
                	jmp	<addr>
                	xorl	%ebx, %ebx
                	jmp	<addr>
-               	movq	%r14, %rcx
-               	shlq	$0x2, %rcx
-               	addq	%rcx, %rax
+               	movl	%r14d, %ecx
+               	shll	$0x2, %ecx
+               	addl	%ecx, %eax
                	popq	%rbx
                	popq	%r12
                	popq	%r13

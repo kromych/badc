@@ -52,8 +52,9 @@ Disassembly of section .text:
                	testl	%ecx, %ecx
                	je	<addr>
                	movl	$0x14, %eax
-               	subq	%rcx, %rax
-               	andq	$0xffff, %rax           # imm = 0xFFFF
+               	subl	%ecx, %eax
+               	andl	$0xffff, %eax           # imm = 0xFFFF
+               	nop
                	cmpl	%esi, %eax
                	ja	<addr>
                	andq	$0xf, %rcx
@@ -74,7 +75,7 @@ Disassembly of section .text:
                	pushq	%rax
                	movl	$0x14, %edi
                	callq	<addr>
-               	incq	%rax
+               	incl	%eax
                	popq	%r11
                	retq
 

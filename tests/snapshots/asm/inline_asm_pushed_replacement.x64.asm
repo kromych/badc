@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <cs_inner>:
-               	leaq	0x5(%rdi), %rax
+               	leal	0x5(%rdi), %eax
                	retq
 
 <main>:

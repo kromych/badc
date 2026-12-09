@@ -99,7 +99,7 @@ Disassembly of section .text:
                	movsd	(%rsp), %xmm1
                	addsd	%xmm1, %xmm0
                	cvttsd2si	%xmm0, %rax
-               	subq	$0x6, %rax
+               	subl	$0x6, %eax
                	addq	$0x28, %rsp
                	retq
 

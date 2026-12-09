@@ -28,7 +28,7 @@ Disassembly of section .text:
 <cmp>:
                	movl	(%rdi), %eax
                	movl	(%rsi), %ecx
-               	subq	%rcx, %rax
+               	subl	%ecx, %eax
                	retq
 
 <collect>:
@@ -40,7 +40,7 @@ Disassembly of section .text:
                	cmpl	$0x8, %eax
                	jge	<addr>
                	leaq	<rip>, %rcx # <addr>
-               	leaq	0x1(%rax), %rdx
+               	leal	0x1(%rax), %edx
                	movl	%edx, <rip> # <addr>
                	movq	(%rdi), %rdx
                	movl	(%rdx), %edx

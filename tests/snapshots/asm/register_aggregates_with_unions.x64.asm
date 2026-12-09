@@ -78,7 +78,7 @@ Disassembly of section .text:
                	vmulss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x4(%rsp)
                	movswq	%si, %rax
-               	subq	$0x3, %rax
+               	subl	$0x3, %eax
                	movw	%ax, 0x8(%rsp)
                	movswq	%ax, %rdx
                	movq	(%rsp), %rax
@@ -110,7 +110,7 @@ Disassembly of section .text:
                	retq
                	movl	0x10(%rsp), %eax
                	movl	0x14(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	%eax, (%rsp)
                	jmp	<addr>
 
@@ -118,7 +118,7 @@ Disassembly of section .text:
                	subq	$0x18, %rsp
                	xorl	%eax, %eax
                	jmp	<addr>
-               	incq	%rax
+               	incl	%eax
                	movq	%rcx, %rdi
                	cmpl	%esi, %eax
                	jge	<addr>
@@ -132,12 +132,12 @@ Disassembly of section .text:
                	movl	<rip>, %edx # <addr>
                	movsd	-0x10(%rdi), %xmm0
                	cvttsd2si	%xmm0, %rdi
-               	addq	%rdi, %rdx
+               	addl	%edi, %edx
                	movl	%edx, <rip> # <addr>
                	jmp	<addr>
                	movl	<rip>, %edx # <addr>
                	movl	-0x10(%rdi), %edi
-               	addq	%rdi, %rdx
+               	addl	%edi, %edx
                	movl	%edx, <rip> # <addr>
                	jmp	<addr>
                	leaq	(%rsp), %rax
@@ -160,7 +160,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%rcx, %rax
                	shrq	$0x20, %rax
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	cmpl	$0x5a, %eax
                	jne	<addr>
                	cmpq	$0x3, %rsi
@@ -328,7 +328,7 @@ Disassembly of section .text:
                	movq	(%rax), %r10
                	movq	%r10, (%rsi)
                	movzbq	0x18(%rsp), %rax
-               	incq	%rax
+               	incl	%eax
                	movb	%al, 0x28(%rsp)
                	movl	$0x8, %edx
                	callq	<addr>

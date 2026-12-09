@@ -78,9 +78,10 @@ Disassembly of section .text:
                	setp	%r10b
                	movzbq	%r10b, %r10
                	orq	%r10, %rsi
-               	addq	%rsi, %rcx
+               	addl	%esi, %ecx
                	incq	%rax
                	movl	-0xd0(%rbp), %esi
+               	nopl	(%rax)
                	cmpl	%esi, %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax

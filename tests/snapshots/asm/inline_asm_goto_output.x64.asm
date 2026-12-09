@@ -41,7 +41,7 @@ Disassembly of section .text:
                	addq	$0x18, %rsp
                	retq
                	movl	0x8(%rsp), %eax
-               	addq	$0x64, %rax
+               	addl	$0x64, %eax
                	addq	$0x18, %rsp
                	retq
 
@@ -113,8 +113,8 @@ Disassembly of section .text:
                	addq	$0x18, %rsp
                	retq
                	movl	0x8(%rsp), %eax
-               	addq	$0x64, %rax
+               	addl	$0x64, %eax
                	jmp	<addr>
                	movl	0x8(%rsp), %eax
-               	addq	$0x64, %rax
+               	addl	$0x64, %eax
                	jmp	<addr>

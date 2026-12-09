@@ -39,7 +39,7 @@ Disassembly of section .text:
                	jl	<addr>
                	cmpl	$0x9, %eax
                	jg	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	callq	<addr>
                	testq	%rax, %rax
                	jne	<addr>

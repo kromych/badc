@@ -54,9 +54,9 @@ Disassembly of section .text:
                	retq
                	movl	<rip>, %eax # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x6, %eax

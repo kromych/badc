@@ -186,7 +186,7 @@ Disassembly of section .text:
                	movl	$0x64, %eax
                	lock
                	xaddb	%al, (%rcx)
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	cmpl	$0xc8, %eax
                	je	<addr>
                	movl	$0x14, %eax
@@ -202,7 +202,7 @@ Disassembly of section .text:
                	leaq	0x10(%rsp), %rcx
                	movl	$0x7530, %eax           # imm = 0x7530
                	lock		xaddw	%ax, (%rcx)
-               	andq	$0xffff, %rax           # imm = 0xFFFF
+               	andl	$0xffff, %eax           # imm = 0xFFFF
                	cmpl	$0x9c40, %eax           # imm = 0x9C40
                	je	<addr>
                	movl	$0x16, %eax

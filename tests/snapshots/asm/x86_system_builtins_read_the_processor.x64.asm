@@ -55,8 +55,8 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	xgetbv
                	shlq	$0x20, %rdx
-               	orq	%rax, %rdx
-               	andq	$0x3, %rdx
+               	orl	%eax, %edx
+               	andl	$0x3, %edx
                	cmpl	$0x3, %edx
                	je	<addr>
                	movl	$0x3, %eax

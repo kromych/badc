@@ -29,7 +29,7 @@ Disassembly of section .text:
                	subq	$0x18, %rsp
                	movl	$0x29, 0x8(%rsp)
                	movl	0x8(%rsp), %eax
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, 0x8(%rsp)
                	movl	%eax, <rip> # <addr>
                	movl	%eax, %eax
@@ -58,6 +58,6 @@ Disassembly of section .text:
                	addq	$0x18, %rsp
                	retq
                	movl	<rip>, %eax # <addr>
-               	subq	$0x2a, %rax
+               	subl	$0x2a, %eax
                	addq	$0x18, %rsp
                	retq

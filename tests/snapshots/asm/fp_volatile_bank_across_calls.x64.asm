@@ -126,8 +126,8 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	xorl	%eax, %eax
-               	shlq	%rax
-               	incq	%rax
+               	shll	%eax
+               	incl	%eax
                	popq	%r11
                	retq
                	movsd	<rip>, %xmm0
@@ -137,8 +137,8 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	xorl	%eax, %eax
-               	shlq	%rax
-               	addq	$0x2, %rax
+               	shll	%eax
+               	addl	$0x2, %eax
                	popq	%r11
                	retq
                	movsd	<rip>, %xmm0

@@ -107,7 +107,7 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	cmpl	$0x3, %ebx
                	jl	<addr>
                	movapd	%xmm1, %xmm0

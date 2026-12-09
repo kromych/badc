@@ -56,12 +56,12 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	leaq	0x1(%rax), %rcx
+               	leal	0x1(%rax), %ecx
                	testl	$0xffff, %ecx           # imm = 0xFFFF
                	jne	<addr>
                	movl	$0x14, %eax
                	retq
-               	addq	$0x8000, %rax           # imm = 0x8000
+               	addl	$0x8000, %eax           # imm = 0x8000
                	testl	$0xffff, %eax           # imm = 0xFFFF
                	jne	<addr>
                	movl	$0x15, %eax

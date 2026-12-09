@@ -72,7 +72,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	cmpl	%edi, %eax
                	jge	<addr>
-               	incq	%rax
+               	incl	%eax
                	cmpl	%edi, %eax
                	jl	<addr>
                	xorl	%eax, %eax

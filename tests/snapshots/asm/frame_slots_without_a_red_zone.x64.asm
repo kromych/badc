@@ -92,7 +92,7 @@ Disassembly of section .text:
                	movq	%rcx, %r10
                	andq	$0x3f, %r10
                	shrxq	%r10, %r8, %r10
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	andq	$0x3f, %rcx
                	shlxq	%rcx, %r9, %rcx
                	leaq	(%rdi,%r10), %rdx

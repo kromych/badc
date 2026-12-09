@@ -74,7 +74,7 @@ Disassembly of section .text:
                	shlq	%rdx
                	addq	%rsi, %rdx
                	addq	%rdx, %rcx
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %edx
                	nop
                	cmpl	%edx, %eax

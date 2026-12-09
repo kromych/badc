@@ -71,10 +71,10 @@ Disassembly of section .text:
                	movq	(%rsp), %rdi
                	movq	%rax, %r10
                	movq	0x18(%rsp), %rax
-               	addq	%r10, %rax
+               	addl	%r10d, %eax
                	movl	(%rsi), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	(%rdi), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	addq	$0x28, %rsp
                	retq

@@ -26,8 +26,8 @@ Disassembly of section .text:
                	int3
 
 <scale>:
-               	leaq	(%rdi,%rdi,2), %rax
-               	incq	%rax
+               	leal	(%rdi,%rdi,2), %eax
+               	incl	%eax
                	retq
 
 <rec>:
@@ -39,7 +39,7 @@ Disassembly of section .text:
                	movq	%rdi, %r14
                	movq	%rsi, %r12
                	xorl	%ebx, %ebx
-               	leaq	(%r12,%rbx), %rdi
+               	leal	(%r12,%rbx), %edi
                	callq	<addr>
                	movl	%eax, 0x20(%rsp,%rbx,4)
                	incq	%rbx
@@ -48,18 +48,17 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movq	%rax, %rbx
                	movl	0x20(%rsp,%rax,4), %edx
-               	addq	%rbx, %rdx
+               	addl	%ebx, %edx
                	movl	0x24(%rsp,%rax,4), %esi
-               	addq	%rsi, %rdx
+               	addl	%esi, %edx
                	movl	0x28(%rsp,%rax,4), %esi
-               	addq	%rsi, %rdx
+               	addl	%esi, %edx
                	movl	0x2c(%rsp,%rax,4), %ecx
-               	leaq	(%rdx,%rcx), %rbx
+               	leal	(%rdx,%rcx), %ebx
                	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jl	<addr>
                	movl	%ebx, (%r14)
-               	nopl	(%rax)
                	testl	%r12d, %r12d
                	jg	<addr>
                	movq	%rbx, %rax
@@ -69,11 +68,10 @@ Disassembly of section .text:
                	popq	%r14
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
-               	leaq	-0x1(%r12), %rsi
+               	leal	-0x1(%r12), %esi
                	movq	%r14, %rdi
-               	nop
                	callq	<addr>
-               	addq	%rbx, %rax
+               	addl	%ebx, %eax
                	popq	%rbx
                	popq	%r12
                	popq	%r13
@@ -82,9 +80,9 @@ Disassembly of section .text:
                	retq
 
 <once>:
-               	leaq	(%rdi,%rdi,2), %rax
-               	incq	%rax
-               	addq	$0x7, %rax
+               	leal	(%rdi,%rdi,2), %eax
+               	incl	%eax
+               	addl	$0x7, %eax
                	retq
 
 <main>:

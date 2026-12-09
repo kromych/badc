@@ -36,7 +36,7 @@ Disassembly of section .text:
                	retq
 
 <inc>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <apply>:

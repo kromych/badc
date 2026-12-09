@@ -75,8 +75,8 @@ Disassembly of section .text:
                	shrq	$0x3e, %rdx
                	addq	%rdx, %rcx
                	sarq	$0x2, %rcx
-               	decq	%rcx
-               	leaq	-0x5(%rcx), %rsi
+               	decl	%ecx
+               	leal	-0x5(%rcx), %esi
                	leaq	0xc(%rax), %rcx
                	subq	%rax, %rcx
                	movq	%rcx, %rdx
@@ -84,13 +84,13 @@ Disassembly of section .text:
                	shrq	$0x3e, %rdx
                	addq	%rdx, %rcx
                	sarq	$0x2, %rcx
-               	subq	$0x3, %rcx
-               	addq	%rcx, %rsi
+               	subl	$0x3, %ecx
+               	addl	%ecx, %esi
                	leaq	0x18(%rsp), %rcx
-               	leaq	0x5(%rcx), %rdx
-               	subq	%rcx, %rdx
-               	leaq	-0x5(%rdx), %rcx
-               	leaq	(%rsi,%rcx), %rdi
+               	leal	0x5(%rcx), %edx
+               	subl	%ecx, %edx
+               	leal	-0x5(%rdx), %ecx
+               	leal	(%rsi,%rcx), %edi
                	leaq	0x10(%rax), %rcx
                	movq	%rcx, %rdx
                	subq	%rax, %rdx
@@ -99,12 +99,12 @@ Disassembly of section .text:
                	shrq	$0x3d, %rsi
                	addq	%rsi, %rdx
                	sarq	$0x3, %rdx
-               	subq	$0x2, %rdx
-               	addq	%rdi, %rdx
+               	subl	$0x2, %edx
+               	addl	%edi, %edx
                	subq	$0x10, %rcx
                	cmpq	%rax, %rcx
                	setne	%al
                	movzbq	%al, %rax
-               	addq	%rdx, %rax
+               	addl	%edx, %eax
                	addq	$0x28, %rsp
                	retq

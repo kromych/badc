@@ -109,7 +109,7 @@ Disassembly of section .text:
                	movslq	%edi, %rdx
                	addq	%rdx, %rcx
                	addq	%r8, %rcx
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %edx
                	cmpl	%edx, %eax
                	jl	<addr>

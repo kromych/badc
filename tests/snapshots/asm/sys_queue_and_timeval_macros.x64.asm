@@ -458,9 +458,9 @@ Disassembly of section .text:
                	movq	%rax, 0x20(%rsp)
                	testq	%rax, %rax
                	je	<addr>
-               	imulq	$0xa, %rcx, %rcx
+               	imull	$0xa, %ecx, %ecx
                	movl	(%rax), %edx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movq	0x8(%rax), %rax
                	testq	%rax, %rax
                	jne	<addr>

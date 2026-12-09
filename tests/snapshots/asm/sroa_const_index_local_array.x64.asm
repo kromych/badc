@@ -35,7 +35,7 @@ Disassembly of section .text:
                	movq	0x28(%rdi), %r10
                	movq	0x30(%rdi), %r11
                	movq	0x38(%rdi), %rdi
-               	leaq	-0x1(%rsi), %rbx
+               	leal	-0x1(%rsi), %ebx
                	testl	%esi, %esi
                	jle	<addr>
                	movq	%rdi, %rsi
@@ -57,7 +57,7 @@ Disassembly of section .text:
                	xorq	%rdi, %rax
                	movq	%rsi, %rdi
                	movq	%rbx, %rsi
-               	leaq	-0x1(%rsi), %rbx
+               	leal	-0x1(%rsi), %ebx
                	testl	%esi, %esi
                	jg	<addr>
                	addq	%rcx, %rax

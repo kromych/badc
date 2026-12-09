@@ -27,8 +27,8 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	leaq	0x64(%rdi), %rax
-               	subq	%rdi, %rax
+               	leal	0x64(%rdi), %eax
+               	subl	%edi, %eax
                	movslq	%eax, %rax
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0

@@ -41,12 +41,12 @@ Disassembly of section .text:
                	leal	0x1(%rax), %ebx
                	leal	0x2(%rax), %ecx
                	leal	0x3(%rax), %edx
-               	imulq	$0x3e8, %rax, %rax      # imm = 0x3E8
-               	imulq	$0x64, %rbx, %rsi
-               	addq	%rsi, %rax
-               	imulq	$0xa, %rcx, %rcx
-               	addq	%rcx, %rax
-               	addq	%rdx, %rax
+               	imull	$0x3e8, %eax, %eax      # imm = 0x3E8
+               	imull	$0x64, %ebx, %esi
+               	addl	%esi, %eax
+               	imull	$0xa, %ecx, %ecx
+               	addl	%ecx, %eax
+               	addl	%edx, %eax
                	popq	%rbx
                	retq
 

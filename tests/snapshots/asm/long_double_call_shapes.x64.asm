@@ -346,7 +346,7 @@ Disassembly of section .text:
                	movsd	%xmm0, -0x8(%rsp)
                	fldl	-0x8(%rsp)
                	fstpt	-0xf0(%rbp)
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %ecx
                	cmpl	%ecx, %eax
                	jl	<addr>
@@ -464,7 +464,7 @@ Disassembly of section .text:
                	movsd	%xmm0, -0x8(%rsp)
                	fldl	-0x8(%rsp)
                	fstpt	-0xf0(%rbp)
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %ecx
                	cmpl	%ecx, %eax
                	jl	<addr>
@@ -550,7 +550,7 @@ Disassembly of section .text:
                	nopl	(%rax)
                	testl	%edi, %edi
                	je	<addr>
-               	decq	%rdi
+               	decl	%edi
                	fldt	0x10(%rsp)
                	fstpl	-0x8(%rsp)
                	movsd	-0x8(%rsp), %xmm0

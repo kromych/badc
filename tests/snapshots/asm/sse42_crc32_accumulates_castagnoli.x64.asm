@@ -93,21 +93,21 @@ Disassembly of section .text:
                	movl	%edx, %edx
                	movl	$0x39, %r10d
                	crc32b	%r10b, %edx
-               	notq	%rcx
+               	notl	%ecx
                	cmpl	$0xe3069283, %ecx       # imm = 0xE3069283
                	jne	<addr>
-               	notq	%rax
+               	notl	%eax
                	cmpl	$0xe3069283, %eax       # imm = 0xE3069283
                	jne	<addr>
-               	notq	%rsi
+               	notl	%esi
                	cmpl	$0xe3069283, %esi       # imm = 0xE3069283
                	je	<addr>
                	movl	$0x2f, %eax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq
-               	movq	%rdx, %rax
-               	notq	%rax
+               	movl	%edx, %eax
+               	notl	%eax
                	cmpl	$0xe3069283, %eax       # imm = 0xE3069283
                	je	<addr>
                	movl	$0x30, %eax
@@ -132,63 +132,62 @@ Disassembly of section .text:
                	xorq	%r8, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %rdx
                	shrq	%rdx
-               	andq	$0x1, %rdi
-               	negq	%rdi
+               	andl	$0x1, %edi
+               	negl	%edi
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdi
                	xorq	%rdi, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %rdx
                	shrq	%rdx
-               	andq	$0x1, %rdi
-               	negq	%rdi
+               	andl	$0x1, %edi
+               	negl	%edi
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdi
                	xorq	%rdi, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %rdx
                	shrq	%rdx
-               	andq	$0x1, %rdi
-               	negq	%rdi
+               	andl	$0x1, %edi
+               	negl	%edi
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdi
                	xorq	%rdi, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %r8
                	shrq	%r8
-               	andq	$0x1, %rdi
-               	movq	%rdi, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edi
+               	movl	%edi, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %r8
                	incq	%rcx
-               	nopw	(%rax,%rax)
                	cmpl	$0x8, %ecx
                	jl	<addr>
                	cmpq	%r8, %rbx
@@ -205,64 +204,65 @@ Disassembly of section .text:
                	xorq	%r8, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %rdx
                	shrq	%rdx
-               	andq	$0x1, %rdi
-               	negq	%rdi
+               	andl	$0x1, %edi
+               	negl	%edi
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdi
                	xorq	%rdi, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %rdx
                	shrq	%rdx
-               	andq	$0x1, %rdi
-               	negq	%rdi
+               	andl	$0x1, %edi
+               	negl	%edi
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdi
                	xorq	%rdi, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %rdx
                	shrq	%rdx
-               	andq	$0x1, %rdi
-               	negq	%rdi
+               	andl	$0x1, %edi
+               	negl	%edi
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdi
                	xorq	%rdi, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %r8
                	shrq	%r8
-               	andq	$0x1, %rdi
-               	movq	%rdi, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edi
+               	movl	%edi, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %r8
                	incq	%rcx
                	cmpl	$0x4, %ecx
                	jl	<addr>
+               	nop
                	cmpl	%r8d, %ebx
                	jne	<addr>
                	movq	%rsi, %rcx
@@ -278,58 +278,58 @@ Disassembly of section .text:
                	xorq	%r8, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %rdx
                	shrq	%rdx
-               	andq	$0x1, %rdi
-               	negq	%rdi
+               	andl	$0x1, %edi
+               	negl	%edi
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdi
                	xorq	%rdi, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %rdx
                	shrq	%rdx
-               	andq	$0x1, %rdi
-               	negq	%rdi
+               	andl	$0x1, %edi
+               	negl	%edi
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdi
                	xorq	%rdi, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %rdx
                	shrq	%rdx
-               	andq	$0x1, %rdi
-               	negq	%rdi
+               	andl	$0x1, %edi
+               	negl	%edi
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdi
                	xorq	%rdi, %rdx
                	movq	%rdx, %rdi
                	shrq	%rdi
-               	andq	$0x1, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %rdi
                	movq	%rdi, %r8
                	shrq	%r8
-               	andq	$0x1, %rdi
-               	movq	%rdi, %rdx
-               	negq	%rdx
+               	andl	$0x1, %edi
+               	movl	%edi, %edx
+               	negl	%edx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rdx
                	xorq	%rdx, %r8
@@ -350,71 +350,71 @@ Disassembly of section .text:
                	xorq	%rdi, %rcx
                	movq	%rcx, %rax
                	shrq	%rax
-               	andq	$0x1, %rcx
-               	negq	%rcx
+               	andl	$0x1, %ecx
+               	negl	%ecx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rcx
                	xorq	%rcx, %rax
                	movq	%rax, %rcx
                	shrq	%rcx
-               	andq	$0x1, %rax
-               	negq	%rax
+               	andl	$0x1, %eax
+               	negl	%eax
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rax
                	xorq	%rax, %rcx
                	movq	%rcx, %rax
                	shrq	%rax
-               	andq	$0x1, %rcx
-               	negq	%rcx
+               	andl	$0x1, %ecx
+               	negl	%ecx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rcx
                	xorq	%rcx, %rax
                	movq	%rax, %rcx
                	shrq	%rcx
-               	andq	$0x1, %rax
-               	negq	%rax
+               	andl	$0x1, %eax
+               	negl	%eax
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rax
                	xorq	%rax, %rcx
                	movq	%rcx, %rax
                	shrq	%rax
-               	andq	$0x1, %rcx
-               	negq	%rcx
+               	andl	$0x1, %ecx
+               	negl	%ecx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rcx
                	xorq	%rcx, %rax
                	movq	%rax, %rcx
                	shrq	%rcx
-               	andq	$0x1, %rax
-               	negq	%rax
+               	andl	$0x1, %eax
+               	negl	%eax
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rax
                	xorq	%rax, %rcx
                	movq	%rcx, %rdx
                	shrq	%rdx
-               	andq	$0x1, %rcx
-               	movq	%rcx, %rax
-               	negq	%rax
+               	andl	$0x1, %ecx
+               	movl	%ecx, %eax
+               	negl	%eax
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rax
                	xorq	%rax, %rdx
                	movq	%rdx, %rax
                	shrq	%rax
-               	andq	$0x1, %rdx
-               	movq	%rdx, %rcx
-               	negq	%rcx
+               	andl	$0x1, %edx
+               	movl	%edx, %ecx
+               	negl	%ecx
                	movl	$0x82f63b78, %r11d      # imm = 0x82F63B78
                	andq	%r11, %rcx
                	xorq	%rcx, %rax
                	movl	$0x1, %ecx
                	cmpl	$0x1, %ecx
                	jl	<addr>
+               	nopl	(%rax,%rax)
                	cmpl	%eax, %r8d
                	jne	<addr>
                	movq	%rsi, %rax
                	shrq	$0x20, %rax
-               	incq	%r9
-               	nopl	(%rax)
+               	incl	%r9d
                	cmpl	$0xc8, %r9d
                	jl	<addr>
                	xorl	%eax, %eax

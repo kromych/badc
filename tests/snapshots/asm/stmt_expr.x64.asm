@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <bump>:
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	retq
 
@@ -43,7 +43,7 @@ Disassembly of section .text:
                	movl	$0x3, <rip> # <addr>
                	movl	$0x1, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	cmpl	$0x2, %ecx
                	je	<addr>

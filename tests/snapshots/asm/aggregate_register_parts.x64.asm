@@ -43,7 +43,7 @@ Disassembly of section .text:
 <tail>:
                	movslq	%esi, %rax
                	addq	%rdi, %rax
-               	shlq	%rsi
+               	shll	%esi
                	movl	%esi, %edx
                	retq
 
@@ -53,11 +53,11 @@ Disassembly of section .text:
                	movq	%rdi, %rdx
                	shrq	$0x10, %rdx
                	movsbq	%dil, %rax
-               	incq	%rax
+               	incl	%eax
                	movsbq	%cl, %rcx
-               	addq	$0x2, %rcx
+               	addl	$0x2, %ecx
                	movsbq	%dl, %rdx
-               	addq	$0x3, %rdx
+               	addl	$0x3, %edx
                	andq	$0xff, %rax
                	andq	$0xff, %rcx
                	shlq	$0x8, %rcx
@@ -73,12 +73,12 @@ Disassembly of section .text:
                	movq	%rdi, %rdx
                	shrq	$0x20, %rdx
                	movsbq	%dil, %rcx
-               	leaq	0x1(%rcx), %rax
+               	leal	0x1(%rcx), %eax
                	movsbq	%al, %rax
                	movswq	%r8w, %rdi
-               	addq	%rdi, %rcx
+               	addl	%edi, %ecx
                	movswq	%cx, %rcx
-               	addq	%rdx, %rdi
+               	addl	%edx, %edi
                	movslq	%edx, %rdx
                	addq	%rsi, %rdx
                	andq	$0xff, %rax
@@ -138,18 +138,18 @@ Disassembly of section .text:
 
 <w1>:
                	movsbq	%dil, %rax
-               	incq	%rax
+               	incl	%eax
                	andq	$0xff, %rax
                	retq
 
 <w2>:
                	movswq	%di, %rax
-               	incq	%rax
+               	incl	%eax
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	retq
 
 <w4>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	movl	%eax, %eax
                	retq
 
@@ -272,7 +272,7 @@ Disassembly of section .text:
                	popq	%r11
                	retq
                	addq	%rdx, %rdi
-               	decq	%rdx
+               	decl	%edx
                	callq	<addr>
                	popq	%r11
                	retq
@@ -580,11 +580,11 @@ Disassembly of section .text:
                	shrq	$0x8, %rcx
                	movq	%rax, %rdx
                	shrq	$0x10, %rdx
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	movb	%al, 0x50(%rsp)
-               	andq	$0xff, %rcx
+               	andl	$0xff, %ecx
                	movb	%cl, 0x51(%rsp)
-               	andq	$0xff, %rdx
+               	andl	$0xff, %edx
                	movb	%dl, 0x52(%rsp)
                	movsbq	%al, %rax
                	cmpl	$0x2, %eax
@@ -606,8 +606,8 @@ Disassembly of section .text:
                	shrq	$0x10, %rcx
                	movq	%rax, %rsi
                	shrq	$0x20, %rsi
-               	andq	$0xff, %rax
-               	andq	$0xffff, %rcx           # imm = 0xFFFF
+               	andl	$0xff, %eax
+               	andl	$0xffff, %ecx           # imm = 0xFFFF
                	movsbq	%al, %rax
                	cmpl	$0x2, %eax
                	jne	<addr>
@@ -720,15 +720,15 @@ Disassembly of section .text:
                	movb	$0x5, 0xb8(%rsp)
                	movzbq	(%rdi), %rdi
                	callq	<addr>
-               	movq	%rax, %r10
-               	andq	$0xff, %r10
+               	movl	%eax, %r10d
+               	andl	$0xff, %r10d
                	movq	%r10, 0x48(%rsp)
                	leaq	0xb8(%rsp), %rdi
                	movw	$0x258, 0xb8(%rsp)      # imm = 0x258
                	movzwq	(%rdi), %rdi
                	callq	<addr>
-               	movq	%rax, %r10
-               	andq	$0xffff, %r10           # imm = 0xFFFF
+               	movl	%eax, %r10d
+               	andl	$0xffff, %r10d          # imm = 0xFFFF
                	movq	%r10, 0x40(%rsp)
                	leaq	0xb8(%rsp), %rdi
                	movl	$0x11170, 0xb8(%rsp)    # imm = 0x11170

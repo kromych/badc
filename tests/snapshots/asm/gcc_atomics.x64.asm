@@ -170,7 +170,7 @@ Disassembly of section .text:
                	negq	%rax
                	lock
                	xaddl	%eax, (%rcx)
-               	subq	$0x7, %rax
+               	subl	$0x7, %eax
                	cmpl	$0x64, %eax
                	jne	<addr>
                	movl	0x8(%rsp), %eax
@@ -183,7 +183,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	lock
                	xaddl	%eax, (%rcx)
-               	incq	%rax
+               	incl	%eax
                	cmpl	$0x65, %eax
                	jne	<addr>
                	movl	0x8(%rsp), %eax
@@ -215,7 +215,7 @@ Disassembly of section .text:
                	lock
                	cmpxchgl	%r10d, (%rcx)
                	jne	<addr>
-               	andq	%rdx, %rax
+               	andl	%edx, %eax
                	cmpl	$0xf, %eax
                	jne	<addr>
                	movl	0x8(%rsp), %eax
@@ -231,7 +231,7 @@ Disassembly of section .text:
                	lock
                	cmpxchgl	%r10d, (%rcx)
                	jne	<addr>
-               	xorq	%rdx, %rax
+               	xorl	%edx, %eax
                	cmpl	$0xf0, %eax
                	jne	<addr>
                	movl	0x8(%rsp), %eax

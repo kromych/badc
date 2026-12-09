@@ -36,7 +36,7 @@ Disassembly of section .text:
                	movq	%rdx, %r9
                	movq	%rdx, %r10
                	jmp	<addr>
-               	incq	%r8
+               	incl	%r8d
                	cmpl	$0x64, %edx
                	jae	<addr>
                	cmpl	$0xc8, %r8d

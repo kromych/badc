@@ -925,7 +925,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v826 BinopI { op=add, lhs=v825, rhs_imm=1 }           -> x0
     v827 Store { addr=v824, disp=0, value=v826, kind=I32 pc_rel } -> -
     v828 Imm(0)                                           -> x1
-    v829 Imm(2147483649)                                  -> x7
+    v829 Imm(2147483649)                                  -> x8
     v830 Imm(0)                                           -> -
     terminator Jmp(b72)
   block 69  start_pc=0
@@ -949,10 +949,10 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v917 Binop { op=uge, lhs=v906, rhs=v829 }             -> x9 [cmp32]
     v918 Imm(0)                                           -> -
     v919 BinopI { op=and, lhs=v917, rhs_imm=4294967295 }  -> -
-    v920 BinopI { op=and, lhs=v906, rhs_imm=4294967295 }  -> x8
+    v920 BinopI { op=and, lhs=v906, rhs_imm=4294967295 }  -> x7
     v921 Binop { op=uge, lhs=v920, rhs=v829 }             -> x0 [cmp32]
-    v922 Binop { op=mul, lhs=v921, rhs=v829 }             -> x0
-    v923 Binop { op=sub, lhs=v920, rhs=v922 }             -> x8
+    v922 BinopI { op=mul, lhs=v921, rhs_imm=2147483649 }  -> x0
+    v923 Binop { op=sub, lhs=v920, rhs=v922 }             -> x7
     v924 Imm(0)                                           -> -
     v925 BinopI { op=and, lhs=v923, rhs_imm=4294967295 }  -> -
     v926 BinopI { op=and, lhs=v906, rhs_imm=4294967295 }  -> -
@@ -993,7 +993,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v889 BinopI { op=add, lhs=v888, rhs_imm=1 }           -> x0
     v890 Store { addr=v887, disp=0, value=v889, kind=I32 pc_rel } -> -
     v891 Imm(0)                                           -> x1
-    v892 Imm(4000000000)                                  -> x7
+    v892 Imm(4000000000)                                  -> x8
     v893 Imm(0)                                           -> -
     terminator Jmp(b77)
   block 74  start_pc=0
@@ -1017,10 +1017,10 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v983 Binop { op=uge, lhs=v972, rhs=v892 }             -> x9 [cmp32]
     v984 Imm(0)                                           -> -
     v985 BinopI { op=and, lhs=v983, rhs_imm=4294967295 }  -> -
-    v986 BinopI { op=and, lhs=v972, rhs_imm=4294967295 }  -> x8
+    v986 BinopI { op=and, lhs=v972, rhs_imm=4294967295 }  -> x7
     v987 Binop { op=uge, lhs=v986, rhs=v892 }             -> x0 [cmp32]
-    v988 Binop { op=mul, lhs=v987, rhs=v892 }             -> x0
-    v989 Binop { op=sub, lhs=v986, rhs=v988 }             -> x8
+    v988 BinopI { op=mul, lhs=v987, rhs_imm=4000000000 }  -> x0
+    v989 Binop { op=sub, lhs=v986, rhs=v988 }             -> x7
     v990 Imm(0)                                           -> -
     v991 BinopI { op=and, lhs=v989, rhs_imm=4294967295 }  -> -
     v992 BinopI { op=and, lhs=v972, rhs_imm=4294967295 }  -> -
@@ -1061,7 +1061,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v955 BinopI { op=add, lhs=v954, rhs_imm=1 }           -> x0
     v956 Store { addr=v953, disp=0, value=v955, kind=I32 pc_rel } -> -
     v957 Imm(0)                                           -> x1
-    v958 Imm(4294967295)                                  -> x7
+    v958 Imm(4294967295)                                  -> x8
     v959 Imm(0)                                           -> -
     terminator Jmp(b82)
   block 79  start_pc=0
@@ -1085,10 +1085,10 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v1048 Binop { op=uge, lhs=v1037, rhs=v958 }            -> x9 [cmp32]
     v1049 Imm(0)                                           -> -
     v1050 BinopI { op=and, lhs=v1048, rhs_imm=4294967295 } -> -
-    v1051 BinopI { op=and, lhs=v1037, rhs_imm=4294967295 } -> x8
+    v1051 BinopI { op=and, lhs=v1037, rhs_imm=4294967295 } -> x7
     v1052 Binop { op=uge, lhs=v1051, rhs=v958 }            -> x0 [cmp32]
-    v1053 Binop { op=mul, lhs=v1052, rhs=v958 }            -> x0
-    v1054 Binop { op=sub, lhs=v1051, rhs=v1053 }           -> x8
+    v1053 BinopI { op=mul, lhs=v1052, rhs_imm=4294967295 } -> x0
+    v1054 Binop { op=sub, lhs=v1051, rhs=v1053 }           -> x7
     v1055 Imm(0)                                           -> -
     v1056 BinopI { op=and, lhs=v1054, rhs_imm=4294967295 } -> -
     v1057 BinopI { op=and, lhs=v1037, rhs_imm=4294967295 } -> -

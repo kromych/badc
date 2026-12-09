@@ -28,7 +28,7 @@ Disassembly of section .text:
 <main>:
                	subq	$0x18, %rsp
                	xorl	%eax, %eax
-               	leaq	(%rax,%rax,2), %rdx
+               	leal	(%rax,%rax,2), %edx
                	movw	%dx, (%rsp,%rax,2)
                	incq	%rax
                	cmpl	$0x8, %eax

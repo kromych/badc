@@ -47,14 +47,14 @@ Disassembly of section .text:
                	pushq	%rbx
                	subq	$0x20, %rsp
                	movslq	%edi, %rbx
-               	movq	%rbx, %rax
-               	negq	%rax
+               	movl	%ebx, %eax
+               	negl	%eax
                	movslq	%eax, %rax
-               	imulq	$-0x2, %rbx, %rcx
+               	imull	$-0x2, %ebx, %ecx
                	movslq	%ecx, %rcx
-               	imulq	$-0x3, %rbx, %rdx
+               	imull	$-0x3, %ebx, %edx
                	movslq	%edx, %rdx
-               	imulq	$-0x4, %rbx, %rsi
+               	imull	$-0x4, %ebx, %esi
                	movslq	%esi, %rsi
                	movq	%rax, (%rsp)
                	movq	%rcx, 0x8(%rsp)

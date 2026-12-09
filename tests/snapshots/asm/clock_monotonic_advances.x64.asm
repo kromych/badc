@@ -64,10 +64,10 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movl	%eax, 0x28(%rsp)
                	movl	0x28(%rsp), %ecx
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, 0x28(%rsp)
-               	incq	%rax
-               	nopl	(%rax,%rax)
+               	incl	%eax
+               	nopl	(%rax)
                	cmpl	$0xf4240, %eax          # imm = 0xF4240
                	jl	<addr>
                	movl	$0x1, %edi

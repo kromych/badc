@@ -623,7 +623,17 @@ pub(crate) fn emit_movzx_r_mem16(code: &mut CodeBuf, dst: Reg, base: Reg, disp: 
 /// `LEA r64, [base + disp]` -- compute effective address.
 /// Encoding: `REX.W + 8D /r`.
 pub(crate) fn emit_lea_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
-    super::table::encode_into(code, Mnem::Lea, Some(8), &[rw(dst, 8), mw(base, disp, 8)]);
+    emit_lea_r_mem_w(code, 8, dst, base, disp);
+}
+
+/// `LEA r32/r64, [base + disp]` at `width` (4 or 8).
+pub(crate) fn emit_lea_r_mem_w(code: &mut CodeBuf, width: u8, dst: Reg, base: Reg, disp: i32) {
+    super::table::encode_into(
+        code,
+        Mnem::Lea,
+        Some(width),
+        &[rw(dst, width), mw(base, disp, width)],
+    );
 }
 
 /// `LEA r64, disp32(%rip)`, 7 bytes with the field at 3. The writer
@@ -743,21 +753,29 @@ pub(crate) fn emit_add_r_imm32_field(code: &mut CodeBuf, dst: Reg, imm: i32) -> 
 }
 
 /// `IMUL dst, [base + disp]` -- two-operand signed multiply with a
-/// memory source. Encoding: `REX.W + 0F AF /r`.
-pub(crate) fn emit_imul_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
-    super::table::encode_into(code, Mnem::Imul, Some(8), &[rw(dst, 8), mw(base, disp, 8)]);
-}
-
-/// `IMUL dst, src, imm` -- three-operand signed multiply,
-/// `dst = src * sign_extend(imm)`: `REX.W 6B /r ib` when the immediate fits
-/// a signed byte, `REX.W 69 /r id` otherwise. `dst` and `src` may be the
-/// same register.
-pub(crate) fn emit_imul_r_r_imm32(code: &mut CodeBuf, dst: Reg, src: Reg, imm: i32) {
+/// memory source at `width` (4 or 8). Encoding: `[REX] + 0F AF /r`.
+pub(crate) fn emit_imul_r_mem(code: &mut CodeBuf, width: u8, dst: Reg, base: Reg, disp: i32) {
     super::table::encode_into(
         code,
         Mnem::Imul,
-        Some(8),
-        &[rw(dst, 8), rw(src, 8), super::table::Opnd::Imm(imm.into())],
+        Some(width),
+        &[rw(dst, width), mw(base, disp, width)],
+    );
+}
+
+/// `IMUL dst, src, imm` -- three-operand signed multiply at `width` (4 or 8),
+/// `dst = src * sign_extend(imm)`: `6B /r ib` when the immediate fits a
+/// signed byte, `69 /r id` otherwise. `dst` and `src` may be the same register.
+pub(crate) fn emit_imul_r_r_imm32(code: &mut CodeBuf, width: u8, dst: Reg, src: Reg, imm: i32) {
+    super::table::encode_into(
+        code,
+        Mnem::Imul,
+        Some(width),
+        &[
+            rw(dst, width),
+            rw(src, width),
+            super::table::Opnd::Imm(imm.into()),
+        ],
     );
 }
 
@@ -2001,13 +2019,20 @@ pub(crate) fn emit_mov_r_sib(code: &mut CodeBuf, dst: Reg, base: Reg, index: Reg
     );
 }
 
-/// `LEA r64, [base + index * scale]` -- compute the effective address.
-pub(crate) fn emit_lea_r_sib(code: &mut CodeBuf, dst: Reg, base: Reg, index: Reg, scale: u8) {
+/// `LEA r32/r64, [base + index * scale]` at `width` (4 or 8).
+pub(crate) fn emit_lea_r_sib_w(
+    code: &mut CodeBuf,
+    width: u8,
+    dst: Reg,
+    base: Reg,
+    index: Reg,
+    scale: u8,
+) {
     super::table::encode_into(
         code,
         Mnem::Lea,
-        Some(8),
-        &[rw(dst, 8), msib(base, index, scale, 8)],
+        Some(width),
+        &[rw(dst, width), msib(base, index, scale, width)],
     );
 }
 

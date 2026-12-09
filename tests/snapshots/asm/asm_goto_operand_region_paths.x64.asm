@@ -62,7 +62,7 @@ Disassembly of section .text:
                	retq
                	movsbq	(%rax), %rcx
                	movsbq	0x8(%rax), %rax
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	leave
                	retq
 
@@ -110,7 +110,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	(%rsp), %rax
                	movq	0x8(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x2, %eax
                	jne	<addr>
                	leaq	(%rsp), %rax
@@ -123,7 +123,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	(%rsp), %rax
                	movq	0x8(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x2, %eax
                	jne	<addr>
                	movl	$0x6, %r10d
@@ -146,17 +146,17 @@ Disassembly of section .text:
                	movl	$0x2a, %eax
                	addq	$0x18, %rsp
                	retq
-               	addq	$0x2, %rax
+               	addl	$0x2, %eax
                	jmp	<addr>
-               	addq	$0x2, %rax
-               	jmp	<addr>
-               	movq	(%rsp), %rax
-               	movq	0x8(%rsp), %rcx
-               	subq	%rcx, %rax
+               	addl	$0x2, %eax
                	jmp	<addr>
                	movq	(%rsp), %rax
                	movq	0x8(%rsp), %rcx
-               	subq	%rcx, %rax
+               	subl	%ecx, %eax
+               	jmp	<addr>
+               	movq	(%rsp), %rax
+               	movq	0x8(%rsp), %rcx
+               	subl	%ecx, %eax
                	jmp	<addr>
                	movl	$0x2, %eax
                	addq	$0x18, %rsp

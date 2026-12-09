@@ -80,7 +80,7 @@ Disassembly of section .text:
                	movq	0x48(%rsp), %rcx
                	addq	%rbp, %rcx
                	addq	%rbp, %rax
-               	incq	%rbx
+               	incl	%ebx
                	movq	%r14, %rbp
                	movq	%r15, %r14
                	movq	%r12, %r15

@@ -41,35 +41,35 @@ Disassembly of section .text:
                	shrq	$0x20, %rax
                	movq	%rdx, %rsi
                	shrq	$0x20, %rsi
-               	addq	%rdi, %rax
-               	addq	$0x3e8, %rax            # imm = 0x3E8
-               	addq	%rdx, %rax
-               	addq	%rsi, %rax
-               	addq	%rcx, %rax
-               	addq	%r8, %rax
+               	addl	%edi, %eax
+               	addl	$0x3e8, %eax            # imm = 0x3E8
+               	addl	%edx, %eax
+               	addl	%esi, %eax
+               	addl	%ecx, %eax
+               	addl	%r8d, %eax
                	movl	0x8(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0xc(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0x10(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0x14(%rsp), %ecx
-               	addq	%rcx, %rax
-               	addq	$0x7d0, %rax            # imm = 0x7D0
+               	addl	%ecx, %eax
+               	addl	$0x7d0, %eax            # imm = 0x7D0
                	movl	0x18(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0x1c(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0x20(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0x24(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0x28(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0x2c(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0x68(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movslq	%eax, %rax
                	movq	%rax, <rip> # <addr>
                	addq	$0x38, %rsp

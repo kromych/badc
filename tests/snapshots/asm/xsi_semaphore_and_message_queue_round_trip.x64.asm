@@ -186,7 +186,7 @@ Disassembly of section .text:
                	cmpq	$0x2, %rax
                	jne	<addr>
                	movl	0x5c(%rsp), %eax
-               	andq	$0x1ff, %rax            # imm = 0x1FF
+               	andl	$0x1ff, %eax            # imm = 0x1FF
                	cmpl	$0x180, %eax            # imm = 0x180
                	je	<addr>
                	movl	$0x13, %eax
@@ -280,7 +280,7 @@ Disassembly of section .text:
                	cmpq	%r10, %rax
                	jne	<addr>
                	movl	0x4c(%rsp), %eax
-               	andq	$0x1ff, %rax            # imm = 0x1FF
+               	andl	$0x1ff, %eax            # imm = 0x1FF
                	cmpl	$0x180, %eax            # imm = 0x180
                	je	<addr>
                	movl	$0x22, %eax

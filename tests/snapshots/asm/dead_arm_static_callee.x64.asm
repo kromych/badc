@@ -30,13 +30,13 @@ Disassembly of section .text:
 
 <f2>:
                	movl	<rip>, %eax # <addr>
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	movl	%eax, <rip> # <addr>
                	retq
 
 <main>:
                	movl	<rip>, %eax # <addr>
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	movl	%eax, <rip> # <addr>
                	xorl	%ecx, %ecx
                	movl	$0x1, %edx

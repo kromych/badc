@@ -45,12 +45,12 @@ Disassembly of section .text:
 
 <load_be24>:
                	movzbq	(%rdi), %rax
-               	shlq	$0x10, %rax
+               	shll	$0x10, %eax
                	movzbq	0x1(%rdi), %rcx
-               	shlq	$0x8, %rcx
-               	orq	%rcx, %rax
+               	shll	$0x8, %ecx
+               	orl	%ecx, %eax
                	movzbq	0x2(%rdi), %rcx
-               	orq	%rcx, %rax
+               	orl	%ecx, %eax
                	retq
 
 <main>:

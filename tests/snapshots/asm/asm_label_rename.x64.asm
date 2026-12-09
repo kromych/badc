@@ -76,7 +76,7 @@ Disassembly of section .text:
                	popq	%r11
                	retq
                	movl	<rip>, %eax # <addr>
-               	addq	$0xb, %rax
+               	addl	$0xb, %eax
                	cmpl	$0x4d, %eax
                	je	<addr>
                	movl	$0xb, %eax

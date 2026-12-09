@@ -144,7 +144,7 @@ Disassembly of section .text:
                	leaq	(%rsp), %rax
                	movsbq	(%rsp), %rdx
                	addq	%rdx, %rcx
-               	andq	$0x3f, %rax
+               	andl	$0x3f, %eax
                	xorl	%edx, %edx
                	movl	$0x3e8, %esi            # imm = 0x3E8
                	testl	%eax, %eax

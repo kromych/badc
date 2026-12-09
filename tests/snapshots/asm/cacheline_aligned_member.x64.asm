@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <main>:
                	leaq	<rip>, %rax # <addr>
-               	andq	$0x3f, %rax
+               	andl	$0x3f, %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x11, %eax
@@ -42,14 +42,14 @@ Disassembly of section .text:
                	movl	$0x13, %eax
                	retq
                	leaq	<rip>, %rax # <addr>
-               	addq	$0x40, %rax
+               	addl	$0x40, %eax
                	testb	$0x3f, %al
                	je	<addr>
                	movl	$0x14, %eax
                	retq
                	leaq	<rip>, %rax # <addr>
-               	movq	%rax, %rcx
-               	andq	$0x3f, %rcx
+               	movl	%eax, %ecx
+               	andl	$0x3f, %ecx
                	testl	%ecx, %ecx
                	je	<addr>
                	movl	$0x15, %eax
@@ -58,20 +58,20 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x16, %eax
                	retq
-               	leaq	0x40(%rax), %rcx
-               	andq	$0x3f, %rcx
+               	leal	0x40(%rax), %ecx
+               	andl	$0x3f, %ecx
                	testl	%ecx, %ecx
                	jne	<addr>
                	testl	%ecx, %ecx
                	jne	<addr>
-               	leaq	0x80(%rax), %rcx
-               	andq	$0x3f, %rcx
+               	leal	0x80(%rax), %ecx
+               	andl	$0x3f, %ecx
                	testl	%ecx, %ecx
                	jne	<addr>
                	testl	%ecx, %ecx
                	jne	<addr>
-               	addq	$0xc0, %rax
-               	andq	$0x3f, %rax
+               	addl	$0xc0, %eax
+               	andl	$0x3f, %eax
                	testl	%eax, %eax
                	jne	<addr>
                	testl	%eax, %eax

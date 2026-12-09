@@ -46,6 +46,6 @@ Disassembly of section .text:
                	popq	%r11
                	retq
                	callq	<addr>
-               	incq	%rax
+               	incl	%eax
                	popq	%r11
                	retq

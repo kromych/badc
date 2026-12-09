@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <probe_generic>:
                	movl	<rip>, %eax # <addr>
-               	addq	%rdi, %rax
+               	addl	%edi, %eax
                	movl	%eax, <rip> # <addr>
                	retq
 
@@ -53,7 +53,7 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	popq	%r11
                	retq
-               	addq	$0x4, %rax
+               	addl	$0x4, %eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x7, %eax
                	je	<addr>

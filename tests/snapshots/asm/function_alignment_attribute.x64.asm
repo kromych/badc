@@ -130,7 +130,7 @@ Disassembly of section .text:
                	retq
 
 <s128>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <h>:
@@ -164,14 +164,14 @@ Disassembly of section .text:
                	movq	0x20(%rsp), %rax
                	callq	*%rax
                	movq	0x8(%rsp), %r10
-               	addq	%rax, %r10
+               	addl	%eax, %r10d
                	movq	%r10, 0x8(%rsp)
                	movq	0x28(%rsp), %rax
                	callq	*%rax
                	movq	%rax, %r10
                	movq	0x8(%rsp), %rax
-               	addq	%r10, %rax
-               	addq	$0x2, %rax
+               	addl	%r10d, %eax
+               	addl	$0x2, %eax
                	xorl	%ecx, %ecx
                	movl	$0x2, %edx
                	cmpl	$0x8, %eax

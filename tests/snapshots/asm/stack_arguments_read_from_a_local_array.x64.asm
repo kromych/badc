@@ -93,8 +93,8 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	cmpl	%ecx, %eax
                	jge	<addr>
-               	leaq	(%rax,%rax,2), %rsi
-               	incq	%rsi
+               	leal	(%rax,%rax,2), %esi
+               	incl	%esi
                	movslq	%esi, %rsi
                	movq	%rsi, 0x80(%rsp,%rax,8)
                	incq	%rax
@@ -147,7 +147,7 @@ Disassembly of section .text:
                	imulq	%rcx, %rsi
                	addq	%rsi, %rdx
                	incq	%rcx
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$0x14, %ecx
                	jl	<addr>
                	leaq	0x521c(%rdx), %rcx

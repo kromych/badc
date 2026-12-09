@@ -29,7 +29,7 @@ Disassembly of section .text:
                	movq	%fs:0x0, %rax
                	addq	$-0x70, %rax
                	movl	(%rax), %ecx
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, (%rax)
                	movq	%rcx, %rax
                	retq

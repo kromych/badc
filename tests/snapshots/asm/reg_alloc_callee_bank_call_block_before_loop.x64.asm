@@ -33,7 +33,7 @@ Disassembly of section .text:
                	pushq	%rbx
                	movq	%rdi, %r12
                	movq	%rdx, %r13
-               	leaq	(%rsi,%r13), %rax
+               	leal	(%rsi,%r13), %eax
                	movslq	%eax, %rax
                	movq	%rax, %rcx
                	shrq	$0x3f, %rcx
@@ -48,17 +48,17 @@ Disassembly of section .text:
                	movl	(%r12,%rcx,4), %edi
                	cmpl	%eax, %edi
                	jge	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	movslq	%ebx, %rcx
                	movl	(%r12,%rcx,4), %edi
                	cmpl	%eax, %edi
                	jl	<addr>
                	movslq	%edx, %rdi
                	movl	(%r12,%rdi,4), %r8d
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	%eax, %r8d
                	jle	<addr>
-               	decq	%rdx
+               	decl	%edx
                	movslq	%edx, %rdi
                	movl	(%r12,%rdi,4), %r8d
                	cmpl	%eax, %r8d
@@ -68,14 +68,13 @@ Disassembly of section .text:
                	movl	(%r12,%rcx,4), %r9d
                	movl	%r8d, (%r12,%rcx,4)
                	movl	%r9d, (%r12,%rdi,4)
-               	incq	%rbx
-               	decq	%rdx
+               	incl	%ebx
+               	decl	%edx
                	cmpl	%edx, %ebx
                	jle	<addr>
                	movq	%r12, %rdi
                	callq	<addr>
                	movq	%rbx, %rsi
-               	nopl	(%rax)
                	cmpl	%r13d, %esi
                	jl	<addr>
                	popq	%rbx
@@ -89,25 +88,25 @@ Disassembly of section .text:
                	pushq	%rbx
                	movl	$0x3039, %ecx           # imm = 0x3039
                	xorl	%eax, %eax
-               	imulq	$0x41c64e6d, %rcx, %rcx # imm = 0x41C64E6D
-               	addq	$0x3039, %rcx           # imm = 0x3039
-               	movq	%rcx, %rsi
-               	andq	$0x7fffffff, %rsi       # imm = 0x7FFFFFFF
+               	imull	$0x41c64e6d, %ecx, %ecx # imm = 0x41C64E6D
+               	addl	$0x3039, %ecx           # imm = 0x3039
+               	movl	%ecx, %esi
+               	andl	$0x7fffffff, %esi       # imm = 0x7FFFFFFF
                	movl	%esi, 0x10(%rsp,%rax,4)
-               	imulq	$0x41c64e6d, %rcx, %rcx # imm = 0x41C64E6D
-               	addq	$0x3039, %rcx           # imm = 0x3039
-               	movq	%rcx, %rsi
-               	andq	$0x7fffffff, %rsi       # imm = 0x7FFFFFFF
+               	imull	$0x41c64e6d, %ecx, %ecx # imm = 0x41C64E6D
+               	addl	$0x3039, %ecx           # imm = 0x3039
+               	movl	%ecx, %esi
+               	andl	$0x7fffffff, %esi       # imm = 0x7FFFFFFF
                	movl	%esi, 0x14(%rsp,%rax,4)
-               	imulq	$0x41c64e6d, %rcx, %rcx # imm = 0x41C64E6D
-               	addq	$0x3039, %rcx           # imm = 0x3039
-               	movq	%rcx, %rsi
-               	andq	$0x7fffffff, %rsi       # imm = 0x7FFFFFFF
+               	imull	$0x41c64e6d, %ecx, %ecx # imm = 0x41C64E6D
+               	addl	$0x3039, %ecx           # imm = 0x3039
+               	movl	%ecx, %esi
+               	andl	$0x7fffffff, %esi       # imm = 0x7FFFFFFF
                	movl	%esi, 0x18(%rsp,%rax,4)
-               	imulq	$0x41c64e6d, %rcx, %rcx # imm = 0x41C64E6D
-               	addq	$0x3039, %rcx           # imm = 0x3039
-               	movq	%rcx, %rsi
-               	andq	$0x7fffffff, %rsi       # imm = 0x7FFFFFFF
+               	imull	$0x41c64e6d, %ecx, %ecx # imm = 0x41C64E6D
+               	addl	$0x3039, %ecx           # imm = 0x3039
+               	movl	%ecx, %esi
+               	andl	$0x7fffffff, %esi       # imm = 0x7FFFFFFF
                	movl	%esi, 0x1c(%rsp,%rax,4)
                	addq	$0x4, %rax
                	cmpl	$0x40, %eax
@@ -120,6 +119,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	movl	0x10(%rsp,%rax,4), %ecx
                	movl	0xc(%rsp,%rax,4), %edx
+               	nopl	(%rax)
                	cmpl	%edx, %ecx
                	jl	<addr>
                	incq	%rax

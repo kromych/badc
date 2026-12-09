@@ -49,12 +49,12 @@ Disassembly of section .text:
                	movl	%esi, %eax
                	movq	%rax, %rcx
                	shrq	$0x10, %rcx
-               	andq	$0xff, %rcx
+               	andl	$0xff, %ecx
                	movb	%cl, (%rdi)
                	shrq	$0x8, %rax
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	movb	%al, 0x1(%rdi)
-               	andq	$0xff, %rsi
+               	andl	$0xff, %esi
                	movb	%sil, 0x2(%rdi)
                	retq
 

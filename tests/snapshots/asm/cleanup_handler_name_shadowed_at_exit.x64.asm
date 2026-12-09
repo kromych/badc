@@ -28,7 +28,7 @@ Disassembly of section .text:
 <cl>:
                	movl	<rip>, %eax # <addr>
                	movl	(%rdi), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	%eax, <rip> # <addr>
                	retq
 
@@ -50,9 +50,9 @@ Disassembly of section .text:
                	jmp	<addr>
                	leaq	0x18(%rsp), %rdi
                	callq	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	movl	%ebx, 0x18(%rsp)
-               	addq	$0x2, %r12
+               	addl	$0x2, %r12d
                	cmpl	$0x2, %ebx
                	jne	<addr>
                	leaq	0x18(%rsp), %rdi
@@ -82,8 +82,8 @@ Disassembly of section .text:
                	setne	%al
                	movzbq	%al, %rax
                	xorl	%ecx, %ecx
-               	movq	%rcx, %rbx
-               	orq	%rax, %rbx
+               	movl	%ecx, %ebx
+               	orl	%eax, %ebx
                	movl	$0x0, <rip> # <addr>
                	movl	$0x5, %edi
                	callq	<addr>
@@ -94,16 +94,16 @@ Disassembly of section .text:
                	cmpl	$0x3, %eax
                	setne	%al
                	movzbq	%al, %rax
-               	shlq	%rax
-               	orq	%rax, %rbx
+               	shll	%eax
+               	orl	%eax, %ebx
                	movl	$0x0, <rip> # <addr>
                	callq	<addr>
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x64, %eax
                	setne	%al
                	movzbq	%al, %rax
-               	shlq	$0x2, %rax
-               	orq	%rbx, %rax
+               	shll	$0x2, %eax
+               	orl	%ebx, %eax
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax

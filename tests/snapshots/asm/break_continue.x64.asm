@@ -30,13 +30,13 @@ Disassembly of section .text:
                	movq	%rcx, %rax
                	cmpl	$0x5, %eax
                	je	<addr>
-               	movq	%rax, %rdx
-               	andq	$0x1, %rdx
+               	movl	%eax, %edx
+               	andl	$0x1, %edx
                	leaq	(%rcx,%rax), %rsi
                	testl	%edx, %edx
                	cmovneq	%rsi, %rcx
                	incq	%rax
-               	nop
+               	nopl	(%rax)
                	cmpl	$0xa, %eax
                	jl	<addr>
                	movq	%rcx, %rax

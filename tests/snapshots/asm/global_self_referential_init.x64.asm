@@ -26,8 +26,8 @@ Disassembly of section .text:
                	int3
 
 <drop>:
-               	movq	%rdi, %rax
-               	negq	%rax
+               	movl	%edi, %eax
+               	negl	%eax
                	retq
 
 <main>:

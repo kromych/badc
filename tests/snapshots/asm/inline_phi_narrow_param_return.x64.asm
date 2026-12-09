@@ -28,11 +28,11 @@ Disassembly of section .text:
 <main>:
                	movl	$0x1, %ecx
                	xorl	%eax, %eax
-               	imulq	$0xf4243, %rcx, %rcx    # imm = 0xF4243
-               	addq	%rax, %rcx
+               	imull	$0xf4243, %ecx, %ecx    # imm = 0xF4243
+               	addl	%eax, %ecx
                	movslq	%ecx, %rcx
                	incq	%rcx
-               	incq	%rax
+               	incl	%eax
                	nopw	(%rax,%rax)
                	cmpl	$0x32, %eax
                	jl	<addr>

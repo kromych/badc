@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <report>:
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	retq
 
@@ -47,7 +47,7 @@ Disassembly of section .text:
                	jne	<addr>
                	callq	<addr>
                	movzbq	(%r13), %rax
-               	andq	$0x38, %rax
+               	andl	$0x38, %eax
                	testl	%eax, %eax
                	sete	%r14b
                	movzbq	%r14b, %r14
@@ -55,7 +55,7 @@ Disassembly of section .text:
                	jne	<addr>
                	callq	<addr>
                	movzbq	(%r13), %rax
-               	andq	$0x7, %rax
+               	andl	$0x7, %eax
                	cmpl	$0x6, %eax
                	sete	%al
                	movzbq	%al, %rax
@@ -89,7 +89,7 @@ Disassembly of section .text:
                	movq	%rcx, %rax
                	jmp	<addr>
                	movq	%rsi, (%rdx)
-               	leaq	(%rax,%rax,8), %rsi
+               	leal	(%rax,%rax,8), %esi
                	movb	%sil, 0x9(%rdx)
                	incq	%rax
                	cmpl	$0x4, %eax

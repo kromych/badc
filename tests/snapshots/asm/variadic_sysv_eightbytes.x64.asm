@@ -94,9 +94,9 @@ Disassembly of section .text:
                	cvtsi2sd	%rdx, %xmm1
                	vfmadd231sd	<rip>, %xmm0, %xmm1 # xmm1 = (xmm0 * mem) + xmm1
                	vaddsd	0x8(%rcx), %xmm1, %xmm0
-               	incq	%rax
+               	incl	%eax
                	movl	-0xf0(%rbp), %ecx
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x28(%rbp), %rax
@@ -352,9 +352,9 @@ Disassembly of section .text:
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rcx
                	vaddsd	(%rcx), %xmm0, %xmm0
-               	incq	%rax
+               	incl	%eax
                	movl	-0xf0(%rbp), %ecx
-               	nop
+               	nopl	(%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x28(%rbp), %rax

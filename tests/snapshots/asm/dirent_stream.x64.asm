@@ -52,12 +52,12 @@ Disassembly of section .text:
                	nopw	%cs:(%rax,%rax)
                	cmpl	$0x3e8, %ebx            # imm = 0x3E8
                	je	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	callq	<addr>
                	movslq	%eax, %rax
                	movq	%rax, %r13
                	xorl	%edi, %edi
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	callq	<addr>
                	movq	%rax, %r9
                	movq	%rbx, (%rsp)
@@ -195,7 +195,7 @@ Disassembly of section .text:
                	xorl	%ebx, %ebx
                	movq	%rbx, %r14
                	jmp	<addr>
-               	incq	%r14
+               	incl	%r14d
                	leaq	0x13(%r12), %rdi
                	leaq	<rip>, %rsi
                	nopl	(%rax,%rax)
@@ -247,7 +247,7 @@ Disassembly of section .text:
                	xorl	%r12d, %r12d
                	movq	%r12, 0x38(%rsp)
                	jmp	<addr>
-               	addq	$0x1, 0x38(%rsp)
+               	addl	$0x1, 0x38(%rsp)
                	leaq	0x13(%r14), %rdi
                	leaq	<rip>, %rsi
                	callq	<addr>
@@ -283,7 +283,6 @@ Disassembly of section .text:
                	movq	%r13, %rdi
                	callq	<addr>
                	movq	%rax, %r14
-               	nopw	(%rax,%rax)
                	testq	%r14, %r14
                	jne	<addr>
                	movq	0x38(%rsp), %rax

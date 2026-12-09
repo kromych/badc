@@ -26,11 +26,11 @@ Disassembly of section .text:
                	int3
 
 <add>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	retq
 
 <sub>:
-               	subq	%rsi, %rdi
+               	subl	%esi, %edi
                	movq	%rdi, %rax
                	retq
 
@@ -53,9 +53,9 @@ Disassembly of section .text:
                	retq
                	movl	<rip>, %ecx # <addr>
                	movl	<rip>, %edx # <addr>
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movl	<rip>, %edx # <addr>
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	cmpl	$0x8, %ecx
                	je	<addr>
                	retq
@@ -69,9 +69,9 @@ Disassembly of section .text:
                	retq
                	movl	<rip>, %eax # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0xa, %eax
                	je	<addr>
                	movl	$0x4, %eax
@@ -97,7 +97,7 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	addq	$0x3, %rax
+               	addl	$0x3, %eax
                	cmpl	$0x8, %eax
                	je	<addr>
                	movl	$0x8, %eax

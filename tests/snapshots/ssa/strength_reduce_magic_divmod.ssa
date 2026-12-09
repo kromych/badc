@@ -1674,9 +1674,9 @@ fn ent_pc=1 n_params=0 variadic=false locals=53
     v1497 BinopI { op=and, lhs=v1476, rhs_imm=4294967295 } -> -
     v1498 Imm(2147483649)                                  -> -
     v1499 BinopI { op=uge, lhs=v1476, rhs_imm=2147483649 } -> - [cmp32]
-    v1500 Binop { op=mul, lhs=v1479, rhs=v1438 }           -> x7
-    v1501 Binop { op=sub, lhs=v1476, rhs=v1500 }           -> x10
-    v1502 LoadLocal { off=-28, kind=U32, volatile }        -> x7
+    v1500 BinopI { op=mul, lhs=v1479, rhs_imm=2147483649 } -> x0
+    v1501 Binop { op=sub, lhs=v1476, rhs=v1500 }           -> x7
+    v1502 LoadLocal { off=-28, kind=U32, volatile }        -> x10
     v1503 Binop { op=divu, lhs=v1476, rhs=v1502 }          -> - [div32]
     v1504 Binop { op=mul, lhs=v1503, rhs=v1502 }           -> -
     v1505 Binop { op=modu, lhs=v1476, rhs=v1502 }          -> x2 [div32]
@@ -1724,9 +1724,9 @@ fn ent_pc=1 n_params=0 variadic=false locals=53
     v1544 BinopI { op=and, lhs=v1524, rhs_imm=4294967295 } -> -
     v1545 Imm(4294967291)                                  -> -
     v1546 BinopI { op=uge, lhs=v1524, rhs_imm=4294967291 } -> - [cmp32]
-    v1547 Binop { op=mul, lhs=v1527, rhs=v1491 }           -> x7
-    v1548 Binop { op=sub, lhs=v1524, rhs=v1547 }           -> x10
-    v1549 LoadLocal { off=-27, kind=U32, volatile }        -> x7
+    v1547 BinopI { op=mul, lhs=v1527, rhs_imm=4294967291 } -> x0
+    v1548 Binop { op=sub, lhs=v1524, rhs=v1547 }           -> x7
+    v1549 LoadLocal { off=-27, kind=U32, volatile }        -> x10
     v1550 Binop { op=divu, lhs=v1524, rhs=v1549 }          -> - [div32]
     v1551 Binop { op=mul, lhs=v1550, rhs=v1549 }           -> -
     v1552 Binop { op=modu, lhs=v1524, rhs=v1549 }          -> x2 [div32]

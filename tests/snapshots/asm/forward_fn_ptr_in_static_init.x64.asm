@@ -26,15 +26,15 @@ Disassembly of section .text:
                	int3
 
 <add_two>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	retq
 
 <times_three>:
-               	leaq	(%rdi,%rdi,2), %rax
+               	leal	(%rdi,%rdi,2), %eax
                	retq
 
 <minus_seven>:
-               	leaq	-0x7(%rdi), %rax
+               	leal	-0x7(%rdi), %eax
                	retq
 
 <main>:

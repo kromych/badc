@@ -31,7 +31,7 @@ Disassembly of section .text:
                	retq
 
 <tfi>:
-               	leaq	(%rdi,%rdi,2), %rax
+               	leal	(%rdi,%rdi,2), %eax
                	retq
 
 <main>:

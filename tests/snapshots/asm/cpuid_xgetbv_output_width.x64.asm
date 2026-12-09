@@ -134,7 +134,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	movq	0x10(%rsp), %rax
-               	andq	$0x1, %rax
+               	andl	$0x1, %eax
                	cmpl	$0x1, %eax
                	sete	%al
                	movzbq	%al, %rax

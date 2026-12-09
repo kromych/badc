@@ -26,10 +26,10 @@ Disassembly of section .text:
                	int3
 
 <g>:
-               	shlq	%rdi
+               	shll	%edi
                	movq	%rdi, %rax
-               	addq	%rdi, %rax
-               	addq	%rdi, %rax
+               	addl	%edi, %eax
+               	addl	%edi, %eax
                	retq
 
 <main>:

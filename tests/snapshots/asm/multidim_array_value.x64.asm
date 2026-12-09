@@ -120,9 +120,9 @@ Disassembly of section .text:
                	addq	$0x28, %rsp
                	retq
                	movl	<rip>, %eax # <addr>
-               	addq	$0x2, %rax
+               	addl	$0x2, %eax
                	movl	0x8(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0xf, %eax
                	je	<addr>
                	movl	$0x17, %eax

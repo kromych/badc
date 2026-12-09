@@ -85,7 +85,8 @@ Disassembly of section .text:
                	movups	(%r10), %xmm1
                	callq	<addr>
                	movups	%xmm0, 0x10(%rsp)
-               	incq	%rbx
+               	incl	%ebx
+               	nop
                	cmpl	%r12d, %ebx
                	jl	<addr>
                	movups	0x10(%rsp), %xmm0

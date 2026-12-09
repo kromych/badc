@@ -71,9 +71,9 @@ Disassembly of section .text:
                	movq	%r10, %rdx
                	movq	(%rdx), %rdx
                	addq	%rdx, %rax
-               	incq	%rcx
+               	incl	%ecx
                	movl	-0xd0(%rbp), %edx
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	%edx, %ecx
                	jl	<addr>
                	leaq	-0x18(%rbp), %rcx

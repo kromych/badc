@@ -30,11 +30,11 @@ Disassembly of section .text:
                	retq
 
 <h0>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <h1>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	retq
 
 <main>:

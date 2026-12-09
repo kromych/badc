@@ -43,7 +43,7 @@ Disassembly of section .text:
                	movl	$0x65, %ecx
                	movq	%rdx, %rsi
                	subq	%rdi, %rsi
-               	leaq	0x1(%rdi), %rdx
+               	leal	0x1(%rdi), %edx
                	movslq	%edx, %r9
                	cmpq	$0xc, %r9
                	jae	<addr>

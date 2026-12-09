@@ -36,9 +36,8 @@ Disassembly of section .text:
                	cmpq	%rdx, %rax
                	jae	<addr>
                	movl	(%rax), %esi
-               	addq	%rsi, %rcx
+               	addl	%esi, %ecx
                	addq	$0x4, %rax
-               	nopw	(%rax,%rax)
                	cmpq	%rdx, %rax
                	jb	<addr>
                	cmpl	$0x7, %ecx
@@ -52,7 +51,7 @@ Disassembly of section .text:
                	cmpq	%rcx, %rax
                	jae	<addr>
                	movl	(%rax), %edx
-               	addq	%rdx, %rsi
+               	addl	%edx, %esi
                	addq	$0x4, %rax
                	cmpq	%rcx, %rax
                	jb	<addr>

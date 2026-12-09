@@ -181,10 +181,10 @@ Disassembly of section .text:
                	cmpq	$0x3, %rdx
                	setb	%r10b
                	movzbq	%r10b, %r10
-               	andq	%r10, %r9
-               	orq	%r9, %rdi
-               	xorq	$0x1, %rdi
-               	negq	%rdi
+               	andl	%r10d, %r9d
+               	orl	%r9d, %edi
+               	xorl	$0x1, %edi
+               	negl	%edi
                	movq	%rcx, %r9
                	andq	%rdi, %r9
                	andq	%r11, %rdi
@@ -283,10 +283,10 @@ Disassembly of section .text:
                	cmpq	$0x3, %rdi
                	setb	%r10b
                	movzbq	%r10b, %r10
-               	andq	%r10, %r9
-               	orq	%r9, %rdx
-               	xorq	$0x1, %rdx
-               	negq	%rdx
+               	andl	%r10d, %r9d
+               	orl	%r9d, %edx
+               	xorl	$0x1, %edx
+               	negl	%edx
                	movq	%rcx, %r9
                	andq	%rdx, %r9
                	andq	%r11, %rdx
@@ -405,10 +405,10 @@ Disassembly of section .text:
                	cmpq	$0x3, %rsi
                	setb	%r8b
                	movzbq	%r8b, %r8
-               	andq	%r8, %rdx
-               	orq	%rdx, %rax
-               	xorq	$0x1, %rax
-               	negq	%rax
+               	andl	%r8d, %edx
+               	orl	%edx, %eax
+               	xorl	$0x1, %eax
+               	negl	%eax
                	andq	%rax, %rcx
                	andq	%r11, %rax
                	cmpq	%rcx, %rsi

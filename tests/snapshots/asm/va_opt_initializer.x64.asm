@@ -56,6 +56,6 @@ Disassembly of section .text:
                	incq	%rax
                	cmpb	$0x0, (%rcx,%rax)
                	jne	<addr>
-               	addq	$0x27, %rax
-               	subq	$0x2, %rax
+               	addl	$0x27, %eax
+               	subl	$0x2, %eax
                	retq

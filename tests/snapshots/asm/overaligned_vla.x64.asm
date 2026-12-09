@@ -28,7 +28,7 @@ Disassembly of section .text:
 <touch>:
                	movb	%sil, (%rdi)
                	movl	<rip>, %eax # <addr>
-               	addq	%rsi, %rax
+               	addl	%esi, %eax
                	movl	%eax, <rip> # <addr>
                	retq
 
@@ -44,7 +44,7 @@ Disassembly of section .text:
                	xorl	%r15d, %r15d
                	movl	$0x1, %ebx
                	jmp	<addr>
-               	orq	%rdx, %r15
+               	orl	%edx, %r15d
                	movq	-0x20(%rbp), %r10
                	movq	%r10, %rsp
                	incq	%rbx
@@ -113,24 +113,24 @@ Disassembly of section .text:
                	movq	%rax, %rsp
                	leaq	0x1f(%rax), %rdi
                	andq	$-0x20, %rdi
-               	leaq	0x1(%rbx), %rsi
+               	leal	0x1(%rbx), %esi
                	movl	$0x60, %edx
                	callq	<addr>
-               	leaq	0x40(%r14), %rax
-               	andq	$0x3f, %rax
+               	leal	0x40(%r14), %eax
+               	andl	$0x3f, %eax
                	testl	%eax, %eax
                	setne	%dl
                	movzbq	%dl, %rdx
-               	orq	%r15, %rdx
+               	orl	%r15d, %edx
                	leaq	0x3(%rbx), %rax
-               	movq	%rax, %rcx
-               	shlq	$0x6, %rcx
+               	movl	%eax, %ecx
+               	shll	$0x6, %ecx
                	movq	%rcx, %r10
                	movq	-0x18(%rbp), %rcx
                	cmpl	%r10d, %ecx
                	setne	%cl
                	movzbq	%cl, %rcx
-               	orq	%rcx, %rdx
+               	orl	%ecx, %edx
                	decq	%rax
                	shlq	$0x6, %rax
                	addq	%r14, %rax
@@ -139,7 +139,7 @@ Disassembly of section .text:
                	movl	$0x1, %r15d
                	jne	<addr>
                	xorl	%eax, %eax
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpq	%r12, %rax
                	jae	<addr>
                	movsbq	(%r13,%rax), %rcx
@@ -177,7 +177,7 @@ Disassembly of section .text:
                	xorl	%r14d, %r14d
                	movl	$0x1, %ebx
                	jmp	<addr>
-               	orq	%rdx, %r14
+               	orl	%edx, %r14d
                	movq	-0x20(%rbp), %r10
                	movq	%r10, %rsp
                	incq	%rbx
@@ -234,7 +234,7 @@ Disassembly of section .text:
                	cmpl	%eax, %r15d
                	setne	%dl
                	movzbq	%dl, %rdx
-               	orq	%r14, %rdx
+               	orl	%r14d, %edx
                	movq	-0x18(%rbp), %r10
                	movsbq	-0x1(%r10,%rax), %rax
                	cmpl	%ebx, %eax

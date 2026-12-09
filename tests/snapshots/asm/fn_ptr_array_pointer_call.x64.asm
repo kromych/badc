@@ -27,14 +27,14 @@ Disassembly of section .text:
 
 <sel>:
                	leaq	<rip>, %rax # <addr>
-               	imulq	$0xa, %rdi, %rcx
-               	addq	%rsi, %rcx
+               	imull	$0xa, %edi, %ecx
+               	addl	%esi, %ecx
                	movl	%ecx, <rip> # <addr>
                	retq
 
 <g>:
-               	imulq	$0xa, %rdi, %rax
-               	addq	%rsi, %rax
+               	imull	$0xa, %edi, %eax
+               	addl	%esi, %eax
                	retq
 
 <main>:

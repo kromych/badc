@@ -582,7 +582,7 @@ pub(super) fn emit_inst(
             Err(Unsupported::new(crate::c5::asm::NO_INLINE_ASM))
         }
         Inst::InlineAsm { asm, args } => emit_inline_asm(out, asm, args, v, fcx, None),
-        Inst::Neg(value) => emit_neg(code, dst, *value, alloc, frame),
+        Inst::Neg(value) => emit_neg(code, dst, v, *value, alloc, frame),
         Inst::Select { cond, a, b, kind } => {
             super::arith::emit_select(code, dst, (v, *cond, *a, *b, *kind), func, alloc, frame)
         }

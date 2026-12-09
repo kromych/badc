@@ -125,8 +125,8 @@ Disassembly of section .text:
                	addq	0x98(%rsp), %r10
                	movq	0x80(%rsp), %r11
                	movq	%r10, (%r11,%rbx,8)
-               	movq	%r12, %r10
-               	andq	$0x3, %r10
+               	movl	%r12d, %r10d
+               	andl	$0x3, %r10d
                	nopl	(%rax,%rax)
                	cmpl	$0x1, %r10d
                	jl	<addr>
@@ -297,9 +297,9 @@ Disassembly of section .text:
                	movq	0x70(%rsp), %rdx
                	addq	%rdx, %rcx
                	movq	%rcx, (%r13,%rax,8)
-               	movq	%rbx, %rax
-               	andq	$0x3, %rax
-               	nop
+               	movl	%ebx, %eax
+               	andl	$0x3, %eax
+               	nopl	(%rax)
                	cmpl	$0x1, %eax
                	jl	<addr>
                	cmpl	$0x2, %eax
@@ -470,12 +470,12 @@ Disassembly of section .text:
                	popq	%r12
                	addq	$0x138, %rsp            # imm = 0x138
                	retq
-               	leaq	0xa(%rbx), %rax
+               	leal	0xa(%rbx), %eax
                	popq	%rbx
                	popq	%r12
                	addq	$0x138, %rsp            # imm = 0x138
                	retq
-               	leaq	0x1(%rbx), %rax
+               	leal	0x1(%rbx), %eax
                	popq	%rbx
                	popq	%r12
                	addq	$0x138, %rsp            # imm = 0x138

@@ -27,15 +27,15 @@ Disassembly of section .text:
 
 <first>:
                	movl	<rip>, %eax # <addr>
-               	imulq	$0xa, %rax, %rax
-               	incq	%rax
+               	imull	$0xa, %eax, %eax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	retq
 
 <second>:
                	movl	<rip>, %eax # <addr>
-               	imulq	$0xa, %rax, %rax
-               	addq	$0x2, %rax
+               	imull	$0xa, %eax, %eax
+               	addl	$0x2, %eax
                	movl	%eax, <rip> # <addr>
                	retq
 

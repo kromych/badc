@@ -30,5 +30,5 @@ Disassembly of section .text:
                	movq	(%rax), %rax
                	leaq	<rip>, %rcx # <addr>
                	movq	(%rcx), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	retq

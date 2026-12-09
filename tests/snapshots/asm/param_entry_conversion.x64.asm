@@ -123,8 +123,8 @@ Disassembly of section .text:
                	retq
 
 <low>:
-               	imulq	%rsi, %rdi
-               	leaq	0x1(%rdi), %rax
+               	imull	%esi, %edi
+               	leal	0x1(%rdi), %eax
                	retq
 
 <main>:

@@ -39,24 +39,24 @@ Disassembly of section .text:
                	je	<addr>
                	movl	%edi, %ecx
                	addq	%rcx, %rax
-               	incq	%rdi
+               	incl	%edi
                	cmpl	$0x2, %edi
                	jne	<addr>
                	retq
 
 <as_ulong>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	movl	%eax, %eax
                	retq
 
 <shr4>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	movl	%eax, %eax
                	shrq	$0x4, %rax
                	retq
 
 <div3>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	movl	%eax, %eax
                	movl	$0xaaaaaaab, %r11d      # imm = 0xAAAAAAAB
                	imulq	%r11, %rax
@@ -64,7 +64,7 @@ Disassembly of section .text:
                	retq
 
 <divv>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	movl	%eax, %eax
                	movl	$0xaaaaaaab, %r11d      # imm = 0xAAAAAAAB
                	imulq	%r11, %rax
@@ -72,17 +72,17 @@ Disassembly of section .text:
                	retq
 
 <modv>:
-               	leaq	0x8(%rdi), %rax
+               	leal	0x8(%rdi), %eax
                	movl	%eax, %eax
                	movl	$0xcccccccd, %ecx       # imm = 0xCCCCCCCD
                	imulq	%rax, %rcx
                	shrq	$0x22, %rcx
-               	leaq	(%rcx,%rcx,4), %rcx
-               	subq	%rcx, %rax
+               	leal	(%rcx,%rcx,4), %ecx
+               	subl	%ecx, %eax
                	retq
 
 <less64>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	movl	%eax, %eax
                	cmpq	$0x2, %rax
                	setl	%al
@@ -90,7 +90,7 @@ Disassembly of section .text:
                	retq
 
 <store8>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	movl	%eax, %eax
                	movq	%rax, (%rdx)
                	retq
@@ -100,25 +100,25 @@ Disassembly of section .text:
                	retq
 
 <as_arg>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	movl	%eax, %edi
                	jmp	<addr>
 
 <index_of>:
-               	leaq	0x2(%rsi), %rax
+               	leal	0x2(%rsi), %eax
                	movl	%eax, %eax
                	movq	(%rdi,%rax,8), %rax
                	retq
 
 <as_double>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	movl	%eax, %eax
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0
                	retq
 
 <usum_nonzero>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x1, %eax
@@ -127,7 +127,7 @@ Disassembly of section .text:
                	retq
 
 <diff_zero>:
-               	subq	%rsi, %rdi
+               	subl	%esi, %edi
                	movl	$0x7, %eax
                	movl	$0x9, %ecx
                	testl	%edi, %edi
@@ -152,7 +152,7 @@ Disassembly of section .text:
                	addq	$0x38, %rsp
                	retq
                	movl	0x20(%rsp), %eax
-               	leaq	-0x1(%rax), %rdi
+               	leal	-0x1(%rax), %edi
                	callq	<addr>
                	movabsq	$0x1fffffffe, %r11      # imm = 0x1FFFFFFFE
                	cmpq	%r11, %rax

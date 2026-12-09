@@ -29,7 +29,7 @@ Disassembly of section .text:
                	subq	$0x28, %rsp
                	movl	$0x3, 0x18(%rsp)
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	movl	0x18(%rsp), %ecx
                	cmpl	$0x3, %ecx
@@ -39,7 +39,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	addq	$0x28, %rsp
                	retq
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x2, %eax
                	je	<addr>
@@ -95,21 +95,22 @@ Disassembly of section .text:
                	setb	%cl
                	movzbq	%cl, %rcx
                	movl	0x10(%rsp), %edx
-               	imulq	%rdx, %rcx
+               	imull	%edx, %ecx
                	movslq	0x10(%rsp), %rdx
                	andq	$-0x80, %rdx
                	testq	%rdx, %rdx
                	sete	%dl
                	movzbq	%dl, %rdx
-               	addq	%rcx, %rdx
+               	addl	%ecx, %edx
                	movl	0x10(%rsp), %ecx
-               	andq	$0x7f, %rcx
-               	addq	%rdx, %rcx
-               	addq	%rcx, %rax
+               	andl	$0x7f, %ecx
+               	addl	%edx, %ecx
+               	addl	%ecx, %eax
                	movl	0x10(%rsp), %ecx
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, 0x10(%rsp)
                	movl	0x10(%rsp), %ecx
+               	nopw	(%rax,%rax)
                	cmpl	$0x12c, %ecx            # imm = 0x12C
                	jl	<addr>
                	cmpl	$0x9761, %eax           # imm = 0x9761

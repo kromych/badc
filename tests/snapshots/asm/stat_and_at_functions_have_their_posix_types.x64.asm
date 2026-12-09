@@ -115,7 +115,7 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	jne	<addr>
                	movl	0x88(%rsp), %eax
-               	andq	$0x1ff, %rax            # imm = 0x1FF
+               	andl	$0x1ff, %eax            # imm = 0x1FF
                	cmpl	$0x1a0, %eax            # imm = 0x1A0
                	jne	<addr>
                	movq	0xc8(%rsp), %rax

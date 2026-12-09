@@ -30,41 +30,41 @@ Disassembly of section .text:
                	movl	$0x5, %r11d
                	cmpq	%r11, %r10
                	sete	%al
-               	andq	$0xff, %rax
-               	imulq	$0x14, %rax, %rcx
+               	andl	$0xff, %eax
+               	imull	$0x14, %eax, %ecx
                	movl	$0x3, %r10d
                	movl	$0x7, %r11d
                	cmpq	%r11, %r10
                	setl	%al
-               	andq	$0xff, %rax
-               	imulq	$0xf, %rax, %rax
-               	addq	%rax, %rcx
+               	andl	$0xff, %eax
+               	imull	$0xf, %eax, %eax
+               	addl	%eax, %ecx
                	movl	$0x9, %r10d
                	movl	$0x4, %r11d
                	cmpq	%r11, %r10
                	setg	%al
-               	andq	$0xff, %rax
-               	imulq	$0x7, %rax, %rax
-               	addq	%rax, %rcx
+               	andl	$0xff, %eax
+               	imull	$0x7, %eax, %eax
+               	addl	%eax, %ecx
                	movl	$0x1, %r10d
                	movl	$0x2, %r11d
                	cmpq	%r11, %r10
                	sete	%al
-               	andq	$0xff, %rax
-               	imulq	$0x64, %rax, %rax
-               	addq	%rax, %rcx
+               	andl	$0xff, %eax
+               	imull	$0x64, %eax, %eax
+               	addl	%eax, %ecx
                	movl	$0x9, %r10d
                	movl	$0x3, %r11d
                	cmpq	%r11, %r10
                	setl	%al
-               	andq	$0xff, %rax
-               	imulq	$0x64, %rax, %rax
-               	addq	%rax, %rcx
+               	andl	$0xff, %eax
+               	imull	$0x64, %eax, %eax
+               	addl	%eax, %ecx
                	movl	$0x4, %r10d
                	movl	$0x9, %r11d
                	cmpq	%r11, %r10
                	setg	%al
-               	andq	$0xff, %rax
-               	imulq	$0x64, %rax, %rax
-               	addq	%rcx, %rax
+               	andl	$0xff, %eax
+               	imull	$0x64, %eax, %eax
+               	addl	%ecx, %eax
                	retq

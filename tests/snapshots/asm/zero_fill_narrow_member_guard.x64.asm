@@ -33,7 +33,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	je	<addr>
                	movl	<rip>, %edx # <addr>
-               	incq	%rdx
+               	incl	%edx
                	movl	%edx, <rip> # <addr>
                	movl	<rip>, %edx # <addr>
                	cmpl	$0x2, %eax
@@ -42,7 +42,7 @@ Disassembly of section .text:
                	testb	$0x1, %al
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	nop
+               	nopl	(%rax)
                	cmpl	%esi, %eax
                	jne	<addr>
                	movq	%rcx, %rax

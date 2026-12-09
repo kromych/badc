@@ -26,13 +26,13 @@ Disassembly of section .text:
                	int3
 
 <real_double>:
-               	shlq	%rdi
+               	shll	%edi
                	movq	%rdi, %rax
                	retq
 
 <real_negate>:
-               	movq	%rdi, %rax
-               	negq	%rax
+               	movl	%edi, %eax
+               	negl	%eax
                	retq
 
 <main>:

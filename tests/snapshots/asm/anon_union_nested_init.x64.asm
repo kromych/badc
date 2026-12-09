@@ -45,20 +45,20 @@ Disassembly of section .text:
                	movups	%xmm14, (%rdi)
                	movb	%bl, 0x20(%rsp)
                	movb	%r12b, 0x21(%rsp)
-               	leaq	(%rbx,%r12), %rax
+               	leal	(%rbx,%r12), %eax
                	movb	%al, 0x22(%rsp)
-               	movq	%rbx, %rax
-               	imulq	%r12, %rax
+               	movl	%ebx, %eax
+               	imull	%r12d, %eax
                	movb	%al, 0x23(%rsp)
                	callq	<addr>
                	movzbq	(%rax), %rcx
-               	movq	%rbx, %rdx
-               	andq	$0xff, %rdx
+               	movl	%ebx, %edx
+               	andl	$0xff, %edx
                	cmpl	%edx, %ecx
                	jne	<addr>
                	movzbq	0x3(%rax), %rax
-               	imulq	%rbx, %r12
-               	andq	$0xff, %r12
+               	imull	%ebx, %r12d
+               	andl	$0xff, %r12d
                	cmpl	%r12d, %eax
                	je	<addr>
                	movl	$0xa, %eax

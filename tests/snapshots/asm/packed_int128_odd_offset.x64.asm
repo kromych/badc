@@ -60,7 +60,7 @@ Disassembly of section .text:
                	movq	$0xe, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
                	movsbq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	retq
                	cmpq	$0xb, %rcx
                	jne	<addr>

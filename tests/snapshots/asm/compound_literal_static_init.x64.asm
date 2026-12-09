@@ -27,23 +27,23 @@ Disassembly of section .text:
 
 <main>:
                	movl	<rip>, %eax # <addr>
-               	imulq	$0xa, %rax, %rax
+               	imull	$0xa, %eax, %eax
                	movl	<rip>, %ecx # <addr>
-               	addq	%rax, %rcx
+               	addl	%eax, %ecx
                	movq	<rip>, %rax # <addr>
                	addl	$0x1, (%rax)
                	movq	<rip>, %rax # <addr>
                	addl	$0xa, 0x4(%rax)
                	movq	<rip>, %rax # <addr>
                	movl	(%rax), %eax
-               	addq	%rax, %rcx
+               	addl	%eax, %ecx
                	movq	<rip>, %rax # <addr>
                	movl	(%rax), %edx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movl	0x4(%rax), %eax
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movq	<rip>, %rcx # <addr>
                	movl	(%rcx), %ecx
-               	addq	%rcx, %rax
-               	subq	$0x64, %rax
+               	addl	%ecx, %eax
+               	subl	$0x64, %eax
                	retq

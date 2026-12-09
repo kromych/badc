@@ -28,13 +28,13 @@ Disassembly of section .text:
 <probe>:
                	nop
                	nop
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <fixup_style>:
                	nop
                	nop
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <main>:

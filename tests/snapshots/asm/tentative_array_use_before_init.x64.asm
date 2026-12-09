@@ -34,7 +34,7 @@ Disassembly of section .text:
                	addq	%rdx, %rsi
                	cmpq	$0x0, (%rsi)
                	je	<addr>
-               	incq	%rcx
+               	incl	%ecx
                	incq	%rax
                	movq	%rax, %rsi
                	shlq	$0x4, %rsi
@@ -55,11 +55,11 @@ Disassembly of section .text:
                	retq
                	movl	<rip>, %eax # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0xa, %eax
                	je	<addr>
                	movl	$0x3, %eax

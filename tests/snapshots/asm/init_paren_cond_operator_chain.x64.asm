@@ -38,7 +38,7 @@ Disassembly of section .text:
                	cmpl	$0x8, %eax
                	jne	<addr>
                	movzbq	<rip>, %rax # <addr>
-               	andq	$0x1, %rax
+               	andl	$0x1, %eax
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0x3, %eax

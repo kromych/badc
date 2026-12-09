@@ -34,7 +34,7 @@ Disassembly of section .text:
                	movq	%rcx, <rip> # <addr>
                	movabsq	$0xa00000009, %rax      # imm = 0xA00000009
                	movq	%rax, (%rsp)
-               	andq	$0x1f, %rcx
+               	andl	$0x1f, %ecx
                	xorl	%eax, %eax
                	movl	$0x1, %edx
                	testl	%ecx, %ecx
@@ -60,15 +60,15 @@ Disassembly of section .text:
                	leaq	(%rsp), %rsi
                	movb	$0x3, (%rsp)
                	movq	%rcx, <rip> # <addr>
-               	andq	$0xf, %rcx
+               	andl	$0xf, %ecx
                	xorl	%eax, %eax
-               	andq	$0x1f, %rdx
+               	andl	$0x1f, %edx
                	testl	%edx, %edx
                	sete	%dl
                	movzbq	%dl, %rdx
                	testl	%ecx, %ecx
                	cmovneq	%rax, %rdx
-               	andq	$0x3f, %rsi
+               	andl	$0x3f, %esi
                	testl	%esi, %esi
                	sete	%cl
                	movzbq	%cl, %rcx
@@ -112,7 +112,7 @@ Disassembly of section .text:
                	movl	$0x1, %edx
                	movb	%dl, (%rsp)
                	movb	$0x2, 0xfff(%rsp)
-               	andq	$0xfff, %rcx            # imm = 0xFFF
+               	andl	$0xfff, %ecx            # imm = 0xFFF
                	xorl	%eax, %eax
                	testl	%ecx, %ecx
                	cmovneq	%rax, %rdx
@@ -144,7 +144,7 @@ Disassembly of section .text:
                	movb	$0x2, (%rsi)
                	leaq	0x2327(%rcx), %rdi
                	movb	$0x3, (%rdi)
-               	andq	$0x3f, %rcx
+               	andl	$0x3f, %ecx
                	xorl	%eax, %eax
                	testl	%ecx, %ecx
                	cmovneq	%rax, %rdx
@@ -173,7 +173,7 @@ Disassembly of section .text:
                	leaq	(%rsp), %rax
                	movq	%rax, <rip> # <addr>
                	movw	$0x4, (%rsp)
-               	andq	$0x1f, %rax
+               	andl	$0x1f, %eax
                	xorl	%ecx, %ecx
                	movl	$0x1, %edx
                	testl	%eax, %eax

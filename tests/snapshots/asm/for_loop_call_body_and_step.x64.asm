@@ -28,19 +28,19 @@ Disassembly of section .text:
 <driver>:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	incq	%rcx
-               	incq	%rax
+               	incl	%ecx
+               	incl	%eax
                	cmpl	$0x7, %eax
                	jl	<addr>
-               	imulq	$0x6, %rcx, %rax
+               	imull	$0x6, %ecx, %eax
                	retq
 
 <main>:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	incq	%rcx
-               	incq	%rax
+               	incl	%ecx
+               	incl	%eax
                	cmpl	$0x7, %eax
                	jl	<addr>
-               	imulq	$0x6, %rcx, %rax
+               	imull	$0x6, %ecx, %eax
                	retq

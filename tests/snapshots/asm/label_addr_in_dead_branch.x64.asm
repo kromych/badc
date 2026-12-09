@@ -28,8 +28,8 @@ Disassembly of section .text:
 <report>:
                	testl	%edi, %edi
                	je	<addr>
-               	movq	%rdi, %rax
-               	negq	%rax
+               	movl	%edi, %eax
+               	negl	%eax
                	leaq	-<rip>, %rcx # <addr>
                	movl	%eax, <rip> # <addr>
                	movq	%rcx, <rip> # <addr>

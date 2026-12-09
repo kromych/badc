@@ -96,7 +96,7 @@ Disassembly of section .text:
                	addq	$0xc0, %rsp
                	retq
                	movl	0x48(%rsp), %eax
-               	andq	$0xf000, %rax           # imm = 0xF000
+               	andl	$0xf000, %eax           # imm = 0xF000
                	cmpl	$0x8000, %eax           # imm = 0x8000
                	je	<addr>
                	leaq	0x18(%rsp), %rdi

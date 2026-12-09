@@ -50,12 +50,12 @@ Disassembly of section .text:
                	retq
                	movl	$0x1, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
-               	andq	$0x1, %rax
+               	andl	$0x1, %eax
                	cmpl	$0x1, %eax
                	jb	<addr>
                	movl	$0x2, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
-               	andq	$0x1, %rax
+               	andl	$0x1, %eax
                	cmpl	$0x1, %eax
                	jb	<addr>
                	movl	$0x4, %eax

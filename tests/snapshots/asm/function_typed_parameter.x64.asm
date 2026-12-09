@@ -50,7 +50,7 @@ Disassembly of section .text:
                	retq
 
 <doubler>:
-               	shlq	%rdi
+               	shll	%edi
                	movq	%rdi, %rax
                	retq
 
@@ -62,7 +62,7 @@ Disassembly of section .text:
                	retq
 
 <plain_func>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <main>:

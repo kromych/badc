@@ -33,22 +33,22 @@ Disassembly of section .text:
                	movq	%fs:0x0, %rax
                	addq	$-0x30, %rax
                	movl	(%rax), %ecx
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, (%rax)
                	movl	0x4(%rax), %eax
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movq	%fs:0x0, %rcx
                	addq	$-0x20, %rcx
                	movq	0x8(%rcx), %rcx
                	movsbq	0x1(%rcx), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	retq
 
 <first>:
                	movq	%fs:0x0, %rax
                	addq	$-0x8, %rax
                	movl	(%rax), %ecx
-               	leaq	0x1(%rcx), %rdx
+               	leal	0x1(%rcx), %edx
                	movl	%edx, (%rax)
                	cmpl	$0x4, %ecx
                	jne	<addr>
@@ -191,7 +191,7 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	addq	$0x18, %rsp
                	retq
                	movq	%fs:0x0, %rax

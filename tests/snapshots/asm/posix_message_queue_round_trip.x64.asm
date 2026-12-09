@@ -46,7 +46,7 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x3e8, %ebx            # imm = 0x3E8
                	je	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	callq	<addr>
                	movq	%rax, %rcx
                	movq	%rbx, %r8
@@ -62,7 +62,7 @@ Disassembly of section .text:
                	movb	$0x0, %al
                	callq	<addr>
                	movq	%rax, %r12
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$-0x1, %r12d
                	je	<addr>
                	cmpl	$-0x1, %r12d

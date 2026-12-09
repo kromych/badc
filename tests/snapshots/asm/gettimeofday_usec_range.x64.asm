@@ -43,8 +43,8 @@ Disassembly of section .text:
                	movq	0x10(%rsp), %rax
                	testq	%rax, %rax
                	jle	<addr>
-               	incq	%rbx
-               	nopw	(%rax,%rax)
+               	incl	%ebx
+               	nopl	(%rax)
                	cmpl	$0x64, %ebx
                	jl	<addr>
                	xorl	%eax, %eax

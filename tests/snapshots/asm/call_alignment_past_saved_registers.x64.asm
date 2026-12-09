@@ -33,7 +33,7 @@ Disassembly of section .text:
                	movb	$0x1, %al
                	callq	<addr>
                	leaq	(%rsp), %rcx
-               	andq	$0xf, %rcx
+               	andl	$0xf, %ecx
                	xorl	%edx, %edx
                	cmpl	$0x5, %eax
                	sete	%al
@@ -53,7 +53,7 @@ Disassembly of section .text:
                	movq	%rax, %r12
                	movsd	<rip>, %xmm0
                	callq	<addr>
-               	addq	%r12, %rax
+               	addl	%r12d, %eax
                	movslq	%eax, %rax
                	addq	%rbx, %rax
                	popq	%rbx
@@ -72,7 +72,7 @@ Disassembly of section .text:
                	movq	%rax, %r13
                	movsd	<rip>, %xmm0
                	callq	<addr>
-               	addq	%r13, %rax
+               	addl	%r13d, %eax
                	movslq	%eax, %rax
                	addq	%rbx, %rax
                	addq	%r12, %rax
@@ -95,7 +95,7 @@ Disassembly of section .text:
                	movq	%rax, %r14
                	movsd	<rip>, %xmm0
                	callq	<addr>
-               	addq	%r14, %rax
+               	addl	%r14d, %eax
                	movslq	%eax, %rax
                	addq	%rbx, %rax
                	addq	%r12, %rax
@@ -122,7 +122,7 @@ Disassembly of section .text:
                	movq	%rax, %r15
                	movsd	<rip>, %xmm0
                	callq	<addr>
-               	addq	%r15, %rax
+               	addl	%r15d, %eax
                	movslq	%eax, %rax
                	addq	%rbx, %rax
                	addq	%r12, %rax
@@ -153,7 +153,7 @@ Disassembly of section .text:
                	movq	%rax, %rbp
                	movsd	<rip>, %xmm0
                	callq	<addr>
-               	addq	%rbp, %rax
+               	addl	%ebp, %eax
                	movslq	%eax, %rax
                	addq	%rbx, %rax
                	addq	%r12, %rax
@@ -190,7 +190,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rax, %r10
                	movq	0x38(%rsp), %rax
-               	addq	%r10, %rax
+               	addl	%r10d, %eax
                	movslq	%eax, %rax
                	addq	%rbx, %rax
                	addq	%r12, %rax

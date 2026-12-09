@@ -26,15 +26,15 @@ Disassembly of section .text:
                	int3
 
 <adder>:
-               	leaq	0x64(%rdi), %rax
+               	leal	0x64(%rdi), %eax
                	retq
 
 <main>:
                	pushq	%rax
                	movl	$0x3, %edi
                	callq	<addr>
-               	addq	$0xcb, %rax
-               	addq	$0x68, %rax
+               	addl	$0xcb, %eax
+               	addl	$0x68, %eax
                	xorl	%ecx, %ecx
                	movl	$0x2, %edx
                	cmpl	$0x19a, %eax            # imm = 0x19A

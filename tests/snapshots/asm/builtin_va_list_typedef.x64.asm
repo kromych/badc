@@ -70,8 +70,8 @@ Disassembly of section .text:
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rdx
                	movl	(%rdx), %edx
-               	addq	%rdx, %rcx
-               	incq	%rax
+               	addl	%edx, %ecx
+               	incl	%eax
                	movl	-0xd0(%rbp), %edx
                	cmpl	%edx, %eax
                	jl	<addr>
@@ -135,8 +135,8 @@ Disassembly of section .text:
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rdx
                	movl	(%rdx), %edx
-               	addq	%rdx, %rax
-               	incq	%rcx
+               	addl	%edx, %eax
+               	incl	%ecx
                	movl	-0xe0(%rbp), %edx
                	cmpl	%edx, %ecx
                	jl	<addr>
@@ -156,9 +156,10 @@ Disassembly of section .text:
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rdx
                	movl	(%rdx), %edx
-               	addq	%rdx, %rax
-               	incq	%rcx
+               	addl	%edx, %eax
+               	incl	%ecx
                	movl	-0xe0(%rbp), %edx
+               	nop
                	cmpl	%edx, %ecx
                	jl	<addr>
                	leaq	-0x30(%rbp), %rcx
@@ -305,8 +306,8 @@ Disassembly of section .text:
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rdi
                	movl	(%rdi), %edi
-               	addq	%rdi, %rcx
-               	incq	%rax
+               	addl	%edi, %ecx
+               	incl	%eax
                	cmpl	%edx, %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
@@ -359,8 +360,8 @@ Disassembly of section .text:
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rdx
                	movl	(%rdx), %edx
-               	addq	%rdx, %rcx
-               	incq	%rax
+               	addl	%edx, %ecx
+               	incl	%eax
                	movl	-0xd0(%rbp), %edx
                	cmpl	%edx, %eax
                	jl	<addr>

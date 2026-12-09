@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <doer>:
-               	imulq	%rsi, %rdi
+               	imull	%esi, %edi
                	movq	%rdi, %rax
                	retq
 

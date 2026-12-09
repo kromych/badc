@@ -71,7 +71,7 @@ Disassembly of section .text:
                	movq	%r10, %rdx
                	movslq	(%rdx), %rdx
                	addq	%rdx, %rax
-               	incq	%rcx
+               	incl	%ecx
                	movl	-0xd0(%rbp), %edx
                	cmpl	%edx, %ecx
                	jl	<addr>

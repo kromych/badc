@@ -47,33 +47,33 @@ Disassembly of section .text:
                	je	<addr>
                	nop
                	jmp	<addr>
-               	movq	%rsi, %rbx
-               	imulq	%r8, %rbx
-               	movq	%rdi, %r11
-               	subq	%rbx, %r11
+               	movl	%esi, %ebx
+               	imull	%r8d, %ebx
+               	movl	%edi, %r11d
+               	subl	%ebx, %r11d
                	cmpl	%r10d, %r11d
                	je	<addr>
                	movl	$0x2, %eax
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	jmp	<addr>
-               	leaq	(%rsi,%r11), %rax
-               	addq	%r10, %r9
+               	leal	(%rsi,%r11), %eax
+               	addl	%r10d, %r9d
                	cmpl	%r9d, %eax
                	je	<addr>
                	movl	$0x3, %eax
                	jmp	<addr>
-               	movq	%rdi, %rax
-               	subq	%rbx, %rax
-               	addq	%rsi, %rax
-               	nop
+               	movl	%edi, %eax
+               	subl	%ebx, %eax
+               	addl	%esi, %eax
+               	nopl	(%rax,%rax)
                	cmpl	%r9d, %eax
                	je	<addr>
                	movl	$0x4, %eax
                	jmp	<addr>
-               	imulq	%r8, %rsi
-               	movq	%rdi, %rax
-               	subq	%rsi, %rax
-               	addq	%rsi, %rax
+               	imull	%r8d, %esi
+               	movl	%edi, %eax
+               	subl	%esi, %eax
+               	addl	%esi, %eax
                	nopl	(%rax)
                	cmpl	%edi, %eax
                	je	<addr>
@@ -84,7 +84,7 @@ Disassembly of section .text:
                	cmpl	$0xc, %ecx
                	jb	<addr>
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x1, %eax
                	je	<addr>
@@ -95,9 +95,9 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	imulq	$0x1999999a, %rax, %rdx # imm = 0x1999999A
                	shrq	$0x20, %rdx
-               	imulq	$0xa, %rdx, %rsi
-               	subq	%rsi, %rax
-               	addq	%rax, %rcx
+               	imull	$0xa, %edx, %esi
+               	subl	%esi, %eax
+               	addl	%eax, %ecx
                	movq	%rdx, %rax
                	testl	%eax, %eax
                	jg	<addr>
@@ -109,6 +109,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	popq	%rbx
                	retq
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	popq	%rbx
                	retq

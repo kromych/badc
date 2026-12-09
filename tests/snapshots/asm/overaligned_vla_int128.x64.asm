@@ -53,7 +53,7 @@ Disassembly of section .text:
                	testb	$0xf, %dl
                	je	<addr>
                	movl	<rip>, %ecx # <addr>
-               	orq	$0x1, %rcx
+               	orl	$0x1, %ecx
                	movl	%ecx, <rip> # <addr>
                	movl	$0x3, (%rax)
                	movl	$0x6, 0x8(%rax)

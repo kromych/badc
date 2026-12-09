@@ -51,7 +51,7 @@ Disassembly of section .text:
                	movl	%r10d, (%rdi,%rsi,4)
                	movq	%r9, %rax
                	jmp	<addr>
-               	incq	%rax
+               	incl	%eax
                	movslq	%eax, %rcx
                	movl	(%rdi,%rcx,4), %esi
                	movl	(%rdi,%rdx,4), %r8d
@@ -83,13 +83,13 @@ Disassembly of section .text:
                	movl	%r11d, (%rdi,%rsi,4)
                	movq	%r10, %rax
                	jmp	<addr>
-               	leaq	0x1(%rax), %rbx
+               	leal	0x1(%rax), %ebx
                	movslq	%ebx, %rax
                	movl	(%rdi,%rax,4), %esi
                	movl	(%rdi,%rdx,4), %r8d
                	movl	%r8d, (%rdi,%rax,4)
                	movl	%esi, (%rdi,%rdx,4)
-               	leaq	-0x1(%rbx), %rax
+               	leal	-0x1(%rbx), %eax
                	movq	%rdi, 0x18(%rsp)
                	movq	%rdx, 0x10(%rsp)
                	movq	%rcx, %rsi
@@ -97,7 +97,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	0x18(%rsp), %rdi
                	movq	0x10(%rsp), %rdx
-               	leaq	0x1(%rbx), %rsi
+               	leal	0x1(%rbx), %esi
                	callq	<addr>
                	popq	%rbx
                	addq	$0x20, %rsp

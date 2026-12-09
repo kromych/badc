@@ -46,8 +46,8 @@ Disassembly of section .text:
                	retq
 
 <makeq>:
-               	movq	%rdi, %rcx
-               	negq	%rcx
+               	movl	%edi, %ecx
+               	negl	%ecx
                	movl	%edi, %eax
                	shlq	$0x20, %rcx
                	orq	%rcx, %rax
@@ -370,7 +370,7 @@ Disassembly of section .text:
                	movl	$0x1, %r12d
                	xorl	%ebx, %ebx
                	jmp	<addr>
-               	andq	%rax, %r12
+               	andl	%eax, %r12d
                	leaq	0x20(%rsp), %rax
                	movq	%rax, <rip> # <addr>
                	incq	%rbx

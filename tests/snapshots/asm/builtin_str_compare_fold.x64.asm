@@ -48,8 +48,8 @@ Disassembly of section .text:
                	addq	$0x18, %rsp
                	retq
                	movsbq	0x8(%rsp), %rax
-               	subq	$0x61, %rax
-               	addq	$0x3, %rax
+               	subl	$0x61, %eax
+               	addl	$0x3, %eax
                	movl	%eax, %edx
                	leaq	<rip>, %rdi
                	leaq	0x8(%rsp), %rsi

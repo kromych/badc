@@ -28,7 +28,7 @@ Disassembly of section .text:
 <h1>:
                	leaq	<rip>, %rcx # <addr>
                	movslq	<rip>, %rax # <addr>
-               	leaq	0x1(%rax), %rdx
+               	leal	0x1(%rax), %edx
                	movl	%edx, <rip> # <addr>
                	movl	$0x1, (%rcx,%rax,4)
                	retq
@@ -36,7 +36,7 @@ Disassembly of section .text:
 <h2>:
                	leaq	<rip>, %rcx # <addr>
                	movslq	<rip>, %rax # <addr>
-               	leaq	0x1(%rax), %rdx
+               	leal	0x1(%rax), %edx
                	movl	%edx, <rip> # <addr>
                	movl	$0x2, (%rcx,%rax,4)
                	retq

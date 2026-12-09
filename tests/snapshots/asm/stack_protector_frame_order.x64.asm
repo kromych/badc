@@ -38,7 +38,7 @@ Disassembly of section .text:
                	jl	<addr>
                	movsbq	(%rsp), %rax
                	movsbq	0xf(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x1, %eax
@@ -59,7 +59,7 @@ Disassembly of section .text:
                	jl	<addr>
                	movl	(%rsp), %eax
                	movsbq	0xb(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0xd, %eax
                	je	<addr>
                	movl	$0x2, %eax

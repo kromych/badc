@@ -46,7 +46,7 @@ Disassembly of section .text:
                	movzbq	(%rsi,%rcx), %r8
                	addq	%rdi, %r8
                	movzbq	(%r8), %r8
-               	orq	%r8, %rax
+               	orl	%r8d, %eax
                	incq	%rcx
                	nopl	(%rax,%rax)
                	cmpl	%edx, %ecx
@@ -176,42 +176,42 @@ Disassembly of section .text:
                	callq	<addr>
                	movl	$0x1, %edi
                	callq	<addr>
-               	orq	%rax, %rbx
+               	orl	%eax, %ebx
                	callq	<addr>
                	movl	$0x1, %edi
                	callq	<addr>
-               	orq	%rax, %rbx
+               	orl	%eax, %ebx
                	callq	<addr>
                	movl	$0x1, %edi
                	callq	<addr>
-               	orq	%rax, %rbx
+               	orl	%eax, %ebx
                	callq	<addr>
                	callq	<addr>
-               	orq	%rax, %rbx
+               	orl	%eax, %ebx
                	callq	<addr>
                	callq	<addr>
-               	orq	%rax, %rbx
-               	callq	<addr>
-               	movl	$0x1, %edi
-               	callq	<addr>
-               	orq	%rax, %rbx
+               	orl	%eax, %ebx
                	callq	<addr>
                	movl	$0x1, %edi
                	callq	<addr>
-               	orq	%rax, %rbx
+               	orl	%eax, %ebx
                	callq	<addr>
                	movl	$0x1, %edi
                	callq	<addr>
-               	orq	%rax, %rbx
+               	orl	%eax, %ebx
+               	callq	<addr>
+               	movl	$0x1, %edi
+               	callq	<addr>
+               	orl	%eax, %ebx
                	leaq	<rip>, %rdi # <addr>
                	leaq	<rip>, %rsi # <addr>
                	movl	$0x3, %edx
                	callq	<addr>
-               	orq	%rax, %rbx
+               	orl	%eax, %ebx
                	leaq	<rip>, %rdi # <addr>
                	leaq	<rip>, %rsi # <addr>
                	movl	$0x7, %edx
                	callq	<addr>
-               	orq	%rbx, %rax
+               	orl	%ebx, %eax
                	popq	%rbx
                	retq

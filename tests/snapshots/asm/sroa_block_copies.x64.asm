@@ -336,13 +336,13 @@ Disassembly of section .text:
                	retq
 
 <field_literals>:
-               	movq	%rdi, %rax
-               	andq	$0xff, %rax
-               	leaq	0x1(%rdi), %rcx
-               	shlq	$0x8, %rcx
-               	andq	$0xff00, %rcx           # imm = 0xFF00
-               	orq	%rcx, %rax
-               	orq	$0x10000, %rax          # imm = 0x10000
+               	movl	%edi, %eax
+               	andl	$0xff, %eax
+               	leal	0x1(%rdi), %ecx
+               	shll	$0x8, %ecx
+               	andl	$0xff00, %ecx           # imm = 0xFF00
+               	orl	%ecx, %eax
+               	orl	$0x10000, %eax          # imm = 0x10000
                	retq
 
 <main>:
@@ -449,19 +449,19 @@ Disassembly of section .text:
                	leaq	0x48(%rsp), %rdi
                	callq	<addr>
                	movl	0x48(%rsp), %eax
-               	movq	%rax, %rcx
-               	andq	$0x7, %rcx
+               	movl	%eax, %ecx
+               	andl	$0x7, %ecx
                	cmpl	$0x5, %ecx
                	jne	<addr>
                	movq	%rax, %rcx
                	sarq	$0x3, %rcx
-               	andq	$0x1f, %rcx
+               	andl	$0x1f, %ecx
                	cmpl	$0x11, %ecx
                	jne	<addr>
                	sarq	$0x8, %rax
-               	andq	$0xfff, %rax            # imm = 0xFFF
-               	movq	%rbx, %rcx
-               	andq	$0xfff, %rcx            # imm = 0xFFF
+               	andl	$0xfff, %eax            # imm = 0xFFF
+               	movl	%ebx, %ecx
+               	andl	$0xfff, %ecx            # imm = 0xFFF
                	cmpl	%ecx, %eax
                	jne	<addr>
                	movq	0x50(%rsp), %rax
@@ -747,14 +747,14 @@ Disassembly of section .text:
                	popq	%rbx
                	addq	$0x2a0, %rsp            # imm = 0x2A0
                	retq
-               	movq	%rbx, %rcx
-               	andq	$0xff, %rcx
-               	leaq	0x1(%rbx), %rax
-               	shlq	$0x8, %rax
-               	andq	$0xff00, %rax           # imm = 0xFF00
-               	orq	%rax, %rcx
-               	movq	%rcx, %r10
-               	orq	$0x10000, %r10          # imm = 0x10000
+               	movl	%ebx, %ecx
+               	andl	$0xff, %ecx
+               	leal	0x1(%rbx), %eax
+               	shll	$0x8, %eax
+               	andl	$0xff00, %eax           # imm = 0xFF00
+               	orl	%eax, %ecx
+               	movl	%ecx, %r10d
+               	orl	$0x10000, %r10d         # imm = 0x10000
                	movq	%r10, 0x18(%rsp)
                	movq	%rbx, %rdi
                	callq	<addr>

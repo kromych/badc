@@ -104,8 +104,8 @@ Disassembly of section .text:
                	cmpq	%r13, %r14
                	setb	%cl
                	movzbq	%cl, %rcx
-               	andq	%rcx, %rax
-               	orq	%rax, %rsi
+               	andl	%ecx, %eax
+               	orl	%eax, %esi
                	movl	$0x2, %edi
                	movl	$0x4d, %edx
                	movb	$0x0, %al
@@ -131,8 +131,8 @@ Disassembly of section .text:
                	cmpq	%r14, %r13
                	setb	%cl
                	movzbq	%cl, %rcx
-               	andq	%rcx, %rax
-               	orq	%rax, %rsi
+               	andl	%ecx, %eax
+               	orl	%eax, %esi
                	movl	$0x2, %edi
                	movl	$0x4d, %edx
                	movb	$0x0, %al
@@ -209,9 +209,9 @@ Disassembly of section .text:
                	cmpq	%r14, %r13
                	setb	%cl
                	movzbq	%cl, %rcx
-               	andq	%rcx, %rax
-               	orq	%rax, %rsi
-               	xorq	$0x1, %rsi
+               	andl	%ecx, %eax
+               	orl	%eax, %esi
+               	xorl	$0x1, %esi
                	movl	$0x2, %edi
                	movl	$0x4d, %edx
                	movb	$0x0, %al
@@ -239,7 +239,7 @@ Disassembly of section .text:
                	movzbq	%dl, %rdx
                	andq	%rdx, %rcx
                	orq	%rcx, %rax
-               	leaq	(%rax,%rax,2), %rcx
+               	leal	(%rax,%rax,2), %ecx
                	cmpl	$0x3, %ecx
                	jne	<addr>
                	movq	%r13, %rcx
@@ -250,7 +250,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	sete	%cl
                	movzbq	%cl, %rcx
-               	leaq	(%rcx,%rcx,2), %rcx
+               	leal	(%rcx,%rcx,2), %ecx
                	testl	%ecx, %ecx
                	je	<addr>
                	movl	$0x7, %eax
@@ -296,7 +296,7 @@ Disassembly of section .text:
                	setb	%al
                	movzbq	%al, %rax
                	addq	%rax, %rcx
-               	incq	%rdx
+               	incl	%edx
                	movq	%rsi, %rax
                	testq	%rcx, %rcx
                	sete	%sil
@@ -329,8 +329,8 @@ Disassembly of section .text:
                	cmpq	%r14, %r13
                	setb	%dl
                	movzbq	%dl, %rdx
-               	andq	%rdx, %rax
-               	orq	%rax, %rcx
+               	andl	%edx, %eax
+               	orl	%eax, %ecx
                	testl	%ecx, %ecx
                	jne	<addr>
                	xorl	%eax, %eax

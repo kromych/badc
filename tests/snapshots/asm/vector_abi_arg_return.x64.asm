@@ -62,7 +62,7 @@ Disassembly of section .text:
 <mixed>:
                	vpextrb	$0x0, %xmm0, %eax
                	vpextrb	$0x0, %xmm2, %ecx
-               	subq	%rcx, %rax
+               	subl	%ecx, %eax
                	movslq	%eax, %rax
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0
@@ -74,54 +74,54 @@ Disassembly of section .text:
                	retq
 
 <ramp>:
-               	movq	%rdi, %rax
-               	andq	$0xff, %rax
+               	movl	%edi, %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0x0, %eax, %xmm0, %xmm0
-               	leaq	0x1(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x1(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x1, %ecx, %xmm0, %xmm0
-               	leaq	0x2(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x2(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x2, %ecx, %xmm0, %xmm0
-               	leaq	0x3(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x3(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x3, %ecx, %xmm0, %xmm0
-               	leaq	0x4(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x4(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x4, %ecx, %xmm0, %xmm0
-               	leaq	0x5(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x5(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x5, %ecx, %xmm0, %xmm0
-               	leaq	0x6(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x6(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x6, %ecx, %xmm0, %xmm0
-               	leaq	0x7(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x7(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x7, %ecx, %xmm0, %xmm0
-               	leaq	0x8(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x8(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x8, %ecx, %xmm0, %xmm0
-               	addq	$0x9, %rax
-               	andq	$0xff, %rax
+               	addl	$0x9, %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0x9, %eax, %xmm0, %xmm0
-               	andq	$0xff, %rdi
-               	leaq	0xa(%rdi), %rax
-               	andq	$0xff, %rax
+               	andl	$0xff, %edi
+               	leal	0xa(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xa, %eax, %xmm0, %xmm0
-               	leaq	0xb(%rdi), %rax
-               	andq	$0xff, %rax
+               	leal	0xb(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xb, %eax, %xmm0, %xmm0
-               	leaq	0xc(%rdi), %rax
-               	andq	$0xff, %rax
+               	leal	0xc(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xc, %eax, %xmm0, %xmm0
-               	leaq	0xd(%rdi), %rax
-               	andq	$0xff, %rax
+               	leal	0xd(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xd, %eax, %xmm0, %xmm0
-               	leaq	0xe(%rdi), %rax
-               	andq	$0xff, %rax
+               	leal	0xe(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xe, %eax, %xmm0, %xmm0
-               	leaq	0xf(%rdi), %rax
-               	andq	$0xff, %rax
+               	leal	0xf(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xf, %eax, %xmm0, %xmm0
                	retq
 
@@ -312,8 +312,8 @@ Disassembly of section .text:
                	movups	%xmm0, 0x20(%rsp)
                	xorl	%eax, %eax
                	movzbq	0x20(%rsp,%rax), %rdx
-               	leaq	0x1(%rax), %rsi
-               	leaq	(%rsi,%rsi,8), %rsi
+               	leal	0x1(%rax), %esi
+               	leal	(%rsi,%rsi,8), %esi
                	cmpl	%esi, %edx
                	jne	<addr>
                	incq	%rax
@@ -327,7 +327,7 @@ Disassembly of section .text:
                	movups	-0x10(%rbp), %xmm14
                	vpextrb	$0x0, %xmm14, %eax
                	vpextrb	$0x0, %xmm0, %ecx
-               	subq	%rcx, %rax
+               	subl	%ecx, %eax
                	movslq	%eax, %rax
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0
@@ -402,7 +402,6 @@ Disassembly of section .text:
                	jne	<addr>
                	incq	%rax
                	vzeroupper
-               	nopl	(%rax)
                	cmpl	$0x20, %eax
                	jl	<addr>
                	xorl	%eax, %eax

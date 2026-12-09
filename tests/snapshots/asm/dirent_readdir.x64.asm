@@ -42,7 +42,7 @@ Disassembly of section .text:
                	xorl	%ebx, %ebx
                	movq	%rbx, %r12
                	jmp	<addr>
-               	incq	%r12
+               	incl	%r12d
                	leaq	0x13(%rax), %rdi
                	leaq	<rip>, %rsi
                	callq	<addr>

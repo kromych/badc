@@ -54,11 +54,11 @@ Disassembly of section .text:
                	retq
 
 <use_n>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	retq
 
 <use_n2>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	retq
 
 <main>:
@@ -107,13 +107,13 @@ Disassembly of section .text:
                	movl	$0xf, %eax
                	retq
                	movl	<rip>, %ecx # <addr>
-               	addq	%rax, %rcx
+               	addl	%eax, %ecx
                	cmpl	$0x6e, %ecx
                	je	<addr>
                	movl	$0x10, %eax
                	retq
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x79, %eax
                	je	<addr>
                	movl	$0x11, %eax

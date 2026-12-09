@@ -28,6 +28,6 @@ Disassembly of section .text:
 <main>:
                	movl	<rip>, %eax # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
-               	subq	$0x7, %rax
+               	addl	%ecx, %eax
+               	subl	$0x7, %eax
                	retq

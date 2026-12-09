@@ -254,7 +254,7 @@ Disassembly of section .text:
                	movsd	0x50(%rdi), %xmm1
                	movsd	0x58(%rdi), %xmm11
                	jmp	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	cmpl	%r12d, %ebx
                	jge	<addr>
                	vaddsd	<rip>, %xmm0, %xmm0
@@ -282,7 +282,6 @@ Disassembly of section .text:
                	movsd	%xmm2, 0x58(%rsp)
                	movsd	%xmm1, 0x60(%rsp)
                	movsd	%xmm11, 0x68(%rsp)
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	movsd	0x18(%rsp), %xmm10
                	movsd	0x20(%rsp), %xmm9
@@ -331,7 +330,7 @@ Disassembly of section .text:
                	movsd	0x58(%rdi), %xmm11
                	xorl	%ebx, %ebx
                	jmp	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	cmpl	%r12d, %ebx
                	jge	<addr>
                	vaddsd	<rip>, %xmm0, %xmm0
@@ -359,7 +358,6 @@ Disassembly of section .text:
                	movsd	%xmm9, 0x28(%rsp)
                	movsd	%xmm10, 0x20(%rsp)
                	movsd	%xmm11, 0x18(%rsp)
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	movsd	0x68(%rsp), %xmm1
                	movsd	0x60(%rsp), %xmm2
@@ -399,7 +397,7 @@ Disassembly of section .text:
                	movups	%xmm0, 0x10(%rsp)
                	xorl	%ebx, %ebx
                	jmp	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	cmpl	%r12d, %ebx
                	jge	<addr>
                	leaq	0x10(%rsp), %r9
@@ -529,67 +527,67 @@ Disassembly of section .text:
                	movups	0x30(%rsp), %xmm2
                	xorl	%eax, %eax
                	jmp	<addr>
-               	incq	%rax
+               	incl	%eax
                	movl	0x138(%rsp), %ecx
                	cmpl	%ecx, %eax
                	jge	<addr>
                	vmovd	%xmm1, %ecx
                	movslq	%ecx, %rcx
-               	leaq	(%rcx,%rax), %r8
+               	leal	(%rcx,%rax), %r8d
                	movapd	%xmm1, %xmm4
                	vpinsrd	$0x0, %r8d, %xmm4, %xmm4
                	vpextrd	$0x1, %xmm1, %ecx
                	movslq	%ecx, %rcx
-               	leaq	0x1(%rcx), %r9
+               	leal	0x1(%rcx), %r9d
                	vpinsrd	$0x1, %r9d, %xmm4, %xmm4
                	vpextrd	$0x2, %xmm1, %ecx
                	movslq	%ecx, %rcx
-               	leaq	0x2(%rcx), %r10
+               	leal	0x2(%rcx), %r10d
                	movq	%r9, 0x48(%rsp)
                	vpinsrd	$0x2, %r10d, %xmm4, %xmm4
                	vpextrd	$0x3, %xmm1, %ecx
                	movslq	%ecx, %rcx
-               	leaq	0x3(%rcx), %r11
+               	leal	0x3(%rcx), %r11d
                	movapd	%xmm4, %xmm1
                	vpinsrd	$0x3, %r11d, %xmm1, %xmm1
                	vmovd	%xmm3, %ecx
                	movslq	%ecx, %rcx
-               	xorq	%r8, %rcx
+               	xorl	%r8d, %ecx
                	movapd	%xmm3, %xmm4
                	vpinsrd	$0x0, %ecx, %xmm4, %xmm4
                	vpextrd	$0x1, %xmm3, %edx
                	movslq	%edx, %rdx
                	movq	0x48(%rsp), %r9
-               	xorq	%r9, %rdx
+               	xorl	%r9d, %edx
                	movq	%r11, 0x48(%rsp)
                	vpinsrd	$0x1, %edx, %xmm4, %xmm4
                	vpextrd	$0x2, %xmm3, %esi
                	movslq	%esi, %rsi
-               	xorq	%r10, %rsi
+               	xorl	%r10d, %esi
                	vpinsrd	$0x2, %esi, %xmm4, %xmm4
                	vpextrd	$0x3, %xmm3, %edi
                	movslq	%edi, %rdi
                	movq	0x48(%rsp), %r11
-               	xorq	%r11, %rdi
+               	xorl	%r11d, %edi
                	movq	%r11, 0x48(%rsp)
                	movapd	%xmm4, %xmm3
                	vpinsrd	$0x3, %edi, %xmm3, %xmm3
                	vmovd	%xmm2, %ebx
                	movslq	%ebx, %rbx
-               	addq	%rbx, %rcx
+               	addl	%ebx, %ecx
                	movapd	%xmm2, %xmm4
                	vpinsrd	$0x0, %ecx, %xmm4, %xmm4
                	vpextrd	$0x1, %xmm2, %ecx
                	movslq	%ecx, %rcx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	vpinsrd	$0x1, %ecx, %xmm4, %xmm4
                	vpextrd	$0x2, %xmm2, %ecx
                	movslq	%ecx, %rcx
-               	addq	%rsi, %rcx
+               	addl	%esi, %ecx
                	vpinsrd	$0x2, %ecx, %xmm4, %xmm4
                	vpextrd	$0x3, %xmm2, %ecx
                	movslq	%ecx, %rcx
-               	addq	%rdi, %rcx
+               	addl	%edi, %ecx
                	movapd	%xmm4, %xmm2
                	vpinsrd	$0x3, %ecx, %xmm2, %xmm2
                	testb	$0x1, %al
@@ -608,10 +606,10 @@ Disassembly of section .text:
                	movslq	%ecx, %rcx
                	vmovd	%xmm3, %edx
                	movslq	%edx, %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	vmovd	%xmm2, %edx
                	movslq	%edx, %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movslq	%ecx, %rcx
                	cmpq	%rcx, %rax
                	je	<addr>
@@ -625,10 +623,10 @@ Disassembly of section .text:
                	movslq	%ecx, %rcx
                	vpextrd	$0x1, %xmm3, %edx
                	movslq	%edx, %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	vpextrd	$0x1, %xmm2, %edx
                	movslq	%edx, %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movslq	%ecx, %rcx
                	cmpq	%rcx, %rax
                	jne	<addr>
@@ -638,10 +636,10 @@ Disassembly of section .text:
                	movslq	%ecx, %rcx
                	vpextrd	$0x2, %xmm3, %edx
                	movslq	%edx, %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	vpextrd	$0x2, %xmm2, %edx
                	movslq	%edx, %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movslq	%ecx, %rcx
                	cmpq	%rcx, %rax
                	jne	<addr>
@@ -651,10 +649,10 @@ Disassembly of section .text:
                	movslq	%ecx, %rcx
                	vpextrd	$0x3, %xmm3, %edx
                	movslq	%edx, %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	vpextrd	$0x3, %xmm2, %edx
                	movslq	%edx, %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movslq	%ecx, %rcx
                	cmpq	%rcx, %rax
                	jne	<addr>

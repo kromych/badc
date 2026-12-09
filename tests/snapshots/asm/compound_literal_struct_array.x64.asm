@@ -328,12 +328,12 @@ Disassembly of section .text:
                	shlq	$0x3, %rdx
                	addq	%rsi, %rdx
                	movl	(%rdx), %edi
-               	imulq	$0xa, %rdi, %rdi
+               	imull	$0xa, %edi, %edi
                	movl	0x4(%rdx), %edx
-               	addq	%rdi, %rdx
-               	addq	%rdx, %rcx
+               	addl	%edi, %edx
+               	addl	%edx, %ecx
                	incq	%rax
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x2, %eax
                	jl	<addr>
                	cmpl	$0x5a, %ecx
@@ -353,10 +353,10 @@ Disassembly of section .text:
                	shlq	$0x3, %rdx
                	addq	%rsi, %rdx
                	movl	(%rdx), %edi
-               	imulq	$0xa, %rdi, %rdi
+               	imull	$0xa, %edi, %edi
                	movl	0x4(%rdx), %edx
-               	addq	%rdi, %rdx
-               	addq	%rdx, %rcx
+               	addl	%edi, %edx
+               	addl	%edx, %ecx
                	incq	%rax
                	cmpl	$0x3, %eax
                	jl	<addr>

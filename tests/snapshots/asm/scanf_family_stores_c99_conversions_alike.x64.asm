@@ -231,7 +231,7 @@ Disassembly of section .text:
                	cmovlq	%rdx, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	leaq	-0x1(%r13), %rdx
+               	leal	-0x1(%r13), %edx
                	movslq	%edx, %rdx
                	movzbq	0x50(%rsp,%rdx), %rcx
                	testl	%ecx, %ecx
@@ -334,7 +334,7 @@ Disassembly of section .text:
                	jmp	<addr>
                	xorl	%r13d, %r13d
                	jmp	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	cmpl	$0x7, %ebx
                	jl	<addr>
                	incq	%r15
@@ -529,7 +529,7 @@ Disassembly of section .text:
                	popq	%r15
                	addq	$0x140, %rsp            # imm = 0x140
                	retq
-               	leaq	0x1(%r15), %rax
+               	leal	0x1(%r15), %eax
                	popq	%rbx
                	popq	%r12
                	popq	%r13

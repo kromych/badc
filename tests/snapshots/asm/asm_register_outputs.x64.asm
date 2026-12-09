@@ -60,9 +60,9 @@ Disassembly of section .text:
                	movb	%cl, %cl
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	movw	%ax, %ax
-               	andq	$0xff, %rcx
-               	andq	$0xffff, %rax           # imm = 0xFFFF
-               	addq	%rcx, %rax
+               	andl	$0xff, %ecx
+               	andl	$0xffff, %eax           # imm = 0xFFFF
+               	addl	%ecx, %eax
                	cmpl	$0x8a56, %eax           # imm = 0x8A56
                	je	<addr>
                	movl	$0x4, %eax

@@ -119,8 +119,8 @@ Disassembly of section .text:
                	testq	%rsi, %rsi
                	seta	%cl
                	movzbq	%cl, %rcx
-               	andq	%rcx, %rax
-               	orq	%rax, %rdi
+               	andl	%ecx, %eax
+               	orl	%eax, %edi
                	testl	%edi, %edi
                	jne	<addr>
                	movl	$0xa, %eax

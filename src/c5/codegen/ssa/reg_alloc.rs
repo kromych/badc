@@ -382,12 +382,9 @@ impl Allocation {
     /// 32-bit widening of it produces bits nothing observes. Unknown
     /// values count as observed.
     pub(crate) fn high_dead(&self, v: ValueId) -> bool {
-        !self
-            .emitted()
-            .high_observed
-            .get(v as usize)
-            .copied()
-            .unwrap_or(true)
+        self.emit_only
+            .get()
+            .is_some_and(|e| !e.high_observed.get(v as usize).copied().unwrap_or(true))
     }
 
     /// Whether `v`, a value of the `func` this allocates, has a clear high

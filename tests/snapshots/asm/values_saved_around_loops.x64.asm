@@ -452,51 +452,51 @@ Disassembly of section .text:
                	imulq	$0x7, %rax, %rcx
                	imulq	$0x33333334, %rcx, %rsi # imm = 0x33333334
                	shrq	$0x20, %rsi
-               	leaq	(%rsi,%rsi,4), %rsi
-               	subq	%rsi, %rcx
-               	nopl	(%rax,%rax)
+               	leal	(%rsi,%rsi,4), %esi
+               	subl	%esi, %ecx
+               	nopl	(%rax)
                	testl	%ecx, %ecx
                	jne	<addr>
                	movq	%rdx, %rcx
                	jmp	<addr>
                	imulq	$0x55555556, %rax, %rcx # imm = 0x55555556
                	shrq	$0x20, %rcx
-               	leaq	(%rcx,%rcx,2), %rcx
-               	movq	%rax, %rsi
-               	subq	%rcx, %rsi
-               	leaq	0x1(%rsi), %rcx
+               	leal	(%rcx,%rcx,2), %ecx
+               	movl	%eax, %esi
+               	subl	%ecx, %esi
+               	leal	0x1(%rsi), %ecx
+               	nop
                	jmp	<addr>
                	xorl	%eax, %eax
                	imulq	$0x55555556, %rax, %rdx # imm = 0x55555556
                	shrq	$0x20, %rdx
-               	leaq	(%rdx,%rdx,2), %rdx
-               	movq	%rax, %rsi
-               	subq	%rdx, %rsi
-               	leaq	0x1(%rsi), %rdx
+               	leal	(%rdx,%rdx,2), %edx
+               	movl	%eax, %esi
+               	subl	%edx, %esi
+               	leal	0x1(%rsi), %edx
                	movb	%dl, 0x18(%rsp,%rax)
                	leaq	0x1(%rax), %rdx
                	imulq	$0x55555556, %rdx, %rsi # imm = 0x55555556
                	shrq	$0x20, %rsi
-               	leaq	(%rsi,%rsi,2), %rsi
-               	subq	%rsi, %rdx
-               	incq	%rdx
+               	leal	(%rsi,%rsi,2), %esi
+               	subl	%esi, %edx
+               	incl	%edx
                	movb	%dl, 0x19(%rsp,%rax)
                	leaq	0x2(%rax), %rdx
                	imulq	$0x55555556, %rdx, %rsi # imm = 0x55555556
                	shrq	$0x20, %rsi
-               	leaq	(%rsi,%rsi,2), %rsi
-               	subq	%rsi, %rdx
-               	incq	%rdx
+               	leal	(%rsi,%rsi,2), %esi
+               	subl	%esi, %edx
+               	incl	%edx
                	movb	%dl, 0x1a(%rsp,%rax)
                	leaq	0x3(%rax), %rdx
                	imulq	$0x55555556, %rdx, %rsi # imm = 0x55555556
                	shrq	$0x20, %rsi
-               	leaq	(%rsi,%rsi,2), %rsi
-               	subq	%rsi, %rdx
-               	incq	%rdx
+               	leal	(%rsi,%rsi,2), %esi
+               	subl	%esi, %edx
+               	incl	%edx
                	movb	%dl, 0x1b(%rsp,%rax)
                	addq	$0x4, %rax
-               	nop
                	cmpl	$0x30, %eax
                	jl	<addr>
                	movq	$0x1234567, 0x48(%rsp)  # imm = 0x1234567

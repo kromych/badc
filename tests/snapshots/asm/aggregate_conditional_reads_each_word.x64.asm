@@ -32,7 +32,7 @@ Disassembly of section .text:
                	movl	<rip>, %esi # <addr>
                	testl	%esi, %esi
                	cmovlq	%rdx, %rcx
-               	xorq	%rcx, %rax
+               	xorl	%ecx, %eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x5, %eax
                	je	<addr>

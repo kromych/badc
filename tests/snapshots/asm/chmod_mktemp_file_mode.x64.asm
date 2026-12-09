@@ -93,7 +93,7 @@ Disassembly of section .text:
                	addq	$0xa8, %rsp
                	retq
                	movl	0x28(%rsp), %eax
-               	andq	$0x80, %rax
+               	andl	$0x80, %eax
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax

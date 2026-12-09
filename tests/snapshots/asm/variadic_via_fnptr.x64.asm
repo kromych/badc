@@ -91,12 +91,12 @@ Disassembly of section .text:
                	movl	(%rdx), %edx
                	leaq	-0x18(%rbp), %rsi
                	movl	-0xd0(%rbp), %esi
-               	imulq	$0x3e8, %rsi, %rsi      # imm = 0x3E8
-               	imulq	$0x64, %rax, %rax
-               	addq	%rsi, %rax
-               	imulq	$0xa, %rcx, %rcx
-               	addq	%rcx, %rax
-               	addq	%rdx, %rax
+               	imull	$0x3e8, %esi, %esi      # imm = 0x3E8
+               	imull	$0x64, %eax, %eax
+               	addl	%esi, %eax
+               	imull	$0xa, %ecx, %ecx
+               	addl	%ecx, %eax
+               	addl	%edx, %eax
                	leave
                	retq
 

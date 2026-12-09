@@ -39,9 +39,9 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movl	(%rax), %edx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movq	0x8(%rax), %rax
-               	nopl	(%rax,%rax)
+               	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
                	cmpl	$0x6, %ecx

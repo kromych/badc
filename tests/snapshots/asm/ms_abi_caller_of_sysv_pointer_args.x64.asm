@@ -67,8 +67,8 @@ Disassembly of section .text:
                	movq	0x40(%rsp), %rcx
                	incq	%rcx
                	movl	$0x6, %ebx
-               	shlq	%rsi
-               	addq	$0x5, %rsi
+               	shll	%esi
+               	addl	$0x5, %esi
                	movq	%rcx, (%rsp)
                	movq	%rbx, 0x8(%rsp)
                	movq	%rsi, 0x10(%rsp)
@@ -163,9 +163,9 @@ Disassembly of section .text:
                	cmpq	$0x134ac, %rcx          # imm = 0x134AC
                	je	<addr>
                	orq	$0x8, %rax
-               	movq	%rbx, %rcx
-               	shlq	%rcx
-               	addq	$0x5, %rcx
+               	movl	%ebx, %ecx
+               	shll	%ecx
+               	addl	$0x5, %ecx
                	movl	%ecx, %ecx
                	movq	%rax, %rdx
                	orq	$0x10, %rdx

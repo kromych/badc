@@ -100,9 +100,9 @@ Disassembly of section .text:
                	addq	$0x28, %rsp
                	retq
                	movl	0x14(%rsp), %esi
-               	addq	%rsi, %rcx
-               	addq	%rdx, %rcx
-               	addq	%rcx, %rax
+               	addl	%esi, %ecx
+               	addl	%edx, %ecx
+               	addl	%ecx, %eax
                	cmpl	$0x172, %eax            # imm = 0x172
                	je	<addr>
                	movl	$0x9, %eax

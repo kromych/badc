@@ -33,12 +33,12 @@ Disassembly of section .text:
                	cmpl	%edx, %esi
                	jg	<addr>
                	movl	(%rdi,%rsi,4), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	incq	%rsi
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	%edx, %esi
                	jle	<addr>
-               	addq	%r8, %rax
+               	addl	%r8d, %eax
                	retq
 
 <main>:
@@ -51,11 +51,11 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
                	movl	0x8(%rsp,%rcx,4), %esi
-               	addq	%rsi, %rax
+               	addl	%esi, %eax
                	incq	%rcx
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$0x4, %ecx
                	jle	<addr>
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	addq	$0x28, %rsp
                	retq

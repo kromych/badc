@@ -49,8 +49,8 @@ Disassembly of section .text:
                	setb	%r9b
                	movzbq	%r9b, %r9
                	subq	%rdi, %rdx
-               	movq	%r8, %rdi
-               	subq	%r9, %rdi
+               	movl	%r8d, %edi
+               	subl	%r9d, %edi
                	cmpq	$-0x1, %rdx
                	jne	<addr>
                	testl	%edi, %edi
@@ -102,8 +102,8 @@ Disassembly of section .text:
                	movzbq	%r8b, %r8
                	movq	%rax, %r9
                	negq	%r9
-               	movq	%r8, %r10
-               	negq	%r10
+               	movl	%r8d, %r10d
+               	negl	%r10d
                	movq	$-0x1, %rax
                	cmpq	%rax, %r9
                	jne	<addr>

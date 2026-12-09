@@ -26,11 +26,11 @@ Disassembly of section .text:
                	int3
 
 <int32_to_x>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <uint32_to_x>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	retq
 
 <main>:

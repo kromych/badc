@@ -170,7 +170,7 @@ Disassembly of section .text:
                	movl	%ebx, 0x58(%rsp)
                	testl	$0x20000000, %edx       # imm = 0x20000000
                	je	<addr>
-               	leaq	0x1(%rdi), %r8
+               	leal	0x1(%rdi), %r8d
                	movl	$0x80000000, %eax       # imm = 0x80000000
                	andq	%r8, %rax
                	cpuid
@@ -178,7 +178,7 @@ Disassembly of section .text:
                	je	<addr>
                	cmpl	%r8d, %eax
                	jae	<addr>
-               	incq	%rsi
+               	incl	%esi
                	movl	$0x80000000, %eax       # imm = 0x80000000
                	andq	%rsi, %rax
                	cpuid

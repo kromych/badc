@@ -130,7 +130,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	testq	%rax, %rax
                	je	<addr>
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	popq	%rbx
                	popq	%r12
                	addq	$0xb8, %rsp
@@ -153,7 +153,7 @@ Disassembly of section .text:
                	movb	$0x0, %al
                	callq	<addr>
                	movslq	%eax, %rax
-               	nop
+               	nopl	(%rax)
                	testq	%rax, %rax
                	jl	<addr>
                	incq	%rbx

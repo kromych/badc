@@ -31,7 +31,7 @@ Disassembly of section .text:
 
 <drop_ref>:
                	movl	(%rdi), %eax
-               	decq	%rax
+               	decl	%eax
                	movl	%eax, (%rdi)
                	testl	%eax, %eax
                	setle	%al
@@ -54,17 +54,17 @@ Disassembly of section .text:
                	xorq	%rdx, %rax
                	movq	%rax, 0x8(%rdi)
                	movzbq	0x6(%rdi), %rax
-               	xorq	$0x81, %rax
-               	orq	$0x2, %rax
+               	xorl	$0x81, %eax
+               	orl	$0x2, %eax
                	movb	%al, 0x6(%rdi)
                	retq
 
 <add_from>:
-               	leaq	0x2(%rsi), %rax
+               	leal	0x2(%rsi), %eax
                	movslq	%eax, %rax
                	movzwq	(%rdi,%rax,2), %rcx
-               	andq	$0xffff, %rdx           # imm = 0xFFFF
-               	addq	%rdx, %rcx
+               	andl	$0xffff, %edx           # imm = 0xFFFF
+               	addl	%edx, %ecx
                	movw	%cx, (%rdi,%rax,2)
                	retq
 

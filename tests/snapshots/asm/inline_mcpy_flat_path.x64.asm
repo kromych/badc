@@ -35,7 +35,7 @@ Disassembly of section .text:
                	movw	%r10w, (%rdi)
                	movl	<rip>, %ecx # <addr>
                	movzbq	0x2(%rax), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movl	%ecx, <rip> # <addr>
                	movzbq	0x3(%rax), %rax
                	retq

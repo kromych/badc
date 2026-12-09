@@ -48,7 +48,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
@@ -64,16 +64,15 @@ Disassembly of section .text:
                	movb	%dil, 0x7ff(%rsp)
                	testl	%edi, %edi
                	je	<addr>
-               	decq	%rdi
+               	decl	%edi
                	callq	<addr>
                	movsbq	(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movsbq	0x7ff(%rsp), %rcx
-               	subq	%rcx, %rax
+               	subl	%ecx, %eax
                	addq	$0x808, %rsp            # imm = 0x808
                	retq
                	xorl	%eax, %eax
-               	nopl	(%rax)
                	jmp	<addr>
 
 <uses_stack>:
@@ -212,7 +211,7 @@ Disassembly of section .text:
                	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
-               	incq	%rcx
+               	incl	%ecx
                	cmpl	$0x4, %ecx
                	jl	<addr>
                	leaq	0x58(%rsp), %rdi
@@ -249,7 +248,7 @@ Disassembly of section .text:
                	jge	<addr>
                	leaq	<rip>, %rdi # <addr>
                	leaq	<rip>, %rsi # <addr>
-               	nop
+               	nopl	(%rax)
                	callq	<addr>
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x5, %eax
@@ -396,7 +395,7 @@ Disassembly of section .text:
                	addq	$0x98, %rsp
                	retq
                	movq	0x18(%rsp), %rax
-               	addq	0x10(%rsp), %rax
+               	addl	0x10(%rsp), %eax
                	movslq	%eax, %rax
                	movq	%rax, %rcx
                	shrq	$0x3f, %rcx
@@ -413,7 +412,7 @@ Disassembly of section .text:
                	addq	$0x98, %rsp
                	retq
                	movq	0x18(%rsp), %rax
-               	decq	%rax
+               	decl	%eax
                	movl	%eax, 0x30(%rsp)
                	leaq	0x58(%rsp), %rdi
                	leaq	0x30(%rsp), %rsi
@@ -426,7 +425,7 @@ Disassembly of section .text:
                	retq
                	movl	0x30(%rsp), %ecx
                	movq	0x18(%rsp), %rax
-               	addq	0x10(%rsp), %rax
+               	addl	0x10(%rsp), %eax
                	movslq	%eax, %rax
                	movq	%rax, %rdx
                	shrq	$0x3f, %rdx

@@ -31,7 +31,7 @@ Disassembly of section .text:
                	movsbq	(%rcx), %rdx
                	cmpl	$0x50, %edx
                	je	<addr>
-               	incq	%rax
+               	incl	%eax
                	retq
                	movl	$0x1, %edx
                	movsbq	0x1(%rcx), %rsi

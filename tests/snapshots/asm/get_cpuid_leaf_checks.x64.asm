@@ -33,8 +33,8 @@ Disassembly of section .text:
                	je	<addr>
                	xorl	%eax, %eax
                	cpuid
-               	orq	%rcx, %rbx
-               	orq	%rdx, %rbx
+               	orl	%ecx, %ebx
+               	orl	%edx, %ebx
                	testl	%ebx, %ebx
                	jne	<addr>
                	movl	$0x1, %eax

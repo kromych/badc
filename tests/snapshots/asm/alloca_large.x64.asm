@@ -54,7 +54,7 @@ Disassembly of section .text:
                	movsbq	(%rcx), %rax
                	addq	$0xfffff, %rcx          # imm = 0xFFFFF
                	movsbq	(%rcx), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	$0x2a, %ecx
                	movl	$0x1, %edx
                	cmpl	$0x3, %eax

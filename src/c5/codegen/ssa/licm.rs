@@ -183,7 +183,7 @@ pub(super) fn binop_imm_materializes(target: Target, op: BinOp, imm: i64, high_d
     if target.is_aarch64() {
         crate::c5::codegen::aarch64::emit::binop_imm_materializes(op, imm, high_dead)
     } else {
-        crate::c5::codegen::x86_64::emit::binop_imm_materializes(op, imm)
+        crate::c5::codegen::x86_64::emit::binop_imm_materializes(op, imm, high_dead)
     }
 }
 
@@ -356,7 +356,8 @@ fn plan_of(
             return true;
         }
         let observed = high.get_or_insert_with(|| compute_high_observed(func))[v as usize];
-        let operand_clear = (imm as u64) >> 32 == 0
+        let operand_clear = target.is_aarch64()
+            && (imm as u64) >> 32 == 0
             && match func.insts[v as usize] {
                 Inst::BinopI { lhs, .. } => clear
                     .get_or_insert_with(|| compute_high_clear(func))

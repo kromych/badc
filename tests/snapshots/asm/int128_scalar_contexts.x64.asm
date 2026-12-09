@@ -50,7 +50,7 @@ Disassembly of section .text:
                	addq	$0x5, %rax
                	movslq	%eax, %rax
                	movq	<rip>, %rdx # <addr>
-               	xorq	%rdx, %rax
+               	xorl	%edx, %eax
                	cmpl	$0x8, %eax
                	je	<addr>
                	movl	$0x9, %eax

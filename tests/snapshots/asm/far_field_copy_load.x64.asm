@@ -28,19 +28,19 @@ Disassembly of section .text:
 <from_big>:
                	movzbq	0x1(%rdi), %rax
                	movzbq	0x2000(%rdi), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	retq
 
 <half_from_big>:
                	movzbq	0x3(%rdi), %rax
                	movzwq	0x9c40(%rdi), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	retq
 
 <word_from_big>:
                	movzbq	0x5(%rdi), %rax
                	movl	0x9c44(%rdi), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	%eax, %eax
                	retq
 

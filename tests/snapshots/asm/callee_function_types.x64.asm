@@ -87,7 +87,7 @@ Disassembly of section .text:
                	movq	%r10, %rdx
                	movslq	(%rdx), %rdx
                	addq	%rdx, %rcx
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %edx
                	cmpl	%edx, %eax
                	jl	<addr>
@@ -319,7 +319,7 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
-               	orq	$0x40, %rbx
+               	orl	$0x40, %ebx
                	movsd	<rip>, %xmm0
                	callq	<addr>
                	ucomisd	<rip>, %xmm0
@@ -330,7 +330,7 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
-               	orq	$0x80, %rbx
+               	orl	$0x80, %ebx
                	testl	%ebx, %ebx
                	je	<addr>
                	movl	$0x4, %eax

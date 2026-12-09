@@ -34,7 +34,7 @@ Disassembly of section .text:
                	cmovneq	%rcx, %rax
                	orq	%rdi, %rax
                	movq	%rax, <rip> # <addr>
-               	andq	$0x3, %rax
+               	andl	$0x3, %eax
                	retq
 
 <main>:

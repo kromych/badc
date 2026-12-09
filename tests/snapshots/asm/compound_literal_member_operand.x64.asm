@@ -38,7 +38,7 @@ Disassembly of section .text:
                	retq
 
 <add_rhs>:
-               	leaq	-0x1(%rdi), %rax
+               	leal	-0x1(%rdi), %eax
                	retq
 
 <swapped>:

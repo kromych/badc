@@ -44,11 +44,11 @@ Disassembly of section .text:
                	imulq	$0xa, %rdx, %rdi
                	subq	%rdi, %rax
                	movl	0x8(%rsp,%rax,4), %eax
-               	addq	%rax, %rcx
+               	addl	%eax, %ecx
                	cmpl	$0xc8, %ecx
                	jg	<addr>
                	movq	%rdx, %rax
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	testl	%eax, %eax
                	jg	<addr>
                	cmpl	$0x23, %ecx
@@ -63,11 +63,11 @@ Disassembly of section .text:
                	imulq	$0xa, %rdx, %rdi
                	subq	%rdi, %rax
                	movl	0x8(%rsp,%rax,4), %eax
-               	addq	%rax, %rcx
+               	addl	%eax, %ecx
                	cmpl	$0xc8, %ecx
                	jg	<addr>
                	movq	%rdx, %rax
-               	nop
+               	nopl	(%rax)
                	testl	%eax, %eax
                	jg	<addr>
                	cmpl	$-0x1, %ecx
@@ -76,7 +76,7 @@ Disassembly of section .text:
                	addq	$0x38, %rsp
                	retq
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x1, %eax
                	je	<addr>

@@ -87,7 +87,7 @@ Disassembly of section .text:
                	movq	%rax, <rip> # <addr>
                	xorl	%eax, %eax
                	movb	%al, (%rdi)
-               	incq	%r10
+               	incl	%r10d
                	cmpl	$0x2710, %r10d          # imm = 0x2710
                	jl	<addr>
                	xorl	%eax, %eax

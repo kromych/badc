@@ -345,11 +345,12 @@ pub(super) fn emit_copy(
     Ok(())
 }
 
-/// `Inst::Neg { value }` -- `negq dst`, after moving the operand into
-/// `dst` when it is not already there.
+/// `Inst::Neg { value }` -- `negq` / `negl` of `dst`, after moving the operand
+/// into `dst` when it is not already there.
 pub(super) fn emit_neg(
     code: &mut CodeBuf,
     dst: Place,
+    v: super::super::ir::ValueId,
     value: u32,
     alloc: &Allocation,
     frame: Frame,
@@ -361,10 +362,15 @@ pub(super) fn emit_neg(
     let Some(rn) = materialize_int(code, src_place, rd, frame) else {
         return fail("Neg: value not int reg / spill");
     };
+    let w = if alloc.high_dead(v) { 4 } else { 8 };
     if rd != rn {
-        emit_mov_rr(code, rd, rn);
+        if w == 4 {
+            super::encode::emit_mov_r32_r32(code, rd, rn);
+        } else {
+            emit_mov_rr(code, rd, rn);
+        }
     }
-    emit_unary_r(code, Mnem::Neg, 8, rd);
+    emit_unary_r(code, Mnem::Neg, w, rd);
     spill_dst_to_slot(code, dst, rd, frame);
     Ok(())
 }
@@ -664,10 +670,11 @@ pub(super) fn emit_mul_add(
         }
         (t, pb)
     };
+    let w = if alloc.high_dead(v) { 4 } else { 8 };
     let Some(rm) = materialize_int(code, other, S0, frame) else {
         return fail("MulAdd: multiplicand not int reg / spill");
     };
-    emit_rr(code, Mnem::Imul, 8, rp, rm);
+    emit_rr(code, Mnem::Imul, w, rp, rm);
     // With the product in the destination the addend joins it there,
     // and a spilled addend reloads into the scratch that path left
     // free; otherwise the destination takes the addend first. Either
@@ -677,15 +684,19 @@ pub(super) fn emit_mul_add(
         return fail("MulAdd: c not int reg / spill");
     };
     if rp.0 == rd.0 {
-        emit_rr(code, Mnem::Add, 8, rd, rc);
+        emit_rr(code, Mnem::Add, w, rd, rc);
     } else {
         if rc.0 != rd.0 {
-            emit_mov_rr(code, rd, rc);
+            if w == 4 {
+                super::encode::emit_mov_r32_r32(code, rd, rc);
+            } else {
+                emit_mov_rr(code, rd, rc);
+            }
         }
         emit_rr(
             code,
             if neg_product { Mnem::Sub } else { Mnem::Add },
-            8,
+            w,
             rd,
             rp,
         );
@@ -1308,16 +1319,21 @@ fn emit_binop_spilled_rhs(
             return Some(Ok(()));
         }
     } else {
+        let w = if alloc.high_dead(v) { 4 } else { 8 };
         if rd.0 != rn.0 {
-            emit_mov_rr(code, rd, rn);
+            if w == 4 {
+                super::encode::emit_mov_r32_r32(code, rd, rn);
+            } else {
+                emit_mov_rr(code, rd, rn);
+            }
         }
         match op {
-            BinOp::Add => emit_rm(code, Mnem::Add, 8, rd, rhs_base, rhs_off),
-            BinOp::Sub => emit_rm(code, Mnem::Sub, 8, rd, rhs_base, rhs_off),
-            BinOp::Mul => emit_imul_r_mem(code, rd, rhs_base, rhs_off),
-            BinOp::And => emit_rm(code, Mnem::And, 8, rd, rhs_base, rhs_off),
-            BinOp::Or => emit_rm(code, Mnem::Or, 8, rd, rhs_base, rhs_off),
-            BinOp::Xor => emit_rm(code, Mnem::Xor, 8, rd, rhs_base, rhs_off),
+            BinOp::Add => emit_rm(code, Mnem::Add, w, rd, rhs_base, rhs_off),
+            BinOp::Sub => emit_rm(code, Mnem::Sub, w, rd, rhs_base, rhs_off),
+            BinOp::Mul => emit_imul_r_mem(code, w, rd, rhs_base, rhs_off),
+            BinOp::And => emit_rm(code, Mnem::And, w, rd, rhs_base, rhs_off),
+            BinOp::Or => emit_rm(code, Mnem::Or, w, rd, rhs_base, rhs_off),
+            BinOp::Xor => emit_rm(code, Mnem::Xor, w, rd, rhs_base, rhs_off),
             _ => unreachable!(),
         }
     }
@@ -1401,9 +1417,10 @@ fn emit_int_binop(
     );
     // `rd = rn - rd` negates the subtrahend in place and adds, with no
     // scratch; nothing reads the flags a `sub` leaves.
+    let w = if alloc.high_dead(v) { 4 } else { 8 };
     if op == BinOp::Sub && rhs_aliases_rd && !rhs_preserved_in_scratch && rn.0 != rd.0 {
-        emit_unary_r(code, Mnem::Neg, 8, rd);
-        emit_rr(code, Mnem::Add, 8, rd, rn);
+        emit_unary_r(code, Mnem::Neg, w, rd);
+        emit_rr(code, Mnem::Add, w, rd, rn);
         return Ok(());
     }
     if rhs_aliases_rd && commutative {
@@ -1415,7 +1432,7 @@ fn emit_int_binop(
         } else {
             rn
         };
-        emit_rr(code, alu_mnem(op).unwrap(), 8, rd, other);
+        emit_rr(code, alu_mnem(op).unwrap(), w, rd, other);
         return Ok(());
     }
     // A compare reads both operands and writes dst only through setcc, and
@@ -1440,7 +1457,7 @@ fn emit_int_binop(
     // lands in another register: it reads both operands before writing rd
     // and sets no flags, which no add consumer reads.
     if matches!(op, BinOp::Add) && rd.0 != rn.0 {
-        super::encode::emit_lea_r_sib(code, rd, rn, rm, 1);
+        super::encode::emit_lea_r_sib_w(code, w, rd, rn, rm, 1);
         spill_dst_to_slot(code, dst, rd, frame);
         return Ok(());
     }
@@ -1449,10 +1466,14 @@ fn emit_int_binop(
     // result is `lhs OP rhs`). Cmp ops skip this -- they read
     // rn / rm directly and write dst via setcc+movzx.
     if !is_cmp && !is_shift && rd.0 != rn.0 {
-        emit_mov_rr(code, rd, rn);
+        if w == 4 {
+            super::encode::emit_mov_r32_r32(code, rd, rn);
+        } else {
+            emit_mov_rr(code, rd, rn);
+        }
     }
     if let Some(m) = alu_mnem(op) {
-        emit_rr(code, m, 8, rd, rm);
+        emit_rr(code, m, w, rd, rm);
     } else if let Some(cc) = int_cmp_cc(op) {
         // Write setcc into rd's own low byte rather than cl, so a live SSA
         // value parked in rcx survives.
@@ -1767,20 +1788,28 @@ fn emit_shift_by_count_reg(
     Ok(())
 }
 
+/// Whether `imm` fits as a 32-bit operand-width immediate: signed 32-bit for
+/// 64-bit ops, or either signed or unsigned 32-bit when the upper 32 bits of
+/// the result are unobserved (`high_dead`).
+fn fits_imm_for_width(imm: i64, high_dead: bool) -> bool {
+    i32::try_from(imm).is_ok() || (high_dead && u32::try_from(imm).is_ok())
+}
+
 /// Whether `Inst::BinopI { op, rhs_imm: imm }` materializes the immediate
 /// into a register, so the loop-invariant hoist can lift it into a
 /// preheader; false when it rides the instruction's own field. Mirrors
 /// the arm order in `emit_binop_imm`.
-pub(crate) fn binop_imm_materializes(op: BinOp, imm: i64) -> bool {
+pub(crate) fn binop_imm_materializes(op: BinOp, imm: i64, high_dead: bool) -> bool {
+    let fits_w = fits_imm_for_width(imm, high_dead);
     let fits_i32 = i32::try_from(imm).is_ok();
     match op {
         // imm8 form in range, and the cl path for a count C99 6.5.7p3
         // leaves undefined; neither materializes the immediate.
         BinOp::Shl | BinOp::Shr | BinOp::Shru | BinOp::Ror | BinOp::Ror32 => false,
         BinOp::Mod | BinOp::Modu => false,
-        BinOp::Mul => !(fits_i32 || (imm > 0 && (imm as u64).is_power_of_two())),
-        BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor => !fits_i32,
-        BinOp::And => !(fits_i32 || imm as u64 == 0xffff_ffff),
+        BinOp::Mul => !(fits_w || (imm > 0 && (imm as u64).is_power_of_two())),
+        BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor => !fits_w,
+        BinOp::And => !(fits_w || imm as u64 == 0xffff_ffff),
         _ if int_cmp_cc(op).is_some() => !fits_i32,
         // Mulh / Mulhu / Div / Divu reach the scratch path below.
         _ => true,
@@ -1802,13 +1831,15 @@ pub(super) fn emit_binop_imm(
     let Some(rd) = int_or_spill_dst(code, dst) else {
         return fail("BinopI: dst not int reg / spill");
     };
+    let narrow = alloc.high_dead(v);
+    let w: u8 = if narrow { 4 } else { 8 };
     let lhs_place = place_of(alloc, lhs);
     // A slot both the operand and the result live in is updated in place,
     // unless a register still holds what was just stored there.
     if let (Place::Spill(slot), true) = (dst, dst == lhs_place)
         && let (base, disp) = spill_slot_addr(frame, slot)
         && code.holding(base.0, disp, SpillWidth::Int).is_none()
-        && let Ok(imm) = i32::try_from(rhs_imm)
+        && fits_imm_for_width(rhs_imm, narrow)
         && matches!(
             op,
             BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor
@@ -1821,7 +1852,7 @@ pub(super) fn emit_binop_imm(
                 .copied()
                 .unwrap_or(false))
     {
-        super::encode::emit_mi(code, alu_mnem(op).unwrap(), 8, base, disp, imm);
+        super::encode::emit_mi(code, alu_mnem(op).unwrap(), w, base, disp, rhs_imm as i32);
         return Ok(());
     }
     let Some(rn) = int_operand_into_rd(code, lhs_place, rd, frame) else {
@@ -1872,38 +1903,44 @@ pub(super) fn emit_binop_imm(
     }
     // Forms that avoid the 10-byte `mov scratch, imm64` of the scratch path
     // below: a multiply by a power of two is a shift, by 3 / 5 / 9 one
-    // `lea`, by any other i32 `imul rd, rn, imm32`; a shift by 0..63 takes
-    // the imm8 form; an add / sub of an i32 into another register is one
-    // `lea`, a step of one `inc` / `dec` (the flags differ only in the
-    // carry, which no consumer of a `BinopI` reads); `x & 0xffffffff` is a
-    // 32-bit `mov`, since `and r64, imm32` sign-extends the immediate; the
-    // other ALU ops take their imm32 form.
+    // `lea`, by any other in-range immediate `imul rd, rn, imm`; a shift by
+    // 0..63 takes the imm8 form; an add / sub of an in-range immediate into
+    // another register is one `lea`, a step of one `inc` / `dec` (the flags
+    // differ only in the carry, which no consumer of a `BinopI` reads);
+    // `x & 0xffffffff` is a 32-bit `mov` (or elided when `lhs` already
+    // zero-extended); the other ALU ops take their imm32 form at width `w`.
     let imm_fits_i32 = i32::try_from(rhs_imm).is_ok();
+    let imm_fits_w = fits_imm_for_width(rhs_imm, narrow);
     let imm_is_pow2 = rhs_imm > 0 && (rhs_imm as u64).is_power_of_two();
     let shift_amount = if (0..64).contains(&rhs_imm) {
         Some(rhs_imm as u8)
     } else {
         None
     };
+    let stage = |code: &mut CodeBuf, dst_r: Reg, src_r: Reg, width: u8| {
+        if dst_r.0 != src_r.0 {
+            if width == 4 {
+                super::encode::emit_mov_r32_r32(code, dst_r, src_r);
+            } else {
+                emit_mov_rr(code, dst_r, src_r);
+            }
+        }
+    };
     let used_peephole = match op {
         BinOp::Mul if imm_is_pow2 => {
-            stage_lhs(code, rd, rn);
-            emit_shift_ri(
-                code,
-                Mnem::Shl,
-                8,
-                rd,
-                (rhs_imm as u64).trailing_zeros() as u8,
-            );
+            let amt = (rhs_imm as u64).trailing_zeros() as u8;
+            let sw = if narrow && amt < 32 { 4 } else { 8 };
+            stage(code, rd, rn, sw);
+            emit_shift_ri(code, Mnem::Shl, sw, rd, amt);
             true
         }
         // The base and index are both `rn`, so the result may reuse `rn`.
         BinOp::Mul if matches!(rhs_imm, 3 | 5 | 9) => {
-            super::encode::emit_lea_r_sib(code, rd, rn, rn, (rhs_imm - 1) as u8);
+            super::encode::emit_lea_r_sib_w(code, w, rd, rn, rn, (rhs_imm - 1) as u8);
             true
         }
-        BinOp::Mul if imm_fits_i32 => {
-            super::encode::emit_imul_r_r_imm32(code, rd, rn, rhs_imm as i32);
+        BinOp::Mul if imm_fits_w => {
+            super::encode::emit_imul_r_r_imm32(code, w, rd, rn, rhs_imm as i32);
             true
         }
         // A rotate into another register is one `rorx` (BMI2, x86-64-v3).
@@ -1916,43 +1953,48 @@ pub(super) fn emit_binop_imm(
         BinOp::Shl | BinOp::Shr | BinOp::Shru | BinOp::Ror | BinOp::Ror32
             if shift_amount.is_some() =>
         {
-            stage_lhs(code, rd, rn);
-            emit_shift_ri(
-                code,
-                shift_mnem(op),
-                shift_size(op),
-                rd,
-                shift_amount.unwrap(),
-            );
+            let amt = shift_amount.unwrap();
+            let sw = if op == BinOp::Shl && narrow && amt < 32 {
+                4
+            } else {
+                shift_size(op)
+            };
+            stage(code, rd, rn, sw);
+            emit_shift_ri(code, shift_mnem(op), sw, rd, amt);
             true
         }
-        BinOp::Add if rd.0 != rn.0 && imm_fits_i32 => {
-            super::encode::emit_lea_r_mem(code, rd, rn, rhs_imm as i32);
+        BinOp::Add if rd.0 != rn.0 && imm_fits_w => {
+            super::encode::emit_lea_r_mem_w(code, w, rd, rn, rhs_imm as i32);
             true
         }
-        BinOp::Sub if rd.0 != rn.0 && imm_fits_i32 && rhs_imm != i64::from(i32::MIN) => {
-            super::encode::emit_lea_r_mem(code, rd, rn, -(rhs_imm as i32));
+        BinOp::Sub if rd.0 != rn.0 && imm_fits_w && (narrow || rhs_imm != i64::from(i32::MIN)) => {
+            let disp = if narrow {
+                0u32.wrapping_sub(rhs_imm as u32) as i32
+            } else {
+                -(rhs_imm as i32)
+            };
+            super::encode::emit_lea_r_mem_w(code, w, rd, rn, disp);
             true
         }
         BinOp::Add | BinOp::Sub if rhs_imm == 1 || rhs_imm == -1 => {
-            stage_lhs(code, rd, rn);
+            stage(code, rd, rn, w);
             let up = (rhs_imm == 1) == matches!(op, BinOp::Add);
             let mnem = if up { Mnem::Inc } else { Mnem::Dec };
-            super::encode::emit_unary_r(code, mnem, 8, rd);
+            super::encode::emit_unary_r(code, mnem, w, rd);
             true
         }
         BinOp::And if rhs_imm == 0xffff_ffff => {
             super::encode::emit_mov_r32_r32(code, rd, rn);
             true
         }
-        BinOp::Xor if rhs_imm == -1 => {
-            stage_lhs(code, rd, rn);
-            super::encode::emit_unary_r(code, Mnem::Not, 8, rd);
+        BinOp::Xor if rhs_imm == -1 || (narrow && rhs_imm as u64 == 0xffff_ffff) => {
+            stage(code, rd, rn, w);
+            super::encode::emit_unary_r(code, Mnem::Not, w, rd);
             true
         }
-        BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor if imm_fits_i32 => {
-            stage_lhs(code, rd, rn);
-            super::encode::emit_ri(code, alu_mnem(op).unwrap(), 8, rd, rhs_imm as i32);
+        BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor if imm_fits_w => {
+            stage(code, rd, rn, w);
+            super::encode::emit_ri(code, alu_mnem(op).unwrap(), w, rd, rhs_imm as i32);
             true
         }
         _ => false,

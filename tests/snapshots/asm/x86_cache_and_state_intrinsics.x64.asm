@@ -41,9 +41,9 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	leaq	<rip>, %rdx # <addr>
                	movl	$0x1, %eax
-               	shlq	$0x8, %rcx
+               	shll	$0x8, %ecx
                	movzbq	(%rdx,%rax), %rsi
-               	orq	%rsi, %rcx
+               	orl	%esi, %ecx
                	decq	%rax
                	testl	%eax, %eax
                	jge	<addr>
@@ -52,22 +52,22 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	leaq	<rip>, %rdx # <addr>
                	movl	$0x3, %eax
-               	shlq	$0x8, %rcx
+               	shll	$0x8, %ecx
                	movzbq	0x18(%rdx,%rax), %rsi
-               	orq	%rsi, %rcx
+               	orl	%esi, %ecx
                	decq	%rax
-               	nop
+               	nopl	(%rax,%rax)
                	testl	%eax, %eax
                	jge	<addr>
-               	andq	$0xffc0, %rcx           # imm = 0xFFC0
+               	andl	$0xffc0, %ecx           # imm = 0xFFC0
                	cmpl	$0x1f80, %ecx           # imm = 0x1F80
                	jne	<addr>
                	xorl	%ecx, %ecx
                	leaq	<rip>, %rdx # <addr>
                	movl	$0x3, %eax
-               	shlq	$0x8, %rcx
+               	shll	$0x8, %ecx
                	movzbq	0x1c(%rdx,%rax), %rsi
-               	orq	%rsi, %rcx
+               	orl	%esi, %ecx
                	decq	%rax
                	testl	%eax, %eax
                	jge	<addr>
@@ -78,7 +78,7 @@ Disassembly of section .text:
                	leaq	(%rsp), %rax
                	stmxcsr	(%rax)
                	movl	(%rsp), %eax
-               	andq	$0xffc0, %rax           # imm = 0xFFC0
+               	andl	$0xffc0, %eax           # imm = 0xFFC0
                	movq	%rdi, %rcx
                	orq	$0x4, %rcx
                	cmpl	$0x1f80, %eax           # imm = 0x1F80

@@ -50,11 +50,11 @@ Disassembly of section .text:
                	je	<addr>
                	movzbq	(%rdi,%rax), %r8
                	movsbq	(%rsi,%rax), %rcx
-               	andq	$0xff, %rcx
+               	andl	$0xff, %ecx
                	cmpl	%ecx, %r8d
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	cmpb	$0x0, (%rdx,%rax)
                	jne	<addr>
                	movsbq	<rip>, %rax # <addr>

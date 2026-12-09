@@ -31,7 +31,7 @@ Disassembly of section .text:
 
 <make_s>:
                	movsbq	%dil, %rax
-               	imulq	$0x7, %rdi, %rcx
+               	imull	$0x7, %edi, %ecx
                	andq	$0xff, %rax
                	shlq	$0x20, %rcx
                	orq	%rcx, %rax
@@ -57,9 +57,9 @@ Disassembly of section .text:
                	shrq	$0x20, %rax
                	movups	(%rdx), %xmm14
                	movups	%xmm14, (%rsi)
-               	andq	$0xff, %rdi
+               	andl	$0xff, %edi
                	movsbq	%dil, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movslq	%eax, %rax
                	movq	(%rsi), %rcx
                	addq	%rcx, %rax
@@ -83,8 +83,8 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rax, %r13
                	shrq	$0x20, %r13
-               	movq	%rax, %r14
-               	andq	$0xff, %r14
+               	movl	%eax, %r14d
+               	andl	$0xff, %r14d
                	movq	<rip>, %rdi # <addr>
                	callq	<addr>
                	movq	%rax, %r15
@@ -93,8 +93,8 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rax, %rcx
                	shrq	$0x18, %rcx
-               	andq	$0xff, %rax
-               	andq	$0xff, %rcx
+               	andl	$0xff, %eax
+               	andl	$0xff, %ecx
                	movsbq	%r14b, %rdx
                	addq	%r12, %rdx
                	movslq	%r13d, %rsi

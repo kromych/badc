@@ -64,11 +64,11 @@ Disassembly of section .text:
                	movq	0x28(%rsp), %rcx
                	addq	%rcx, %rax
                	movl	(%rsp), %ecx
-               	imulq	$0x64, %rcx, %rcx
+               	imull	$0x64, %ecx, %ecx
                	movslq	%ecx, %rcx
                	addq	%rcx, %rax
                	movl	0x4(%rsp), %ecx
-               	imulq	$0xa, %rcx, %rcx
+               	imull	$0xa, %ecx, %ecx
                	movslq	%ecx, %rcx
                	addq	%rcx, %rax
                	movslq	0x8(%rsp), %rcx

@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <add_nz>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x1, %eax
@@ -35,7 +35,7 @@ Disassembly of section .text:
                	retq
 
 <sub_z>:
-               	subq	%rsi, %rdi
+               	subl	%esi, %edi
                	testl	%edi, %edi
                	jne	<addr>
                	movl	$0x1, %eax
@@ -44,7 +44,7 @@ Disassembly of section .text:
                	retq
 
 <mul_nz>:
-               	imulq	%rsi, %rdi
+               	imull	%esi, %edi
                	testl	%edi, %edi
                	je	<addr>
                	movl	$0x1, %eax
@@ -53,7 +53,7 @@ Disassembly of section .text:
                	retq
 
 <uadd_nz>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x1, %eax
@@ -62,7 +62,7 @@ Disassembly of section .text:
                	retq
 
 <umul_z>:
-               	imulq	%rsi, %rdi
+               	imull	%esi, %edi
                	testl	%edi, %edi
                	jne	<addr>
                	movl	$0x1, %eax
@@ -71,8 +71,8 @@ Disassembly of section .text:
                	retq
 
 <neg_nz>:
-               	movq	%rdi, %rax
-               	negq	%rax
+               	movl	%edi, %eax
+               	negl	%eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x1, %eax

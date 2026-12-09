@@ -56,9 +56,9 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	xorps	%xmm0, %xmm0
                	jmp	<addr>
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %ecx
-               	nopw	(%rax,%rax)
+               	nopl	(%rax)
                	cmpl	%ecx, %eax
                	jge	<addr>
                	testb	$0x1, %al

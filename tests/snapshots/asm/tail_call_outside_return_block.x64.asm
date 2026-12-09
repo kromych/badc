@@ -27,22 +27,22 @@ Disassembly of section .text:
 
 <make>:
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x3e8, %r8d            # imm = 0x3E8
                	jle	<addr>
-               	decq	%r8
-               	nopl	(%rax,%rax)
+               	decl	%r8d
                	jmp	<addr>
+               	nop
                	cmpl	$0x40001, %edi          # imm = 0x40001
                	jne	<addr>
                	cmpl	$0x2, %esi
                	jne	<addr>
                	testq	%rdx, %rdx
                	jne	<addr>
-               	nopw	(%rax,%rax)
                	cmpq	$0x7, %rcx
                	jne	<addr>
+               	nopl	(%rax,%rax)
                	cmpl	$0x3, %r8d
                	je	<addr>
                	xorl	%eax, %eax
@@ -52,7 +52,7 @@ Disassembly of section .text:
 
 <wrap>:
                	pushq	%rax
-               	orq	$0x40000, %rdi          # imm = 0x40000
+               	orl	$0x40000, %edi          # imm = 0x40000
                	callq	<addr>
                	testq	%rax, %rax
                	je	<addr>

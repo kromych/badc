@@ -33,7 +33,7 @@ Disassembly of section .text:
                	movq	%xmm0, %rdx
                	movq	%rdx, %rax
                	shrq	$0x34, %rax
-               	andq	$0x7ff, %rax            # imm = 0x7FF
+               	andl	$0x7ff, %eax            # imm = 0x7FF
                	movabsq	$0xfffffffffffff, %rsi  # imm = 0xFFFFFFFFFFFFF
                	andq	%rdx, %rsi
                	testl	%eax, %eax
@@ -73,7 +73,7 @@ Disassembly of section .text:
                	movq	%xmm0, %rcx
                	movq	%rcx, %rax
                	shrq	$0x34, %rax
-               	andq	$0x7ff, %rax            # imm = 0x7FF
+               	andl	$0x7ff, %eax            # imm = 0x7FF
                	movabsq	$0xfffffffffffff, %r11  # imm = 0xFFFFFFFFFFFFF
                	andq	%r11, %rcx
                	testl	%eax, %eax

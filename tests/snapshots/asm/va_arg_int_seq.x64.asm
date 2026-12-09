@@ -80,7 +80,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rdi
                	movb	$0x0, %al
                	callq	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	movl	-0xc8(%rbp), %eax
                	nop
                	cmpl	%eax, %ebx

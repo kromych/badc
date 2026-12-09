@@ -40,7 +40,7 @@ Disassembly of section .text:
                	jmpq	*%rdx
                	leaq	0x1(%rcx), %rdx
                	movl	(%rdi,%rcx,4), %esi
-               	addq	%rsi, %rax
+               	addl	%esi, %eax
                	leaq	0x1(%rdx), %r8
                	movslq	0x4(%rdi,%rcx,4), %rcx
                	movq	0x8(%rsp,%rcx,8), %rdx
@@ -48,7 +48,7 @@ Disassembly of section .text:
                	jmpq	*%rdx
                	leaq	0x1(%rcx), %rdx
                	movl	(%rdi,%rcx,4), %esi
-               	subq	%rsi, %rax
+               	subl	%esi, %eax
                	leaq	0x1(%rdx), %r8
                	movslq	0x4(%rdi,%rcx,4), %rcx
                	movq	0x8(%rsp,%rcx,8), %rdx

@@ -38,9 +38,9 @@ Disassembly of section .text:
                	movslq	(%rsp), %rax
                	movq	%rax, %rcx
                	shrq	$0x3f, %rcx
-               	addq	%rcx, %rax
-               	andq	$0x1, %rax
-               	subq	%rcx, %rax
+               	addl	%ecx, %eax
+               	andl	$0x1, %eax
+               	subl	%ecx, %eax
                	cmpl	$-0x1, %eax
                	je	<addr>
                	movl	$0x1, %eax
@@ -57,9 +57,9 @@ Disassembly of section .text:
                	movslq	(%rsp), %rax
                	movq	%rax, %rcx
                	shrq	$0x3c, %rcx
-               	addq	%rcx, %rax
-               	andq	$0xf, %rax
-               	subq	%rcx, %rax
+               	addl	%ecx, %eax
+               	andl	$0xf, %eax
+               	subl	%ecx, %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x2, %eax
@@ -76,9 +76,9 @@ Disassembly of section .text:
                	movslq	(%rsp), %rax
                	movq	%rax, %rcx
                	shrq	$0x3c, %rcx
-               	addq	%rcx, %rax
-               	andq	$0xf, %rax
-               	subq	%rcx, %rax
+               	addl	%ecx, %eax
+               	andl	$0xf, %eax
+               	subl	%ecx, %eax
                	cmpl	$-0x1, %eax
                	je	<addr>
                	movl	$0x3, %eax
@@ -95,9 +95,9 @@ Disassembly of section .text:
                	movslq	(%rsp), %rax
                	movq	%rax, %rcx
                	shrq	$0x3d, %rcx
-               	addq	%rcx, %rax
-               	andq	$0x7, %rax
-               	subq	%rcx, %rax
+               	addl	%ecx, %eax
+               	andl	$0x7, %eax
+               	subl	%ecx, %eax
                	cmpl	$0x4, %eax
                	je	<addr>
                	movl	$0x4, %eax
@@ -114,9 +114,9 @@ Disassembly of section .text:
                	movslq	(%rsp), %rax
                	movq	%rax, %rcx
                	shrq	$0x3f, %rcx
-               	addq	%rcx, %rax
-               	andq	$0x1, %rax
-               	subq	%rcx, %rax
+               	addl	%ecx, %eax
+               	andl	$0x1, %eax
+               	subl	%ecx, %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x5, %eax
@@ -128,7 +128,7 @@ Disassembly of section .text:
                	cmpl	$0x7fffffff, %eax       # imm = 0x7FFFFFFF
                	jne	<addr>
                	movl	0x8(%rsp), %eax
-               	andq	$0x1, %rax
+               	andl	$0x1, %eax
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0x6, %eax
@@ -158,9 +158,9 @@ Disassembly of section .text:
                	movq	%rcx, %rax
                	sarq	$0x3f, %rax
                	shrq	$0x36, %rax
-               	addq	%rax, %rcx
-               	andq	$0x3ff, %rcx            # imm = 0x3FF
-               	subq	%rax, %rcx
+               	addl	%eax, %ecx
+               	andl	$0x3ff, %ecx            # imm = 0x3FF
+               	subl	%eax, %ecx
                	cmpl	$0xfffffd79, %ecx       # imm = 0xFFFFFD79
                	je	<addr>
                	movl	$0x8, %eax
@@ -179,9 +179,9 @@ Disassembly of section .text:
                	movq	0x10(%rsp), %rax
                	movq	%rax, %rcx
                	shrq	$0x3f, %rcx
-               	addq	%rcx, %rax
-               	andq	$0x1, %rax
-               	subq	%rcx, %rax
+               	addl	%ecx, %eax
+               	andl	$0x1, %eax
+               	subl	%ecx, %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x9, %eax
@@ -194,7 +194,7 @@ Disassembly of section .text:
                	cmpq	%r11, %rax
                	jne	<addr>
                	movq	0x18(%rsp), %rax
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	cmpl	$0xff, %eax
                	je	<addr>
                	movl	$0xa, %eax

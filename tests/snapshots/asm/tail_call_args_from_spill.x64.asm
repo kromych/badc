@@ -27,17 +27,17 @@ Disassembly of section .text:
 
 <stir>:
                	movl	<rip>, %eax # <addr>
-               	xorq	$0x1, %rax
+               	xorl	$0x1, %eax
                	movl	%eax, <rip> # <addr>
                	retq
 
 <sink>:
-               	shlq	%rsi
-               	leaq	(%rdi,%rsi), %rax
-               	leaq	(%rdx,%rdx,2), %rdx
-               	addq	%rdx, %rax
-               	shlq	$0x2, %rcx
-               	addq	%rcx, %rax
+               	shll	%esi
+               	leal	(%rdi,%rsi), %eax
+               	leal	(%rdx,%rdx,2), %edx
+               	addl	%edx, %eax
+               	shll	$0x2, %ecx
+               	addl	%ecx, %eax
                	retq
 
 <forward>:
@@ -45,49 +45,49 @@ Disassembly of section .text:
                	pushq	%r12
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	leaq	0x1(%rbx), %r10
+               	leal	0x1(%rbx), %r10d
                	movq	%r10, 0x78(%rsp)
-               	leaq	0x2(%rbx), %r10
+               	leal	0x2(%rbx), %r10d
                	movq	%r10, 0x20(%rsp)
-               	leaq	0x3(%rbx), %r10
+               	leal	0x3(%rbx), %r10d
                	movq	%r10, 0x70(%rsp)
-               	leaq	0x4(%rbx), %r10
+               	leal	0x4(%rbx), %r10d
                	movq	%r10, 0x68(%rsp)
-               	leaq	0x5(%rbx), %r10
+               	leal	0x5(%rbx), %r10d
                	movq	%r10, 0x18(%rsp)
-               	leaq	0x6(%rbx), %r10
+               	leal	0x6(%rbx), %r10d
                	movq	%r10, 0x60(%rsp)
-               	leaq	0x7(%rbx), %r10
+               	leal	0x7(%rbx), %r10d
                	movq	%r10, 0x58(%rsp)
-               	leaq	0x8(%rbx), %r10
+               	leal	0x8(%rbx), %r10d
                	movq	%r10, 0x50(%rsp)
-               	leaq	0x9(%rbx), %r12
-               	leaq	0xa(%rbx), %r10
+               	leal	0x9(%rbx), %r12d
+               	leal	0xa(%rbx), %r10d
                	movq	%r10, 0x48(%rsp)
-               	leaq	0xb(%rbx), %r10
+               	leal	0xb(%rbx), %r10d
                	movq	%r10, 0x40(%rsp)
-               	leaq	0xc(%rbx), %r10
+               	leal	0xc(%rbx), %r10d
                	movq	%r10, 0x38(%rsp)
-               	leaq	0xd(%rbx), %r10
+               	leal	0xd(%rbx), %r10d
                	movq	%r10, 0x10(%rsp)
-               	leaq	0xe(%rbx), %r10
+               	leal	0xe(%rbx), %r10d
                	movq	%r10, 0x30(%rsp)
-               	leaq	0xf(%rbx), %r10
+               	leal	0xf(%rbx), %r10d
                	movq	%r10, 0x28(%rsp)
                	callq	<addr>
-               	movq	%rbx, %rax
-               	addq	0x78(%rsp), %rax
-               	addq	0x70(%rsp), %rax
-               	addq	0x68(%rsp), %rax
-               	addq	0x60(%rsp), %rax
-               	addq	0x58(%rsp), %rax
-               	addq	0x50(%rsp), %rax
-               	addq	%r12, %rax
-               	addq	0x48(%rsp), %rax
-               	addq	0x40(%rsp), %rax
-               	addq	0x38(%rsp), %rax
-               	addq	0x30(%rsp), %rax
-               	addq	0x28(%rsp), %rax
+               	movl	%ebx, %eax
+               	addl	0x78(%rsp), %eax
+               	addl	0x70(%rsp), %eax
+               	addl	0x68(%rsp), %eax
+               	addl	0x60(%rsp), %eax
+               	addl	0x58(%rsp), %eax
+               	addl	0x50(%rsp), %eax
+               	addl	%r12d, %eax
+               	addl	0x48(%rsp), %eax
+               	addl	0x40(%rsp), %eax
+               	addl	0x38(%rsp), %eax
+               	addl	0x30(%rsp), %eax
+               	addl	0x28(%rsp), %eax
                	testl	%eax, %eax
                	jne	<addr>
                	movq	$-0x1, %rax

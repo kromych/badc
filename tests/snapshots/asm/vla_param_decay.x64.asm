@@ -39,8 +39,8 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	movl	(%rsp,%rax,4), %edx
                	movl	0x10(%rsp,%rax,4), %r8d
-               	imulq	%r8, %rdx
-               	addq	%rdx, %rcx
+               	imull	%r8d, %edx
+               	addl	%edx, %ecx
                	incq	%rax
                	cmpl	$0x4, %eax
                	jl	<addr>

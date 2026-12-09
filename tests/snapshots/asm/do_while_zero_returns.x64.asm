@@ -28,10 +28,10 @@ Disassembly of section .text:
 <from_value>:
                	testl	%edi, %edi
                	jge	<addr>
-               	movq	%rdi, %rax
-               	negq	%rax
+               	movl	%edi, %eax
+               	negl	%eax
                	retq
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <classify>:

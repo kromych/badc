@@ -26,11 +26,11 @@ Disassembly of section .text:
                	int3
 
 <used_setup>:
-               	leaq	(%rdi,%rdi,2), %rax
+               	leal	(%rdi,%rdi,2), %eax
                	retq
 
 <live_setup>:
-               	leaq	0x7(%rdi), %rax
+               	leal	0x7(%rdi), %eax
                	retq
 
 <main>:

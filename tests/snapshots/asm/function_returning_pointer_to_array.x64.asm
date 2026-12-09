@@ -30,7 +30,7 @@ Disassembly of section .text:
                	retq
 
 <twice>:
-               	shlq	%rdi
+               	shll	%edi
                	movq	%rdi, %rax
                	retq
 

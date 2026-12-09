@@ -260,9 +260,9 @@ Disassembly of section .text:
                	retq
                	movl	$0x2, %edi
                	callq	<addr>
-               	movq	%rax, %rcx
-               	shlq	%rcx
-               	leaq	(%rax,%rax,2), %rdx
+               	movl	%eax, %ecx
+               	shll	%ecx
+               	leal	(%rax,%rax,2), %edx
                	cmpl	$0x2, %eax
                	jne	<addr>
                	cmpl	$0x4, %ecx
@@ -285,11 +285,11 @@ Disassembly of section .text:
                	movq	%rax, %r12
                	movl	$0x5, %edi
                	callq	<addr>
-               	imulq	$0xa, %r12, %rcx
-               	addq	%rbx, %rcx
-               	addq	$0xc8, %rcx
-               	addq	$0xfa0, %rcx            # imm = 0xFA0
-               	addq	$0xea60, %rcx           # imm = 0xEA60
+               	imull	$0xa, %r12d, %ecx
+               	addl	%ebx, %ecx
+               	addl	$0xc8, %ecx
+               	addl	$0xfa0, %ecx            # imm = 0xFA0
+               	addl	$0xea60, %ecx           # imm = 0xEA60
                	movslq	%ecx, %rcx
                	imulq	$0x186a0, %rax, %rax    # imm = 0x186A0
                	addq	%rcx, %rax

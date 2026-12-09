@@ -360,19 +360,19 @@ Disassembly of section .text:
                	leave
                	retq
                	vzeroupper
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
                	leave
                	retq
-               	leaq	0x7(%rbx), %rax
+               	leal	0x7(%rbx), %eax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
                	leave
                	retq
-               	leaq	0x1(%rbx), %rax
+               	leal	0x1(%rbx), %eax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
                	popq	%r12

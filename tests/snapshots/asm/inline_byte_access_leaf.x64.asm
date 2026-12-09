@@ -28,42 +28,43 @@ Disassembly of section .text:
 <main>:
                	subq	$0x88, %rsp
                	xorl	%eax, %eax
-               	imulq	$0x7, %rax, %rdx
-               	incq	%rdx
-               	andq	$0xff, %rdx
+               	imull	$0x7, %eax, %edx
+               	incl	%edx
+               	andl	$0xff, %edx
                	movb	%dl, (%rsp,%rax)
-               	imulq	$0xd, %rax, %rsi
-               	addq	$0x5, %rsi
-               	andq	$0xff, %rsi
+               	imull	$0xd, %eax, %esi
+               	addl	$0x5, %esi
+               	andl	$0xff, %esi
                	movb	%sil, 0x40(%rsp,%rax)
-               	leaq	0x1(%rax), %rsi
-               	imulq	$0x7, %rsi, %rdi
-               	incq	%rdi
-               	andq	$0xff, %rdi
+               	leal	0x1(%rax), %esi
+               	imull	$0x7, %esi, %edi
+               	incl	%edi
+               	andl	$0xff, %edi
                	movb	%dil, 0x1(%rsp,%rax)
-               	imulq	$0xd, %rsi, %rsi
-               	addq	$0x5, %rsi
-               	andq	$0xff, %rsi
+               	imull	$0xd, %esi, %esi
+               	addl	$0x5, %esi
+               	andl	$0xff, %esi
                	movb	%sil, 0x41(%rsp,%rax)
-               	leaq	0x2(%rax), %rsi
-               	imulq	$0x7, %rsi, %rdi
-               	incq	%rdi
-               	andq	$0xff, %rdi
+               	leal	0x2(%rax), %esi
+               	imull	$0x7, %esi, %edi
+               	incl	%edi
+               	andl	$0xff, %edi
                	movb	%dil, 0x2(%rsp,%rax)
-               	imulq	$0xd, %rsi, %rsi
-               	addq	$0x5, %rsi
-               	andq	$0xff, %rsi
+               	imull	$0xd, %esi, %esi
+               	addl	$0x5, %esi
+               	andl	$0xff, %esi
                	movb	%sil, 0x42(%rsp,%rax)
-               	leaq	0x3(%rax), %rsi
-               	imulq	$0x7, %rsi, %rdi
-               	incq	%rdi
-               	andq	$0xff, %rdi
+               	leal	0x3(%rax), %esi
+               	imull	$0x7, %esi, %edi
+               	incl	%edi
+               	andl	$0xff, %edi
                	movb	%dil, 0x3(%rsp,%rax)
-               	imulq	$0xd, %rsi, %rcx
-               	addq	$0x5, %rcx
-               	andq	$0xff, %rcx
+               	imull	$0xd, %esi, %ecx
+               	addl	$0x5, %ecx
+               	andl	$0xff, %ecx
                	movb	%cl, 0x43(%rsp,%rax)
                	addq	$0x4, %rax
+               	nopw	(%rax,%rax)
                	cmpl	$0x40, %eax
                	jb	<addr>
                	movq	0x40(%rsp), %rax
@@ -172,49 +173,49 @@ Disassembly of section .text:
                	movl	$0x1, %edx
                	movq	%rdx, %rcx
                	shlq	$0x3, %rcx
-               	imulq	$0x7, %rcx, %rax
-               	incq	%rax
+               	imull	$0x7, %ecx, %eax
+               	incl	%eax
                	andq	$0xff, %rax
                	shlq	$0x8, %rax
-               	leaq	0x1(%rcx), %rsi
-               	imulq	$0x7, %rsi, %rsi
-               	incq	%rsi
+               	leal	0x1(%rcx), %esi
+               	imull	$0x7, %esi, %esi
+               	incl	%esi
                	andq	$0xff, %rsi
                	orq	%rsi, %rax
                	shlq	$0x8, %rax
-               	leaq	0x2(%rcx), %rsi
-               	imulq	$0x7, %rsi, %rsi
-               	incq	%rsi
+               	leal	0x2(%rcx), %esi
+               	imull	$0x7, %esi, %esi
+               	incl	%esi
                	andq	$0xff, %rsi
                	orq	%rsi, %rax
                	shlq	$0x8, %rax
-               	leaq	0x3(%rcx), %rsi
-               	imulq	$0x7, %rsi, %rsi
-               	incq	%rsi
+               	leal	0x3(%rcx), %esi
+               	imull	$0x7, %esi, %esi
+               	incl	%esi
                	andq	$0xff, %rsi
                	orq	%rsi, %rax
                	shlq	$0x8, %rax
-               	leaq	0x4(%rcx), %rsi
-               	imulq	$0x7, %rsi, %rsi
-               	incq	%rsi
+               	leal	0x4(%rcx), %esi
+               	imull	$0x7, %esi, %esi
+               	incl	%esi
                	andq	$0xff, %rsi
                	orq	%rsi, %rax
                	shlq	$0x8, %rax
-               	leaq	0x5(%rcx), %rsi
-               	imulq	$0x7, %rsi, %rsi
-               	incq	%rsi
+               	leal	0x5(%rcx), %esi
+               	imull	$0x7, %esi, %esi
+               	incl	%esi
                	andq	$0xff, %rsi
                	orq	%rsi, %rax
                	shlq	$0x8, %rax
-               	leaq	0x6(%rcx), %rsi
-               	imulq	$0x7, %rsi, %rsi
-               	incq	%rsi
+               	leal	0x6(%rcx), %esi
+               	imull	$0x7, %esi, %esi
+               	incl	%esi
                	andq	$0xff, %rsi
                	orq	%rsi, %rax
                	shlq	$0x8, %rax
-               	leaq	0x7(%rcx), %rsi
-               	imulq	$0x7, %rsi, %rsi
-               	incq	%rsi
+               	leal	0x7(%rcx), %esi
+               	imull	$0x7, %esi, %esi
+               	incl	%esi
                	andq	$0xff, %rsi
                	orq	%rsi, %rax
                	leaq	0x40(%rsp), %rsi

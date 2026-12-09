@@ -37,21 +37,21 @@ Disassembly of section .text:
                	movl	$0xbb67ae85, %edx       # imm = 0xBB67AE85
                	movl	$0x3c6ef372, %esi       # imm = 0x3C6EF372
                	xorl	%eax, %eax
-               	movq	%rcx, %r8
-               	andq	%rdx, %r8
-               	movq	%rcx, %rdi
-               	notq	%rdi
-               	andq	%rsi, %rdi
-               	xorq	%rdi, %r8
+               	movl	%ecx, %r8d
+               	andl	%edx, %r8d
+               	movl	%ecx, %edi
+               	notl	%edi
+               	andl	%esi, %edi
+               	xorl	%edi, %r8d
                	movl	(%rsp,%rax,4), %esi
-               	addq	%r8, %rsi
+               	addl	%r8d, %esi
                	incq	%rax
                	xchgq	%rdx, %rsi
                	xchgq	%rcx, %rdx
                	cmpl	$0x8, %eax
                	jl	<addr>
-               	xorq	%rdx, %rcx
-               	xorq	%rsi, %rcx
+               	xorl	%edx, %ecx
+               	xorl	%esi, %ecx
                	xorl	%eax, %eax
                	movl	$0x1, %edx
                	cmpl	$0xff6fffef, %ecx       # imm = 0xFF6FFFEF

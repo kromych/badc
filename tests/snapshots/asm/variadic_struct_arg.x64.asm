@@ -71,11 +71,10 @@ Disassembly of section .text:
                	movq	%r10, %rdx
                	movl	(%rdx), %esi
                	movl	0x4(%rdx), %edx
-               	addq	%rsi, %rdx
-               	addq	%rdx, %rcx
-               	incq	%rax
+               	addl	%esi, %edx
+               	addl	%edx, %ecx
+               	incl	%eax
                	movl	-0xd0(%rbp), %edx
-               	nopw	(%rax,%rax)
                	cmpl	%edx, %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax

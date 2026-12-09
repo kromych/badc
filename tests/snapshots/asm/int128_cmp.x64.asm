@@ -74,10 +74,10 @@ Disassembly of section .text:
                	cmpq	%rcx, %rdx
                	setb	%r10b
                	movzbq	%r10b, %r10
-               	andq	%rsi, %r10
+               	andl	%esi, %r10d
                	movq	%r11, 0x8(%rsp)
                	movq	0x18(%rsp), %r11
-               	orq	%r10, %r11
+               	orl	%r10d, %r11d
                	movq	%r11, 0x18(%rsp)
                	movq	0x8(%rsp), %r11
                	cmpl	$0x0, 0x18(%rsp)
@@ -88,8 +88,8 @@ Disassembly of section .text:
                	cmpq	%rdx, %rcx
                	setb	%cl
                	movzbq	%cl, %rcx
-               	andq	%rcx, %rsi
-               	orq	%rsi, %r8
+               	andl	%ecx, %esi
+               	orl	%esi, %r8d
                	testl	%r8d, %r8d
                	jne	<addr>
                	cmpq	%r9, %rax
@@ -101,8 +101,8 @@ Disassembly of section .text:
                	cmpq	%r11, %rdx
                	setb	%r8b
                	movzbq	%r8b, %r8
-               	andq	%r8, %rcx
-               	orq	%rcx, %rsi
+               	andl	%r8d, %ecx
+               	orl	%ecx, %esi
                	testl	%esi, %esi
                	je	<addr>
                	movq	<rip>, %rcx # <addr>
@@ -115,8 +115,8 @@ Disassembly of section .text:
                	testq	%rdx, %rdx
                	seta	%r8b
                	movzbq	%r8b, %r8
-               	andq	%r8, %rcx
-               	orq	%rcx, %rsi
+               	andl	%r8d, %ecx
+               	orl	%ecx, %esi
                	testl	%esi, %esi
                	jne	<addr>
                	movl	$0x5, %eax
@@ -139,14 +139,14 @@ Disassembly of section .text:
                	cmpq	%rcx, %r11
                	setb	%r8b
                	movzbq	%r8b, %r8
-               	andq	%rsi, %r8
-               	orq	%r8, %r10
+               	andl	%esi, %r8d
+               	orl	%r8d, %r10d
                	testl	%r10d, %r10d
                	je	<addr>
                	cmpq	%r11, %rcx
                	setb	%r8b
                	movzbq	%r8b, %r8
-               	andq	%r8, %rsi
+               	andl	%r8d, %esi
                	testl	%esi, %esi
                	jne	<addr>
                	cmpq	%r9, %rdi
@@ -158,8 +158,8 @@ Disassembly of section .text:
                	testq	%r11, %r11
                	seta	%r10b
                	movzbq	%r10b, %r10
-               	andq	%r10, %rsi
-               	orq	%rsi, %r8
+               	andl	%r10d, %esi
+               	orl	%esi, %r8d
                	testl	%r8d, %r8d
                	je	<addr>
                	testq	%rdi, %rdi
@@ -171,8 +171,8 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	seta	%cl
                	movzbq	%cl, %rcx
-               	andq	%rcx, %rsi
-               	orq	%rsi, %r8
+               	andl	%ecx, %esi
+               	orl	%esi, %r8d
                	testl	%r8d, %r8d
                	jne	<addr>
                	movl	$0x7, %eax
@@ -198,13 +198,13 @@ Disassembly of section .text:
                	cmpq	%rsi, %rcx
                	sete	%dil
                	movzbq	%dil, %rdi
-               	orq	%rdi, %r8
+               	orl	%edi, %r8d
                	testl	%r8d, %r8d
                	je	<addr>
                	cmpq	%rsi, %rcx
                	setb	%cl
                	movzbq	%cl, %rcx
-               	orq	%rdi, %rcx
+               	orl	%edi, %ecx
                	testl	%ecx, %ecx
                	jne	<addr>
                	movl	$0xb, %eax
@@ -227,8 +227,8 @@ Disassembly of section .text:
                	cmpq	%rdx, %rsi
                	setb	%dl
                	movzbq	%dl, %rdx
-               	andq	%rdx, %rcx
-               	orq	%rcx, %rax
+               	andl	%edx, %ecx
+               	orl	%ecx, %eax
                	testl	%eax, %eax
                	je	<addr>
                	movq	<rip>, %rax # <addr>

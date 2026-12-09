@@ -112,19 +112,19 @@ Disassembly of section .text:
                	je	<addr>
                	leaq	0x20(%rsp), %rdi
                	callq	<addr>
-               	leaq	0x38(%rbx), %rax
+               	leal	0x38(%rbx), %eax
                	popq	%rbx
                	popq	%r12
                	addq	$0x58, %rsp
                	retq
                	leaq	0x20(%rsp), %rdi
                	callq	<addr>
-               	leaq	0x38(%rbx), %rax
+               	leal	0x38(%rbx), %eax
                	popq	%rbx
                	popq	%r12
                	addq	$0x58, %rsp
                	retq
-               	leaq	0x38(%rbx), %rax
+               	leal	0x38(%rbx), %eax
                	popq	%rbx
                	popq	%r12
                	addq	$0x58, %rsp
@@ -134,7 +134,7 @@ Disassembly of section .text:
                	popq	%r12
                	addq	$0x58, %rsp
                	retq
-               	leaq	0x1(%rbx), %rax
+               	leal	0x1(%rbx), %eax
                	popq	%rbx
                	popq	%r12
                	addq	$0x58, %rsp

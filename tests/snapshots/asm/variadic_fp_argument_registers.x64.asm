@@ -72,7 +72,7 @@ Disassembly of section .text:
                	movq	%r10, %rcx
                	movsd	(%rcx), %xmm1
                	vfmadd132sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %ecx
                	cmpl	%ecx, %eax
                	jl	<addr>
@@ -127,7 +127,7 @@ Disassembly of section .text:
                	movq	%r10, %rcx
                	movsd	(%rcx), %xmm1
                	vfmadd132sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %ecx
                	cmpl	%ecx, %eax
                	jl	<addr>
@@ -202,7 +202,7 @@ Disassembly of section .text:
                	movsd	(%rcx), %xmm2
                	leaq	-0x18(%rbp), %rcx
                	movl	-0xd0(%rbp), %ecx
-               	imulq	$0x186a0, %rcx, %rcx    # imm = 0x186A0
+               	imull	$0x186a0, %ecx, %ecx    # imm = 0x186A0
                	movslq	%ecx, %rcx
                	xorps	%xmm3, %xmm3
                	cvtsi2ss	%rcx, %xmm3
@@ -211,7 +211,7 @@ Disassembly of section .text:
                	cvtss2sd	%xmm0, %xmm0
                	vfmadd231sd	<rip>, %xmm3, %xmm0 # xmm0 = (xmm3 * mem) + xmm0
                	vfmadd231sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm1 * mem) + xmm0
-               	imulq	$0xa, %rax, %rax
+               	imull	$0xa, %eax, %eax
                	movslq	%eax, %rax
                	xorps	%xmm1, %xmm1
                	cvtsi2sd	%rax, %xmm1
@@ -264,17 +264,17 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rax
                	movl	-0xd0(%rbp), %eax
                	movl	-0xc8(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xc0(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xb8(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movslq	%eax, %rax
                	xorps	%xmm2, %xmm2
                	cvtsi2ss	%rax, %xmm2
                	vfmadd132ss	<rip>, %xmm2, %xmm0 # xmm0 = (xmm0 * mem) + xmm2
                	movl	-0xb0(%rbp), %eax
-               	imulq	$0x64, %rax, %rax
+               	imull	$0x64, %eax, %eax
                	movslq	%eax, %rax
                	xorps	%xmm2, %xmm2
                	cvtsi2ss	%rax, %xmm2
@@ -328,25 +328,25 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rax
                	movl	-0xd0(%rbp), %eax
                	movl	-0xc8(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xc0(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xb8(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xb0(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	-0xa8(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0x10(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	0x18(%rbp), %ecx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movslq	%eax, %rax
                	xorps	%xmm2, %xmm2
                	cvtsi2ss	%rax, %xmm2
                	vfmadd132ss	<rip>, %xmm2, %xmm0 # xmm0 = (xmm0 * mem) + xmm2
                	movl	0x20(%rbp), %eax
-               	imulq	$0x64, %rax, %rax
+               	imull	$0x64, %eax, %eax
                	movslq	%eax, %rax
                	xorps	%xmm2, %xmm2
                	cvtsi2ss	%rax, %xmm2

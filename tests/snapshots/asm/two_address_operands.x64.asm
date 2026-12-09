@@ -151,7 +151,7 @@ Disassembly of section .text:
                	andq	$0x3f, %rax
                	shrxq	%rax, %rdi, %rax
                	movl	$0x40, %ecx
-               	subq	%rsi, %rcx
+               	subl	%esi, %ecx
                	andq	$0x3f, %rcx
                	shlxq	%rcx, %rdi, %rcx
                	orq	%rcx, %rax

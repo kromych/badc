@@ -47,10 +47,10 @@ Disassembly of section .text:
                	movzwq	0x24(%rsp), %r10
                	movw	%r10w, 0xc(%rsp)
                	movswq	0x8(%rsp), %rax
-               	imulq	$0x3e8, %rax, %rax      # imm = 0x3E8
+               	imull	$0x3e8, %eax, %eax      # imm = 0x3E8
                	movl	0xa(%rsp), %ecx
-               	imulq	$0xa, %rcx, %rcx
-               	addq	%rcx, %rax
+               	imull	$0xa, %ecx, %ecx
+               	addl	%ecx, %eax
                	movslq	%eax, %rax
                	addq	$0x3, %rax
                	addq	$0x18, %rsp
@@ -63,10 +63,10 @@ Disassembly of section .text:
                	movzwq	0x24(%rsp), %r10
                	movw	%r10w, 0xc(%rsp)
                	movsbq	0x8(%rsp), %rax
-               	imulq	$0x3e8, %rax, %rax      # imm = 0x3E8
+               	imull	$0x3e8, %eax, %eax      # imm = 0x3E8
                	movl	0xa(%rsp), %ecx
-               	imulq	$0xa, %rcx, %rcx
-               	addq	%rcx, %rax
+               	imull	$0xa, %ecx, %ecx
+               	addl	%ecx, %eax
                	movslq	%eax, %rax
                	addq	$0x3, %rax
                	addq	$0x18, %rsp
@@ -388,13 +388,13 @@ Disassembly of section .text:
                	shrq	$0x10, %rsi
                	movq	%rax, %rcx
                	shrq	$0x18, %rcx
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	movb	%al, 0x20(%rsp)
-               	andq	$0xff, %rdx
+               	andl	$0xff, %edx
                	movb	%dl, 0x21(%rsp)
-               	andq	$0xff, %rsi
+               	andl	$0xff, %esi
                	movb	%sil, 0x22(%rsp)
-               	andq	$0xff, %rcx
+               	andl	$0xff, %ecx
                	movb	%cl, 0x23(%rsp)
                	movsbq	%al, %rax
                	cmpl	$0x8, %eax

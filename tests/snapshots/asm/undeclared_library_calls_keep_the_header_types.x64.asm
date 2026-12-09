@@ -44,7 +44,7 @@ Disassembly of section .text:
                	movl	$0x2, %esi
                	cmpl	$0x5, %eax
                	cmovneq	%rsi, %rdx
-               	orq	%rdx, %rcx
+               	orl	%edx, %ecx
                	movq	%rcx, %rax
                	addq	$0x18, %rsp
                	retq

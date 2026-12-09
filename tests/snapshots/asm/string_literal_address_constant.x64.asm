@@ -190,7 +190,7 @@ Disassembly of section .text:
                	jne	<addr>
                	leaq	<rip>, %rcx # <addr>
                	movl	(%rsp), %eax
-               	shlq	%rax
+               	shll	%eax
                	movslq	%eax, %rax
                	movl	(%rcx,%rax,4), %eax
                	cmpl	$0x7a, %eax

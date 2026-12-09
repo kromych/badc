@@ -83,7 +83,7 @@ Disassembly of section .text:
                	jge	<addr>
                	movq	0x8(%rdx,%rdi,8), %r8
                	addq	%r8, %rcx
-               	imulq	$0xa, %rax, %r8
+               	imull	$0xa, %eax, %r8d
                	movslq	%r8d, %r8
                	movq	%r8, (%rdx,%rax,8)
                	incq	%rax
@@ -109,8 +109,8 @@ Disassembly of section .text:
                	cmpl	%esi, %eax
                	jge	<addr>
                	addq	%rdi, %rcx
-               	movq	%rax, %r8
-               	shlq	%r8
+               	movl	%eax, %r8d
+               	shll	%r8d
                	movslq	%r8d, %r8
                	movq	%rax, (%rdx,%r8,8)
                	incq	%rax
@@ -140,10 +140,10 @@ Disassembly of section .text:
                	jge	<addr>
                	movq	0x8(%rdi), %r8
                	addq	%r8, %rcx
-               	leaq	0x64(%rax), %r8
+               	leal	0x64(%rax), %r8d
                	movslq	%r8d, %r8
                	movq	%r8, (%rsi)
-               	incq	%rax
+               	incl	%eax
                	cmpl	%edx, %eax
                	jl	<addr>
                	movq	%rcx, %rax
@@ -341,6 +341,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	addq	$0x38, %rsp
                	retq
-               	incq	%rax
+               	incl	%eax
                	addq	$0x38, %rsp
                	retq

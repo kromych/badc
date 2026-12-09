@@ -58,7 +58,7 @@ Disassembly of section .text:
                	retq
 
 <overwrite>:
-               	leaq	0x2(%rsi), %rax
+               	leal	0x2(%rsi), %eax
                	movl	%eax, (%rdi)
                	retq
 

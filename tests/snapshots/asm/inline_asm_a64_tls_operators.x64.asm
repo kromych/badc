@@ -33,5 +33,5 @@ Disassembly of section .text:
                	addq	$-0x10, %rcx
                	movq	$0x2, 0x8(%rcx)
                	movl	(%rax), %eax
-               	addq	$0x2, %rax
+               	addl	$0x2, %eax
                	retq

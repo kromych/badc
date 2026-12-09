@@ -29,7 +29,7 @@ Disassembly of section .text:
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x1, %eax
                	jne	<addr>
-               	incq	%rax
+               	incl	%eax
                	cmpl	$0x2, %eax
                	je	<addr>
                	movl	$0x2, %eax
@@ -40,13 +40,13 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	shlq	%rax
+               	shll	%eax
                	cmpl	$0xa, %eax
                	je	<addr>
                	movl	$0x4, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	cmpl	$0xb, %eax
                	je	<addr>
                	movl	$0x5, %eax

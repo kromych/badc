@@ -242,12 +242,12 @@ Disassembly of section .text:
                	shrq	$0x3, %rdx
                	xorq	$0x1f, %rdx
                	subq	%rdx, %rdi
-               	incq	%rcx
-               	nopw	(%rax,%rax)
+               	incl	%ecx
+               	nopl	(%rax)
                	subl	$0x1, %esi
                	jne	<addr>
-               	xorq	$0x2c, %rdi
-               	xorq	%rdi, %rax
+               	xorl	$0x2c, %edi
+               	xorl	%edi, %eax
                	xorl	%ecx, %ecx
                	movl	$0x28, %esi
                	movq	%rcx, %rdx
@@ -308,18 +308,18 @@ Disassembly of section .text:
                	shrq	$0x3, %rdi
                	xorq	$0x1f, %rdi
                	subq	%rdi, %rdx
-               	incq	%rcx
+               	incl	%ecx
                	subl	$0x1, %esi
                	jne	<addr>
-               	movq	%rdx, %rcx
-               	xorq	$0x2c, %rcx
-               	xorq	%rax, %rcx
+               	movl	%edx, %ecx
+               	xorl	$0x2c, %ecx
+               	xorl	%eax, %ecx
                	cmpq	$0x0, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x48, %rsp
                	retq
-               	movq	%rcx, %rax
-               	andq	$0xff, %rax
+               	movl	%ecx, %eax
+               	andl	$0xff, %eax
                	addq	$0x48, %rsp
                	retq

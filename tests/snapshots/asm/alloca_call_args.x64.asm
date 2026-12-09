@@ -71,7 +71,7 @@ Disassembly of section .text:
                	movl	$0x8, %eax
                	movb	%al, (%rdx)
                	movsbq	(%rcx), %rcx
-               	leaq	0x8(%rcx), %r10
+               	leal	0x8(%rcx), %r10d
                	movq	%r10, -0x18(%rbp)
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, -0x20(%rbp)

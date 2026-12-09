@@ -69,19 +69,19 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	retq
                	movl	<rip>, %ecx # <addr>
-               	andq	$-0x20, %rcx
-               	orq	$0x9, %rcx
+               	andl	$-0x20, %ecx
+               	orl	$0x9, %ecx
                	movl	%ecx, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
-               	andq	$0x1f, %rcx
-               	leaq	0x1(%rcx), %rdx
-               	andq	$0x1f, %rdx
+               	andl	$0x1f, %ecx
+               	leal	0x1(%rcx), %edx
+               	andl	$0x1f, %edx
                	movl	<rip>, %ecx # <addr>
-               	andq	$-0x20, %rcx
-               	orq	%rdx, %rcx
+               	andl	$-0x20, %ecx
+               	orl	%edx, %ecx
                	movl	%ecx, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
-               	andq	$0x1f, %rcx
+               	andl	$0x1f, %ecx
                	cmpl	$0xa, %ecx
                	je	<addr>
                	retq

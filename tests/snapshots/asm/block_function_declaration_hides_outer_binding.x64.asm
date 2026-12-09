@@ -60,30 +60,30 @@ Disassembly of section .text:
 
 <outer_block_pointer>:
                	movl	<rip>, %eax # <addr>
-               	subq	$0x4, %rax
+               	subl	$0x4, %eax
                	movslq	%eax, %rax
                	leaq	<rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	retq
 
 <add100>:
-               	leaq	0x64(%rdi), %rax
+               	leal	0x64(%rdi), %eax
                	retq
 
 <twice>:
-               	shlq	%rdi
+               	shll	%edi
                	movq	%rdi, %rax
                	retq
 
 <later>:
-               	imulq	$0xa, %rdi, %rax
+               	imull	$0xa, %edi, %eax
                	retq
 
 <unproto>:
-               	imulq	$0x64, %rdi, %rax
+               	imull	$0x64, %edi, %eax
                	vmulsd	<rip>, %xmm0, %xmm0
                	cvttsd2si	%xmm0, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	retq
 
 <big>:
@@ -149,9 +149,8 @@ Disassembly of section .text:
                	addq	$0x8, 0x8(%r11)
                	movq	%r10, %rcx
                	vaddsd	(%rcx), %xmm0, %xmm0
-               	incq	%rax
+               	incl	%eax
                	movl	-0xd0(%rbp), %ecx
-               	nopl	(%rax,%rax)
                	cmpl	%ecx, %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
@@ -164,7 +163,7 @@ Disassembly of section .text:
                	cmpl	$0x5, %eax
                	setne	%bl
                	movzbq	%bl, %rbx
-               	shlq	$0x6, %rbx
+               	shll	$0x6, %ebx
                	callq	<addr>
                	ucomisd	<rip>, %xmm0
                	setne	%al
@@ -172,14 +171,14 @@ Disassembly of section .text:
                	setp	%r10b
                	movzbq	%r10b, %r10
                	orq	%r10, %rax
-               	shlq	$0x8, %rax
-               	orq	%rax, %rbx
+               	shll	$0x8, %eax
+               	orl	%eax, %ebx
                	callq	<addr>
                	cmpq	$0x138b, %rax           # imm = 0x138B
                	setne	%al
                	movzbq	%al, %rax
-               	shlq	$0x9, %rax
-               	orq	%rax, %rbx
+               	shll	$0x9, %eax
+               	orl	%eax, %ebx
                	callq	<addr>
                	ucomisd	<rip>, %xmm0
                	setne	%al
@@ -187,16 +186,16 @@ Disassembly of section .text:
                	setp	%r10b
                	movzbq	%r10b, %r10
                	orq	%r10, %rax
-               	shlq	$0xa, %rax
-               	orq	%rax, %rbx
+               	shll	$0xa, %eax
+               	orl	%eax, %ebx
                	callq	<addr>
                	leaq	<rip>, %rcx # <addr>
                	incq	%rcx
                	cmpq	%rcx, %rax
                	setne	%al
                	movzbq	%al, %rax
-               	shlq	$0xb, %rax
-               	orq	%rbx, %rax
+               	shll	$0xb, %eax
+               	orl	%ebx, %eax
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax

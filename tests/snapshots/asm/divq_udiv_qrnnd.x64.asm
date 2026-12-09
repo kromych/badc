@@ -120,7 +120,7 @@ Disassembly of section .text:
                	movl	$0x12c, %eax            # imm = 0x12C
                	movl	$0x7, %ecx
                	divb	%cl
-               	andq	$0xffff, %rax           # imm = 0xFFFF
+               	andl	$0xffff, %eax           # imm = 0xFFFF
                	cmpl	$0x62a, %eax            # imm = 0x62A
                	je	<addr>
                	movl	$0x8, %eax

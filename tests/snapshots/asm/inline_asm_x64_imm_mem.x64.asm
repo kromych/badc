@@ -133,7 +133,7 @@ Disassembly of section .text:
                	leaq	0x8(%rsp), %rcx
                	testb	$0x1, (%rcx)
                	sete	%al
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0xc, %eax
@@ -142,7 +142,7 @@ Disassembly of section .text:
                	leaq	0x8(%rsp), %rcx
                	cmpb	$0x2a, (%rcx)
                	sete	%al
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0xd, %eax

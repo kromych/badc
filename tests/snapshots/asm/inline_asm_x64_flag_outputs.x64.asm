@@ -42,7 +42,7 @@ Disassembly of section .text:
                	addq	%rdx, %rax
                	setb	%cl
                	movzbq	%cl, %rcx
-               	addq	$0xc, %rcx
+               	addl	$0xc, %ecx
                	testq	%rax, %rax
                	jne	<addr>
                	cmpl	$0xd, %ecx

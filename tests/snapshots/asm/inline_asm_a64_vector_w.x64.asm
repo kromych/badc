@@ -55,7 +55,7 @@ Disassembly of section .text:
                	movzbq	0x20(%rsp,%rax), %rsi
                	movzbq	(%rsp,%rax), %rcx
                	movzbq	0x10(%rsp,%rax), %rdi
-               	xorq	%rdi, %rcx
+               	xorl	%edi, %ecx
                	cmpl	%ecx, %esi
                	jne	<addr>
                	incq	%rax

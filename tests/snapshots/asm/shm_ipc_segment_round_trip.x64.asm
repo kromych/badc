@@ -95,7 +95,7 @@ Disassembly of section .text:
                	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
-               	incq	%rcx
+               	incl	%ecx
                	movq	0x78(%rsp), %rax
                	cmpq	$0x1, %rax
                	jne	<addr>
@@ -106,7 +106,7 @@ Disassembly of section .text:
                	cmpq	$0x1, %rax
                	jne	<addr>
                	movl	0x34(%rsp), %eax
-               	andq	$0x1ff, %rax            # imm = 0x1FF
+               	andl	$0x1ff, %eax            # imm = 0x1FF
                	cmpl	$0x180, %eax            # imm = 0x180
                	je	<addr>
                	movl	$0x6, %eax
@@ -145,9 +145,9 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	sarq	$0x3f, %rcx
                	shrq	$0x34, %rcx
-               	addq	%rcx, %rax
-               	andq	$0xfff, %rax            # imm = 0xFFF
-               	subq	%rcx, %rax
+               	addl	%ecx, %eax
+               	andl	$0xfff, %eax            # imm = 0xFFF
+               	subl	%ecx, %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x9, %eax

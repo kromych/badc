@@ -35,7 +35,7 @@ Disassembly of section .text:
 
 <rmw_direct>:
                	movl	%gs:<rip>, %eax
-               	addq	%rdi, %rax
+               	addl	%edi, %eax
                	movl	%eax, %gs:<rip>
                	retq
 
@@ -78,11 +78,11 @@ Disassembly of section .text:
 <bf_rmw>:
                	leaq	0x1c(%rdi), %rcx
                	movl	%gs:(%rcx), %eax
-               	movq	%rax, %rdx
-               	andq	$0x7, %rdx
-               	orq	$0x5, %rdx
-               	andq	$-0x8, %rax
-               	orq	%rdx, %rax
+               	movl	%eax, %edx
+               	andl	$0x7, %edx
+               	orl	$0x5, %edx
+               	andl	$-0x8, %eax
+               	orl	%edx, %eax
                	movl	%eax, %gs:(%rcx)
                	retq
 
@@ -119,11 +119,11 @@ Disassembly of section .text:
                	movl	$0x9, %gs:(%rdx)
                	movl	$0x1c, %esi
                	movl	%gs:(%rsi), %eax
-               	movq	%rax, %rdi
-               	andq	$0x7, %rdi
-               	orq	$0x5, %rdi
-               	andq	$-0x8, %rax
-               	orq	%rdi, %rax
+               	movl	%eax, %edi
+               	andl	$0x7, %edi
+               	orl	$0x5, %edi
+               	andl	$-0x8, %eax
+               	orl	%edi, %eax
                	movl	%eax, %gs:(%rsi)
                	movl	%gs:(%rdx), %edx
                	movq	%gs:(%rcx), %r8
@@ -155,7 +155,7 @@ Disassembly of section .text:
                	movl	$0x8, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	andq	$0x7, %rax
+               	andl	$0x7, %eax
                	cmpl	$0x5, %eax
                	jne	<addr>
                	movl	<rip>, %eax # <addr>

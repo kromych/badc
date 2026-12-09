@@ -114,7 +114,7 @@ Disassembly of section .text:
                	movl	%eax, <rip> # <addr>
                	testq	%rax, %rax
                	je	<addr>
-               	incq	%rax
+               	incl	%eax
                	cmpl	$0x2, %eax
                	je	<addr>
                	movl	$0x3, %eax
@@ -126,7 +126,7 @@ Disassembly of section .text:
                	movzbq	%al, %rax
                	movq	<rip>, %rcx # <addr>
                	movq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	testq	%rax, %rax
                	je	<addr>
                	cmpl	$0xe, %ecx

@@ -57,7 +57,7 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movq	(%rax), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movq	0x8(%rax), %rax
                	testq	%rax, %rax
                	jne	<addr>

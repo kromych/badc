@@ -159,11 +159,11 @@ Disassembly of section .text:
                	vpaddd	<rip>, %xmm1, %xmm0 # <addr>
                	movl	0x20(%rsp), %eax
                	movl	0x2c(%rsp), %ecx
-               	addq	%rcx, %rax
-               	subq	$0x2a, %rax
+               	addl	%ecx, %eax
+               	subl	$0x2a, %eax
                	vpextrd	$0x3, %xmm0, %ecx
                	movslq	%ecx, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x2a, %eax
                	je	<addr>
                	movl	$0xa, %eax
@@ -304,8 +304,8 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	vmovd	%xmm0, %ecx
                	movslq	%ecx, %rcx
-               	addq	%rcx, %rax
-               	decq	%rax
+               	addl	%ecx, %eax
+               	decl	%eax
                	cmpl	$0x2a, %eax
                	je	<addr>
                	movl	$0xf, %eax

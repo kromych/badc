@@ -33,10 +33,10 @@ Disassembly of section .text:
                	movq	%rdx, %r12
                	movq	%rbx, %rdi
                	callq	*%rsi
-               	leaq	(%rbx,%rax), %r13
+               	leal	(%rbx,%rax), %r13d
                	movq	%rbx, %rdi
                	callq	*%r12
-               	addq	%r13, %rax
+               	addl	%r13d, %eax
                	popq	%rbx
                	popq	%r12
                	popq	%r13
@@ -51,12 +51,12 @@ Disassembly of section .text:
                	retq
 
 <inc>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <neg>:
-               	movq	%rdi, %rax
-               	negq	%rax
+               	movl	%edi, %eax
+               	negl	%eax
                	retq
 
 <main>:

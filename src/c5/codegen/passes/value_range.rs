@@ -75,6 +75,10 @@ impl Range {
         }
     }
 
+    pub(crate) fn from_bounds(lo: i128, hi: i128) -> Self {
+        Range { lo, hi }
+    }
+
     pub(crate) fn meet(self, other: Range) -> Range {
         Range {
             lo: self.lo.max(other.lo),
@@ -142,7 +146,7 @@ impl Range {
         self.non_negative() && (k as i128) & low_mask_above(self.hi) == low_mask_above(self.hi)
     }
 
-    fn contains(self, other: Range) -> bool {
+    pub(crate) fn contains(self, other: Range) -> bool {
         self.lo <= other.lo && other.hi <= self.hi
     }
 
@@ -451,7 +455,7 @@ fn is_pure_int(op: BinOp) -> bool {
 
 /// Integer comparison operators, with whether they read their operands
 /// as unsigned.
-fn comparison(op: BinOp) -> Option<bool> {
+pub(crate) fn comparison(op: BinOp) -> Option<bool> {
     Some(match op {
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => false,
         BinOp::Ult | BinOp::Ugt | BinOp::Ule | BinOp::Uge => true,
@@ -592,7 +596,7 @@ impl Facts {
 
 /// Answer a comparison from its operand ranges, or `None` when the
 /// ranges overlap enough to leave it open.
-fn decide(op: BinOp, a: Range, b: Range) -> Option<bool> {
+pub(crate) fn decide(op: BinOp, a: Range, b: Range) -> Option<bool> {
     let unsigned = comparison(op)?;
     if unsigned && !(a.non_negative() && b.non_negative()) {
         return None;
@@ -762,7 +766,7 @@ fn bitwise(a: Range, b: Range, or: bool) -> Range {
 
 /// Bounds a shift by a constant. A shift count outside `0 ..= 63` is not
 /// defined by C99 6.5.7p3, so it carries no bounds.
-fn shift(a: Range, by: i64, op: BinOp) -> Range {
+pub(crate) fn shift(a: Range, by: i64, op: BinOp) -> Range {
     if !(0..64).contains(&by) {
         return UNIVERSE;
     }
@@ -896,6 +900,22 @@ fn divmod(op: BinOp, a: Range, d: Range) -> Range {
         BinOp::Mod => remainder(a, d, false),
         _ => remainder(a, d, true),
     }
+}
+
+/// Bounds of the register-operand integer operation `op` over `a` and `b`,
+/// including constant-count shifts.
+pub(crate) fn range_binop(op: BinOp, a: Range, b: Range) -> Range {
+    match op {
+        BinOp::Shl | BinOp::Shr | BinOp::Shru if b.lo == b.hi => {
+            i64::try_from(b.lo).map_or(UNIVERSE, |by| shift(a, by, op))
+        }
+        _ => binop(op, a, b),
+    }
+}
+
+/// Bounds of two's-complement negation over `a`.
+pub(crate) fn range_neg(a: Range) -> Range {
+    arith(Range::exact(0), a, true)
 }
 
 /// Bounds of the register-operand integer operation `op` over `a` and `b`.

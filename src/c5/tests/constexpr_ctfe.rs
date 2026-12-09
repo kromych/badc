@@ -415,6 +415,36 @@ fn ipsccp_parameter_range_lattice_settles_guard() {
     );
 }
 
+/// A byte load carries [0, 255] and the add [2, 257] into the return of
+/// `len`, which bounds the parameter of `check`: both guards settle.
+#[test]
+fn ipsccp_return_range_of_a_loaded_byte_settles_the_callee_guards() {
+    let src = "\
+        extern void unreachable_canary(void);\n\
+        int sink;\n\
+        __attribute__((noinline)) static int len(const unsigned char *c) { return 2 + c[1]; }\n\
+        __attribute__((noinline)) static void check(int n) {\n\
+            if (n < 2 || n > 257) unreachable_canary();\n\
+            sink = n;\n\
+        }\n\
+        int main(int argc, char **argv) {\n\
+            (void)argc;\n\
+            check(len((const unsigned char *)argv[0]));\n\
+            return 0;\n\
+        }\n";
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
+    let check_fn = funcs.iter().find(|f| f.name == "check").expect("check");
+    let mut b = 0;
+    for _ in 0..check_fn.blocks.len() {
+        match check_fn.blocks[b].terminator {
+            crate::c5::ir::Terminator::Jmp(t) => b = t as usize,
+            crate::c5::ir::Terminator::Return(_) => return,
+            t => panic!("block {b} of `check` ends in {t:?}"),
+        }
+    }
+    panic!("`check` does not reach its return");
+}
+
 #[test]
 fn ipsccp_addr_const_data_and_string_ctfe() {
     // `const` table load inside IPSCCP + `const char *` argument to a `noinline`

@@ -57,8 +57,7 @@ Disassembly of section .text:
                	ldr	x7, [x0, #0x10]
                	cbnz	w1, <addr>
                	mov	x0, #-0x1               // =-1
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	mov	x0, #0x6                // =6
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10

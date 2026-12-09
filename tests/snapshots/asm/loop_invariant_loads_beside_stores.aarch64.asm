@@ -59,8 +59,7 @@ Disassembly of section .text:
 
 <next_row>:
                	sxtw	x2, w0
-               	cmp	w2, #0x0
-               	b.lt	<addr>
+               	tbnz	w2, #0x1f, <addr>
                	cmp	w2, #0xe
                	b.le	<addr>
                	mov	x0, #-0x1               // =-1
@@ -86,8 +85,7 @@ Disassembly of section .text:
 
 <odd_even>:
                	sxtw	x2, w0
-               	cmp	w2, #0x0
-               	b.lt	<addr>
+               	tbnz	w2, #0x1f, <addr>
                	cmp	w2, #0x7
                	b.le	<addr>
                	mov	x0, #-0x1               // =-1
@@ -112,8 +110,7 @@ Disassembly of section .text:
 
 <wrapped>:
                	sxtw	x3, w0
-               	cmp	w3, #0x0
-               	b.lt	<addr>
+               	tbnz	w3, #0x1f, <addr>
                	cmp	w3, #0x7
                	b.le	<addr>
                	mov	x0, #-0x1               // =-1

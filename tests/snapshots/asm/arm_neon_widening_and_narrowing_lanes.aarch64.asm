@@ -250,8 +250,7 @@ Disassembly of section .text:
                	mov	x0, x2
                	add	x1, sp, #0x168
                	ldrsh	x1, [x1, x0, lsl #1]
-               	cmp	w1, #0x0
-               	b.ge	<addr>
+               	tbz	w1, #0x1f, <addr>
                	mov	x1, x2
                	ldrb	w4, [x3, x0]
                	cmp	w4, w1
@@ -700,8 +699,7 @@ Disassembly of section .text:
                	mov	x0, x2
                	add	x1, sp, #0x170
                	ldrsw	x1, [x1, x0, lsl #2]
-               	cmp	w1, #0x0
-               	b.ge	<addr>
+               	tbz	w1, #0x1f, <addr>
                	mov	x1, x2
                	ldrh	w4, [x3, x0, lsl #1]
                	cmp	w4, w1
@@ -1143,8 +1141,7 @@ Disassembly of section .text:
                	mov	x0, x2
                	add	x1, sp, #0x168
                	ldr	x1, [x1, x0, lsl #3]
-               	cmp	x1, #0x0
-               	b.ge	<addr>
+               	tbz	x1, #0x3f, <addr>
                	mov	x1, x2
                	ldr	w4, [x3, x0, lsl #2]
                	cmp	w4, w1

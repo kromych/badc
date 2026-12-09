@@ -78,8 +78,7 @@ Disassembly of section .text:
                	ldr	x0, [x3, #0x28]
                	cbz	x0, <addr>
                	lsl	x0, x0, #55
-               	cmp	x0, #0x0
-               	b.lt	<addr>
+               	tbnz	x0, #0x3f, <addr>
                	cbz	w1, <addr>
                	mov	x0, x1
                	add	sp, sp, #0x10

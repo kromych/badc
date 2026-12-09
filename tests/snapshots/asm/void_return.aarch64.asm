@@ -26,8 +26,7 @@ Disassembly of section .text:
 
 <clamp>:
                	ldrsw	x1, [x0]
-               	cmp	w1, #0x0
-               	b.ge	<addr>
+               	tbz	w1, #0x1f, <addr>
                	str	wzr, [x0]
                	ret
                	add	x1, x1, #0x1

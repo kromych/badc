@@ -20,8 +20,7 @@ Disassembly of section .text:
                	mov	x0, #0x7                // =7
                	str	w0, [sp, #0x8]
                	ldrsw	x0, [sp, #0x8]
-               	cmp	w0, #0x0
-               	b.lt	<addr>
+               	tbnz	w0, #0x1f, <addr>
                	cmp	w0, #0x7
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
@@ -31,8 +30,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	str	w0, [sp, #0x8]
                	ldrsw	x1, [sp, #0x8]
-               	cmp	w1, #0x0
-               	b.lt	<addr>
+               	tbnz	w1, #0x1f, <addr>
                	cbz	w1, <addr>
                	mov	x0, #0x2                // =2
                	add	sp, sp, #0x10

@@ -208,8 +208,7 @@ Disassembly of section .text:
                	cset	x1, ne
                	neg	x1, x1
                	and	x2, x1, x24
-               	mvn	x1, x1
-               	orr	x1, x2, x1
+               	orn	x1, x2, x1
                	cmp	w0, w1
                	b.eq	<addr>
                	mov	x20, #0x1               // =1
@@ -243,8 +242,7 @@ Disassembly of section .text:
                	cset	x0, ne
                	neg	x0, x0
                	and	x1, x0, x1
-               	mvn	x0, x0
-               	and	x0, x0, x23
+               	bic	x0, x23, x0
                	orr	x25, x1, x0
                	cbnz	w20, <addr>
                	mov	x0, x22
@@ -284,8 +282,7 @@ Disassembly of section .text:
                	cset	x1, ne
                	neg	x1, x1
                	and	x2, x1, x2
-               	mvn	x1, x1
-               	and	x1, x1, x3
+               	bic	x1, x3, x1
                	orr	x1, x2, x1
                	cmp	w0, w1
                	b.eq	<addr>

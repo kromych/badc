@@ -1418,28 +1418,30 @@ impl FunctionEmitter<'_, '_> {
                 } => (taken, other, negate),
             };
         let owner_block = &func.blocks[owner];
-        if let Some(bcc) = flag_step_cond(&self.flag_steps, owner_block, cond, negate)
-            .or_else(|| fused_branch_cond(func, alloc, cond, negate))
-        {
+        if let Some(bcc) = flag_step_cond(&self.flag_steps, owner_block, cond, negate) {
+            self.emit_cond(block_idx, target, LocalBranchKind::Bcc(bcc));
+            return self.branch_unless_next(block_idx, fall_through);
+        }
+        if let Some((value, bit, invert)) = fused_bit_test(alloc, cond) {
+            let place = place_of(alloc, value);
+            let Some(rt) = materialize_int(self.cx.code, place, scratch.primary, frame) else {
+                return self.rollback(bail("Bz/Bnz: tested value Place not int", value, place));
+            };
+            let kind = if negate ^ invert {
+                LocalBranchKind::Tbz(rt, bit)
+            } else {
+                LocalBranchKind::Tbnz(rt, bit)
+            };
+            self.emit_cond(block_idx, target, kind);
+            return self.branch_unless_next(block_idx, fall_through);
+        }
+        if let Some(bcc) = fused_branch_cond(func, alloc, cond, negate) {
             self.emit_cond(block_idx, target, LocalBranchKind::Bcc(bcc));
             return self.branch_unless_next(block_idx, fall_through);
         }
         if let Some((first, second)) = fused_branch_cond_pair(func, alloc, cond, negate) {
             self.emit_cond(block_idx, target, LocalBranchKind::Bcc(first));
             self.emit_cond(block_idx, target, LocalBranchKind::Bcc(second));
-            return self.branch_unless_next(block_idx, fall_through);
-        }
-        if let Some((value, bit)) = fused_bit_test(func, alloc, cond) {
-            let place = place_of(alloc, value);
-            let Some(rt) = materialize_int(self.cx.code, place, scratch.primary, frame) else {
-                return self.rollback(bail("Bz/Bnz: tested value Place not int", value, place));
-            };
-            let kind = if negate {
-                LocalBranchKind::Tbz(rt, bit)
-            } else {
-                LocalBranchKind::Tbnz(rt, bit)
-            };
-            self.emit_cond(block_idx, target, kind);
             return self.branch_unless_next(block_idx, fall_through);
         }
         let cond_place = place_of(alloc, cond);
@@ -2399,29 +2401,12 @@ fn fused_branch_cond_pair(
     }
 }
 
-/// The value and bit a branch-fused one-bit mask tests (`tbz` / `tbnz`).
+/// The value, bit, and polarity a branch-fused bit test checks (`tbz` / `tbnz`).
 fn fused_bit_test(
-    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     cond: super::super::ir::ValueId,
-) -> Option<(super::super::ir::ValueId, u8)> {
-    if !alloc
-        .selection
-        .branch_fused
-        .get(cond as usize)
-        .copied()
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    match func.insts.get(cond as usize)? {
-        Inst::BinopI {
-            op: BinOp::And,
-            lhs,
-            rhs_imm,
-        } => Some((*lhs, (*rhs_imm as u64).trailing_zeros() as u8)),
-        _ => None,
-    }
+) -> Option<(super::super::ir::ValueId, u8, bool)> {
+    alloc.selection.a64_bit_test.get(&cond).copied()
 }
 
 /// Push `steps` to `uw`.

@@ -13394,3 +13394,66 @@ void zero_pair(struct Pair *p) {
         "zero_pair should combine zero stores into stp xzr, xzr: {zp:08x?}"
     );
 }
+
+#[test]
+fn a64_bit_tests_branch_across_a_block_and_a_complement_folds_into_bic_orn_eon() {
+    const SRC: &str = "
+int tbz_across_store(long x, long y, long *out) {
+    int c = (x & 0x10) != 0;
+    *out = y + 1;
+    if (c) return 7;
+    return 3;
+}
+int sign_test64(long x) {
+    if (x < 0) return 1;
+    return 0;
+}
+int sign_test32(int x) {
+    if (x < 0) return 1;
+    return 0;
+}
+int bitfield_branch(unsigned long x) {
+    if ((x >> 5) & 1) return 11;
+    return 22;
+}
+int mask_eq_branch(unsigned long x) {
+    if ((x & 8) == 8) return 13;
+    return 29;
+}
+unsigned long do_bic(unsigned long a, unsigned long b) { return a & ~b; }
+unsigned long do_orn(unsigned long a, unsigned long b) { return a | ~b; }
+unsigned long do_eon(unsigned long a, unsigned long b) { return a ^ ~b; }
+";
+    let is_tbz_tbnz = |w: u32| (w & 0x7E00_0000) == 0x3600_0000;
+
+    for name in [
+        "tbz_across_store",
+        "sign_test64",
+        "sign_test32",
+        "bitfield_branch",
+        "mask_eq_branch",
+    ] {
+        let ws = a64(SRC, name);
+        assert!(
+            ws.iter().any(|&w| is_tbz_tbnz(w)),
+            "a64 {name} should emit tbz/tbnz: {ws:08x?}"
+        );
+    }
+
+    let bic = a64(SRC, "do_bic");
+    assert!(
+        bic.iter().any(|&w| (w & 0xFFE0_FC00) == 0x8A20_0000),
+        "do_bic should emit bic: {bic:08x?}"
+    );
+    let orn = a64(SRC, "do_orn");
+    assert!(
+        orn.iter()
+            .any(|&w| (w & 0xFFE0_FC00) == 0xAA20_0000 && ((w >> 5) & 31) != 31),
+        "do_orn should emit orn (not mvn): {orn:08x?}"
+    );
+    let eon = a64(SRC, "do_eon");
+    assert!(
+        eon.iter().any(|&w| (w & 0xFFE0_FC00) == 0xCA20_0000),
+        "do_eon should emit eon: {eon:08x?}"
+    );
+}

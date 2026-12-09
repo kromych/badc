@@ -75,14 +75,12 @@ Disassembly of section .text:
 <wrap_down>:
                	mov	x2, #0x0                // =0
                	mov	x3, x2
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	sxtw	x4, w0
                	add	x3, x3, x4
                	add	x2, x2, #0x1
                	sub	x0, x0, #0x1
-               	cmp	w0, #0x0
-               	b.lt	<addr>
+               	tbnz	w0, #0x1f, <addr>
                	str	w2, [x1]
                	mov	x0, x3
                	ret

@@ -82,12 +82,11 @@ Disassembly of section .text:
                	sub	x3, x14, x9
                	lsr	x11, x6, #6
                	neg	x11, x11
-               	mvn	x4, x11
                	lsr	x5, x1, x9
                	lsl	x1, x1, x3
                	lsr	x9, x10, x9
                	orr	x1, x9, x1, lsl #1
-               	and	x1, x1, x4
+               	bic	x1, x1, x11
                	and	x9, x5, x11
                	orr	x1, x1, x9
                	orr	x1, x1, x15
@@ -155,12 +154,11 @@ Disassembly of section .text:
                	sub	x11, x14, x6
                	lsr	x10, x2, #6
                	neg	x10, x10
-               	mvn	x12, x10
                	lsr	x13, x1, x6
                	lsl	x1, x1, x11
                	lsr	x6, x9, x6
                	orr	x1, x6, x1, lsl #1
-               	and	x1, x1, x12
+               	bic	x1, x1, x10
                	and	x6, x13, x10
                	orr	x1, x1, x6
                	orr	x1, x1, x3
@@ -244,12 +242,11 @@ Disassembly of section .text:
                	sub	x12, x10, x3
                	lsr	x7, x1, #6
                	neg	x7, x7
-               	mvn	x13, x7
                	lsr	x14, x2, x3
                	lsl	x2, x2, x12
                	lsr	x3, x6, x3
                	orr	x2, x3, x2, lsl #1
-               	and	x2, x2, x13
+               	bic	x2, x2, x7
                	and	x3, x14, x7
                	orr	x2, x2, x3
                	orr	x2, x2, x11
@@ -329,12 +326,11 @@ Disassembly of section .text:
                	sub	x8, x10, x3
                	lsr	x6, x1, #6
                	neg	x6, x6
-               	mvn	x9, x6
                	lsr	x10, x2, x3
                	lsl	x2, x2, x8
                	lsr	x3, x4, x3
                	orr	x2, x3, x2, lsl #1
-               	and	x2, x2, x9
+               	bic	x2, x2, x6
                	and	x3, x10, x6
                	orr	x2, x2, x3
                	orr	x2, x2, x7
@@ -960,21 +956,17 @@ Disassembly of section .text:
                	and	x3, x3, x8
                	and	x6, x12, x7
                	orr	x3, x3, x6
-               	mvn	x6, x2
-               	and	x6, x11, x6
+               	bic	x6, x11, x2
                	and	x2, x3, x2
                	orr	x2, x6, x2
                	asr	x3, x5, #63
-               	mvn	x3, x3
-               	and	x3, x2, x3
+               	bic	x3, x2, x3
                	cmp	w5, #0x80
                	cset	x2, ge
                	neg	x2, x2
-               	mvn	x5, x2
-               	and	x3, x3, x5
+               	bic	x3, x3, x2
                	orr	x2, x3, x2
-               	mvn	x3, x9
-               	and	x2, x2, x3
+               	bic	x2, x2, x9
                	cmp	x2, #0x2
                	b.ne	<addr>
                	ldr	s0, [x1, #0x38]
@@ -1005,21 +997,17 @@ Disassembly of section .text:
                	orr	x6, x6, x7
                	lsr	x3, x0, x3
                	and	x3, x3, x8
-               	mvn	x7, x2
-               	and	x6, x6, x7
+               	bic	x6, x6, x2
                	and	x2, x3, x2
                	orr	x2, x6, x2
                	asr	x3, x5, #63
-               	mvn	x3, x3
-               	and	x3, x2, x3
+               	bic	x3, x2, x3
                	cmp	w5, #0x80
                	cset	x2, ge
                	neg	x2, x2
-               	mvn	x5, x2
-               	and	x3, x3, x5
+               	bic	x3, x3, x2
                	orr	x2, x3, x2
-               	mvn	x3, x9
-               	and	x2, x2, x3
+               	bic	x2, x2, x9
                	cbz	x2, <addr>
                	mov	x0, #0x53               // =83
                	ldp	x29, x30, [sp], #0x10
@@ -1054,22 +1042,18 @@ Disassembly of section .text:
                	and	x3, x3, x8
                	and	x4, x11, x4
                	orr	x3, x3, x4
-               	mvn	x4, x2
-               	and	x4, x10, x4
+               	bic	x4, x10, x2
                	and	x2, x3, x2
                	orr	x2, x4, x2
                	asr	x3, x6, #63
-               	mvn	x3, x3
-               	and	x3, x2, x3
+               	bic	x3, x2, x3
                	cmp	w6, #0x80
                	cset	x2, ge
                	neg	x2, x2
                	eor	x3, x3, x5
                	sub	x3, x3, x5
-               	mvn	x4, x5
-               	mvn	x5, x2
-               	and	x3, x3, x5
-               	and	x2, x4, x2
+               	bic	x3, x3, x2
+               	bic	x2, x2, x5
                	orr	x2, x3, x2
                	cmn	x2, #0x3
                	b.ne	<addr>
@@ -1130,8 +1114,7 @@ Disassembly of section .text:
                	sub	x2, x2, x1
                	sub	x2, x2, x3
                	eor	x1, x1, #0x7fffffffffffffff
-               	mvn	x3, x0
-               	and	x2, x2, x3
+               	bic	x2, x2, x0
                	and	x0, x1, x0
                	orr	x0, x2, x0
                	cmn	x0, #0x1
@@ -1199,12 +1182,11 @@ Disassembly of section .text:
                	sub	x12, x4, x7
                	lsr	x10, x3, #6
                	neg	x10, x10
-               	mvn	x13, x10
                	lsr	x14, x2, x7
                	lsl	x2, x2, x12
                	lsr	x7, x8, x7
                	orr	x2, x7, x2, lsl #1
-               	and	x2, x2, x13
+               	bic	x2, x2, x10
                	and	x7, x14, x10
                	orr	x2, x2, x7
                	orr	x2, x2, x11
@@ -1239,22 +1221,18 @@ Disassembly of section .text:
                	and	x3, x3, x11
                	and	x8, x15, x10
                	orr	x3, x3, x8
-               	mvn	x8, x2
-               	and	x8, x14, x8
+               	bic	x8, x14, x2
                	and	x2, x3, x2
                	orr	x2, x8, x2
                	asr	x3, x7, #63
-               	mvn	x3, x3
-               	and	x3, x2, x3
+               	bic	x3, x2, x3
                	cmp	w7, #0x80
                	cset	x2, ge
                	neg	x2, x2
-               	mvn	x7, x2
-               	and	x3, x3, x7
+               	bic	x3, x3, x2
                	and	x2, x6, x2
                	orr	x2, x3, x2
-               	mvn	x3, x12
-               	and	x2, x2, x3
+               	bic	x2, x2, x12
                	mov	x17, #0x10000000000000  // =4503599627370496
                	cmp	x2, x17
                	b.eq	<addr>
@@ -1316,12 +1294,11 @@ Disassembly of section .text:
                	sub	x10, x4, x5
                	lsr	x8, x3, #6
                	neg	x8, x8
-               	mvn	x11, x8
                	lsr	x12, x2, x5
                	lsl	x2, x2, x10
                	lsr	x5, x7, x5
                	orr	x2, x5, x2, lsl #1
-               	and	x2, x2, x11
+               	bic	x2, x2, x8
                	and	x5, x12, x8
                	orr	x2, x2, x5
                	orr	x2, x2, x9
@@ -1356,13 +1333,11 @@ Disassembly of section .text:
                	orr	x4, x7, x4
                	lsr	x3, x0, x3
                	and	x3, x3, x8
-               	mvn	x7, x2
-               	and	x4, x4, x7
+               	bic	x4, x4, x2
                	and	x2, x3, x2
                	orr	x2, x4, x2
                	asr	x3, x5, #63
-               	mvn	x3, x3
-               	and	x3, x2, x3
+               	bic	x3, x2, x3
                	cmp	w5, #0x80
                	cset	x2, ge
                	neg	x2, x2
@@ -1370,8 +1345,7 @@ Disassembly of section .text:
                	and	x2, x6, x2
                	and	x3, x3, x4
                	orr	x2, x3, x2
-               	mvn	x3, x9
-               	and	x2, x2, x3
+               	bic	x2, x2, x9
                	cmp	x2, #0x5
                	b.eq	<addr>
                	mov	x0, #0x56               // =86
@@ -1439,12 +1413,11 @@ Disassembly of section .text:
                	sub	x11, x8, x4
                	lsr	x9, x1, #6
                	neg	x9, x9
-               	mvn	x12, x9
                	lsr	x13, x0, x4
                	lsl	x0, x0, x11
                	lsr	x4, x5, x4
                	orr	x0, x4, x0, lsl #1
-               	and	x0, x0, x12
+               	bic	x0, x0, x9
                	and	x4, x13, x9
                	orr	x0, x0, x4
                	orr	x0, x0, x10
@@ -1524,12 +1497,11 @@ Disassembly of section .text:
                	sub	x7, x8, x2
                	lsr	x5, x0, #6
                	neg	x5, x5
-               	mvn	x8, x5
                	lsr	x10, x1, x2
                	lsl	x1, x1, x7
                	lsr	x2, x4, x2
                	orr	x1, x2, x1, lsl #1
-               	and	x1, x1, x8
+               	bic	x1, x1, x5
                	and	x2, x10, x5
                	orr	x1, x1, x2
                	orr	x1, x1, x6

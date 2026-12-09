@@ -376,8 +376,7 @@ Disassembly of section .text:
                	add	x0, sp, #0x120
                	bl	<addr>
                	bl	<addr>
-               	cmp	x0, #0x0
-               	b.ge	<addr>
+               	tbz	x0, #0x3f, <addr>
                	mov	x0, #0xe                // =14
                	b	<addr>
                	mov	x0, #0x7                // =7
@@ -453,8 +452,7 @@ Disassembly of section .text:
                	bl	<addr>
                	sxtw	x0, w0
                	mov	x1, x0
-               	cmp	x1, #0x0
-               	b.lt	<addr>
+               	tbnz	x1, #0x3f, <addr>
                	str	x1, [sp]
                	mov	x0, x1
                	add	x1, sp, #0x10

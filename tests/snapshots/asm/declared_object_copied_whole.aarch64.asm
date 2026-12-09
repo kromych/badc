@@ -73,14 +73,10 @@ Disassembly of section .text:
                	bl	<addr>
                	adrp	x0, <page>
                	ldrb	w0, [x0, #0x30]
-               	and	x0, x0, #0x1
-               	cmp	w0, #0x1
-               	b.ne	<addr>
+               	tbz	w0, #0x0, <addr>
                	adrp	x0, <page>
                	ldrb	w0, [x0, #0x31]
-               	and	x0, x0, #0x1
-               	cmp	w0, #0x1
-               	b.eq	<addr>
+               	tbnz	w0, #0x0, <addr>
                	mov	x0, #0x1                // =1
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10

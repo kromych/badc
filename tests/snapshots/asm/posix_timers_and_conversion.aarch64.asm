@@ -262,8 +262,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldr	x0, [sp, #0x110]
-               	cmp	x0, #0x0
-               	b.lt	<addr>
+               	tbnz	x0, #0x3f, <addr>
                	ldr	x0, [sp, #0x130]
                	cbz	x0, <addr>
                	ldr	w0, [sp, #0x178]

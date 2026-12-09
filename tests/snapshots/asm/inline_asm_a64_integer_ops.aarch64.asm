@@ -448,20 +448,17 @@ Disassembly of section .text:
                	mov	x17, #0xd               // =13
                	csel	x4, xzr, x17, eq
                	b	<addr>
-               	mvn	x2, x6
-               	eor	x2, x5, x2
+               	eon	x2, x5, x6
                	cmp	x0, x2
                	mov	x17, #0xc               // =12
                	csel	x4, xzr, x17, eq
                	b	<addr>
-               	mvn	x2, x6
-               	orr	x2, x5, x2
+               	orn	x2, x5, x6
                	cmp	x0, x2
                	mov	x17, #0xb               // =11
                	csel	x4, xzr, x17, eq
                	b	<addr>
-               	mvn	x2, x6
-               	and	x2, x5, x2
+               	bic	x2, x5, x6
                	cmp	x0, x2
                	mov	x17, #0xa               // =10
                	csel	x4, xzr, x17, eq

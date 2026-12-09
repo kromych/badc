@@ -18,16 +18,14 @@ Disassembly of section .text:
                	ldr	x0, [x1, #0x10]
                	asr	x2, x0, #63
                	eor	x3, x0, #0xfffffffffffffffd
-               	mvn	x2, x2
-               	orr	x2, x3, x2
+               	orn	x2, x3, x2
                	cbz	x2, <addr>
                	mov	x0, #0x2                // =2
                	ret
                	asr	x0, x0, #63
                	asr	x2, x0, #63
                	mvn	x0, x0
-               	mvn	x2, x2
-               	orr	x0, x0, x2
+               	orn	x0, x0, x2
                	cbz	w0, <addr>
                	mov	x0, #0x3                // =3
                	ret
@@ -40,8 +38,7 @@ Disassembly of section .text:
                	ldr	x0, [x1, #0x10]
                	asr	x1, x0, #63
                	eor	x2, x0, #0xfffffffffffffffd
-               	mvn	x1, x1
-               	orr	x1, x2, x1
+               	orn	x1, x2, x1
                	cbz	x1, <addr>
                	mov	x0, #0x6                // =6
                	ret

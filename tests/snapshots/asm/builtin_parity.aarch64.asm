@@ -24,9 +24,7 @@ Disassembly of section .text:
                	cnt	v16.8b, v16.8b
                	addv	b16, v16.8b
                	fmov	w0, s16
-               	and	x0, x0, #0x1
-               	cmp	w0, #0x1
-               	b.eq	<addr>
+               	tbnz	w0, #0x0, <addr>
                	mov	x0, #0xb                // =11
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10

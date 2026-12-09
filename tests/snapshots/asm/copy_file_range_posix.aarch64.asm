@@ -41,10 +41,8 @@ Disassembly of section .text:
                	mov	x0, x23
                	bl	<addr>
                	mov	x21, x0
-               	cmp	w20, #0x0
-               	b.lt	<addr>
-               	cmp	w21, #0x0
-               	b.ge	<addr>
+               	tbnz	w20, #0x1f, <addr>
+               	tbz	w21, #0x1f, <addr>
                	mov	x0, #0x2                // =2
                	ldp	x29, x30, [sp, #0x50]
                	ldp	x22, x23, [sp, #0x10]

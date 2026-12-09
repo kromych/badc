@@ -56,9 +56,7 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	ldrb	w1, [x0, #0x18]
-               	and	x1, x1, #0x1
-               	cmp	w1, #0x1
-               	b.ne	<addr>
+               	tbz	w1, #0x0, <addr>
                	ldr	w0, [x0, #0x18]
                	ubfx	x0, x0, #1, #7
                	cmp	w0, #0x5

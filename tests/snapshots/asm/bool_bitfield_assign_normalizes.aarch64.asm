@@ -16,9 +16,7 @@ Disassembly of section .text:
 <main>:
                	adrp	x1, <page>
                	ldrb	w0, [x1, #0xc]
-               	and	x2, x0, #0x1
-               	cmp	w2, #0x1
-               	b.eq	<addr>
+               	tbnz	w0, #0x0, <addr>
                	mov	x0, #0x12               // =18
                	ret
                	ubfx	x0, x0, #1, #1
@@ -89,13 +87,10 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	ldrb	w0, [x0, #0x18]
-               	and	x1, x0, #0x1
-               	cmp	w1, #0x1
-               	b.eq	<addr>
+               	tbnz	w0, #0x0, <addr>
                	mov	x0, #0x1f               // =31
                	ret
-               	ubfx	x0, x0, #1, #1
-               	cbz	w0, <addr>
+               	tbz	w0, #0x1, <addr>
                	mov	x0, #0x20               // =32
                	ret
                	mov	x0, #0x0                // =0

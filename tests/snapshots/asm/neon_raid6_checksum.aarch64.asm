@@ -118,8 +118,7 @@ Disassembly of section .text:
                	eor	v20.16b, v20.16b, v1.16b
                	eor	v1.16b, v28.16b, v1.16b
                	sub	x0, x0, #0x1
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	add	x0, x12, x3
                	str	q27, [x0]
                	add	x0, x3, #0x10

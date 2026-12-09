@@ -44,12 +44,10 @@ Disassembly of section .text:
                	ret
                	ldr	x0, [sp, #0x8]
                	ldr	x1, [sp, #0x10]
-               	mvn	x0, x0
-               	and	x0, x0, x1
+               	bic	x0, x1, x0
                	ldr	x1, [sp, #0x8]
-               	mvn	x1, x1
                	ldr	x2, [sp, #0x10]
-               	and	x1, x1, x2
+               	bic	x1, x2, x1
                	cmp	x0, x1
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
@@ -60,16 +58,14 @@ Disassembly of section .text:
                	ldr	x1, [sp, #0x10]
                	ldr	x2, [sp, #0x18]
                	and	x1, x0, x1
-               	mvn	x0, x0
-               	and	x0, x0, x2
+               	bic	x0, x2, x0
                	eor	x0, x1, x0
                	ldr	x1, [sp, #0x8]
                	ldr	x2, [sp, #0x10]
                	and	x1, x1, x2
                	ldr	x2, [sp, #0x8]
-               	mvn	x2, x2
                	ldr	x3, [sp, #0x18]
-               	and	x2, x2, x3
+               	bic	x2, x3, x2
                	eor	x1, x1, x2
                	cmp	x0, x1
                	b.eq	<addr>

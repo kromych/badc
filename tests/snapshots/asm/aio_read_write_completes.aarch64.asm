@@ -30,8 +30,7 @@ Disassembly of section .text:
                	strb	w16, [x0, #0x14]
                	bl	<addr>
                	mov	x22, x0
-               	cmp	w22, #0x0
-               	b.ge	<addr>
+               	tbz	w22, #0x1f, <addr>
                	mov	x0, #0x2                // =2
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp]

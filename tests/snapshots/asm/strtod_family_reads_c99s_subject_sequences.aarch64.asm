@@ -286,8 +286,7 @@ Disassembly of section .text:
                	cmp	w20, #0x2
                	b.ge	<addr>
                	ldrsw	x0, [x21, #0x18]
-               	cmp	w0, #0x0
-               	b.lt	<addr>
+               	tbnz	w0, #0x1f, <addr>
                	cmp	w3, w0
                	b.eq	<addr>
                	b	<addr>

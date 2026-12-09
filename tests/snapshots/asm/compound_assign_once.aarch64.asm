@@ -304,12 +304,11 @@ Disassembly of section .text:
                	sub	x10, x7, x4
                	lsr	x6, x1, #6
                	neg	x6, x6
-               	mvn	x11, x6
                	lsr	x12, x3, x4
                	lsl	x3, x3, x10
                	lsr	x4, x5, x4
                	orr	x3, x4, x3, lsl #1
-               	and	x3, x3, x11
+               	bic	x3, x3, x6
                	and	x4, x12, x6
                	orr	x3, x3, x4
                	orr	x3, x3, x9

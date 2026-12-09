@@ -4718,12 +4718,11 @@ Disassembly of section .text:
                	sub	x5, x3, x0
                	lsr	x2, x2, #6
                	neg	x2, x2
-               	mvn	x6, x2
                	lsr	x7, x1, x0
                	lsl	x1, x1, x5
                	lsr	x0, x4, x0
                	orr	x0, x0, x1, lsl #1
-               	and	x0, x0, x6
+               	bic	x0, x0, x2
                	and	x1, x7, x2
                	orr	x0, x0, x1
                	tbz	w0, #0x0, <addr>
@@ -4872,8 +4871,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x30
-               	cmp	w2, #0x0
-               	b.ge	<addr>
+               	tbz	w2, #0x1f, <addr>
                	cbz	w5, <addr>
                	mov	x4, #0x1                // =1
                	mov	x8, #0x0                // =0
@@ -4938,8 +4936,7 @@ Disassembly of section .text:
                	ret
                	cmp	w2, w3
                	b.lt	<addr>
-               	cmp	x1, #0x0
-               	b.ge	<addr>
+               	tbz	x1, #0x3f, <addr>
                	mov	x1, #0x1                // =1
                	mov	x7, #0x0                // =0
                	and	x2, x3, #0x7f
@@ -5593,12 +5590,10 @@ Disassembly of section .text:
                	and	x0, x1, x0
                	and	x1, x2, x3, asr #63
                	orr	x0, x0, x1
-               	mvn	x1, x4
-               	mvn	x0, x0
                	ldr	x16, [sp, #0xc8]
-               	and	x1, x16, x1
+               	bic	x1, x16, x4
                	ldr	x16, [sp, #0xc0]
-               	and	x0, x16, x0
+               	bic	x0, x16, x0
                	orr	x1, x9, x1
                	orr	x0, x10, x0
                	stp	x1, x0, [sp, #0x70]

@@ -32,8 +32,7 @@ Disassembly of section .text:
                	ldr	d2, [x1, x0, lsl #3]
                	fmadd	d0, d0, d1, d2
                	sub	x0, x0, #0x1
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	adrp	x16, <page>
                	ldr	d1, [x16]
                	fsub	d1, d0, d1
@@ -55,8 +54,7 @@ Disassembly of section .text:
                	ldr	d2, [x1, x0, lsl #3]
                	fmadd	d1, d1, d0, d2
                	sub	x0, x0, #0x1
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	fmov	d0, #1.00000000
                	fsub	d1, d1, d0
                	mov	x2, #0x0                // =0

@@ -846,6 +846,8 @@ pub(crate) const AND_REG: &Form = tb::form("and", &[X, X, X, OptShift]);
 pub(crate) const ORR_REG: &Form = tb::form("orr", &[X, X, X, OptShift]);
 pub(crate) const EOR_REG: &Form = tb::form("eor", &[X, X, X, OptShift]);
 pub(crate) const BIC_REG: &Form = tb::form("bic", &[X, X, X, OptShift]);
+pub(crate) const ORN_REG: &Form = tb::form("orn", &[X, X, X, OptShift]);
+pub(crate) const EON_REG: &Form = tb::form("eon", &[X, X, X, OptShift]);
 
 /// `<base> <Xd>, <Xn>, <Xm>, <shift> #<amount>`: one of the words above
 /// with its `Xm` operand shifted by a 6-bit amount.
@@ -913,6 +915,33 @@ pub(crate) fn enc_and_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
         rrr(AND_REG, rd, rn, rm),
         "and",
+        [t::x(rd), t::x(rn), t::x(rm)]
+    )
+}
+
+/// `BIC <Xd>, <Xn>, <Xm>` -- bit clear: `Xn & ~Xm`.
+pub(crate) fn enc_bic_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
+    insn!(
+        rrr(BIC_REG, rd, rn, rm),
+        "bic",
+        [t::x(rd), t::x(rn), t::x(rm)]
+    )
+}
+
+/// `ORN <Xd>, <Xn>, <Xm>` -- bitwise OR NOT: `Xn | ~Xm`.
+pub(crate) fn enc_orn_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
+    insn!(
+        rrr(ORN_REG, rd, rn, rm),
+        "orn",
+        [t::x(rd), t::x(rn), t::x(rm)]
+    )
+}
+
+/// `EON <Xd>, <Xn>, <Xm>` -- bitwise XOR NOT: `Xn ^ ~Xm`.
+pub(crate) fn enc_eon_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
+    insn!(
+        rrr(EON_REG, rd, rn, rm),
+        "eon",
         [t::x(rd), t::x(rn), t::x(rm)]
     )
 }

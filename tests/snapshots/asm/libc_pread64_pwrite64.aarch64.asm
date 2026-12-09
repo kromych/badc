@@ -26,8 +26,7 @@ Disassembly of section .text:
                	str	w16, [x0, #0x10]
                	bl	<addr>
                	mov	x20, x0
-               	cmp	w20, #0x0
-               	b.ge	<addr>
+               	tbz	w20, #0x1f, <addr>
                	mov	x0, #0x1                // =1
                	ldp	x29, x30, [sp, #0x60]
                	ldr	x20, [sp], #0x70

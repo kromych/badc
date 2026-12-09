@@ -459,9 +459,7 @@ Disassembly of section .text:
                	cmp	x1, x17
                	b.ne	<addr>
                	ldurb	w1, [x0, #-0x9]
-               	and	x1, x1, #0x1
-               	cmp	w1, #0x1
-               	b.ne	<addr>
+               	tbz	w1, #0x0, <addr>
                	ldur	x1, [x0, #-0x9]
                	ldurb	w3, [x0, #-0x1]
                	lsr	x4, x1, #1
@@ -477,9 +475,7 @@ Disassembly of section .text:
                	orr	x3, x3, x1, lsl #63
                	cbnz	x3, <addr>
                	ldurb	w3, [x0, #-0x9]
-               	and	x3, x3, #0x1
-               	cmp	w3, #0x1
-               	b.ne	<addr>
+               	tbz	w3, #0x0, <addr>
                	asr	x3, x1, #1
                	cmp	w3, #0x55
                	b.ne	<addr>
@@ -539,9 +535,7 @@ Disassembly of section .text:
                	orr	x1, x1, x2
                	cbnz	x1, <addr>
                	ldurb	w1, [x0, #-0x11]
-               	and	x1, x1, #0x1
-               	cmp	w1, #0x1
-               	b.ne	<addr>
+               	tbz	w1, #0x0, <addr>
                	ldurb	w1, [x0, #-0x1]
                	asr	x2, x1, #1
                	cmp	w2, #0x2a
@@ -566,13 +560,10 @@ Disassembly of section .text:
                	lsl	x3, x1, #63
                	orr	x3, x3, #0x7fffffffffffffff
                	mvn	x2, x2
-               	mvn	x3, x3
-               	orr	x2, x2, x3
+               	orn	x2, x2, x3
                	cbnz	x2, <addr>
                	ldurb	w2, [x0, #-0x11]
-               	and	x2, x2, #0x1
-               	cmp	w2, #0x1
-               	b.ne	<addr>
+               	tbz	w2, #0x0, <addr>
                	asr	x1, x1, #1
                	cmp	w1, #0x2a
                	b.ne	<addr>

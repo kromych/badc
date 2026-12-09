@@ -675,6 +675,23 @@ pub(super) fn emit_binop(
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
+    if let Some(&(x, y)) = alloc.selection.a64_bit_not.get(&v) {
+        let Some(rn) = materialize_int(code, place_of(alloc, x), scratch.primary, frame) else {
+            return fail("Binop bit-not: lhs not int reg / spill");
+        };
+        let Some(rm) = materialize_int(code, place_of(alloc, y), scratch.secondary, frame) else {
+            return fail("Binop bit-not: rhs not int reg / spill");
+        };
+        let word = match op {
+            BinOp::And => super::encode::enc_bic_reg(rd, rn, rm),
+            BinOp::Or => super::encode::enc_orn_reg(rd, rn, rm),
+            BinOp::Xor => super::encode::enc_eon_reg(rd, rn, rm),
+            _ => return fail("Binop bit-not: unexpected op"),
+        };
+        emit(code, word);
+        store_spilled_int(code, frame, dst, rd);
+        return Ok(());
+    }
     let rn = match materialize_int(code, lhs_place, scratch.primary, frame) {
         Some(r) => r,
         None => return fail("Binop: lhs not int reg / spill"),
@@ -1039,6 +1056,10 @@ pub(super) fn emit_binop_imm(
     frame: Frame,
     scratch: &ScratchPool,
 ) -> Emit {
+    // A branch-fused bit test is emitted at the branch as `tbz` / `tbnz`.
+    if alloc.selection.a64_bit_test.contains_key(&v) {
+        return Ok(());
+    }
     // A one-bit mask the branch alone reads is the branch's `tbz` / `tbnz`;
     // one selects read sets the flags with `tst`.
     if op == BinOp::And
@@ -1093,6 +1114,23 @@ pub(super) fn emit_binop_imm(
             48 => super::encode::enc_sxth(rd, rn),
             56 => super::encode::enc_sxtb(rd, rn),
             _ => unreachable!(),
+        };
+        emit(code, word);
+        store_spilled_int(code, frame, dst, rd);
+        return Ok(());
+    }
+    if let Some(&(x, y)) = alloc.selection.a64_bit_not.get(&v) {
+        let Some(rn) = materialize_int(code, place_of(alloc, x), scratch.primary, frame) else {
+            return fail("Binop bit-not: lhs not int reg / spill");
+        };
+        let Some(rm) = materialize_int(code, place_of(alloc, y), scratch.secondary, frame) else {
+            return fail("Binop bit-not: rhs not int reg / spill");
+        };
+        let word = match op {
+            BinOp::And => super::encode::enc_bic_reg(rd, rn, rm),
+            BinOp::Or => super::encode::enc_orn_reg(rd, rn, rm),
+            BinOp::Xor => super::encode::enc_eon_reg(rd, rn, rm),
+            _ => return fail("Binop bit-not: unexpected op"),
         };
         emit(code, word);
         store_spilled_int(code, frame, dst, rd);

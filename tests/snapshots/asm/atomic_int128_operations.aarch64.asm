@@ -153,8 +153,7 @@ Disassembly of section .text:
                	ldp	x11, x12, [sp, #0x10]
                	ldp	x9, x10, [sp], #0x40
                	ldp	x2, x3, [sp, #0x100]
-               	mvn	x2, x2
-               	orr	x2, x2, x3
+               	orn	x2, x3, x2
                	cbz	x2, <addr>
                	mov	x0, #0x3                // =3
                	add	sp, sp, #0x220
@@ -526,8 +525,7 @@ Disassembly of section .text:
                	ldp	x9, x10, [sp], #0x40
                	ldp	x0, x2, [sp, #0x10]
                	mvn	x0, x0
-               	mvn	x2, x2
-               	orr	x0, x0, x2
+               	orn	x0, x0, x2
                	cbnz	x0, <addr>
                	ldp	x0, x2, [x1]
                	add	x3, sp, #0x1e0
@@ -563,8 +561,7 @@ Disassembly of section .text:
                	cbz	x0, <addr>
                	ldp	x0, x2, [sp, #0x1e0]
                	mvn	x0, x0
-               	mvn	x2, x2
-               	orr	x0, x0, x2
+               	orn	x0, x0, x2
                	cbnz	x0, <addr>
                	adrp	x2, <page>
                	add	x2, x2, <lo12>

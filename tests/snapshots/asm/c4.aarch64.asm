@@ -2223,8 +2223,7 @@ Disassembly of section .text:
                	bl	<addr>
                	sxtw	x0, w0
                	mov	x20, x0
-               	cmp	x20, #0x0
-               	b.ge	<addr>
+               	tbz	x20, #0x3f, <addr>
                	ldr	x1, [x24]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

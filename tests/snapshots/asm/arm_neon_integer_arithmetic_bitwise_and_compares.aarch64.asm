@@ -3377,12 +3377,11 @@ Disassembly of section .text:
                	sub	x5, x3, x0
                	lsr	x2, x2, #6
                	neg	x2, x2
-               	mvn	x6, x2
                	lsr	x7, x1, x0
                	lsl	x1, x1, x5
                	lsr	x0, x4, x0
                	orr	x0, x0, x1, lsl #1
-               	and	x0, x0, x6
+               	bic	x0, x0, x2
                	and	x1, x7, x2
                	orr	x0, x0, x1
                	tbz	w0, #0x0, <addr>
@@ -3603,8 +3602,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldp	x0, x1, [sp]
-               	cmp	x1, #0x0
-               	b.ge	<addr>
+               	tbz	x1, #0x3f, <addr>
                	cmp	x0, #0x0
                	cset	x2, hi
                	neg	x0, x0
@@ -3646,8 +3644,7 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x4, sp
                	ldp	x6, x5, [sp]
-               	cmp	x5, #0x0
-               	b.ge	<addr>
+               	tbz	x5, #0x3f, <addr>
                	cmp	x6, #0x0
                	cset	x4, hi
                	neg	x6, x6
@@ -3841,19 +3838,15 @@ Disassembly of section .text:
                	ret
                	ldp	x0, x1, [sp]
                	ldp	x2, x3, [sp, #0x10]
-               	mvn	x2, x2
-               	mvn	x3, x3
-               	and	x0, x0, x2
-               	and	x1, x1, x3
+               	bic	x0, x0, x2
+               	bic	x1, x1, x3
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldp	x0, x1, [sp]
                	ldp	x2, x3, [sp, #0x10]
-               	mvn	x2, x2
-               	mvn	x3, x3
-               	orr	x0, x0, x2
-               	orr	x1, x1, x3
+               	orn	x0, x0, x2
+               	orn	x1, x1, x3
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -3867,10 +3860,8 @@ Disassembly of section .text:
                	ldp	x2, x3, [sp, #0x10]
                	and	x2, x0, x2
                	and	x3, x1, x3
-               	mvn	x0, x0
-               	mvn	x1, x1
-               	and	x0, x0, x6
-               	and	x1, x1, x7
+               	bic	x0, x6, x0
+               	bic	x1, x7, x1
                	orr	x0, x2, x0
                	orr	x1, x3, x1
                	add	sp, sp, #0x50
@@ -3890,27 +3881,24 @@ Disassembly of section .text:
                	ldp	x5, x3, [sp]
                	mov	x1, #0x0                // =0
                	sub	x0, x0, #0x1
-               	cmp	w0, #0x0
-               	b.lt	<addr>
+               	tbnz	w0, #0x1f, <addr>
                	and	x4, x0, #0x7f
                	and	x2, x0, #0x3f
                	mov	x6, #0x3f               // =63
                	sub	x6, x6, x2
                	lsr	x4, x4, #6
                	neg	x4, x4
-               	mvn	x7, x4
                	asr	x8, x3, x2
                	lsl	x6, x3, x6
                	lsr	x2, x5, x2
                	orr	x2, x2, x6, lsl #1
-               	and	x2, x2, x7
+               	bic	x2, x2, x4
                	and	x4, x8, x4
                	orr	x2, x2, x4
                	tbnz	w2, #0x0, <addr>
                	add	x1, x1, #0x1
                	sub	x0, x0, #0x1
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	sxtw	x0, w1
                	asr	x1, x0, #63
                	add	sp, sp, #0x50
@@ -3924,27 +3912,24 @@ Disassembly of section .text:
                	ldrsw	x0, [x29, #0x10]
                	mov	x1, #0x0                // =0
                	sub	x0, x0, #0x1
-               	cmp	w0, #0x0
-               	b.lt	<addr>
+               	tbnz	w0, #0x1f, <addr>
                	and	x4, x0, #0x7f
                	and	x2, x0, #0x3f
                	mov	x6, #0x3f               // =63
                	sub	x6, x6, x2
                	lsr	x4, x4, #6
                	neg	x4, x4
-               	mvn	x7, x4
                	asr	x8, x3, x2
                	lsl	x6, x3, x6
                	lsr	x2, x5, x2
                	orr	x2, x2, x6, lsl #1
-               	and	x2, x2, x7
+               	bic	x2, x2, x4
                	and	x4, x8, x4
                	orr	x2, x2, x4
                	tbnz	w2, #0x0, <addr>
                	add	x1, x1, #0x1
                	sub	x0, x0, #0x1
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	sub	x0, x1, #0x1
                	sxtw	x0, w0
                	asr	x1, x0, #63

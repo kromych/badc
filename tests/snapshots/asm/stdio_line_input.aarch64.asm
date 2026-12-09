@@ -153,8 +153,7 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	bl	<addr>
                	sxtw	x0, w0
-               	cmp	x0, #0x0
-               	b.ge	<addr>
+               	tbz	x0, #0x3f, <addr>
                	mov	x0, #0xc                // =12
                	ldp	x29, x30, [sp, #0x70]
                	ldr	x20, [sp], #0x80
@@ -234,8 +233,7 @@ Disassembly of section .text:
                	ldr	x0, [sp, #0x18]
                	bl	<addr>
                	mov	x20, x0
-               	cmp	w20, #0x0
-               	b.ge	<addr>
+               	tbz	w20, #0x1f, <addr>
                	mov	x0, #0x12               // =18
                	ldp	x29, x30, [sp, #0x70]
                	ldr	x20, [sp], #0x80

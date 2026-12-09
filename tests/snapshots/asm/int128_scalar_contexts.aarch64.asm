@@ -68,8 +68,7 @@ Disassembly of section .text:
                	orr	x1, x2, x1, lsl #9
                	and	x2, x1, #0xff
                	cbz	w2, <addr>
-               	ubfx	x2, x1, #8, #1
-               	cbz	w2, <addr>
+               	tbz	w1, #0x8, <addr>
                	sbfx	x1, x1, #9, #7
                	cmp	w1, #0x8
                	b.eq	<addr>

@@ -855,8 +855,7 @@ Disassembly of section .text:
                	add	x3, x3, <lo12>
                	bl	<addr>
                	sxtw	x0, w0
-               	cmp	x0, #0x0
-               	b.lt	<addr>
+               	tbnz	x0, #0x3f, <addr>
                	mov	x0, #0x33               // =51
                	ldr	x20, [sp]
                	add	sp, sp, #0x130

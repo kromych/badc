@@ -141,8 +141,7 @@ Disassembly of section .text:
                	movk	x0, #0x7f00, lsl #16
                	bl	<addr>
                	str	w0, [sp, #0x5c]
-               	cmp	w20, #0x0
-               	b.lt	<addr>
+               	tbnz	w20, #0x1f, <addr>
                	mov	x0, x20
                	add	x1, sp, #0x58
                	mov	x2, #0x10               // =16
@@ -258,8 +257,7 @@ Disassembly of section .text:
                	mov	x2, #0x0                // =0
                	bl	<addr>
                	mov	x20, x0
-               	cmp	w20, #0x0
-               	b.lt	<addr>
+               	tbnz	w20, #0x1f, <addr>
                	mov	x0, x20
                	mov	x1, #0x29               // =41
                	mov	x2, #0x31               // =49

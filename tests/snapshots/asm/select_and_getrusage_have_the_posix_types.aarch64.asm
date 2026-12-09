@@ -139,8 +139,7 @@ Disassembly of section .text:
                	cmp	x0, #0x0
                	b.le	<addr>
                	ldr	x0, [sp, #0x138]
-               	cmp	x0, #0x0
-               	b.ge	<addr>
+               	tbz	x0, #0x3f, <addr>
                	mov	x0, #0x4                // =4
                	add	sp, sp, #0x1c0
                	ldp	x29, x30, [sp], #0x10

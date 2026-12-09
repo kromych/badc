@@ -75,8 +75,7 @@ Disassembly of section .text:
                	eor	v0.16b, v0.16b, v4.16b
                	eor	v0.16b, v0.16b, v2.16b
                	sub	x0, x0, #0x1
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	ldr	x0, [x21, #0x18]
                	add	x0, x0, x20
                	str	q0, [sp, #0x40]

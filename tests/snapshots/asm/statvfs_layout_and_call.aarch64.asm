@@ -56,8 +56,7 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	mov	x1, #0x0                // =0
                	bl	<addr>
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	mov	x0, #0x6                // =6
                	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10

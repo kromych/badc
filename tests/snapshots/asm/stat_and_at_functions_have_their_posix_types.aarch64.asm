@@ -43,8 +43,7 @@ Disassembly of section .text:
                	mov	x1, #0x0                // =0
                	bl	<addr>
                	mov	x20, x0
-               	cmp	w20, #0x0
-               	b.lt	<addr>
+               	tbnz	w20, #0x1f, <addr>
                	mov	x0, x20
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
@@ -71,8 +70,7 @@ Disassembly of section .text:
                	mov	x3, #0x180              // =384
                	bl	<addr>
                	mov	x1, x0
-               	cmp	w1, #0x0
-               	b.lt	<addr>
+               	tbnz	w1, #0x1f, <addr>
                	str	x1, [sp, #0x10]
                	mov	x0, x1
                	add	x1, sp, #0x50

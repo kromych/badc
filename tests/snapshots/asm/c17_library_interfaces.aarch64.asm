@@ -101,8 +101,7 @@ Disassembly of section .text:
                	cmp	x0, x17
                	b.lt	<addr>
                	ldr	x0, [sp, #0x38]
-               	cmp	x0, #0x0
-               	b.lt	<addr>
+               	tbnz	x0, #0x3f, <addr>
                	mov	x17, #0xca00            // =51712
                	movk	x17, #0x3b9a, lsl #16
                	cmp	x0, x17

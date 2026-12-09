@@ -6117,9 +6117,8 @@ Disassembly of section .text:
                	ldrb	w0, [x25, x20]
                	ldrb	w1, [x26, x20]
                	and	x1, x0, x1
-               	mvn	x0, x0
                	ldrb	w2, [x27, x20]
-               	and	x0, x0, x2
+               	bic	x0, x2, x0
                	orr	x0, x1, x0
                	b	<addr>
                	add	x23, x23, #0x1

@@ -176,20 +176,17 @@ Disassembly of section .text:
                	mov	x0, x21
                	mov	x1, x20
                	bl	<addr>
-               	cmp	w20, #0x0
-               	b.lt	<addr>
+               	tbnz	w20, #0x1f, <addr>
                	cmp	w20, #0xc
                	b.ge	<addr>
                	add	x1, x20, x20, lsl #1
                	add	x3, x1, #0x2
-               	cmp	w21, #0x0
-               	b.lt	<addr>
+               	tbnz	w21, #0x1f, <addr>
                	cmp	w21, #0xc
                	b.ge	<addr>
                	mov	x2, x24
                	mov	x5, x23
-               	cmp	w22, #0x0
-               	b.lt	<addr>
+               	tbnz	w22, #0x1f, <addr>
                	cmp	w22, #0xc
                	b.ge	<addr>
                	add	x1, x5, x26
@@ -201,8 +198,7 @@ Disassembly of section .text:
                	mov	x3, #0xa                // =10
                	madd	x2, x4, x3, x2
                	add	x2, x2, x1
-               	cmp	w21, #0x0
-               	b.lt	<addr>
+               	tbnz	w21, #0x1f, <addr>
                	cmp	w21, #0xa
                	b.gt	<addr>
                	mov	x1, x25

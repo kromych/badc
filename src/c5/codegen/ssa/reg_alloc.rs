@@ -3021,7 +3021,7 @@ impl RoundInput<'_> {
                     & super::super::x86_64::emit::bound_scratch_candidates(asm, fixed);
             }
         }
-        let selection = plan_selection(func, target, &mut use_counts, &mut places);
+        let selection = plan_selection(func, target, &mut use_counts, &mut places, &loop_code);
         // The used-register sets are collected per value from the final
         // places and use counts, skipping the values the emit skips
         // (`is_dead_pure`): a skipped value writes no register, so its
@@ -3276,6 +3276,12 @@ pub(crate) struct SelectionPlan {
     /// one, which its `csinc` forms; that increment, read by nothing else,
     /// is never materialized.
     pub select_inc: Vec<bool>,
+    /// AArch64: branch-fused bit tests lowered as `tbz` / `tbnz`, mapping the
+    /// condition value to `(tested_value, bit_index, invert)`.
+    pub a64_bit_test: BTreeMap<ValueId, (ValueId, u8, bool)>,
+    /// AArch64: `Binop(And | Or | Xor)` whose single-use bitwise-NOT operand
+    /// folds into `bic` / `orn` / `eon`, mapping the binop to `(lhs, unnegated_rhs)`.
+    pub a64_bit_not: BTreeMap<ValueId, (ValueId, ValueId)>,
 }
 
 impl SelectionPlan {
@@ -3287,6 +3293,8 @@ impl SelectionPlan {
             branch_fused: alloc::vec![false; n],
             mask_tests: alloc::vec![false; n],
             select_inc: alloc::vec![false; n],
+            a64_bit_test: BTreeMap::new(),
+            a64_bit_not: BTreeMap::new(),
         }
     }
 }
@@ -3319,6 +3327,51 @@ pub(crate) struct FoldedOperands {
     pub fp_literals: alloc::collections::BTreeSet<ValueId>,
 }
 
+/// Whether `tp` stays intact from `from + 1` through `to` (exclusive) on
+/// AArch64, skipping `skip`.
+#[allow(clippy::too_many_arguments)]
+fn a64_place_survives(
+    func: &FunctionSsa,
+    places: &[Place],
+    use_counts: &[u32],
+    from: ValueId,
+    to: ValueId,
+    skip: ValueId,
+    tp: Place,
+    tls: bool,
+) -> bool {
+    if !matches!(tp, Place::IntReg(_) | Place::Spill(_)) {
+        return false;
+    }
+    let callee_or_spill = match tp {
+        Place::Spill(_) => true,
+        Place::IntReg(r) => (20..=28).contains(&r),
+        _ => false,
+    };
+    for p in (from + 1)..to {
+        if p == skip {
+            continue;
+        }
+        let inst = &func.insts[p as usize];
+        if inst.is_lifetime_marker()
+            || matches!(inst, Inst::Phi { .. } | Inst::Undef)
+            || super::emit_common::is_dead_pure_counts(func, inst, p, use_counts)
+        {
+            continue;
+        }
+        if places[p as usize] == tp {
+            return false;
+        }
+        if matches!(inst, Inst::InlineAsm { .. }) && matches!(tp, Place::IntReg(_)) {
+            return false;
+        }
+        if !callee_or_spill && is_call_site(inst, tls) {
+            return false;
+        }
+    }
+    true
+}
+
 /// [`SelectionPlan`] of a round's coloring. A folded shift or a fused
 /// comparison no longer reads its operands, so their use counts and places
 /// change with it.
@@ -3327,7 +3380,406 @@ fn plan_selection(
     target: Target,
     use_counts: &mut [u32],
     places: &mut [Place],
+    loop_saves: &LoopSaveCode,
 ) -> SelectionPlan {
+    let (sxtw_source, sxtw_k) = plan_sign_narrow(func, target, use_counts, places);
+    // Likewise the increment an aarch64 select alone reads, of its other arm.
+    let mut select_inc: Vec<bool> = vec![false; func.insts.len()];
+    for (s, inst) in func.insts.iter().enumerate() {
+        let Inst::Select {
+            a,
+            b,
+            kind: LoadKind::I64,
+            ..
+        } = *inst
+        else {
+            continue;
+        };
+        if !target.is_aarch64() || use_counts[s] == 0 {
+            continue;
+        }
+        for (inc, x) in [(a, b), (b, a)] {
+            if use_counts[inc as usize] == 1
+                && matches!(func.insts[inc as usize],
+                Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
+            {
+                use_counts[inc as usize] = 0;
+                use_counts[x as usize] -= 1;
+                select_inc[s] = true;
+                break;
+            }
+        }
+    }
+    // Recognize comparison-feeding-branch sites. The terminator's cond
+    // must be a Binop / BinopI comparison defined in the same block
+    // with the terminator as its single consumer, and every following
+    // instruction the emit produces code for must leave the host flags
+    // untouched, so the branch reads the flags the comparison set. The
+    // emit drops the `cset` / `setcc` materialization and the
+    // terminator branches on the condition directly (`b.cond` / `jcc`,
+    // with the per-arch FP forms covering the unordered cases). The
+    // phi predecessor moves emitted between the body and the
+    // terminator use only flag-transparent instructions (mov / xchg /
+    // spill load / store / movz / fmov) except the case guarded below.
+    let is_compare_op = crate::c5::ir::is_comparison_op;
+    let is_x86 = target.is_x86_64();
+    let tls = tls_addr_is_call(target, func);
+    let a64_bit_not = if is_x86 {
+        BTreeMap::new()
+    } else {
+        plan_bit_not(func, places, use_counts, tls)
+    };
+    let flags_survive = |inst: &Inst| flags_survive(inst, is_x86);
+    // Whether the edge `pred -> succ` carries an FP-classed phi income
+    // that is the integer constant zero: its predecessor-exit move
+    // re-materializes the bits through the integer scratch, which on
+    // x86_64 is a flag-writing `xor`.
+    let fp_zero_phi_income =
+        |succ: super::super::ir::BlockId, pred: super::super::ir::BlockId| -> bool {
+            let Some(block) = func.blocks.get(succ as usize) else {
+                return false;
+            };
+            for i in block.inst_range.clone() {
+                let Some(Inst::Phi { incoming, kind }) = func.insts.get(i as usize) else {
+                    break;
+                };
+                if !matches!(kind, LoadKind::F32 | LoadKind::F64) {
+                    continue;
+                }
+                if incoming.iter().any(|&(p, s)| {
+                    p == pred && matches!(func.insts.get(s as usize), Some(Inst::Imm(0)))
+                }) {
+                    return true;
+                }
+            }
+            false
+        };
+    let mut branch_fused: Vec<bool> = vec![false; func.insts.len()];
+    let mut a64_bit_test: BTreeMap<ValueId, (ValueId, u8, bool)> = BTreeMap::new();
+    for (bidx, block) in func.blocks.iter().enumerate() {
+        let (cond, target_blk, fall_through) = match block.terminator {
+            super::super::ir::Terminator::Bz {
+                cond,
+                target,
+                fall_through,
+            }
+            | super::super::ir::Terminator::Bnz {
+                cond,
+                target,
+                fall_through,
+            } => (cond, target, fall_through),
+            _ => continue,
+        };
+        if cond == NO_VALUE || !block.inst_range.contains(&cond) {
+            continue;
+        }
+        if use_counts.get(cond as usize).copied().unwrap_or(0) != 1 {
+            continue;
+        }
+        let low_word = func.low_word_tests.get(bidx).copied().unwrap_or(false);
+        // AArch64: test a single bit with `tbz` / `tbnz` without clobbering
+        // NZCV, allowing intervening instructions that keep the tested value.
+        if !is_x86 {
+            let bit_cand = match func.insts.get(cond as usize) {
+                Some(&Inst::BinopI {
+                    op: BinOp::And,
+                    lhs,
+                    rhs_imm,
+                }) if branch_mask_fuses(rhs_imm, low_word, false) => {
+                    Some((lhs, (rhs_imm as u64).trailing_zeros() as u8, false, None))
+                }
+                Some(&Inst::BitField {
+                    value,
+                    lsb,
+                    width: 1,
+                    ..
+                }) if lsb < 64 => Some((value, lsb, false, None)),
+                Some(&Inst::BinopI {
+                    op: BinOp::Lt,
+                    lhs,
+                    rhs_imm: 0,
+                }) => {
+                    let bit = if crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, cond) {
+                        31
+                    } else {
+                        63
+                    };
+                    Some((lhs, bit, false, None))
+                }
+                Some(&Inst::BinopI {
+                    op: BinOp::Ge,
+                    lhs,
+                    rhs_imm: 0,
+                }) => {
+                    let bit = if crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, cond) {
+                        31
+                    } else {
+                        63
+                    };
+                    Some((lhs, bit, true, None))
+                }
+                Some(&Inst::BinopI {
+                    op: op @ (BinOp::Eq | BinOp::Ne),
+                    lhs: and_v,
+                    rhs_imm,
+                }) if block.inst_range.contains(&and_v)
+                    && and_v < cond
+                    && use_counts[and_v as usize] == 1
+                    && branch_mask_fuses(rhs_imm, low_word, false) =>
+                {
+                    match func.insts[and_v as usize] {
+                        Inst::BinopI {
+                            op: BinOp::And,
+                            lhs,
+                            rhs_imm: m,
+                        } if m == rhs_imm => Some((
+                            lhs,
+                            (m as u64).trailing_zeros() as u8,
+                            op == BinOp::Ne,
+                            Some(and_v),
+                        )),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some((tested, bit, invert, extra_dead)) = bit_cand {
+                let tp = places[tested as usize];
+                let from = extra_dead.unwrap_or(cond);
+                let pred = bidx as super::super::ir::BlockId;
+                let phi_clobbers = [target_blk, fall_through].into_iter().any(|succ| {
+                    func.blocks.get(succ as usize).is_some_and(|sb| {
+                        sb.inst_range.clone().any(|p| {
+                            let Inst::Phi { incoming, .. } = &func.insts[p as usize] else {
+                                return false;
+                            };
+                            use_counts[p as usize] > 0
+                                && places[p as usize] == tp
+                                && incoming
+                                    .iter()
+                                    .find(|&&(b, _)| b == pred)
+                                    .is_some_and(|&(_, s)| places[s as usize] != tp)
+                        })
+                    })
+                });
+                let save_clobbers = loop_saves
+                    .loads_at_end_of(pred)
+                    .iter()
+                    .any(|s| !s.is_fp && Place::IntReg(s.reg) == tp);
+                if !phi_clobbers
+                    && !save_clobbers
+                    && a64_place_survives(
+                        func,
+                        places,
+                        use_counts,
+                        from,
+                        block.inst_range.end,
+                        cond,
+                        tp,
+                        tls,
+                    )
+                {
+                    if let Some(dead) = extra_dead {
+                        use_counts[dead as usize] = 0;
+                    }
+                    branch_fused[cond as usize] = true;
+                    a64_bit_test.insert(cond, (tested, bit, invert));
+                    continue;
+                }
+            }
+        }
+        // A comparison sets the flags; so do x86-64's `cmp $0, mem` in
+        // place of a load that only the branch reads -- at the load's
+        // width, so not for a quadword the branch tests the low word of --
+        // and its `test $imm` in place of a mask.
+        let sets_flags = match func.insts.get(cond as usize) {
+            Some(Inst::BinopI {
+                op: BinOp::And,
+                rhs_imm,
+                ..
+            }) => is_x86 && branch_mask_fuses(*rhs_imm, low_word, true),
+            Some(Inst::Binop { op, .. } | Inst::BinopI { op, .. }) => {
+                is_compare_op(*op)
+                    && (is_x86 || crate::c5::codegen::aarch64::emit::branch_fuses(*op))
+            }
+            Some(_) if is_x86 && asm_flag_output_nibble(func, cond).is_some() => true,
+            Some(inst) => {
+                let quad = matches!(
+                    inst,
+                    Inst::Load {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::LoadLocal {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::LoadIndexed {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::SegLoad {
+                        kind: LoadKind::I64,
+                        ..
+                    }
+                );
+                is_x86 && zero_testable_load(inst) && !(low_word && quad)
+            }
+            None => false,
+        };
+        if !sets_flags {
+            continue;
+        }
+        let window_ok = ((cond + 1)..block.inst_range.end).all(|p| {
+            let inst = &func.insts[p as usize];
+            // A dead pure inst and a lifetime marker emit no code.
+            inst.is_lifetime_marker()
+                || (func.is_pure(inst) && use_counts[p as usize] == 0)
+                || flags_survive(inst)
+        });
+        if !window_ok {
+            continue;
+        }
+        if is_x86
+            && (fp_zero_phi_income(target_blk, bidx as super::super::ir::BlockId)
+                || fp_zero_phi_income(fall_through, bidx as super::super::ir::BlockId))
+        {
+            continue;
+        }
+        branch_fused[cond as usize] = true;
+    }
+    // Likewise a comparison, a mask one `test` / `bt` or aarch64 `tst`
+    // holds, or an x86-64 load compared with zero in memory, that only later
+    // selects in its block read.
+    let mut mask_tests: Vec<bool> = vec![false; func.insts.len()];
+    // Per value, the selects later in its block reading it as the condition.
+    let mut selects_of: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> = Default::default();
+    for block in &func.blocks {
+        for p in block.inst_range.clone() {
+            if let Inst::Select { cond, .. } = func.insts[p as usize]
+                && block.inst_range.contains(&cond)
+                && cond < p
+            {
+                selects_of.entry(cond).or_default().push(p);
+            }
+        }
+    }
+    for block in &func.blocks {
+        for c in block.inst_range.clone() {
+            let (fuses, tests) = match func.insts[c as usize] {
+                Inst::BinopI {
+                    op: BinOp::And,
+                    rhs_imm,
+                    ..
+                } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
+                Inst::BinopI {
+                    op: BinOp::And,
+                    rhs_imm,
+                    ..
+                } => {
+                    let tst = crate::c5::codegen::aarch64::encode::encode_logical_imm(
+                        rhs_imm as u64,
+                        true,
+                    );
+                    (tst.is_some(), true)
+                }
+                Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
+                    is_compare_op(op)
+                        && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
+                    false,
+                ),
+                ref load if is_x86 && zero_testable_load(load) => (true, false),
+                _ if is_x86 && asm_flag_output_nibble(func, c).is_some() => (true, false),
+                _ => (false, false),
+            };
+            if !fuses || branch_fused[c as usize] {
+                continue;
+            }
+            // `cmp $0, mem` tests a load at its width, not a quadword's low
+            // word a select tests.
+            let quad = matches!(
+                func.insts[c as usize],
+                Inst::Load {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::LoadLocal {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::LoadIndexed {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::SegLoad {
+                    kind: LoadKind::I64,
+                    ..
+                }
+            );
+            let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
+            let low_word_reader =
+                (selects.iter()).any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
+            if quad && low_word_reader {
+                continue;
+            }
+            let reads = |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
+            let (n, last) = (selects.len() as u32, selects.last().copied().unwrap_or(c));
+            if n == 0 || use_counts.get(c as usize).copied().unwrap_or(0) != n {
+                continue;
+            }
+            let window_ok = ((c + 1)..last).all(|p| {
+                let inst = &func.insts[p as usize];
+                reads(p)
+                    || inst.is_lifetime_marker()
+                    || (func.is_pure(inst) && use_counts[p as usize] == 0)
+                    || flags_survive(inst)
+            });
+            if window_ok {
+                branch_fused[c as usize] = true;
+                mask_tests[c as usize] = tests;
+            }
+        }
+    }
+    // Drop the "value-also-in-acc" propagate slot for stores and copies
+    // whose defined value is unread. c5 store ops leave the stored value
+    // in the accumulator and a copy yields its destination; if nothing
+    // downstream reads it, the emit path's mov-to-dst is dead work.
+    // Setting the Place to None makes the propagate skip. An atomic's
+    // unread prior contents take no register either, which lets a bitwise
+    // read-modify-write keep none. A phi nothing reads has no reader to
+    // place either: None drops its predecessor-exit moves in
+    // `edge_moves`.
+    for (v, inst) in func.insts.iter().enumerate() {
+        if use_counts[v] == 0
+            && matches!(
+                inst,
+                Inst::Store { .. }
+                    | Inst::StoreLocal { .. }
+                    | Inst::StoreIndexed { .. }
+                    | Inst::SegStore { .. }
+                    | Inst::Mcpy { .. }
+                    | Inst::AtomicRmw { .. }
+                    | Inst::AtomicCas { .. }
+                    | Inst::AtomicCas16 { .. }
+                    | Inst::Phi { .. }
+            )
+        {
+            places[v] = Place::None;
+        }
+    }
+    SelectionPlan {
+        sxtw_source,
+        sxtw_k,
+        select_inc,
+        branch_fused,
+        mask_tests,
+        a64_bit_test,
+        a64_bit_not,
+    }
+}
+
+/// The sign-narrow shift pairs the emit folds into one sign extension, as
+/// [`SelectionPlan::sxtw_source`] and [`SelectionPlan::sxtw_k`].
+fn plan_sign_narrow(
+    func: &FunctionSsa,
+    target: Target,
+    use_counts: &mut [u32],
+    places: &[Place],
+) -> (Vec<ValueId>, Vec<i64>) {
     // Recognize the c5 sign-narrow shape:
     //   Shl(X, K) ; Shr(_, K)   with K in {32, 48, 56}
     // The shift's rhs may arrive either as a `BinopI` (with the
@@ -3506,282 +3958,60 @@ fn plan_selection(
             *slot = slot.saturating_sub(1);
         }
     }
-    // Likewise the increment an aarch64 select alone reads, of its other arm.
-    let mut select_inc: Vec<bool> = vec![false; func.insts.len()];
-    for (s, inst) in func.insts.iter().enumerate() {
-        let Inst::Select {
-            a,
-            b,
-            kind: LoadKind::I64,
-            ..
-        } = *inst
-        else {
-            continue;
-        };
-        if !target.is_aarch64() || use_counts[s] == 0 {
-            continue;
-        }
-        for (inc, x) in [(a, b), (b, a)] {
-            if use_counts[inc as usize] == 1
-                && matches!(func.insts[inc as usize],
-                Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
-            {
-                use_counts[inc as usize] = 0;
-                use_counts[x as usize] -= 1;
-                select_inc[s] = true;
-                break;
+    (sxtw_source, sxtw_k)
+}
+
+/// The single-use `y ^ -1` operands folded into AArch64 `bic` / `orn` /
+/// `eon`, as [`SelectionPlan::a64_bit_not`]; a folded not's use count drops
+/// to zero.
+fn plan_bit_not(
+    func: &FunctionSsa,
+    places: &[Place],
+    use_counts: &mut [u32],
+    tls: bool,
+) -> BTreeMap<ValueId, (ValueId, ValueId)> {
+    let mut bit_not = BTreeMap::new();
+    for block in &func.blocks {
+        for v in block.inst_range.clone() {
+            if use_counts[v as usize] == 0 {
+                continue;
             }
-        }
-    }
-    // Recognize comparison-feeding-branch sites. The terminator's cond
-    // must be a Binop / BinopI comparison defined in the same block
-    // with the terminator as its single consumer, and every following
-    // instruction the emit produces code for must leave the host flags
-    // untouched, so the branch reads the flags the comparison set. The
-    // emit drops the `cset` / `setcc` materialization and the
-    // terminator branches on the condition directly (`b.cond` / `jcc`,
-    // with the per-arch FP forms covering the unordered cases). The
-    // phi predecessor moves emitted between the body and the
-    // terminator use only flag-transparent instructions (mov / xchg /
-    // spill load / store / movz / fmov) except the case guarded below.
-    let is_compare_op = crate::c5::ir::is_comparison_op;
-    let is_x86 = target.is_x86_64();
-    let flags_survive = |inst: &Inst| flags_survive(inst, is_x86);
-    // Whether the edge `pred -> succ` carries an FP-classed phi income
-    // that is the integer constant zero: its predecessor-exit move
-    // re-materializes the bits through the integer scratch, which on
-    // x86_64 is a flag-writing `xor`.
-    let fp_zero_phi_income =
-        |succ: super::super::ir::BlockId, pred: super::super::ir::BlockId| -> bool {
-            let Some(block) = func.blocks.get(succ as usize) else {
-                return false;
+            let Inst::Binop {
+                op: BinOp::And | BinOp::Or | BinOp::Xor,
+                lhs,
+                rhs,
+            } = func.insts[v as usize]
+            else {
+                continue;
             };
-            for i in block.inst_range.clone() {
-                let Some(Inst::Phi { incoming, kind }) = func.insts.get(i as usize) else {
-                    break;
-                };
-                if !matches!(kind, LoadKind::F32 | LoadKind::F64) {
+            if lhs == rhs {
+                continue;
+            }
+            for (not_v, other) in [(rhs, lhs), (lhs, rhs)] {
+                if !block.inst_range.contains(&not_v)
+                    || not_v >= v
+                    || use_counts[not_v as usize] != 1
+                {
                     continue;
                 }
-                if incoming.iter().any(|&(p, s)| {
-                    p == pred && matches!(func.insts.get(s as usize), Some(Inst::Imm(0)))
-                }) {
-                    return true;
+                let Inst::BinopI {
+                    op: BinOp::Xor,
+                    lhs: y,
+                    rhs_imm: -1,
+                } = func.insts[not_v as usize]
+                else {
+                    continue;
+                };
+                let tp = places[y as usize];
+                if a64_place_survives(func, places, use_counts, not_v, v, NO_VALUE, tp, tls) {
+                    use_counts[not_v as usize] = 0;
+                    bit_not.insert(v, (other, y));
+                    break;
                 }
             }
-            false
-        };
-    let mut branch_fused: Vec<bool> = vec![false; func.insts.len()];
-    for (bidx, block) in func.blocks.iter().enumerate() {
-        let (cond, target_blk, fall_through) = match block.terminator {
-            super::super::ir::Terminator::Bz {
-                cond,
-                target,
-                fall_through,
-            }
-            | super::super::ir::Terminator::Bnz {
-                cond,
-                target,
-                fall_through,
-            } => (cond, target, fall_through),
-            _ => continue,
-        };
-        if cond == NO_VALUE || !block.inst_range.contains(&cond) {
-            continue;
-        }
-        if use_counts.get(cond as usize).copied().unwrap_or(0) != 1 {
-            continue;
-        }
-        // A comparison sets the flags; so do x86-64's `cmp $0, mem` in
-        // place of a load that only the branch reads -- at the load's
-        // width, so not for a quadword the branch tests the low word of --
-        // and its `test $imm` in place of a mask. aarch64 branches on a
-        // one-bit mask with `tbz` / `tbnz`, which read the masked register
-        // at the branch, so nothing may be emitted in between.
-        let low_word = func.low_word_tests.get(bidx).copied().unwrap_or(false);
-        let (sets_flags, masked) = match func.insts.get(cond as usize) {
-            Some(Inst::BinopI {
-                op: BinOp::And,
-                rhs_imm,
-                ..
-            }) => {
-                let fuses = branch_mask_fuses(*rhs_imm, low_word, is_x86);
-                (fuses && is_x86, fuses && !is_x86)
-            }
-            Some(Inst::Binop { op, .. } | Inst::BinopI { op, .. }) => (
-                is_compare_op(*op)
-                    && (is_x86 || crate::c5::codegen::aarch64::emit::branch_fuses(*op)),
-                false,
-            ),
-            Some(_) if is_x86 && asm_flag_output_nibble(func, cond).is_some() => (true, false),
-            Some(inst) => {
-                let quad = matches!(
-                    inst,
-                    Inst::Load {
-                        kind: LoadKind::I64,
-                        ..
-                    } | Inst::LoadLocal {
-                        kind: LoadKind::I64,
-                        ..
-                    } | Inst::LoadIndexed {
-                        kind: LoadKind::I64,
-                        ..
-                    } | Inst::SegLoad {
-                        kind: LoadKind::I64,
-                        ..
-                    }
-                );
-                (
-                    is_x86 && zero_testable_load(inst) && !(low_word && quad),
-                    false,
-                )
-            }
-            None => (false, false),
-        };
-        if !sets_flags && !masked {
-            continue;
-        }
-        let window_ok = ((cond + 1)..block.inst_range.end).all(|p| {
-            let inst = &func.insts[p as usize];
-            // A dead pure inst and a lifetime marker emit no code.
-            inst.is_lifetime_marker()
-                || (func.is_pure(inst) && use_counts[p as usize] == 0)
-                || (sets_flags && flags_survive(inst))
-        });
-        if !window_ok {
-            continue;
-        }
-        if is_x86
-            && (fp_zero_phi_income(target_blk, bidx as super::super::ir::BlockId)
-                || fp_zero_phi_income(fall_through, bidx as super::super::ir::BlockId))
-        {
-            continue;
-        }
-        branch_fused[cond as usize] = true;
-    }
-    // Likewise a comparison, a mask one `test` / `bt` or aarch64 `tst`
-    // holds, or an x86-64 load compared with zero in memory, that only later
-    // selects in its block read.
-    let mut mask_tests: Vec<bool> = vec![false; func.insts.len()];
-    // Per value, the selects later in its block reading it as the condition.
-    let mut selects_of: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> = Default::default();
-    for block in &func.blocks {
-        for p in block.inst_range.clone() {
-            if let Inst::Select { cond, .. } = func.insts[p as usize]
-                && block.inst_range.contains(&cond)
-                && cond < p
-            {
-                selects_of.entry(cond).or_default().push(p);
-            }
         }
     }
-    for block in &func.blocks {
-        for c in block.inst_range.clone() {
-            let (fuses, tests) = match func.insts[c as usize] {
-                Inst::BinopI {
-                    op: BinOp::And,
-                    rhs_imm,
-                    ..
-                } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
-                Inst::BinopI {
-                    op: BinOp::And,
-                    rhs_imm,
-                    ..
-                } => {
-                    let tst = crate::c5::codegen::aarch64::encode::encode_logical_imm(
-                        rhs_imm as u64,
-                        true,
-                    );
-                    (tst.is_some(), true)
-                }
-                Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
-                    is_compare_op(op)
-                        && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
-                    false,
-                ),
-                ref load if is_x86 && zero_testable_load(load) => (true, false),
-                _ if is_x86 && asm_flag_output_nibble(func, c).is_some() => (true, false),
-                _ => (false, false),
-            };
-            if !fuses || branch_fused[c as usize] {
-                continue;
-            }
-            // `cmp $0, mem` tests a load at its width, not a quadword's low
-            // word a select tests.
-            let quad = matches!(
-                func.insts[c as usize],
-                Inst::Load {
-                    kind: LoadKind::I64,
-                    ..
-                } | Inst::LoadLocal {
-                    kind: LoadKind::I64,
-                    ..
-                } | Inst::LoadIndexed {
-                    kind: LoadKind::I64,
-                    ..
-                } | Inst::SegLoad {
-                    kind: LoadKind::I64,
-                    ..
-                }
-            );
-            let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
-            let low_word_reader =
-                (selects.iter()).any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
-            if quad && low_word_reader {
-                continue;
-            }
-            let reads = |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
-            let (n, last) = (selects.len() as u32, selects.last().copied().unwrap_or(c));
-            if n == 0 || use_counts.get(c as usize).copied().unwrap_or(0) != n {
-                continue;
-            }
-            let window_ok = ((c + 1)..last).all(|p| {
-                let inst = &func.insts[p as usize];
-                reads(p)
-                    || inst.is_lifetime_marker()
-                    || (func.is_pure(inst) && use_counts[p as usize] == 0)
-                    || flags_survive(inst)
-            });
-            if window_ok {
-                branch_fused[c as usize] = true;
-                mask_tests[c as usize] = tests;
-            }
-        }
-    }
-    // Drop the "value-also-in-acc" propagate slot for stores and copies
-    // whose defined value is unread. c5 store ops leave the stored value
-    // in the accumulator and a copy yields its destination; if nothing
-    // downstream reads it, the emit path's mov-to-dst is dead work.
-    // Setting the Place to None makes the propagate skip. An atomic's
-    // unread prior contents take no register either, which lets a bitwise
-    // read-modify-write keep none. A phi nothing reads has no reader to
-    // place either: None drops its predecessor-exit moves in
-    // `edge_moves`.
-    for (v, inst) in func.insts.iter().enumerate() {
-        if use_counts[v] == 0
-            && matches!(
-                inst,
-                Inst::Store { .. }
-                    | Inst::StoreLocal { .. }
-                    | Inst::StoreIndexed { .. }
-                    | Inst::SegStore { .. }
-                    | Inst::Mcpy { .. }
-                    | Inst::AtomicRmw { .. }
-                    | Inst::AtomicCas { .. }
-                    | Inst::AtomicCas16 { .. }
-                    | Inst::Phi { .. }
-            )
-        {
-            places[v] = Place::None;
-        }
-    }
-    SelectionPlan {
-        sxtw_source,
-        sxtw_k,
-        select_inc,
-        branch_fused,
-        mask_tests,
-    }
+    bit_not
 }
 
 /// If `v` is an x86-64 `=@cc*` inline-asm flag output whose statement has no

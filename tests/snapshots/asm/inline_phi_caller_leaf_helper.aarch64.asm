@@ -32,8 +32,7 @@ Disassembly of section .text:
                	movk	x3, #0x3c6e, lsl #16
                	mov	x0, #0x0                // =0
                	and	x5, x1, x2
-               	mvn	x6, x1
-               	and	x3, x6, x3
+               	bic	x3, x3, x1
                	eor	x3, x5, x3
                	ldr	w5, [x4, x0, lsl #2]
                	add	x3, x3, x5

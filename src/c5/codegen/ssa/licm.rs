@@ -908,6 +908,15 @@ fn invariant_op(func: &FunctionSsa, v: ValueId) -> bool {
             ..
         } => true,
         Inst::FpCast { .. } if !func.fenv_access => true,
+        Inst::InlineAsm { ref asm, .. }
+            if asm.is_pure_value()
+                && !asm
+                    .operands
+                    .iter()
+                    .any(|o| matches!(o.constraint, crate::c5::ir::AsmConstraint::Flags(_))) =>
+        {
+            true
+        }
         _ => false,
     }
 }
@@ -927,6 +936,16 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
     if loops.is_empty() {
         return Vec::new();
     }
+    let loop_has_impure_asm: Vec<bool> = loops
+        .iter()
+        .map(|l| {
+            l.body.iter().any(|&b| {
+                func.blocks[b as usize].inst_range.clone().any(|v| {
+                    matches!(&func.insts[v as usize], Inst::InlineAsm { asm, .. } if !asm.is_pure_value())
+                })
+            })
+        })
+        .collect();
     let block_of = block_of(func);
     let weights = weights_of(func, weights);
     let uses = super::operands::compute_use_counts(func);
@@ -960,9 +979,13 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
                 {
                     continue;
                 }
+                let is_pure_asm = matches!(inst, Inst::InlineAsm { .. });
                 let mut ops: Vec<ValueId> = Vec::new();
                 inst.for_each_operand(|o| ops.push(o));
                 let placed = nest.iter().find_map(|&l| {
+                    if is_pure_asm && loop_has_impure_asm[l] {
+                        return None;
+                    }
                     let dest = idom[loops[l].header as usize];
                     if dest == NO_BLOCK || dest == loops[l].header {
                         return None;
@@ -1101,7 +1124,11 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
         let id = rewrite.ids[hoist_ins_idx[k]];
         hoist_ids.push(id);
         for &s in &h.sites {
-            redirect[rewrite.remap[s as usize] as usize] = id;
+            let remapped = rewrite.remap[s as usize] as usize;
+            redirect[remapped] = id;
+            if matches!(func.insts[remapped], Inst::InlineAsm { .. }) {
+                func.insts[remapped] = Inst::Undef;
+            }
         }
     }
     // The copies read each other by their new ids already; only the sites'

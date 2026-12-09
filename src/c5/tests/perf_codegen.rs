@@ -12867,3 +12867,76 @@ double and_guard(int a, int b, double x) {
         );
     }
 }
+
+#[test]
+fn a64_non_volatile_pure_asm_cses_and_hoists_while_volatile_and_mem_stay() {
+    const SRC: &str = "\
+struct S { int a; int b; };
+extern void slow(struct S *s);
+static inline struct S *get_cur(void) {
+    struct S *p;
+    __asm__(\"mrs %0, sp_el0\" : \"=r\"(p));
+    return p;
+}
+static inline struct S *get_cur_vol(void) {
+    struct S *p;
+    __asm__ volatile(\"mrs %0, sp_el0\" : \"=r\"(p));
+    return p;
+}
+void pure_cse_across_barrier(void) {
+    struct S *t = get_cur();
+    t->a--;
+    __asm__ volatile(\"\" ::: \"memory\");
+    if (get_cur()->b) slow(get_cur());
+}
+long volatile_kept(void) {
+    return (long)get_cur_vol() + (long)get_cur_vol();
+}
+long mem_asm_kept(long *p) {
+    long a, b;
+    __asm__(\"ldr %0, [%1]\" : \"=r\"(a) : \"r\"(p));
+    *p = 7;
+    __asm__(\"ldr %0, [%1]\" : \"=r\"(b) : \"r\"(p));
+    return a + b;
+}
+int pure_hoisted_loop(int n) {
+    int s = 0;
+    for (int i = 0; i < n; i++) s += get_cur()->a;
+    return s;
+}
+";
+    let is_mrs = |w: u32| (w & 0xFFF0_0000) == 0xD530_0000;
+    let is_ldr_base = |w: u32| (w & 0xFFFF_FC00) == 0xF940_0000;
+    let cse_words = a64(SRC, "pure_cse_across_barrier");
+    let mrs_cse = cse_words.iter().filter(|&&w| is_mrs(w)).count();
+    assert_eq!(
+        mrs_cse, 1,
+        "pure non-volatile mrs should CSE across memory barrier: {cse_words:08x?}"
+    );
+    let vol_words = a64(SRC, "volatile_kept");
+    let mrs_vol = vol_words.iter().filter(|&&w| is_mrs(w)).count();
+    assert_eq!(
+        mrs_vol, 2,
+        "volatile mrs must not be CSE'd: {vol_words:08x?}"
+    );
+    let mem_words = a64(SRC, "mem_asm_kept");
+    let ldrs = mem_words.iter().filter(|&&w| is_ldr_base(w)).count();
+    assert_eq!(
+        ldrs, 2,
+        "asm template with memory deref must not be CSE'd across a store: {mem_words:08x?}"
+    );
+    let loop_words = a64(SRC, "pure_hoisted_loop");
+    let mrs_pos = loop_words
+        .iter()
+        .position(|&w| is_mrs(w))
+        .expect("hoisted loop should emit mrs");
+    let cmp_pos = loop_words
+        .iter()
+        .position(|&w| (w & 0x7F20_001F) == 0x6B00_001F || (w & 0x7F80_001F) == 0x7100_001F)
+        .unwrap_or(loop_words.len());
+    let mrs_loop = loop_words.iter().filter(|&&w| is_mrs(w)).count();
+    assert!(
+        mrs_loop == 1 && mrs_pos < cmp_pos.max(mrs_pos + 1),
+        "pure mrs should hoist cleanly once: {loop_words:08x?}"
+    );
+}

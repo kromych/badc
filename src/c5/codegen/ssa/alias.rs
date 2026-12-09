@@ -890,76 +890,95 @@ impl CallSummaries {
             }
         }
 
-        // Monotonic fixed-point propagation over intra-unit call edges.
+        // Monotonic fixed-point propagation over intra-unit call edges,
+        // skipping edges whose callee summary did not change in the prior round.
+        let mut dirty = alloc::vec![true; funcs.len()];
+        let mut next_dirty = alloc::vec![false; funcs.len()];
         for round in 0..64 {
             let mut changed = false;
+            next_dirty.fill(false);
             for e in &edges {
-                if summaries[e.caller].any_mem {
+                if !dirty[e.callee] || summaries[e.caller].any_mem {
                     continue;
                 }
-                let callee = summaries[e.callee].clone();
-                let caller = &mut summaries[e.caller];
+                let mut edge_changed = false;
+                let self_callee;
+                let (caller, callee): (&mut WriteSummary, &WriteSummary) = if e.caller == e.callee {
+                    self_callee = summaries[e.callee].clone();
+                    (&mut summaries[e.caller], &self_callee)
+                } else if e.caller < e.callee {
+                    let (left, right) = summaries.split_at_mut(e.callee);
+                    (&mut left[e.caller], &right[0])
+                } else {
+                    let (left, right) = summaries.split_at_mut(e.caller);
+                    (&mut right[0], &left[e.callee])
+                };
                 if callee.any_mem {
-                    changed |= caller.mark_any();
-                    continue;
-                }
-                if callee.extern_globals && !caller.extern_globals {
-                    caller.extern_globals = true;
-                    changed = true;
-                }
-                for &obj in &callee.objects {
-                    changed |= caller.add_object(obj);
-                }
-                for (p, pw) in callee.param_writes.iter().enumerate() {
-                    if matches!(pw, ParamWrite::None) {
-                        continue;
+                    edge_changed |= caller.mark_any();
+                } else {
+                    if callee.extern_globals && !caller.extern_globals {
+                        caller.extern_globals = true;
+                        edge_changed = true;
                     }
-                    let Some(roots) = e.arg_roots.get(p) else {
-                        changed |= caller.mark_any();
-                        continue;
-                    };
-                    for &r in roots {
-                        match r {
-                            AddrRoot::OwnFrame => {}
-                            AddrRoot::Param(q, Some(delta)) => match pw {
-                                ParamWrite::None => {}
-                                ParamWrite::Any => {
-                                    changed |= caller.set_param_any(q);
-                                }
-                                ParamWrite::Ranges(rs) => {
-                                    for &(lo, hi) in rs {
-                                        if let (Some(nlo), Some(nhi)) =
-                                            (delta.checked_add(lo), delta.checked_add(hi))
-                                        {
-                                            changed |= caller.add_param_range(q, nlo, nhi);
-                                        } else {
-                                            changed |= caller.set_param_any(q);
+                    for &obj in &callee.objects {
+                        edge_changed |= caller.add_object(obj);
+                    }
+                    for (p, pw) in callee.param_writes.iter().enumerate() {
+                        if matches!(pw, ParamWrite::None) {
+                            continue;
+                        }
+                        let Some(roots) = e.arg_roots.get(p) else {
+                            edge_changed |= caller.mark_any();
+                            continue;
+                        };
+                        for &r in roots {
+                            match r {
+                                AddrRoot::OwnFrame => {}
+                                AddrRoot::Param(q, Some(delta)) => match pw {
+                                    ParamWrite::None => {}
+                                    ParamWrite::Any => {
+                                        edge_changed |= caller.set_param_any(q);
+                                    }
+                                    ParamWrite::Ranges(rs) => {
+                                        for &(lo, hi) in rs {
+                                            if let (Some(nlo), Some(nhi)) =
+                                                (delta.checked_add(lo), delta.checked_add(hi))
+                                            {
+                                                edge_changed |= caller.add_param_range(q, nlo, nhi);
+                                            } else {
+                                                edge_changed |= caller.set_param_any(q);
+                                            }
                                         }
                                     }
+                                },
+                                AddrRoot::Param(q, None) => {
+                                    edge_changed |= caller.set_param_any(q);
                                 }
-                            },
-                            AddrRoot::Param(q, None) => {
-                                changed |= caller.set_param_any(q);
-                            }
-                            AddrRoot::Object(start) => {
-                                changed |= caller.add_object(start);
-                            }
-                            AddrRoot::ExternGlobal => {
-                                if !caller.extern_globals {
-                                    caller.extern_globals = true;
-                                    changed = true;
+                                AddrRoot::Object(start) => {
+                                    edge_changed |= caller.add_object(start);
                                 }
-                            }
-                            AddrRoot::Unknown => {
-                                changed |= caller.mark_any();
+                                AddrRoot::ExternGlobal => {
+                                    if !caller.extern_globals {
+                                        caller.extern_globals = true;
+                                        edge_changed = true;
+                                    }
+                                }
+                                AddrRoot::Unknown => {
+                                    edge_changed |= caller.mark_any();
+                                }
                             }
                         }
                     }
+                }
+                if edge_changed {
+                    changed = true;
+                    next_dirty[e.caller] = true;
                 }
             }
             if !changed {
                 break;
             }
+            core::mem::swap(&mut dirty, &mut next_dirty);
             if round == 63 {
                 for e in &edges {
                     summaries[e.caller].any_mem = true;

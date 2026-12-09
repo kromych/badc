@@ -1315,10 +1315,10 @@ fn filled_locals(func: &FunctionSsa) -> BTreeSet<i64> {
 /// it unplaced. So does the vector under the low half of a pair
 /// ([`super::vector_slots::pair_low`]) or under any run of inserts writing
 /// every byte ([`super::vector_slots::covered_bottom`]).
-pub(crate) fn zero_read_undefs(func: &mut FunctionSsa) {
+pub(crate) fn zero_read_undefs(func: &mut FunctionSsa) -> bool {
     undefine_covered_zeros(func);
     if !func.insts.iter().any(|i| matches!(i, Inst::Undef)) {
-        return;
+        return false;
     }
     drop_undefined_stores(func);
     let counts = super::operands::compute_use_counts(func);
@@ -1348,11 +1348,14 @@ pub(crate) fn zero_read_undefs(func: &mut FunctionSsa) {
     for block in &func.blocks {
         block.terminator.for_each_operand(&mut mark);
     }
+    let mut changed = false;
     for (v, read) in read.into_iter().enumerate() {
         if read && matches!(func.insts[v], Inst::Undef) {
             func.insts[v] = Inst::Imm(0);
+            changed = true;
         }
     }
+    changed
 }
 
 /// Drop each store of an undefined value to a frame slot: it leaves the

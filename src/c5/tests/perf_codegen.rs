@@ -3639,6 +3639,20 @@ int lane(void) { return vgetq_lane_s16(vqaddq_s16(vdupq_n_s16(30000), vdupq_n_s1
     m.finish();
 }
 
+/// A lane of an uninitialized vector is indeterminate and reads as zero;
+/// the branch it decides folds before the target passes, so the function
+/// is `mov $3` and `ret` with no test, call or frame.
+#[test]
+fn a_branch_on_an_indeterminate_vector_lane_folds() {
+    const SRC: &str = "typedef int v4 __attribute__((vector_size(16)));\n\
+        void g(void);\n\
+        int lane(void) { v4 x; x[1] = 3; if (x[0]) g(); return x[1]; }\n";
+    let x = x64(SRC, "lane");
+    assert!(x.len() == 2 && x[0].op == 0xB8, "x86-64: {x:x?}");
+    let a = a64(SRC, "lane");
+    assert_eq!(a.len(), 2, "aarch64: {a:08x?}");
+}
+
 /// A rounding intrinsic is its one instruction: `roundps` for
 /// `_mm_floor_ps`, `vroundpd` on ymm for `_mm256_round_pd` and the
 /// three-operand `vroundsd` for `_mm_ceil_sd`, and `ret`. Each was a C

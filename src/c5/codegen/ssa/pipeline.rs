@@ -860,6 +860,19 @@ pub(crate) static O: &[Pass] = &[
         when: |cx, _| cx.native.vectorize_loops || cx.native.vectorize_slp,
         run: |cx, funcs| passes::vectorize::run(funcs, cx.vec_opts(), cx.objects),
     },
+    // Replace read `Inst::Undef` values with zero before target passes and
+    // layout, folding any constant operations or branches that exposes.
+    Pass {
+        name: "ssa::mem2reg::zero_read_undefs",
+        when: always,
+        run: |_, funcs| {
+            for f in funcs.iter_mut() {
+                if super::mem2reg::zero_read_undefs(f) {
+                    passes::simplify_branches::run_late(core::slice::from_mut(f));
+                }
+            }
+        },
+    },
 ];
 
 /// -O after the target's own passes.

@@ -232,19 +232,39 @@ fn may_precede(func: &FunctionSsa, b: BlockId, at: ValueId) -> bool {
     })
 }
 
-/// Destination block per block: where a materialization in it hoists
-/// to, or [`NO_BLOCK`] when it is on no cycle or no destination exists.
-fn destinations(func: &FunctionSsa) -> Vec<BlockId> {
-    let n = func.blocks.len();
-    let mut dest = vec![NO_BLOCK; n];
-    if n < 2 {
-        return dest;
+/// Shared CFG, dominator, natural-loop, and hoist-destination tables for one
+/// function while its block graph is unchanged across the LICM phases.
+struct CfgInfo {
+    graph: alloc::sync::Arc<SuccGraph>,
+    idom: alloc::sync::Arc<Vec<BlockId>>,
+    preds: Preds,
+    loops: Vec<crate::c5::codegen::passes::layout::NaturalLoop>,
+    nests: Vec<Vec<usize>>,
+    dest: Vec<BlockId>,
+}
+
+impl CfgInfo {
+    fn build(func: &FunctionSsa, cyclic: &[bool]) -> Self {
+        let graph = SuccGraph::current(func);
+        let idom = dominators(func);
+        let preds = graph.preds();
+        let rpo = rpo_numbers(func);
+        let loops = natural_loops(func, &idom, &preds, &rpo);
+        let nests = loop_nests(&loops, func.blocks.len());
+        let dest = destinations_from(func, cyclic, &idom);
+        CfgInfo {
+            graph,
+            idom,
+            preds,
+            loops,
+            nests,
+            dest,
+        }
     }
-    let cyclic = on_cycles(func);
-    if !cyclic.contains(&true) {
-        return dest;
-    }
-    let idom = dominators(func);
+}
+
+fn destinations_from(func: &FunctionSsa, cyclic: &[bool], idom: &[BlockId]) -> Vec<BlockId> {
+    let mut dest = vec![NO_BLOCK; func.blocks.len()];
     for (b, slot) in dest.iter_mut().enumerate() {
         let mut t = b as BlockId;
         while cyclic[t as usize] {
@@ -261,10 +281,26 @@ fn destinations(func: &FunctionSsa) -> Vec<BlockId> {
     debug_assert!(
         dest.iter()
             .enumerate()
-            .all(|(b, &d)| d == NO_BLOCK || dominates(&idom, d, b as BlockId)),
+            .all(|(b, &d)| d == NO_BLOCK || dominates(idom, d, b as BlockId)),
         "hoist destination does not dominate the site"
     );
     dest
+}
+
+/// Destination block per block: where a materialization in it hoists
+/// to, or [`NO_BLOCK`] when it is on no cycle or no destination exists.
+#[cfg(test)]
+fn destinations(func: &FunctionSsa) -> Vec<BlockId> {
+    let n = func.blocks.len();
+    if n < 2 {
+        return vec![NO_BLOCK; n];
+    }
+    let cyclic = on_cycles(func);
+    if !cyclic.contains(&true) {
+        return vec![NO_BLOCK; n];
+    }
+    let idom = dominators(func);
+    destinations_from(func, &cyclic, &idom)
 }
 
 /// Whether `a` dominates `b`, by walking `b` up the dominator tree.
@@ -300,19 +336,23 @@ fn weights_of<'w>(func: &FunctionSsa, weights: &'w Weights) -> &'w [u64] {
 }
 
 /// Materializations worth hoisting, one entry per destination and key.
+#[cfg(test)]
 fn plan(func: &FunctionSsa, target: Target, fixed: FixedRegs, weights: &Weights) -> Vec<Hoist> {
-    plan_of(func, target, fixed, false, weights)
+    let dest = destinations(func);
+    plan_of(func, target, fixed, false, &dest, weights)
 }
 
-/// [`plan`] over the materializations it leaves out (`frame`), or over the
-/// rest: on AArch64 a frame address, which takes an instruction at each
-/// site where x86-64 folds it into the address that reads it, and a
-/// one-instruction constant the allocation places in the FP file.
+/// Materializations worth hoisting, one entry per destination and key:
+/// with `frame`, only the following, and otherwise all others: on AArch64
+/// a frame address, which takes an instruction at each site where x86-64
+/// folds it into the address that reads it, and a one-instruction constant
+/// the allocation places in the FP file.
 fn plan_of(
     func: &FunctionSsa,
     target: Target,
     fixed: FixedRegs,
     frame: bool,
+    dest: &[BlockId],
     weights: &Weights,
 ) -> Vec<Hoist> {
     // A longjmp restores the callee-saved registers and the stack
@@ -324,7 +364,6 @@ fn plan_of(
     if func.has_returns_twice_call {
         return Vec::new();
     }
-    let dest = destinations(func);
     if dest.iter().all(|&d| d == NO_BLOCK) {
         return Vec::new();
     }
@@ -681,7 +720,22 @@ fn plan_loads(
     objects: &[(i64, i64)],
     weights: &Weights,
 ) -> Vec<LoadHoist> {
-    plan_loads_with(func, data_len, objects, &CallSummaries::empty(), weights)
+    if func.has_returns_twice_call || func.blocks.len() < 2 {
+        return Vec::new();
+    }
+    let cyclic = on_cycles(func);
+    if !cyclic.contains(&true) {
+        return Vec::new();
+    }
+    let cfg = CfgInfo::build(func, &cyclic);
+    plan_loads_with(
+        func,
+        data_len,
+        objects,
+        &CallSummaries::empty(),
+        &cfg,
+        weights,
+    )
 }
 
 fn plan_loads_with(
@@ -689,19 +743,16 @@ fn plan_loads_with(
     data_len: usize,
     objects: &[(i64, i64)],
     summaries: &CallSummaries,
+    cfg: &CfgInfo,
     weights: &Weights,
 ) -> Vec<LoadHoist> {
-    if func.has_returns_twice_call || func.blocks.len() < 2 {
+    if func.has_returns_twice_call || cfg.loops.is_empty() {
         return Vec::new();
     }
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let rpo = rpo_numbers(func);
-    let loops = natural_loops(func, &idom, &preds, &rpo);
-    if loops.is_empty() {
-        return Vec::new();
-    }
+    let succ = &cfg.graph;
+    let idom = &cfg.idom;
+    let preds = &cfg.preds;
+    let loops = &cfg.loops;
     let mut block_of = vec![NO_BLOCK; func.insts.len()];
     for (b, block) in func.blocks.iter().enumerate() {
         for v in block.inst_range.clone() {
@@ -729,7 +780,6 @@ fn plan_loads_with(
     let bound = sym_of(&func.extern_imm_data_refs);
     let weights = weights_of(func, weights);
     let uses = super::operands::compute_use_counts(func);
-    let succ = &graph;
     let block_writes = |b: BlockId| {
         (func.blocks[b as usize].inst_range.clone())
             .any(|v| !matches!(alias.effect(func, v, b), Effect::None))
@@ -753,7 +803,7 @@ fn plan_loads_with(
                 None => At::Before(at),
             };
             // The loop's own writes are each checked against the load.
-            let between = blocks_between(succ, &preds, dest, l.header);
+            let between = blocks_between(succ, preds, dest, l.header);
             (!between
                 .into_iter()
                 .any(|b| !l.contains(b) && block_writes(b)))
@@ -761,7 +811,7 @@ fn plan_loads_with(
         })
         .collect();
     let mut out: Vec<LoadHoist> = Vec::new();
-    let nests = loop_nests(&loops, func.blocks.len());
+    let nests = &cfg.nests;
     for (b, block) in func.blocks.iter().enumerate() {
         let b = b as BlockId;
         let nest = &nests[b as usize];
@@ -1046,18 +1096,25 @@ fn invariant_op(func: &FunctionSsa, v: ValueId) -> bool {
 /// The instructions of [`invariant_op`] whose operands are defined outside
 /// a loop holding them, each with the destination before the outermost
 /// such loop, in an order where a moved operand precedes its readers.
+#[cfg(test)]
 fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
     if func.has_returns_twice_call || func.blocks.len() < 2 {
         return Vec::new();
     }
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let rpo = rpo_numbers(func);
-    let loops = natural_loops(func, &idom, &preds, &rpo);
-    if loops.is_empty() {
+    let cyclic = on_cycles(func);
+    if !cyclic.contains(&true) {
         return Vec::new();
     }
+    let cfg = CfgInfo::build(func, &cyclic);
+    plan_pure_with(func, &cfg, weights)
+}
+
+fn plan_pure_with(func: &FunctionSsa, cfg: &CfgInfo, weights: &Weights) -> Vec<PureHoist> {
+    if func.has_returns_twice_call || cfg.loops.is_empty() {
+        return Vec::new();
+    }
+    let idom = &cfg.idom;
+    let loops = &cfg.loops;
     let loop_has_impure_asm: Vec<bool> = loops
         .iter()
         .map(|l| {
@@ -1084,7 +1141,7 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
     let inputs = crate::c5::codegen::passes::cse::KeyInputs::new(func);
     let mut group: HashMap<(ValueId, crate::c5::codegen::passes::cse::Key), usize> = HashMap::new();
     let mut out: Vec<PureHoist> = Vec::new();
-    let nests = loop_nests(&loops, func.blocks.len());
+    let nests = &cfg.nests;
     loop {
         let mut grew = false;
         for (b, block) in func.blocks.iter().enumerate() {
@@ -1121,7 +1178,7 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
                         let (ob, oat) = home[o as usize];
                         let dom_ready = ob != NO_BLOCK
                             && !loops[l].contains(ob)
-                            && dominates(&idom, ob, dest)
+                            && dominates(idom, ob, dest)
                             && (ob != dest || oat < at || (oat == at && moved[o as usize]))
                             && (!moved[o as usize] || oat <= at);
                         dom_ready || cloneable_pure_operand(&func.insts[o as usize])
@@ -1174,9 +1231,18 @@ fn cloneable_pure_operand(inst: &Inst) -> bool {
 
 /// Place each pure instruction's copy, reading the copies of moved
 /// operands, and point its readers at it. Returns the copies' ids.
+#[cfg(test)]
 fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueId>) {
-    let n_old = func.insts.len() as ValueId;
     let idom = dominators(func);
+    apply_pure_with(func, hoists, &idom)
+}
+
+fn apply_pure_with(
+    func: &mut FunctionSsa,
+    hoists: &[PureHoist],
+    idom: &[BlockId],
+) -> (Undo, Vec<ValueId>) {
+    let n_old = func.insts.len() as ValueId;
     let bof = block_of(func);
     let data_sym = sym_of(&func.extern_imm_data_refs);
     let mut copy_of = vec![NO_VALUE; func.insts.len()];
@@ -1201,7 +1267,7 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
             } else if cloneable_pure_operand(&func.insts[*o as usize]) {
                 let ob = bof[*o as usize];
                 let dom_ready = ob != NO_BLOCK
-                    && dominates(&idom, ob, dest_blk)
+                    && dominates(idom, ob, dest_blk)
                     && (ob != dest_blk || *o < h.at);
                 if !dom_ready {
                     let mat_id = *cloned_mat.entry((h.at, *o)).or_insert_with(|| {
@@ -1259,7 +1325,7 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
     (undo, hoist_ids)
 }
 
-/// Move the pure instructions of [`plan_pure`] when the spill traffic the
+/// Move the pure instructions of [`plan_pure_with`] when the spill traffic the
 /// longer ranges add stays below the instructions removed, as a reload
 /// costs no less than the instruction it replaces; `alloc` is `func`'s
 /// allocation as it stands. A destination takes the most profitable
@@ -1270,17 +1336,23 @@ fn hoist_pure(
     target: Target,
     fixed: FixedRegs,
     alloc: Allocation,
+    cfg: &CfgInfo,
+    preplanned: Option<Vec<PureHoist>>,
     weights: &Weights,
 ) -> Allocation {
-    let hoists = plan_pure(func, weights);
+    let hoists = preplanned.unwrap_or_else(|| plan_pure_with(func, cfg, weights));
     if hoists.is_empty() {
         return alloc;
     }
     let mut hoists = within_share(func, hoists, register_share(target, fixed));
     let cost = placement_cost(func, &alloc, target);
-    while !hoists.is_empty() {
+    let max_rounds = if func.insts.len() >= 8000 { 2 } else { 6 };
+    for _ in 0..max_rounds {
+        if hoists.is_empty() {
+            break;
+        }
         let removed: u64 = hoists.iter().map(|h| h.profit).sum();
-        let (undo, copies) = apply_pure(func, &hoists);
+        let (undo, copies) = apply_pure_with(func, &hoists, &cfg.idom);
         let alt = super::reg_alloc::allocate(func, target, fixed);
         let losing = losing_copies(func, &alt, &hoists, &copies);
         if !losing.contains(&true) {
@@ -1394,17 +1466,18 @@ fn hoist_loads(
     mut loads: Vec<LoadHoist>,
     held: &[u64],
     base_cost: u64,
+    bodies: &[crate::c5::codegen::passes::layout::NaturalLoop],
 ) -> Option<(Undo, Allocation, bool)> {
     if loads.is_empty() {
         return None;
     }
-    let bodies = loop_bodies(func);
     let removed = |l: &[LoadHoist]| (l.iter()).fold(0u64, |s, h| s.saturating_add(h.profit));
     let (mut undo, mut copies) = apply_loads(func, &loads);
     let mut alt = super::reg_alloc::allocate(func, target, fixed);
     let mut cost = placement_cost(func, &alt, target);
-    loop {
-        let losing = losing_loads(func, &alt, &loads, &copies, held, &bodies);
+    let max_rounds = if func.insts.len() >= 8000 { 2 } else { 6 };
+    for _ in 0..max_rounds {
+        let losing = losing_loads(func, &alt, &loads, &copies, held, bodies);
         let kept: Vec<LoadHoist> = (loads.iter().zip(&losing))
             .filter(|&(_, &lose)| !lose)
             .map(|(h, _)| h.clone())
@@ -1456,15 +1529,6 @@ fn losing_loads(
     (loads.iter().zip(copies))
         .map(|(h, &c)| matches!(alloc.places[c as usize], Place::Spill(_)) || losing_loop(h.header))
         .collect()
-}
-
-/// The natural loops of `func`.
-fn loop_bodies(func: &FunctionSsa) -> Vec<crate::c5::codegen::passes::layout::NaturalLoop> {
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let rpo = rpo_numbers(func);
-    natural_loops(func, &idom, &preds, &rpo)
 }
 
 /// Place each load's copy and point its sites at it. Returns the copies'
@@ -1594,12 +1658,16 @@ fn try_hoist_materials(
     hoists: &[Hoist],
     base_cost: u64,
     base_traffic: u64,
-) -> Option<(Undo, Allocation, u64)> {
+    base_saved: usize,
+) -> (Option<(Undo, Allocation, u64)>, bool) {
     if hoists.is_empty() {
-        return None;
+        return (None, false);
     }
     let mut active: Vec<Hoist> = hoists.to_vec();
-    for _ in 0..8 {
+    let mut tried_call_free = active.iter().all(|h| h.call_free);
+    let mut spilled_wide: hashbrown::HashSet<(ValueId, Key)> = hashbrown::HashSet::new();
+    let max_rounds = if func.insts.len() >= 8000 { 3 } else { 6 };
+    for round in 0..max_rounds {
         if active.is_empty() {
             break;
         }
@@ -1612,27 +1680,35 @@ fn try_hoist_materials(
         let any_spilled = spilled.iter().any(|&s| s);
         let cost = placement_cost(func, &alt, target);
         if !any_spilled && cost <= base_cost {
-            return Some((undo, alt, cost));
+            return (Some((undo, alt, cost)), tried_call_free);
         }
+        let alt_saved = alt.gpr_used.len() + alt.fp_used.len();
         undo.restore(func);
         if any_spilled {
+            if round == 0 {
+                for (h, &s) in active.iter().zip(&spilled) {
+                    if s && h.call_free && !h.unfold.is_empty() {
+                        spilled_wide.insert((h.at, h.key));
+                    }
+                }
+            }
             active = active
                 .into_iter()
                 .zip(spilled)
                 .filter_map(|(h, s)| (!s).then_some(h))
                 .collect();
+        } else if alt_saved > base_saved && active.iter().any(|h| !h.call_free) {
+            active.retain(|h| h.call_free);
+            tried_call_free = true;
+        } else if active.len() <= 1 {
+            break;
         } else {
             active.sort_by(|a, b| {
                 b.profit
                     .cmp(&a.profit)
                     .then((a.at, a.key).cmp(&(b.at, b.key)))
             });
-            let next_len = if active.len() > 4 {
-                active.len() / 2
-            } else {
-                active.len() - 1
-            };
-            active.truncate(next_len);
+            active.truncate(active.len() / 2);
             active.sort_by_key(|h| (h.at, h.key));
         }
     }
@@ -1644,12 +1720,13 @@ fn try_hoist_materials(
         .filter(|h| {
             h.call_free
                 && !h.unfold.is_empty()
+                && !spilled_wide.contains(&(h.at, h.key))
                 && matches!(h.key, Key::Imm(k, false) if imm_cost(target, k) >= 2)
         })
         .cloned()
         .collect();
     if wide.is_empty() {
-        return None;
+        return (None, tried_call_free);
     }
     wide.sort_by(|a, b| {
         b.profit
@@ -1660,7 +1737,7 @@ fn try_hoist_materials(
     wide.sort_by_key(|h| (h.at, h.key));
     for _ in 0..2 {
         if wide.is_empty() {
-            return None;
+            return (None, tried_call_free);
         }
         let (undo, copy_ids) = apply_with_ids(func, &wide);
         let alt = super::reg_alloc::allocate(func, target, fixed);
@@ -1671,12 +1748,12 @@ fn try_hoist_materials(
         let cost = placement_cost(func, &alt, target);
         let profit: u64 = wide.iter().map(|h| h.profit).sum();
         if !any_spilled && alt_traffic <= base_traffic && cost < base_cost.saturating_add(profit) {
-            return Some((undo, alt, cost));
+            return (Some((undo, alt, cost)), tried_call_free);
         }
         undo.restore(func);
         wide.pop();
     }
-    None
+    (None, tried_call_free)
 }
 
 /// Loop-weighted spill traffic plus the prologue's saves and the
@@ -1735,46 +1812,77 @@ pub(crate) fn allocate_hoisted_with_summaries(
     objects: &[(i64, i64)],
     summaries: &CallSummaries,
 ) -> Allocation {
+    if func.has_returns_twice_call || func.blocks.len() < 2 {
+        return super::split_ranges::allocate_split(func, target, fixed);
+    }
+    let cyclic = on_cycles(func);
+    if !cyclic.contains(&true) {
+        return super::split_ranges::allocate_split(func, target, fixed);
+    }
+    let cfg = CfgInfo::build(func, &cyclic);
     let weights = Weights::new();
-    let hoists = plan(func, target, fixed, &weights);
+    let hoists = plan_of(func, target, fixed, false, &cfg.dest, &weights);
     // The loads are planned past the materializations, whose copies are
     // what makes an address invariant.
     let early = if hoists.is_empty() {
-        plan_loads_with(func, data_len, objects, summaries, &weights)
+        plan_loads_with(func, data_len, objects, summaries, &cfg, &weights)
     } else {
         Vec::new()
     };
     if hoists.is_empty() && early.is_empty() {
-        let frame = target.is_aarch64() && !plan_of(func, target, fixed, true, &weights).is_empty();
-        let has_rmw = has_rmw_candidate(func);
-        if !frame && !has_rmw && plan_pure(func, &weights).is_empty() {
+        let frame_hoists = if target.is_aarch64() {
+            plan_of(func, target, fixed, true, &cfg.dest, &weights)
+        } else {
+            Vec::new()
+        };
+        let pure_hoists = plan_pure_with(func, &cfg, &weights);
+        let has_rmw = !cfg.loops.is_empty() && has_rmw_candidate(func);
+        if frame_hoists.is_empty() && pure_hoists.is_empty() && !has_rmw {
             return super::split_ranges::allocate_split(func, target, fixed);
         }
         let base = super::reg_alloc::allocate(func, target, fixed);
-        let picked = hoist_frame_values(func, target, fixed, base, &weights);
-        let picked = hoist_pure(func, target, fixed, picked, &weights);
-        let picked = promote_rmw(func, target, fixed, picked, objects, &weights);
+        let (picked, frame_changed) = hoist_frame_values(
+            func,
+            target,
+            fixed,
+            base,
+            &cfg,
+            Some(frame_hoists),
+            &weights,
+        );
+        let pre_pure = (!frame_changed).then_some(pure_hoists);
+        let picked = hoist_pure(func, target, fixed, picked, &cfg, pre_pure, &weights);
+        let picked = promote_rmw(func, target, fixed, picked, objects, &cfg, &weights);
         return super::split_ranges::allocate_split_with(func, target, fixed, picked);
     }
     let base = super::reg_alloc::allocate(func, target, fixed);
     let base_traffic = super::split_ranges::spill_traffic(func, &base);
     let base_cost = placement_cost(func, &base, target);
+    let base_saved = base.gpr_used.len() + base.fp_used.len();
     // A hoisted materialization removes work from the loop
     // unconditionally; the only way it can lose is by taking a register
     // the function had another use for, which shows up as extra traffic
     // or an extra save. The loads it makes invariant are judged with it:
     // a moved load stops one load per iteration, and a reload the longer
     // ranges add costs one.
-    let mat = try_hoist_materials(func, target, fixed, &hoists, base_cost, base_traffic);
+    let (mat, tried_call_free) = try_hoist_materials(
+        func,
+        target,
+        fixed,
+        &hoists,
+        base_cost,
+        base_traffic,
+        base_saved,
+    );
     let loads = if hoists.is_empty() {
         early
     } else {
-        plan_loads_with(func, data_len, objects, summaries, &weights)
+        plan_loads_with(func, data_len, objects, summaries, &cfg, &weights)
     };
     let both = (!loads.is_empty()).then(|| {
         let now = mat.as_ref().map_or(&base, |(_, alt, _)| alt);
         let held = super::split_ranges::spill_traffic_by_block(func, now);
-        hoist_loads(func, target, fixed, loads, &held, base_cost)
+        hoist_loads(func, target, fixed, loads, &held, base_cost, &cfg.loops)
     });
     let both = both.flatten();
     let picked = match (mat, both) {
@@ -1785,13 +1893,16 @@ pub(crate) fn allocate_hoisted_with_summaries(
             }
             match mat {
                 Some((_, alt, _)) => alt,
-                None => call_free_only(func, target, fixed, &hoists, base_cost).unwrap_or(base),
+                None if !tried_call_free => {
+                    call_free_only(func, target, fixed, &hoists, base_cost).unwrap_or(base)
+                }
+                None => base,
             }
         }
     };
-    let picked = hoist_frame_values(func, target, fixed, picked, &weights);
-    let picked = hoist_pure(func, target, fixed, picked, &weights);
-    let picked = promote_rmw(func, target, fixed, picked, objects, &weights);
+    let (picked, _) = hoist_frame_values(func, target, fixed, picked, &cfg, None, &weights);
+    let picked = hoist_pure(func, target, fixed, picked, &cfg, None, &weights);
+    let picked = promote_rmw(func, target, fixed, picked, objects, &cfg, &weights);
     super::split_ranges::allocate_split_with(func, target, fixed, picked)
 }
 
@@ -1979,22 +2090,34 @@ fn plan_rmw(
     target: Target,
     fixed: FixedRegs,
     objects: &[(i64, i64)],
+    cfg: Option<&CfgInfo>,
     weights: &Weights,
     skip_headers: &alloc::collections::BTreeSet<BlockId>,
 ) -> Vec<RmwLoopPlan> {
     if !has_rmw_candidate(func) || func.insts.iter().any(|i| matches!(i, Inst::BlockAddr(_))) {
         return Vec::new();
     }
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let rpo = rpo_numbers(func);
-    let loops = natural_loops(func, &idom, &preds, &rpo);
+    let owned_cfg;
+    let cfg = match cfg {
+        Some(c) => c,
+        None => {
+            let cyclic = on_cycles(func);
+            if !cyclic.contains(&true) {
+                return Vec::new();
+            }
+            owned_cfg = CfgInfo::build(func, &cyclic);
+            &owned_cfg
+        }
+    };
+    let graph = &cfg.graph;
+    let idom = &cfg.idom;
+    let preds = &cfg.preds;
+    let loops = &cfg.loops;
     if loops.is_empty() {
         return Vec::new();
     }
     let bof = block_of(func);
-    let nests = loop_nests(&loops, func.blocks.len());
+    let nests = &cfg.nests;
     let w = weights_of(func, weights);
     let mut alias = Alias::new(func, objects);
     let cap = register_share(target, fixed).min(6);
@@ -2107,7 +2230,7 @@ fn plan_rmw(
                 .copied()
                 .find(|&s| s != exit_blk && l.contains(s));
             body_entry.and_then(|be| {
-                can_rotate_top_header(func, l, h, pre_pred, latch, be, exit_blk, &preds)
+                can_rotate_top_header(func, l, h, pre_pred, latch, be, exit_blk, preds)
                     .then_some((be, exit_blk))
             })
         } else {
@@ -2124,7 +2247,7 @@ fn plan_rmw(
             };
             if let PromoLoc::Ptr { addr, .. } = loc {
                 let ab = bof[addr as usize];
-                if ab == NO_BLOCK || l.contains(ab) || !dominates(&idom, ab, h) {
+                if ab == NO_BLOCK || l.contains(ab) || !dominates(idom, ab, h) {
                     continue;
                 }
             }
@@ -2150,10 +2273,10 @@ fn plan_rmw(
                 continue;
             }
             let exec_ok = if let Some((be, _)) = rotate_top {
-                u_blk != h && dominates(&idom, be, u_blk) && dominates(&idom, u_blk, latch)
+                u_blk != h && dominates(idom, be, u_blk) && dominates(idom, u_blk, latch)
             } else {
-                dominates(&idom, u_blk, latch)
-                    && exits.iter().all(|&(x, _)| dominates(&idom, u_blk, x))
+                dominates(idom, u_blk, latch)
+                    && exits.iter().all(|&(x, _)| dominates(idom, u_blk, x))
             };
             if !exec_ok {
                 continue;
@@ -2831,14 +2954,15 @@ fn promote_rmw(
     fixed: FixedRegs,
     mut alloc: Allocation,
     objects: &[(i64, i64)],
+    initial_cfg: &CfgInfo,
     weights: &Weights,
 ) -> Allocation {
-    if !has_rmw_candidate(func) {
+    if initial_cfg.loops.is_empty() || !has_rmw_candidate(func) {
         return alloc;
     }
     let mut skip_headers = alloc::collections::BTreeSet::new();
-    // An accepted plan adds blocks, after which the caller's block weights
-    // no longer describe the function.
+    // An accepted plan adds blocks, after which neither the caller's CFG
+    // analysis nor its block weights describe the function.
     let mut rebuilt: Option<Weights> = None;
     'outer: for _ in 0..8 {
         let plans = plan_rmw(
@@ -2846,6 +2970,7 @@ fn promote_rmw(
             target,
             fixed,
             objects,
+            rebuilt.is_none().then_some(initial_cfg),
             rebuilt.as_ref().unwrap_or(weights),
             &skip_headers,
         );
@@ -2902,19 +3027,25 @@ fn hoist_frame_values(
     target: Target,
     fixed: FixedRegs,
     alloc: Allocation,
+    cfg: &CfgInfo,
+    preplanned: Option<Vec<Hoist>>,
     weights: &Weights,
-) -> Allocation {
+) -> (Allocation, bool) {
     if !target.is_aarch64() {
-        return alloc;
+        return (alloc, false);
     }
-    let hoists = plan_of(func, target, fixed, true, weights);
+    let hoists =
+        preplanned.unwrap_or_else(|| plan_of(func, target, fixed, true, &cfg.dest, weights));
     if hoists.is_empty() {
-        return alloc;
+        return (alloc, false);
     }
     let traffic = super::split_ranges::spill_traffic(func, &alloc);
     let cost = placement_cost(func, &alloc, target);
-    try_hoist_materials(func, target, fixed, &hoists, cost, traffic)
-        .map_or(alloc, |(_, alt, _)| alt)
+    let saved = alloc.gpr_used.len() + alloc.fp_used.len();
+    match try_hoist_materials(func, target, fixed, &hoists, cost, traffic, saved).0 {
+        Some((_, alt, _)) => (alt, true),
+        None => (alloc, false),
+    }
 }
 
 /// With the whole plan rejected, the copies for loops without a call: a

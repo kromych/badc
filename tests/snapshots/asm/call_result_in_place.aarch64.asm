@@ -384,14 +384,15 @@ Disassembly of section .text:
                	stp	x16, x17, [x0, #0x10]
                	mov	x21, #0x1               // =1
                	mov	x20, #0x0               // =0
-               	sub	x22, x29, #0x60
                	b	<addr>
                	and	x21, x21, x0
                	adrp	x0, <page>
-               	str	x22, [x0, #0x20]
+               	sub	x1, x29, #0x60
+               	str	x1, [x0, #0x20]
                	add	x20, x20, #0x1
                	cmp	w20, #0x3
                	b.ge	<addr>
+               	sub	x22, x29, #0x60
                	cbz	x20, <addr>
                	sub	x8, x29, #0x40
                	bl	<addr>

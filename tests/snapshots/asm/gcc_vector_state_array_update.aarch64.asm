@@ -921,11 +921,11 @@ Disassembly of section .text:
                	stur	q4, [x29, #-0xd0]
                	stur	q0, [x29, #-0xc0]
                	mov	x21, #0x0               // =0
-               	sub	x22, x29, #0xb0
-               	add	x25, x22, #0x40
-               	add	x26, x22, #0x30
-               	add	x27, x22, #0x20
-               	add	x28, x22, #0x10
+               	sub	x0, x29, #0xb0
+               	add	x25, x0, #0x40
+               	add	x26, x0, #0x30
+               	add	x27, x0, #0x20
+               	add	x28, x0, #0x10
                	cmp	w21, w24
                	b.ge	<addr>
                	sub	x0, x29, #0x100
@@ -965,6 +965,7 @@ Disassembly of section .text:
                	mov	v16.16b, v0.16b
                	mov	v16.b[15], w1
                	str	q16, [sp, #0x140]
+               	sub	x22, x29, #0xb0
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x22]
                	ldp	x16, x17, [x0, #0x10]
@@ -1560,60 +1561,58 @@ Disassembly of section .text:
                	lsl	x2, x1, #4
                	ldrb	w4, [x0, x2]
                	strb	w4, [x3, x2]
-               	add	x3, x3, x2
-               	add	x4, x2, #0x1
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0x1]
-               	add	x4, x2, #0x2
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0x2]
-               	add	x4, x2, #0x3
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0x3]
-               	add	x4, x2, #0x4
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0x4]
-               	sub	x3, x29, #0x50
+               	add	x4, x3, x2
+               	add	x5, x2, #0x1
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0x1]
+               	add	x5, x2, #0x2
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0x2]
+               	add	x5, x2, #0x3
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0x3]
+               	add	x5, x2, #0x4
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0x4]
                	add	x4, x3, x2
                	lsl	x2, x1, #4
                	add	x5, x2, #0x5
                	ldrb	w5, [x0, x5]
                	strb	w5, [x4, #0x5]
-               	add	x3, x3, x2
-               	add	x4, x2, #0x6
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0x6]
-               	add	x4, x2, #0x7
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0x7]
-               	add	x4, x2, #0x8
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0x8]
+               	add	x4, x3, x2
+               	add	x5, x2, #0x6
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0x6]
+               	add	x5, x2, #0x7
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0x7]
+               	add	x5, x2, #0x8
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0x8]
                	add	x2, x2, #0x9
                	ldrb	w2, [x0, x2]
-               	strb	w2, [x3, #0x9]
+               	strb	w2, [x4, #0x9]
                	lsl	x2, x1, #4
-               	add	x4, x2, #0xa
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0xa]
-               	sub	x3, x29, #0x50
-               	add	x3, x3, x2
-               	add	x4, x2, #0xb
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0xb]
-               	add	x4, x2, #0xc
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0xc]
-               	add	x4, x2, #0xd
-               	ldrb	w4, [x0, x4]
-               	strb	w4, [x3, #0xd]
+               	add	x5, x2, #0xa
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0xa]
+               	add	x4, x3, x2
+               	add	x5, x2, #0xb
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0xb]
+               	add	x5, x2, #0xc
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0xc]
+               	add	x5, x2, #0xd
+               	ldrb	w5, [x0, x5]
+               	strb	w5, [x4, #0xd]
                	add	x2, x2, #0xe
                	ldrb	w2, [x0, x2]
-               	strb	w2, [x3, #0xe]
+               	strb	w2, [x4, #0xe]
                	lsl	x2, x1, #4
                	add	x2, x2, #0xf
                	ldrb	w2, [x0, x2]
-               	strb	w2, [x3, #0xf]
+               	strb	w2, [x4, #0xf]
                	add	x1, x1, #0x1
                	cmp	w1, #0x5
                	b.lt	<addr>

@@ -192,18 +192,26 @@ fn run_one(func: &mut FunctionSsa, opts: &Opts<'_>) {
         settled(func, "constfold", super::constfold::run_one);
         let selected =
             opts.fold_selects && settled(func, "fold_selects", super::constfold::fold_selects);
-        let nulled = opts
-            .addr_facts
-            .is_some_and(|facts| super::constfold::fold_addr_compares(func, facts));
-        let loaded = opts
-            .const_data
-            .is_some_and(|cd| super::const_global_fold::fold_loads(func, cd));
-        let forwarded = opts
-            .const_data
-            .is_some_and(|cd| super::const_global_fold::fold_template_loads(func, cd));
-        let sized = opts
-            .const_data
-            .is_some_and(|cd| super::const_global_fold::fold_data_queries(func, cd));
+        let nulled = opts.addr_facts.is_some_and(|facts| {
+            settled(func, "fold_addr_compares", |f| {
+                super::constfold::fold_addr_compares(f, facts)
+            })
+        });
+        let loaded = opts.const_data.is_some_and(|cd| {
+            settled(func, "fold_loads", |f| {
+                super::const_global_fold::fold_loads(f, cd)
+            })
+        });
+        let forwarded = opts.const_data.is_some_and(|cd| {
+            settled(func, "fold_template_loads", |f| {
+                super::const_global_fold::fold_template_loads(f, cd)
+            })
+        });
+        let sized = opts.const_data.is_some_and(|cd| {
+            settled(func, "fold_data_queries", |f| {
+                super::const_global_fold::fold_data_queries(f, cd)
+            })
+        });
         let ranged = opts.implied_ranges && super::value_range::run_one(func, opts.param_ranges);
         let stored = opts.const_stores
             && settled(

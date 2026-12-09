@@ -10003,6 +10003,41 @@ double s = 0; for (long i = 0; i < n; i++) s += a[i] * -x; return s; }\n";
     }
 }
 
+/// The vectorized inner loop's splat constants are invariant in the outer
+/// loop too, which calls `sink`. No callee-saved register keeps a 128-bit
+/// value under AAPCS64 or a 256-bit one under System V, so set ahead of the
+/// outer loop they are stored to the frame and reloaded after each call;
+/// they are set ahead of the inner loop instead.
+#[test]
+fn a_vector_constant_stays_inside_a_loop_that_makes_a_call() {
+    const SRC: &str = "\
+void sink(unsigned char *p);
+void f(unsigned char *p, int n, int m) {
+    for (int i = 0; i < n; i++) {
+        sink(p);
+        for (int j = 0; j < m; j++)
+            p[j] = (p[j] + 16) ^ 1;
+    }
+}
+";
+    let a = a64(SRC, "f");
+    let q_at_sp = |w: u32| {
+        let q = matches!(w & 0xFFC0_0000, 0x3D80_0000 | 0x3DC0_0000)
+            || matches!(w & 0xFFE0_0000, 0x3C80_0000 | 0x3CC0_0000)
+            || w & 0xFC00_0000 == 0xAC00_0000;
+        q && (w >> 5) & 31 == 31
+    };
+    assert!(!a.iter().any(|&w| q_at_sp(w)), "a64: {a:08x?}");
+    let x = x64(SRC, "f");
+    let at_rsp = |i: &&X64Insn| {
+        i.vex
+            && matches!(i.op, 0x0F10 | 0x0F11)
+            && i.modrm.is_some_and(|m| m >> 6 != 3 && m & 7 == 4)
+            && i.sib.is_some_and(|s| s & 7 == 4)
+    };
+    assert!(!x.iter().any(|i| at_rsp(&i)), "x64: {x:x?}");
+}
+
 /// Rows of a 56-byte struct indexed by two counters: row `i`'s position and
 /// mass are read once before the inner loop, whose stores reach only the
 /// velocity fields of rows `i` and `j`. Row `j`'s position and mass are one

@@ -1615,6 +1615,17 @@ pub(crate) fn fp_callee_saved(target: Target, r: u8) -> bool {
     }
 }
 
+/// Whether a callee-saved FP register of `target` keeps a value of `width`
+/// across a call: Win64 saves the whole of xmm6..xmm15, AAPCS64 the low 64
+/// bits of v8..v15, System V none, and no convention a wider register.
+pub(crate) fn callee_saved_keeps(target: Target, width: VecWidth) -> bool {
+    match width {
+        VecWidth::Scalar => (0..32).any(|r| fp_callee_saved(target, r)),
+        VecWidth::V128 => target == Target::WindowsX64,
+        _ => false,
+    }
+}
+
 /// `row`'s callee-saved `(gpr, fpr)` masks less the `-ffixed-` registers.
 fn preserved_regs(row: Target, fixed: FixedRegs) -> (u32, u32) {
     let gpr = Rows::for_target(row)

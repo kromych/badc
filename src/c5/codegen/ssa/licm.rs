@@ -1095,7 +1095,8 @@ fn invariant_op(func: &FunctionSsa, v: ValueId) -> bool {
 
 /// The instructions of [`invariant_op`] whose operands are defined outside
 /// a loop holding them, each with the destination before the outermost
-/// such loop, in an order where a moved operand precedes its readers.
+/// such loop, in an order where a moved operand precedes its readers, as
+/// linux-x64 plans them.
 #[cfg(test)]
 fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
     if func.has_returns_twice_call || func.blocks.len() < 2 {
@@ -1106,10 +1107,15 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
         return Vec::new();
     }
     let cfg = CfgInfo::build(func, &cyclic);
-    plan_pure_with(func, &cfg, weights)
+    plan_pure_with(func, Target::LinuxX64, &cfg, weights)
 }
 
-fn plan_pure_with(func: &FunctionSsa, cfg: &CfgInfo, weights: &Weights) -> Vec<PureHoist> {
+fn plan_pure_with(
+    func: &FunctionSsa,
+    target: Target,
+    cfg: &CfgInfo,
+    weights: &Weights,
+) -> Vec<PureHoist> {
     if func.has_returns_twice_call || cfg.loops.is_empty() {
         return Vec::new();
     }
@@ -1122,6 +1128,15 @@ fn plan_pure_with(func: &FunctionSsa, cfg: &CfgInfo, weights: &Weights) -> Vec<P
                 func.blocks[b as usize].inst_range.clone().any(|v| {
                     matches!(&func.insts[v as usize], Inst::InlineAsm { asm, .. } if !asm.is_pure_value())
                 })
+            })
+        })
+        .collect();
+    let tls_call = super::reg_alloc::tls_addr_is_call(target, func);
+    let loop_calls: Vec<bool> = (loops.iter())
+        .map(|l| {
+            (l.body.iter()).any(|&b| {
+                (func.blocks[b as usize].inst_range.clone())
+                    .any(|v| super::reg_alloc::is_call_site(&func.insts[v as usize], tls_call))
             })
         })
         .collect();
@@ -1159,10 +1174,11 @@ fn plan_pure_with(func: &FunctionSsa, cfg: &CfgInfo, weights: &Weights) -> Vec<P
                     continue;
                 }
                 let is_pure_asm = matches!(inst, Inst::InlineAsm { .. });
+                let reloaded = reloaded_across_calls(func, target, inst);
                 let mut ops: Vec<ValueId> = Vec::new();
                 inst.for_each_operand(|o| ops.push(o));
                 let placed = nest.iter().find_map(|&l| {
-                    if is_pure_asm && loop_has_impure_asm[l] {
+                    if (is_pure_asm && loop_has_impure_asm[l]) || (reloaded && loop_calls[l]) {
                         return None;
                     }
                     let dest = idom[loops[l].header as usize];
@@ -1220,6 +1236,23 @@ fn plan_pure_with(func: &FunctionSsa, cfg: &CfgInfo, weights: &Weights) -> Vec<P
     // order found, where a moved operand precedes its readers.
     out.sort_by_key(|h| h.at);
     out
+}
+
+/// Whether `inst` sets a vector from encodings alone that no callee-saved
+/// register keeps across a call: moved out of a loop that makes a call, it
+/// is reloaded after each call, which costs as much as setting it.
+fn reloaded_across_calls(func: &FunctionSsa, target: Target, inst: &Inst) -> bool {
+    let bytes = match *inst {
+        Inst::VecConst { bytes, .. } => bytes,
+        Inst::VecSplat { value, bytes, .. }
+            if cloneable_pure_operand(&func.insts[value as usize]) =>
+        {
+            bytes
+        }
+        _ => return false,
+    };
+    let width = super::reg_alloc::VecWidth::of_bytes(bytes);
+    !super::reg_alloc::callee_saved_keeps(target, width)
 }
 
 /// Whether an operand of a hoisted pure instruction is operand-free and
@@ -1340,7 +1373,7 @@ fn hoist_pure(
     preplanned: Option<Vec<PureHoist>>,
     weights: &Weights,
 ) -> Allocation {
-    let hoists = preplanned.unwrap_or_else(|| plan_pure_with(func, cfg, weights));
+    let hoists = preplanned.unwrap_or_else(|| plan_pure_with(func, target, cfg, weights));
     if hoists.is_empty() {
         return alloc;
     }
@@ -1843,7 +1876,7 @@ pub(crate) fn allocate_hoisted_with_summaries(
         } else {
             Vec::new()
         };
-        let pure_hoists = plan_pure_with(func, &cfg, &weights);
+        let pure_hoists = plan_pure_with(func, target, &cfg, &weights);
         let has_rmw = !cfg.loops.is_empty() && has_rmw_candidate(func);
         if frame_hoists.is_empty() && pure_hoists.is_empty() && !has_rmw {
             return super::split_ranges::allocate_split(func, target, fixed);

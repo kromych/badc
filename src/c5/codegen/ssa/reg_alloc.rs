@@ -5307,6 +5307,8 @@ pub(crate) fn color_graph(
     // O(spill_count * neighbors): the membership test is an array read,
     // not a linear scan of the neighbor list.
     let mut slot_used: Vec<u32> = vec![0u32; 2 * n + 2];
+    let mut holder_seen: Vec<u32> = vec![0u32; n];
+    let mut holders: Vec<(u8, ValueId)> = Vec::new();
     let mut stamp: u32 = 0;
     // `interference` is over individual values, so a node's neighboring
     // nodes are its members' neighbors mapped through `node_of`. Members
@@ -5496,7 +5498,7 @@ pub(crate) fn color_graph(
             let around = |saves: &[(u32, ValueId)], root: ValueId, l: u32| {
                 saves.iter().any(|&(o, n)| n == root && info.encloses(o, l))
             };
-            let mut holders: Vec<(u8, ValueId)> = Vec::new();
+            holders.clear();
             for &m in &memb_val[memb_off[node] as usize..memb_off[node + 1] as usize] {
                 for &nb in interference.neighbors(m) {
                     let root = node_of[nb as usize];
@@ -5505,7 +5507,8 @@ pub(crate) fn color_graph(
                         Place::FpReg(r) if c.is_fp => r,
                         _ => continue,
                     };
-                    if root as usize != node && !holders.contains(&(r, root)) {
+                    if root as usize != node && holder_seen[root as usize] != stamp {
+                        holder_seen[root as usize] = stamp;
                         holders.push((r, root));
                     }
                 }

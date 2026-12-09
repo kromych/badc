@@ -538,6 +538,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("counted_loops_close_on_their_step.c", 0),
     row("a_step_read_by_a_later_branch.c", 0),
     row("a_step_tested_again_after_compares.c", 0),
+    row("an_and_assign_of_a_complement_clears_the_bits.c", 0),
     row("memory_operands_updated_in_place.c", 0),
     row("local_address_through_phi.c", 0),
     row("stores_overwritten_before_a_read.c", 0),

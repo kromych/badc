@@ -551,7 +551,7 @@ STEP_FN = (
 )
 
 
-FRONTEND_FEATURES = "full modula2 hare c3"
+FRONTEND_FEATURES = "full modula2 hare c3 zig"
 
 
 def frontend_commands(python: str) -> list[str]:
@@ -563,8 +563,8 @@ def frontend_commands(python: str) -> list[str]:
     cargo = f'--release --locked --target-dir {run_demos.FRONTENDS_TARGET} --features "{FRONTEND_FEATURES}"'
     return [
         f"cargo build {cargo}",
-        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3::",
-        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3",
+        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3:: zig::",
+        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig",
     ]
 
 

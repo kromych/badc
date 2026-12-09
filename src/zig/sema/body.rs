@@ -313,6 +313,31 @@ impl<'a> FnAnalyzer<'a> {
             .eval_comptime_with_slots(self.file, self.cid, slots, expr, target_ty)
     }
 
+    /// Evaluate `expr` in a comptime scope, which reports any value it cannot know.
+    fn eval_comptime_checked(
+        &mut self,
+        expr: ExprId,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> Option<TypedComptime> {
+        let diags = self.sema.diagnostics.len();
+        match self.eval_comptime_live(expr, target_ty) {
+            Some(cv) if matches!(cv.val, ComptimeVal::RuntimeValue) => {
+                self.sema
+                    .err(self.file, span, "unable to resolve comptime value");
+                Some(cv)
+            }
+            Some(cv) => Some(cv),
+            None => {
+                if self.sema.diagnostics.len() == diags {
+                    self.sema
+                        .err(self.file, span, "unable to evaluate comptime expression");
+                }
+                None
+            }
+        }
+    }
+
     /// Try to evaluate `expr` purely at comptime without recording errors if it uses runtime locals.
     fn try_eval_comptime(
         &mut self,
@@ -327,8 +352,14 @@ impl<'a> FnAnalyzer<'a> {
         let res = self
             .sema
             .eval_comptime_expr(self.file, self.cid, &env, expr, target_ty);
+        // A speculative evaluation that reports anything leaves the expression to runtime analysis.
         match res {
-            Some(cv) if !matches!(cv.val, ComptimeVal::RuntimeValue) => Some(cv),
+            Some(cv)
+                if !matches!(cv.val, ComptimeVal::RuntimeValue)
+                    && self.sema.diagnostics.len() == saved_diags =>
+            {
+                Some(cv)
+            }
             _ => {
                 self.sema.diagnostics.truncate(saved_diags);
                 None
@@ -880,7 +911,7 @@ impl<'a> FnAnalyzer<'a> {
                 out.push(HirStmt::Expr(h));
             }
             StmtKind::Comptime(e) => {
-                let _ = self.eval_comptime_live(*e, None);
+                let _ = self.eval_comptime_checked(*e, None, span);
             }
             StmtKind::Defer { body } => {
                 if let Some(s) = self.scopes.last_mut() {
@@ -1151,13 +1182,10 @@ impl<'a> FnAnalyzer<'a> {
                     .err(self.file, span, format!("undeclared identifier `{name}`"));
                 self.void_expr(span)
             }
-            ExprKind::Comptime(inner) => {
-                if let Some(cv) = self.eval_comptime_live(inner, target_ty) {
-                    self.comptime_to_hir(cv, target_ty, span)
-                } else {
-                    self.void_expr(span)
-                }
-            }
+            ExprKind::Comptime(inner) => match self.eval_comptime_checked(inner, target_ty, span) {
+                Some(cv) => self.comptime_to_hir(cv, target_ty, span),
+                None => self.void_expr(span),
+            },
             ExprKind::NoSuspend(inner) | ExprKind::Resume(inner) => {
                 self.check_expr(inner, target_ty)
             }
@@ -3721,7 +3749,15 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(cv) = self.try_eval_comptime(cond_expr, None) {
             match self.sema.types.get(cv.ty).clone() {
                 TypeKind::Bool => {
-                    return if cv.val.as_bool().unwrap_or(false) {
+                    let cspan = self.sema.files[self.file.0 as usize]
+                        .ast
+                        .expr(cond_expr)
+                        .span;
+                    let taken = self
+                        .sema
+                        .comptime_cond(self.file, cspan, &cv)
+                        .unwrap_or(false);
+                    return if taken {
                         self.check_expr(then_expr, target_ty)
                     } else if let Some(ee) = else_expr {
                         self.check_expr(ee, target_ty)
@@ -4115,8 +4151,21 @@ impl<'a> FnAnalyzer<'a> {
             let outer_scope_idx = self.scopes.len();
             self.scopes.push(sc);
             let mut stmts = Vec::new();
-            for _ in 0..10_000 {
-                let Some(cv) = self.eval_comptime_live(cond_expr, None) else {
+            let cspan = self.sema.files[self.file.0 as usize]
+                .ast
+                .expr(cond_expr)
+                .span;
+            loop {
+                self.sema.eval_steps += 1;
+                if self.sema.eval_steps > self.sema.eval_quota {
+                    self.sema.err(
+                        self.file,
+                        cspan,
+                        "comptime evaluation exceeded branch quota",
+                    );
+                    break;
+                }
+                let Some(cv) = self.eval_comptime_checked(cond_expr, None, cspan) else {
                     break;
                 };
                 let (keep, cap_val) = match self.sema.types.get(cv.ty).clone() {
@@ -4126,7 +4175,10 @@ impl<'a> FnAnalyzer<'a> {
                         }
                         _ => (false, None),
                     },
-                    _ => (cv.val.as_bool().unwrap_or(false), None),
+                    _ => match self.sema.comptime_cond(self.file, cspan, &cv) {
+                        Some(b) => (b, None),
+                        None => break,
+                    },
                 };
                 if !keep {
                     break;

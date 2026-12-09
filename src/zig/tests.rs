@@ -1319,3 +1319,18 @@ pub fn main() u8 {
         80,
     );
 }
+
+#[test]
+fn comptime_conditions_that_are_not_known_are_errors() {
+    for src in [
+        "var rt: u8 = 3;\ncomptime { if (rt == 3) @compileError(\"read\"); }\npub fn main() void {}",
+        "const std = @import(\"std\");\nvar rt: u8 = 3;\npub fn main() void { _ = comptime std.debug.assert(rt == 3); }",
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter()
+                .any(|e| e.message == "unable to resolve comptime value"),
+            "{src}: {errs:?}"
+        );
+    }
+}

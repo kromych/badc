@@ -366,7 +366,10 @@ impl Sema {
             }
             "intFromBool" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let b = val.val.as_bool().unwrap_or(false);
+                if matches!(val.val, ComptimeVal::RuntimeValue) {
+                    return Some(TypedComptime::new(TypeId::U1, ComptimeVal::RuntimeValue));
+                }
+                let b = self.comptime_cond(file, span, &val)?;
                 Some(TypedComptime::new(
                     TypeId::U1,
                     ComptimeVal::Int(i128::from(b)),

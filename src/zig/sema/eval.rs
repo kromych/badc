@@ -194,6 +194,30 @@ impl Sema {
         }
     }
 
+    /// The value of the comptime condition `cv`; reports one that is not a known `bool`.
+    pub(crate) fn comptime_cond(
+        &mut self,
+        file: FileId,
+        span: Span,
+        cv: &TypedComptime,
+    ) -> Option<bool> {
+        if let Some(b) = cv.val.as_bool() {
+            return Some(b);
+        }
+        let msg = match cv.val {
+            ComptimeVal::RuntimeValue => String::from("unable to resolve comptime value"),
+            ComptimeVal::Undef => {
+                String::from("use of undefined value here causes illegal behavior")
+            }
+            _ => format!(
+                "expected type `bool`, found `{}`",
+                self.types.type_name(cv.ty)
+            ),
+        };
+        self.err(file, span, msg);
+        None
+    }
+
     /// Execute a Zig function template at compile time with concrete comptime arguments.
     pub fn call_comptime_fn(
         &mut self,
@@ -261,7 +285,11 @@ impl Sema {
                 env.insert(pname.clone(), coerced);
             }
         }
+        let diags = self.diagnostics.len();
         let ret_ty = self.eval_return_type(key.file, key.container, &env, fdecl.proto.ret_ty);
+        if self.diagnostics.len() > diags {
+            return None;
+        }
         let mut frame = EvalFrame::new(&env);
         frame.ret_ty = ret_ty;
         let result =
@@ -278,6 +306,7 @@ impl Sema {
             };
         // Cache pure type-returning or non-mutating results (especially `fn(...) type`).
         if !has_slot_arg
+            && self.diagnostics.len() == diags
             && let Some(ref res) = result
             && (ret_ty == Some(TypeId::TYPE) || res.ty == TypeId::TYPE)
         {
@@ -1516,7 +1545,11 @@ impl Sema {
                         ComptimeVal::RuntimeValue,
                     ));
                 }
-                if !lv.val.as_bool().unwrap_or(false) {
+                let lspan = self.files[file.0 as usize].ast.expr(lhs_expr).span;
+                let Some(lb) = self.comptime_cond(file, lspan, &lv) else {
+                    return EvalFlow::Err;
+                };
+                if !lb {
                     return EvalFlow::Value(TypedComptime::new(
                         TypeId::BOOL,
                         ComptimeVal::Bool(false),
@@ -1532,10 +1565,13 @@ impl Sema {
                         ComptimeVal::RuntimeValue,
                     ));
                 }
-                return EvalFlow::Value(TypedComptime::new(
-                    TypeId::BOOL,
-                    ComptimeVal::Bool(rv.val.as_bool().unwrap_or(false)),
-                ));
+                let rspan = self.files[file.0 as usize].ast.expr(rhs_expr).span;
+                return match self.comptime_cond(file, rspan, &rv) {
+                    Some(b) => {
+                        EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(b)))
+                    }
+                    None => EvalFlow::Err,
+                };
             }
             BinaryOp::Or => {
                 let lv = match self.eval_expr_flow(file, cid, frame, lhs_expr, Some(TypeId::BOOL)) {
@@ -1548,7 +1584,11 @@ impl Sema {
                         ComptimeVal::RuntimeValue,
                     ));
                 }
-                if lv.val.as_bool().unwrap_or(false) {
+                let lspan = self.files[file.0 as usize].ast.expr(lhs_expr).span;
+                let Some(lb) = self.comptime_cond(file, lspan, &lv) else {
+                    return EvalFlow::Err;
+                };
+                if lb {
                     return EvalFlow::Value(TypedComptime::new(
                         TypeId::BOOL,
                         ComptimeVal::Bool(true),
@@ -1564,10 +1604,13 @@ impl Sema {
                         ComptimeVal::RuntimeValue,
                     ));
                 }
-                return EvalFlow::Value(TypedComptime::new(
-                    TypeId::BOOL,
-                    ComptimeVal::Bool(rv.val.as_bool().unwrap_or(false)),
-                ));
+                let rspan = self.files[file.0 as usize].ast.expr(rhs_expr).span;
+                return match self.comptime_cond(file, rspan, &rv) {
+                    Some(b) => {
+                        EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(b)))
+                    }
+                    None => EvalFlow::Err,
+                };
             }
             BinaryOp::Orelse => {
                 let lv = match self.eval_expr_flow(file, cid, frame, lhs_expr, None) {
@@ -2663,8 +2706,13 @@ impl Sema {
                 let Some((slot, path, dst_ty)) =
                     self.resolve_comptime_lvalue(file, cid, frame, *lhs)
                 else {
-                    let _ = self.eval_expr_flow(file, cid, frame, *rhs, None);
-                    return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
+                    let span = self.files[file.0 as usize].ast.expr(*lhs).span;
+                    self.err(
+                        file,
+                        span,
+                        "unable to evaluate comptime expression: store to a runtime value",
+                    );
+                    return EvalFlow::Err;
                 };
                 let rhs_val = match self.eval_expr_flow(file, cid, frame, *rhs, Some(dst_ty)) {
                     EvalFlow::Value(v) => v,
@@ -2822,7 +2870,11 @@ impl Sema {
                 _ => EvalFlow::Err,
             },
             _ => {
-                if cv.val.as_bool().unwrap_or(false) {
+                let cspan = self.files[file.0 as usize].ast.expr(cond).span;
+                let Some(taken) = self.comptime_cond(file, cspan, &cv) else {
+                    return EvalFlow::Err;
+                };
+                if taken {
                     self.eval_expr_flow(file, cid, frame, then_expr, target_ty)
                 } else if let Some(ee) = else_expr {
                     self.eval_expr_flow(file, cid, frame, ee, target_ty)
@@ -2873,7 +2925,13 @@ impl Sema {
                     ComptimeVal::ErrorUnion(Err(c)) => (false, None, Some(c)),
                     _ => (false, None, None),
                 },
-                _ => (cv.val.as_bool().unwrap_or(false), None, None),
+                _ => {
+                    let cspan = self.files[file.0 as usize].ast.expr(cond).span;
+                    match self.comptime_cond(file, cspan, &cv) {
+                        Some(b) => (b, None, None),
+                        None => return EvalFlow::Err,
+                    }
+                }
             };
             if !keep_going {
                 if let Some(ee) = else_expr {

@@ -1,0 +1,1052 @@
+//! Zig type table and target-aware memory layout engine.
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::c5::codegen::Target;
+
+use super::ast::{ContainerLayout, ExprId, PtrSize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ContainerId(pub u32);
+
+impl TypeId {
+    pub const VOID: TypeId = TypeId(0);
+    pub const NORETURN: TypeId = TypeId(1);
+    pub const BOOL: TypeId = TypeId(2);
+    pub const TYPE: TypeId = TypeId(3);
+    pub const COMPTIME_INT: TypeId = TypeId(4);
+    pub const COMPTIME_FLOAT: TypeId = TypeId(5);
+    pub const NULL: TypeId = TypeId(6);
+    pub const UNDEFINED: TypeId = TypeId(7);
+    pub const ENUM_LITERAL: TypeId = TypeId(8);
+    pub const ANYERROR: TypeId = TypeId(9);
+    pub const ANYOPAQUE: TypeId = TypeId(10);
+    pub const U8: TypeId = TypeId(11);
+    pub const U16: TypeId = TypeId(12);
+    pub const U32: TypeId = TypeId(13);
+    pub const U64: TypeId = TypeId(14);
+    pub const U128: TypeId = TypeId(15);
+    pub const I8: TypeId = TypeId(16);
+    pub const I16: TypeId = TypeId(17);
+    pub const I32: TypeId = TypeId(18);
+    pub const I64: TypeId = TypeId(19);
+    pub const I128: TypeId = TypeId(20);
+    pub const USIZE: TypeId = TypeId(21);
+    pub const ISIZE: TypeId = TypeId(22);
+    pub const F16: TypeId = TypeId(23);
+    pub const F32: TypeId = TypeId(24);
+    pub const F64: TypeId = TypeId(25);
+    pub const F128: TypeId = TypeId(26);
+    pub const C_CHAR: TypeId = TypeId(27);
+    pub const C_SHORT: TypeId = TypeId(28);
+    pub const C_USHORT: TypeId = TypeId(29);
+    pub const C_INT: TypeId = TypeId(30);
+    pub const C_UINT: TypeId = TypeId(31);
+    pub const C_LONG: TypeId = TypeId(32);
+    pub const C_ULONG: TypeId = TypeId(33);
+    pub const C_LONGLONG: TypeId = TypeId(34);
+    pub const C_ULONGLONG: TypeId = TypeId(35);
+    pub const U0: TypeId = TypeId(36);
+    pub const U1: TypeId = TypeId(37);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CallConvKind {
+    Auto,
+    C,
+    Inline,
+    Naked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PtrTypeInfo {
+    pub size: PtrSize,
+    pub is_const: bool,
+    pub is_volatile: bool,
+    pub is_allowzero: bool,
+    pub align: Option<u32>,
+    pub sentinel: Option<i128>,
+    pub child: TypeId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ArrayTypeInfo {
+    pub len: u64,
+    pub child: TypeId,
+    pub sentinel: Option<i128>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VectorTypeInfo {
+    pub len: u32,
+    pub child: TypeId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FnTypeInfo {
+    pub params: Vec<TypeId>,
+    pub ret: TypeId,
+    pub is_varargs: bool,
+    pub callconv: CallConvKind,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructFieldInfo {
+    pub name: String,
+    pub ty: TypeId,
+    pub is_comptime: bool,
+    pub offset: u64,
+    pub bit_offset: u32,
+    pub bit_width: u32,
+    pub align: u64,
+    pub default_expr: Option<(FileId, ExprId)>,
+    pub comptime_val_idx: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructInfo {
+    pub name: String,
+    pub layout: ContainerLayout,
+    pub backing_ty: Option<TypeId>,
+    pub is_tuple: bool,
+    pub fields: Vec<StructFieldInfo>,
+    pub size: u64,
+    pub align: u64,
+    pub container_id: Option<ContainerId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumFieldInfo {
+    pub name: String,
+    pub value: i128,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumInfo {
+    pub name: String,
+    pub backing_ty: TypeId,
+    pub fields: Vec<EnumFieldInfo>,
+    pub non_exhaustive: bool,
+    pub container_id: Option<ContainerId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UnionFieldInfo {
+    pub name: String,
+    pub ty: TypeId,
+    pub align: u64,
+    pub tag_val: i128,
+}
+
+#[derive(Debug, Clone)]
+pub struct UnionInfo {
+    pub name: String,
+    pub layout: ContainerLayout,
+    pub tag_ty: Option<TypeId>,
+    pub fields: Vec<UnionFieldInfo>,
+    pub tag_offset: u64,
+    pub payload_offset: u64,
+    pub payload_size: u64,
+    pub size: u64,
+    pub align: u64,
+    pub container_id: Option<ContainerId>,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypeKind {
+    Void,
+    NoReturn,
+    Bool,
+    Type,
+    ComptimeInt,
+    ComptimeFloat,
+    Null,
+    Undefined,
+    EnumLiteral,
+    AnyError,
+    AnyOpaque,
+    Int {
+        signed: bool,
+        bits: u16,
+    },
+    Float {
+        bits: u16,
+    },
+    Pointer(PtrTypeInfo),
+    Array(ArrayTypeInfo),
+    Vector(VectorTypeInfo),
+    Optional(TypeId),
+    ErrorSet(Vec<String>),
+    ErrorUnion {
+        err: TypeId,
+        payload: TypeId,
+    },
+    Fn(FnTypeInfo),
+    Struct(StructInfo),
+    Enum(EnumInfo),
+    Union(UnionInfo),
+    Opaque {
+        name: String,
+        container_id: Option<ContainerId>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeTable {
+    pub target: Target,
+    types: Vec<TypeKind>,
+    int_cache: BTreeMap<(bool, u16), TypeId>,
+    ptr_cache: BTreeMap<PtrTypeInfo, TypeId>,
+    array_cache: BTreeMap<ArrayTypeInfo, TypeId>,
+    vec_cache: BTreeMap<VectorTypeInfo, TypeId>,
+    opt_cache: BTreeMap<TypeId, TypeId>,
+    err_union_cache: BTreeMap<(TypeId, TypeId), TypeId>,
+    err_set_cache: BTreeMap<Vec<String>, TypeId>,
+    fn_cache: BTreeMap<FnTypeInfo, TypeId>,
+}
+
+impl TypeTable {
+    pub fn new(target: Target) -> Self {
+        let mut tt = Self {
+            target,
+            types: Vec::new(),
+            int_cache: BTreeMap::new(),
+            ptr_cache: BTreeMap::new(),
+            array_cache: BTreeMap::new(),
+            vec_cache: BTreeMap::new(),
+            opt_cache: BTreeMap::new(),
+            err_union_cache: BTreeMap::new(),
+            err_set_cache: BTreeMap::new(),
+            fn_cache: BTreeMap::new(),
+        };
+        let push = |tt: &mut Self, k: TypeKind| -> TypeId {
+            let id = TypeId(tt.types.len() as u32);
+            tt.types.push(k);
+            id
+        };
+        assert_eq!(push(&mut tt, TypeKind::Void), TypeId::VOID);
+        assert_eq!(push(&mut tt, TypeKind::NoReturn), TypeId::NORETURN);
+        assert_eq!(push(&mut tt, TypeKind::Bool), TypeId::BOOL);
+        assert_eq!(push(&mut tt, TypeKind::Type), TypeId::TYPE);
+        assert_eq!(push(&mut tt, TypeKind::ComptimeInt), TypeId::COMPTIME_INT);
+        assert_eq!(
+            push(&mut tt, TypeKind::ComptimeFloat),
+            TypeId::COMPTIME_FLOAT
+        );
+        assert_eq!(push(&mut tt, TypeKind::Null), TypeId::NULL);
+        assert_eq!(push(&mut tt, TypeKind::Undefined), TypeId::UNDEFINED);
+        assert_eq!(push(&mut tt, TypeKind::EnumLiteral), TypeId::ENUM_LITERAL);
+        assert_eq!(push(&mut tt, TypeKind::AnyError), TypeId::ANYERROR);
+        assert_eq!(push(&mut tt, TypeKind::AnyOpaque), TypeId::ANYOPAQUE);
+
+        let reg_int = |tt: &mut Self, signed: bool, bits: u16, expected: TypeId| {
+            let id = TypeId(tt.types.len() as u32);
+            assert_eq!(id, expected);
+            tt.types.push(TypeKind::Int { signed, bits });
+            tt.int_cache.insert((signed, bits), id);
+        };
+        reg_int(&mut tt, false, 8, TypeId::U8);
+        reg_int(&mut tt, false, 16, TypeId::U16);
+        reg_int(&mut tt, false, 32, TypeId::U32);
+        reg_int(&mut tt, false, 64, TypeId::U64);
+        reg_int(&mut tt, false, 128, TypeId::U128);
+        reg_int(&mut tt, true, 8, TypeId::I8);
+        reg_int(&mut tt, true, 16, TypeId::I16);
+        reg_int(&mut tt, true, 32, TypeId::I32);
+        reg_int(&mut tt, true, 64, TypeId::I64);
+        reg_int(&mut tt, true, 128, TypeId::I128);
+        // All badc targets are 64-bit.
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: false,
+                    bits: 64
+                }
+            ),
+            TypeId::USIZE
+        );
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: true,
+                    bits: 64
+                }
+            ),
+            TypeId::ISIZE
+        );
+        assert_eq!(push(&mut tt, TypeKind::Float { bits: 16 }), TypeId::F16);
+        assert_eq!(push(&mut tt, TypeKind::Float { bits: 32 }), TypeId::F32);
+        assert_eq!(push(&mut tt, TypeKind::Float { bits: 64 }), TypeId::F64);
+        assert_eq!(push(&mut tt, TypeKind::Float { bits: 128 }), TypeId::F128);
+
+        let c_long_bits = if target.is_windows() { 32 } else { 64 };
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: true,
+                    bits: 8
+                }
+            ),
+            TypeId::C_CHAR
+        );
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: true,
+                    bits: 16
+                }
+            ),
+            TypeId::C_SHORT
+        );
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: false,
+                    bits: 16
+                }
+            ),
+            TypeId::C_USHORT
+        );
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: true,
+                    bits: 32
+                }
+            ),
+            TypeId::C_INT
+        );
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: false,
+                    bits: 32
+                }
+            ),
+            TypeId::C_UINT
+        );
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: true,
+                    bits: c_long_bits
+                }
+            ),
+            TypeId::C_LONG
+        );
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: false,
+                    bits: c_long_bits
+                }
+            ),
+            TypeId::C_ULONG
+        );
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: true,
+                    bits: 64
+                }
+            ),
+            TypeId::C_LONGLONG
+        );
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Int {
+                    signed: false,
+                    bits: 64
+                }
+            ),
+            TypeId::C_ULONGLONG
+        );
+        reg_int(&mut tt, false, 0, TypeId::U0);
+        reg_int(&mut tt, false, 1, TypeId::U1);
+        tt
+    }
+
+    pub fn len(&self) -> usize {
+        self.types.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.types.is_empty()
+    }
+
+    pub fn get(&self, id: TypeId) -> &TypeKind {
+        &self.types[id.0 as usize]
+    }
+
+    pub fn get_mut(&mut self, id: TypeId) -> &mut TypeKind {
+        &mut self.types[id.0 as usize]
+    }
+
+    pub fn intern_int(&mut self, signed: bool, bits: u16) -> TypeId {
+        if let Some(&id) = self.int_cache.get(&(signed, bits)) {
+            return id;
+        }
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::Int { signed, bits });
+        self.int_cache.insert((signed, bits), id);
+        id
+    }
+
+    pub fn intern_ptr(&mut self, info: PtrTypeInfo) -> TypeId {
+        if let Some(&id) = self.ptr_cache.get(&info) {
+            return id;
+        }
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::Pointer(info.clone()));
+        self.ptr_cache.insert(info, id);
+        id
+    }
+
+    pub fn intern_slice(
+        &mut self,
+        child: TypeId,
+        is_const: bool,
+        sentinel: Option<i128>,
+    ) -> TypeId {
+        self.intern_ptr(PtrTypeInfo {
+            size: PtrSize::Slice,
+            is_const,
+            is_volatile: false,
+            is_allowzero: false,
+            align: None,
+            sentinel,
+            child,
+        })
+    }
+
+    pub fn intern_one_ptr(&mut self, child: TypeId, is_const: bool) -> TypeId {
+        self.intern_ptr(PtrTypeInfo {
+            size: PtrSize::One,
+            is_const,
+            is_volatile: false,
+            is_allowzero: false,
+            align: None,
+            sentinel: None,
+            child,
+        })
+    }
+
+    pub fn intern_many_ptr(
+        &mut self,
+        child: TypeId,
+        is_const: bool,
+        sentinel: Option<i128>,
+    ) -> TypeId {
+        self.intern_ptr(PtrTypeInfo {
+            size: PtrSize::Many,
+            is_const,
+            is_volatile: false,
+            is_allowzero: false,
+            align: None,
+            sentinel,
+            child,
+        })
+    }
+
+    pub fn intern_array(&mut self, len: u64, child: TypeId, sentinel: Option<i128>) -> TypeId {
+        let info = ArrayTypeInfo {
+            len,
+            child,
+            sentinel,
+        };
+        if let Some(&id) = self.array_cache.get(&info) {
+            return id;
+        }
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::Array(info.clone()));
+        self.array_cache.insert(info, id);
+        id
+    }
+
+    pub fn intern_vector(&mut self, len: u32, child: TypeId) -> TypeId {
+        let info = VectorTypeInfo { len, child };
+        if let Some(&id) = self.vec_cache.get(&info) {
+            return id;
+        }
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::Vector(info.clone()));
+        self.vec_cache.insert(info, id);
+        id
+    }
+
+    pub fn intern_optional(&mut self, child: TypeId) -> TypeId {
+        if let Some(&id) = self.opt_cache.get(&child) {
+            return id;
+        }
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::Optional(child));
+        self.opt_cache.insert(child, id);
+        id
+    }
+
+    pub fn intern_error_set(&mut self, mut names: Vec<String>) -> TypeId {
+        names.sort();
+        names.dedup();
+        if let Some(&id) = self.err_set_cache.get(&names) {
+            return id;
+        }
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::ErrorSet(names.clone()));
+        self.err_set_cache.insert(names, id);
+        id
+    }
+
+    pub fn intern_error_union(&mut self, err: TypeId, payload: TypeId) -> TypeId {
+        if let Some(&id) = self.err_union_cache.get(&(err, payload)) {
+            return id;
+        }
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::ErrorUnion { err, payload });
+        self.err_union_cache.insert((err, payload), id);
+        id
+    }
+
+    pub fn intern_fn(&mut self, info: FnTypeInfo) -> TypeId {
+        if let Some(&id) = self.fn_cache.get(&info) {
+            return id;
+        }
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::Fn(info.clone()));
+        self.fn_cache.insert(info, id);
+        id
+    }
+
+    pub fn alloc_struct(&mut self, info: StructInfo) -> TypeId {
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::Struct(info));
+        id
+    }
+
+    pub fn alloc_enum(&mut self, info: EnumInfo) -> TypeId {
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::Enum(info));
+        id
+    }
+
+    pub fn alloc_union(&mut self, info: UnionInfo) -> TypeId {
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::Union(info));
+        id
+    }
+
+    pub fn alloc_opaque(&mut self, name: String, container_id: Option<ContainerId>) -> TypeId {
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::Opaque { name, container_id });
+        id
+    }
+
+    pub fn parse_primitive_name(&mut self, name: &str) -> Option<TypeId> {
+        match name {
+            "void" => Some(TypeId::VOID),
+            "noreturn" => Some(TypeId::NORETURN),
+            "bool" => Some(TypeId::BOOL),
+            "type" => Some(TypeId::TYPE),
+            "comptime_int" => Some(TypeId::COMPTIME_INT),
+            "comptime_float" => Some(TypeId::COMPTIME_FLOAT),
+            "anyerror" => Some(TypeId::ANYERROR),
+            "anyopaque" => Some(TypeId::ANYOPAQUE),
+            "usize" => Some(TypeId::USIZE),
+            "isize" => Some(TypeId::ISIZE),
+            "f16" => Some(TypeId::F16),
+            "f32" => Some(TypeId::F32),
+            "f64" => Some(TypeId::F64),
+            "f80" => Some(TypeId::F64),
+            "f128" => Some(TypeId::F128),
+            "c_char" => Some(TypeId::C_CHAR),
+            "c_short" => Some(TypeId::C_SHORT),
+            "c_ushort" => Some(TypeId::C_USHORT),
+            "c_int" => Some(TypeId::C_INT),
+            "c_uint" => Some(TypeId::C_UINT),
+            "c_long" => Some(TypeId::C_LONG),
+            "c_ulong" => Some(TypeId::C_ULONG),
+            "c_longlong" => Some(TypeId::C_LONGLONG),
+            "c_ulonglong" => Some(TypeId::C_ULONGLONG),
+            "c_longdouble" => Some(TypeId::F64),
+            _ => {
+                let bytes = name.as_bytes();
+                if bytes.len() >= 2 && (bytes[0] == b'u' || bytes[0] == b'i') {
+                    let rest = &name[1..];
+                    if rest.bytes().all(|b| b.is_ascii_digit())
+                        && (rest.len() == 1 || !rest.starts_with('0'))
+                        && let Ok(bits) = rest.parse::<u16>()
+                        && bits <= 128
+                    {
+                        return Some(self.intern_int(bytes[0] == b'i', bits));
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    pub fn is_int(&self, id: TypeId) -> bool {
+        matches!(self.get(id), TypeKind::Int { .. } | TypeKind::ComptimeInt)
+    }
+
+    pub fn int_info(&self, id: TypeId) -> Option<(bool, u16)> {
+        match self.get(id) {
+            TypeKind::Int { signed, bits } => Some((*signed, *bits)),
+            _ => None,
+        }
+    }
+
+    pub fn is_float(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(id),
+            TypeKind::Float { .. } | TypeKind::ComptimeFloat
+        )
+    }
+
+    pub fn float_bits(&self, id: TypeId) -> Option<u16> {
+        match self.get(id) {
+            TypeKind::Float { bits } => Some(*bits),
+            _ => None,
+        }
+    }
+
+    pub fn is_comptime_only(&self, id: TypeId) -> bool {
+        match self.get(id) {
+            TypeKind::Type
+            | TypeKind::ComptimeInt
+            | TypeKind::ComptimeFloat
+            | TypeKind::Null
+            | TypeKind::Undefined
+            | TypeKind::EnumLiteral
+            | TypeKind::Fn(_) => true,
+            TypeKind::Struct(s) => s
+                .fields
+                .iter()
+                .any(|f| !f.is_comptime && self.is_comptime_only(f.ty)),
+            _ => false,
+        }
+    }
+
+    /// True if `?child` uses a null-pointer representation (0 = null, nonzero = ptr).
+    pub fn optional_uses_null_ptr(&self, child: TypeId) -> bool {
+        match self.get(child) {
+            TypeKind::Pointer(p) => {
+                !p.is_allowzero && matches!(p.size, PtrSize::One | PtrSize::Many)
+            }
+            _ => false,
+        }
+    }
+
+    /// Byte offset of the `is_some` flag inside a non-null-ptr `Optional(child)`.
+    pub fn optional_flag_offset(&self, child: TypeId) -> u64 {
+        self.size_of(child)
+    }
+
+    /// Byte offset of the payload inside an `ErrorUnion { err, payload }`.
+    pub fn error_union_payload_offset(&self, payload: TypeId) -> u64 {
+        let palign = self.align_of(payload).max(1);
+        align_up(2, palign)
+    }
+
+    pub fn bit_size_of(&self, id: TypeId) -> u64 {
+        match self.get(id) {
+            TypeKind::Void
+            | TypeKind::NoReturn
+            | TypeKind::Type
+            | TypeKind::ComptimeInt
+            | TypeKind::ComptimeFloat
+            | TypeKind::Null
+            | TypeKind::Undefined
+            | TypeKind::EnumLiteral
+            | TypeKind::AnyOpaque
+            | TypeKind::Opaque { .. }
+            | TypeKind::Fn(_) => 0,
+            TypeKind::Bool => 1,
+            TypeKind::Int { bits, .. } => u64::from(*bits),
+            TypeKind::Float { bits } => u64::from(*bits),
+            TypeKind::Enum(e) => self.bit_size_of(e.backing_ty),
+            TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
+                if let Some(bt) = s.backing_ty {
+                    self.bit_size_of(bt)
+                } else {
+                    s.fields.iter().map(|f| u64::from(f.bit_width)).sum()
+                }
+            }
+            TypeKind::Vector(v) => u64::from(v.len) * self.bit_size_of(v.child),
+            _ => self.size_of(id) * 8,
+        }
+    }
+
+    pub fn size_of(&self, id: TypeId) -> u64 {
+        match self.get(id) {
+            TypeKind::Void
+            | TypeKind::NoReturn
+            | TypeKind::Type
+            | TypeKind::ComptimeInt
+            | TypeKind::ComptimeFloat
+            | TypeKind::Null
+            | TypeKind::Undefined
+            | TypeKind::EnumLiteral
+            | TypeKind::AnyOpaque
+            | TypeKind::Opaque { .. }
+            | TypeKind::Fn(_) => 0,
+            TypeKind::Bool => 1,
+            TypeKind::AnyError | TypeKind::ErrorSet(_) => 2,
+            TypeKind::Int { bits, .. } => int_byte_size(*bits),
+            TypeKind::Float { bits } => u64::from(*bits) / 8,
+            TypeKind::Pointer(p) => match p.size {
+                PtrSize::One | PtrSize::Many | PtrSize::C => 8,
+                PtrSize::Slice => 16,
+            },
+            TypeKind::Array(a) => {
+                let total_elems = a.len + if a.sentinel.is_some() { 1 } else { 0 };
+                total_elems.saturating_mul(self.size_of(a.child))
+            }
+            TypeKind::Vector(v) => u64::from(v.len).saturating_mul(self.size_of(v.child)),
+            TypeKind::Optional(child) => {
+                if self.optional_uses_null_ptr(*child) {
+                    8
+                } else {
+                    let csz = self.size_of(*child);
+                    let cal = self.align_of(*child).max(1);
+                    align_up(csz + 1, cal)
+                }
+            }
+            TypeKind::ErrorUnion { payload, .. } => {
+                let psz = self.size_of(*payload);
+                if psz == 0 {
+                    2
+                } else {
+                    let pal = self.align_of(*payload).max(2);
+                    let poff = align_up(2, self.align_of(*payload).max(1));
+                    align_up(poff + psz, pal)
+                }
+            }
+            TypeKind::Enum(e) => self.size_of(e.backing_ty),
+            TypeKind::Struct(s) => s.size,
+            TypeKind::Union(u) => u.size,
+        }
+    }
+
+    pub fn align_of(&self, id: TypeId) -> u64 {
+        match self.get(id) {
+            TypeKind::Void
+            | TypeKind::NoReturn
+            | TypeKind::Type
+            | TypeKind::ComptimeInt
+            | TypeKind::ComptimeFloat
+            | TypeKind::Null
+            | TypeKind::Undefined
+            | TypeKind::EnumLiteral
+            | TypeKind::AnyOpaque
+            | TypeKind::Opaque { .. }
+            | TypeKind::Fn(_) => 1,
+            TypeKind::Bool => 1,
+            TypeKind::AnyError | TypeKind::ErrorSet(_) => 2,
+            TypeKind::Int { bits, .. } => int_byte_size(*bits).clamp(1, 16),
+            TypeKind::Float { bits } => (u64::from(*bits) / 8).clamp(1, 16),
+            TypeKind::Pointer(_) => 8,
+            TypeKind::Array(a) => self.align_of(a.child),
+            TypeKind::Vector(_v) => {
+                let sz = self.size_of(id);
+                if sz == 0 {
+                    1
+                } else {
+                    sz.next_power_of_two().clamp(1, 16)
+                }
+            }
+            TypeKind::Optional(child) => {
+                if self.optional_uses_null_ptr(*child) {
+                    8
+                } else {
+                    self.align_of(*child).max(1)
+                }
+            }
+            TypeKind::ErrorUnion { payload, .. } => {
+                if self.size_of(*payload) == 0 {
+                    2
+                } else {
+                    self.align_of(*payload).max(2)
+                }
+            }
+            TypeKind::Enum(e) => self.align_of(e.backing_ty),
+            TypeKind::Struct(s) => s.align.max(1),
+            TypeKind::Union(u) => u.align.max(1),
+        }
+    }
+
+    /// True if values of `id` are represented in memory as an aggregate (rather than a single scalar SSA value).
+    pub fn is_aggregate(&self, id: TypeId) -> bool {
+        match self.get(id) {
+            TypeKind::Struct(s) => s.size > 0,
+            TypeKind::Union(u) => u.size > 0,
+            TypeKind::Array(_) => self.size_of(id) > 0,
+            TypeKind::Vector(_) => self.size_of(id) > 0,
+            TypeKind::Pointer(p) => p.size == PtrSize::Slice,
+            TypeKind::Optional(child) => !self.optional_uses_null_ptr(*child),
+            TypeKind::ErrorUnion { payload, .. } => self.size_of(*payload) > 0,
+            TypeKind::Int { bits, .. } if *bits > 64 => true,
+            TypeKind::Float { bits } if *bits > 64 => true,
+            _ => false,
+        }
+    }
+
+    pub fn is_zero_sized(&self, id: TypeId) -> bool {
+        self.size_of(id) == 0
+    }
+
+    pub fn is_slice(&self, id: TypeId) -> bool {
+        matches!(self.get(id), TypeKind::Pointer(p) if p.size == PtrSize::Slice)
+    }
+
+    pub fn is_vector(&self, id: TypeId) -> bool {
+        matches!(self.get(id), TypeKind::Vector(_))
+    }
+
+    pub fn is_128bit_int(&self, id: TypeId) -> Option<bool> {
+        match self.get(id) {
+            TypeKind::Int { signed, bits } if *bits > 64 => Some(*signed),
+            _ => None,
+        }
+    }
+
+    pub fn container_id_of(&self, id: TypeId) -> Option<ContainerId> {
+        match self.get(id) {
+            TypeKind::Struct(s) => s.container_id,
+            TypeKind::Enum(e) => e.container_id,
+            TypeKind::Union(u) => u.container_id,
+            TypeKind::Opaque { container_id, .. } => *container_id,
+            _ => None,
+        }
+    }
+
+    pub fn type_name(&self, id: TypeId) -> String {
+        match id {
+            TypeId::VOID => return String::from("void"),
+            TypeId::NORETURN => return String::from("noreturn"),
+            TypeId::BOOL => return String::from("bool"),
+            TypeId::TYPE => return String::from("type"),
+            TypeId::COMPTIME_INT => return String::from("comptime_int"),
+            TypeId::COMPTIME_FLOAT => return String::from("comptime_float"),
+            TypeId::NULL => return String::from("@TypeOf(null)"),
+            TypeId::UNDEFINED => return String::from("@TypeOf(undefined)"),
+            TypeId::ENUM_LITERAL => return String::from("@TypeOf(.enum_literal)"),
+            TypeId::ANYERROR => return String::from("anyerror"),
+            TypeId::ANYOPAQUE => return String::from("anyopaque"),
+            TypeId::USIZE => return String::from("usize"),
+            TypeId::ISIZE => return String::from("isize"),
+            TypeId::C_CHAR => return String::from("c_char"),
+            TypeId::C_INT => return String::from("c_int"),
+            TypeId::C_UINT => return String::from("c_uint"),
+            TypeId::C_LONG => return String::from("c_long"),
+            TypeId::C_ULONG => return String::from("c_ulong"),
+            _ => {}
+        }
+        match self.get(id) {
+            TypeKind::Int { signed, bits } => {
+                format!("{}{}", if *signed { "i" } else { "u" }, bits)
+            }
+            TypeKind::Float { bits } => format!("f{bits}"),
+            TypeKind::Pointer(p) => {
+                let prefix = match p.size {
+                    PtrSize::One => "*",
+                    PtrSize::Many => "[*]",
+                    PtrSize::Slice => "[]",
+                    PtrSize::C => "[*c]",
+                };
+                let c = if p.is_const { "const " } else { "" };
+                format!("{prefix}{c}{}", self.type_name(p.child))
+            }
+            TypeKind::Array(a) => format!("[{}]{}", a.len, self.type_name(a.child)),
+            TypeKind::Vector(v) => format!("@Vector({}, {})", v.len, self.type_name(v.child)),
+            TypeKind::Optional(c) => format!("?{}", self.type_name(*c)),
+            TypeKind::ErrorSet(names) => format!("error{{{}}}", names.join(",")),
+            TypeKind::ErrorUnion { err, payload } => {
+                format!("{}!{}", self.type_name(*err), self.type_name(*payload))
+            }
+            TypeKind::Fn(f) => {
+                let ps: Vec<String> = f.params.iter().map(|&p| self.type_name(p)).collect();
+                format!("fn({}) {}", ps.join(", "), self.type_name(f.ret))
+            }
+            TypeKind::Struct(s) => s.name.clone(),
+            TypeKind::Enum(e) => e.name.clone(),
+            TypeKind::Union(u) => u.name.clone(),
+            TypeKind::Opaque { name, .. } => name.clone(),
+            _ => String::from("<type>"),
+        }
+    }
+
+    /// Compute layout for a struct's fields in place and update `size` and `align`.
+    pub fn layout_struct(&self, s: &mut StructInfo) {
+        if s.layout == ContainerLayout::Packed {
+            let mut bit_cursor = 0u32;
+            for f in &mut s.fields {
+                if f.is_comptime {
+                    f.offset = 0;
+                    f.bit_offset = 0;
+                    f.bit_width = 0;
+                    continue;
+                }
+                let bw = self.bit_size_of(f.ty) as u32;
+                f.bit_offset = bit_cursor;
+                f.bit_width = bw;
+                f.offset = u64::from(bit_cursor / 8);
+                bit_cursor += bw;
+            }
+            if let Some(bt) = s.backing_ty {
+                s.size = self.size_of(bt);
+                s.align = self.align_of(bt).max(1);
+            } else {
+                s.size = int_byte_size(bit_cursor.min(128) as u16);
+                if bit_cursor > 128 {
+                    s.size = u64::from(bit_cursor).div_ceil(8);
+                }
+                s.align = s.size.clamp(1, 16).next_power_of_two().min(16);
+                if s.size == 0 {
+                    s.align = 1;
+                }
+            }
+            return;
+        }
+
+        let mut offset = 0u64;
+        let mut max_align = 1u64;
+        for f in &mut s.fields {
+            if f.is_comptime {
+                f.offset = 0;
+                f.align = 1;
+                continue;
+            }
+            let fsz = self.size_of(f.ty);
+            let fal = if f.align > 0 {
+                f.align
+            } else {
+                self.align_of(f.ty)
+            }
+            .max(1);
+            f.align = fal;
+            if fsz > 0 {
+                offset = align_up(offset, fal);
+                f.offset = offset;
+                offset += fsz;
+                max_align = max_align.max(fal);
+            } else {
+                f.offset = offset;
+            }
+        }
+        s.align = max_align;
+        s.size = align_up(offset, max_align);
+    }
+
+    /// Compute layout for a union (bare, extern, packed, or tagged).
+    pub fn layout_union(&self, u: &mut UnionInfo) {
+        let mut max_payload_size = 0u64;
+        let mut max_payload_align = 1u64;
+        for f in &mut u.fields {
+            let fsz = self.size_of(f.ty);
+            let fal = if f.align > 0 {
+                f.align
+            } else {
+                self.align_of(f.ty)
+            }
+            .max(1);
+            f.align = fal;
+            max_payload_size = max_payload_size.max(fsz);
+            if fsz > 0 {
+                max_payload_align = max_payload_align.max(fal);
+            }
+        }
+        u.payload_size = max_payload_size;
+        if let Some(tag_ty) = u.tag_ty {
+            let tsz = self.size_of(tag_ty);
+            let tal = self.align_of(tag_ty).max(1);
+            u.tag_offset = 0;
+            if max_payload_size == 0 {
+                u.payload_offset = 0;
+                u.align = tal;
+                u.size = tsz;
+            } else {
+                let poff = align_up(tsz, max_payload_align);
+                let total_align = tal.max(max_payload_align);
+                u.payload_offset = poff;
+                u.align = total_align;
+                u.size = align_up(poff + max_payload_size, total_align);
+            }
+        } else {
+            u.tag_offset = 0;
+            u.payload_offset = 0;
+            u.align = max_payload_align;
+            u.size = align_up(max_payload_size, max_payload_align);
+        }
+    }
+
+    /// Minimal unsigned integer type capable of holding `count` enum variants (`0..count`).
+    pub fn enum_backing_for_count(&mut self, count: usize) -> TypeId {
+        if count <= 1 {
+            TypeId::U0
+        } else {
+            let max_val = (count - 1) as u64;
+            let bits = (64 - max_val.leading_zeros()).max(1) as u16;
+            self.intern_int(false, bits)
+        }
+    }
+
+    /// Resolve the backing integer type of a packed struct or enum.
+    pub fn backing_int_of(&mut self, id: TypeId) -> Option<TypeId> {
+        match self.get(id).clone() {
+            TypeKind::Enum(e) => Some(e.backing_ty),
+            TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
+                if let Some(bt) = s.backing_ty {
+                    Some(bt)
+                } else {
+                    let bits = self.bit_size_of(id).min(128) as u16;
+                    Some(self.intern_int(false, bits))
+                }
+            }
+            TypeKind::Int { .. } => Some(id),
+            _ => None,
+        }
+    }
+}
+
+pub fn int_byte_size(bits: u16) -> u64 {
+    match bits {
+        0 => 0,
+        1..=8 => 1,
+        9..=16 => 2,
+        17..=32 => 4,
+        33..=64 => 8,
+        _ => 16,
+    }
+}
+
+pub fn align_up(offset: u64, align: u64) -> u64 {
+    if align <= 1 {
+        return offset;
+    }
+    let rem = offset % align;
+    if rem == 0 {
+        offset
+    } else {
+        offset + (align - rem)
+    }
+}

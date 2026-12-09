@@ -1,0 +1,1077 @@
+//! Comptime values, mutable comptime heap, and static data serialization.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cmp::Ordering;
+
+use crate::zig::ast::{ContainerLayout, DeclId, PtrSize};
+use crate::zig::hir::{ExternFnId, FnId, GlobalId, HirReloc};
+use crate::zig::types::{ContainerId, FileId, TypeId, TypeKind, TypeTable};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FnTemplateKey {
+    pub file: FileId,
+    pub container: ContainerId,
+    pub decl: DeclId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ComptimePathStep {
+    Field(usize),
+    Index(usize),
+}
+
+#[derive(Debug, Clone)]
+pub enum ComptimePtr {
+    Slot {
+        slot: u32,
+        path: Vec<ComptimePathStep>,
+        offset: usize,
+    },
+    Const {
+        val: Box<ComptimeVal>,
+        ty: TypeId,
+    },
+    Bytes {
+        bytes: Vec<u8>,
+        offset: usize,
+        nul_terminated: bool,
+    },
+    Global {
+        id: GlobalId,
+        offset: i64,
+    },
+    Fn(FnId),
+    ExternFn(ExternFnId),
+    Null,
+}
+
+#[derive(Debug, Clone)]
+pub enum ComptimeVal {
+    Void,
+    Undef,
+    Null,
+    Bool(bool),
+    Int(i128),
+    Float(f64),
+    Type(TypeId),
+    EnumLiteral(String),
+    Error(u16),
+    /// Byte sequence (used for string literals and `[N]u8` / `[N:0]u8`).
+    Bytes(Vec<u8>),
+    Array(Vec<ComptimeVal>),
+    Vector(Vec<ComptimeVal>),
+    Struct(Vec<ComptimeVal>),
+    Union {
+        field_idx: usize,
+        tag_val: i128,
+        payload: Box<ComptimeVal>,
+    },
+    Optional(Option<Box<ComptimeVal>>),
+    ErrorUnion(Result<Box<ComptimeVal>, u16>),
+    Ptr(ComptimePtr),
+    Slice {
+        ptr: ComptimePtr,
+        len: usize,
+    },
+    /// Reference to a Zig function template (may be generic or concrete).
+    FnTemplate(FnTemplateKey),
+    /// Reference to an already-resolved runtime function or extern function.
+    FnConcrete(FnId),
+    ExternFn(ExternFnId),
+    /// Placeholder carrying a runtime local/parameter's static type for `@TypeOf`.
+    RuntimeValue,
+}
+
+/// Canonical, `Ord`-comparable key for memoizing generic instantiations and types.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ComptimeKey {
+    Void,
+    Undef,
+    Null,
+    Bool(bool),
+    Int(i128),
+    FloatBits(u64),
+    Type(TypeId),
+    EnumLiteral(String),
+    Error(u16),
+    Bytes(Vec<u8>),
+    Array(Vec<ComptimeKey>),
+    Vector(Vec<ComptimeKey>),
+    Struct(Vec<ComptimeKey>),
+    Union(usize, i128, Box<ComptimeKey>),
+    Optional(Option<Box<ComptimeKey>>),
+    ErrorUnion(Result<Box<ComptimeKey>, u16>),
+    FnTemplate(FnTemplateKey),
+    FnConcrete(FnId),
+    ExternFn(ExternFnId),
+    Global(GlobalId, i64),
+    Slot(u32, Vec<ComptimePathStep>, usize),
+    ConstPtr(TypeId, Box<ComptimeKey>),
+    Slice(Box<ComptimeKey>, usize),
+    RuntimeValue,
+}
+
+impl ComptimePtr {
+    pub fn to_key(&self) -> ComptimeKey {
+        match self {
+            ComptimePtr::Slot { slot, path, offset } => {
+                ComptimeKey::Slot(*slot, path.clone(), *offset)
+            }
+            ComptimePtr::Const { val, ty } => ComptimeKey::ConstPtr(*ty, Box::new(val.to_key())),
+            ComptimePtr::Bytes { bytes, offset, .. } => {
+                ComptimeKey::Bytes(bytes.get(*offset..).unwrap_or(&[]).to_vec())
+            }
+            ComptimePtr::Global { id, offset } => ComptimeKey::Global(*id, *offset),
+            ComptimePtr::Fn(id) => ComptimeKey::FnConcrete(*id),
+            ComptimePtr::ExternFn(id) => ComptimeKey::ExternFn(*id),
+            ComptimePtr::Null => ComptimeKey::Null,
+        }
+    }
+}
+
+impl ComptimeVal {
+    pub fn to_key(&self) -> ComptimeKey {
+        match self {
+            ComptimeVal::Void => ComptimeKey::Void,
+            ComptimeVal::Undef => ComptimeKey::Undef,
+            ComptimeVal::Null => ComptimeKey::Null,
+            ComptimeVal::Bool(b) => ComptimeKey::Bool(*b),
+            ComptimeVal::Int(i) => ComptimeKey::Int(*i),
+            ComptimeVal::Float(f) => ComptimeKey::FloatBits(f.to_bits()),
+            ComptimeVal::Type(t) => ComptimeKey::Type(*t),
+            ComptimeVal::EnumLiteral(s) => ComptimeKey::EnumLiteral(s.clone()),
+            ComptimeVal::Error(e) => ComptimeKey::Error(*e),
+            ComptimeVal::Bytes(b) => ComptimeKey::Bytes(b.clone()),
+            ComptimeVal::Array(vs) => {
+                ComptimeKey::Array(vs.iter().map(ComptimeVal::to_key).collect())
+            }
+            ComptimeVal::Vector(vs) => {
+                ComptimeKey::Vector(vs.iter().map(ComptimeVal::to_key).collect())
+            }
+            ComptimeVal::Struct(vs) => {
+                ComptimeKey::Struct(vs.iter().map(ComptimeVal::to_key).collect())
+            }
+            ComptimeVal::Union {
+                field_idx,
+                tag_val,
+                payload,
+            } => ComptimeKey::Union(*field_idx, *tag_val, Box::new(payload.to_key())),
+            ComptimeVal::Optional(opt) => {
+                ComptimeKey::Optional(opt.as_ref().map(|v| Box::new(v.to_key())))
+            }
+            ComptimeVal::ErrorUnion(res) => match res {
+                Ok(v) => ComptimeKey::ErrorUnion(Ok(Box::new(v.to_key()))),
+                Err(e) => ComptimeKey::ErrorUnion(Err(*e)),
+            },
+            ComptimeVal::Ptr(p) => p.to_key(),
+            ComptimeVal::Slice { ptr, len } => ComptimeKey::Slice(Box::new(ptr.to_key()), *len),
+            ComptimeVal::FnTemplate(k) => ComptimeKey::FnTemplate(k.clone()),
+            ComptimeVal::FnConcrete(id) => ComptimeKey::FnConcrete(*id),
+            ComptimeVal::ExternFn(id) => ComptimeKey::ExternFn(*id),
+            ComptimeVal::RuntimeValue => ComptimeKey::RuntimeValue,
+        }
+    }
+
+    pub fn as_int(&self) -> Option<i128> {
+        match self {
+            ComptimeVal::Int(i) => Some(*i),
+            ComptimeVal::Bool(b) => Some(if *b { 1 } else { 0 }),
+            _ => None,
+        }
+    }
+
+    pub fn as_float(&self) -> Option<f64> {
+        match self {
+            ComptimeVal::Float(f) => Some(*f),
+            ComptimeVal::Int(i) => Some(*i as f64),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            ComptimeVal::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn as_type(&self) -> Option<TypeId> {
+        match self {
+            ComptimeVal::Type(t) => Some(*t),
+            _ => None,
+        }
+    }
+
+    pub fn as_bytes(&self, heap: &ComptimeHeap) -> Option<Vec<u8>> {
+        match self {
+            ComptimeVal::Bytes(b) => Some(b.clone()),
+            ComptimeVal::Ptr(ComptimePtr::Bytes { bytes, offset, .. }) => {
+                Some(bytes.get(*offset..).unwrap_or(&[]).to_vec())
+            }
+            ComptimeVal::Slice { ptr, len } => match ptr {
+                ComptimePtr::Bytes { bytes, offset, .. } => {
+                    let end = (*offset + *len).min(bytes.len());
+                    Some(bytes.get(*offset..end).unwrap_or(&[]).to_vec())
+                }
+                ComptimePtr::Slot { slot, path, offset } => {
+                    let base = heap.read_path(*slot, path)?;
+                    match base {
+                        ComptimeVal::Bytes(b) => {
+                            let end = (*offset + *len).min(b.len());
+                            Some(b.get(*offset..end).unwrap_or(&[]).to_vec())
+                        }
+                        ComptimeVal::Array(elems) => {
+                            let end = (*offset + *len).min(elems.len());
+                            let mut out = Vec::with_capacity(end.saturating_sub(*offset));
+                            for e in elems.get(*offset..end).unwrap_or(&[]) {
+                                out.push(e.as_int()? as u8);
+                            }
+                            Some(out)
+                        }
+                        _ => None,
+                    }
+                }
+                ComptimePtr::Const { val, .. } => {
+                    if let Some(mut b) = val.as_bytes(heap) {
+                        b.truncate(*len);
+                        Some(b)
+                    } else if *len == 1 {
+                        Some(vec![val.as_int()? as u8])
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            ComptimeVal::Array(elems) | ComptimeVal::Struct(elems) => {
+                let mut out = Vec::with_capacity(elems.len());
+                for e in elems {
+                    out.push(e.as_int()? as u8);
+                }
+                Some(out)
+            }
+            ComptimeVal::Ptr(ComptimePtr::Const { val, .. }) => val.as_bytes(heap),
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
+                let base = heap.read_path(*slot, path)?;
+                if *offset == 0 {
+                    base.as_bytes(heap)
+                } else {
+                    match base {
+                        ComptimeVal::Bytes(b) => Some(b.get(*offset..).unwrap_or(&[]).to_vec()),
+                        ComptimeVal::Array(elems) => {
+                            let mut out = Vec::with_capacity(elems.len().saturating_sub(*offset));
+                            for e in elems.get(*offset..).unwrap_or(&[]) {
+                                out.push(e.as_int()? as u8);
+                            }
+                            Some(out)
+                        }
+                        _ => None,
+                    }
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedComptime {
+    pub ty: TypeId,
+    pub val: ComptimeVal,
+}
+
+impl TypedComptime {
+    pub fn new(ty: TypeId, val: ComptimeVal) -> Self {
+        Self { ty, val }
+    }
+}
+
+/// Mutable storage slots used by the comptime interpreter.
+#[derive(Debug, Clone, Default)]
+pub struct ComptimeHeap {
+    slots: Vec<(TypeId, ComptimeVal)>,
+}
+
+impl ComptimeHeap {
+    pub fn alloc(&mut self, ty: TypeId, val: ComptimeVal) -> u32 {
+        let id = self.slots.len() as u32;
+        self.slots.push((ty, val));
+        id
+    }
+
+    pub fn read_slot(&self, slot: u32) -> Option<&ComptimeVal> {
+        self.slots.get(slot as usize).map(|(_, v)| v)
+    }
+
+    pub fn slot_ty(&self, slot: u32) -> Option<TypeId> {
+        self.slots.get(slot as usize).map(|(t, _)| *t)
+    }
+
+    pub fn write_slot(&mut self, slot: u32, val: ComptimeVal) {
+        if let Some((_, v)) = self.slots.get_mut(slot as usize) {
+            *v = val;
+        }
+    }
+
+    pub fn read_path(&self, slot: u32, path: &[ComptimePathStep]) -> Option<ComptimeVal> {
+        let mut cur = self.read_slot(slot)?;
+        for step in path {
+            match (cur, step) {
+                (ComptimeVal::Struct(fields), ComptimePathStep::Field(i)) => {
+                    cur = fields.get(*i)?;
+                }
+                (ComptimeVal::Array(elems), ComptimePathStep::Index(i)) => {
+                    cur = elems.get(*i)?;
+                }
+                (ComptimeVal::Vector(elems), ComptimePathStep::Index(i)) => {
+                    cur = elems.get(*i)?;
+                }
+                (ComptimeVal::Bytes(b), ComptimePathStep::Index(i)) => {
+                    let byte = *b.get(*i)?;
+                    return Some(ComptimeVal::Int(i128::from(byte)));
+                }
+                (ComptimeVal::Union { payload, .. }, ComptimePathStep::Field(_)) => {
+                    cur = payload;
+                }
+                _ => return None,
+            }
+        }
+        Some(cur.clone())
+    }
+
+    pub fn write_path(&mut self, slot: u32, path: &[ComptimePathStep], val: ComptimeVal) -> bool {
+        let Some((_, root)) = self.slots.get_mut(slot as usize) else {
+            return false;
+        };
+        if path.is_empty() {
+            *root = val;
+            return true;
+        }
+        write_path_rec(root, path, val)
+    }
+}
+
+fn write_path_rec(cur: &mut ComptimeVal, path: &[ComptimePathStep], val: ComptimeVal) -> bool {
+    let (first, rest) = match path.split_first() {
+        Some(x) => x,
+        None => {
+            *cur = val;
+            return true;
+        }
+    };
+    match (cur, first) {
+        (ComptimeVal::Struct(fields), ComptimePathStep::Field(i)) => {
+            if let Some(f) = fields.get_mut(*i) {
+                write_path_rec(f, rest, val)
+            } else {
+                false
+            }
+        }
+        (ComptimeVal::Array(elems), ComptimePathStep::Index(i))
+        | (ComptimeVal::Vector(elems), ComptimePathStep::Index(i)) => {
+            if let Some(e) = elems.get_mut(*i) {
+                write_path_rec(e, rest, val)
+            } else {
+                false
+            }
+        }
+        (ComptimeVal::Bytes(bytes), ComptimePathStep::Index(i)) if rest.is_empty() => {
+            if let (Some(slot), Some(iv)) = (bytes.get_mut(*i), val.as_int()) {
+                *slot = iv as u8;
+                true
+            } else {
+                false
+            }
+        }
+        (ComptimeVal::Union { payload, .. }, ComptimePathStep::Field(_)) => {
+            write_path_rec(payload, rest, val)
+        }
+        _ => false,
+    }
+}
+
+/// Clamp an integer value to the representable range of `(signed, bits)`.
+pub fn saturate_int(v: i128, signed: bool, bits: u16) -> i128 {
+    if bits == 0 {
+        return 0;
+    }
+    if signed {
+        if bits >= 128 {
+            return v;
+        }
+        let max = (1i128 << (bits - 1)) - 1;
+        let min = -(1i128 << (bits - 1));
+        v.clamp(min, max)
+    } else {
+        if bits >= 127 {
+            return v.max(0);
+        }
+        let max = (1i128 << bits) - 1;
+        v.clamp(0, max)
+    }
+}
+
+/// Mask or sign-extend an integer value to fit `(signed, bits)`.
+pub fn wrap_int(v: i128, signed: bool, bits: u16) -> i128 {
+    if bits == 0 {
+        return 0;
+    }
+    if bits >= 128 {
+        return v;
+    }
+    let mask = (1u128 << bits) - 1;
+    let masked = (v as u128) & mask;
+    if signed {
+        let sign_bit = 1u128 << (bits - 1);
+        if (masked & sign_bit) != 0 {
+            (masked | !mask) as i128
+        } else {
+            masked as i128
+        }
+    } else {
+        masked as i128
+    }
+}
+
+/// Compare two comptime values when ordered comparison makes sense.
+pub fn cmp_comptime(a: &ComptimeVal, b: &ComptimeVal) -> Option<Ordering> {
+    match (a, b) {
+        (ComptimeVal::Int(x), ComptimeVal::Int(y)) => Some(x.cmp(y)),
+        (ComptimeVal::Float(x), ComptimeVal::Float(y)) => x.partial_cmp(y),
+        (ComptimeVal::Int(x), ComptimeVal::Float(y)) => (*x as f64).partial_cmp(y),
+        (ComptimeVal::Float(x), ComptimeVal::Int(y)) => x.partial_cmp(&(*y as f64)),
+        _ => None,
+    }
+}
+
+/// Serialize a concrete `ComptimeVal` of runtime type `ty` into little-endian bytes and relocations.
+pub fn serialize_comptime(
+    types: &TypeTable,
+    heap: &ComptimeHeap,
+    ty: TypeId,
+    val: &ComptimeVal,
+    out: &mut Vec<u8>,
+    relocs: &mut Vec<HirReloc>,
+) {
+    let base = out.len();
+    let sz = types.size_of(ty) as usize;
+    if sz == 0 {
+        return;
+    }
+    out.resize(base + sz, 0);
+    write_comptime_at(types, heap, ty, val, base, out, relocs);
+}
+
+fn write_comptime_at(
+    types: &TypeTable,
+    heap: &ComptimeHeap,
+    ty: TypeId,
+    val: &ComptimeVal,
+    off: usize,
+    out: &mut [u8],
+    relocs: &mut Vec<HirReloc>,
+) {
+    let sz = types.size_of(ty) as usize;
+    if sz == 0 || matches!(val, ComptimeVal::Undef | ComptimeVal::Void) {
+        return;
+    }
+    match types.get(ty).clone() {
+        TypeKind::Bool => {
+            if let ComptimeVal::Bool(b) = val {
+                out[off] = u8::from(*b);
+            }
+        }
+        TypeKind::Int { signed, bits } => {
+            let iv = val.as_int().unwrap_or(0);
+            let w = wrap_int(iv, signed, bits) as u128;
+            let le = w.to_le_bytes();
+            let n = sz.min(16);
+            out[off..off + n].copy_from_slice(&le[..n]);
+        }
+        TypeKind::Float { bits } => {
+            let fv = val.as_float().unwrap_or(0.0);
+            match bits {
+                16 => {
+                    let h = f64_to_f16_bits(fv);
+                    out[off..off + 2].copy_from_slice(&h.to_le_bytes());
+                }
+                32 => {
+                    let b = (fv as f32).to_le_bytes();
+                    out[off..off + 4].copy_from_slice(&b);
+                }
+                64 => {
+                    let b = fv.to_le_bytes();
+                    out[off..off + 8].copy_from_slice(&b);
+                }
+                128 => {
+                    let b = fv.to_le_bytes();
+                    out[off..off + 8].copy_from_slice(&b);
+                }
+                _ => {}
+            }
+        }
+        TypeKind::AnyError | TypeKind::ErrorSet(_) => {
+            let code = match val {
+                ComptimeVal::Error(e) => *e,
+                ComptimeVal::Int(i) => *i as u16,
+                _ => 0,
+            };
+            out[off..off + 2].copy_from_slice(&code.to_le_bytes());
+        }
+        TypeKind::Enum(e) => {
+            write_comptime_at(types, heap, e.backing_ty, val, off, out, relocs);
+        }
+        TypeKind::Pointer(p) => match p.size {
+            PtrSize::One | PtrSize::Many | PtrSize::C => {
+                write_ptr_at(types, heap, p.child, val, off, out, relocs);
+            }
+            PtrSize::Slice => {
+                match val {
+                    ComptimeVal::Slice {
+                        ptr: ComptimePtr::Slot { slot, path, offset },
+                        len,
+                    } => {
+                        write_slot_slice_at(
+                            types, heap, p.child, p.sentinel, *slot, path, *offset, *len, off, out,
+                            relocs,
+                        );
+                    }
+                    ComptimeVal::Slice { ptr, len } => {
+                        write_ptr_at(
+                            types,
+                            heap,
+                            p.child,
+                            &ComptimeVal::Ptr(ptr.clone()),
+                            off,
+                            out,
+                            relocs,
+                        );
+                        out[off + 8..off + 16].copy_from_slice(&(*len as u64).to_le_bytes());
+                    }
+                    ComptimeVal::Bytes(b) => {
+                        let mut data = b.clone();
+                        if p.sentinel == Some(0) {
+                            data.push(0);
+                        }
+                        relocs.push(HirReloc::Bytes {
+                            offset: off,
+                            bytes: data,
+                            align: types.align_of(p.child).max(1) as usize,
+                            addend: 0,
+                            sub_relocs: Vec::new(),
+                        });
+                        out[off + 8..off + 16].copy_from_slice(&(b.len() as u64).to_le_bytes());
+                    }
+                    ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
+                        let total = match heap.read_path(*slot, path) {
+                            Some(ComptimeVal::Array(a)) => a.len().saturating_sub(*offset),
+                            Some(ComptimeVal::Bytes(b)) => b.len().saturating_sub(*offset),
+                            _ => 0,
+                        };
+                        write_slot_slice_at(
+                            types, heap, p.child, p.sentinel, *slot, path, *offset, total, off,
+                            out, relocs,
+                        );
+                    }
+                    ComptimeVal::Ptr(ptr) => {
+                        // Coercion from `*[N]T` to `[]T`.
+                        write_ptr_at(
+                            types,
+                            heap,
+                            p.child,
+                            &ComptimeVal::Ptr(ptr.clone()),
+                            off,
+                            out,
+                            relocs,
+                        );
+                        let len = match ptr {
+                            ComptimePtr::Bytes { bytes, offset, .. } => {
+                                bytes.len().saturating_sub(*offset)
+                            }
+                            ComptimePtr::Const { val: inner, .. } => match inner.as_ref() {
+                                ComptimeVal::Bytes(b) => b.len(),
+                                ComptimeVal::Array(a) => a.len(),
+                                _ => 0,
+                            },
+                            _ => 0,
+                        };
+                        out[off + 8..off + 16].copy_from_slice(&(len as u64).to_le_bytes());
+                    }
+                    _ => {}
+                }
+            }
+        },
+        TypeKind::Array(a) => {
+            let elem_sz = types.size_of(a.child) as usize;
+            match val {
+                ComptimeVal::Bytes(b) => {
+                    for (i, &byte) in b.iter().enumerate().take(a.len as usize) {
+                        if elem_sz == 1 {
+                            out[off + i] = byte;
+                        } else {
+                            write_comptime_at(
+                                types,
+                                heap,
+                                a.child,
+                                &ComptimeVal::Int(i128::from(byte)),
+                                off + i * elem_sz,
+                                out,
+                                relocs,
+                            );
+                        }
+                    }
+                }
+                ComptimeVal::Array(elems) => {
+                    for (i, e) in elems.iter().enumerate().take(a.len as usize) {
+                        write_comptime_at(types, heap, a.child, e, off + i * elem_sz, out, relocs);
+                    }
+                }
+                _ => {}
+            }
+            if let Some(sent) = a.sentinel {
+                write_comptime_at(
+                    types,
+                    heap,
+                    a.child,
+                    &ComptimeVal::Int(sent),
+                    off + (a.len as usize) * elem_sz,
+                    out,
+                    relocs,
+                );
+            }
+        }
+        TypeKind::Vector(v) => {
+            let elem_sz = types.size_of(v.child) as usize;
+            if let ComptimeVal::Vector(elems) | ComptimeVal::Array(elems) = val {
+                for (i, e) in elems.iter().enumerate().take(v.len as usize) {
+                    write_comptime_at(types, heap, v.child, e, off + i * elem_sz, out, relocs);
+                }
+            }
+        }
+        TypeKind::Optional(child) => {
+            if types.optional_uses_null_ptr(child) {
+                if let ComptimeVal::Optional(Some(inner)) = val {
+                    write_comptime_at(types, heap, child, inner, off, out, relocs);
+                }
+            } else {
+                let flag_off = types.optional_flag_offset(child) as usize;
+                match val {
+                    ComptimeVal::Optional(Some(inner)) => {
+                        write_comptime_at(types, heap, child, inner, off, out, relocs);
+                        out[off + flag_off] = 1;
+                    }
+                    ComptimeVal::Optional(None) | ComptimeVal::Null => {
+                        out[off + flag_off] = 0;
+                    }
+                    other => {
+                        write_comptime_at(types, heap, child, other, off, out, relocs);
+                        out[off + flag_off] = 1;
+                    }
+                }
+            }
+        }
+        TypeKind::ErrorUnion { payload, .. } => {
+            let psz = types.size_of(payload) as usize;
+            let poff = types.error_union_payload_offset(payload) as usize;
+            match val {
+                ComptimeVal::ErrorUnion(Err(code)) | ComptimeVal::Error(code) => {
+                    out[off..off + 2].copy_from_slice(&code.to_le_bytes());
+                }
+                ComptimeVal::ErrorUnion(Ok(inner)) => {
+                    out[off..off + 2].copy_from_slice(&0u16.to_le_bytes());
+                    if psz > 0 {
+                        write_comptime_at(types, heap, payload, inner, off + poff, out, relocs);
+                    }
+                }
+                other => {
+                    out[off..off + 2].copy_from_slice(&0u16.to_le_bytes());
+                    if psz > 0 {
+                        write_comptime_at(types, heap, payload, other, off + poff, out, relocs);
+                    }
+                }
+            }
+        }
+        TypeKind::Struct(s) => {
+            if let ComptimeVal::Struct(vals) = val {
+                if s.layout == ContainerLayout::Packed {
+                    let acc = pack_field_bits(types, ty, val);
+                    let le = acc.to_le_bytes();
+                    let n = sz.min(16);
+                    out[off..off + n].copy_from_slice(&le[..n]);
+                } else {
+                    for (f, fv) in s.fields.iter().zip(vals.iter()) {
+                        if f.is_comptime {
+                            continue;
+                        }
+                        write_comptime_at(
+                            types,
+                            heap,
+                            f.ty,
+                            fv,
+                            off + f.offset as usize,
+                            out,
+                            relocs,
+                        );
+                    }
+                }
+            }
+        }
+        TypeKind::Union(u) => {
+            if let ComptimeVal::Union {
+                field_idx,
+                tag_val,
+                payload,
+            } = val
+            {
+                if let Some(tag_ty) = u.tag_ty {
+                    write_comptime_at(
+                        types,
+                        heap,
+                        tag_ty,
+                        &ComptimeVal::Int(*tag_val),
+                        off + u.tag_offset as usize,
+                        out,
+                        relocs,
+                    );
+                }
+                if let Some(f) = u.fields.get(*field_idx) {
+                    write_comptime_at(
+                        types,
+                        heap,
+                        f.ty,
+                        payload,
+                        off + u.payload_offset as usize,
+                        out,
+                        relocs,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_slot_slice_at(
+    types: &TypeTable,
+    heap: &ComptimeHeap,
+    elem_ty: TypeId,
+    sentinel: Option<i128>,
+    slot: u32,
+    path: &[ComptimePathStep],
+    elem_offset: usize,
+    len: usize,
+    off: usize,
+    out: &mut [u8],
+    relocs: &mut Vec<HirReloc>,
+) {
+    let elem_sz = types.size_of(elem_ty) as usize;
+    let total_elems = len + usize::from(sentinel.is_some());
+    let mut sub_bytes = vec![0u8; total_elems * elem_sz];
+    let mut sub_relocs = Vec::new();
+    if let Some(base) = heap.read_path(slot, path) {
+        match base {
+            ComptimeVal::Bytes(b) => {
+                let end = (elem_offset + len).min(b.len());
+                for (i, &byte) in b.get(elem_offset..end).unwrap_or(&[]).iter().enumerate() {
+                    if elem_sz == 1 {
+                        sub_bytes[i] = byte;
+                    } else {
+                        write_comptime_at(
+                            types,
+                            heap,
+                            elem_ty,
+                            &ComptimeVal::Int(i128::from(byte)),
+                            i * elem_sz,
+                            &mut sub_bytes,
+                            &mut sub_relocs,
+                        );
+                    }
+                }
+            }
+            ComptimeVal::Array(elems) => {
+                let end = (elem_offset + len).min(elems.len());
+                for (i, e) in elems
+                    .get(elem_offset..end)
+                    .unwrap_or(&[])
+                    .iter()
+                    .enumerate()
+                {
+                    write_comptime_at(
+                        types,
+                        heap,
+                        elem_ty,
+                        e,
+                        i * elem_sz,
+                        &mut sub_bytes,
+                        &mut sub_relocs,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(sent) = sentinel {
+        write_comptime_at(
+            types,
+            heap,
+            elem_ty,
+            &ComptimeVal::Int(sent),
+            len * elem_sz,
+            &mut sub_bytes,
+            &mut sub_relocs,
+        );
+    }
+    relocs.push(HirReloc::Bytes {
+        offset: off,
+        bytes: sub_bytes,
+        align: types.align_of(elem_ty).max(1) as usize,
+        addend: 0,
+        sub_relocs,
+    });
+    out[off + 8..off + 16].copy_from_slice(&(len as u64).to_le_bytes());
+}
+
+fn write_ptr_at(
+    types: &TypeTable,
+    heap: &ComptimeHeap,
+    pointee_ty: TypeId,
+    val: &ComptimeVal,
+    off: usize,
+    out: &mut [u8],
+    relocs: &mut Vec<HirReloc>,
+) {
+    match val {
+        ComptimeVal::Ptr(ComptimePtr::Global { id, offset }) => {
+            relocs.push(HirReloc::Global {
+                offset: off,
+                target: *id,
+                addend: *offset,
+            });
+        }
+        ComptimeVal::Ptr(ComptimePtr::Fn(id)) | ComptimeVal::FnConcrete(id) => {
+            relocs.push(HirReloc::Fn {
+                offset: off,
+                target: *id,
+            });
+        }
+        ComptimeVal::Ptr(ComptimePtr::ExternFn(id)) | ComptimeVal::ExternFn(id) => {
+            relocs.push(HirReloc::ExternFn {
+                offset: off,
+                target: *id,
+            });
+        }
+        ComptimeVal::Ptr(ComptimePtr::Bytes {
+            bytes,
+            offset,
+            nul_terminated,
+        }) => {
+            let mut data = bytes.clone();
+            if *nul_terminated {
+                data.push(0);
+            }
+            relocs.push(HirReloc::Bytes {
+                offset: off,
+                bytes: data,
+                align: 1,
+                addend: *offset as i64,
+                sub_relocs: Vec::new(),
+            });
+        }
+        ComptimeVal::Bytes(b) => {
+            let mut data = b.clone();
+            data.push(0);
+            relocs.push(HirReloc::Bytes {
+                offset: off,
+                bytes: data,
+                align: 1,
+                addend: 0,
+                sub_relocs: Vec::new(),
+            });
+        }
+        ComptimeVal::Ptr(ComptimePtr::Const { val: inner, ty }) => {
+            let mut sub_bytes = Vec::new();
+            let mut sub_relocs = Vec::new();
+            serialize_comptime(types, heap, *ty, inner, &mut sub_bytes, &mut sub_relocs);
+            relocs.push(HirReloc::Bytes {
+                offset: off,
+                bytes: sub_bytes,
+                align: types.align_of(*ty).max(1) as usize,
+                addend: 0,
+                sub_relocs,
+            });
+        }
+        ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
+            let mut full_path = path.clone();
+            if *offset > 0 {
+                full_path.push(ComptimePathStep::Index(*offset));
+            }
+            if let Some(inner) = heap.read_path(*slot, &full_path) {
+                let ser_ty = if pointee_ty != TypeId::ANYOPAQUE && types.size_of(pointee_ty) > 0 {
+                    pointee_ty
+                } else {
+                    heap.slot_ty(*slot).unwrap_or(pointee_ty)
+                };
+                let mut sub_bytes = Vec::new();
+                let mut sub_relocs = Vec::new();
+                serialize_comptime(types, heap, ser_ty, &inner, &mut sub_bytes, &mut sub_relocs);
+                relocs.push(HirReloc::Bytes {
+                    offset: off,
+                    bytes: sub_bytes,
+                    align: types.align_of(ser_ty).max(1) as usize,
+                    addend: 0,
+                    sub_relocs,
+                });
+            }
+        }
+        ComptimeVal::Int(addr) => {
+            out[off..off + 8].copy_from_slice(&(*addr as u64).to_le_bytes());
+        }
+        _ => {}
+    }
+}
+
+fn pack_field_bits(types: &TypeTable, ty: TypeId, val: &ComptimeVal) -> u128 {
+    match types.get(ty) {
+        TypeKind::Bool => u128::from(val.as_bool().unwrap_or(false)),
+        TypeKind::Int { .. } | TypeKind::Enum(_) => val.as_int().unwrap_or(0) as u128,
+        TypeKind::Float { bits: 32 } => {
+            u128::from((val.as_float().unwrap_or(0.0) as f32).to_bits())
+        }
+        TypeKind::Float { bits: 64 } => u128::from(val.as_float().unwrap_or(0.0).to_bits()),
+        TypeKind::Float { bits: 16 } => u128::from(f64_to_f16_bits(val.as_float().unwrap_or(0.0))),
+        TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
+            if let ComptimeVal::Struct(vals) = val {
+                let mut acc: u128 = 0;
+                for (f, fv) in s.fields.iter().zip(vals.iter()) {
+                    if f.is_comptime || f.bit_width == 0 {
+                        continue;
+                    }
+                    let bits_val = pack_field_bits(types, f.ty, fv);
+                    let mask = if f.bit_width >= 128 {
+                        u128::MAX
+                    } else {
+                        (1u128 << f.bit_width) - 1
+                    };
+                    acc |= (bits_val & mask) << f.bit_offset;
+                }
+                acc
+            } else {
+                0
+            }
+        }
+        _ => val.as_int().unwrap_or(0) as u128,
+    }
+}
+
+/// Convert IEEE 754 `f64` to IEEE 754 binary16 (`f16`) bits.
+pub fn f64_to_f16_bits(v: f64) -> u16 {
+    let f = v as f32;
+    let bits = f.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let frac = bits & 0x7FFFFF;
+    if exp == 255 {
+        return sign | 0x7C00 | if frac != 0 { 0x0200 } else { 0 };
+    }
+    let new_exp = exp - 127 + 15;
+    if new_exp >= 31 {
+        return sign | 0x7C00;
+    }
+    if new_exp <= 0 {
+        if new_exp < -10 {
+            return sign;
+        }
+        let m = (frac | 0x800000) >> (14 - new_exp);
+        return sign | (m as u16);
+    }
+    sign | ((new_exp as u16) << 10) | ((frac >> 13) as u16)
+}
+
+/// Convert IEEE 754 binary16 (`f16`) bits to `f64`.
+pub fn f16_bits_to_f64(h: u16) -> f64 {
+    let sign = u32::from(h & 0x8000) << 16;
+    let exp = u32::from((h >> 10) & 0x1F);
+    let frac = u32::from(h & 0x03FF);
+    let f32_bits = if exp == 0 {
+        if frac == 0 {
+            sign
+        } else {
+            let mut m = frac;
+            let mut e = 127 - 14;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x03FF;
+            sign | (e << 23) | (m << 13)
+        }
+    } else if exp == 31 {
+        sign | (0xFF << 23) | (frac << 13)
+    } else {
+        sign | ((exp + 127 - 15) << 23) | (frac << 13)
+    };
+    f64::from(f32::from_bits(f32_bits))
+}
+
+/// Create a default zero/undef comptime value for any runtime type.
+pub fn default_undef_val(types: &TypeTable, ty: TypeId) -> ComptimeVal {
+    match types.get(ty).clone() {
+        TypeKind::Void => ComptimeVal::Void,
+        TypeKind::Bool => ComptimeVal::Bool(false),
+        TypeKind::Int { .. } | TypeKind::Enum(_) => ComptimeVal::Int(0),
+        TypeKind::Float { .. } => ComptimeVal::Float(0.0),
+        TypeKind::AnyError | TypeKind::ErrorSet(_) => ComptimeVal::Error(0),
+        TypeKind::Optional(_) => ComptimeVal::Optional(None),
+        TypeKind::ErrorUnion { payload, .. } => {
+            ComptimeVal::ErrorUnion(Ok(Box::new(default_undef_val(types, payload))))
+        }
+        TypeKind::Array(a) => {
+            if a.child == TypeId::U8 {
+                ComptimeVal::Bytes(vec![0u8; a.len as usize])
+            } else {
+                let mut v = Vec::with_capacity(a.len as usize);
+                for _ in 0..a.len {
+                    v.push(default_undef_val(types, a.child));
+                }
+                ComptimeVal::Array(v)
+            }
+        }
+        TypeKind::Vector(v) => {
+            let mut elems = Vec::with_capacity(v.len as usize);
+            for _ in 0..v.len {
+                elems.push(default_undef_val(types, v.child));
+            }
+            ComptimeVal::Vector(elems)
+        }
+        TypeKind::Struct(s) => {
+            let mut fields = Vec::with_capacity(s.fields.len());
+            for f in &s.fields {
+                fields.push(default_undef_val(types, f.ty));
+            }
+            ComptimeVal::Struct(fields)
+        }
+        TypeKind::Union(u) => {
+            let payload = u
+                .fields
+                .first()
+                .map(|f| default_undef_val(types, f.ty))
+                .unwrap_or(ComptimeVal::Void);
+            let tag = u.fields.first().map(|f| f.tag_val).unwrap_or(0);
+            ComptimeVal::Union {
+                field_idx: 0,
+                tag_val: tag,
+                payload: Box::new(payload),
+            }
+        }
+        TypeKind::Pointer(p) if p.size == PtrSize::Slice => ComptimeVal::Slice {
+            ptr: ComptimePtr::Null,
+            len: 0,
+        },
+        TypeKind::Pointer(_) => ComptimeVal::Ptr(ComptimePtr::Null),
+        _ => ComptimeVal::Undef,
+    }
+}

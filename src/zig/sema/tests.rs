@@ -1,0 +1,119 @@
+use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::c5::codegen::Target;
+use crate::zig::hir::HirProgram;
+use crate::zig::{BuildMode, FileId, LineMap, SemaConfig, SourceFile, ZigError, analyze, parse};
+
+extern crate std;
+
+fn analyze_source(src: &str) -> Result<HirProgram, Vec<ZigError>> {
+    let file = SourceFile {
+        name: "main".into(),
+        path: "main.zig".into(),
+        ast: parse(src)?,
+        line_map: LineMap::new(src),
+    };
+    analyze(vec![file], config())
+}
+
+fn config() -> SemaConfig {
+    SemaConfig {
+        target: Target::host(),
+        test_mode: false,
+        test_filter: None,
+        build_mode: BuildMode::Debug,
+        named_modules: BTreeMap::new(),
+        relative_imports: BTreeMap::new(),
+        embedded_files: BTreeMap::new(),
+    }
+}
+
+/// A program analyzes into its functions: an exported one under its own
+/// name, an internal one under a name of the unit's own.
+#[test]
+fn a_program_analyzes_into_its_functions() {
+    let hir = analyze_source(
+        "fn add(a: u32, b: u32) u32 { return a + b; }\n\
+         export fn g() u32 { return add(1, 2); }",
+    )
+    .expect("analyze");
+    let fns: Vec<_> = (hir.fns.iter())
+        .map(|f| (f.name.as_str(), f.link_name == f.name, f.is_exported))
+        .collect();
+    assert_eq!(fns, [("g", true, true), ("add", false, false)]);
+}
+
+/// Inputs that once overflowed the stack or panicked end in a diagnostic:
+/// a prototype with no body, a function whose type names itself, and
+/// comptime recursion with no base case or past the nesting bound.
+#[test]
+fn inputs_that_ended_the_compiler_are_diagnosed() {
+    let cases = [
+        (
+            "fn f(x: u32) u32;\nexport fn g() u32 { return f(1); }",
+            "non-extern function has no body",
+        ),
+        (
+            "fn bar(x: u16) bar { _ = x; return undefined; }\nexport fn g() void { _ = bar(1); }",
+            "dependency loop: the type of `bar` names `bar`",
+        ),
+        (
+            "fn Foo(comptime T: type) Foo(T) { return struct { x: T }; }\n\
+             export fn g() void { const t = Foo(u32){ .x = 1 }; _ = t; }",
+            "comptime calls nest deeper than 1000 levels",
+        ),
+        (
+            "fn F(comptime n: usize) usize { return if (n == 0) 0 else 1 + F(n - 1); }\n\
+             export fn g() usize { @setEvalBranchQuota(2000000); return comptime F(100000); }",
+            "comptime calls nest deeper than 1000 levels",
+        ),
+        (
+            "export fn g() void { asm (\"nop\"); }",
+            "assembly expression with no output must be marked volatile",
+        ),
+    ];
+    // The driver's reservation: a debug build's comptime frames are past the
+    // 64 MiB a release build needs at the nesting bound.
+    let run = move || {
+        for (src, want) in cases {
+            let errs = analyze_source(src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(want)),
+                "{src}: {errs:?}"
+            );
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(1 << 30).spawn(run);
+    thread
+        .expect("spawn")
+        .join()
+        .expect("no case ends the compiler");
+}
+
+/// `@embedFile` reads the contents the graph holds for the embedding file
+/// and the path written there; a path it holds none for is an error.
+#[test]
+fn an_embedded_file_is_found_by_its_embedding_file() {
+    let src = "const data = @embedFile(\"data.bin\");\n\
+               comptime { if (data.len != 3 or data[2] != 'c') @compileError(\"contents\"); }";
+    let analyze_with = |embedded: BTreeMap<(FileId, String), Vec<u8>>| {
+        let file = SourceFile {
+            name: "main".into(),
+            path: "main.zig".into(),
+            ast: parse(src).expect("parse"),
+            line_map: LineMap::new(src),
+        };
+        let mut config = config();
+        config.embedded_files = embedded;
+        analyze(vec![file], config)
+    };
+    let mut embedded = BTreeMap::new();
+    embedded.insert((FileId(0), "data.bin".into()), b"abc".to_vec());
+    analyze_with(embedded).expect("embedded");
+    let mut elsewhere = BTreeMap::new();
+    elsewhere.insert((FileId(1), "data.bin".into()), b"abc".to_vec());
+    let errs = analyze_with(elsewhere).expect_err("not embedded from this file");
+    assert_eq!(errs[0].message, "cannot embed `data.bin`: no such file");
+}

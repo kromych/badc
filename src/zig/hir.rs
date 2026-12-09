@@ -1,0 +1,487 @@
+//! Concrete monomorphized High-level Intermediate Representation (HIR) for Zig.
+//!
+//! Every expression in HIR has a concrete runtime `TypeId` and all comptime
+//! evaluation, generic instantiation, and `inline` unrolling has completed.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::span::{LineMap, Span};
+use super::types::{CallConvKind, FileId, TypeId, TypeTable};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FnId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExternFnId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GlobalId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LocalId(pub u32);
+
+#[derive(Debug, Clone)]
+pub struct HirProgram {
+    pub types: TypeTable,
+    /// Global error table: error code `1 + idx` corresponds to `errors[idx]`.
+    pub errors: Vec<String>,
+    pub globals: Vec<HirGlobal>,
+    pub extern_fns: Vec<HirExternFn>,
+    pub fns: Vec<HirFn>,
+    pub entry_fn: Option<FnId>,
+    pub tests: Vec<HirTest>,
+    pub debug_sources: Vec<(String, LineMap)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirTest {
+    pub name: String,
+    pub fn_id: FnId,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirGlobal {
+    pub id: GlobalId,
+    pub name: String,
+    pub link_name: String,
+    pub ty: TypeId,
+    pub is_const: bool,
+    pub is_threadlocal: bool,
+    pub is_extern: bool,
+    pub is_exported: bool,
+    pub align: Option<u64>,
+    pub init: HirGlobalInit,
+    pub file: FileId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum HirGlobalInit {
+    Zero,
+    Bytes {
+        bytes: Vec<u8>,
+        relocs: Vec<HirReloc>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum HirReloc {
+    /// Relocate 8-byte pointer at `offset` to `target_global + addend`.
+    Global {
+        offset: usize,
+        target: GlobalId,
+        addend: i64,
+    },
+    /// Relocate 8-byte pointer at `offset` to a static byte blob (e.g. string literal or nested const struct).
+    Bytes {
+        offset: usize,
+        bytes: Vec<u8>,
+        align: usize,
+        addend: i64,
+        sub_relocs: Vec<HirReloc>,
+    },
+    /// Relocate 8-byte function pointer at `offset` to `FnId`.
+    Fn { offset: usize, target: FnId },
+    /// Relocate 8-byte function pointer at `offset` to `ExternFnId`.
+    ExternFn { offset: usize, target: ExternFnId },
+}
+
+#[derive(Debug, Clone)]
+pub struct HirExternFn {
+    pub id: ExternFnId,
+    pub name: String,
+    pub link_name: String,
+    pub extern_lib: Option<String>,
+    pub params: Vec<TypeId>,
+    pub ret: TypeId,
+    pub is_varargs: bool,
+    pub callconv: CallConvKind,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirLocal {
+    pub id: LocalId,
+    pub name: String,
+    pub ty: TypeId,
+    pub is_param: bool,
+    pub align: Option<u64>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirFn {
+    pub id: FnId,
+    pub name: String,
+    pub link_name: String,
+    pub is_exported: bool,
+    pub callconv: CallConvKind,
+    pub params: Vec<(LocalId, TypeId)>,
+    pub ret: TypeId,
+    pub locals: Vec<HirLocal>,
+    pub body: HirBlock,
+    pub file: FileId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirBlock {
+    pub label: Option<u32>,
+    pub stmts: Vec<HirStmt>,
+    pub result: Option<Box<HirExpr>>,
+    pub ty: TypeId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum HirStmt {
+    InitLocal {
+        local: LocalId,
+        value: Option<HirExpr>,
+        span: Span,
+    },
+    Assign {
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: Span,
+    },
+    Expr(HirExpr),
+}
+
+#[derive(Debug, Clone)]
+pub struct HirExpr {
+    pub kind: HirExprKind,
+    pub ty: TypeId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirUnaryOp {
+    Not,
+    Neg,
+    NegWrap,
+    BitNot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirBinOp {
+    Add,
+    AddWrap,
+    AddSat,
+    Sub,
+    SubWrap,
+    SubSat,
+    Mul,
+    MulWrap,
+    MulSat,
+    Div,
+    Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    ShlSat,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    LogAnd,
+    LogOr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirCastKind {
+    IntToInt,
+    Truncate,
+    IntToFloat,
+    FloatToInt,
+    FloatToFloat,
+    PtrToPtr,
+    PtrToInt,
+    IntToPtr,
+    BitCast,
+    BoolToInt,
+    IntToBool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirOverflowOp {
+    Add,
+    Sub,
+    Mul,
+    Shl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirReduceOp {
+    And,
+    Or,
+    Xor,
+    Min,
+    Max,
+    Add,
+    Mul,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirAtomicRmwOp {
+    Xchg,
+    Add,
+    Sub,
+    And,
+    Nand,
+    Or,
+    Xor,
+    Max,
+    Min,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirBuiltinOp {
+    Sqrt,
+    Sin,
+    Cos,
+    Tan,
+    Exp,
+    Exp2,
+    Log,
+    Log2,
+    Log10,
+    Floor,
+    Ceil,
+    Trunc,
+    Round,
+    Abs,
+    Min,
+    Max,
+    MulAdd,
+    Clz,
+    Ctz,
+    PopCount,
+    BitReverse,
+    ByteSwap,
+    DivExact,
+    DivFloor,
+    DivTrunc,
+    Mod,
+    Rem,
+    ShlExact,
+    ShrExact,
+    Memcpy,
+    Memset,
+    Memmove,
+    Panic,
+    Trap,
+    ErrorName,
+    TagName,
+    Fence,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirSwitchCase {
+    pub ranges: Vec<(i128, i128)>,
+    pub body: HirExpr,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirAsmOutput {
+    pub name: String,
+    pub constraint: String,
+    pub target: Option<HirExpr>,
+    pub ty: TypeId,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirAsmInput {
+    pub name: String,
+    pub constraint: String,
+    pub expr: HirExpr,
+}
+
+#[derive(Debug, Clone)]
+pub enum HirExprKind {
+    Void,
+    Undef,
+    Null,
+    Bool(bool),
+    Int(i128),
+    Float(f64),
+    ErrorCode(u16),
+    /// Pointer to static constant bytes (with optional relocs).
+    ConstData {
+        bytes: Vec<u8>,
+        align: usize,
+        relocs: Vec<HirReloc>,
+    },
+    /// Aggregate constant materialized in static data (loaded by value).
+    ConstAggregate {
+        bytes: Vec<u8>,
+        align: usize,
+        relocs: Vec<HirReloc>,
+    },
+    FnAddr(FnId),
+    ExternFnAddr(ExternFnId),
+
+    Local(LocalId),
+    Global(GlobalId),
+    AddrOf(Box<HirExpr>),
+    Deref(Box<HirExpr>),
+    Field {
+        base: Box<HirExpr>,
+        field_idx: usize,
+    },
+    /// Byte offset pointer arithmetic (`ptr + byte_off` or `ptr - byte_off`).
+    PtrByteOffset {
+        base: Box<HirExpr>,
+        byte_offset: i64,
+    },
+    Index {
+        base: Box<HirExpr>,
+        index: Box<HirExpr>,
+    },
+    /// Construct a slice `{ ptr, len }`.
+    SliceInit {
+        ptr: Box<HirExpr>,
+        len: Box<HirExpr>,
+    },
+    SlicePtr(Box<HirExpr>),
+    SliceLen(Box<HirExpr>),
+
+    /// Optional operations.
+    OptionalWrap(Box<HirExpr>),
+    OptionalIsSome(Box<HirExpr>),
+    OptionalUnwrap(Box<HirExpr>),
+
+    /// Error union operations.
+    ErrorUnionOk(Box<HirExpr>),
+    ErrorUnionErr(Box<HirExpr>),
+    ErrorUnionCode(Box<HirExpr>),
+    ErrorUnionPayload(Box<HirExpr>),
+
+    /// Tagged/untagged union operations.
+    UnionInit {
+        field_idx: usize,
+        payload: Option<Box<HirExpr>>,
+    },
+    UnionTag(Box<HirExpr>),
+    UnionPayload {
+        base: Box<HirExpr>,
+        field_idx: usize,
+    },
+
+    /// Struct / array / vector literals.
+    StructInit(Vec<(usize, HirExpr)>),
+    ArrayInit(Vec<HirExpr>),
+    VectorInit(Vec<HirExpr>),
+    Splat(Box<HirExpr>),
+    Shuffle {
+        a: Box<HirExpr>,
+        b: Box<HirExpr>,
+        mask: Vec<i32>,
+    },
+    Select {
+        pred: Box<HirExpr>,
+        a: Box<HirExpr>,
+        b: Box<HirExpr>,
+    },
+    Reduce {
+        op: HirReduceOp,
+        val: Box<HirExpr>,
+    },
+
+    Unary {
+        op: HirUnaryOp,
+        operand: Box<HirExpr>,
+    },
+    Binary {
+        op: HirBinOp,
+        lhs: Box<HirExpr>,
+        rhs: Box<HirExpr>,
+    },
+    Cast {
+        kind: HirCastKind,
+        operand: Box<HirExpr>,
+    },
+    OverflowOp {
+        op: HirOverflowOp,
+        lhs: Box<HirExpr>,
+        rhs: Box<HirExpr>,
+    },
+    Builtin {
+        op: HirBuiltinOp,
+        args: Vec<HirExpr>,
+    },
+    AtomicLoad {
+        ptr: Box<HirExpr>,
+    },
+    AtomicStore {
+        ptr: Box<HirExpr>,
+        val: Box<HirExpr>,
+    },
+    AtomicRmw {
+        op: HirAtomicRmwOp,
+        ptr: Box<HirExpr>,
+        val: Box<HirExpr>,
+    },
+    Cmpxchg {
+        ptr: Box<HirExpr>,
+        expected: Box<HirExpr>,
+        desired: Box<HirExpr>,
+    },
+
+    Call {
+        callee: FnId,
+        args: Vec<HirExpr>,
+    },
+    CallExtern {
+        callee: ExternFnId,
+        args: Vec<HirExpr>,
+    },
+    CallIndirect {
+        callee: Box<HirExpr>,
+        args: Vec<HirExpr>,
+        fn_ty: TypeId,
+    },
+
+    Block(HirBlock),
+    If {
+        cond: Box<HirExpr>,
+        then_expr: Box<HirExpr>,
+        else_expr: Option<Box<HirExpr>>,
+    },
+    While {
+        label: u32,
+        cond: Box<HirExpr>,
+        cont: Option<Box<HirExpr>>,
+        body: Box<HirExpr>,
+        else_expr: Option<Box<HirExpr>>,
+    },
+    Switch {
+        label: Option<u32>,
+        cond: Box<HirExpr>,
+        cases: Vec<HirSwitchCase>,
+        else_expr: Option<Box<HirExpr>>,
+    },
+    Return(Option<Box<HirExpr>>),
+    Break {
+        label: u32,
+        value: Option<Box<HirExpr>>,
+    },
+    Continue {
+        label: u32,
+        value: Option<Box<HirExpr>>,
+    },
+    Asm {
+        template: Vec<u8>,
+        outputs: Vec<HirAsmOutput>,
+        inputs: Vec<HirAsmInput>,
+        clobbers: Vec<String>,
+        ret_output: Option<usize>,
+        volatile: bool,
+    },
+    Unreachable,
+}

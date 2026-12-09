@@ -1,0 +1,6971 @@
+//! Runtime function body semantic analysis, typechecking, RLS coercions,
+//! `inline` unrolling, `defer`/`errdefer` lowering, and HIR construction.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::zig::ast::*;
+use crate::zig::hir::*;
+use crate::zig::span::Span;
+use crate::zig::types::*;
+
+use super::comptime_val::*;
+use super::eval::{DeferItem, LocalSlot};
+use super::{DeclBinding, EvalSite, Sema};
+
+#[derive(Debug, Clone)]
+enum LocalEntry {
+    Runtime {
+        id: LocalId,
+        ty: TypeId,
+        comptime_val: Option<TypedComptime>,
+    },
+    Comptime(TypedComptime),
+    ComptimeVar {
+        slot: u32,
+        ty: TypeId,
+    },
+}
+
+struct Scope {
+    bindings: BTreeMap<String, LocalEntry>,
+    cleanups: Vec<DeferItem>,
+    label: Option<(String, u32)>,
+    loop_id: Option<u32>,
+    inline_continue_label: Option<u32>,
+    continue_ty: Option<TypeId>,
+    is_loop: bool,
+    break_ty: Option<TypeId>,
+}
+
+impl Scope {
+    fn new() -> Self {
+        Self {
+            bindings: BTreeMap::new(),
+            cleanups: Vec::new(),
+            label: None,
+            loop_id: None,
+            inline_continue_label: None,
+            continue_ty: None,
+            is_loop: false,
+            break_ty: None,
+        }
+    }
+}
+
+pub struct FnAnalyzer<'a> {
+    pub sema: &'a mut Sema,
+    pub fn_id: FnId,
+    pub file: FileId,
+    pub cid: ContainerId,
+    pub ret_ty: TypeId,
+    pub inferred_error_payload: Option<TypeId>,
+    pub locals: Vec<HirLocal>,
+    scopes: Vec<Scope>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_body_expr(
+    sema: &mut Sema,
+    fn_id: FnId,
+    file: FileId,
+    cid: ContainerId,
+    runtime_params: &[(String, TypeId)],
+    comptime_bindings: &BTreeMap<String, TypedComptime>,
+    ret_ty: TypeId,
+    inferred_error_payload: Option<TypeId>,
+    body_expr: ExprId,
+    fn_span: Span,
+) -> HirFn {
+    let existing = sema.hir_fns[fn_id.0 as usize].clone();
+    let mut analyzer = FnAnalyzer {
+        sema,
+        fn_id,
+        file,
+        cid,
+        ret_ty,
+        inferred_error_payload,
+        locals: Vec::new(),
+        scopes: vec![Scope::new()],
+    };
+
+    let mut params = Vec::with_capacity(runtime_params.len());
+    for (pname, pty) in runtime_params {
+        let lid = analyzer.alloc_local(pname.clone(), *pty, true, None, fn_span);
+        analyzer.bind_local(
+            pname.clone(),
+            LocalEntry::Runtime {
+                id: lid,
+                ty: *pty,
+                comptime_val: None,
+            },
+        );
+        params.push((lid, *pty));
+    }
+    for (cname, cval) in comptime_bindings {
+        if !matches!(cval.val, ComptimeVal::RuntimeValue) {
+            analyzer.bind_local(cname.clone(), LocalEntry::Comptime(cval.clone()));
+        }
+    }
+
+    let body_hir = analyzer.check_expr(body_expr, Some(ret_ty));
+    let mut body_block = match body_hir.kind {
+        HirExprKind::Block(b) => b,
+        _ => HirBlock {
+            label: None,
+            stmts: vec![HirStmt::Expr(body_hir)],
+            result: None,
+            ty: ret_ty,
+            span: fn_span,
+        },
+    };
+    // Ensure void or error-union-of-void functions end cleanly with an implicit return.
+    if ret_ty == TypeId::VOID {
+        body_block.stmts.push(HirStmt::Expr(HirExpr {
+            kind: HirExprKind::Return(None),
+            ty: TypeId::NORETURN,
+            span: fn_span,
+        }));
+    } else if let TypeKind::ErrorUnion { payload, .. } = analyzer.sema.types.get(ret_ty).clone()
+        && payload == TypeId::VOID
+    {
+        let ok_void = HirExpr {
+            kind: HirExprKind::ErrorUnionOk(Box::new(HirExpr {
+                kind: HirExprKind::Void,
+                ty: TypeId::VOID,
+                span: fn_span,
+            })),
+            ty: ret_ty,
+            span: fn_span,
+        };
+        body_block.stmts.push(HirStmt::Expr(HirExpr {
+            kind: HirExprKind::Return(Some(Box::new(ok_void))),
+            ty: TypeId::NORETURN,
+            span: fn_span,
+        }));
+    }
+
+    HirFn {
+        id: fn_id,
+        name: existing.name,
+        link_name: existing.link_name,
+        is_exported: existing.is_exported,
+        callconv: existing.callconv,
+        params,
+        ret: ret_ty,
+        locals: analyzer.locals,
+        body: body_block,
+        file,
+        span: fn_span,
+    }
+}
+
+impl<'a> FnAnalyzer<'a> {
+    fn alloc_local(
+        &mut self,
+        name: String,
+        ty: TypeId,
+        is_param: bool,
+        align: Option<u64>,
+        span: Span,
+    ) -> LocalId {
+        let id = LocalId(self.locals.len() as u32);
+        self.locals.push(HirLocal {
+            id,
+            name,
+            ty,
+            is_param,
+            align,
+            span,
+        });
+        id
+    }
+
+    fn bind_local(&mut self, name: String, entry: LocalEntry) {
+        if name == "_" {
+            return;
+        }
+        if let Some(s) = self.scopes.last_mut() {
+            s.bindings.insert(name, entry);
+        }
+    }
+
+    fn lookup_local(&self, name: &str) -> Option<LocalEntry> {
+        for s in self.scopes.iter().rev() {
+            if let Some(e) = s.bindings.get(name) {
+                return Some(e.clone());
+            }
+        }
+        None
+    }
+
+    fn current_comptime_env(&self) -> BTreeMap<String, TypedComptime> {
+        let mut env = BTreeMap::new();
+        for s in &self.scopes {
+            for (k, v) in &s.bindings {
+                match v {
+                    LocalEntry::Comptime(cv) => {
+                        env.insert(k.clone(), cv.clone());
+                    }
+                    LocalEntry::ComptimeVar { slot, ty } => {
+                        let val = self
+                            .sema
+                            .heap
+                            .read_slot(*slot)
+                            .cloned()
+                            .unwrap_or(ComptimeVal::Undef);
+                        env.insert(k.clone(), TypedComptime::new(*ty, val));
+                    }
+                    LocalEntry::Runtime {
+                        comptime_val: Some(cv),
+                        ..
+                    } => {
+                        env.insert(k.clone(), cv.clone());
+                    }
+                    LocalEntry::Runtime {
+                        ty,
+                        comptime_val: None,
+                        ..
+                    } => {
+                        env.insert(
+                            k.clone(),
+                            TypedComptime::new(*ty, ComptimeVal::RuntimeValue),
+                        );
+                    }
+                }
+            }
+        }
+        env
+    }
+
+    fn current_comptime_slots(&self) -> BTreeMap<String, LocalSlot> {
+        let mut slots = BTreeMap::new();
+        for scope in &self.scopes {
+            for (k, entry) in &scope.bindings {
+                match entry {
+                    LocalEntry::Comptime(cv) => {
+                        slots.insert(k.clone(), LocalSlot::Const(cv.clone()));
+                    }
+                    LocalEntry::ComptimeVar { slot, ty } => {
+                        slots.insert(
+                            k.clone(),
+                            LocalSlot::Var {
+                                slot: *slot,
+                                ty: *ty,
+                            },
+                        );
+                    }
+                    LocalEntry::Runtime {
+                        comptime_val: Some(cv),
+                        ..
+                    } => {
+                        slots.insert(k.clone(), LocalSlot::Const(cv.clone()));
+                    }
+                    LocalEntry::Runtime {
+                        ty,
+                        comptime_val: None,
+                        ..
+                    } => {
+                        slots.insert(
+                            k.clone(),
+                            LocalSlot::Const(TypedComptime::new(*ty, ComptimeVal::RuntimeValue)),
+                        );
+                    }
+                }
+            }
+        }
+        slots
+    }
+
+    fn eval_comptime_live(
+        &mut self,
+        expr: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        let slots = self.current_comptime_slots();
+        self.sema
+            .eval_comptime_with_slots(self.file, self.cid, slots, expr, target_ty)
+    }
+
+    /// Try to evaluate `expr` purely at comptime without recording errors if it uses runtime locals.
+    fn try_eval_comptime(
+        &mut self,
+        expr: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        if self.expr_references_runtime_local(expr) {
+            return None;
+        }
+        let env = self.current_comptime_env();
+        let saved_diags = self.sema.diagnostics.len();
+        let res = self
+            .sema
+            .eval_comptime_expr(self.file, self.cid, &env, expr, target_ty);
+        match res {
+            Some(cv) if !matches!(cv.val, ComptimeVal::RuntimeValue) => Some(cv),
+            _ => {
+                self.sema.diagnostics.truncate(saved_diags);
+                None
+            }
+        }
+    }
+
+    fn expr_references_runtime_local(&self, expr_id: ExprId) -> bool {
+        let expr = &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind;
+        match expr {
+            ExprKind::Ident(n) => matches!(
+                self.lookup_local(n),
+                Some(LocalEntry::Runtime {
+                    comptime_val: None,
+                    ..
+                })
+            ),
+            ExprKind::Unary {
+                op: UnaryOp::AddrOf,
+                operand,
+            } => {
+                self.lvalue_root_is_runtime_local(*operand)
+                    || self.expr_references_runtime_local(*operand)
+            }
+            ExprKind::Unary { operand, .. }
+            | ExprKind::Deref(operand)
+            | ExprKind::UnwrapOptional(operand)
+            | ExprKind::Try(operand)
+            | ExprKind::Field { base: operand, .. } => self.expr_references_runtime_local(*operand),
+            ExprKind::Binary { lhs, rhs, .. } | ExprKind::Catch { lhs, rhs, .. } => {
+                self.expr_references_runtime_local(*lhs) || self.expr_references_runtime_local(*rhs)
+            }
+            ExprKind::Index { base, index } => {
+                self.expr_references_runtime_local(*base)
+                    || self.expr_references_runtime_local(*index)
+            }
+            ExprKind::Slice {
+                base, start, end, ..
+            } => {
+                self.expr_references_runtime_local(*base)
+                    || self.expr_references_runtime_local(*start)
+                    || end.is_some_and(|e| self.expr_references_runtime_local(e))
+            }
+            ExprKind::Call { callee, args } => {
+                self.expr_references_runtime_local(*callee)
+                    || args.iter().any(|&a| self.expr_references_runtime_local(a))
+            }
+            ExprKind::BuiltinCall { name, args } => {
+                if matches!(
+                    name.as_str(),
+                    "TypeOf"
+                        | "typeInfo"
+                        | "typeName"
+                        | "sizeOf"
+                        | "bitSizeOf"
+                        | "alignOf"
+                        | "offsetOf"
+                        | "bitOffsetOf"
+                        | "hasDecl"
+                        | "hasField"
+                        | "This"
+                        | "import"
+                        | "Vector"
+                        | "Struct"
+                        | "Tuple"
+                        | "Type"
+                ) {
+                    false
+                } else {
+                    args.iter().any(|&a| self.expr_references_runtime_local(a))
+                }
+            }
+            ExprKind::Init { fields, .. } => fields.iter().any(|f| match f {
+                InitField::Named { value, .. } | InitField::Positional(value) => {
+                    self.expr_references_runtime_local(*value)
+                }
+            }),
+            ExprKind::If {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                self.expr_references_runtime_local(*cond)
+                    || self.expr_references_runtime_local(*then_expr)
+                    || else_expr.is_some_and(|e| self.expr_references_runtime_local(e))
+            }
+            ExprKind::Block { .. }
+            | ExprKind::While { .. }
+            | ExprKind::For { .. }
+            | ExprKind::Switch { .. }
+            | ExprKind::Return(_)
+            | ExprKind::Break { .. }
+            | ExprKind::Continue { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn lvalue_root_is_runtime_local(&self, expr_id: ExprId) -> bool {
+        match &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind {
+            ExprKind::Ident(n) => matches!(self.lookup_local(n), Some(LocalEntry::Runtime { .. })),
+            ExprKind::Field { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::Slice { base, .. } => self.lvalue_root_is_runtime_local(*base),
+            _ => false,
+        }
+    }
+
+    fn void_expr(&self, span: Span) -> HirExpr {
+        HirExpr {
+            kind: HirExprKind::Void,
+            ty: TypeId::VOID,
+            span,
+        }
+    }
+
+    fn emit_defers_from(&mut self, from_scope: usize, out: &mut Vec<HirStmt>) {
+        let mut to_run = Vec::new();
+        for s in self.scopes[from_scope..].iter().rev() {
+            for item in s.cleanups.iter().rev() {
+                if let DeferItem::Defer(d) = item {
+                    to_run.push(*d);
+                }
+            }
+        }
+        for d in to_run {
+            let e = self.check_expr(d, None);
+            out.push(HirStmt::Expr(e));
+        }
+    }
+
+    fn emit_cleanups_lifo(
+        &mut self,
+        from_scope: usize,
+        err_local: Option<LocalId>,
+        conditional_err: bool,
+        span: Span,
+        out: &mut Vec<HirStmt>,
+    ) {
+        let mut items = Vec::new();
+        for s in self.scopes[from_scope..].iter().rev() {
+            for item in s.cleanups.iter().rev() {
+                items.push(item.clone());
+            }
+        }
+        for item in items {
+            match item {
+                DeferItem::Defer(d) => {
+                    let e = self.check_expr(d, None);
+                    out.push(HirStmt::Expr(e));
+                }
+                DeferItem::ErrDefer { capture, body } => {
+                    let Some(el) = err_local else {
+                        continue;
+                    };
+                    self.scopes.push(Scope::new());
+                    if let Some(cname) = capture {
+                        self.bind_local(
+                            cname,
+                            LocalEntry::Runtime {
+                                id: el,
+                                ty: TypeId::ANYERROR,
+                                comptime_val: None,
+                            },
+                        );
+                    }
+                    let e = self.check_expr(body, None);
+                    self.scopes.pop();
+                    if conditional_err {
+                        out.push(HirStmt::Expr(HirExpr {
+                            kind: HirExprKind::If {
+                                cond: Box::new(HirExpr {
+                                    kind: HirExprKind::Binary {
+                                        op: HirBinOp::Ne,
+                                        lhs: Box::new(HirExpr {
+                                            kind: HirExprKind::Cast {
+                                                kind: HirCastKind::IntToInt,
+                                                operand: Box::new(HirExpr {
+                                                    kind: HirExprKind::Local(el),
+                                                    ty: TypeId::ANYERROR,
+                                                    span,
+                                                }),
+                                            },
+                                            ty: TypeId::U16,
+                                            span,
+                                        }),
+                                        rhs: Box::new(HirExpr {
+                                            kind: HirExprKind::Int(0),
+                                            ty: TypeId::U16,
+                                            span,
+                                        }),
+                                    },
+                                    ty: TypeId::BOOL,
+                                    span,
+                                }),
+                                then_expr: Box::new(e),
+                                else_expr: None,
+                            },
+                            ty: TypeId::VOID,
+                            span,
+                        }));
+                    } else {
+                        out.push(HirStmt::Expr(e));
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_block_stmts(&mut self, stmts: &[StmtId], out: &mut Vec<HirStmt>) -> bool {
+        for &sid in stmts {
+            let stmt = self.sema.files[self.file.0 as usize].ast.stmt(sid).clone();
+            let before = out.len();
+            self.check_stmt(&stmt, out);
+            if out.len() > before
+                && matches!(out.last(), Some(HirStmt::Expr(e)) if e.ty == TypeId::NORETURN)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn check_stmt(&mut self, stmt: &Stmt, out: &mut Vec<HirStmt>) {
+        let span = stmt.span;
+        match &stmt.kind {
+            StmtKind::VarDecl(vd) => {
+                let env = self.current_comptime_env();
+                let explicit_ty = vd
+                    .ty
+                    .and_then(|e| self.sema.eval_type_expr(self.file, self.cid, &env, e));
+                let align = vd
+                    .align
+                    .and_then(|e| self.sema.eval_comptime_usize(self.file, self.cid, &env, e));
+
+                if (vd.is_comptime
+                    || explicit_ty.is_some_and(|t| self.sema.types.is_comptime_only(t)))
+                    && let Some(ie) = vd.init
+                    && let Some(cv) =
+                        self.sema
+                            .eval_comptime_expr(self.file, self.cid, &env, ie, explicit_ty)
+                {
+                    let ty = explicit_ty.unwrap_or(cv.ty);
+                    let c = self.sema.coerce_comptime(self.file, span, cv, ty);
+                    if vd.is_const {
+                        self.bind_local(vd.name.clone(), LocalEntry::Comptime(c));
+                    } else {
+                        let slot = self.sema.heap.alloc(ty, c.val);
+                        self.bind_local(vd.name.clone(), LocalEntry::ComptimeVar { slot, ty });
+                    }
+                    return;
+                }
+
+                // Try comptime eval for `const` bindings (to keep comptime_val if constant!).
+                let ct_val = if vd.is_const {
+                    vd.init
+                        .and_then(|ie| self.try_eval_comptime(ie, explicit_ty))
+                } else {
+                    None
+                };
+
+                // If `const` evaluates to a comptime-only type (e.g. `const T = ...;` or `const f = fn;`), keep as Comptime
+                if let Some(ref cv) = ct_val
+                    && explicit_ty.is_none()
+                    && self.sema.types.is_comptime_only(cv.ty)
+                {
+                    self.bind_local(vd.name.clone(), LocalEntry::Comptime(cv.clone()));
+                    return;
+                }
+
+                let init_hir = vd.init.map(|ie| self.check_expr(ie, explicit_ty));
+                let raw_ty = explicit_ty
+                    .or_else(|| init_hir.as_ref().map(|h| h.ty))
+                    .unwrap_or(TypeId::VOID);
+                let ty = self.sema.default_runtime_type(raw_ty);
+
+                let init_coerced = init_hir.map(|h| self.coerce_hir(h, ty));
+                if vd.name == "_" {
+                    if let Some(h) = init_coerced {
+                        out.push(HirStmt::Expr(h));
+                    }
+                    return;
+                }
+                let lid = self.alloc_local(vd.name.clone(), ty, false, align, span);
+                let ct_coerced = ct_val.map(|c| self.sema.coerce_comptime(self.file, span, c, ty));
+                self.bind_local(
+                    vd.name.clone(),
+                    LocalEntry::Runtime {
+                        id: lid,
+                        ty,
+                        comptime_val: ct_coerced,
+                    },
+                );
+                out.push(HirStmt::InitLocal {
+                    local: lid,
+                    value: init_coerced,
+                    span,
+                });
+            }
+            StmtKind::Destructure { targets, value } => {
+                let ct_rhs = self.try_eval_comptime(*value, None);
+                if let Some(ref cv) = ct_rhs
+                    && let Some(cid) = self.sema.types.container_id_of(cv.ty)
+                {
+                    self.sema.ensure_container_fields(cid);
+                }
+                let ct_elems: Option<Vec<(ComptimeVal, TypeId)>> =
+                    ct_rhs.as_ref().and_then(|cv| match &cv.val {
+                        ComptimeVal::Struct(vs) => {
+                            let tys: Vec<TypeId> = match self.sema.types.get(cv.ty) {
+                                TypeKind::Struct(s) => s.fields.iter().map(|f| f.ty).collect(),
+                                _ => Vec::new(),
+                            };
+                            Some(
+                                vs.iter()
+                                    .enumerate()
+                                    .map(|(i, v)| {
+                                        (
+                                            v.clone(),
+                                            tys.get(i).copied().unwrap_or(TypeId::COMPTIME_INT),
+                                        )
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) => {
+                            let ety = match self.sema.types.get(cv.ty) {
+                                TypeKind::Array(a) => a.child,
+                                TypeKind::Vector(v) => v.child,
+                                _ => TypeId::COMPTIME_INT,
+                            };
+                            Some(vs.iter().map(|v| (v.clone(), ety)).collect())
+                        }
+                        _ => None,
+                    });
+                // Pure comptime-only destructuring (e.g. `const a, const b = comptime_tuple_fn()`).
+                if let Some(ref cv) = ct_rhs
+                    && self.sema.types.is_comptime_only(cv.ty)
+                    && targets
+                        .iter()
+                        .all(|t| matches!(t, DestructureTarget::VarDecl { .. }))
+                    && let Some(ref elems) = ct_elems
+                {
+                    for (i, t) in targets.iter().enumerate() {
+                        if let DestructureTarget::VarDecl {
+                            name,
+                            ty,
+                            span: tspan,
+                            ..
+                        } = t
+                        {
+                            if name == "_" {
+                                continue;
+                            }
+                            let env = self.current_comptime_env();
+                            let explicit_ty = ty.and_then(|e| {
+                                self.sema.eval_type_expr(self.file, self.cid, &env, e)
+                            });
+                            let raw = elems
+                                .get(i)
+                                .map(|(v, et)| TypedComptime::new(*et, v.clone()))
+                                .unwrap_or_else(|| {
+                                    TypedComptime::new(TypeId::VOID, ComptimeVal::Void)
+                                });
+                            let bound = if let Some(et_dst) = explicit_ty {
+                                self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
+                            } else {
+                                raw
+                            };
+                            self.bind_local(name.clone(), LocalEntry::Comptime(bound));
+                        }
+                    }
+                    return;
+                }
+                let rhs = self.check_expr(*value, None);
+                let rhs_ty = rhs.ty;
+                let tmp = self.alloc_local(String::from("__destr"), rhs_ty, false, None, span);
+                out.push(HirStmt::InitLocal {
+                    local: tmp,
+                    value: Some(rhs),
+                    span,
+                });
+                let tmp_expr = HirExpr {
+                    kind: HirExprKind::Local(tmp),
+                    ty: rhs_ty,
+                    span,
+                };
+                for (i, t) in targets.iter().enumerate() {
+                    let elem_expr =
+                        self.extract_destructure_elem(tmp_expr.clone(), rhs_ty, i, span);
+                    match t {
+                        DestructureTarget::VarDecl {
+                            is_const,
+                            name,
+                            ty,
+                            span: tspan,
+                            ..
+                        } => {
+                            let env = self.current_comptime_env();
+                            let explicit_ty = ty.and_then(|e| {
+                                self.sema.eval_type_expr(self.file, self.cid, &env, e)
+                            });
+                            let ct_elem = if *is_const {
+                                ct_elems.as_ref().and_then(|es| es.get(i)).map(|(v, et)| {
+                                    let raw = TypedComptime::new(*et, v.clone());
+                                    if let Some(et_dst) = explicit_ty {
+                                        self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
+                                    } else {
+                                        raw
+                                    }
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some(ref cv) = ct_elem
+                                && explicit_ty.is_none()
+                                && self.sema.types.is_comptime_only(cv.ty)
+                            {
+                                self.bind_local(name.clone(), LocalEntry::Comptime(cv.clone()));
+                                continue;
+                            }
+                            let dst_ty = explicit_ty
+                                .unwrap_or_else(|| self.sema.default_runtime_type(elem_expr.ty));
+                            let val = self.coerce_hir(elem_expr, dst_ty);
+                            if name == "_" {
+                                out.push(HirStmt::Expr(val));
+                            } else {
+                                let lid =
+                                    self.alloc_local(name.clone(), dst_ty, false, None, *tspan);
+                                let ct_coerced = ct_elem.map(|c| {
+                                    self.sema.coerce_comptime(self.file, *tspan, c, dst_ty)
+                                });
+                                self.bind_local(
+                                    name.clone(),
+                                    LocalEntry::Runtime {
+                                        id: lid,
+                                        ty: dst_ty,
+                                        comptime_val: ct_coerced,
+                                    },
+                                );
+                                out.push(HirStmt::InitLocal {
+                                    local: lid,
+                                    value: Some(val),
+                                    span: *tspan,
+                                });
+                            }
+                        }
+                        DestructureTarget::Expr(le) => {
+                            if matches!(
+                                &self.sema.files[self.file.0 as usize].ast.expr(*le).kind,
+                                ExprKind::Ident(n) if n == "_"
+                            ) {
+                                continue;
+                            }
+                            let lhs_hir = self.check_expr(*le, None);
+                            let val = self.coerce_hir(elem_expr, lhs_hir.ty);
+                            out.push(HirStmt::Assign {
+                                lhs: lhs_hir,
+                                rhs: val,
+                                span,
+                            });
+                        }
+                    }
+                }
+            }
+            StmtKind::Assign { lhs, op, rhs } => {
+                // Discard `_ = rhs;`
+                if matches!(
+                    &self.sema.files[self.file.0 as usize].ast.expr(*lhs).kind,
+                    ExprKind::Ident(n) if n == "_"
+                ) {
+                    let r = self.check_expr(*rhs, None);
+                    if !self.sema.types.is_comptime_only(r.ty) {
+                        out.push(HirStmt::Expr(r));
+                    }
+                    return;
+                }
+                // Handle mutation of a `comptime var` inside a runtime function body
+                if let ExprKind::Ident(ref name) = self.sema.files[self.file.0 as usize]
+                    .ast
+                    .expr(*lhs)
+                    .kind
+                    .clone()
+                    && let Some(LocalEntry::ComptimeVar { slot, ty }) = self.lookup_local(name)
+                {
+                    let env = self.current_comptime_env();
+                    if let Some(rv) = self
+                        .sema
+                        .eval_comptime_expr(self.file, self.cid, &env, *rhs, None)
+                    {
+                        let new_val = if *op == AssignOp::Assign {
+                            self.sema.coerce_comptime(self.file, span, rv, ty).val
+                        } else {
+                            let cur = self
+                                .sema
+                                .heap
+                                .read_slot(slot)
+                                .cloned()
+                                .unwrap_or(ComptimeVal::Int(0));
+                            self.sema.apply_comptime_compound_op(*op, ty, cur, rv.val)
+                        };
+                        self.sema.heap.write_slot(slot, new_val);
+                        return;
+                    }
+                }
+                let lhs_hir = self.check_expr(*lhs, None);
+                let dst_ty = lhs_hir.ty;
+                let is_ptr_arith = matches!(self.sema.types.get(dst_ty), TypeKind::Pointer(_))
+                    && matches!(op, AssignOp::Add | AssignOp::Sub);
+                let rhs_target = if is_ptr_arith { TypeId::USIZE } else { dst_ty };
+                let rhs_hir = self.check_expr(*rhs, Some(rhs_target));
+                let final_rhs = if *op == AssignOp::Assign {
+                    self.coerce_hir(rhs_hir, dst_ty)
+                } else {
+                    let binop = match op {
+                        AssignOp::Add => HirBinOp::Add,
+                        AssignOp::AddWrap => HirBinOp::AddWrap,
+                        AssignOp::AddSat => HirBinOp::AddSat,
+                        AssignOp::Sub => HirBinOp::Sub,
+                        AssignOp::SubWrap => HirBinOp::SubWrap,
+                        AssignOp::SubSat => HirBinOp::SubSat,
+                        AssignOp::Mul => HirBinOp::Mul,
+                        AssignOp::MulWrap => HirBinOp::MulWrap,
+                        AssignOp::MulSat => HirBinOp::MulSat,
+                        AssignOp::Div => HirBinOp::Div,
+                        AssignOp::Rem => HirBinOp::Rem,
+                        AssignOp::BitAnd => HirBinOp::BitAnd,
+                        AssignOp::BitOr => HirBinOp::BitOr,
+                        AssignOp::BitXor => HirBinOp::BitXor,
+                        AssignOp::Shl => HirBinOp::Shl,
+                        AssignOp::ShlSat => HirBinOp::ShlSat,
+                        AssignOp::Shr => HirBinOp::Shr,
+                        AssignOp::Assign => unreachable!(),
+                    };
+                    let r_coerced =
+                        if matches!(binop, HirBinOp::Shl | HirBinOp::ShlSat | HirBinOp::Shr) {
+                            rhs_hir
+                        } else if is_ptr_arith {
+                            self.coerce_hir(rhs_hir, TypeId::USIZE)
+                        } else {
+                            self.coerce_hir(rhs_hir, dst_ty)
+                        };
+                    HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: binop,
+                            lhs: Box::new(lhs_hir.clone()),
+                            rhs: Box::new(r_coerced),
+                        },
+                        ty: dst_ty,
+                        span,
+                    }
+                };
+                out.push(HirStmt::Assign {
+                    lhs: lhs_hir,
+                    rhs: final_rhs,
+                    span,
+                });
+            }
+            StmtKind::Expr(e) | StmtKind::NoSuspend(e) => {
+                let h = self.check_expr(*e, None);
+                out.push(HirStmt::Expr(h));
+            }
+            StmtKind::Comptime(e) => {
+                let _ = self.eval_comptime_live(*e, None);
+            }
+            StmtKind::Defer { body } => {
+                if let Some(s) = self.scopes.last_mut() {
+                    s.cleanups.push(DeferItem::Defer(*body));
+                }
+            }
+            StmtKind::ErrDefer { capture, body } => {
+                if let Some(s) = self.scopes.last_mut() {
+                    s.cleanups.push(DeferItem::ErrDefer {
+                        capture: capture.clone(),
+                        body: *body,
+                    });
+                }
+            }
+        }
+    }
+
+    fn extract_destructure_elem(
+        &mut self,
+        base: HirExpr,
+        base_ty: TypeId,
+        idx: usize,
+        span: Span,
+    ) -> HirExpr {
+        if let Some(cid) = self.sema.types.container_id_of(base_ty) {
+            self.sema.ensure_container_fields(cid);
+        }
+        match self.sema.types.get(base_ty).clone() {
+            TypeKind::Struct(s) => {
+                let fty = s.fields.get(idx).map(|f| f.ty).unwrap_or(TypeId::VOID);
+                HirExpr {
+                    kind: HirExprKind::Field {
+                        base: Box::new(base),
+                        field_idx: idx,
+                    },
+                    ty: fty,
+                    span,
+                }
+            }
+            TypeKind::Array(a) => HirExpr {
+                kind: HirExprKind::Index {
+                    base: Box::new(base),
+                    index: Box::new(HirExpr {
+                        kind: HirExprKind::Int(idx as i128),
+                        ty: TypeId::USIZE,
+                        span,
+                    }),
+                },
+                ty: a.child,
+                span,
+            },
+            TypeKind::Vector(v) => HirExpr {
+                kind: HirExprKind::Index {
+                    base: Box::new(base),
+                    index: Box::new(HirExpr {
+                        kind: HirExprKind::Int(idx as i128),
+                        ty: TypeId::USIZE,
+                        span,
+                    }),
+                },
+                ty: v.child,
+                span,
+            },
+            _ => base,
+        }
+    }
+
+    fn check_expr(&mut self, expr_id: ExprId, target_ty: Option<TypeId>) -> HirExpr {
+        let expr = self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(expr_id)
+            .clone();
+        let span = expr.span;
+
+        match expr.kind {
+            ExprKind::IntLit(v) => {
+                let ty = match target_ty {
+                    Some(t) if self.sema.types.is_int(t) || self.sema.types.is_float(t) => t,
+                    _ => TypeId::COMPTIME_INT,
+                };
+                if self.sema.types.is_float(ty) {
+                    HirExpr {
+                        kind: HirExprKind::Float(v as f64),
+                        ty,
+                        span,
+                    }
+                } else {
+                    HirExpr {
+                        kind: HirExprKind::Int(v as i128),
+                        ty,
+                        span,
+                    }
+                }
+            }
+            ExprKind::FloatLit(v) => {
+                let ty = match target_ty {
+                    Some(t) if self.sema.types.is_float(t) => t,
+                    _ => TypeId::COMPTIME_FLOAT,
+                };
+                HirExpr {
+                    kind: HirExprKind::Float(v),
+                    ty,
+                    span,
+                }
+            }
+            ExprKind::CharLit(c) => {
+                let ty = match target_ty {
+                    Some(t) if self.sema.types.is_int(t) => t,
+                    _ => TypeId::COMPTIME_INT,
+                };
+                HirExpr {
+                    kind: HirExprKind::Int(i128::from(c)),
+                    ty,
+                    span,
+                }
+            }
+            ExprKind::StringLit(bytes) => {
+                let len = bytes.len() as u64;
+                let arr_ty = self.sema.types.intern_array(len, TypeId::U8, Some(0));
+                let ptr_ty = self.sema.types.intern_one_ptr(arr_ty, true);
+                let mut data = bytes;
+                data.push(0);
+                let raw = HirExpr {
+                    kind: HirExprKind::ConstData {
+                        bytes: data,
+                        align: 1,
+                        relocs: Vec::new(),
+                    },
+                    ty: ptr_ty,
+                    span,
+                };
+                if let Some(tt) = target_ty {
+                    self.coerce_hir(raw, tt)
+                } else {
+                    raw
+                }
+            }
+            ExprKind::Unreachable => HirExpr {
+                kind: HirExprKind::Unreachable,
+                ty: TypeId::NORETURN,
+                span,
+            },
+            ExprKind::EnumLiteral(name) => {
+                if let Some(tt) = target_ty {
+                    // Check enum variant, union zero-payload variant, or container decl literal (e.g. `.empty`)
+                    if let Some(tcid) = self.sema.types.container_id_of(tt) {
+                        self.sema.ensure_container_fields(tcid);
+                        if let Some(binding) = self.sema.resolve_container_decl(tcid, &name, span) {
+                            return self.binding_to_hir(binding, Some(tt), span);
+                        }
+                    }
+                    match self.sema.types.get(tt).clone() {
+                        TypeKind::Enum(e) => {
+                            if let Some(f) = e.fields.iter().find(|f| f.name == name) {
+                                return HirExpr {
+                                    kind: HirExprKind::Int(f.value),
+                                    ty: tt,
+                                    span,
+                                };
+                            }
+                        }
+                        TypeKind::Union(u) => {
+                            if let Some((idx, _)) =
+                                u.fields.iter().enumerate().find(|(_, f)| f.name == name)
+                            {
+                                return HirExpr {
+                                    kind: HirExprKind::UnionInit {
+                                        field_idx: idx,
+                                        payload: None,
+                                    },
+                                    ty: tt,
+                                    span,
+                                };
+                            }
+                        }
+                        TypeKind::Optional(inner) => {
+                            let inner_e = self.check_expr(expr_id, Some(inner));
+                            return HirExpr {
+                                kind: HirExprKind::OptionalWrap(Box::new(inner_e)),
+                                ty: tt,
+                                span,
+                            };
+                        }
+                        TypeKind::ErrorUnion { payload, .. } => {
+                            let inner_e = self.check_expr(expr_id, Some(payload));
+                            return HirExpr {
+                                kind: HirExprKind::ErrorUnionOk(Box::new(inner_e)),
+                                ty: tt,
+                                span,
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+                HirExpr {
+                    kind: HirExprKind::Int(0),
+                    ty: TypeId::ENUM_LITERAL,
+                    span,
+                }
+            }
+            ExprKind::ErrorValue(name) => {
+                let code = self.sema.intern_error(&name);
+                let es = self.sema.types.intern_error_set(vec![name]);
+                let raw = HirExpr {
+                    kind: HirExprKind::ErrorCode(code),
+                    ty: es,
+                    span,
+                };
+                if let Some(tt) = target_ty {
+                    self.coerce_hir(raw, tt)
+                } else {
+                    raw
+                }
+            }
+            ExprKind::Ident(name) => {
+                if let Some(entry) = self.lookup_local(&name) {
+                    return match entry {
+                        LocalEntry::Runtime { id, ty, .. } => HirExpr {
+                            kind: HirExprKind::Local(id),
+                            ty,
+                            span,
+                        },
+                        LocalEntry::Comptime(cv) => self.comptime_to_hir(cv, target_ty, span),
+                        LocalEntry::ComptimeVar { slot, ty } => {
+                            let val = self
+                                .sema
+                                .heap
+                                .read_slot(slot)
+                                .cloned()
+                                .unwrap_or(ComptimeVal::Undef);
+                            self.comptime_to_hir(TypedComptime::new(ty, val), target_ty, span)
+                        }
+                    };
+                }
+                if let Some(binding) = self.sema.lookup_lexical(self.cid, &name, span) {
+                    return self.binding_to_hir(binding, target_ty, span);
+                }
+                self.sema
+                    .err(self.file, span, format!("undeclared identifier `{name}`"));
+                self.void_expr(span)
+            }
+            ExprKind::Comptime(inner) => {
+                if let Some(cv) = self.eval_comptime_live(inner, target_ty) {
+                    self.comptime_to_hir(cv, target_ty, span)
+                } else {
+                    self.void_expr(span)
+                }
+            }
+            ExprKind::NoSuspend(inner) | ExprKind::Resume(inner) => {
+                self.check_expr(inner, target_ty)
+            }
+            ExprKind::Suspend(_) => self.void_expr(span),
+            ExprKind::Unary { op, operand } => self.check_unary(op, operand, target_ty, span),
+            ExprKind::Binary { op, lhs, rhs } => self.check_binary(op, lhs, rhs, target_ty, span),
+            ExprKind::Try(inner) => self.check_try(inner, span),
+            ExprKind::Catch { lhs, capture, rhs } => {
+                self.check_catch(lhs, capture.as_deref(), rhs, target_ty, span)
+            }
+            ExprKind::Field { base, name } => self.check_field(base, &name, target_ty, span),
+            ExprKind::Deref(base) => {
+                let b = self.check_expr(base, None);
+                let child = match self.sema.types.get(b.ty) {
+                    TypeKind::Pointer(p) => p.child,
+                    _ => b.ty,
+                };
+                HirExpr {
+                    kind: HirExprKind::Deref(Box::new(b)),
+                    ty: child,
+                    span,
+                }
+            }
+            ExprKind::UnwrapOptional(base) => {
+                let b = self.check_expr(base, None);
+                let inner_ty = match self.sema.types.get(b.ty) {
+                    TypeKind::Optional(c) => *c,
+                    _ => return b,
+                };
+                HirExpr {
+                    kind: HirExprKind::OptionalUnwrap(Box::new(b)),
+                    ty: inner_ty,
+                    span,
+                }
+            }
+            ExprKind::Index { base, index } => {
+                let b = self.check_expr(base, None);
+                if let Some(bcid) = self.sema.types.container_id_of(b.ty) {
+                    self.sema.ensure_container_fields(bcid);
+                }
+                // Tuple indexing with comptime index `tuple[0]` -> `Field { field_idx: 0 }`
+                if let TypeKind::Struct(s) = self.sema.types.get(b.ty).clone()
+                    && s.is_tuple
+                    && let Some(cv) = self.try_eval_comptime(index, None)
+                {
+                    let idx = cv.val.as_int().unwrap_or(0) as usize;
+                    let fty = s.fields.get(idx).map(|f| f.ty).unwrap_or(TypeId::VOID);
+                    return HirExpr {
+                        kind: HirExprKind::Field {
+                            base: Box::new(b),
+                            field_idx: idx,
+                        },
+                        ty: fty,
+                        span,
+                    };
+                }
+                let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
+                let idx = self.coerce_hir(idx_raw, TypeId::USIZE);
+                let elem_ty = match self.sema.types.get(b.ty).clone() {
+                    TypeKind::Array(a) => a.child,
+                    TypeKind::Vector(v) => v.child,
+                    TypeKind::Pointer(p) => match self.sema.types.get(p.child) {
+                        TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                        _ => p.child,
+                    },
+                    _ => TypeId::U8,
+                };
+                HirExpr {
+                    kind: HirExprKind::Index {
+                        base: Box::new(b),
+                        index: Box::new(idx),
+                    },
+                    ty: elem_ty,
+                    span,
+                }
+            }
+            ExprKind::Slice {
+                base,
+                start,
+                end,
+                sentinel,
+            } => self.check_slice(base, start, end, sentinel, span),
+            ExprKind::Call { callee, args } => self.check_call(callee, &args, target_ty, span),
+            ExprKind::BuiltinCall { name, args } => {
+                self.check_builtin(&name, &args, target_ty, span)
+            }
+            ExprKind::Init { ty, fields } => self.check_init(ty, &fields, target_ty, span),
+            ExprKind::Block { label, stmts } => {
+                self.check_block(label.as_deref(), &stmts, target_ty, span)
+            }
+            ExprKind::If {
+                cond,
+                capture,
+                then_expr,
+                else_capture,
+                else_expr,
+            } => self.check_if(
+                cond,
+                capture.as_ref(),
+                then_expr,
+                else_capture.as_ref(),
+                else_expr,
+                target_ty,
+                span,
+            ),
+            ExprKind::While {
+                label,
+                is_inline,
+                cond,
+                capture,
+                cont,
+                body,
+                else_capture,
+                else_expr,
+            } => self.check_while(
+                label.as_deref(),
+                is_inline,
+                cond,
+                capture.as_ref(),
+                cont,
+                body,
+                else_capture.as_ref(),
+                else_expr,
+                target_ty,
+                span,
+            ),
+            ExprKind::For {
+                label,
+                is_inline,
+                inputs,
+                captures,
+                body,
+                else_expr,
+            } => self.check_for(
+                label.as_deref(),
+                is_inline,
+                &inputs,
+                &captures,
+                body,
+                else_expr,
+                target_ty,
+                span,
+            ),
+            ExprKind::Switch {
+                label,
+                cond,
+                prongs,
+            } => self.check_switch(label.as_deref(), cond, &prongs, target_ty, span),
+            ExprKind::Return(val_expr) => self.check_return(val_expr, span),
+            ExprKind::Break { label, value } => self.check_break(label.as_deref(), value, span),
+            ExprKind::Continue { label, value } => {
+                self.check_continue(label.as_deref(), value, span)
+            }
+            // Type expressions in value context evaluate at comptime.
+            ExprKind::OptionalType(_)
+            | ExprKind::PtrType(_)
+            | ExprKind::ArrayType { .. }
+            | ExprKind::ErrorSet(_)
+            | ExprKind::ErrorUnion { .. }
+            | ExprKind::InferredErrorUnion(_)
+            | ExprKind::FnType(_)
+            | ExprKind::AnyFrameType(_)
+            | ExprKind::Container { .. } => {
+                let env = self.current_comptime_env();
+                if let Some(cv) = self
+                    .sema
+                    .eval_comptime_expr(self.file, self.cid, &env, expr_id, target_ty)
+                {
+                    self.comptime_to_hir(cv, target_ty, span)
+                } else {
+                    self.void_expr(span)
+                }
+            }
+            ExprKind::Asm(asm) => {
+                if asm.outputs.is_empty() && !asm.is_volatile {
+                    self.sema.err(
+                        self.file,
+                        span,
+                        "assembly expression with no output must be marked volatile",
+                    );
+                }
+                let env = self.current_comptime_env();
+                let template = self
+                    .sema
+                    .eval_comptime_expr(self.file, self.cid, &env, asm.template, None)
+                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
+                    .unwrap_or_default();
+                let mut outputs = Vec::with_capacity(asm.outputs.len());
+                let mut ret_output = None;
+                let mut ret_ty = TypeId::VOID;
+                for out in &asm.outputs {
+                    if let Some(ty_expr) = out.ret_ty {
+                        let ty = self
+                            .sema
+                            .eval_type_expr(self.file, self.cid, &env, ty_expr)
+                            .unwrap_or(TypeId::USIZE);
+                        ret_output = Some(outputs.len());
+                        ret_ty = ty;
+                        outputs.push(HirAsmOutput {
+                            name: out.name.clone(),
+                            constraint: out.constraint.clone(),
+                            target: None,
+                            ty,
+                        });
+                    } else if let Some(tgt_expr) = out.target {
+                        let target = self.check_expr(tgt_expr, None);
+                        let ty = target.ty;
+                        outputs.push(HirAsmOutput {
+                            name: out.name.clone(),
+                            constraint: out.constraint.clone(),
+                            target: Some(target),
+                            ty,
+                        });
+                    }
+                }
+                let mut inputs = Vec::with_capacity(asm.inputs.len());
+                for inp in &asm.inputs {
+                    let expr = self.check_expr(inp.expr, None);
+                    inputs.push(HirAsmInput {
+                        name: inp.name.clone(),
+                        constraint: inp.constraint.clone(),
+                        expr,
+                    });
+                }
+                HirExpr {
+                    kind: HirExprKind::Asm {
+                        template,
+                        outputs,
+                        inputs,
+                        clobbers: asm.clobbers.clone(),
+                        ret_output,
+                        volatile: asm.is_volatile,
+                    },
+                    ty: ret_ty,
+                    span,
+                }
+            }
+        }
+    }
+
+    fn check_unary(
+        &mut self,
+        op: UnaryOp,
+        operand: ExprId,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        if op == UnaryOp::AddrOf {
+            // Check if taking address of a function template `&func`
+            if let Some(cv) = self.try_eval_comptime(operand, None)
+                && let ComptimeVal::FnTemplate(key) = cv.val
+                && let Some(fid) = self.sema.instantiate_fn(&key, &[], span)
+            {
+                let f = &self.sema.hir_fns[fid.0 as usize];
+                let fty = self.sema.types.intern_fn(FnTypeInfo {
+                    params: f.params.iter().map(|&(_, t)| t).collect(),
+                    ret: f.ret,
+                    is_varargs: false,
+                    callconv: f.callconv,
+                });
+                let ptr_ty = self.sema.types.intern_one_ptr(fty, true);
+                return HirExpr {
+                    kind: HirExprKind::FnAddr(fid),
+                    ty: ptr_ty,
+                    span,
+                };
+            }
+            let ptr_target = self.unwrap_rls_target(target_ty);
+            let inner_target = ptr_target.and_then(|t| match self.sema.types.get(t).clone() {
+                TypeKind::Pointer(p) if p.size == PtrSize::One => Some(p.child),
+                TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
+                    if let ExprKind::Init {
+                        ty: None,
+                        ref fields,
+                    } = self.sema.files[self.file.0 as usize].ast.expr(operand).kind
+                        && fields.iter().all(|f| matches!(f, InitField::Positional(_)))
+                    {
+                        return Some(self.sema.types.intern_array(
+                            fields.len() as u64,
+                            p.child,
+                            p.sentinel,
+                        ));
+                    }
+                    None
+                }
+                _ => None,
+            });
+            // In Zig, `&rvalue` of a comptime-known non-lvalue (e.g. `&.{ .drain = ... }`,
+            // `&[_]u8{1, 2}`) has static lifetime and lives in static constant data.
+            let is_lval = matches!(
+                self.sema.files[self.file.0 as usize].ast.expr(operand).kind,
+                ExprKind::Ident(_)
+                    | ExprKind::Deref(_)
+                    | ExprKind::Field { .. }
+                    | ExprKind::Index { .. }
+                    | ExprKind::Slice { .. }
+                    | ExprKind::Try(_)
+                    | ExprKind::Catch { .. }
+                    | ExprKind::UnwrapOptional(_)
+            );
+            if !is_lval
+                && let Some(cv) = self.try_eval_comptime(operand, inner_target)
+                && !matches!(cv.val, ComptimeVal::RuntimeValue)
+            {
+                let child_ty =
+                    inner_target.unwrap_or_else(|| self.sema.default_runtime_type(cv.ty));
+                let cv = self.sema.coerce_comptime(self.file, span, cv, child_ty);
+                let mut bytes = Vec::new();
+                let mut relocs = Vec::new();
+                serialize_comptime(
+                    &self.sema.types,
+                    &self.sema.heap,
+                    child_ty,
+                    &cv.val,
+                    &mut bytes,
+                    &mut relocs,
+                );
+                let ptr_ty = self.sema.types.intern_one_ptr(child_ty, true);
+                return HirExpr {
+                    kind: HirExprKind::ConstData {
+                        bytes,
+                        align: self.sema.types.align_of(child_ty).max(1) as usize,
+                        relocs,
+                    },
+                    ty: ptr_ty,
+                    span,
+                };
+            }
+            let inner = self.check_expr(operand, inner_target);
+            let child_ty = self.sema.default_runtime_type(inner.ty);
+            let inner = self.coerce_hir(inner, child_ty);
+            let is_const = ptr_target.is_some_and(
+                |t| matches!(self.sema.types.get(t), TypeKind::Pointer(p) if p.is_const),
+            );
+            let ptr_ty = self.sema.types.intern_one_ptr(child_ty, is_const);
+            return HirExpr {
+                kind: HirExprKind::AddrOf(Box::new(inner)),
+                ty: ptr_ty,
+                span,
+            };
+        }
+        let inner = self.check_expr(operand, target_ty);
+        let hop = match op {
+            UnaryOp::Not => HirUnaryOp::Not,
+            UnaryOp::Neg => HirUnaryOp::Neg,
+            UnaryOp::NegWrap => HirUnaryOp::NegWrap,
+            UnaryOp::BitNot => HirUnaryOp::BitNot,
+            UnaryOp::AddrOf => unreachable!(),
+        };
+        // Fold literal unary negation/not directly so comptime_int/comptime_float
+        // literals keep their exact constant value during coercion.
+        match (hop, &inner.kind) {
+            (HirUnaryOp::Neg | HirUnaryOp::NegWrap, HirExprKind::Int(v)) => {
+                return HirExpr {
+                    kind: HirExprKind::Int(v.wrapping_neg()),
+                    ty: inner.ty,
+                    span,
+                };
+            }
+            (HirUnaryOp::Neg | HirUnaryOp::NegWrap, HirExprKind::Float(v)) => {
+                return HirExpr {
+                    kind: HirExprKind::Float(-*v),
+                    ty: inner.ty,
+                    span,
+                };
+            }
+            (HirUnaryOp::BitNot, HirExprKind::Int(v)) => {
+                return HirExpr {
+                    kind: HirExprKind::Int(!*v),
+                    ty: inner.ty,
+                    span,
+                };
+            }
+            (HirUnaryOp::Not, HirExprKind::Bool(b)) => {
+                return HirExpr {
+                    kind: HirExprKind::Bool(!*b),
+                    ty: TypeId::BOOL,
+                    span,
+                };
+            }
+            _ => {}
+        }
+        let rty = if hop == HirUnaryOp::Not {
+            TypeId::BOOL
+        } else {
+            inner.ty
+        };
+        HirExpr {
+            kind: HirExprKind::Unary {
+                op: hop,
+                operand: Box::new(inner),
+            },
+            ty: rty,
+            span,
+        }
+    }
+
+    fn binding_to_hir(
+        &mut self,
+        binding: DeclBinding,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        match binding {
+            DeclBinding::Comptime(cv) => self.comptime_to_hir(cv, target_ty, span),
+            DeclBinding::Global { id, ty, .. } => HirExpr {
+                kind: HirExprKind::Global(id),
+                ty,
+                span,
+            },
+            DeclBinding::ExternFn { id, ty } => HirExpr {
+                kind: HirExprKind::ExternFnAddr(id),
+                ty,
+                span,
+            },
+            DeclBinding::FnTemplate(key) => {
+                // If target expects a function pointer, instantiate with zero comptime args.
+                if let Some(tt) = target_ty
+                    && let TypeKind::Pointer(p) = self.sema.types.get(tt).clone()
+                    && matches!(self.sema.types.get(p.child), TypeKind::Fn(_))
+                    && let Some(fid) = self.sema.instantiate_fn(&key, &[], span)
+                {
+                    return HirExpr {
+                        kind: HirExprKind::FnAddr(fid),
+                        ty: tt,
+                        span,
+                    };
+                }
+                // Otherwise instantiate directly if non-generic.
+                if let Some(fid) = self.sema.instantiate_fn(&key, &[], span) {
+                    let f = &self.sema.hir_fns[fid.0 as usize];
+                    let fty = self.sema.types.intern_fn(FnTypeInfo {
+                        params: f.params.iter().map(|&(_, t)| t).collect(),
+                        ret: f.ret,
+                        is_varargs: false,
+                        callconv: f.callconv,
+                    });
+                    let pty = self.sema.types.intern_one_ptr(fty, true);
+                    return HirExpr {
+                        kind: HirExprKind::FnAddr(fid),
+                        ty: pty,
+                        span,
+                    };
+                }
+                self.void_expr(span)
+            }
+        }
+    }
+
+    fn comptime_to_hir(
+        &mut self,
+        cv: TypedComptime,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        let coerced = if let Some(tt) = target_ty {
+            if !self.sema.types.is_comptime_only(tt) {
+                self.sema.coerce_comptime(self.file, span, cv, tt)
+            } else {
+                cv
+            }
+        } else {
+            cv
+        };
+        let ty = coerced.ty;
+        match coerced.val {
+            ComptimeVal::Void => HirExpr {
+                kind: HirExprKind::Void,
+                ty: TypeId::VOID,
+                span,
+            },
+            ComptimeVal::Undef => HirExpr {
+                kind: HirExprKind::Undef,
+                ty,
+                span,
+            },
+            ComptimeVal::Null => HirExpr {
+                kind: HirExprKind::Null,
+                ty,
+                span,
+            },
+            ComptimeVal::Bool(b) => HirExpr {
+                kind: HirExprKind::Bool(b),
+                ty: TypeId::BOOL,
+                span,
+            },
+            ComptimeVal::Int(i) => HirExpr {
+                kind: HirExprKind::Int(i),
+                ty,
+                span,
+            },
+            ComptimeVal::Float(f) => HirExpr {
+                kind: HirExprKind::Float(f),
+                ty,
+                span,
+            },
+            ComptimeVal::Error(e) => HirExpr {
+                kind: HirExprKind::ErrorCode(e),
+                ty,
+                span,
+            },
+            ComptimeVal::Type(_) => HirExpr {
+                kind: HirExprKind::Void,
+                ty: TypeId::TYPE,
+                span,
+            },
+            ComptimeVal::FnTemplate(key) => {
+                if let Some(fid) = self.sema.instantiate_fn(&key, &[], span) {
+                    HirExpr {
+                        kind: HirExprKind::FnAddr(fid),
+                        ty,
+                        span,
+                    }
+                } else {
+                    self.void_expr(span)
+                }
+            }
+            ComptimeVal::FnConcrete(fid) => HirExpr {
+                kind: HirExprKind::FnAddr(fid),
+                ty,
+                span,
+            },
+            ComptimeVal::ExternFn(eid) => HirExpr {
+                kind: HirExprKind::ExternFnAddr(eid),
+                ty,
+                span,
+            },
+            ComptimeVal::Ptr(ComptimePtr::Fn(fid)) => HirExpr {
+                kind: HirExprKind::FnAddr(fid),
+                ty,
+                span,
+            },
+            ComptimeVal::Ptr(ComptimePtr::ExternFn(eid)) => HirExpr {
+                kind: HirExprKind::ExternFnAddr(eid),
+                ty,
+                span,
+            },
+            ComptimeVal::Ptr(ComptimePtr::Bytes {
+                mut bytes,
+                offset,
+                nul_terminated,
+            }) => {
+                if nul_terminated {
+                    bytes.push(0);
+                }
+                let base = HirExpr {
+                    kind: HirExprKind::ConstData {
+                        bytes,
+                        align: 1,
+                        relocs: Vec::new(),
+                    },
+                    ty,
+                    span,
+                };
+                if offset > 0 {
+                    HirExpr {
+                        kind: HirExprKind::PtrByteOffset {
+                            base: Box::new(base),
+                            byte_offset: offset as i64,
+                        },
+                        ty,
+                        span,
+                    }
+                } else {
+                    base
+                }
+            }
+            ComptimeVal::Ptr(ComptimePtr::Global { id, offset }) => {
+                let gty = self.sema.hir_globals[id.0 as usize].ty;
+                let base = HirExpr {
+                    kind: HirExprKind::AddrOf(Box::new(HirExpr {
+                        kind: HirExprKind::Global(id),
+                        ty: gty,
+                        span,
+                    })),
+                    ty,
+                    span,
+                };
+                if offset != 0 {
+                    HirExpr {
+                        kind: HirExprKind::PtrByteOffset {
+                            base: Box::new(base),
+                            byte_offset: offset,
+                        },
+                        ty,
+                        span,
+                    }
+                } else {
+                    base
+                }
+            }
+            ComptimeVal::Ptr(ComptimePtr::Const { val, ty: inner_ty }) => {
+                let mut bytes = Vec::new();
+                let mut relocs = Vec::new();
+                serialize_comptime(
+                    &self.sema.types,
+                    &self.sema.heap,
+                    inner_ty,
+                    &val,
+                    &mut bytes,
+                    &mut relocs,
+                );
+                HirExpr {
+                    kind: HirExprKind::ConstData {
+                        bytes,
+                        align: self.sema.types.align_of(inner_ty).max(1) as usize,
+                        relocs,
+                    },
+                    ty,
+                    span,
+                }
+            }
+            ComptimeVal::Ptr(ComptimePtr::Null) => HirExpr {
+                kind: HirExprKind::Null,
+                ty,
+                span,
+            },
+            ComptimeVal::Slice { ref ptr, len } => {
+                if let TypeKind::Pointer(p) = self.sema.types.get(ty).clone()
+                    && p.size == PtrSize::Slice
+                    && len > 0
+                    && !self.sema.types.is_zero_sized(p.child)
+                {
+                    let slice_val = ComptimeVal::Slice {
+                        ptr: ptr.clone(),
+                        len,
+                    };
+                    let gid = self.sema.intern_const_seq_global(
+                        p.child, p.sentinel, &slice_val, len, self.file, span,
+                    );
+                    let gty = self.sema.hir_globals[gid.0 as usize].ty;
+                    let one_ptr = self.sema.types.intern_one_ptr(gty, true);
+                    let mptr = self
+                        .sema
+                        .types
+                        .intern_many_ptr(p.child, p.is_const, p.sentinel);
+                    return HirExpr {
+                        kind: HirExprKind::SliceInit {
+                            ptr: Box::new(HirExpr {
+                                kind: HirExprKind::Cast {
+                                    kind: HirCastKind::PtrToPtr,
+                                    operand: Box::new(HirExpr {
+                                        kind: HirExprKind::AddrOf(Box::new(HirExpr {
+                                            kind: HirExprKind::Global(gid),
+                                            ty: gty,
+                                            span,
+                                        })),
+                                        ty: one_ptr,
+                                        span,
+                                    }),
+                                },
+                                ty: mptr,
+                                span,
+                            }),
+                            len: Box::new(HirExpr {
+                                kind: HirExprKind::Int(len as i128),
+                                ty: TypeId::USIZE,
+                                span,
+                            }),
+                        },
+                        ty,
+                        span,
+                    };
+                }
+                let rty = self.sema.default_runtime_type(ty);
+                let mut bytes = Vec::new();
+                let mut relocs = Vec::new();
+                serialize_comptime(
+                    &self.sema.types,
+                    &self.sema.heap,
+                    rty,
+                    &ComptimeVal::Slice {
+                        ptr: ptr.clone(),
+                        len,
+                    },
+                    &mut bytes,
+                    &mut relocs,
+                );
+                HirExpr {
+                    kind: HirExprKind::ConstAggregate {
+                        bytes,
+                        align: self.sema.types.align_of(rty).max(1) as usize,
+                        relocs,
+                    },
+                    ty: rty,
+                    span,
+                }
+            }
+            other => {
+                // Serialize any aggregate / slice / optional / error union / array / vector / struct constant into static data
+                let rty = self.sema.default_runtime_type(ty);
+                if self.sema.types.is_zero_sized(rty) {
+                    return HirExpr {
+                        kind: HirExprKind::Void,
+                        ty: rty,
+                        span,
+                    };
+                }
+                let mut bytes = Vec::new();
+                let mut relocs = Vec::new();
+                serialize_comptime(
+                    &self.sema.types,
+                    &self.sema.heap,
+                    rty,
+                    &other,
+                    &mut bytes,
+                    &mut relocs,
+                );
+                HirExpr {
+                    kind: HirExprKind::ConstAggregate {
+                        bytes,
+                        align: self.sema.types.align_of(rty).max(1) as usize,
+                        relocs,
+                    },
+                    ty: rty,
+                    span,
+                }
+            }
+        }
+    }
+
+    fn check_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs_expr: ExprId,
+        rhs_expr: ExprId,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        // Comptime-only binary ops (`++`, `**`, `||`) always fold at comptime.
+        if matches!(
+            op,
+            BinaryOp::ArrayCat | BinaryOp::ArrayMul | BinaryOp::ErrorMerge
+        ) {
+            let env = self.current_comptime_env();
+            // Evaluate binary via a direct helper by checking both sides.
+            if let (Some(lv), Some(rv)) = (
+                self.sema
+                    .eval_comptime_expr(self.file, self.cid, &env, lhs_expr, None),
+                self.sema
+                    .eval_comptime_expr(self.file, self.cid, &env, rhs_expr, None),
+            ) && op == BinaryOp::ArrayCat
+                && let (Some(mut ba), Some(bb)) = (
+                    lv.val.as_bytes(&self.sema.heap),
+                    rv.val.as_bytes(&self.sema.heap),
+                )
+            {
+                ba.extend_from_slice(&bb);
+                let arr_ty = self
+                    .sema
+                    .types
+                    .intern_array(ba.len() as u64, TypeId::U8, Some(0));
+                let ptr_ty = self.sema.types.intern_one_ptr(arr_ty, true);
+                let cv = TypedComptime::new(
+                    ptr_ty,
+                    ComptimeVal::Ptr(ComptimePtr::Bytes {
+                        bytes: ba,
+                        offset: 0,
+                        nul_terminated: true,
+                    }),
+                );
+                return self.comptime_to_hir(cv, target_ty, span);
+            }
+            return self.void_expr(span);
+        }
+
+        // Short-circuit comptime `and` / `or` so dead RHS (e.g. `@TypeOf(x) == T and x.field`) is not analyzed
+        if op == BinaryOp::And
+            && let Some(lv) = self.try_eval_comptime(lhs_expr, Some(TypeId::BOOL))
+            && let Some(b) = lv.val.as_bool()
+        {
+            if !b {
+                return HirExpr {
+                    kind: HirExprKind::Bool(false),
+                    ty: TypeId::BOOL,
+                    span,
+                };
+            }
+            let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
+            return self.coerce_hir(rv, TypeId::BOOL);
+        }
+        if op == BinaryOp::Or
+            && let Some(lv) = self.try_eval_comptime(lhs_expr, Some(TypeId::BOOL))
+            && let Some(b) = lv.val.as_bool()
+        {
+            if b {
+                return HirExpr {
+                    kind: HirExprKind::Bool(true),
+                    ty: TypeId::BOOL,
+                    span,
+                };
+            }
+            let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
+            return self.coerce_hir(rv, TypeId::BOOL);
+        }
+
+        // Fold pure comptime arithmetic/bitwise/comparison expressions at full comptime
+        // precision (e.g. `180.0 / math.pi` in comptime_float) before coercing to `target_ty`
+        if !matches!(op, BinaryOp::Orelse | BinaryOp::And | BinaryOp::Or)
+            && let (Some(lv), Some(rv)) = (
+                self.try_eval_comptime(lhs_expr, None),
+                self.try_eval_comptime(rhs_expr, None),
+            )
+            && matches!(lv.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
+            && matches!(rv.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
+        {
+            let pty = self.sema.peer_type(lv.ty, rv.ty);
+            let folded = if pty == TypeId::COMPTIME_FLOAT {
+                let (Some(x), Some(y)) = (lv.val.as_float(), rv.val.as_float()) else {
+                    return self.void_expr(span);
+                };
+                match op {
+                    BinaryOp::Add => Some(TypedComptime::new(
+                        TypeId::COMPTIME_FLOAT,
+                        ComptimeVal::Float(x + y),
+                    )),
+                    BinaryOp::Sub => Some(TypedComptime::new(
+                        TypeId::COMPTIME_FLOAT,
+                        ComptimeVal::Float(x - y),
+                    )),
+                    BinaryOp::Mul => Some(TypedComptime::new(
+                        TypeId::COMPTIME_FLOAT,
+                        ComptimeVal::Float(x * y),
+                    )),
+                    BinaryOp::Div => Some(TypedComptime::new(
+                        TypeId::COMPTIME_FLOAT,
+                        ComptimeVal::Float(x / y),
+                    )),
+                    BinaryOp::Eq => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x == y)))
+                    }
+                    BinaryOp::Ne => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x != y)))
+                    }
+                    BinaryOp::Lt => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x < y)))
+                    }
+                    BinaryOp::Le => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x <= y)))
+                    }
+                    BinaryOp::Gt => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x > y)))
+                    }
+                    BinaryOp::Ge => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x >= y)))
+                    }
+                    _ => None,
+                }
+            } else if let (Some(x), Some(y)) = (lv.val.as_int(), rv.val.as_int()) {
+                match op {
+                    BinaryOp::Add | BinaryOp::AddWrap => Some(TypedComptime::new(
+                        TypeId::COMPTIME_INT,
+                        ComptimeVal::Int(x.wrapping_add(y)),
+                    )),
+                    BinaryOp::Sub | BinaryOp::SubWrap => Some(TypedComptime::new(
+                        TypeId::COMPTIME_INT,
+                        ComptimeVal::Int(x.wrapping_sub(y)),
+                    )),
+                    BinaryOp::Mul | BinaryOp::MulWrap => Some(TypedComptime::new(
+                        TypeId::COMPTIME_INT,
+                        ComptimeVal::Int(x.wrapping_mul(y)),
+                    )),
+                    BinaryOp::Div if y != 0 => Some(TypedComptime::new(
+                        TypeId::COMPTIME_INT,
+                        ComptimeVal::Int(x.wrapping_div(y)),
+                    )),
+                    BinaryOp::Rem if y != 0 => Some(TypedComptime::new(
+                        TypeId::COMPTIME_INT,
+                        ComptimeVal::Int(x.wrapping_rem(y)),
+                    )),
+                    BinaryOp::BitAnd => Some(TypedComptime::new(
+                        TypeId::COMPTIME_INT,
+                        ComptimeVal::Int(x & y),
+                    )),
+                    BinaryOp::BitOr => Some(TypedComptime::new(
+                        TypeId::COMPTIME_INT,
+                        ComptimeVal::Int(x | y),
+                    )),
+                    BinaryOp::BitXor => Some(TypedComptime::new(
+                        TypeId::COMPTIME_INT,
+                        ComptimeVal::Int(x ^ y),
+                    )),
+                    BinaryOp::Shl => Some(TypedComptime::new(
+                        TypeId::COMPTIME_INT,
+                        ComptimeVal::Int(x.wrapping_shl(y as u32)),
+                    )),
+                    BinaryOp::Shr => Some(TypedComptime::new(
+                        TypeId::COMPTIME_INT,
+                        ComptimeVal::Int(x.wrapping_shr(y as u32)),
+                    )),
+                    BinaryOp::Eq => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x == y)))
+                    }
+                    BinaryOp::Ne => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x != y)))
+                    }
+                    BinaryOp::Lt => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x < y)))
+                    }
+                    BinaryOp::Le => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x <= y)))
+                    }
+                    BinaryOp::Gt => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x > y)))
+                    }
+                    BinaryOp::Ge => {
+                        Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(x >= y)))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(cv) = folded {
+                return self.comptime_to_hir(cv, target_ty, span);
+            }
+        }
+
+        // `orelse`: `opt orelse default`
+        if op == BinaryOp::Orelse {
+            let l = self.check_expr(lhs_expr, None);
+            let inner_ty = match self.sema.types.get(l.ty) {
+                TypeKind::Optional(c) => *c,
+                _ => return l,
+            };
+            let tmp = self.alloc_local(String::from("__orelse"), l.ty, false, None, span);
+            let r = self.check_expr(rhs_expr, target_ty.or(Some(inner_ty)));
+            let res_ty = if r.ty == TypeId::NORETURN {
+                inner_ty
+            } else {
+                self.sema.peer_type(inner_ty, r.ty)
+            };
+            let unwrap = self.coerce_hir(
+                HirExpr {
+                    kind: HirExprKind::OptionalUnwrap(Box::new(HirExpr {
+                        kind: HirExprKind::Local(tmp),
+                        ty: l.ty,
+                        span,
+                    })),
+                    ty: inner_ty,
+                    span,
+                },
+                res_ty,
+            );
+            let r_coerced = if r.ty == TypeId::NORETURN {
+                r
+            } else {
+                self.coerce_hir(r, res_ty)
+            };
+            let cond = HirExpr {
+                kind: HirExprKind::OptionalIsSome(Box::new(HirExpr {
+                    kind: HirExprKind::Local(tmp),
+                    ty: l.ty,
+                    span,
+                })),
+                ty: TypeId::BOOL,
+                span,
+            };
+            return HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: None,
+                    stmts: vec![HirStmt::InitLocal {
+                        local: tmp,
+                        value: Some(l),
+                        span,
+                    }],
+                    result: Some(Box::new(HirExpr {
+                        kind: HirExprKind::If {
+                            cond: Box::new(cond),
+                            then_expr: Box::new(unwrap),
+                            else_expr: Some(Box::new(r_coerced)),
+                        },
+                        ty: res_ty,
+                        span,
+                    })),
+                    ty: res_ty,
+                    span,
+                }),
+                ty: res_ty,
+                span,
+            };
+        }
+
+        // Comparisons & equality: propagate enum/union target type across `==` / `!=`
+        let lhs_is_lit = matches!(
+            self.sema.files[self.file.0 as usize]
+                .ast
+                .expr(lhs_expr)
+                .kind,
+            ExprKind::EnumLiteral(_)
+        );
+        let rhs_is_lit = matches!(
+            self.sema.files[self.file.0 as usize]
+                .ast
+                .expr(rhs_expr)
+                .kind,
+            ExprKind::EnumLiteral(_)
+        );
+
+        let (mut l, mut r) = if lhs_is_lit && !rhs_is_lit {
+            let rv = self.check_expr(rhs_expr, None);
+            let lt = match self.sema.types.get(rv.ty) {
+                TypeKind::Union(u) => u.tag_ty.or(Some(rv.ty)),
+                _ => Some(rv.ty),
+            };
+            let lv = self.check_expr(lhs_expr, lt);
+            (lv, rv)
+        } else if rhs_is_lit && !lhs_is_lit {
+            let lv = self.check_expr(lhs_expr, None);
+            let rt = match self.sema.types.get(lv.ty) {
+                TypeKind::Union(u) => u.tag_ty.or(Some(lv.ty)),
+                _ => Some(lv.ty),
+            };
+            let rv = self.check_expr(rhs_expr, rt);
+            (lv, rv)
+        } else if matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr) {
+            let lv = self.check_expr(lhs_expr, target_ty);
+            let rv = self.check_expr(rhs_expr, None);
+            (lv, rv)
+        } else {
+            let lv = self.check_expr(lhs_expr, target_ty);
+            let rhs_target = if matches!(self.sema.types.get(lv.ty), TypeKind::Pointer(_))
+                && matches!(op, BinaryOp::Add | BinaryOp::Sub)
+            {
+                Some(TypeId::USIZE)
+            } else {
+                Some(lv.ty)
+            };
+            let rv = self.check_expr(rhs_expr, rhs_target);
+            (lv, rv)
+        };
+
+        // Comparison between tagged union and its tag enum: extract union tag
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            if let TypeKind::Union(u) = self.sema.types.get(l.ty).clone()
+                && let Some(tty) = u.tag_ty
+            {
+                l = HirExpr {
+                    kind: HirExprKind::UnionTag(Box::new(l)),
+                    ty: tty,
+                    span,
+                };
+            }
+            if let TypeKind::Union(u) = self.sema.types.get(r.ty).clone()
+                && let Some(tty) = u.tag_ty
+            {
+                r = HirExpr {
+                    kind: HirExprKind::UnionTag(Box::new(r)),
+                    ty: tty,
+                    span,
+                };
+            }
+        }
+
+        // Optional == null or null == Optional
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            if matches!(self.sema.types.get(l.ty), TypeKind::Optional(_)) && r.ty == TypeId::NULL {
+                let is_some = HirExpr {
+                    kind: HirExprKind::OptionalIsSome(Box::new(l)),
+                    ty: TypeId::BOOL,
+                    span,
+                };
+                return if op == BinaryOp::Eq {
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: HirUnaryOp::Not,
+                            operand: Box::new(is_some),
+                        },
+                        ty: TypeId::BOOL,
+                        span,
+                    }
+                } else {
+                    is_some
+                };
+            }
+            if l.ty == TypeId::NULL && matches!(self.sema.types.get(r.ty), TypeKind::Optional(_)) {
+                let is_some = HirExpr {
+                    kind: HirExprKind::OptionalIsSome(Box::new(r)),
+                    ty: TypeId::BOOL,
+                    span,
+                };
+                return if op == BinaryOp::Eq {
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: HirUnaryOp::Not,
+                            operand: Box::new(is_some),
+                        },
+                        ty: TypeId::BOOL,
+                        span,
+                    }
+                } else {
+                    is_some
+                };
+            }
+        }
+
+        let hop = match op {
+            BinaryOp::Add => HirBinOp::Add,
+            BinaryOp::AddWrap => HirBinOp::AddWrap,
+            BinaryOp::AddSat => HirBinOp::AddSat,
+            BinaryOp::Sub => HirBinOp::Sub,
+            BinaryOp::SubWrap => HirBinOp::SubWrap,
+            BinaryOp::SubSat => HirBinOp::SubSat,
+            BinaryOp::Mul => HirBinOp::Mul,
+            BinaryOp::MulWrap => HirBinOp::MulWrap,
+            BinaryOp::MulSat => HirBinOp::MulSat,
+            BinaryOp::Div => HirBinOp::Div,
+            BinaryOp::Rem => HirBinOp::Rem,
+            BinaryOp::BitAnd => HirBinOp::BitAnd,
+            BinaryOp::BitOr => HirBinOp::BitOr,
+            BinaryOp::BitXor => HirBinOp::BitXor,
+            BinaryOp::Shl => HirBinOp::Shl,
+            BinaryOp::ShlSat => HirBinOp::ShlSat,
+            BinaryOp::Shr => HirBinOp::Shr,
+            BinaryOp::Eq => HirBinOp::Eq,
+            BinaryOp::Ne => HirBinOp::Ne,
+            BinaryOp::Lt => HirBinOp::Lt,
+            BinaryOp::Le => HirBinOp::Le,
+            BinaryOp::Gt => HirBinOp::Gt,
+            BinaryOp::Ge => HirBinOp::Ge,
+            BinaryOp::And => HirBinOp::LogAnd,
+            BinaryOp::Or => HirBinOp::LogOr,
+            _ => HirBinOp::Add,
+        };
+
+        if matches!(hop, HirBinOp::Add | HirBinOp::Sub)
+            && matches!(self.sema.types.get(l.ty), TypeKind::Pointer(_))
+        {
+            let lty = l.ty;
+            let r = self.coerce_hir(r, TypeId::USIZE);
+            return HirExpr {
+                kind: HirExprKind::Binary {
+                    op: hop,
+                    lhs: Box::new(l),
+                    rhs: Box::new(r),
+                },
+                ty: lty,
+                span,
+            };
+        }
+
+        if matches!(hop, HirBinOp::Shl | HirBinOp::ShlSat | HirBinOp::Shr) {
+            let lty = self.sema.default_runtime_type(l.ty);
+            let l = self.coerce_hir(l, lty);
+            let rty = self.sema.default_runtime_type(r.ty);
+            let r = self.coerce_hir(r, rty);
+            return HirExpr {
+                kind: HirExprKind::Binary {
+                    op: hop,
+                    lhs: Box::new(l),
+                    rhs: Box::new(r),
+                },
+                ty: lty,
+                span,
+            };
+        }
+
+        let pty = self.sema.peer_type(l.ty, r.ty);
+        let pty = self.sema.default_runtime_type(pty);
+        let l = self.coerce_hir(l, pty);
+        let r = self.coerce_hir(r, pty);
+
+        let res_ty = if matches!(
+            hop,
+            HirBinOp::Eq | HirBinOp::Ne | HirBinOp::Lt | HirBinOp::Le | HirBinOp::Gt | HirBinOp::Ge
+        ) {
+            if let TypeKind::Vector(v) = self.sema.types.get(pty).clone() {
+                self.sema.types.intern_vector(v.len, TypeId::BOOL)
+            } else {
+                TypeId::BOOL
+            }
+        } else if matches!(hop, HirBinOp::LogAnd | HirBinOp::LogOr) {
+            TypeId::BOOL
+        } else {
+            pty
+        };
+
+        HirExpr {
+            kind: HirExprKind::Binary {
+                op: hop,
+                lhs: Box::new(l),
+                rhs: Box::new(r),
+            },
+            ty: res_ty,
+            span,
+        }
+    }
+
+    fn check_try(&mut self, inner_expr: ExprId, span: Span) -> HirExpr {
+        let inner = self.check_expr(inner_expr, None);
+        let payload_ty = match self.sema.types.get(inner.ty).clone() {
+            TypeKind::ErrorUnion { payload, .. } => payload,
+            _ => return inner,
+        };
+        let tmp = self.alloc_local(String::from("__try"), inner.ty, false, None, span);
+        let err_code = self.alloc_local(
+            String::from("__try_err"),
+            TypeId::ANYERROR,
+            false,
+            None,
+            span,
+        );
+
+        let mut stmts = vec![
+            HirStmt::InitLocal {
+                local: tmp,
+                value: Some(inner),
+                span,
+            },
+            HirStmt::InitLocal {
+                local: err_code,
+                value: Some(HirExpr {
+                    kind: HirExprKind::ErrorUnionCode(Box::new(HirExpr {
+                        kind: HirExprKind::Local(tmp),
+                        ty: self.locals[tmp.0 as usize].ty,
+                        span,
+                    })),
+                    ty: TypeId::ANYERROR,
+                    span,
+                }),
+                span,
+            },
+        ];
+
+        // On error: run defers & errdefers in exact LIFO order, then return ErrorUnionErr(err_code)
+        let mut err_stmts = Vec::new();
+        self.emit_cleanups_lifo(0, Some(err_code), false, span, &mut err_stmts);
+        let ret_err = HirExpr {
+            kind: HirExprKind::ErrorUnionErr(Box::new(HirExpr {
+                kind: HirExprKind::Local(err_code),
+                ty: TypeId::ANYERROR,
+                span,
+            })),
+            ty: self.ret_ty,
+            span,
+        };
+        err_stmts.push(HirStmt::Expr(HirExpr {
+            kind: HirExprKind::Return(Some(Box::new(ret_err))),
+            ty: TypeId::NORETURN,
+            span,
+        }));
+
+        let cond = HirExpr {
+            kind: HirExprKind::Binary {
+                op: HirBinOp::Ne,
+                lhs: Box::new(HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::IntToInt,
+                        operand: Box::new(HirExpr {
+                            kind: HirExprKind::Local(err_code),
+                            ty: TypeId::ANYERROR,
+                            span,
+                        }),
+                    },
+                    ty: TypeId::U16,
+                    span,
+                }),
+                rhs: Box::new(HirExpr {
+                    kind: HirExprKind::Int(0),
+                    ty: TypeId::U16,
+                    span,
+                }),
+            },
+            ty: TypeId::BOOL,
+            span,
+        };
+
+        stmts.push(HirStmt::Expr(HirExpr {
+            kind: HirExprKind::If {
+                cond: Box::new(cond),
+                then_expr: Box::new(HirExpr {
+                    kind: HirExprKind::Block(HirBlock {
+                        label: None,
+                        stmts: err_stmts,
+                        result: None,
+                        ty: TypeId::VOID,
+                        span,
+                    }),
+                    ty: TypeId::VOID,
+                    span,
+                }),
+                else_expr: None,
+            },
+            ty: TypeId::VOID,
+            span,
+        }));
+
+        let ok_val = HirExpr {
+            kind: HirExprKind::ErrorUnionPayload(Box::new(HirExpr {
+                kind: HirExprKind::Local(tmp),
+                ty: self.locals[tmp.0 as usize].ty,
+                span,
+            })),
+            ty: payload_ty,
+            span,
+        };
+
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts,
+                result: Some(Box::new(ok_val)),
+                ty: payload_ty,
+                span,
+            }),
+            ty: payload_ty,
+            span,
+        }
+    }
+
+    fn check_catch(
+        &mut self,
+        lhs_expr: ExprId,
+        capture: Option<&str>,
+        rhs_expr: ExprId,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        let lhs = self.check_expr(lhs_expr, None);
+        let payload_ty = match self.sema.types.get(lhs.ty).clone() {
+            TypeKind::ErrorUnion { payload, .. } => payload,
+            _ => return lhs,
+        };
+        let tmp = self.alloc_local(String::from("__catch"), lhs.ty, false, None, span);
+        let err_local = self.alloc_local(
+            capture.unwrap_or("__catch_err").into(),
+            TypeId::ANYERROR,
+            false,
+            None,
+            span,
+        );
+
+        self.scopes.push(Scope::new());
+        if let Some(cname) = capture {
+            self.bind_local(
+                String::from(cname),
+                LocalEntry::Runtime {
+                    id: err_local,
+                    ty: TypeId::ANYERROR,
+                    comptime_val: None,
+                },
+            );
+        }
+        let rhs = self.check_expr(rhs_expr, target_ty.or(Some(payload_ty)));
+        self.scopes.pop();
+
+        let res_ty = if rhs.ty == TypeId::NORETURN {
+            payload_ty
+        } else {
+            self.sema.peer_type(payload_ty, rhs.ty)
+        };
+        let ok_val = self.coerce_hir(
+            HirExpr {
+                kind: HirExprKind::ErrorUnionPayload(Box::new(HirExpr {
+                    kind: HirExprKind::Local(tmp),
+                    ty: lhs.ty,
+                    span,
+                })),
+                ty: payload_ty,
+                span,
+            },
+            res_ty,
+        );
+        let rhs_c = if rhs.ty == TypeId::NORETURN {
+            rhs
+        } else {
+            self.coerce_hir(rhs, res_ty)
+        };
+
+        let cond = HirExpr {
+            kind: HirExprKind::Binary {
+                op: HirBinOp::Eq,
+                lhs: Box::new(HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::IntToInt,
+                        operand: Box::new(HirExpr {
+                            kind: HirExprKind::Local(err_local),
+                            ty: TypeId::ANYERROR,
+                            span,
+                        }),
+                    },
+                    ty: TypeId::U16,
+                    span,
+                }),
+                rhs: Box::new(HirExpr {
+                    kind: HirExprKind::Int(0),
+                    ty: TypeId::U16,
+                    span,
+                }),
+            },
+            ty: TypeId::BOOL,
+            span,
+        };
+
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![
+                    HirStmt::InitLocal {
+                        local: tmp,
+                        value: Some(lhs),
+                        span,
+                    },
+                    HirStmt::InitLocal {
+                        local: err_local,
+                        value: Some(HirExpr {
+                            kind: HirExprKind::ErrorUnionCode(Box::new(HirExpr {
+                                kind: HirExprKind::Local(tmp),
+                                ty: self.locals[tmp.0 as usize].ty,
+                                span,
+                            })),
+                            ty: TypeId::ANYERROR,
+                            span,
+                        }),
+                        span,
+                    },
+                ],
+                result: Some(Box::new(HirExpr {
+                    kind: HirExprKind::If {
+                        cond: Box::new(cond),
+                        then_expr: Box::new(ok_val),
+                        else_expr: Some(Box::new(rhs_c)),
+                    },
+                    ty: res_ty,
+                    span,
+                })),
+                ty: res_ty,
+                span,
+            }),
+            ty: res_ty,
+            span,
+        }
+    }
+
+    fn check_field(
+        &mut self,
+        base_expr: ExprId,
+        fname: &str,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        // First check if `base_expr` is a comptime type / namespace (e.g. `std.math.pi`, `MyEnum.foo`)
+        // or a comptime value (e.g. `f.value` on `std.builtin.Type.EnumField` in `inline for`).
+        if let Some(cv) = self.try_eval_comptime(base_expr, None) {
+            if cv.ty == TypeId::TYPE {
+                if let Some(target_t) = cv.val.as_type() {
+                    if let Some(tcid) = self.sema.types.container_id_of(target_t) {
+                        self.sema.ensure_container_fields(tcid);
+                        if let Some(binding) = self.sema.resolve_container_decl(tcid, fname, span) {
+                            return self.binding_to_hir(binding, target_ty, span);
+                        }
+                    }
+                    if let Some(val) = self
+                        .sema
+                        .eval_comptime_field_access(self.file, self.cid, cv, fname, span)
+                    {
+                        return self.comptime_to_hir(val, target_ty, span);
+                    }
+                }
+            } else if !matches!(cv.val, ComptimeVal::RuntimeValue)
+                && matches!(
+                    self.sema.types.get(cv.ty),
+                    TypeKind::Struct(_) | TypeKind::Union(_)
+                )
+                && let Some(val) = self
+                    .sema
+                    .eval_comptime_field_access(self.file, self.cid, cv, fname, span)
+                && (self.sema.types.is_comptime_only(val.ty)
+                    || matches!(
+                        val.val,
+                        ComptimeVal::Int(_)
+                            | ComptimeVal::Float(_)
+                            | ComptimeVal::Bool(_)
+                            | ComptimeVal::Type(_)
+                            | ComptimeVal::EnumLiteral(_)
+                    ))
+            {
+                return self.comptime_to_hir(val, target_ty, span);
+            }
+        }
+
+        let mut base = self.check_expr(base_expr, None);
+
+        // Slice `.ptr` and `.len`
+        if let TypeKind::Pointer(p) = self.sema.types.get(base.ty).clone() {
+            if p.size == PtrSize::Slice {
+                if fname == "len" {
+                    return HirExpr {
+                        kind: HirExprKind::SliceLen(Box::new(base)),
+                        ty: TypeId::USIZE,
+                        span,
+                    };
+                }
+                if fname == "ptr" {
+                    let mptr_ty = self
+                        .sema
+                        .types
+                        .intern_many_ptr(p.child, p.is_const, p.sentinel);
+                    return HirExpr {
+                        kind: HirExprKind::SlicePtr(Box::new(base)),
+                        ty: mptr_ty,
+                        span,
+                    };
+                }
+            } else if p.size == PtrSize::One {
+                // Auto-dereference single-item pointer `ptr.field` or `ptr.len`
+                if let TypeKind::Array(a) = self.sema.types.get(p.child).clone()
+                    && fname == "len"
+                {
+                    return HirExpr {
+                        kind: HirExprKind::Int(i128::from(a.len)),
+                        ty: TypeId::USIZE,
+                        span,
+                    };
+                }
+                base = HirExpr {
+                    kind: HirExprKind::Deref(Box::new(base)),
+                    ty: p.child,
+                    span,
+                };
+            }
+        }
+
+        if let Some(tcid) = self.sema.types.container_id_of(base.ty) {
+            self.sema.ensure_container_fields(tcid);
+        }
+
+        match self.sema.types.get(base.ty).clone() {
+            TypeKind::Array(a) if fname == "len" => HirExpr {
+                kind: HirExprKind::Int(i128::from(a.len)),
+                ty: TypeId::USIZE,
+                span,
+            },
+            TypeKind::Struct(s) => {
+                if s.is_tuple && fname == "len" {
+                    return HirExpr {
+                        kind: HirExprKind::Int(s.fields.len() as i128),
+                        ty: TypeId::USIZE,
+                        span,
+                    };
+                }
+                if let Some((idx, f)) = s.fields.iter().enumerate().find(|(_, f)| f.name == fname) {
+                    if f.is_comptime
+                        && let Some(ci) = f.comptime_val_idx
+                    {
+                        let dv = self.sema.comptime_defaults[ci].clone();
+                        return self.comptime_to_hir(dv, target_ty, span);
+                    }
+                    return HirExpr {
+                        kind: HirExprKind::Field {
+                            base: Box::new(base),
+                            field_idx: idx,
+                        },
+                        ty: f.ty,
+                        span,
+                    };
+                }
+                self.sema.err(
+                    self.file,
+                    span,
+                    format!("struct `{}` has no field `{fname}`", s.name),
+                );
+                self.void_expr(span)
+            }
+            TypeKind::Union(u) => {
+                if let Some((idx, f)) = u.fields.iter().enumerate().find(|(_, f)| f.name == fname) {
+                    return HirExpr {
+                        kind: HirExprKind::UnionPayload {
+                            base: Box::new(base),
+                            field_idx: idx,
+                        },
+                        ty: f.ty,
+                        span,
+                    };
+                }
+                self.sema.err(
+                    self.file,
+                    span,
+                    format!("union `{}` has no field `{fname}`", u.name),
+                );
+                self.void_expr(span)
+            }
+            _ => {
+                self.sema.err(
+                    self.file,
+                    span,
+                    format!(
+                        "cannot access field `{fname}` on type `{}`",
+                        self.sema.types.type_name(base.ty)
+                    ),
+                );
+                self.void_expr(span)
+            }
+        }
+    }
+
+    fn check_slice(
+        &mut self,
+        base_expr: ExprId,
+        start_expr: ExprId,
+        end_expr: Option<ExprId>,
+        sentinel_expr: Option<ExprId>,
+        span: Span,
+    ) -> HirExpr {
+        let base = self.check_expr(base_expr, None);
+        let ct_start = self
+            .try_eval_comptime(start_expr, None)
+            .and_then(|cv| cv.val.as_int())
+            .and_then(|v| if v >= 0 { Some(v as u64) } else { None });
+        let ct_end_explicit = end_expr.and_then(|e| {
+            self.try_eval_comptime(e, None)
+                .and_then(|cv| cv.val.as_int())
+                .and_then(|v| if v >= 0 { Some(v as u64) } else { None })
+        });
+        let lo_raw = self.check_expr(start_expr, Some(TypeId::USIZE));
+        let lo = self.coerce_hir(lo_raw, TypeId::USIZE);
+        let env = self.current_comptime_env();
+        let sent =
+            sentinel_expr.and_then(|s| self.sema.eval_comptime_int(self.file, self.cid, &env, s));
+
+        let (base_ptr, base_len, base_ct_len, elem_ty, is_const) =
+            match self.sema.types.get(base.ty).clone() {
+                TypeKind::Array(a) => {
+                    let mptr = self.sema.types.intern_many_ptr(a.child, false, a.sentinel);
+                    let arr_ty = self.sema.types.intern_array(a.len, a.child, a.sentinel);
+                    let one_ptr_arr = self.sema.types.intern_one_ptr(arr_ty, false);
+                    let ptr = HirExpr {
+                        kind: HirExprKind::Cast {
+                            kind: HirCastKind::PtrToPtr,
+                            operand: Box::new(HirExpr {
+                                kind: HirExprKind::AddrOf(Box::new(base)),
+                                ty: one_ptr_arr,
+                                span,
+                            }),
+                        },
+                        ty: mptr,
+                        span,
+                    };
+                    let len = HirExpr {
+                        kind: HirExprKind::Int(i128::from(a.len)),
+                        ty: TypeId::USIZE,
+                        span,
+                    };
+                    (ptr, Some(len), Some(a.len), a.child, false)
+                }
+                TypeKind::Pointer(p) => match p.size {
+                    PtrSize::Slice => {
+                        let mptr = self
+                            .sema
+                            .types
+                            .intern_many_ptr(p.child, p.is_const, p.sentinel);
+                        let tmp =
+                            self.alloc_local(String::from("__sl"), base.ty, false, None, span);
+                        let ptr = HirExpr {
+                            kind: HirExprKind::Block(HirBlock {
+                                label: None,
+                                stmts: vec![HirStmt::InitLocal {
+                                    local: tmp,
+                                    value: Some(base),
+                                    span,
+                                }],
+                                result: Some(Box::new(HirExpr {
+                                    kind: HirExprKind::SlicePtr(Box::new(HirExpr {
+                                        kind: HirExprKind::Local(tmp),
+                                        ty: self.locals[tmp.0 as usize].ty,
+                                        span,
+                                    })),
+                                    ty: mptr,
+                                    span,
+                                })),
+                                ty: mptr,
+                                span,
+                            }),
+                            ty: mptr,
+                            span,
+                        };
+                        let len = HirExpr {
+                            kind: HirExprKind::SliceLen(Box::new(HirExpr {
+                                kind: HirExprKind::Local(tmp),
+                                ty: self.locals[tmp.0 as usize].ty,
+                                span,
+                            })),
+                            ty: TypeId::USIZE,
+                            span,
+                        };
+                        (ptr, Some(len), None, p.child, p.is_const)
+                    }
+                    PtrSize::One => {
+                        if let TypeKind::Array(a) = self.sema.types.get(p.child).clone() {
+                            let mptr = self
+                                .sema
+                                .types
+                                .intern_many_ptr(a.child, p.is_const, a.sentinel);
+                            let ptr = HirExpr {
+                                kind: HirExprKind::Cast {
+                                    kind: HirCastKind::PtrToPtr,
+                                    operand: Box::new(base),
+                                },
+                                ty: mptr,
+                                span,
+                            };
+                            let len = HirExpr {
+                                kind: HirExprKind::Int(i128::from(a.len)),
+                                ty: TypeId::USIZE,
+                                span,
+                            };
+                            (ptr, Some(len), Some(a.len), a.child, p.is_const)
+                        } else {
+                            (base, None, None, p.child, p.is_const)
+                        }
+                    }
+                    PtrSize::Many | PtrSize::C => (base, None, None, p.child, p.is_const),
+                },
+                _ => {
+                    self.sema
+                        .err(self.file, span, "cannot slice non-array/pointer type");
+                    return self.void_expr(span);
+                }
+            };
+
+        let ct_end = if end_expr.is_some() {
+            ct_end_explicit
+        } else {
+            base_ct_len
+        };
+
+        let hi = match end_expr {
+            Some(e) => {
+                let raw = self.check_expr(e, Some(TypeId::USIZE));
+                self.coerce_hir(raw, TypeId::USIZE)
+            }
+            None => base_len.unwrap_or(HirExpr {
+                kind: HirExprKind::Int(0),
+                ty: TypeId::USIZE,
+                span,
+            }),
+        };
+
+        let lo_local = self.alloc_local(String::from("__slo"), TypeId::USIZE, false, None, span);
+        let elem_sz = self.sema.types.size_of(elem_ty);
+        let byte_off = HirExpr {
+            kind: HirExprKind::Binary {
+                op: HirBinOp::Mul,
+                lhs: Box::new(HirExpr {
+                    kind: HirExprKind::Local(lo_local),
+                    ty: TypeId::USIZE,
+                    span,
+                }),
+                rhs: Box::new(HirExpr {
+                    kind: HirExprKind::Int(i128::from(elem_sz)),
+                    ty: TypeId::USIZE,
+                    span,
+                }),
+            },
+            ty: TypeId::USIZE,
+            span,
+        };
+        let ptr_int = HirExpr {
+            kind: HirExprKind::Cast {
+                kind: HirCastKind::PtrToInt,
+                operand: Box::new(base_ptr),
+            },
+            ty: TypeId::USIZE,
+            span,
+        };
+        let new_ptr_int = HirExpr {
+            kind: HirExprKind::Binary {
+                op: HirBinOp::Add,
+                lhs: Box::new(ptr_int),
+                rhs: Box::new(byte_off),
+            },
+            ty: TypeId::USIZE,
+            span,
+        };
+        let mptr_ty = self.sema.types.intern_many_ptr(elem_ty, is_const, sent);
+        let new_ptr = HirExpr {
+            kind: HirExprKind::Cast {
+                kind: HirCastKind::IntToPtr,
+                operand: Box::new(new_ptr_int),
+            },
+            ty: mptr_ty,
+            span,
+        };
+        // In Zig, slicing with comptime-known start and end produces `*[N]T` (single-item pointer to array),
+        // which supports `.len`, `.*`, and implicitly coerces to `[]T`
+        if let (Some(lo_c), Some(hi_c)) = (ct_start, ct_end)
+            && hi_c >= lo_c
+        {
+            let n = hi_c - lo_c;
+            let arr_ty = self.sema.types.intern_array(n, elem_ty, sent);
+            let arr_ptr_ty = self.sema.types.intern_one_ptr(arr_ty, is_const);
+            let arr_ptr = HirExpr {
+                kind: HirExprKind::Cast {
+                    kind: HirCastKind::PtrToPtr,
+                    operand: Box::new(new_ptr),
+                },
+                ty: arr_ptr_ty,
+                span,
+            };
+            return HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: None,
+                    stmts: vec![HirStmt::InitLocal {
+                        local: lo_local,
+                        value: Some(lo),
+                        span,
+                    }],
+                    result: Some(Box::new(arr_ptr)),
+                    ty: arr_ptr_ty,
+                    span,
+                }),
+                ty: arr_ptr_ty,
+                span,
+            };
+        }
+        let new_len = HirExpr {
+            kind: HirExprKind::Binary {
+                op: HirBinOp::Sub,
+                lhs: Box::new(hi),
+                rhs: Box::new(HirExpr {
+                    kind: HirExprKind::Local(lo_local),
+                    ty: TypeId::USIZE,
+                    span,
+                }),
+            },
+            ty: TypeId::USIZE,
+            span,
+        };
+        let slice_ty = self.sema.types.intern_slice(elem_ty, is_const, sent);
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![HirStmt::InitLocal {
+                    local: lo_local,
+                    value: Some(lo),
+                    span,
+                }],
+                result: Some(Box::new(HirExpr {
+                    kind: HirExprKind::SliceInit {
+                        ptr: Box::new(new_ptr),
+                        len: Box::new(new_len),
+                    },
+                    ty: slice_ty,
+                    span,
+                })),
+                ty: slice_ty,
+                span,
+            }),
+            ty: slice_ty,
+            span,
+        }
+    }
+
+    fn check_call(
+        &mut self,
+        callee_expr: ExprId,
+        arg_exprs: &[ExprId],
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        let ce = self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(callee_expr)
+            .clone();
+
+        // 1. Decl literal call: `.init(args...)` inferred from `target_ty`
+        if let ExprKind::EnumLiteral(mname) = &ce.kind
+            && let Some(tt) = target_ty
+            && let Some(tcid) = self.sema.types.container_id_of(tt)
+            && let Some(
+                DeclBinding::FnTemplate(key)
+                | DeclBinding::Comptime(TypedComptime {
+                    val: ComptimeVal::FnTemplate(key),
+                    ..
+                }),
+            ) = self.sema.resolve_container_decl(tcid, mname, span)
+        {
+            return self.call_fn_template(&key, None, arg_exprs, target_ty, span);
+        }
+
+        // 2. Method call (`obj.method(...)`) or namespace call (`Mod.func(...)`).
+        if let ExprKind::Field { base, name } = ce.kind.clone() {
+            // Check namespace call first (comptime `Type` base).
+            if let Some(cv) = self.try_eval_comptime(base, None)
+                && cv.ty == TypeId::TYPE
+                && let Some(target_t) = cv.val.as_type()
+                && let Some(tcid) = self.sema.types.container_id_of(target_t)
+                && let Some(binding) = self.sema.resolve_container_decl(tcid, &name, span)
+            {
+                return match binding {
+                    DeclBinding::FnTemplate(key)
+                    | DeclBinding::Comptime(TypedComptime {
+                        val: ComptimeVal::FnTemplate(key),
+                        ..
+                    }) => self.call_fn_template(&key, None, arg_exprs, target_ty, span),
+                    DeclBinding::ExternFn { id, ty }
+                    | DeclBinding::Comptime(TypedComptime {
+                        val: ComptimeVal::ExternFn(id),
+                        ty,
+                    }) => self.call_extern_fn(id, ty, arg_exprs, span),
+                    _ => {
+                        let cal = self.binding_to_hir(binding, None, span);
+                        self.call_indirect(cal, arg_exprs, span)
+                    }
+                };
+            }
+
+            // Runtime receiver method call: `recv.method(args...)`
+            let recv_ct = self.try_eval_comptime(base, None);
+            let recv_hir = self.check_expr(base, None);
+            let recv_struct_ty = match self.sema.types.get(recv_hir.ty) {
+                TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+                _ => recv_hir.ty,
+            };
+            if let Some(tcid) = self.sema.types.container_id_of(recv_struct_ty)
+                && let Some(
+                    DeclBinding::FnTemplate(key)
+                    | DeclBinding::Comptime(TypedComptime {
+                        val: ComptimeVal::FnTemplate(key),
+                        ..
+                    }),
+                ) = self.sema.resolve_container_decl(tcid, &name, span)
+            {
+                return self.call_fn_template(
+                    &key,
+                    Some((recv_hir, recv_ct)),
+                    arg_exprs,
+                    target_ty,
+                    span,
+                );
+            }
+            // Otherwise, `obj.fn_ptr_field(args...)`
+            let field_hir = self.check_field(base, &name, None, span);
+            return self.call_indirect(field_hir, arg_exprs, span);
+        }
+
+        // 3. Direct identifier call (`foo(args...)`).
+        if let ExprKind::Ident(ref name) = ce.kind {
+            if self.lookup_local(name).is_none() {
+                if let Some(binding) = self.sema.lookup_lexical(self.cid, name, span) {
+                    return match binding {
+                        DeclBinding::FnTemplate(key)
+                        | DeclBinding::Comptime(TypedComptime {
+                            val: ComptimeVal::FnTemplate(key),
+                            ..
+                        }) => self.call_fn_template(&key, None, arg_exprs, target_ty, span),
+                        DeclBinding::ExternFn { id, ty }
+                        | DeclBinding::Comptime(TypedComptime {
+                            val: ComptimeVal::ExternFn(id),
+                            ty,
+                        }) => self.call_extern_fn(id, ty, arg_exprs, span),
+                        _ => {
+                            let cal = self.binding_to_hir(binding, None, span);
+                            self.call_indirect(cal, arg_exprs, span)
+                        }
+                    };
+                }
+            } else if let Some(LocalEntry::Comptime(cv)) = self.lookup_local(name) {
+                if let ComptimeVal::FnTemplate(key) = cv.val {
+                    return self.call_fn_template(&key, None, arg_exprs, target_ty, span);
+                }
+                if let ComptimeVal::ExternFn(id) = cv.val {
+                    return self.call_extern_fn(id, cv.ty, arg_exprs, span);
+                }
+            }
+        }
+
+        // 4. Indirect call through function pointer or comptime-resolved template.
+        let cal = self.check_expr(callee_expr, None);
+        self.call_indirect(cal, arg_exprs, span)
+    }
+
+    fn call_fn_template(
+        &mut self,
+        key: &FnTemplateKey,
+        receiver: Option<(HirExpr, Option<TypedComptime>)>,
+        arg_exprs: &[ExprId],
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        let decl = self.sema.files[key.file.0 as usize]
+            .ast
+            .decl(key.decl)
+            .clone();
+        let DeclKind::Fn(fdecl) = decl.kind else {
+            return self.void_expr(span);
+        };
+        let proto = &fdecl.proto;
+
+        // First check if this is a type-returning function (`fn(...) type`): evaluate purely at comptime
+        let returns_type = matches!(
+            &self.sema.files[key.file.0 as usize].ast.expr(proto.ret_ty).kind,
+            ExprKind::Ident(s) if s == "type"
+        );
+        if returns_type {
+            let mut ct_args = Vec::new();
+            for &ae in arg_exprs {
+                let env = self.current_comptime_env();
+                if let Some(cv) = self
+                    .sema
+                    .eval_comptime_expr(self.file, self.cid, &env, ae, None)
+                {
+                    ct_args.push(cv);
+                }
+            }
+            if let Some(res) = self.sema.call_comptime_fn(key, &ct_args, span) {
+                return self.comptime_to_hir(res, target_ty, span);
+            }
+            return self.void_expr(span);
+        }
+
+        // Evaluate parameter specs & runtime argument HIR expressions.
+        let mut arg_specs: Vec<(TypeId, Option<TypedComptime>)> = Vec::new();
+        let mut runtime_args: Vec<HirExpr> = Vec::new();
+        let mut ct_env: BTreeMap<String, TypedComptime> = BTreeMap::new();
+
+        let has_recv = receiver.is_some();
+        for (pi, p) in proto.params.iter().enumerate() {
+            let pname = p.name.clone().unwrap_or_else(|| format!("__p{pi}"));
+            let p_expected = match p.ty {
+                ParamType::Expr(te) => {
+                    self.sema
+                        .eval_type_expr(key.file, key.container, &ct_env, te)
+                }
+                ParamType::Anytype => None,
+            };
+            let p_is_comptime =
+                p.is_comptime || p_expected.is_some_and(|t| self.sema.types.is_comptime_only(t));
+
+            if pi == 0 && has_recv {
+                let (mut recv, recv_ct) = receiver.clone().unwrap();
+                if p_is_comptime && let Some(cv) = recv_ct {
+                    let coerced = if let Some(et) = p_expected {
+                        self.sema.coerce_comptime(self.file, span, cv, et)
+                    } else {
+                        cv
+                    };
+                    ct_env.insert(pname, coerced.clone());
+                    arg_specs.push((coerced.ty, Some(coerced)));
+                    continue;
+                }
+                if let Some(et) = p_expected {
+                    // Auto-ref (`val` -> `&val`) or auto-deref (`*T` -> `T`) for method self parameter
+                    if let TypeKind::Pointer(ep) = self.sema.types.get(et).clone() {
+                        if ep.size == PtrSize::One
+                            && !matches!(self.sema.types.get(recv.ty), TypeKind::Pointer(_))
+                        {
+                            recv = HirExpr {
+                                kind: HirExprKind::AddrOf(Box::new(recv)),
+                                ty: et,
+                                span,
+                            };
+                        }
+                    } else if let TypeKind::Pointer(rp) = self.sema.types.get(recv.ty).clone()
+                        && rp.size == PtrSize::One
+                        && rp.child == et
+                    {
+                        recv = HirExpr {
+                            kind: HirExprKind::Deref(Box::new(recv)),
+                            ty: et,
+                            span,
+                        };
+                    }
+                    recv = self.coerce_hir(recv, et);
+                }
+                ct_env.insert(
+                    pname,
+                    TypedComptime::new(recv.ty, ComptimeVal::RuntimeValue),
+                );
+                arg_specs.push((recv.ty, None));
+                runtime_args.push(recv);
+                continue;
+            }
+
+            let arg_idx = if has_recv { pi - 1 } else { pi };
+            let Some(&ae) = arg_exprs.get(arg_idx) else {
+                break;
+            };
+
+            if p_is_comptime {
+                let env = self.current_comptime_env();
+                let cv = self
+                    .sema
+                    .eval_comptime_expr(self.file, self.cid, &env, ae, p_expected)
+                    .unwrap_or_else(|| {
+                        TypedComptime::new(p_expected.unwrap_or(TypeId::VOID), ComptimeVal::Void)
+                    });
+                let coerced = if let Some(et) = p_expected {
+                    self.sema.coerce_comptime(self.file, span, cv, et)
+                } else {
+                    cv
+                };
+                ct_env.insert(pname, coerced.clone());
+                arg_specs.push((coerced.ty, Some(coerced)));
+            } else {
+                // Check if `anytype` parameter receives a comptime-only value (e.g. a `type` or tuple with comptime fields).
+                if matches!(p.ty, ParamType::Anytype)
+                    && let Some(cv) = self.try_eval_comptime(ae, None)
+                    && self.sema.types.is_comptime_only(cv.ty)
+                {
+                    ct_env.insert(pname, cv.clone());
+                    arg_specs.push((cv.ty, Some(cv)));
+                    continue;
+                }
+                let mut h = self.check_expr(ae, p_expected);
+                let final_ty = p_expected.unwrap_or_else(|| self.sema.default_runtime_type(h.ty));
+                h = self.coerce_hir(h, final_ty);
+                ct_env.insert(
+                    pname,
+                    TypedComptime::new(final_ty, ComptimeVal::RuntimeValue),
+                );
+                arg_specs.push((final_ty, None));
+                runtime_args.push(h);
+            }
+        }
+
+        // If the return type is comptime-only (e.g. `comptime_float`, `comptime_int`, `type`)
+        // and all arguments are comptime-known, evaluate the call at comptime.
+        let eval_ret_ty = self
+            .sema
+            .eval_type_expr(key.file, key.container, &ct_env, proto.ret_ty);
+        if eval_ret_ty.is_some_and(|rt| self.sema.types.is_comptime_only(rt))
+            && arg_specs.iter().all(|(_, ct)| ct.is_some())
+        {
+            let ct_args: Vec<TypedComptime> =
+                arg_specs.iter().filter_map(|(_, ct)| ct.clone()).collect();
+            if let Some(res) = self.sema.call_comptime_fn(key, &ct_args, span) {
+                return self.comptime_to_hir(res, target_ty, span);
+            }
+        }
+
+        let Some(fid) = self.sema.instantiate_fn(key, &arg_specs, span) else {
+            return self.void_expr(span);
+        };
+        let ret_ty = self.sema.hir_fns[fid.0 as usize].ret;
+        let param_tys: Vec<TypeId> = self.sema.hir_fns[fid.0 as usize]
+            .params
+            .iter()
+            .map(|&(_, t)| t)
+            .collect();
+        let coerced_args: Vec<HirExpr> = runtime_args
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if let Some(&pt) = param_tys.get(i) {
+                    self.coerce_hir(a, pt)
+                } else {
+                    a
+                }
+            })
+            .collect();
+
+        HirExpr {
+            kind: HirExprKind::Call {
+                callee: fid,
+                args: coerced_args,
+            },
+            ty: ret_ty,
+            span,
+        }
+    }
+
+    fn call_extern_fn(
+        &mut self,
+        id: ExternFnId,
+        fn_ty: TypeId,
+        arg_exprs: &[ExprId],
+        span: Span,
+    ) -> HirExpr {
+        let (param_tys, ret_ty) = match self.sema.types.get(fn_ty).clone() {
+            TypeKind::Fn(fi) => (fi.params, fi.ret),
+            _ => (Vec::new(), TypeId::VOID),
+        };
+        let mut args = Vec::with_capacity(arg_exprs.len());
+        for (i, &ae) in arg_exprs.iter().enumerate() {
+            let expected = param_tys.get(i).copied();
+            let h = self.check_expr(ae, expected);
+            let dst = expected.unwrap_or_else(|| self.sema.default_runtime_type(h.ty));
+            args.push(self.coerce_hir(h, dst));
+        }
+        HirExpr {
+            kind: HirExprKind::CallExtern { callee: id, args },
+            ty: ret_ty,
+            span,
+        }
+    }
+
+    fn call_indirect(&mut self, callee: HirExpr, arg_exprs: &[ExprId], span: Span) -> HirExpr {
+        let fn_ty = match self.sema.types.get(callee.ty).clone() {
+            TypeKind::Pointer(p) if matches!(self.sema.types.get(p.child), TypeKind::Fn(_)) => {
+                p.child
+            }
+            TypeKind::Fn(_) => callee.ty,
+            _ => {
+                self.sema.err(
+                    self.file,
+                    span,
+                    format!(
+                        "cannot call value of type `{}`",
+                        self.sema.types.type_name(callee.ty)
+                    ),
+                );
+                return self.void_expr(span);
+            }
+        };
+        let (param_tys, ret_ty) = match self.sema.types.get(fn_ty).clone() {
+            TypeKind::Fn(fi) => (fi.params, fi.ret),
+            _ => (Vec::new(), TypeId::VOID),
+        };
+        let mut args = Vec::with_capacity(arg_exprs.len());
+        for (i, &ae) in arg_exprs.iter().enumerate() {
+            let expected = param_tys.get(i).copied();
+            let h = self.check_expr(ae, expected);
+            let dst = expected.unwrap_or_else(|| self.sema.default_runtime_type(h.ty));
+            args.push(self.coerce_hir(h, dst));
+        }
+        HirExpr {
+            kind: HirExprKind::CallIndirect {
+                callee: Box::new(callee),
+                args,
+                fn_ty,
+            },
+            ty: ret_ty,
+            span,
+        }
+    }
+
+    fn check_init(
+        &mut self,
+        ty_expr: Option<ExprId>,
+        fields: &[InitField],
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        // Handle inferred-length array literal `[_]T{ ... }`.
+        if let Some(te) = ty_expr
+            && let ExprKind::ArrayType {
+                len: None,
+                sentinel,
+                child,
+            } = self.sema.files[self.file.0 as usize]
+                .ast
+                .expr(te)
+                .kind
+                .clone()
+        {
+            let env = self.current_comptime_env();
+            let child_ty = self
+                .sema
+                .eval_type_expr(self.file, self.cid, &env, child)
+                .unwrap_or(TypeId::U8);
+            let sent =
+                sentinel.and_then(|s| self.sema.eval_comptime_int(self.file, self.cid, &env, s));
+            let arr_ty = self
+                .sema
+                .types
+                .intern_array(fields.len() as u64, child_ty, sent);
+            let mut elems = Vec::with_capacity(fields.len());
+            for f in fields {
+                if let InitField::Positional(ve) = f {
+                    let e = self.check_expr(*ve, Some(child_ty));
+                    elems.push(self.coerce_hir(e, child_ty));
+                }
+            }
+            return HirExpr {
+                kind: HirExprKind::ArrayInit(elems),
+                ty: arr_ty,
+                span,
+            };
+        }
+
+        let explicit_ty = if let Some(te) = ty_expr {
+            let env = self.current_comptime_env();
+            self.sema.eval_type_expr(self.file, self.cid, &env, te)
+        } else {
+            // Unwrap Optional or ErrorUnion target if initializing the payload directly (e.g. `return .{ .a = 1 }` in `!S` or `?S`)
+            target_ty.map(|t| match self.sema.types.get(t).clone() {
+                TypeKind::Optional(c) => c,
+                TypeKind::ErrorUnion { payload, .. } => payload,
+                _ => t,
+            })
+        };
+
+        if let Some(ty) = explicit_ty {
+            if let Some(tcid) = self.sema.types.container_id_of(ty) {
+                self.sema.ensure_container_fields(tcid);
+            }
+            match self.sema.types.get(ty).clone() {
+                TypeKind::Struct(s) => {
+                    let mut out_fields = Vec::new();
+                    let is_named = fields.iter().any(|f| matches!(f, InitField::Named { .. }));
+                    for (idx, f) in s.fields.iter().enumerate() {
+                        if f.is_comptime {
+                            continue;
+                        }
+                        let expr_opt = if is_named || fields.is_empty() {
+                            fields.iter().find_map(|fi| match fi {
+                                InitField::Named { name, value, .. } if name == &f.name => {
+                                    Some(*value)
+                                }
+                                _ => None,
+                            })
+                        } else {
+                            fields.get(idx).and_then(|fi| match fi {
+                                InitField::Positional(v) => Some(*v),
+                                _ => None,
+                            })
+                        };
+                        let val_hir = if let Some(ve) = expr_opt {
+                            let h = self.check_expr(ve, Some(f.ty));
+                            self.coerce_hir(h, f.ty)
+                        } else if let Some(ci) = f.comptime_val_idx {
+                            let dv = self.sema.comptime_defaults[ci].clone();
+                            self.comptime_to_hir(dv, Some(f.ty), span)
+                        } else if let Some((dfile, dexpr)) = f.default_expr {
+                            let saved_file = self.file;
+                            let saved_cid = self.cid;
+                            self.file = dfile;
+                            if let Some(scid) = s.container_id {
+                                self.cid = scid;
+                            }
+                            let h = self.check_expr(dexpr, Some(f.ty));
+                            self.file = saved_file;
+                            self.cid = saved_cid;
+                            self.coerce_hir(h, f.ty)
+                        } else {
+                            HirExpr {
+                                kind: HirExprKind::Undef,
+                                ty: f.ty,
+                                span,
+                            }
+                        };
+                        out_fields.push((idx, val_hir));
+                    }
+                    let res = HirExpr {
+                        kind: HirExprKind::StructInit(out_fields),
+                        ty,
+                        span,
+                    };
+                    return if let Some(tt) = target_ty {
+                        self.coerce_hir(res, tt)
+                    } else {
+                        res
+                    };
+                }
+                TypeKind::Union(u) => {
+                    if let Some(InitField::Named { name, value, .. }) = fields.first()
+                        && let Some((idx, f)) =
+                            u.fields.iter().enumerate().find(|(_, f)| &f.name == name)
+                    {
+                        let p = if f.ty == TypeId::VOID {
+                            None
+                        } else {
+                            let h = self.check_expr(*value, Some(f.ty));
+                            Some(Box::new(self.coerce_hir(h, f.ty)))
+                        };
+                        let res = HirExpr {
+                            kind: HirExprKind::UnionInit {
+                                field_idx: idx,
+                                payload: p,
+                            },
+                            ty,
+                            span,
+                        };
+                        return if let Some(tt) = target_ty {
+                            self.coerce_hir(res, tt)
+                        } else {
+                            res
+                        };
+                    }
+                }
+                TypeKind::Array(a) => {
+                    let mut elems = Vec::with_capacity(fields.len());
+                    for f in fields {
+                        if let InitField::Positional(ve) = f {
+                            let h = self.check_expr(*ve, Some(a.child));
+                            elems.push(self.coerce_hir(h, a.child));
+                        }
+                    }
+                    return HirExpr {
+                        kind: HirExprKind::ArrayInit(elems),
+                        ty,
+                        span,
+                    };
+                }
+                TypeKind::Vector(v) => {
+                    let mut elems = Vec::with_capacity(fields.len());
+                    for f in fields {
+                        if let InitField::Positional(ve) = f {
+                            let h = self.check_expr(*ve, Some(v.child));
+                            elems.push(self.coerce_hir(h, v.child));
+                        }
+                    }
+                    return HirExpr {
+                        kind: HirExprKind::VectorInit(elems),
+                        ty,
+                        span,
+                    };
+                }
+                _ => {}
+            }
+        }
+
+        // Anonymous tuple/struct literal `.{ ... }`: build anonymous struct type from elements
+        let mut sfields = Vec::with_capacity(fields.len());
+        let mut hir_fields = Vec::with_capacity(fields.len());
+        let is_tuple = !fields.iter().any(|f| matches!(f, InitField::Named { .. }));
+        for (i, f) in fields.iter().enumerate() {
+            let (fname, ve) = match f {
+                InitField::Named { name, value, .. } => (name.clone(), *value),
+                InitField::Positional(value) => (format!("{i}"), *value),
+            };
+            let h = self.check_expr(ve, None);
+            let fty = self.sema.default_runtime_type(h.ty);
+            let h = self.coerce_hir(h, fty);
+            sfields.push(StructFieldInfo {
+                name: fname,
+                ty: fty,
+                is_comptime: false,
+                offset: 0,
+                bit_offset: 0,
+                bit_width: 0,
+                align: 0,
+                default_expr: None,
+                comptime_val_idx: None,
+            });
+            hir_fields.push((i, h));
+        }
+        let mut sinfo = StructInfo {
+            name: format!("tuple_{}", self.locals.len()),
+            layout: ContainerLayout::Auto,
+            backing_ty: None,
+            is_tuple,
+            fields: sfields,
+            size: 0,
+            align: 1,
+            container_id: None,
+        };
+        self.sema.types.layout_struct(&mut sinfo);
+        let sty = self.sema.types.alloc_struct(sinfo);
+        HirExpr {
+            kind: HirExprKind::StructInit(hir_fields),
+            ty: sty,
+            span,
+        }
+    }
+
+    fn check_block(
+        &mut self,
+        label: Option<&str>,
+        stmts: &[StmtId],
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        let lid = label.map(|_| self.sema.fresh_label());
+        let mut sc = Scope::new();
+        if let (Some(name), Some(id)) = (label, lid) {
+            sc.label = Some((String::from(name), id));
+            sc.break_ty = target_ty;
+        }
+        self.scopes.push(sc);
+        let mut hir_stmts = Vec::new();
+        let diverged = self.check_block_stmts(stmts, &mut hir_stmts);
+        let scope_idx = self.scopes.len() - 1;
+        if !diverged {
+            self.emit_defers_from(scope_idx, &mut hir_stmts);
+        }
+        let popped = self.scopes.pop().unwrap();
+        let bty = if label.is_some() {
+            popped.break_ty.unwrap_or(if diverged {
+                TypeId::NORETURN
+            } else {
+                TypeId::VOID
+            })
+        } else if diverged {
+            TypeId::NORETURN
+        } else {
+            TypeId::VOID
+        };
+        if let Some(id) = lid
+            && bty != TypeId::VOID
+            && bty != TypeId::NORETURN
+        {
+            self.coerce_breaks_in_stmts(&mut hir_stmts, id, bty);
+        }
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: lid,
+                stmts: hir_stmts,
+                result: None,
+                ty: bty,
+                span,
+            }),
+            ty: bty,
+            span,
+        }
+    }
+
+    fn coerce_breaks_in_stmts(&mut self, stmts: &mut [HirStmt], target_lid: u32, dst_ty: TypeId) {
+        for s in stmts {
+            match s {
+                HirStmt::InitLocal { value: Some(e), .. } | HirStmt::Expr(e) => {
+                    self.coerce_breaks_in_expr(e, target_lid, dst_ty)
+                }
+                HirStmt::Assign { lhs, rhs, .. } => {
+                    self.coerce_breaks_in_expr(lhs, target_lid, dst_ty);
+                    self.coerce_breaks_in_expr(rhs, target_lid, dst_ty);
+                }
+                HirStmt::InitLocal { value: None, .. } => {}
+            }
+        }
+    }
+
+    fn coerce_breaks_in_expr(&mut self, expr: &mut HirExpr, target_lid: u32, dst_ty: TypeId) {
+        match &mut expr.kind {
+            HirExprKind::Break { label, value } => {
+                if *label == target_lid {
+                    if let Some(v) = value.take() {
+                        let coerced = if v.ty != dst_ty {
+                            self.coerce_hir(*v, dst_ty)
+                        } else {
+                            *v
+                        };
+                        *value = Some(Box::new(coerced));
+                    }
+                } else if let Some(v) = value.as_mut() {
+                    self.coerce_breaks_in_expr(v, target_lid, dst_ty);
+                }
+            }
+            HirExprKind::Block(blk) => {
+                self.coerce_breaks_in_stmts(&mut blk.stmts, target_lid, dst_ty);
+                if let Some(res) = blk.result.as_mut() {
+                    self.coerce_breaks_in_expr(res, target_lid, dst_ty);
+                }
+            }
+            HirExprKind::If {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.coerce_breaks_in_expr(cond, target_lid, dst_ty);
+                self.coerce_breaks_in_expr(then_expr, target_lid, dst_ty);
+                if let Some(ee) = else_expr.as_mut() {
+                    self.coerce_breaks_in_expr(ee, target_lid, dst_ty);
+                }
+            }
+            HirExprKind::While {
+                cond,
+                cont,
+                body,
+                else_expr,
+                ..
+            } => {
+                self.coerce_breaks_in_expr(cond, target_lid, dst_ty);
+                if let Some(c) = cont.as_mut() {
+                    self.coerce_breaks_in_expr(c, target_lid, dst_ty);
+                }
+                self.coerce_breaks_in_expr(body, target_lid, dst_ty);
+                if let Some(ee) = else_expr.as_mut() {
+                    self.coerce_breaks_in_expr(ee, target_lid, dst_ty);
+                }
+            }
+            HirExprKind::Switch {
+                cond,
+                cases,
+                else_expr,
+                ..
+            } => {
+                self.coerce_breaks_in_expr(cond, target_lid, dst_ty);
+                for c in cases {
+                    self.coerce_breaks_in_expr(&mut c.body, target_lid, dst_ty);
+                }
+                if let Some(ee) = else_expr.as_mut() {
+                    self.coerce_breaks_in_expr(ee, target_lid, dst_ty);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_if(
+        &mut self,
+        cond_expr: ExprId,
+        capture: Option<&Capture>,
+        then_expr: ExprId,
+        else_capture: Option<&Capture>,
+        else_expr: Option<ExprId>,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        // Comptime branch elimination: if condition is comptime-known, only analyze the taken branch
+        if let Some(cv) = self.try_eval_comptime(cond_expr, None) {
+            match self.sema.types.get(cv.ty).clone() {
+                TypeKind::Bool => {
+                    return if cv.val.as_bool().unwrap_or(false) {
+                        self.check_expr(then_expr, target_ty)
+                    } else if let Some(ee) = else_expr {
+                        self.check_expr(ee, target_ty)
+                    } else {
+                        self.void_expr(span)
+                    };
+                }
+                TypeKind::Optional(inner_ty) => {
+                    return match cv.val {
+                        ComptimeVal::Optional(Some(inner)) => {
+                            self.scopes.push(Scope::new());
+                            if let Some(cap) = capture {
+                                self.bind_local(
+                                    cap.name.clone(),
+                                    LocalEntry::Comptime(TypedComptime::new(inner_ty, *inner)),
+                                );
+                            }
+                            let res = self.check_expr(then_expr, target_ty);
+                            self.scopes.pop();
+                            res
+                        }
+                        _ => {
+                            if let Some(ee) = else_expr {
+                                self.check_expr(ee, target_ty)
+                            } else {
+                                self.void_expr(span)
+                            }
+                        }
+                    };
+                }
+                _ => {}
+            }
+        }
+
+        let cond = self.check_expr(cond_expr, None);
+        match self.sema.types.get(cond.ty).clone() {
+            TypeKind::Optional(inner_ty) => {
+                // `if (opt) |val|` or `if (opt) |*ptr|`
+                let is_ptr_cap = capture.is_some_and(|c| c.is_ptr);
+                let (cond_bool, opt_ref_expr, init_stmt) = if is_ptr_cap {
+                    let opt_addr = HirExpr {
+                        kind: HirExprKind::AddrOf(Box::new(cond.clone())),
+                        ty: self.sema.types.intern_one_ptr(cond.ty, false),
+                        span,
+                    };
+                    let ploc =
+                        self.alloc_local(String::from("__optp"), opt_addr.ty, false, None, span);
+                    let deref = HirExpr {
+                        kind: HirExprKind::Deref(Box::new(HirExpr {
+                            kind: HirExprKind::Local(ploc),
+                            ty: opt_addr.ty,
+                            span,
+                        })),
+                        ty: cond.ty,
+                        span,
+                    };
+                    let cbool = HirExpr {
+                        kind: HirExprKind::OptionalIsSome(Box::new(deref.clone())),
+                        ty: TypeId::BOOL,
+                        span,
+                    };
+                    (
+                        cbool,
+                        deref,
+                        HirStmt::InitLocal {
+                            local: ploc,
+                            value: Some(opt_addr),
+                            span,
+                        },
+                    )
+                } else {
+                    let tmp = self.alloc_local(String::from("__opt"), cond.ty, false, None, span);
+                    let lref = HirExpr {
+                        kind: HirExprKind::Local(tmp),
+                        ty: cond.ty,
+                        span,
+                    };
+                    let cbool = HirExpr {
+                        kind: HirExprKind::OptionalIsSome(Box::new(lref.clone())),
+                        ty: TypeId::BOOL,
+                        span,
+                    };
+                    (
+                        cbool,
+                        lref,
+                        HirStmt::InitLocal {
+                            local: tmp,
+                            value: Some(cond),
+                            span,
+                        },
+                    )
+                };
+
+                self.scopes.push(Scope::new());
+                let mut then_stmts = Vec::new();
+                if let Some(cap) = capture
+                    && cap.name != "_"
+                {
+                    let unwrap = HirExpr {
+                        kind: HirExprKind::OptionalUnwrap(Box::new(opt_ref_expr)),
+                        ty: inner_ty,
+                        span,
+                    };
+                    let (cap_ty, cap_init) = if cap.is_ptr {
+                        let pty = self.sema.types.intern_one_ptr(inner_ty, false);
+                        (
+                            pty,
+                            HirExpr {
+                                kind: HirExprKind::AddrOf(Box::new(unwrap)),
+                                ty: pty,
+                                span,
+                            },
+                        )
+                    } else {
+                        (inner_ty, unwrap)
+                    };
+                    let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
+                    self.bind_local(
+                        cap.name.clone(),
+                        LocalEntry::Runtime {
+                            id: cloc,
+                            ty: cap_ty,
+                            comptime_val: None,
+                        },
+                    );
+                    then_stmts.push(HirStmt::InitLocal {
+                        local: cloc,
+                        value: Some(cap_init),
+                        span: cap.span,
+                    });
+                }
+                let then_body = self.check_expr(then_expr, target_ty);
+                self.scopes.pop();
+
+                let else_body = else_expr.map(|ee| self.check_expr(ee, target_ty));
+                let res_ty = match &else_body {
+                    Some(eb) => {
+                        let p = self.sema.peer_type(then_body.ty, eb.ty);
+                        target_ty.unwrap_or(p)
+                    }
+                    None => TypeId::VOID,
+                };
+                let then_coerced = if else_body.is_some() {
+                    self.coerce_hir(then_body, res_ty)
+                } else {
+                    then_body
+                };
+                let else_coerced = else_body.map(|eb| self.coerce_hir(eb, res_ty));
+                let then_wrapped = HirExpr {
+                    kind: HirExprKind::Block(HirBlock {
+                        label: None,
+                        stmts: then_stmts,
+                        result: Some(Box::new(then_coerced)),
+                        ty: res_ty,
+                        span,
+                    }),
+                    ty: res_ty,
+                    span,
+                };
+                HirExpr {
+                    kind: HirExprKind::Block(HirBlock {
+                        label: None,
+                        stmts: vec![init_stmt],
+                        result: Some(Box::new(HirExpr {
+                            kind: HirExprKind::If {
+                                cond: Box::new(cond_bool),
+                                then_expr: Box::new(then_wrapped),
+                                else_expr: else_coerced.map(Box::new),
+                            },
+                            ty: res_ty,
+                            span,
+                        })),
+                        ty: res_ty,
+                        span,
+                    }),
+                    ty: res_ty,
+                    span,
+                }
+            }
+            TypeKind::ErrorUnion { payload, .. } => {
+                let tmp = self.alloc_local(String::from("__eu"), cond.ty, false, None, span);
+                let lref = HirExpr {
+                    kind: HirExprKind::Local(tmp),
+                    ty: cond.ty,
+                    span,
+                };
+                let err_code = HirExpr {
+                    kind: HirExprKind::ErrorUnionCode(Box::new(lref.clone())),
+                    ty: TypeId::ANYERROR,
+                    span,
+                };
+                let is_ok = HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: HirBinOp::Eq,
+                        lhs: Box::new(HirExpr {
+                            kind: HirExprKind::Cast {
+                                kind: HirCastKind::IntToInt,
+                                operand: Box::new(err_code.clone()),
+                            },
+                            ty: TypeId::U16,
+                            span,
+                        }),
+                        rhs: Box::new(HirExpr {
+                            kind: HirExprKind::Int(0),
+                            ty: TypeId::U16,
+                            span,
+                        }),
+                    },
+                    ty: TypeId::BOOL,
+                    span,
+                };
+
+                self.scopes.push(Scope::new());
+                let mut then_stmts = Vec::new();
+                if let Some(cap) = capture
+                    && cap.name != "_"
+                {
+                    let cloc = self.alloc_local(cap.name.clone(), payload, false, None, cap.span);
+                    self.bind_local(
+                        cap.name.clone(),
+                        LocalEntry::Runtime {
+                            id: cloc,
+                            ty: payload,
+                            comptime_val: None,
+                        },
+                    );
+                    then_stmts.push(HirStmt::InitLocal {
+                        local: cloc,
+                        value: Some(HirExpr {
+                            kind: HirExprKind::ErrorUnionPayload(Box::new(lref)),
+                            ty: payload,
+                            span,
+                        }),
+                        span: cap.span,
+                    });
+                }
+                let then_body = self.check_expr(then_expr, target_ty);
+                self.scopes.pop();
+
+                let else_body = else_expr.map(|ee| {
+                    self.scopes.push(Scope::new());
+                    let mut estmts = Vec::new();
+                    if let Some(ec) = else_capture
+                        && ec.name != "_"
+                    {
+                        let eloc = self.alloc_local(
+                            ec.name.clone(),
+                            TypeId::ANYERROR,
+                            false,
+                            None,
+                            ec.span,
+                        );
+                        self.bind_local(
+                            ec.name.clone(),
+                            LocalEntry::Runtime {
+                                id: eloc,
+                                ty: TypeId::ANYERROR,
+                                comptime_val: None,
+                            },
+                        );
+                        estmts.push(HirStmt::InitLocal {
+                            local: eloc,
+                            value: Some(err_code),
+                            span: ec.span,
+                        });
+                    }
+                    let eb = self.check_expr(ee, target_ty);
+                    self.scopes.pop();
+                    (estmts, eb)
+                });
+                let res_ty = match &else_body {
+                    Some((_, eb)) => {
+                        target_ty.unwrap_or_else(|| self.sema.peer_type(then_body.ty, eb.ty))
+                    }
+                    None => TypeId::VOID,
+                };
+                let then_c = if else_body.is_some() {
+                    self.coerce_hir(then_body, res_ty)
+                } else {
+                    then_body
+                };
+                let then_wrapped = HirExpr {
+                    kind: HirExprKind::Block(HirBlock {
+                        label: None,
+                        stmts: then_stmts,
+                        result: Some(Box::new(then_c)),
+                        ty: res_ty,
+                        span,
+                    }),
+                    ty: res_ty,
+                    span,
+                };
+                let else_wrapped = else_body.map(|(estmts, eb)| {
+                    let ebc = self.coerce_hir(eb, res_ty);
+                    Box::new(HirExpr {
+                        kind: HirExprKind::Block(HirBlock {
+                            label: None,
+                            stmts: estmts,
+                            result: Some(Box::new(ebc)),
+                            ty: res_ty,
+                            span,
+                        }),
+                        ty: res_ty,
+                        span,
+                    })
+                });
+                HirExpr {
+                    kind: HirExprKind::Block(HirBlock {
+                        label: None,
+                        stmts: vec![HirStmt::InitLocal {
+                            local: tmp,
+                            value: Some(cond),
+                            span,
+                        }],
+                        result: Some(Box::new(HirExpr {
+                            kind: HirExprKind::If {
+                                cond: Box::new(is_ok),
+                                then_expr: Box::new(then_wrapped),
+                                else_expr: else_wrapped,
+                            },
+                            ty: res_ty,
+                            span,
+                        })),
+                        ty: res_ty,
+                        span,
+                    }),
+                    ty: res_ty,
+                    span,
+                }
+            }
+            _ => {
+                let then_b = self.check_expr(then_expr, target_ty);
+                let else_b = else_expr.map(|ee| self.check_expr(ee, target_ty));
+                let res_ty = match &else_b {
+                    Some(eb) => {
+                        let p = self.sema.peer_type(then_b.ty, eb.ty);
+                        if let Some(tt) = target_ty {
+                            if !self.sema.types.is_comptime_only(tt) {
+                                tt
+                            } else {
+                                p
+                            }
+                        } else {
+                            p
+                        }
+                    }
+                    None => TypeId::VOID,
+                };
+                let then_c = if else_b.is_some() {
+                    self.coerce_hir(then_b, res_ty)
+                } else {
+                    then_b
+                };
+                let else_c = else_b.map(|eb| Box::new(self.coerce_hir(eb, res_ty)));
+                HirExpr {
+                    kind: HirExprKind::If {
+                        cond: Box::new(cond),
+                        then_expr: Box::new(then_c),
+                        else_expr: else_c,
+                    },
+                    ty: res_ty,
+                    span,
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_while(
+        &mut self,
+        label: Option<&str>,
+        is_inline: bool,
+        cond_expr: ExprId,
+        capture: Option<&Capture>,
+        cont_expr: Option<ExprId>,
+        body_expr: ExprId,
+        else_capture: Option<&Capture>,
+        else_expr: Option<ExprId>,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        if is_inline {
+            let lid = self.sema.fresh_label();
+            let mut sc = Scope::new();
+            sc.is_loop = true;
+            sc.loop_id = Some(lid);
+            sc.break_ty = target_ty;
+            if let Some(name) = label {
+                sc.label = Some((String::from(name), lid));
+            }
+            let outer_scope_idx = self.scopes.len();
+            self.scopes.push(sc);
+            let mut stmts = Vec::new();
+            for _ in 0..10_000 {
+                let Some(cv) = self.eval_comptime_live(cond_expr, None) else {
+                    break;
+                };
+                let (keep, cap_val) = match self.sema.types.get(cv.ty).clone() {
+                    TypeKind::Optional(inner_ty) => match cv.val {
+                        ComptimeVal::Optional(Some(v)) => {
+                            (true, Some(TypedComptime::new(inner_ty, *v)))
+                        }
+                        _ => (false, None),
+                    },
+                    _ => (cv.val.as_bool().unwrap_or(false), None),
+                };
+                if !keep {
+                    break;
+                }
+                let iter_lid = self.sema.fresh_label();
+                self.scopes[outer_scope_idx].inline_continue_label = Some(iter_lid);
+                self.scopes.push(Scope::new());
+                if let (Some(cap), Some(val)) = (capture, cap_val)
+                    && cap.name != "_"
+                {
+                    self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
+                }
+                let mut iter_stmts = Vec::new();
+                let bh = self.check_expr(body_expr, None);
+                if bh.ty != TypeId::VOID || !matches!(bh.kind, HirExprKind::Void) {
+                    iter_stmts.push(HirStmt::Expr(bh));
+                }
+                let sidx = self.scopes.len() - 1;
+                self.emit_defers_from(sidx, &mut iter_stmts);
+                self.scopes.pop();
+                if !iter_stmts.is_empty() {
+                    stmts.push(HirStmt::Expr(HirExpr {
+                        kind: HirExprKind::Block(HirBlock {
+                            label: Some(iter_lid),
+                            stmts: iter_stmts,
+                            result: None,
+                            ty: TypeId::VOID,
+                            span,
+                        }),
+                        ty: TypeId::VOID,
+                        span,
+                    }));
+                }
+                if let Some(ce) = cont_expr {
+                    let ch = self.check_expr(ce, None);
+                    if !matches!(ch.kind, HirExprKind::Void) {
+                        stmts.push(HirStmt::Expr(ch));
+                    }
+                }
+            }
+            let popped = self.scopes.pop().unwrap();
+            let else_hir = else_expr.map(|ee| self.check_expr(ee, target_ty));
+            let bty = match (popped.break_ty, else_hir.as_ref()) {
+                (Some(bt), Some(eh)) => self.sema.peer_type(bt, eh.ty),
+                (Some(bt), None) => bt,
+                (None, Some(eh)) => eh.ty,
+                (None, None) => TypeId::VOID,
+            };
+            let else_coerced = else_hir.map(|eh| {
+                Box::new(if eh.ty != TypeId::NORETURN {
+                    self.coerce_hir(eh, bty)
+                } else {
+                    eh
+                })
+            });
+            return HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: Some(lid),
+                    stmts,
+                    result: else_coerced,
+                    ty: bty,
+                    span,
+                }),
+                ty: bty,
+                span,
+            };
+        }
+        let lid = self.sema.fresh_label();
+        let mut sc = Scope::new();
+        sc.is_loop = true;
+        sc.loop_id = Some(lid);
+        sc.break_ty = target_ty;
+        if let Some(name) = label {
+            sc.label = Some((String::from(name), lid));
+        }
+        self.scopes.push(sc);
+
+        let cond_raw = self.check_expr(cond_expr, None);
+        let mut err_else_local: Option<LocalId> = None;
+        let (cond_bool, body_wrapped) = match self.sema.types.get(cond_raw.ty).clone() {
+            TypeKind::Optional(inner_ty) => {
+                // `while (opt) |val| : (cont) body` or `while (opt) |*ptr| : (cont) body`
+                let cap_is_ptr = capture.is_some_and(|c| c.is_ptr);
+                let (assign_and_test, opt_ref_expr) = if cap_is_ptr {
+                    let pty = self.sema.types.intern_one_ptr(cond_raw.ty, false);
+                    let ploc = self.alloc_local(String::from("__woptp"), pty, false, None, span);
+                    let deref = HirExpr {
+                        kind: HirExprKind::Deref(Box::new(HirExpr {
+                            kind: HirExprKind::Local(ploc),
+                            ty: pty,
+                            span,
+                        })),
+                        ty: cond_raw.ty,
+                        span,
+                    };
+                    let test = HirExpr {
+                        kind: HirExprKind::Block(HirBlock {
+                            label: None,
+                            stmts: vec![HirStmt::InitLocal {
+                                local: ploc,
+                                value: Some(HirExpr {
+                                    kind: HirExprKind::AddrOf(Box::new(cond_raw)),
+                                    ty: pty,
+                                    span,
+                                }),
+                                span,
+                            }],
+                            result: Some(Box::new(HirExpr {
+                                kind: HirExprKind::OptionalIsSome(Box::new(deref.clone())),
+                                ty: TypeId::BOOL,
+                                span,
+                            })),
+                            ty: TypeId::BOOL,
+                            span,
+                        }),
+                        ty: TypeId::BOOL,
+                        span,
+                    };
+                    (test, deref)
+                } else {
+                    let tmp =
+                        self.alloc_local(String::from("__wopt"), cond_raw.ty, false, None, span);
+                    let lref = HirExpr {
+                        kind: HirExprKind::Local(tmp),
+                        ty: cond_raw.ty,
+                        span,
+                    };
+                    let test = HirExpr {
+                        kind: HirExprKind::Block(HirBlock {
+                            label: None,
+                            stmts: vec![HirStmt::InitLocal {
+                                local: tmp,
+                                value: Some(cond_raw),
+                                span,
+                            }],
+                            result: Some(Box::new(HirExpr {
+                                kind: HirExprKind::OptionalIsSome(Box::new(lref.clone())),
+                                ty: TypeId::BOOL,
+                                span,
+                            })),
+                            ty: TypeId::BOOL,
+                            span,
+                        }),
+                        ty: TypeId::BOOL,
+                        span,
+                    };
+                    (test, lref)
+                };
+                self.scopes.push(Scope::new());
+                let mut bstmts = Vec::new();
+                if let Some(cap) = capture
+                    && cap.name != "_"
+                {
+                    let unwrap = HirExpr {
+                        kind: HirExprKind::OptionalUnwrap(Box::new(opt_ref_expr)),
+                        ty: inner_ty,
+                        span,
+                    };
+                    let (cap_ty, cap_init) = if cap.is_ptr {
+                        let pty = self.sema.types.intern_one_ptr(inner_ty, false);
+                        (
+                            pty,
+                            HirExpr {
+                                kind: HirExprKind::AddrOf(Box::new(unwrap)),
+                                ty: pty,
+                                span,
+                            },
+                        )
+                    } else {
+                        (inner_ty, unwrap)
+                    };
+                    let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
+                    self.bind_local(
+                        cap.name.clone(),
+                        LocalEntry::Runtime {
+                            id: cloc,
+                            ty: cap_ty,
+                            comptime_val: None,
+                        },
+                    );
+                    bstmts.push(HirStmt::InitLocal {
+                        local: cloc,
+                        value: Some(cap_init),
+                        span: cap.span,
+                    });
+                }
+                let body = self.check_expr(body_expr, None);
+                self.scopes.pop();
+                bstmts.push(HirStmt::Expr(body));
+                (
+                    assign_and_test,
+                    HirExpr {
+                        kind: HirExprKind::Block(HirBlock {
+                            label: None,
+                            stmts: bstmts,
+                            result: None,
+                            ty: TypeId::VOID,
+                            span,
+                        }),
+                        ty: TypeId::VOID,
+                        span,
+                    },
+                )
+            }
+            TypeKind::ErrorUnion { payload, .. } => {
+                // `while (eu) |val| : (cont) body else |err| else_body`
+                let tmp = self.alloc_local(String::from("__weu"), cond_raw.ty, false, None, span);
+                let eloc =
+                    self.alloc_local(String::from("__werr"), TypeId::ANYERROR, false, None, span);
+                err_else_local = Some(eloc);
+                let lref = HirExpr {
+                    kind: HirExprKind::Local(tmp),
+                    ty: cond_raw.ty,
+                    span,
+                };
+                let assign_and_test = HirExpr {
+                    kind: HirExprKind::Block(HirBlock {
+                        label: None,
+                        stmts: vec![
+                            HirStmt::InitLocal {
+                                local: tmp,
+                                value: Some(cond_raw),
+                                span,
+                            },
+                            HirStmt::InitLocal {
+                                local: eloc,
+                                value: Some(HirExpr {
+                                    kind: HirExprKind::ErrorUnionCode(Box::new(lref.clone())),
+                                    ty: TypeId::ANYERROR,
+                                    span,
+                                }),
+                                span,
+                            },
+                        ],
+                        result: Some(Box::new(HirExpr {
+                            kind: HirExprKind::Binary {
+                                op: HirBinOp::Eq,
+                                lhs: Box::new(HirExpr {
+                                    kind: HirExprKind::Cast {
+                                        kind: HirCastKind::IntToInt,
+                                        operand: Box::new(HirExpr {
+                                            kind: HirExprKind::Local(eloc),
+                                            ty: TypeId::ANYERROR,
+                                            span,
+                                        }),
+                                    },
+                                    ty: TypeId::U16,
+                                    span,
+                                }),
+                                rhs: Box::new(HirExpr {
+                                    kind: HirExprKind::Int(0),
+                                    ty: TypeId::U16,
+                                    span,
+                                }),
+                            },
+                            ty: TypeId::BOOL,
+                            span,
+                        })),
+                        ty: TypeId::BOOL,
+                        span,
+                    }),
+                    ty: TypeId::BOOL,
+                    span,
+                };
+                self.scopes.push(Scope::new());
+                let mut bstmts = Vec::new();
+                if let Some(cap) = capture
+                    && cap.name != "_"
+                {
+                    let unwrap = HirExpr {
+                        kind: HirExprKind::ErrorUnionPayload(Box::new(lref)),
+                        ty: payload,
+                        span,
+                    };
+                    let (cap_ty, cap_init) = if cap.is_ptr {
+                        let pty = self.sema.types.intern_one_ptr(payload, false);
+                        (
+                            pty,
+                            HirExpr {
+                                kind: HirExprKind::AddrOf(Box::new(unwrap)),
+                                ty: pty,
+                                span,
+                            },
+                        )
+                    } else {
+                        (payload, unwrap)
+                    };
+                    let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
+                    self.bind_local(
+                        cap.name.clone(),
+                        LocalEntry::Runtime {
+                            id: cloc,
+                            ty: cap_ty,
+                            comptime_val: None,
+                        },
+                    );
+                    bstmts.push(HirStmt::InitLocal {
+                        local: cloc,
+                        value: Some(cap_init),
+                        span: cap.span,
+                    });
+                }
+                let body = self.check_expr(body_expr, None);
+                self.scopes.pop();
+                bstmts.push(HirStmt::Expr(body));
+                (
+                    assign_and_test,
+                    HirExpr {
+                        kind: HirExprKind::Block(HirBlock {
+                            label: None,
+                            stmts: bstmts,
+                            result: None,
+                            ty: TypeId::VOID,
+                            span,
+                        }),
+                        ty: TypeId::VOID,
+                        span,
+                    },
+                )
+            }
+            _ => {
+                let body = self.check_expr(body_expr, None);
+                (cond_raw, body)
+            }
+        };
+
+        let cont = cont_expr.map(|ce| Box::new(self.check_expr(ce, None)));
+        let popped = self.scopes.pop().unwrap();
+        let else_hir = else_expr.map(|ee| {
+            if let (Some(ec), Some(eloc)) = (else_capture, err_else_local)
+                && ec.name != "_"
+            {
+                self.scopes.push(Scope::new());
+                self.bind_local(
+                    ec.name.clone(),
+                    LocalEntry::Runtime {
+                        id: eloc,
+                        ty: TypeId::ANYERROR,
+                        comptime_val: None,
+                    },
+                );
+                let eb = self.check_expr(ee, target_ty);
+                self.scopes.pop();
+                Box::new(eb)
+            } else {
+                Box::new(self.check_expr(ee, target_ty))
+            }
+        });
+        let res_ty = if let Some(ref e) = else_hir {
+            popped.break_ty.unwrap_or(e.ty)
+        } else {
+            popped.break_ty.unwrap_or(TypeId::VOID)
+        };
+
+        HirExpr {
+            kind: HirExprKind::While {
+                label: lid,
+                cond: Box::new(cond_bool),
+                cont,
+                body: Box::new(body_wrapped),
+                else_expr: else_hir,
+            },
+            ty: res_ty,
+            span,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_for(
+        &mut self,
+        label: Option<&str>,
+        is_inline: bool,
+        inputs: &[ForInput],
+        captures: &[Capture],
+        body_expr: ExprId,
+        else_expr: Option<ExprId>,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        // Handle `inline for` by unrolling at compile time
+        if is_inline {
+            return self.unroll_inline_for(
+                label, inputs, captures, body_expr, else_expr, target_ty, span,
+            );
+        }
+
+        // Desugar runtime `for (in0, in1, ...) |c0, c1, ...| body` into a `While` loop over `__i: usize`
+        let mut init_stmts = Vec::new();
+        enum ForSrc {
+            Range {
+                start_loc: LocalId,
+            },
+            Slice {
+                slice_loc: LocalId,
+                slice_ty: TypeId,
+                elem_ty: TypeId,
+            },
+            Array {
+                arr_loc: LocalId,
+                arr_ty: TypeId,
+                elem_ty: TypeId,
+            },
+        }
+        let mut sources = Vec::with_capacity(inputs.len());
+        let mut len_expr: Option<HirExpr> = None;
+
+        for (i, inp) in inputs.iter().enumerate() {
+            match inp {
+                ForInput::Range { start, end } => {
+                    let s = self.check_expr(*start, Some(TypeId::USIZE));
+                    let s = self.coerce_hir(s, TypeId::USIZE);
+                    let sloc =
+                        self.alloc_local(format!("__fstart{i}"), TypeId::USIZE, false, None, span);
+                    init_stmts.push(HirStmt::InitLocal {
+                        local: sloc,
+                        value: Some(s),
+                        span,
+                    });
+                    if let Some(ee) = end {
+                        let e = self.check_expr(*ee, Some(TypeId::USIZE));
+                        let e = self.coerce_hir(e, TypeId::USIZE);
+                        let el = self.alloc_local(
+                            format!("__fend{i}"),
+                            TypeId::USIZE,
+                            false,
+                            None,
+                            span,
+                        );
+                        init_stmts.push(HirStmt::InitLocal {
+                            local: el,
+                            value: Some(e),
+                            span,
+                        });
+                        if len_expr.is_none() {
+                            len_expr = Some(HirExpr {
+                                kind: HirExprKind::Binary {
+                                    op: HirBinOp::Sub,
+                                    lhs: Box::new(HirExpr {
+                                        kind: HirExprKind::Local(el),
+                                        ty: TypeId::USIZE,
+                                        span,
+                                    }),
+                                    rhs: Box::new(HirExpr {
+                                        kind: HirExprKind::Local(sloc),
+                                        ty: TypeId::USIZE,
+                                        span,
+                                    }),
+                                },
+                                ty: TypeId::USIZE,
+                                span,
+                            });
+                        }
+                    }
+                    sources.push(ForSrc::Range { start_loc: sloc });
+                }
+                ForInput::Expr(e) => {
+                    let v = self.check_expr(*e, None);
+                    let vty = v.ty;
+                    match self.sema.types.get(vty).clone() {
+                        TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
+                            let sloc =
+                                self.alloc_local(format!("__fsl{i}"), vty, false, None, span);
+                            init_stmts.push(HirStmt::InitLocal {
+                                local: sloc,
+                                value: Some(v),
+                                span,
+                            });
+                            if len_expr.is_none() {
+                                len_expr = Some(HirExpr {
+                                    kind: HirExprKind::SliceLen(Box::new(HirExpr {
+                                        kind: HirExprKind::Local(sloc),
+                                        ty: vty,
+                                        span,
+                                    })),
+                                    ty: TypeId::USIZE,
+                                    span,
+                                });
+                            }
+                            sources.push(ForSrc::Slice {
+                                slice_loc: sloc,
+                                slice_ty: vty,
+                                elem_ty: p.child,
+                            });
+                        }
+                        TypeKind::Pointer(p) if p.size == PtrSize::One => {
+                            if let TypeKind::Array(a) = self.sema.types.get(p.child).clone() {
+                                let aloc =
+                                    self.alloc_local(format!("__farr{i}"), vty, false, None, span);
+                                init_stmts.push(HirStmt::InitLocal {
+                                    local: aloc,
+                                    value: Some(v),
+                                    span,
+                                });
+                                if len_expr.is_none() {
+                                    len_expr = Some(HirExpr {
+                                        kind: HirExprKind::Int(i128::from(a.len)),
+                                        ty: TypeId::USIZE,
+                                        span,
+                                    });
+                                }
+                                sources.push(ForSrc::Array {
+                                    arr_loc: aloc,
+                                    arr_ty: vty,
+                                    elem_ty: a.child,
+                                });
+                            }
+                        }
+                        TypeKind::Array(a) => {
+                            let cap_wants_ptr = captures.get(i).is_some_and(|c| c.is_ptr);
+                            if cap_wants_ptr {
+                                let pty = self.sema.types.intern_one_ptr(vty, false);
+                                let aloc =
+                                    self.alloc_local(format!("__farrp{i}"), pty, false, None, span);
+                                init_stmts.push(HirStmt::InitLocal {
+                                    local: aloc,
+                                    value: Some(HirExpr {
+                                        kind: HirExprKind::AddrOf(Box::new(v)),
+                                        ty: pty,
+                                        span,
+                                    }),
+                                    span,
+                                });
+                                if len_expr.is_none() {
+                                    len_expr = Some(HirExpr {
+                                        kind: HirExprKind::Int(i128::from(a.len)),
+                                        ty: TypeId::USIZE,
+                                        span,
+                                    });
+                                }
+                                sources.push(ForSrc::Array {
+                                    arr_loc: aloc,
+                                    arr_ty: pty,
+                                    elem_ty: a.child,
+                                });
+                            } else {
+                                let aloc =
+                                    self.alloc_local(format!("__farr{i}"), vty, false, None, span);
+                                init_stmts.push(HirStmt::InitLocal {
+                                    local: aloc,
+                                    value: Some(v),
+                                    span,
+                                });
+                                if len_expr.is_none() {
+                                    len_expr = Some(HirExpr {
+                                        kind: HirExprKind::Int(i128::from(a.len)),
+                                        ty: TypeId::USIZE,
+                                        span,
+                                    });
+                                }
+                                sources.push(ForSrc::Array {
+                                    arr_loc: aloc,
+                                    arr_ty: vty,
+                                    elem_ty: a.child,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let idx_loc = self.alloc_local(String::from("__fi"), TypeId::USIZE, false, None, span);
+        init_stmts.push(HirStmt::InitLocal {
+            local: idx_loc,
+            value: Some(HirExpr {
+                kind: HirExprKind::Int(0),
+                ty: TypeId::USIZE,
+                span,
+            }),
+            span,
+        });
+        let len_loc = self.alloc_local(String::from("__flen"), TypeId::USIZE, false, None, span);
+        init_stmts.push(HirStmt::InitLocal {
+            local: len_loc,
+            value: Some(len_expr.unwrap_or(HirExpr {
+                kind: HirExprKind::Int(0),
+                ty: TypeId::USIZE,
+                span,
+            })),
+            span,
+        });
+
+        let lid = self.sema.fresh_label();
+        let mut sc = Scope::new();
+        sc.is_loop = true;
+        sc.loop_id = Some(lid);
+        sc.break_ty = target_ty;
+        if let Some(name) = label {
+            sc.label = Some((String::from(name), lid));
+        }
+        self.scopes.push(sc);
+
+        let mut body_stmts = Vec::new();
+        for (src, cap) in sources.iter().zip(captures.iter()) {
+            if cap.name == "_" {
+                continue;
+            }
+            let idx_ref = HirExpr {
+                kind: HirExprKind::Local(idx_loc),
+                ty: TypeId::USIZE,
+                span,
+            };
+            let (cty, cval) = match src {
+                ForSrc::Range { start_loc, .. } => (
+                    TypeId::USIZE,
+                    HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: HirBinOp::Add,
+                            lhs: Box::new(HirExpr {
+                                kind: HirExprKind::Local(*start_loc),
+                                ty: TypeId::USIZE,
+                                span,
+                            }),
+                            rhs: Box::new(idx_ref),
+                        },
+                        ty: TypeId::USIZE,
+                        span,
+                    },
+                ),
+                ForSrc::Slice {
+                    slice_loc,
+                    slice_ty,
+                    elem_ty,
+                } => {
+                    let elem = HirExpr {
+                        kind: HirExprKind::Index {
+                            base: Box::new(HirExpr {
+                                kind: HirExprKind::Local(*slice_loc),
+                                ty: *slice_ty,
+                                span,
+                            }),
+                            index: Box::new(idx_ref),
+                        },
+                        ty: *elem_ty,
+                        span,
+                    };
+                    if cap.is_ptr {
+                        let pty = self.sema.types.intern_one_ptr(*elem_ty, false);
+                        (
+                            pty,
+                            HirExpr {
+                                kind: HirExprKind::AddrOf(Box::new(elem)),
+                                ty: pty,
+                                span,
+                            },
+                        )
+                    } else {
+                        (*elem_ty, elem)
+                    }
+                }
+                ForSrc::Array {
+                    arr_loc,
+                    arr_ty,
+                    elem_ty,
+                    ..
+                } => {
+                    let elem = HirExpr {
+                        kind: HirExprKind::Index {
+                            base: Box::new(HirExpr {
+                                kind: HirExprKind::Local(*arr_loc),
+                                ty: *arr_ty,
+                                span,
+                            }),
+                            index: Box::new(idx_ref),
+                        },
+                        ty: *elem_ty,
+                        span,
+                    };
+                    if cap.is_ptr {
+                        let pty = self.sema.types.intern_one_ptr(*elem_ty, false);
+                        (
+                            pty,
+                            HirExpr {
+                                kind: HirExprKind::AddrOf(Box::new(elem)),
+                                ty: pty,
+                                span,
+                            },
+                        )
+                    } else {
+                        (*elem_ty, elem)
+                    }
+                }
+            };
+            let cloc = self.alloc_local(cap.name.clone(), cty, false, None, cap.span);
+            self.bind_local(
+                cap.name.clone(),
+                LocalEntry::Runtime {
+                    id: cloc,
+                    ty: cty,
+                    comptime_val: None,
+                },
+            );
+            body_stmts.push(HirStmt::InitLocal {
+                local: cloc,
+                value: Some(cval),
+                span: cap.span,
+            });
+        }
+
+        let body = self.check_expr(body_expr, None);
+        body_stmts.push(HirStmt::Expr(body));
+        let popped = self.scopes.pop().unwrap();
+
+        let cond = HirExpr {
+            kind: HirExprKind::Binary {
+                op: HirBinOp::Lt,
+                lhs: Box::new(HirExpr {
+                    kind: HirExprKind::Local(idx_loc),
+                    ty: TypeId::USIZE,
+                    span,
+                }),
+                rhs: Box::new(HirExpr {
+                    kind: HirExprKind::Local(len_loc),
+                    ty: TypeId::USIZE,
+                    span,
+                }),
+            },
+            ty: TypeId::BOOL,
+            span,
+        };
+        let cont = HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![HirStmt::Assign {
+                    lhs: HirExpr {
+                        kind: HirExprKind::Local(idx_loc),
+                        ty: TypeId::USIZE,
+                        span,
+                    },
+                    rhs: HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: HirBinOp::Add,
+                            lhs: Box::new(HirExpr {
+                                kind: HirExprKind::Local(idx_loc),
+                                ty: TypeId::USIZE,
+                                span,
+                            }),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::Int(1),
+                                ty: TypeId::USIZE,
+                                span,
+                            }),
+                        },
+                        ty: TypeId::USIZE,
+                        span,
+                    },
+                    span,
+                }],
+                result: None,
+                ty: TypeId::VOID,
+                span,
+            }),
+            ty: TypeId::VOID,
+            span,
+        };
+        let else_hir = else_expr.map(|ee| Box::new(self.check_expr(ee, target_ty)));
+        let res_ty = popped.break_ty.unwrap_or(TypeId::VOID);
+
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: init_stmts,
+                result: Some(Box::new(HirExpr {
+                    kind: HirExprKind::While {
+                        label: lid,
+                        cond: Box::new(cond),
+                        cont: Some(Box::new(cont)),
+                        body: Box::new(HirExpr {
+                            kind: HirExprKind::Block(HirBlock {
+                                label: None,
+                                stmts: body_stmts,
+                                result: None,
+                                ty: TypeId::VOID,
+                                span,
+                            }),
+                            ty: TypeId::VOID,
+                            span,
+                        }),
+                        else_expr: else_hir,
+                    },
+                    ty: res_ty,
+                    span,
+                })),
+                ty: res_ty,
+                span,
+            }),
+            ty: res_ty,
+            span,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_inline_for(
+        &mut self,
+        label: Option<&str>,
+        inputs: &[ForInput],
+        captures: &[Capture],
+        body_expr: ExprId,
+        else_expr: Option<ExprId>,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        let env = self.current_comptime_env();
+        enum InlineSrc {
+            Range(usize),
+            List {
+                elems: Vec<(ComptimeVal, TypeId)>,
+                base_global: Option<GlobalId>,
+            },
+            RuntimeSeq {
+                loc: LocalId,
+                ty: TypeId,
+            },
+        }
+        let mut init_stmts = Vec::new();
+        let mut srcs = Vec::new();
+        let mut count: Option<usize> = None;
+        for (idx, inp) in inputs.iter().enumerate() {
+            match inp {
+                ForInput::Range { start, end } => {
+                    let s = self
+                        .sema
+                        .eval_comptime_usize(self.file, self.cid, &env, *start)
+                        .unwrap_or(0) as usize;
+                    let e = end.and_then(|ee| {
+                        self.sema
+                            .eval_comptime_usize(self.file, self.cid, &env, ee)
+                            .map(|x| x as usize)
+                    });
+                    if let Some(ev) = e {
+                        let n = ev.saturating_sub(s);
+                        count = Some(count.map_or(n, |c| c.min(n)));
+                    }
+                    srcs.push(InlineSrc::Range(s));
+                }
+                ForInput::Expr(e) => {
+                    if let Some(cv) = self
+                        .sema
+                        .eval_comptime_expr(self.file, self.cid, &env, *e, None)
+                        && !matches!(cv.val, ComptimeVal::RuntimeValue)
+                        && let Some(list) = self.sema.extract_val_list(&cv.val)
+                    {
+                        if let Some(tcid) = self.sema.types.container_id_of(cv.ty) {
+                            self.sema.ensure_container_fields(tcid);
+                        }
+                        let (typed_list, uniform_elem) = match self.sema.types.get(cv.ty).clone() {
+                            TypeKind::Struct(s) if s.is_tuple => (
+                                list.into_iter()
+                                    .enumerate()
+                                    .map(|(i, v)| {
+                                        let ft =
+                                            s.fields.get(i).map(|f| f.ty).unwrap_or(TypeId::U8);
+                                        (v, ft)
+                                    })
+                                    .collect::<Vec<_>>(),
+                                None,
+                            ),
+                            other => {
+                                let (elem_ty, sent) = match other {
+                                    TypeKind::Array(a) => (a.child, a.sentinel),
+                                    TypeKind::Vector(v) => (v.child, None),
+                                    TypeKind::Pointer(p) => match self.sema.types.get(p.child) {
+                                        TypeKind::Array(a) if p.size == PtrSize::One => {
+                                            (a.child, a.sentinel)
+                                        }
+                                        _ => (p.child, p.sentinel),
+                                    },
+                                    _ => (TypeId::U8, None),
+                                };
+                                (
+                                    list.into_iter().map(|v| (v, elem_ty)).collect::<Vec<_>>(),
+                                    Some((elem_ty, sent)),
+                                )
+                            }
+                        };
+                        let base_global = if captures.get(idx).is_some_and(|c| c.is_ptr)
+                            && !typed_list.is_empty()
+                        {
+                            uniform_elem.and_then(|(ety, sent)| {
+                                if self.sema.types.is_zero_sized(ety)
+                                    || self.sema.types.is_comptime_only(ety)
+                                {
+                                    None
+                                } else {
+                                    Some(self.sema.intern_const_seq_global(
+                                        ety,
+                                        sent,
+                                        &cv.val,
+                                        typed_list.len(),
+                                        self.file,
+                                        span,
+                                    ))
+                                }
+                            })
+                        } else {
+                            None
+                        };
+                        count = Some(count.map_or(typed_list.len(), |c| c.min(typed_list.len())));
+                        srcs.push(InlineSrc::List {
+                            elems: typed_list,
+                            base_global,
+                        });
+                        continue;
+                    }
+                    // Runtime fixed-length array, vector, pointer-to-array, or tuple:
+                    // unroll using its comptime-known length and bind runtime elements.
+                    let hir = self.check_expr(*e, None);
+                    let hty = hir.ty;
+                    if let Some(tcid) = self.sema.types.container_id_of(hty) {
+                        self.sema.ensure_container_fields(tcid);
+                    }
+                    let seq_len = match self.sema.types.get(hty).clone() {
+                        TypeKind::Array(a) => Some(a.len as usize),
+                        TypeKind::Vector(v) => Some(v.len as usize),
+                        TypeKind::Pointer(p) if p.size == PtrSize::One => {
+                            if let Some(pcid) = self.sema.types.container_id_of(p.child) {
+                                self.sema.ensure_container_fields(pcid);
+                            }
+                            match self.sema.types.get(p.child) {
+                                TypeKind::Array(a) => Some(a.len as usize),
+                                TypeKind::Vector(v) => Some(v.len as usize),
+                                TypeKind::Struct(s) if s.is_tuple => Some(s.fields.len()),
+                                _ => None,
+                            }
+                        }
+                        TypeKind::Struct(s) if s.is_tuple => Some(s.fields.len()),
+                        _ => None,
+                    };
+                    if let Some(n) = seq_len {
+                        let loc = self.alloc_local(format!("__ifseq{idx}"), hty, false, None, span);
+                        init_stmts.push(HirStmt::InitLocal {
+                            local: loc,
+                            value: Some(hir),
+                            span,
+                        });
+                        count = Some(count.map_or(n, |c| c.min(n)));
+                        srcs.push(InlineSrc::RuntimeSeq { loc, ty: hty });
+                    }
+                }
+            }
+        }
+        let n = count.unwrap_or(0);
+        let lid = self.sema.fresh_label();
+        let mut sc = Scope::new();
+        sc.is_loop = true;
+        sc.loop_id = Some(lid);
+        sc.break_ty = target_ty;
+        if let Some(name) = label {
+            sc.label = Some((String::from(name), lid));
+        }
+        let outer_scope_idx = self.scopes.len();
+        self.scopes.push(sc);
+
+        let mut stmts = init_stmts;
+        for i in 0..n {
+            let iter_lid = self.sema.fresh_label();
+            self.scopes[outer_scope_idx].inline_continue_label = Some(iter_lid);
+            self.scopes.push(Scope::new());
+            let mut iter_stmts = Vec::new();
+            for (src, cap) in srcs.iter().zip(captures.iter()) {
+                if cap.name == "_" {
+                    continue;
+                }
+                match src {
+                    InlineSrc::Range(s) => {
+                        let val =
+                            TypedComptime::new(TypeId::USIZE, ComptimeVal::Int((s + i) as i128));
+                        self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
+                    }
+                    InlineSrc::List { elems, base_global } => {
+                        let (ev, ety) = elems
+                            .get(i)
+                            .cloned()
+                            .unwrap_or((ComptimeVal::Undef, TypeId::VOID));
+                        if cap.is_ptr {
+                            let pty = self.sema.types.intern_one_ptr(ety, true);
+                            let ct_ptr = TypedComptime::new(
+                                pty,
+                                ComptimeVal::Ptr(ComptimePtr::Const {
+                                    val: Box::new(ev),
+                                    ty: ety,
+                                }),
+                            );
+                            if let Some(gid) = *base_global {
+                                let gty = self.sema.hir_globals[gid.0 as usize].ty;
+                                let gptr_ty = self.sema.types.intern_one_ptr(gty, true);
+                                let base_ptr = HirExpr {
+                                    kind: HirExprKind::Cast {
+                                        kind: HirCastKind::PtrToPtr,
+                                        operand: Box::new(HirExpr {
+                                            kind: HirExprKind::AddrOf(Box::new(HirExpr {
+                                                kind: HirExprKind::Global(gid),
+                                                ty: gty,
+                                                span,
+                                            })),
+                                            ty: gptr_ty,
+                                            span,
+                                        }),
+                                    },
+                                    ty: pty,
+                                    span,
+                                };
+                                let esz = self.sema.types.size_of(ety) as i64;
+                                let elem_ptr = if i == 0 || esz == 0 {
+                                    base_ptr
+                                } else {
+                                    HirExpr {
+                                        kind: HirExprKind::PtrByteOffset {
+                                            base: Box::new(base_ptr),
+                                            byte_offset: (i as i64) * esz,
+                                        },
+                                        ty: pty,
+                                        span,
+                                    }
+                                };
+                                let ploc =
+                                    self.alloc_local(cap.name.clone(), pty, false, None, cap.span);
+                                self.bind_local(
+                                    cap.name.clone(),
+                                    LocalEntry::Runtime {
+                                        id: ploc,
+                                        ty: pty,
+                                        comptime_val: Some(ct_ptr),
+                                    },
+                                );
+                                iter_stmts.push(HirStmt::InitLocal {
+                                    local: ploc,
+                                    value: Some(elem_ptr),
+                                    span: cap.span,
+                                });
+                            } else {
+                                self.bind_local(cap.name.clone(), LocalEntry::Comptime(ct_ptr));
+                            }
+                        } else {
+                            self.bind_local(
+                                cap.name.clone(),
+                                LocalEntry::Comptime(TypedComptime::new(ety, ev)),
+                            );
+                        }
+                    }
+                    InlineSrc::RuntimeSeq { loc, ty: seq_ty } => {
+                        let base_expr = HirExpr {
+                            kind: HirExprKind::Local(*loc),
+                            ty: *seq_ty,
+                            span,
+                        };
+                        let elem = match self.sema.types.get(*seq_ty).clone() {
+                            TypeKind::Struct(s) => {
+                                let fty = s.fields.get(i).map(|f| f.ty).unwrap_or(TypeId::VOID);
+                                HirExpr {
+                                    kind: HirExprKind::Field {
+                                        base: Box::new(base_expr),
+                                        field_idx: i,
+                                    },
+                                    ty: fty,
+                                    span,
+                                }
+                            }
+                            TypeKind::Array(a) => HirExpr {
+                                kind: HirExprKind::Index {
+                                    base: Box::new(base_expr),
+                                    index: Box::new(HirExpr {
+                                        kind: HirExprKind::Int(i as i128),
+                                        ty: TypeId::USIZE,
+                                        span,
+                                    }),
+                                },
+                                ty: a.child,
+                                span,
+                            },
+                            TypeKind::Vector(v) => HirExpr {
+                                kind: HirExprKind::Index {
+                                    base: Box::new(base_expr),
+                                    index: Box::new(HirExpr {
+                                        kind: HirExprKind::Int(i as i128),
+                                        ty: TypeId::USIZE,
+                                        span,
+                                    }),
+                                },
+                                ty: v.child,
+                                span,
+                            },
+                            TypeKind::Pointer(p) => match self.sema.types.get(p.child).clone() {
+                                TypeKind::Struct(s) if s.is_tuple => {
+                                    let fty = s.fields.get(i).map(|f| f.ty).unwrap_or(TypeId::VOID);
+                                    HirExpr {
+                                        kind: HirExprKind::Field {
+                                            base: Box::new(HirExpr {
+                                                kind: HirExprKind::Deref(Box::new(base_expr)),
+                                                ty: p.child,
+                                                span,
+                                            }),
+                                            field_idx: i,
+                                        },
+                                        ty: fty,
+                                        span,
+                                    }
+                                }
+                                other => {
+                                    let child = match other {
+                                        TypeKind::Array(a) => a.child,
+                                        TypeKind::Vector(v) => v.child,
+                                        _ => p.child,
+                                    };
+                                    HirExpr {
+                                        kind: HirExprKind::Index {
+                                            base: Box::new(base_expr),
+                                            index: Box::new(HirExpr {
+                                                kind: HirExprKind::Int(i as i128),
+                                                ty: TypeId::USIZE,
+                                                span,
+                                            }),
+                                        },
+                                        ty: child,
+                                        span,
+                                    }
+                                }
+                            },
+                            _ => base_expr,
+                        };
+                        let (cty, cinit) = if cap.is_ptr {
+                            let pty = self.sema.types.intern_one_ptr(elem.ty, false);
+                            (
+                                pty,
+                                HirExpr {
+                                    kind: HirExprKind::AddrOf(Box::new(elem)),
+                                    ty: pty,
+                                    span,
+                                },
+                            )
+                        } else {
+                            (elem.ty, elem)
+                        };
+                        let cloc = self.alloc_local(cap.name.clone(), cty, false, None, cap.span);
+                        self.bind_local(
+                            cap.name.clone(),
+                            LocalEntry::Runtime {
+                                id: cloc,
+                                ty: cty,
+                                comptime_val: None,
+                            },
+                        );
+                        iter_stmts.push(HirStmt::InitLocal {
+                            local: cloc,
+                            value: Some(cinit),
+                            span,
+                        });
+                    }
+                }
+            }
+            let h = self.check_expr(body_expr, None);
+            let mut defer_stmts = Vec::new();
+            self.emit_defers_from(self.scopes.len() - 1, &mut defer_stmts);
+            self.scopes.pop();
+            iter_stmts.push(HirStmt::Expr(h));
+            iter_stmts.extend(defer_stmts);
+            stmts.push(HirStmt::Expr(HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: Some(iter_lid),
+                    stmts: iter_stmts,
+                    result: None,
+                    ty: TypeId::VOID,
+                    span,
+                }),
+                ty: TypeId::VOID,
+                span,
+            }));
+        }
+        let popped = self.scopes.pop().unwrap();
+        let else_hir = else_expr.map(|ee| Box::new(self.check_expr(ee, target_ty)));
+        let res_ty = popped.break_ty.unwrap_or(TypeId::VOID);
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: Some(lid),
+                stmts,
+                result: else_hir,
+                ty: res_ty,
+                span,
+            }),
+            ty: res_ty,
+            span,
+        }
+    }
+
+    fn check_switch(
+        &mut self,
+        label: Option<&str>,
+        cond_expr: ExprId,
+        prongs: &[SwitchProng],
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        // Comptime switch folding: if cond is comptime-known, only analyze the matching prong
+        if let Some(cv) = self.try_eval_comptime(cond_expr, None) {
+            let env = self.current_comptime_env();
+            let case_target = match self.sema.types.get(cv.ty) {
+                TypeKind::Union(u) => u.tag_ty,
+                _ => Some(cv.ty),
+            };
+            let mut matched = None;
+            let mut else_p = None;
+            for p in prongs {
+                if p.is_else {
+                    else_p = Some(p);
+                    continue;
+                }
+                for case in &p.cases {
+                    match case {
+                        SwitchCase::Single(ce) => {
+                            if let Some(ccv) = self.sema.eval_comptime_expr(
+                                self.file,
+                                self.cid,
+                                &env,
+                                *ce,
+                                case_target,
+                            ) && self.sema.comptime_eq(&cv, &ccv)
+                            {
+                                matched = Some(p);
+                                break;
+                            }
+                        }
+                        SwitchCase::Range(lo, hi) => {
+                            if let (Some(a), Some(b), Some(v)) = (
+                                self.sema.eval_comptime_int(self.file, self.cid, &env, *lo),
+                                self.sema.eval_comptime_int(self.file, self.cid, &env, *hi),
+                                cv.val.as_int(),
+                            ) && v >= a
+                                && v <= b
+                            {
+                                matched = Some(p);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if matched.is_some() {
+                    break;
+                }
+            }
+            if let Some(p) = matched.or(else_p) {
+                self.scopes.push(Scope::new());
+                if let Some(ref cap) = p.capture
+                    && cap.name != "_"
+                {
+                    let cap_v = match (&cv.val, self.sema.types.get(cv.ty).clone()) {
+                        (
+                            ComptimeVal::Union {
+                                field_idx, payload, ..
+                            },
+                            TypeKind::Union(u),
+                        ) => {
+                            let fty = u
+                                .fields
+                                .get(*field_idx)
+                                .map(|f| f.ty)
+                                .unwrap_or(TypeId::VOID);
+                            TypedComptime::new(fty, (**payload).clone())
+                        }
+                        _ => cv.clone(),
+                    };
+                    self.bind_local(cap.name.clone(), LocalEntry::Comptime(cap_v));
+                }
+                let res = self.check_expr(p.body, target_ty);
+                self.scopes.pop();
+                return res;
+            }
+        }
+
+        let cond = self.check_expr(cond_expr, None);
+        let cond_ty = cond.ty;
+        let is_union = matches!(self.sema.types.get(cond_ty), TypeKind::Union(_));
+        let tag_ty = match self.sema.types.get(cond_ty).clone() {
+            TypeKind::Union(u) => u.tag_ty.unwrap_or(TypeId::U32),
+            _ => cond_ty,
+        };
+
+        let has_ptr_cap = prongs
+            .iter()
+            .any(|p| p.capture.as_ref().is_some_and(|c| c.is_ptr));
+        let (cond_init_stmt, cond_ref) = if has_ptr_cap {
+            let pty = self.sema.types.intern_one_ptr(cond_ty, false);
+            let ploc = self.alloc_local(String::from("__swp"), pty, false, None, span);
+            let init = HirStmt::InitLocal {
+                local: ploc,
+                value: Some(HirExpr {
+                    kind: HirExprKind::AddrOf(Box::new(cond)),
+                    ty: pty,
+                    span,
+                }),
+                span,
+            };
+            let deref = HirExpr {
+                kind: HirExprKind::Deref(Box::new(HirExpr {
+                    kind: HirExprKind::Local(ploc),
+                    ty: pty,
+                    span,
+                })),
+                ty: cond_ty,
+                span,
+            };
+            (init, deref)
+        } else {
+            let cond_loc = self.alloc_local(String::from("__sw"), cond_ty, false, None, span);
+            let init = HirStmt::InitLocal {
+                local: cond_loc,
+                value: Some(cond),
+                span,
+            };
+            let lref = HirExpr {
+                kind: HirExprKind::Local(cond_loc),
+                ty: cond_ty,
+                span,
+            };
+            (init, lref)
+        };
+        let sw_disc = if is_union {
+            HirExpr {
+                kind: HirExprKind::UnionTag(Box::new(cond_ref.clone())),
+                ty: tag_ty,
+                span,
+            }
+        } else {
+            cond_ref.clone()
+        };
+
+        let sw_label = label.map(|_| self.sema.fresh_label());
+        if let (Some(name), Some(id)) = (label, sw_label) {
+            let mut sc = Scope::new();
+            sc.label = Some((String::from(name), id));
+            sc.is_loop = true;
+            sc.break_ty = target_ty;
+            sc.continue_ty = Some(tag_ty);
+            self.scopes.push(sc);
+        }
+
+        let env = self.current_comptime_env();
+        let mut cases = Vec::new();
+        let mut else_hir = None;
+        let mut res_ty: Option<TypeId> = target_ty;
+
+        for p in prongs {
+            if p.is_else {
+                self.scopes.push(Scope::new());
+                if let Some(ref cap) = p.capture
+                    && cap.name != "_"
+                {
+                    let (cap_ty, cap_init) = if cap.is_ptr {
+                        let pty = self.sema.types.intern_one_ptr(cond_ty, false);
+                        (
+                            pty,
+                            HirExpr {
+                                kind: HirExprKind::AddrOf(Box::new(cond_ref.clone())),
+                                ty: pty,
+                                span: cap.span,
+                            },
+                        )
+                    } else {
+                        (cond_ty, cond_ref.clone())
+                    };
+                    let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
+                    self.bind_local(
+                        cap.name.clone(),
+                        LocalEntry::Runtime {
+                            id: cloc,
+                            ty: cap_ty,
+                            comptime_val: None,
+                        },
+                    );
+                    let b = self.check_expr(p.body, target_ty);
+                    self.scopes.pop();
+                    if res_ty.is_none() {
+                        res_ty = Some(b.ty);
+                    } else if let Some(rt) = res_ty {
+                        res_ty = Some(self.sema.peer_type(rt, b.ty));
+                    }
+                    else_hir = Some(HirExpr {
+                        kind: HirExprKind::Block(HirBlock {
+                            label: None,
+                            stmts: vec![HirStmt::InitLocal {
+                                local: cloc,
+                                value: Some(cap_init),
+                                span: cap.span,
+                            }],
+                            result: Some(Box::new(b.clone())),
+                            ty: b.ty,
+                            span: p.span,
+                        }),
+                        ty: b.ty,
+                        span: p.span,
+                    });
+                    continue;
+                }
+                let b = self.check_expr(p.body, target_ty);
+                self.scopes.pop();
+                if res_ty.is_none() {
+                    res_ty = Some(b.ty);
+                } else if let Some(rt) = res_ty {
+                    res_ty = Some(self.sema.peer_type(rt, b.ty));
+                }
+                else_hir = Some(b);
+                continue;
+            }
+
+            let mut ranges = Vec::new();
+            let mut matched_union_field: Option<(usize, TypeId)> = None;
+            for c in &p.cases {
+                match c {
+                    SwitchCase::Single(ce) => {
+                        if let Some(cv) = self.sema.eval_comptime_expr(
+                            self.file,
+                            self.cid,
+                            &env,
+                            *ce,
+                            Some(tag_ty),
+                        ) {
+                            let coerced = self.sema.coerce_comptime(self.file, p.span, cv, tag_ty);
+                            let iv = match coerced.val {
+                                ComptimeVal::Int(v) => v,
+                                ComptimeVal::Error(e) => i128::from(e),
+                                ComptimeVal::Bool(b) => i128::from(b),
+                                _ => 0,
+                            };
+                            ranges.push((iv, iv));
+                            if is_union
+                                && let TypeKind::Union(u) = self.sema.types.get(cond_ty)
+                                && let Some((idx, f)) =
+                                    u.fields.iter().enumerate().find(|(_, f)| f.tag_val == iv)
+                            {
+                                matched_union_field = Some((idx, f.ty));
+                            }
+                        }
+                    }
+                    SwitchCase::Range(lo_e, hi_e) => {
+                        let a = self
+                            .sema
+                            .eval_comptime_int(self.file, self.cid, &env, *lo_e)
+                            .unwrap_or(0);
+                        let b = self
+                            .sema
+                            .eval_comptime_int(self.file, self.cid, &env, *hi_e)
+                            .unwrap_or(a);
+                        ranges.push((a, b));
+                    }
+                }
+            }
+
+            self.scopes.push(Scope::new());
+            let mut pstmts = Vec::new();
+            if let Some(ref cap) = p.capture
+                && cap.name != "_"
+            {
+                let (cap_ty, cap_init) = if let Some((fidx, fty)) = matched_union_field {
+                    let payload = HirExpr {
+                        kind: HirExprKind::UnionPayload {
+                            base: Box::new(cond_ref.clone()),
+                            field_idx: fidx,
+                        },
+                        ty: fty,
+                        span: cap.span,
+                    };
+                    if cap.is_ptr {
+                        let pty = self.sema.types.intern_one_ptr(fty, false);
+                        (
+                            pty,
+                            HirExpr {
+                                kind: HirExprKind::AddrOf(Box::new(payload)),
+                                ty: pty,
+                                span: cap.span,
+                            },
+                        )
+                    } else {
+                        (fty, payload)
+                    }
+                } else if cap.is_ptr {
+                    let pty = self.sema.types.intern_one_ptr(cond_ty, false);
+                    (
+                        pty,
+                        HirExpr {
+                            kind: HirExprKind::AddrOf(Box::new(cond_ref.clone())),
+                            ty: pty,
+                            span: cap.span,
+                        },
+                    )
+                } else {
+                    (cond_ty, cond_ref.clone())
+                };
+                let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
+                self.bind_local(
+                    cap.name.clone(),
+                    LocalEntry::Runtime {
+                        id: cloc,
+                        ty: cap_ty,
+                        comptime_val: None,
+                    },
+                );
+                pstmts.push(HirStmt::InitLocal {
+                    local: cloc,
+                    value: Some(cap_init),
+                    span: cap.span,
+                });
+            }
+            let b = self.check_expr(p.body, target_ty);
+            self.scopes.pop();
+            if res_ty.is_none() {
+                res_ty = Some(b.ty);
+            } else if let Some(rt) = res_ty {
+                res_ty = Some(self.sema.peer_type(rt, b.ty));
+            }
+            let body = if pstmts.is_empty() {
+                b
+            } else {
+                let bty = b.ty;
+                HirExpr {
+                    kind: HirExprKind::Block(HirBlock {
+                        label: None,
+                        stmts: pstmts,
+                        result: Some(Box::new(b)),
+                        ty: bty,
+                        span: p.span,
+                    }),
+                    ty: bty,
+                    span: p.span,
+                }
+            };
+            cases.push(HirSwitchCase { ranges, body });
+        }
+
+        if label.is_some() {
+            self.scopes.pop();
+        }
+
+        let final_ty = self
+            .sema
+            .default_runtime_type(res_ty.unwrap_or(TypeId::VOID));
+        for c in &mut cases {
+            if c.body.ty != TypeId::NORETURN {
+                let old = core::mem::replace(&mut c.body, self.void_expr(span));
+                c.body = self.coerce_hir(old, final_ty);
+            }
+        }
+        let else_c = else_hir.map(|e| {
+            Box::new(if e.ty != TypeId::NORETURN {
+                self.coerce_hir(e, final_ty)
+            } else {
+                e
+            })
+        });
+
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![cond_init_stmt],
+                result: Some(Box::new(HirExpr {
+                    kind: HirExprKind::Switch {
+                        label: sw_label,
+                        cond: Box::new(sw_disc),
+                        cases,
+                        else_expr: else_c,
+                    },
+                    ty: final_ty,
+                    span,
+                })),
+                ty: final_ty,
+                span,
+            }),
+            ty: final_ty,
+            span,
+        }
+    }
+
+    fn check_return(&mut self, val_expr: Option<ExprId>, span: Span) -> HirExpr {
+        let mut stmts = Vec::new();
+        let has_defers = self
+            .scopes
+            .iter()
+            .any(|s| s.cleanups.iter().any(|c| matches!(c, DeferItem::Defer(_))));
+        let has_errdefers = self.scopes.iter().any(|s| {
+            s.cleanups
+                .iter()
+                .any(|c| matches!(c, DeferItem::ErrDefer { .. }))
+        });
+
+        let ret_val = match val_expr {
+            Some(ve) => {
+                let raw = self.check_expr(ve, Some(self.ret_ty));
+                let coerced = self.coerce_hir(raw, self.ret_ty);
+                if has_defers || has_errdefers {
+                    let rloc =
+                        self.alloc_local(String::from("__ret"), self.ret_ty, false, None, span);
+                    stmts.push(HirStmt::InitLocal {
+                        local: rloc,
+                        value: Some(coerced),
+                        span,
+                    });
+                    let eloc = if has_errdefers
+                        && matches!(
+                            self.sema.types.get(self.ret_ty),
+                            TypeKind::ErrorUnion { .. }
+                        ) {
+                        let el = self.alloc_local(
+                            String::from("__reterr"),
+                            TypeId::ANYERROR,
+                            false,
+                            None,
+                            span,
+                        );
+                        stmts.push(HirStmt::InitLocal {
+                            local: el,
+                            value: Some(HirExpr {
+                                kind: HirExprKind::ErrorUnionCode(Box::new(HirExpr {
+                                    kind: HirExprKind::Local(rloc),
+                                    ty: self.ret_ty,
+                                    span,
+                                })),
+                                ty: TypeId::ANYERROR,
+                                span,
+                            }),
+                            span,
+                        });
+                        Some(el)
+                    } else {
+                        None
+                    };
+                    self.emit_cleanups_lifo(0, eloc, true, span, &mut stmts);
+                    Some(Box::new(HirExpr {
+                        kind: HirExprKind::Local(rloc),
+                        ty: self.ret_ty,
+                        span,
+                    }))
+                } else {
+                    Some(Box::new(coerced))
+                }
+            }
+            None => {
+                if has_defers {
+                    self.emit_defers_from(0, &mut stmts);
+                }
+                if matches!(
+                    self.sema.types.get(self.ret_ty),
+                    TypeKind::ErrorUnion { .. }
+                ) {
+                    Some(Box::new(HirExpr {
+                        kind: HirExprKind::ErrorUnionOk(Box::new(self.void_expr(span))),
+                        ty: self.ret_ty,
+                        span,
+                    }))
+                } else {
+                    None
+                }
+            }
+        };
+
+        let ret_hir = HirExpr {
+            kind: HirExprKind::Return(ret_val),
+            ty: TypeId::NORETURN,
+            span,
+        };
+        if stmts.is_empty() {
+            ret_hir
+        } else {
+            stmts.push(HirStmt::Expr(ret_hir));
+            HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: None,
+                    stmts,
+                    result: None,
+                    ty: TypeId::NORETURN,
+                    span,
+                }),
+                ty: TypeId::NORETURN,
+                span,
+            }
+        }
+    }
+
+    fn find_target_scope(&self, label: Option<&str>, loop_only: bool) -> Option<(usize, u32)> {
+        for (i, s) in self.scopes.iter().enumerate().rev() {
+            if let Some(target_name) = label {
+                if let Some((ref name, id)) = s.label
+                    && name == target_name
+                {
+                    return Some((i, id));
+                }
+            } else if s.is_loop {
+                if let Some(id) = s.loop_id {
+                    return Some((i, id));
+                }
+                if let Some((_, id)) = s.label {
+                    return Some((i, id));
+                }
+            } else if !loop_only && let Some((_, id)) = s.label {
+                return Some((i, id));
+            }
+        }
+        None
+    }
+
+    fn check_break(&mut self, label: Option<&str>, value: Option<ExprId>, span: Span) -> HirExpr {
+        let Some((sidx, lid)) = self.find_target_scope(label, true) else {
+            self.sema.err(self.file, span, "break target not found");
+            return self.void_expr(span);
+        };
+        let target_ty = self.scopes[sidx].break_ty;
+        let val = value.map(|ve| {
+            let h = self.check_expr(ve, target_ty);
+            let bty = match self.scopes[sidx].break_ty {
+                Some(prev) => self.sema.peer_type(prev, h.ty),
+                None => self.sema.default_runtime_type(h.ty),
+            };
+            self.scopes[sidx].break_ty = Some(bty);
+            Box::new(self.coerce_hir(h, bty))
+        });
+        let mut stmts = Vec::new();
+        self.emit_defers_from(sidx, &mut stmts);
+        let brk = HirExpr {
+            kind: HirExprKind::Break {
+                label: lid,
+                value: val,
+            },
+            ty: TypeId::NORETURN,
+            span,
+        };
+        if stmts.is_empty() {
+            brk
+        } else {
+            stmts.push(HirStmt::Expr(brk));
+            HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: None,
+                    stmts,
+                    result: None,
+                    ty: TypeId::NORETURN,
+                    span,
+                }),
+                ty: TypeId::NORETURN,
+                span,
+            }
+        }
+    }
+
+    fn check_continue(
+        &mut self,
+        label: Option<&str>,
+        value: Option<ExprId>,
+        span: Span,
+    ) -> HirExpr {
+        let Some((sidx, lid)) = self.find_target_scope(label, true) else {
+            self.sema.err(self.file, span, "continue target not found");
+            return self.void_expr(span);
+        };
+        let cont_ty = self.scopes[sidx].continue_ty;
+        let val = value.map(|ve| {
+            let h = self.check_expr(ve, cont_ty);
+            Box::new(if let Some(ct) = cont_ty {
+                self.coerce_hir(h, ct)
+            } else {
+                h
+            })
+        });
+        let mut stmts = Vec::new();
+        self.emit_defers_from(sidx + 1, &mut stmts);
+        let cont = if let Some(iter_lid) = self.scopes[sidx].inline_continue_label {
+            HirExpr {
+                kind: HirExprKind::Break {
+                    label: iter_lid,
+                    value: None,
+                },
+                ty: TypeId::NORETURN,
+                span,
+            }
+        } else {
+            HirExpr {
+                kind: HirExprKind::Continue {
+                    label: lid,
+                    value: val,
+                },
+                ty: TypeId::NORETURN,
+                span,
+            }
+        };
+        if stmts.is_empty() {
+            cont
+        } else {
+            stmts.push(HirStmt::Expr(cont));
+            HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: None,
+                    stmts,
+                    result: None,
+                    ty: TypeId::NORETURN,
+                    span,
+                }),
+                ty: TypeId::NORETURN,
+                span,
+            }
+        }
+    }
+
+    fn unwrap_rls_target(&self, mut ty: Option<TypeId>) -> Option<TypeId> {
+        loop {
+            match ty.map(|t| self.sema.types.get(t)) {
+                Some(TypeKind::ErrorUnion { payload, .. }) => ty = Some(*payload),
+                Some(TypeKind::Optional(inner)) => ty = Some(*inner),
+                _ => return ty,
+            }
+        }
+    }
+
+    fn unwrap_error_union_target(&self, ty: Option<TypeId>) -> Option<TypeId> {
+        match ty.map(|t| self.sema.types.get(t)) {
+            Some(TypeKind::ErrorUnion { payload, .. }) => Some(*payload),
+            _ => ty,
+        }
+    }
+
+    fn check_builtin(
+        &mut self,
+        name: &str,
+        args: &[ExprId],
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        let env = self.current_comptime_env();
+        // Purely comptime builtins:
+        match name {
+            "import" | "This" | "typeInfo" | "typeName" | "sizeOf" | "bitSizeOf" | "alignOf"
+            | "offsetOf" | "bitOffsetOf" | "hasDecl" | "hasField" | "Vector" | "Struct"
+            | "Tuple" | "Type" | "embedFile" | "compileError" | "compileLog"
+            | "setEvalBranchQuota" | "setRuntimeSafety" | "setFloatMode" | "branchHint"
+            | "prefetch" | "src" => {
+                if let Some(cv) = self.sema.eval_comptime_builtin(
+                    EvalSite {
+                        file: self.file,
+                        cid: self.cid,
+                        span,
+                    },
+                    &env,
+                    name,
+                    args,
+                    target_ty,
+                ) {
+                    return self.comptime_to_hir(cv, target_ty, span);
+                }
+                self.void_expr(span)
+            }
+            "inComptime" => HirExpr {
+                kind: HirExprKind::Bool(false),
+                ty: TypeId::BOOL,
+                span,
+            },
+            "TypeOf" => {
+                let mut res = TypeId::NORETURN;
+                for &a in args {
+                    let h = self.check_expr(a, None);
+                    res = if res == TypeId::NORETURN {
+                        h.ty
+                    } else {
+                        self.sema.peer_type(res, h.ty)
+                    };
+                }
+                let _ = res;
+                HirExpr {
+                    kind: HirExprKind::Void,
+                    ty: TypeId::TYPE,
+                    span,
+                }
+            }
+            "as" => {
+                let dst = args
+                    .first()
+                    .and_then(|&a| self.sema.eval_type_expr(self.file, self.cid, &env, a))
+                    .unwrap_or(TypeId::VOID);
+                let val = args
+                    .get(1)
+                    .map(|&a| self.check_expr(a, Some(dst)))
+                    .unwrap_or_else(|| self.void_expr(span));
+                self.coerce_hir(val, dst)
+            }
+            "field" => {
+                let fname = args
+                    .get(1)
+                    .and_then(|&a| {
+                        self.sema
+                            .eval_comptime_expr(self.file, self.cid, &env, a, None)
+                    })
+                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_default();
+                if let Some(&base_e) = args.first() {
+                    return self.check_field(base_e, &fname, target_ty, span);
+                }
+                self.void_expr(span)
+            }
+            "unionInit" => {
+                let uty = args
+                    .first()
+                    .and_then(|&a| self.sema.eval_type_expr(self.file, self.cid, &env, a))
+                    .unwrap_or(TypeId::VOID);
+                let fname = args
+                    .get(1)
+                    .and_then(|&a| {
+                        self.sema
+                            .eval_comptime_expr(self.file, self.cid, &env, a, None)
+                    })
+                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_default();
+                if let TypeKind::Union(u) = self.sema.types.get(uty).clone()
+                    && let Some((idx, f)) =
+                        u.fields.iter().enumerate().find(|(_, f)| f.name == fname)
+                {
+                    let pv = if f.ty == TypeId::VOID {
+                        None
+                    } else {
+                        args.get(2).map(|&a| {
+                            let h = self.check_expr(a, Some(f.ty));
+                            Box::new(self.coerce_hir(h, f.ty))
+                        })
+                    };
+                    return HirExpr {
+                        kind: HirExprKind::UnionInit {
+                            field_idx: idx,
+                            payload: pv,
+                        },
+                        ty: uty,
+                        span,
+                    };
+                }
+                self.void_expr(span)
+            }
+            "intCast" => {
+                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::I64);
+                let v = self.check_expr(args[0], None);
+                if let HirExprKind::Int(iv) = v.kind {
+                    let wrapped = if let Some((signed, bits)) = self.sema.types.int_info(dst) {
+                        wrap_int(iv, signed, bits)
+                    } else {
+                        iv
+                    };
+                    return HirExpr {
+                        kind: HirExprKind::Int(wrapped),
+                        ty: dst,
+                        span,
+                    };
+                }
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::IntToInt,
+                        operand: Box::new(v),
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            "truncate" => {
+                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::U8);
+                let v = self.check_expr(args[0], None);
+                if let HirExprKind::Int(iv) = v.kind {
+                    let wrapped = if let Some((signed, bits)) = self.sema.types.int_info(dst) {
+                        wrap_int(iv, signed, bits)
+                    } else {
+                        iv
+                    };
+                    return HirExpr {
+                        kind: HirExprKind::Int(wrapped),
+                        ty: dst,
+                        span,
+                    };
+                }
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::Truncate,
+                        operand: Box::new(v),
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            "floatCast" => {
+                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::F64);
+                let v = self.check_expr(args[0], None);
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::FloatToFloat,
+                        operand: Box::new(v),
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            "floatFromInt" | "intToFloat" => {
+                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::F64);
+                let v = self.check_expr(args[0], None);
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::IntToFloat,
+                        operand: Box::new(v),
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            "intFromFloat" => {
+                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::I64);
+                let v = self.check_expr(args[0], None);
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::FloatToInt,
+                        operand: Box::new(v),
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            "intFromBool" => {
+                let v = self.check_expr(args[0], Some(TypeId::BOOL));
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::BoolToInt,
+                        operand: Box::new(v),
+                    },
+                    ty: TypeId::U1,
+                    span,
+                }
+            }
+            "intFromEnum" | "backingInt" => {
+                let mut v = self.check_expr(args[0], None);
+                if let TypeKind::Union(u) = self.sema.types.get(v.ty).clone()
+                    && let Some(tty) = u.tag_ty
+                {
+                    v = HirExpr {
+                        kind: HirExprKind::UnionTag(Box::new(v)),
+                        ty: tty,
+                        span,
+                    };
+                }
+                let dst = self
+                    .sema
+                    .types
+                    .backing_int_of(v.ty)
+                    .or(target_ty)
+                    .unwrap_or(TypeId::I64);
+                let kind = if matches!(self.sema.types.get(v.ty), TypeKind::Struct(_)) {
+                    HirCastKind::BitCast
+                } else {
+                    HirCastKind::IntToInt
+                };
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind,
+                        operand: Box::new(v),
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            "enumFromInt" | "fromBackingInt" => {
+                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::I64);
+                let v = self.check_expr(args[0], None);
+                let kind = if matches!(self.sema.types.get(dst), TypeKind::Struct(_)) {
+                    HirCastKind::BitCast
+                } else {
+                    HirCastKind::IntToInt
+                };
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind,
+                        operand: Box::new(v),
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            "intFromError" => {
+                let v = self.check_expr(args[0], None);
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::IntToInt,
+                        operand: Box::new(v),
+                    },
+                    ty: TypeId::U16,
+                    span,
+                }
+            }
+            "errorFromInt" => {
+                let v = self.check_expr(args[0], Some(TypeId::U16));
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::IntToInt,
+                        operand: Box::new(v),
+                    },
+                    ty: TypeId::ANYERROR,
+                    span,
+                }
+            }
+            "ptrCast" | "alignCast" | "constCast" | "volatileCast" | "errorCast" => {
+                let dst_raw = self.unwrap_error_union_target(target_ty);
+                let inner_target = if matches!(name, "alignCast" | "constCast" | "volatileCast") {
+                    dst_raw
+                } else {
+                    None
+                };
+                let v = self.check_expr(args[0], inner_target);
+                let dst = if !matches!(self.sema.types.get(v.ty), TypeKind::Optional(_)) {
+                    self.unwrap_rls_target(dst_raw).unwrap_or(v.ty)
+                } else {
+                    dst_raw.unwrap_or(v.ty)
+                };
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::PtrToPtr,
+                        operand: Box::new(v),
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            "intFromPtr" => {
+                let v = self.check_expr(args[0], None);
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::PtrToInt,
+                        operand: Box::new(v),
+                    },
+                    ty: TypeId::USIZE,
+                    span,
+                }
+            }
+            "ptrFromInt" => {
+                let dst = self
+                    .unwrap_rls_target(target_ty)
+                    .unwrap_or(self.sema.types.intern_one_ptr(TypeId::U8, false));
+                let v = self.check_expr(args[0], Some(TypeId::USIZE));
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::IntToPtr,
+                        operand: Box::new(v),
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            "bitCast" => {
+                let v = self.check_expr(args[0], None);
+                let dst = self.unwrap_error_union_target(target_ty).unwrap_or(v.ty);
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::BitCast,
+                        operand: Box::new(v),
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            "fieldParentPtr" => {
+                // `@fieldParentPtr("field_name", field_ptr)`
+                let fname = self
+                    .sema
+                    .eval_comptime_expr(self.file, self.cid, &env, args[0], None)
+                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_default();
+                let ptr = self.check_expr(args[1], None);
+                let dst = self.unwrap_rls_target(target_ty).unwrap_or(ptr.ty);
+                let parent_ty = match self.sema.types.get(dst) {
+                    TypeKind::Pointer(p) => p.child,
+                    _ => dst,
+                };
+                let offset = match self.sema.types.get(parent_ty) {
+                    TypeKind::Struct(s) => s
+                        .fields
+                        .iter()
+                        .find(|f| f.name == fname)
+                        .map(|f| f.offset as i64)
+                        .unwrap_or(0),
+                    _ => 0,
+                };
+                HirExpr {
+                    kind: HirExprKind::PtrByteOffset {
+                        base: Box::new(ptr),
+                        byte_offset: -offset,
+                    },
+                    ty: dst,
+                    span,
+                }
+            }
+            _ => self.check_operation_builtin(name, args, target_ty, span, &env),
+        }
+    }
+
+    /// The vector, overflow-arithmetic and atomic builtins, and those that map
+    /// to a [`HirBuiltinOp`].
+    fn check_operation_builtin(
+        &mut self,
+        name: &str,
+        args: &[ExprId],
+        target_ty: Option<TypeId>,
+        span: Span,
+        env: &BTreeMap<String, TypedComptime>,
+    ) -> HirExpr {
+        match name {
+            "splat" => {
+                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::VOID);
+                let elem_ty = match self.sema.types.get(dst).clone() {
+                    TypeKind::Array(a) => a.child,
+                    TypeKind::Vector(v) => v.child,
+                    _ => TypeId::U8,
+                };
+                let val = self.check_expr(args[0], Some(elem_ty));
+                let val = self.coerce_hir(val, elem_ty);
+                return HirExpr {
+                    kind: HirExprKind::Splat(Box::new(val)),
+                    ty: dst,
+                    span,
+                };
+            }
+            "shuffle" => {
+                let elem_ty = self
+                    .sema
+                    .eval_type_expr(self.file, self.cid, env, args[0])
+                    .unwrap_or(TypeId::F32);
+                let a = self.check_expr(args[1], None);
+                let b = self.check_expr(args[2], Some(a.ty));
+                let mask_cv = self
+                    .sema
+                    .eval_comptime_expr(self.file, self.cid, env, args[3], None);
+                let mask: Vec<i32> = mask_cv
+                    .and_then(|c| self.sema.extract_val_list(&c.val))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|v| v.as_int().unwrap_or(0) as i32)
+                    .collect();
+                let rty = self.sema.types.intern_vector(mask.len() as u32, elem_ty);
+                return HirExpr {
+                    kind: HirExprKind::Shuffle {
+                        a: Box::new(a),
+                        b: Box::new(b),
+                        mask,
+                    },
+                    ty: rty,
+                    span,
+                };
+            }
+            "select" => {
+                let elem_ty = self
+                    .sema
+                    .eval_type_expr(self.file, self.cid, env, args[0])
+                    .unwrap_or(TypeId::F32);
+                let pred = self.check_expr(args[1], None);
+                let a = self.check_expr(args[2], None);
+                let b = self.check_expr(args[3], Some(a.ty));
+                let vlen = match self.sema.types.get(pred.ty) {
+                    TypeKind::Vector(v) => v.len,
+                    _ => 4,
+                };
+                let rty = self.sema.types.intern_vector(vlen, elem_ty);
+                return HirExpr {
+                    kind: HirExprKind::Select {
+                        pred: Box::new(pred),
+                        a: Box::new(self.coerce_hir(a, rty)),
+                        b: Box::new(self.coerce_hir(b, rty)),
+                    },
+                    ty: rty,
+                    span,
+                };
+            }
+            "reduce" => {
+                let op_cv = self
+                    .sema
+                    .eval_comptime_expr(self.file, self.cid, env, args[0], None);
+                let op = match op_cv.as_ref().map(|c| &c.val) {
+                    Some(ComptimeVal::EnumLiteral(s)) => match s.as_str() {
+                        "And" => HirReduceOp::And,
+                        "Or" => HirReduceOp::Or,
+                        "Xor" => HirReduceOp::Xor,
+                        "Min" => HirReduceOp::Min,
+                        "Max" => HirReduceOp::Max,
+                        "Mul" => HirReduceOp::Mul,
+                        _ => HirReduceOp::Add,
+                    },
+                    _ => HirReduceOp::Add,
+                };
+                let v = self.check_expr(args[1], None);
+                let elem_ty = match self.sema.types.get(v.ty) {
+                    TypeKind::Vector(vi) => vi.child,
+                    _ => v.ty,
+                };
+                return HirExpr {
+                    kind: HirExprKind::Reduce {
+                        op,
+                        val: Box::new(v),
+                    },
+                    ty: elem_ty,
+                    span,
+                };
+            }
+            "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" | "shlWithOverflow" => {
+                let a = self.check_expr(args[0], None);
+                let b = self.check_expr(args[1], Some(a.ty));
+                let lty = self.sema.default_runtime_type(a.ty);
+                let a = self.coerce_hir(a, lty);
+                let b = if name == "shlWithOverflow" {
+                    let rt = self.sema.default_runtime_type(b.ty);
+                    self.coerce_hir(b, rt)
+                } else {
+                    self.coerce_hir(b, lty)
+                };
+                let op = match name {
+                    "addWithOverflow" => HirOverflowOp::Add,
+                    "subWithOverflow" => HirOverflowOp::Sub,
+                    "mulWithOverflow" => HirOverflowOp::Mul,
+                    _ => HirOverflowOp::Shl,
+                };
+                let mut sinfo = StructInfo {
+                    name: String::from("overflow_tuple"),
+                    layout: ContainerLayout::Auto,
+                    backing_ty: None,
+                    is_tuple: true,
+                    fields: vec![
+                        StructFieldInfo {
+                            name: String::from("0"),
+                            ty: lty,
+                            is_comptime: false,
+                            offset: 0,
+                            bit_offset: 0,
+                            bit_width: 0,
+                            align: 0,
+                            default_expr: None,
+                            comptime_val_idx: None,
+                        },
+                        StructFieldInfo {
+                            name: String::from("1"),
+                            ty: TypeId::U1,
+                            is_comptime: false,
+                            offset: 0,
+                            bit_offset: 0,
+                            bit_width: 0,
+                            align: 0,
+                            default_expr: None,
+                            comptime_val_idx: None,
+                        },
+                    ],
+                    size: 0,
+                    align: 1,
+                    container_id: None,
+                };
+                self.sema.types.layout_struct(&mut sinfo);
+                let tuple_ty = self.sema.types.alloc_struct(sinfo);
+                return HirExpr {
+                    kind: HirExprKind::OverflowOp {
+                        op,
+                        lhs: Box::new(a),
+                        rhs: Box::new(b),
+                    },
+                    ty: tuple_ty,
+                    span,
+                };
+            }
+            "atomicLoad" => {
+                let ty = self
+                    .sema
+                    .eval_type_expr(self.file, self.cid, env, args[0])
+                    .unwrap_or(TypeId::U64);
+                let ptr = self.check_expr(args[1], None);
+                return HirExpr {
+                    kind: HirExprKind::AtomicLoad { ptr: Box::new(ptr) },
+                    ty,
+                    span,
+                };
+            }
+            "atomicStore" => {
+                let ty = self
+                    .sema
+                    .eval_type_expr(self.file, self.cid, env, args[0])
+                    .unwrap_or(TypeId::U64);
+                let ptr = self.check_expr(args[1], None);
+                let val = self.check_expr(args[2], Some(ty));
+                let val = self.coerce_hir(val, ty);
+                return HirExpr {
+                    kind: HirExprKind::AtomicStore {
+                        ptr: Box::new(ptr),
+                        val: Box::new(val),
+                    },
+                    ty: TypeId::VOID,
+                    span,
+                };
+            }
+            "atomicRmw" => {
+                let ty = self
+                    .sema
+                    .eval_type_expr(self.file, self.cid, env, args[0])
+                    .unwrap_or(TypeId::U64);
+                let ptr = self.check_expr(args[1], None);
+                let op_cv = self
+                    .sema
+                    .eval_comptime_expr(self.file, self.cid, env, args[2], None);
+                let op = match op_cv.as_ref().map(|c| &c.val) {
+                    Some(ComptimeVal::EnumLiteral(s)) => match s.as_str() {
+                        "Xchg" => HirAtomicRmwOp::Xchg,
+                        "Add" => HirAtomicRmwOp::Add,
+                        "Sub" => HirAtomicRmwOp::Sub,
+                        "And" => HirAtomicRmwOp::And,
+                        "Nand" => HirAtomicRmwOp::Nand,
+                        "Or" => HirAtomicRmwOp::Or,
+                        "Xor" => HirAtomicRmwOp::Xor,
+                        "Max" => HirAtomicRmwOp::Max,
+                        "Min" => HirAtomicRmwOp::Min,
+                        _ => HirAtomicRmwOp::Xchg,
+                    },
+                    _ => HirAtomicRmwOp::Xchg,
+                };
+                let val = self.check_expr(args[3], Some(ty));
+                let val = self.coerce_hir(val, ty);
+                return HirExpr {
+                    kind: HirExprKind::AtomicRmw {
+                        op,
+                        ptr: Box::new(ptr),
+                        val: Box::new(val),
+                    },
+                    ty,
+                    span,
+                };
+            }
+            "cmpxchgStrong" | "cmpxchgWeak" => {
+                let ty = self
+                    .sema
+                    .eval_type_expr(self.file, self.cid, env, args[0])
+                    .unwrap_or(TypeId::U64);
+                let ptr = self.check_expr(args[1], None);
+                let expected = self.check_expr(args[2], Some(ty));
+                let desired = self.check_expr(args[3], Some(ty));
+                let opt_ty = self.sema.types.intern_optional(ty);
+                return HirExpr {
+                    kind: HirExprKind::Cmpxchg {
+                        ptr: Box::new(ptr),
+                        expected: Box::new(self.coerce_hir(expected, ty)),
+                        desired: Box::new(self.coerce_hir(desired, ty)),
+                    },
+                    ty: opt_ty,
+                    span,
+                };
+            }
+            _ => {}
+        }
+
+        // Standard runtime builtins mapped to `HirBuiltinOp`:
+        let (bop, ret_ty, hargs) = match name {
+            "sqrt" | "sin" | "cos" | "tan" | "exp" | "exp2" | "log" | "log2" | "log10"
+            | "floor" | "ceil" | "trunc" | "round" | "abs" => {
+                let a = self.check_expr(args[0], target_ty);
+                let rty = self.sema.default_runtime_type(a.ty);
+                let a = self.coerce_hir(a, rty);
+                let out_ty = if name == "abs" {
+                    match self.sema.types.int_info(rty) {
+                        Some((true, bits)) => self.sema.types.intern_int(false, bits),
+                        _ => rty,
+                    }
+                } else {
+                    rty
+                };
+                let op = match name {
+                    "sqrt" => HirBuiltinOp::Sqrt,
+                    "sin" => HirBuiltinOp::Sin,
+                    "cos" => HirBuiltinOp::Cos,
+                    "tan" => HirBuiltinOp::Tan,
+                    "exp" => HirBuiltinOp::Exp,
+                    "exp2" => HirBuiltinOp::Exp2,
+                    "log" => HirBuiltinOp::Log,
+                    "log2" => HirBuiltinOp::Log2,
+                    "log10" => HirBuiltinOp::Log10,
+                    "floor" => HirBuiltinOp::Floor,
+                    "ceil" => HirBuiltinOp::Ceil,
+                    "trunc" => HirBuiltinOp::Trunc,
+                    "round" => HirBuiltinOp::Round,
+                    _ => HirBuiltinOp::Abs,
+                };
+                (op, out_ty, vec![a])
+            }
+            "min" | "max" => {
+                let mut hargs = Vec::with_capacity(args.len());
+                let mut pty = TypeId::NORETURN;
+                for &ae in args {
+                    let h = self.check_expr(ae, target_ty);
+                    pty = if pty == TypeId::NORETURN {
+                        h.ty
+                    } else {
+                        self.sema.peer_type(pty, h.ty)
+                    };
+                    hargs.push(h);
+                }
+                let pty = self.sema.default_runtime_type(pty);
+                let hargs: Vec<HirExpr> =
+                    hargs.into_iter().map(|h| self.coerce_hir(h, pty)).collect();
+                let op = if name == "min" {
+                    HirBuiltinOp::Min
+                } else {
+                    HirBuiltinOp::Max
+                };
+                (op, pty, hargs)
+            }
+            "mulAdd" => {
+                let ty = self
+                    .sema
+                    .eval_type_expr(self.file, self.cid, env, args[0])
+                    .unwrap_or(TypeId::F32);
+                let a0 = self.check_expr(args[1], Some(ty));
+                let a = self.coerce_hir(a0, ty);
+                let b0 = self.check_expr(args[2], Some(ty));
+                let b = self.coerce_hir(b0, ty);
+                let c0 = self.check_expr(args[3], Some(ty));
+                let c = self.coerce_hir(c0, ty);
+                (HirBuiltinOp::MulAdd, ty, vec![a, b, c])
+            }
+            "clz" | "ctz" | "popCount" => {
+                let a = self.check_expr(args[0], None);
+                let aty = self.sema.default_runtime_type(a.ty);
+                let a = self.coerce_hir(a, aty);
+                let bits = self.sema.types.bit_size_of(aty).clamp(1, 128) as u16;
+                let log_bits = (16 - bits.leading_zeros()).max(1) as u16;
+                let rty = self.sema.types.intern_int(false, log_bits);
+                let op = match name {
+                    "clz" => HirBuiltinOp::Clz,
+                    "ctz" => HirBuiltinOp::Ctz,
+                    _ => HirBuiltinOp::PopCount,
+                };
+                (op, rty, vec![a])
+            }
+            "bitReverse" | "byteSwap" => {
+                let a = self.check_expr(args[0], None);
+                let aty = self.sema.default_runtime_type(a.ty);
+                let a = self.coerce_hir(a, aty);
+                let op = if name == "bitReverse" {
+                    HirBuiltinOp::BitReverse
+                } else {
+                    HirBuiltinOp::ByteSwap
+                };
+                (op, aty, vec![a])
+            }
+            "divExact" | "divFloor" | "divTrunc" | "mod" | "rem" => {
+                let a = self.check_expr(args[0], target_ty);
+                let b = self.check_expr(args[1], Some(a.ty));
+                let peer = self.sema.peer_type(a.ty, b.ty);
+                let pty = self.sema.default_runtime_type(peer);
+                let a = self.coerce_hir(a, pty);
+                let b = self.coerce_hir(b, pty);
+                let op = match name {
+                    "divExact" => HirBuiltinOp::DivExact,
+                    "divFloor" => HirBuiltinOp::DivFloor,
+                    "divTrunc" => HirBuiltinOp::DivTrunc,
+                    "mod" => HirBuiltinOp::Mod,
+                    _ => HirBuiltinOp::Rem,
+                };
+                (op, pty, vec![a, b])
+            }
+            "shlExact" | "shrExact" => {
+                let a = self.check_expr(args[0], target_ty);
+                let aty = self.sema.default_runtime_type(a.ty);
+                let a = self.coerce_hir(a, aty);
+                let b = self.check_expr(args[1], None);
+                let bty = self.sema.default_runtime_type(b.ty);
+                let b = self.coerce_hir(b, bty);
+                let op = if name == "shlExact" {
+                    HirBuiltinOp::ShlExact
+                } else {
+                    HirBuiltinOp::ShrExact
+                };
+                (op, aty, vec![a, b])
+            }
+            "memcpy" | "memmove" => {
+                let dst = self.check_expr(args[0], None);
+                let src = self.check_expr(args[1], None);
+                let op = if name == "memcpy" {
+                    HirBuiltinOp::Memcpy
+                } else {
+                    HirBuiltinOp::Memmove
+                };
+                (op, TypeId::VOID, vec![dst, src])
+            }
+            "memset" => {
+                let dst = self.check_expr(args[0], None);
+                let elem_ty = match self.sema.types.get(dst.ty) {
+                    TypeKind::Pointer(p) => p.child,
+                    _ => TypeId::U8,
+                };
+                let v0 = self.check_expr(args[1], Some(elem_ty));
+                let val = self.coerce_hir(v0, elem_ty);
+                (HirBuiltinOp::Memset, TypeId::VOID, vec![dst, val])
+            }
+            "panic" => {
+                let str_ty = self.sema.types.intern_slice(TypeId::U8, true, None);
+                let m0 = self.check_expr(args[0], Some(str_ty));
+                let msg = self.coerce_hir(m0, str_ty);
+                (HirBuiltinOp::Panic, TypeId::NORETURN, vec![msg])
+            }
+            "trap" | "breakpoint" => (HirBuiltinOp::Trap, TypeId::NORETURN, Vec::new()),
+            "errorName" => {
+                let err = self.check_expr(args[0], None);
+                let str_ty = self.sema.types.intern_slice(TypeId::U8, true, Some(0));
+                (HirBuiltinOp::ErrorName, str_ty, vec![err])
+            }
+            "tagName" => {
+                let val = self.check_expr(args[0], None);
+                let str_ty = self.sema.types.intern_slice(TypeId::U8, true, Some(0));
+                (HirBuiltinOp::TagName, str_ty, vec![val])
+            }
+            "fence" => (HirBuiltinOp::Fence, TypeId::VOID, Vec::new()),
+            _ => {
+                self.sema
+                    .err(self.file, span, format!("unsupported builtin `@{name}`"));
+                return self.void_expr(span);
+            }
+        };
+
+        HirExpr {
+            kind: HirExprKind::Builtin {
+                op: bop,
+                args: hargs,
+            },
+            ty: ret_ty,
+            span,
+        }
+    }
+
+    /// Insert implicit Zig coercions converting `expr` to `dst_ty`.
+    fn coerce_hir(&mut self, expr: HirExpr, dst_ty: TypeId) -> HirExpr {
+        if expr.ty == dst_ty || expr.ty == TypeId::NORETURN || dst_ty == TypeId::VOID {
+            return expr;
+        }
+        let span = expr.span;
+        if expr.ty == TypeId::UNDEFINED {
+            return HirExpr {
+                kind: HirExprKind::Undef,
+                ty: dst_ty,
+                span,
+            };
+        }
+        if matches!(expr.kind, HirExprKind::Undef) {
+            return HirExpr {
+                kind: HirExprKind::Undef,
+                ty: dst_ty,
+                span,
+            };
+        }
+
+        // `null` -> `?T`
+        if expr.ty == TypeId::NULL && matches!(self.sema.types.get(dst_ty), TypeKind::Optional(_)) {
+            return HirExpr {
+                kind: HirExprKind::Null,
+                ty: dst_ty,
+                span,
+            };
+        }
+
+        // `T` -> `?T`
+        if let TypeKind::Optional(inner) = self.sema.types.get(dst_ty).clone()
+            && !matches!(self.sema.types.get(expr.ty), TypeKind::Optional(_))
+        {
+            let c = self.coerce_hir(expr, inner);
+            return HirExpr {
+                kind: HirExprKind::OptionalWrap(Box::new(c)),
+                ty: dst_ty,
+                span,
+            };
+        }
+
+        // `Error` -> `E!T` or `T` -> `E!T`
+        if let TypeKind::ErrorUnion { payload, .. } = self.sema.types.get(dst_ty).clone() {
+            if matches!(
+                self.sema.types.get(expr.ty),
+                TypeKind::ErrorSet(_) | TypeKind::AnyError
+            ) {
+                return HirExpr {
+                    kind: HirExprKind::ErrorUnionErr(Box::new(expr)),
+                    ty: dst_ty,
+                    span,
+                };
+            }
+            if !matches!(self.sema.types.get(expr.ty), TypeKind::ErrorUnion { .. }) {
+                let c = self.coerce_hir(expr, payload);
+                return HirExpr {
+                    kind: HirExprKind::ErrorUnionOk(Box::new(c)),
+                    ty: dst_ty,
+                    span,
+                };
+            }
+            // ErrorUnion -> ErrorUnion with wider error set or same payload: pass through if same layout.
+            return HirExpr {
+                kind: expr.kind,
+                ty: dst_ty,
+                span,
+            };
+        }
+
+        // Tagged union -> tag enum
+        if let TypeKind::Union(u) = self.sema.types.get(expr.ty).clone()
+            && u.tag_ty == Some(dst_ty)
+        {
+            return HirExpr {
+                kind: HirExprKind::UnionTag(Box::new(expr)),
+                ty: dst_ty,
+                span,
+            };
+        }
+
+        // `*[N]T` -> `[]T` or `[*]T` or `[*c]T`
+        if let (TypeKind::Pointer(sp), TypeKind::Pointer(dp)) = (
+            self.sema.types.get(expr.ty).clone(),
+            self.sema.types.get(dst_ty).clone(),
+        ) {
+            if sp.size == PtrSize::One
+                && dp.size == PtrSize::Slice
+                && let TypeKind::Array(a) = self.sema.types.get(sp.child).clone()
+            {
+                let mptr = self
+                    .sema
+                    .types
+                    .intern_many_ptr(dp.child, dp.is_const, dp.sentinel);
+                return HirExpr {
+                    kind: HirExprKind::SliceInit {
+                        ptr: Box::new(HirExpr {
+                            kind: HirExprKind::Cast {
+                                kind: HirCastKind::PtrToPtr,
+                                operand: Box::new(expr),
+                            },
+                            ty: mptr,
+                            span,
+                        }),
+                        len: Box::new(HirExpr {
+                            kind: HirExprKind::Int(i128::from(a.len)),
+                            ty: TypeId::USIZE,
+                            span,
+                        }),
+                    },
+                    ty: dst_ty,
+                    span,
+                };
+            }
+            if sp.size == PtrSize::Slice && dp.size == PtrSize::Slice {
+                // `[]T` -> `[]const T` or `[:0]T` -> `[]T`: identical layout
+                return HirExpr {
+                    kind: expr.kind,
+                    ty: dst_ty,
+                    span,
+                };
+            }
+            if sp.size != PtrSize::Slice && dp.size != PtrSize::Slice {
+                return HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::PtrToPtr,
+                        operand: Box::new(expr),
+                    },
+                    ty: dst_ty,
+                    span,
+                };
+            }
+        }
+
+        // `[N]T` <-> `@Vector(N, T)`
+        if matches!(self.sema.types.get(expr.ty), TypeKind::Array(_))
+            && matches!(self.sema.types.get(dst_ty), TypeKind::Vector(_))
+        {
+            return HirExpr {
+                kind: HirExprKind::Cast {
+                    kind: HirCastKind::BitCast,
+                    operand: Box::new(expr),
+                },
+                ty: dst_ty,
+                span,
+            };
+        }
+        if matches!(self.sema.types.get(expr.ty), TypeKind::Vector(_))
+            && matches!(self.sema.types.get(dst_ty), TypeKind::Array(_))
+        {
+            return HirExpr {
+                kind: HirExprKind::Cast {
+                    kind: HirCastKind::BitCast,
+                    operand: Box::new(expr),
+                },
+                ty: dst_ty,
+                span,
+            };
+        }
+
+        // Numeric coercions (comptime_int -> int/float, int widening, float widening).
+        if self.sema.types.is_int(expr.ty) && self.sema.types.is_int(dst_ty) {
+            if let HirExprKind::Int(v) = expr.kind {
+                return HirExpr {
+                    kind: HirExprKind::Int(v),
+                    ty: dst_ty,
+                    span,
+                };
+            }
+            return HirExpr {
+                kind: HirExprKind::Cast {
+                    kind: HirCastKind::IntToInt,
+                    operand: Box::new(expr),
+                },
+                ty: dst_ty,
+                span,
+            };
+        }
+        if self.sema.types.is_int(expr.ty) && self.sema.types.is_float(dst_ty) {
+            if let HirExprKind::Int(v) = expr.kind {
+                return HirExpr {
+                    kind: HirExprKind::Float(v as f64),
+                    ty: dst_ty,
+                    span,
+                };
+            }
+            return HirExpr {
+                kind: HirExprKind::Cast {
+                    kind: HirCastKind::IntToFloat,
+                    operand: Box::new(expr),
+                },
+                ty: dst_ty,
+                span,
+            };
+        }
+        if self.sema.types.is_float(expr.ty) && self.sema.types.is_float(dst_ty) {
+            if let HirExprKind::Float(v) = expr.kind {
+                return HirExpr {
+                    kind: HirExprKind::Float(v),
+                    ty: dst_ty,
+                    span,
+                };
+            }
+            return HirExpr {
+                kind: HirExprKind::Cast {
+                    kind: HirCastKind::FloatToFloat,
+                    operand: Box::new(expr),
+                },
+                ty: dst_ty,
+                span,
+            };
+        }
+        if matches!(self.sema.types.get(expr.ty), TypeKind::ErrorSet(_))
+            && dst_ty == TypeId::ANYERROR
+        {
+            return HirExpr {
+                kind: expr.kind,
+                ty: dst_ty,
+                span,
+            };
+        }
+
+        expr
+    }
+}

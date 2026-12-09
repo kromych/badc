@@ -106,17 +106,16 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	movabsq	$0x6666666666666667, %rsi # imm = 0x6666666666666667
                	movq	%rdi, %rax
-               	imulq	%rsi
-               	sarq	$0x2, %rdx
-               	movq	%rdx, %rax
-               	shrq	$0x3f, %rax
-               	leaq	(%rdx,%rax), %rbx
+               	mulq	%rsi
+               	movq	%rdx, %rbx
+               	shrq	$0x2, %rbx
                	imulq	$0xa, %rbx, %rax
                	subq	%rax, %rdi
                	imulq	$0x7, %rcx, %r12
                	callq	<addr>
                	leaq	(%r12,%rax), %rcx
                	movq	%rbx, %rdi
+               	nopl	(%rax)
                	testq	%rdi, %rdi
                	jg	<addr>
                	movq	%rcx, %rax

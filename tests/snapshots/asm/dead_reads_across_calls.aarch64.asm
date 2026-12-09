@@ -93,9 +93,8 @@ Disassembly of section .text:
                	movk	x2, #0x6666, lsl #16
                	movk	x2, #0x6666, lsl #32
                	movk	x2, #0x6666, lsl #48
-               	smulh	x2, x0, x2
-               	asr	x2, x2, #2
-               	add	x20, x2, x2, lsr #63
+               	umulh	x2, x0, x2
+               	lsr	x20, x2, #2
                	mov	x17, #0xa               // =10
                	mul	x2, x20, x17
                	sub	x0, x0, x2

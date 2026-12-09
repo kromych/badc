@@ -770,56 +770,55 @@ Disassembly of section .text:
                	add	x12, x7, #0x18
                	add	x13, x7, #0x20
                	add	x14, x7, #0x28
-               	and	x1, x0, #0x1
-               	lsl	x5, x0, #1
-               	cbz	x1, <addr>
-               	ldursw	x2, [x29, #-0x38]
-               	cbz	x1, <addr>
-               	ldursw	x3, [x29, #-0x34]
-               	cmp	w5, #0x2
+               	lsl	x4, x0, #1
+               	cbz	x0, <addr>
+               	ldursw	x1, [x29, #-0x38]
+               	cbz	x0, <addr>
+               	ldursw	x2, [x29, #-0x34]
+               	cmp	w4, #0x2
                	b.ge	<addr>
-               	ldrsw	x4, [x8, x5, lsl #2]
-               	add	x5, x5, #0x1
-               	cmp	w5, #0x2
+               	ldrsw	x3, [x8, x4, lsl #2]
+               	add	x4, x4, #0x1
+               	cmp	w4, #0x2
                	b.ge	<addr>
-               	ldursw	x5, [x29, #-0x3c]
-               	cbz	x1, <addr>
-               	sub	x6, x0, #0x1
-               	ldrsw	x6, [x9, x6, lsl #2]
-               	cbz	x1, <addr>
-               	ldrsw	x1, [x9, x0, lsl #2]
+               	ldursw	x4, [x29, #-0x3c]
+               	cbz	x0, <addr>
+               	sub	x5, x0, #0x1
+               	ldrsw	x5, [x9, x5, lsl #2]
+               	cbz	x0, <addr>
+               	ldrsw	x6, [x9, x0, lsl #2]
                	ldrsw	x15, [x7, x0, lsl #2]
-               	cmp	w15, w2
+               	cmp	w15, w1
                	b.ne	<addr>
-               	ldrsw	x2, [x10, x0, lsl #2]
-               	cmp	w2, w3
+               	ldrsw	x1, [x10, x0, lsl #2]
+               	cmp	w1, w2
                	b.ne	<addr>
-               	ldrsw	x2, [x11, x0, lsl #2]
-               	cmp	w2, w4
+               	ldrsw	x1, [x11, x0, lsl #2]
+               	cmp	w1, w3
                	b.ne	<addr>
-               	ldrsw	x2, [x12, x0, lsl #2]
-               	cmp	w2, w5
+               	ldrsw	x1, [x12, x0, lsl #2]
+               	cmp	w1, w4
                	b.ne	<addr>
-               	ldrsw	x2, [x13, x0, lsl #2]
-               	cmp	w2, w6
+               	ldrsw	x1, [x13, x0, lsl #2]
+               	cmp	w1, w5
                	b.ne	<addr>
-               	ldrsw	x2, [x14, x0, lsl #2]
-               	cmp	w2, w1
+               	ldrsw	x1, [x14, x0, lsl #2]
+               	cmp	w1, w6
                	b.eq	<addr>
                	b	<addr>
-               	add	x1, x0, #0x1
-               	ldrsw	x1, [x8, x1, lsl #2]
+               	add	x6, x0, #0x1
+               	ldrsw	x6, [x8, x6, lsl #2]
                	b	<addr>
-               	ldrsw	x6, [x8, x0, lsl #2]
+               	ldrsw	x5, [x8, x0, lsl #2]
                	b	<addr>
-               	sub	x5, x5, #0x2
-               	ldrsw	x5, [x9, x5, lsl #2]
+               	sub	x4, x4, #0x2
+               	ldrsw	x4, [x9, x4, lsl #2]
                	b	<addr>
-               	ldursw	x4, [x29, #-0x38]
+               	ldursw	x3, [x29, #-0x38]
                	b	<addr>
-               	ldursw	x3, [x29, #-0x3c]
+               	ldursw	x2, [x29, #-0x3c]
                	b	<addr>
-               	ldursw	x2, [x29, #-0x40]
+               	ldursw	x1, [x29, #-0x40]
                	b	<addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x2
@@ -974,58 +973,57 @@ Disassembly of section .text:
                	trn2	v0.2s, v0.2s, v1.2s
                	stur	d0, [x29, #-0x8]
                	mov	x0, #0x0                // =0
-               	sub	x4, x29, #0x40
-               	sub	x5, x29, #0x38
-               	sub	x3, x29, #0x30
-               	add	x6, x3, #0x8
-               	add	x7, x3, #0x10
-               	add	x8, x3, #0x18
-               	add	x9, x3, #0x20
-               	add	x10, x3, #0x28
-               	and	x1, x0, #0x1
-               	lsl	x2, x0, #1
-               	cbz	x1, <addr>
+               	sub	x3, x29, #0x40
+               	sub	x4, x29, #0x38
+               	sub	x2, x29, #0x30
+               	add	x5, x2, #0x8
+               	add	x6, x2, #0x10
+               	add	x7, x2, #0x18
+               	add	x8, x2, #0x20
+               	add	x9, x2, #0x28
+               	lsl	x1, x0, #1
+               	cbz	x0, <addr>
                	ldur	s0, [x29, #-0x38]
-               	cbz	x1, <addr>
+               	cbz	x0, <addr>
                	ldur	s1, [x29, #-0x34]
-               	cmp	w2, #0x2
+               	cmp	w1, #0x2
                	b.ge	<addr>
-               	ldr	s2, [x4, x2, lsl #2]
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x2
+               	ldr	s2, [x3, x1, lsl #2]
+               	add	x1, x1, #0x1
+               	cmp	w1, #0x2
                	b.ge	<addr>
                	ldur	s3, [x29, #-0x3c]
-               	cbz	x1, <addr>
-               	sub	x2, x0, #0x1
-               	ldr	s4, [x5, x2, lsl #2]
-               	cbz	x1, <addr>
-               	ldr	s5, [x5, x0, lsl #2]
-               	ldr	s6, [x3, x0, lsl #2]
+               	cbz	x0, <addr>
+               	sub	x1, x0, #0x1
+               	ldr	s4, [x4, x1, lsl #2]
+               	cbz	x0, <addr>
+               	ldr	s5, [x4, x0, lsl #2]
+               	ldr	s6, [x2, x0, lsl #2]
                	fcmp	s6, s0
                	b.ne	<addr>
-               	ldr	s0, [x6, x0, lsl #2]
+               	ldr	s0, [x5, x0, lsl #2]
                	fcmp	s0, s1
                	b.ne	<addr>
-               	ldr	s0, [x7, x0, lsl #2]
+               	ldr	s0, [x6, x0, lsl #2]
                	fcmp	s0, s2
                	b.ne	<addr>
-               	ldr	s0, [x8, x0, lsl #2]
+               	ldr	s0, [x7, x0, lsl #2]
                	fcmp	s0, s3
                	b.ne	<addr>
-               	ldr	s0, [x9, x0, lsl #2]
+               	ldr	s0, [x8, x0, lsl #2]
                	fcmp	s0, s4
                	b.ne	<addr>
-               	ldr	s0, [x10, x0, lsl #2]
+               	ldr	s0, [x9, x0, lsl #2]
                	fcmp	s0, s5
                	b.eq	<addr>
                	b	<addr>
                	add	x1, x0, #0x1
-               	ldr	s5, [x4, x1, lsl #2]
+               	ldr	s5, [x3, x1, lsl #2]
                	b	<addr>
-               	ldr	s4, [x4, x0, lsl #2]
+               	ldr	s4, [x3, x0, lsl #2]
                	b	<addr>
-               	sub	x2, x2, #0x2
-               	ldr	s3, [x5, x2, lsl #2]
+               	sub	x1, x1, #0x2
+               	ldr	s3, [x4, x1, lsl #2]
                	b	<addr>
                	ldur	s2, [x29, #-0x38]
                	b	<addr>
@@ -1196,56 +1194,55 @@ Disassembly of section .text:
                	add	x12, x7, #0x30
                	add	x13, x7, #0x40
                	add	x14, x7, #0x50
-               	and	x1, x0, #0x1
-               	lsl	x5, x0, #1
-               	cbz	x1, <addr>
-               	ldur	x2, [x29, #-0x10]
-               	cbz	x1, <addr>
-               	ldur	x3, [x29, #-0x8]
-               	cmp	w5, #0x2
+               	lsl	x4, x0, #1
+               	cbz	x0, <addr>
+               	ldur	x1, [x29, #-0x10]
+               	cbz	x0, <addr>
+               	ldur	x2, [x29, #-0x8]
+               	cmp	w4, #0x2
                	b.ge	<addr>
-               	ldr	x4, [x8, x5, lsl #3]
-               	add	x5, x5, #0x1
-               	cmp	w5, #0x2
+               	ldr	x3, [x8, x4, lsl #3]
+               	add	x4, x4, #0x1
+               	cmp	w4, #0x2
                	b.ge	<addr>
-               	ldur	x5, [x29, #-0x18]
-               	cbz	x1, <addr>
-               	sub	x6, x0, #0x1
-               	ldr	x6, [x9, x6, lsl #3]
-               	cbz	x1, <addr>
-               	ldr	x1, [x9, x0, lsl #3]
+               	ldur	x4, [x29, #-0x18]
+               	cbz	x0, <addr>
+               	sub	x5, x0, #0x1
+               	ldr	x5, [x9, x5, lsl #3]
+               	cbz	x0, <addr>
+               	ldr	x6, [x9, x0, lsl #3]
                	ldr	x15, [x7, x0, lsl #3]
-               	cmp	x15, x2
+               	cmp	x15, x1
                	b.ne	<addr>
-               	ldr	x2, [x10, x0, lsl #3]
-               	cmp	x2, x3
+               	ldr	x1, [x10, x0, lsl #3]
+               	cmp	x1, x2
                	b.ne	<addr>
-               	ldr	x2, [x11, x0, lsl #3]
-               	cmp	x2, x4
+               	ldr	x1, [x11, x0, lsl #3]
+               	cmp	x1, x3
                	b.ne	<addr>
-               	ldr	x2, [x12, x0, lsl #3]
-               	cmp	x2, x5
+               	ldr	x1, [x12, x0, lsl #3]
+               	cmp	x1, x4
                	b.ne	<addr>
-               	ldr	x2, [x13, x0, lsl #3]
-               	cmp	x2, x6
+               	ldr	x1, [x13, x0, lsl #3]
+               	cmp	x1, x5
                	b.ne	<addr>
-               	ldr	x2, [x14, x0, lsl #3]
-               	cmp	x2, x1
+               	ldr	x1, [x14, x0, lsl #3]
+               	cmp	x1, x6
                	b.eq	<addr>
                	b	<addr>
-               	add	x1, x0, #0x1
-               	ldr	x1, [x8, x1, lsl #3]
+               	add	x6, x0, #0x1
+               	ldr	x6, [x8, x6, lsl #3]
                	b	<addr>
-               	ldr	x6, [x8, x0, lsl #3]
+               	ldr	x5, [x8, x0, lsl #3]
                	b	<addr>
-               	sub	x5, x5, #0x2
-               	ldr	x5, [x9, x5, lsl #3]
+               	sub	x4, x4, #0x2
+               	ldr	x4, [x9, x4, lsl #3]
                	b	<addr>
-               	ldur	x4, [x29, #-0x10]
+               	ldur	x3, [x29, #-0x10]
                	b	<addr>
-               	ldur	x3, [x29, #-0x18]
+               	ldur	x2, [x29, #-0x18]
                	b	<addr>
-               	ldur	x2, [x29, #-0x20]
+               	ldur	x1, [x29, #-0x20]
                	b	<addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x2
@@ -1290,58 +1287,57 @@ Disassembly of section .text:
                	trn2	v0.2d, v0.2d, v1.2d
                	stur	q0, [x29, #-0x30]
                	mov	x0, #0x0                // =0
-               	sub	x3, x29, #0x80
-               	sub	x4, x29, #0x20
-               	sub	x5, x29, #0x10
-               	add	x6, x3, #0x10
-               	add	x7, x3, #0x20
-               	add	x8, x3, #0x30
-               	add	x9, x3, #0x40
-               	add	x10, x3, #0x50
-               	and	x1, x0, #0x1
-               	lsl	x2, x0, #1
-               	cbz	x1, <addr>
+               	sub	x2, x29, #0x80
+               	sub	x3, x29, #0x20
+               	sub	x4, x29, #0x10
+               	add	x5, x2, #0x10
+               	add	x6, x2, #0x20
+               	add	x7, x2, #0x30
+               	add	x8, x2, #0x40
+               	add	x9, x2, #0x50
+               	lsl	x1, x0, #1
+               	cbz	x0, <addr>
                	ldur	d0, [x29, #-0x10]
-               	cbz	x1, <addr>
+               	cbz	x0, <addr>
                	ldur	d1, [x29, #-0x8]
-               	cmp	w2, #0x2
+               	cmp	w1, #0x2
                	b.ge	<addr>
-               	ldr	d2, [x4, x2, lsl #3]
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x2
+               	ldr	d2, [x3, x1, lsl #3]
+               	add	x1, x1, #0x1
+               	cmp	w1, #0x2
                	b.ge	<addr>
                	ldur	d3, [x29, #-0x18]
-               	cbz	x1, <addr>
-               	sub	x2, x0, #0x1
-               	ldr	d4, [x5, x2, lsl #3]
-               	cbz	x1, <addr>
-               	ldr	d5, [x5, x0, lsl #3]
-               	ldr	d6, [x3, x0, lsl #3]
+               	cbz	x0, <addr>
+               	sub	x1, x0, #0x1
+               	ldr	d4, [x4, x1, lsl #3]
+               	cbz	x0, <addr>
+               	ldr	d5, [x4, x0, lsl #3]
+               	ldr	d6, [x2, x0, lsl #3]
                	fcmp	d6, d0
                	b.ne	<addr>
-               	ldr	d0, [x6, x0, lsl #3]
+               	ldr	d0, [x5, x0, lsl #3]
                	fcmp	d0, d1
                	b.ne	<addr>
-               	ldr	d0, [x7, x0, lsl #3]
+               	ldr	d0, [x6, x0, lsl #3]
                	fcmp	d0, d2
                	b.ne	<addr>
-               	ldr	d0, [x8, x0, lsl #3]
+               	ldr	d0, [x7, x0, lsl #3]
                	fcmp	d0, d3
                	b.ne	<addr>
-               	ldr	d0, [x9, x0, lsl #3]
+               	ldr	d0, [x8, x0, lsl #3]
                	fcmp	d0, d4
                	b.ne	<addr>
-               	ldr	d0, [x10, x0, lsl #3]
+               	ldr	d0, [x9, x0, lsl #3]
                	fcmp	d0, d5
                	b.eq	<addr>
                	b	<addr>
                	add	x1, x0, #0x1
-               	ldr	d5, [x4, x1, lsl #3]
+               	ldr	d5, [x3, x1, lsl #3]
                	b	<addr>
-               	ldr	d4, [x4, x0, lsl #3]
+               	ldr	d4, [x3, x0, lsl #3]
                	b	<addr>
-               	sub	x2, x2, #0x2
-               	ldr	d3, [x5, x2, lsl #3]
+               	sub	x1, x1, #0x2
+               	ldr	d3, [x4, x1, lsl #3]
                	b	<addr>
                	ldur	d2, [x29, #-0x10]
                	b	<addr>

@@ -52,12 +52,8 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	addq	$0x18, %rsp
                	retq
-               	movl	$0x92492493, %eax       # imm = 0x92492493
-               	imulq	%rcx, %rax
-               	sarq	$0x22, %rax
-               	movq	%rax, %rdx
-               	shrq	$0x3f, %rdx
-               	addq	%rdx, %rax
+               	imulq	$0x24924925, %rcx, %rax # imm = 0x24924925
+               	shrq	$0x20, %rax
                	imulq	$0x7, %rax, %rax
                	subq	%rax, %rcx
                	cmpl	$0x2, %ecx

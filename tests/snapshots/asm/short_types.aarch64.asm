@@ -46,11 +46,10 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x20, [sp], #0x30
                	ret
-               	mov	x17, #0x2493            // =9363
-               	movk	x17, #0x9249, lsl #16
+               	mov	x17, #0x4925            // =18725
+               	movk	x17, #0x2492, lsl #16
                	mul	x0, x1, x17
-               	asr	x0, x0, #34
-               	add	x0, x0, x0, lsr #63
+               	lsr	x0, x0, #32
                	mov	x17, #0x7               // =7
                	mul	x0, x0, x17
                	sub	x0, x1, x0

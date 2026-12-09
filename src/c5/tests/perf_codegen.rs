@@ -1057,6 +1057,41 @@ fn compound_division_by_a_constant_takes_no_divide() {
     m.finish();
 }
 
+/// A signed dividend a dominating branch bounds above zero divides by a
+/// constant as an unsigned one: no arithmetic shift and no sign fix-up
+/// (`>> 63` added back), under an `if` and as a digit loop's condition,
+/// at 32 and 64 bits.
+#[test]
+fn guarded_positive_dividend_takes_no_sign_fix_up() {
+    const SRC: &str = "int pos(int n) { if (n > 0) return n / 10; return 0; }\n\
+        int digits(int n) { int s = 0; while (n > 0) { s += n % 10; n /= 10; } return s; }\n\
+        long lpos(long n) { if (n > 0) return n / 10; return 0; }\n\
+        long ldigits(long n) { long s = 0; while (n > 0) { s += n % 10; n /= 10; } return s; }\n";
+    // `sar` is the /7 row of the shift groups; `shr $63` the /5 row.
+    let row = |i: &X64Insn| i.modrm.map(|m| (m >> 3) & 7);
+    let x64_signed = |i: &X64Insn| {
+        matches!(i.op, 0xC1 | 0xD1 | 0xD3)
+            && (row(i) == Some(7) || (row(i) == Some(5) && i.imm == 63))
+    };
+    // `asr #k` (`sbfm` to the top bit) at either width, and an add or
+    // subtract of a register shifted `lsr #63`.
+    let a64_signed = |w: u32| {
+        matches!(w & 0xFFC0_FC00, 0x9340_FC00 | 0x1300_7C00) || w & 0xBFE0_FC00 == 0x8B40_FC00
+    };
+    let mut m = Misses::default();
+    for name in ["pos", "digits", "lpos", "ldigits"] {
+        let insns = x64(SRC, name);
+        m.expect(!insns.iter().any(x64_signed), || {
+            format!("x86-64 {name}: {insns:x?}")
+        });
+        let ws = a64(SRC, name);
+        m.expect(!ws.iter().any(|&w| a64_signed(w)), || {
+            format!("aarch64 {name}: {ws:08x?}")
+        });
+    }
+    m.finish();
+}
+
 /// Above half the range the quotient is a comparison, and the remainder
 /// reads it (C17 6.5.5p6): the comparison the remainder's lowering writes
 /// takes the 32-bit form the quotient's has, so the two are one.
